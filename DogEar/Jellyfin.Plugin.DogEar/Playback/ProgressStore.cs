@@ -412,7 +412,7 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    public void Flush() => _save.Flush();
+    public bool Flush() => _save.Flush();
 
     public void Dispose() => _save.Dispose();
 

@@ -3,8 +3,8 @@
 //   node ServerControlInterface/tests/js/same-code.js <source.js> <served.js> [<source.js> <served.js> ...]
 // Prints a JSON array, one entry for each pair: null when the served script has the source's tokens (acorn's, compared
 // by their text), with a line break before each where the source has one, so automatic semicolons fall alike
-// (check-served.js's sameCode()); else the first difference, or why either doesn't tokenize. That the served bytes are
-// tools/strip.js's is the C# suite's own check.
+// (check-served.js's sameCode()); else the first difference, or why either doesn't tokenize. That the build left the
+// script as tools/strip.js does is tools/check-embedded.js's check.
 // Exits 0 having compared every pair, whatever they found; non-zero when it can't (a file missing, a bad call).
 const fs = require('fs');
 // The checks build.sh runs on every plugin's scripts, so this suite's are theirs.

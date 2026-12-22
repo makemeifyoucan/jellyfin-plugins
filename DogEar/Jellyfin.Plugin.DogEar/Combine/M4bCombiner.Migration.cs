@@ -154,26 +154,79 @@ public sealed partial class M4bCombiner
             if (byPath.TryGetValue(paths[0], out var book) && book.Files.Count == paths.Count
                 && paths.All(p => byPath.TryGetValue(p, out var other) && other == book) && book.Files.All(f => (f.RunTimeTicks ?? 0) > 0))
             {
-                await ApplyAsync(m, book).ConfigureAwait(false);
-                applied++;
+                if (await ApplyAsync(m, book).ConfigureAwait(false))
+                {
+                    applied++;
+                }
             }
         }
 
         return applied;
     }
 
-    private async Task ApplyAsync(PendingMigration m, Book book)
+    // The migration stays on file until everything has moved, so a server stopped part way, or a failure, leaves it for
+    // the next start or rebuild. Every step may run twice, what was moved from the record leaving it (MoveEach). Whether it
+    // was applied, by this call.
+    private async Task<bool> ApplyAsync(PendingMigration m, Book book)
     {
         lock (_pendingLock)
         {
-            if (!_pending.Remove(m))
+            if (m.Applying || !_pending.Contains(m))
             {
-                return; // already applied by an earlier rebuild
+                return false; // another rebuild applies it, or has
+            }
+
+            m.Applying = true;
+        }
+
+        var moved = false;
+        try
+        {
+            await MoveToNewFilesAsync(m, book).ConfigureAwait(false);
+            moved = true;
+            _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "DogEar couldn't move everyone's progress and bookmarks of '{Title}' to its new files: tried again after the next library scan", book.Title);
+        }
+
+        lock (_pendingLock)
+        {
+            m.Applying = false;
+            if (moved)
+            {
+                _pending.Remove(m);
             }
 
             SavePending();
         }
 
+        return moved;
+    }
+
+    // Each recorded entry leaves the list once moved: a later run doesn't undo what its listener did since. A record's
+    // lists are changed under _pendingLock only: OnFavoriteSaved changes one too, and SavePending reads them.
+    private void MoveEach<T>(ICollection<T> left, Action<T> move)
+    {
+        List<T> todo;
+        lock (_pendingLock)
+        {
+            todo = left.ToList();
+        }
+
+        foreach (var entry in todo)
+        {
+            move(entry);
+            lock (_pendingLock)
+            {
+                left.Remove(entry);
+            }
+        }
+    }
+
+    private async Task MoveToNewFilesAsync(PendingMigration m, Book book)
+    {
         var kept = book.Files.Select(f => f.Id).ToHashSet();
         var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
 
@@ -183,14 +236,14 @@ public sealed partial class M4bCombiner
         if (m.EachOnItsOwn)
         {
             var paths = book.Files.Select(f => f.Path).ToList();
-            foreach (var p in m.Played.Where(p => p.FileIndex >= 0 && p.FileIndex < m.Paths.Count))
+            MoveEach(m.Played, p =>
             {
-                var at = paths.IndexOf(m.Paths[p.FileIndex]);
+                var at = p.FileIndex >= 0 && p.FileIndex < m.Paths.Count ? paths.IndexOf(m.Paths[p.FileIndex]) : -1;
                 if (at >= 0 && !m.OldFileIds.Contains(book.Files[at].Id))
                 {
                     WatchSync.PushPlayed(_users, _userData, _books.LiveItem, _logger, p.UserId, book.Files[at], p.PlayCount, p.LastPlayedUtc);
                 }
-            }
+            });
         }
 
         // A file kept as it was (already in the format) is in both lists: its entries stay, and the place set here is
@@ -199,7 +252,7 @@ public sealed partial class M4bCombiner
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
-        foreach (var p in m.Positions)
+        MoveEach(m.Positions, p =>
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
             var file = book.Files[index];
@@ -209,15 +262,12 @@ public sealed partial class M4bCombiner
             _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index), at);
             _store.Remove(p.UserId, gone);
             WatchSync.Push(_users, _userData, _books.LiveItem, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
-        }
+        });
 
         // A book that kept its id (several files, each converted) kept its favourites, and one taken off meanwhile stays off.
         if (book.Id != m.OldBookId)
         {
-            foreach (var userId in m.Favorites)
-            {
-                WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative);
-            }
+            MoveEach(m.Favorites, userId => WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative));
         }
 
         MoveBookmarks(m, book);
@@ -225,6 +275,11 @@ public sealed partial class M4bCombiner
         var key = book.KeyAt(0);
         _store.MoveSettings(null, m.OldBookId, book.Id, key); // everyone's speed and voice boost for the book
         _books.Listening.MoveBook(m.OldBookId, book.Id, key); // and everyone's listening history
+
+        // On disk before the record goes. The record isn't kept for a history that couldn't be saved, as it is for the
+        // places (SavePending): moved again, it would undo later places. It is then saved by its own timer, or lost with a
+        // server that stops before a save works.
+        _books.Listening.Flush();
 
         // Read, moved and saved in one hold of the store's lock: an edit saved meanwhile isn't lost (BookOverrides.Update).
         if (_overrides.Update(book.Key, o =>
@@ -238,6 +293,13 @@ public sealed partial class M4bCombiner
             }) is { } o)
         {
             BookService.ChaptersChanged();
+
+            // What has moved is off the record on file now: a cover's download can take long, and everyone listens on.
+            lock (_pendingLock)
+            {
+                SavePending();
+            }
+
             try
             {
                 await _books.ReapplyAsync(book, o).ConfigureAwait(false);
@@ -247,9 +309,6 @@ public sealed partial class M4bCombiner
                 _logger.LogWarning(ex, "DogEar couldn't put the edits of '{Title}' back on its new files", book.Title);
             }
         }
-
-        _store.Flush();
-        _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
     }
 
     /// <summary>
@@ -285,19 +344,14 @@ public sealed partial class M4bCombiner
     }
 
     // Called under _pendingLock. A write that fails is tried again at the next index rebuild (ApplyPendingAsync) and at
-    // shutdown: a migration applied but still on file would be applied again after a restart.
+    // shutdown: a migration applied but still on file would be applied again after a restart. Everyone's
+    // places go on disk first: until they are, the record on file is the only copy of those moved off it.
     private bool SavePending()
     {
-        if (_pending.Count == 0)
-        {
-            _pendingUnsaved = !_pendingFile.Delete();
-        }
-        else
-        {
-            _pendingUnsaved = !_pendingFile.Write(JsonSerializer.Serialize(_pending));
-        }
-
-        return !_pendingUnsaved;
+        var saved = _store.Flush()
+            && (_pending.Count == 0 ? _pendingFile.Delete() : _pendingFile.Write(JsonSerializer.Serialize(_pending)));
+        _pendingUnsaved = !saved;
+        return saved;
     }
 
     // The book page lists the old files until the rescan (MoveBookmarks): a favourite added or taken off there meanwhile.
@@ -328,21 +382,26 @@ public sealed partial class M4bCombiner
     // new ones (one to three minutes after the commit, live), and a bookmark can be added or deleted there meanwhile. The
     // live list wins, by bookmark id: a recorded one goes to its recorded place in the book, one added since to its place
     // in the old files (OldPlace), and one deleted since stays deleted. A file kept as it was keeps its id, so the list is
-    // read and replaced in one hold of the store's lock. A listener with none left under the old id deleted them all.
+    // read and replaced in one hold of the store's lock. A listener with none left under the old id deleted them all. Once
+    // for a migration: in a book that kept its id, a later run would take what is in the new files for places in the old.
     private void MoveBookmarks(PendingMigration m, Book book)
     {
+        if (m.BookmarksMoved)
+        {
+            return;
+        }
+
         var recorded = m.Bookmarks.GroupBy(b => b.UserId).ToDictionary(g => g.Key, g => g.ToList());
         foreach (var user in _store.UsersWithBookmarks(m.OldBookId))
         {
             var mine = recorded.GetValueOrDefault(user) ?? [];
-            if (mine.Count > 0 && mine.All(r => r.Id.Length == 0))
-            {
-                // A record written before bookmarks had ids can't tell its bookmarks from ones added since, so its list
-                // replaces the listener's, as then, each given an id of its own.
-                _store.MoveBookmarks(user, m.OldBookId, book.Id, _ => mine.Select(r => Placed(book, null, r.BookPositionTicks, r.Note, r.CreatedUtc)));
-                continue;
-            }
 
+            // A record written before bookmarks had ids can't tell its bookmarks from ones added since, so its list
+            // replaces the listener's, as then, each given an id of its own.
+            var withoutIds = mine.Count > 0 && mine.All(r => r.Id.Length == 0);
+            _store.MoveBookmarks(user, m.OldBookId, book.Id, live => withoutIds
+                ? mine.Select(r => Placed(book, null, r.BookPositionTicks, r.Note, r.CreatedUtc))
+                : live.Select(Moved).OfType<Bookmark>());
             Bookmark? Moved(Bookmark b)
             {
                 if (mine.Find(r => r.Id == b.Id) is { } r)
@@ -352,8 +411,11 @@ public sealed partial class M4bCombiner
 
                 return OldPlace(m, book, b) is { } at ? Placed(book, b.Id, at, b.Note, b.CreatedUtc) : null;
             }
+        }
 
-            _store.MoveBookmarks(user, m.OldBookId, book.Id, live => live.Select(Moved).OfType<Bookmark>());
+        lock (_pendingLock)
+        {
+            m.BookmarksMoved = true; // not between SavePending's save of the store and its write of the record
         }
     }
 
@@ -386,6 +448,10 @@ public sealed partial class M4bCombiner
 
     public sealed class PendingMigration
     {
+        /// <summary>Gets or sets a value indicating whether a rebuild is applying it now (under _pendingLock).</summary>
+        [JsonIgnore]
+        public bool Applying { get; set; }
+
         /// <summary>Gets or sets the first of the new files (the only one, in entries written before there could be several).</summary>
         public string NewPath { get; set; } = string.Empty;
 
@@ -423,6 +489,9 @@ public sealed partial class M4bCombiner
         public List<PendingMigration> Replaced { get; set; } = new();
 
         public List<PendingBookmark> Bookmarks { get; set; } = new();
+
+        /// <summary>Gets or sets a value indicating whether the bookmarks have moved, in a migration that isn't finished.</summary>
+        public bool BookmarksMoved { get; set; }
 
         /// <summary>Gets or sets the old files Jellyfin marked played, per user (empty in entries written before they were kept).</summary>
         public List<PendingPlayed> Played { get; set; } = new();

@@ -1485,6 +1485,37 @@ run(async () => {
         w.close();
     }
     {
+        // an hour's listening while Jellyfin's page stays: the button says Resume (asked again after Jellyfin's word of a
+        // change, every 30 s at most), and the buttons stay in place meanwhile
+        const subs = [];
+        const { w, calls, doc, routes } = await setup('#/details?id=detailitem&serverId=s', { __cfg: { OpenLibrariesInBrowser: false },
+            __api: () => ({ subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; } }) });
+        await wait(600);
+        const buttons = () => [...doc.querySelectorAll('.mainDetailButtons .abp-detail-btn')], title = () => (buttons()[0] || {}).title;
+        const asks = () => calls.filter(c => c.path === 'Audiobooks/Resolve/detailitem').length;
+        const changed = () => subs.forEach(s => s.types.includes('UserDataChanged') && s.fn({}, { MessageType: 'UserDataChanged' }));
+        const first = buttons()[0], before = title();
+        routes['Audiobooks/Resolve/detailitem'] = Object.assign({}, multi.Book, { Progress: { IsStarted: true, IsFinished: false, Percent: 40, BookPositionTicks: 6 * MIN, RemainingTicks: 9 * MIN } });
+        for (let i = 0; i < 12; i++) { // Jellyfin's word every 2 s as it plays
+            changed();
+            await wait(2000);
+        }
+        const early = asks();
+        for (let i = 0; i < 6; i++) {
+            changed();
+            await wait(2000);
+        }
+        check('Jellyfin\'s book page left open while the book is heard: Listen becomes Resume, asked once in 30 s', /Listen/.test(before) && /Resume/.test(title())
+            && early === 1 && asks() === 2 && buttons().length === 2 && buttons()[0] === first, { before, after: title(), early, asks: asks(), buttons: buttons().length });
+        delete routes['Audiobooks/Resolve/detailitem'];
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => (/Resolve/.test(url) ? REFUSED() : getJSON(url));
+        changed();
+        await wait(32000);
+        check('... the server not answering then: the buttons stay', buttons().length === 2 && /Resume/.test(title()), { title: title() });
+        w.close();
+    }
+    {
         // with the plugin's pages on, Jellyfin's page of a book is the plugin's: no lookups for buttons
         const { w, calls, doc } = await setup('#/details?id=detailitem&serverId=s');
         await wait(600);
@@ -1876,9 +1907,83 @@ run(async () => {
         w.addEventListener('error', e => errors.push(e.message));
         await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
         const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
-        await waitFor(() => bar() === 'Open the audiobook player', 4000);
+        await waitFor(() => bar() === 'Open the audiobook player' && errors.length > 0, 8000);
         check('... an error on the page as the settings come: the book is still followed, and the error reported', threw && bar() === 'Open the audiobook player' && errors.some(m => /a wrapper failed/.test(m)),
             threw + ' ' + bar() + ' ' + JSON.stringify(errors));
+        w.close();
+    }
+
+    // ---------------- an error in what DogEar does as jellyfin-web makes its player or starts a play stays out of jellyfin-web,
+    // which calls its listeners without a catch
+    {
+        let t = null, refused = null;
+        try {
+            t = await setup('#/home', { __before: refusingListener('playlistitemadd') });
+        } catch (e) {
+            refused = e.message;
+        }
+        const errors = [];
+        if (t) {
+            t.w.addEventListener('error', e => errors.push(e.message));
+            await addAudio(t.w, multiFiles[0].ItemId, 10);
+            await waitFor(() => /audiobook player/.test(t.doc.querySelector('.nowPlayingBarInfoContainer').title), 1500);
+        }
+        const between = t && (t.player._callbacks || {}).unpause;
+        check('one of DogEar\'s listeners refused as its player is made: the player is made, the others set', refused === null && !!between && between.length > 0
+            && /audiobook player/.test(t.doc.querySelector('.nowPlayingBarInfoContainer').title), { refused, unpause: between && between.length });
+        if (t) {
+            t.w.close();
+        }
+    }
+    {
+        // the start a Stop had dropped, landing all the same (the book's end, above): stopping it fails
+        const { w, doc, pm, pmOptions, calls } = await setup('#/home');
+        const errors = [];
+        w.addEventListener('error', e => errors.push(e.message));
+        const a = await addAudio(w, multiFiles[2].ItemId, 4 * 60 + 50);
+        await wait(1300);
+        await openQueue(w);
+        pmOptions.delay = 400;
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
+        await waitFor(() => pm.streamInfos.length === 1 && calls.some(c => c.path === 'Audiobooks/Books/book2/Play'));
+        await wait(50);
+        w.__t.media.finish(a);
+        await turns();
+        let after = 0, threw = 0;
+        w.Events.on(pm, 'playbackstart', () => { after++; });
+        const now = w.performance.now;
+        w.performance.now = function () {
+            if (!threw && /stopDropped/.test(new Error().stack)) {
+                threw++;
+                throw new Error('a wrapper failed');
+            }
+            return now.apply(w.performance, arguments);
+        };
+        await waitFor(() => threw && after, 2000);
+        await wait(50);
+        check('an error as a play starts: jellyfin-web\'s other listeners still hear the start, and it is reported', threw === 1 && after === 1
+            && errors.some(m => /a wrapper failed/.test(m)), { threw, after, errors });
+        w.close();
+    }
+
+    {
+        // Pause pressed (the player says so), DogEar's look at it failing
+        const { w, hub, player } = await setup('#/home');
+        await addAudio(w, multiFiles[0].ItemId, 10);
+        await wait(1300);
+        const errors = [], element = hub.element;
+        w.addEventListener('error', e => errors.push(e.message));
+        let after = 0, threw = 0, thrown = null;
+        w.Events.on(player, 'pause', () => { after++; });
+        hub.element = () => { threw++; hub.element = element; throw new Error('a wrapper failed'); };
+        try {
+            w.Events.trigger(player, 'pause');
+        } catch (e) {
+            thrown = e.message;
+        }
+        await wait(50);
+        check('an error as the player says it is paused: the player\'s other listeners still hear it, and it is reported', threw === 1 && thrown === null && after === 1
+            && errors.some(m => /a wrapper failed/.test(m)), { threw, thrown, after, errors });
         w.close();
     }
 
@@ -3517,6 +3622,15 @@ run(async () => {
         const during = groups();
         b.querySelector('[data-act="' + act + '"]').click();
         await wait(30);
+        const shown = groups();
+        if (how === 'search') { // the first group shown, by hand, then the page drawn again: both kept while it lasts
+            b.querySelector('.abp-group-title').click();
+            const flipped = groups();
+            await narrow(true);
+            check(`${collapse ? 'Collapse' : 'Expand'} all under a search, then a group's title: shown at once, and kept as the page is drawn again`,
+                shown === 'Brandon Sanderson:' + (collapse ? 'shut' : 'open') && flipped === 'Brandon Sanderson:' + (collapse ? 'open' : 'shut') && groups() === flipped, { shown, flipped, after: groups() });
+            b.querySelector('.abp-group-title').click();
+        }
         await narrow(false);
         const want = 'Andy Weir:shut,Brandon Sanderson:' + (collapse ? 'shut' : 'open');
         check(`${collapse ? 'Collapse' : 'Expand'} all under a ${how}: the groups shown take it, the one hidden keeps its state`, /^Brandon Sanderson:[a-z]+$/.test(during) && groups() === want,
@@ -3916,6 +4030,31 @@ run(async () => {
         }
         const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
         check('Delete originals refused while a change runs (503): the toast says DogEar\'s reason', !!button && toasts.includes(running), toasts);
+        w.close();
+    }
+    {
+        // Deleted, and the files' new state not to be had: the button goes all the same. And a choice picked keeps the
+        // focus without scrolling the dialog.
+        const { w, doc } = await setup('#/home', {
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': { State: 'none', FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 3, OriginalBytes: 1 << 30 },
+            'Audiobooks/Books': [multi.Book]
+        });
+        await wait(900);
+        const { box } = await openCombineScreen(doc, 'book2');
+        const focus = w.HTMLElement.prototype.focus, focused = [];
+        w.HTMLElement.prototype.focus = function (o) { focused.push([this.getAttribute('data-format'), !!(o && o.preventScroll)].join()); return focus.apply(this, arguments); };
+        box.querySelector('.abp-choice[data-format="opus"]').click();
+        w.HTMLElement.prototype.focus = focus;
+        check('combine: a choice picked keeps the focus, the dialog not scrolled', focused.join(' ') === 'opus,true', focused.join(' '));
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => (/\/Combine$/.test(url) ? REFUSED() : getJSON(url));
+        const button = () => box.querySelector('[data-act="delete-originals"]'), had = !!button();
+        button().click();
+        await wait(50);
+        doc.querySelector('.abp-confirm [data-id="ok"]').click();
+        await wait(300);
+        check('Original files deleted, the dialog\'s refresh failing: no longer offered', had && !button() && !!combineButton(box), box.textContent.slice(0, 200));
         w.close();
     }
     {
@@ -6136,7 +6275,8 @@ run(async () => {
         pm.setPlaybackRate(1.75);
         await wait(300);
         check('Jellyfin\'s speed menu: plays at the speed picked there', a.playbackRate === 1.75, String(a.playbackRate));
-        check('Jellyfin\'s speed menu: saved as the book\'s speed (not the default)', settingsPosts(calls).join() === '{"Speed":1.75}', settingsPosts(calls).join());
+        check('Jellyfin\'s speed menu: saved as the book\'s speed, and as the default for books with none, as DogEar\'s own menu does',
+            settingsPosts(calls).join() === '{"Speed":1.75,"DefaultSpeed":1.75}', settingsPosts(calls).join());
         await openQueue(w);
         const label = doc.querySelector('.abp-player .abp-speed-label').textContent;
         check('Jellyfin\'s speed menu: DogEar\'s player shows it', /1\.75/.test(label), label);
@@ -6958,6 +7098,31 @@ run(async () => {
         await waitFor(() => !!hub.item() && hub.item().Id === credB, 4000);
         check('...tried again 10 s after it failed, and on to chapter 1 once Play answers', before === 1 && asked() === 2 && failed() === 1 && !!hub.item() && hub.item().Id === credB,
             { before, asked: asked(), toasts: failed(), item: hub.item() && hub.item().Id });
+        w.close();
+    }
+
+    // ---------------- a start whose request fails once the listener has gone on to another: no word of it (the newer one
+    // plays), where one nothing replaced says so
+    for (const replaced of [true, false]) {
+        const toasts = [];
+        let refuse;
+        const { w, doc, calls, hub, pm } = await setup('#/list?parentId=abc00000000000000000000000000001', {
+            __deps: { toast: text => toasts.push(text) },
+            __play: plan => (plan.BookId === 'book1' ? new Promise((r, reject) => { refuse = reject; }) : plan)
+        });
+        const playCard = id => doc.querySelector(`.abp-browser .abp-card[data-book="${id}"] [data-card-act="play"]`).click();
+        await waitFor(() => !!doc.querySelector('.abp-browser .abp-card'));
+        playCard('book1');
+        await waitFor(() => !!refuse);
+        if (replaced) {
+            playCard('book2');
+            await waitFor(() => !!hub.item());
+        }
+        refuse(new TypeError('Failed to fetch'));
+        await wait(300);
+        const said = toasts.filter(x => /Could not start playback/.test(x)).length;
+        check(replaced ? 'a start replaced by a newer one, its request then failing: no word of it' : '... with nothing newer: told',
+            posted(calls, 'Audiobooks/Books/book1/Play').length === 1 && said === (replaced ? 0 : 1) && pm.streamInfos.length === (replaced ? 1 : 0), { said, plays: pm.streamInfos.length });
         w.close();
     }
 
@@ -8738,6 +8903,101 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- Favorite, then Mark played, on a book of a series: "More from" the series shows the newer answer,
+    // whichever comes last
+    {
+        const PAGE = 'fedc0000000000000000000000000003', other = Object.assign({}, multi.Book, { Id: 'book9', Title: 'The Well of Ascension', SeriesIndex: 2 });
+        const { w, doc, calls } = await setup('#/home', { ['Audiobooks/Locate/' + PAGE]: { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' } });
+        const getJSON = w.ApiClient.getJSON;
+        let asked = 0;
+        w.ApiClient.getJSON = url => {
+            const u = new URL(url);
+            if (u.pathname !== '/Audiobooks/Books' || !u.searchParams.get('series')) {
+                return getJSON(url);
+            }
+            const n = ++asked; // the page's own, Favorite's (its answer 1.5 s on), Mark played's
+            return wait(n === 2 ? 1500 : 50).then(() => [multi.Book, Object.assign({}, other, { Title: other.Title + ' ' + n })]);
+        };
+        await wait(500);
+        w.location.hash = '#/details?id=' + PAGE + '&serverId=srv1';
+        const row = () => (doc.querySelector('.abp-book .abp-series-row') || {}).textContent || '';
+        await waitFor(() => /Ascension 1/.test(row()));
+        doc.querySelector('.abp-book [data-act="favorite"]').click();
+        await waitFor(() => asked === 2);
+        doc.querySelector('.abp-book [data-act="played"]').click();
+        await waitFor(() => /Ascension 3/.test(row()));
+        const newer = row();
+        await wait(2000);
+        check('the series row on a book\'s page: an older answer coming last isn\'t drawn over the newer one', asked === 3 && /Ascension 3/.test(newer) && /Ascension 3/.test(row()),
+            { asked, newer, last: row(), favorite: calls.some(c => c.type === 'FAVORITE') });
+        w.close();
+    }
+
+    // ---------------- the player page follows a change of Jellyfin's layout, and its favourite buttons say what they do
+    {
+        const { w, doc, routes } = await setup('#/home');
+        const book = routes['Audiobooks/Books/book1'] = JSON.parse(JSON.stringify(single));
+        w.ApiClient.updateFavoriteStatus = (uid, id, fav) => { book.Book.IsFavorite = fav; return Promise.resolve({ IsFavorite: fav }); };
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await openQueue(w);
+        const favs = () => [...doc.querySelectorAll('.abp-player [data-act="favorite"]')].map(x => x.title).join();
+        const before = favs();
+        doc.querySelector('.abp-player [data-act="favorite"]').click();
+        await wait(1300);
+        check('the player\'s favourite buttons: Remove from favorites once it is one', before === 'Add to favorites,Add to favorites' && favs() === 'Remove from favorites,Remove from favorites', before + ' / ' + favs());
+        const mobile = () => !!doc.querySelector('.abp-player .btnTogglePlaylist');
+        const desk = mobile(), height = () => doc.querySelector('.abp-player').style.height;
+        w.document.documentElement.className = 'layout-mobile';
+        playTo(w, a, 62);
+        await wait(1300);
+        const phone = mobile();
+        w.document.documentElement.className = 'layout-desktop';
+        playTo(w, a, 64);
+        await wait(1300);
+        check('the player page: drawn for the layout picked, as it plays on', !desk && phone && !mobile() && favs() === 'Remove from favorites,Remove from favorites' && !height(), { desk, phone, back: mobile(), favs: favs(), height: height() });
+        w.close();
+    }
+
+    // ---------------- the player's menu open as the next book starts: Add chapter here isn't that book's
+    {
+        const toasts = [];
+        const { w, doc, calls } = await setup('#/home', { __cfg: { IsAdmin: true }, __deps: { toast: text => toasts.push(text) } });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await openQueue(w);
+        const errors = [];
+        w.addEventListener('error', e => errors.push(e.message));
+        doc.querySelector('.abp-player [data-act="more"]').click();
+        await wait(50);
+        await addAudio(w, multiFiles[0].ItemId, 30);
+        await waitFor(() => /The Final Empire/.test(doc.querySelector('.abp-player .abp-title').textContent));
+        await pick(doc, 'chapter');
+        check('Add chapter here picked once another book plays: none added to that one, and told', !doc.querySelector('.abp-prompt, .abp-form, .formDialog') && toasts.includes('This book is no longer playing')
+            && !posted(calls, 'Audiobooks/Books/book2/Chapters').length && !errors.length, { toasts, errors });
+        w.close();
+    }
+
+    // ---------------- a book's page as the book stops, and plays again in the same chapter: the equalizer goes and comes
+    {
+        const { w, doc, pm } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        const eq = () => !!doc.querySelector('.abp-book .abp-chapters .abp-eq');
+        await waitFor(eq);
+        const playing = eq();
+        const ajax = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => (/Books\/book1$/.test(new URL(url).pathname) ? new Promise(() => {}) : ajax(url)); // no fresh details meanwhile
+        await pm.stop();
+        await wait(300);
+        const stopped = eq();
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        check('a book\'s page: no equalizer once the book stops, and one again as it plays on in the same chapter', playing && !stopped && eq(), { playing, stopped, again: eq() });
+        w.close();
+    }
+
     // ---------------- a pause changes only the playing chapter's indicator
     {
         const { w, doc } = await setup('#/home');
@@ -8965,6 +9225,26 @@ run(async () => {
         await wait(300);
         await openQueue(w);
         check('...the server answers again: that book is picked up while it plays', /The Final Empire/.test(shown()) && bar.title === 'Open the audiobook player', shown().slice(0, 60));
+        w.close();
+    }
+
+    // ---------------- an error in what DogEar does as a book stops stays out of jellyfin-web's stop, and is in DogEar's own
+    // diagnostics (here, the report of a start refused next)
+    {
+        const { w, doc, hub, pm, calls } = await setup('#/home', { __play: plan => Object.assign(plan, { Error: 'busy' }) });
+        await addAudio(w, multiFiles[1].ItemId, 10);
+        await wait(1300);
+        const setGain = hub.setGain, heard = [];
+        let threw = 0;
+        w.Events.on(pm, 'playbackstop', () => { heard.push('stop'); });
+        hub.setGain = () => { threw++; hub.setGain = setGain; throw new Error('a wrapper failed'); };
+        await pm.stop();
+        await wait(200);
+        await playFromLibrary(doc, 'book2');
+        await waitFor(() => calls.some(c => c.path === 'Audiobooks/Diagnostics'));
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        check('an error as a book stops: jellyfin-web goes on with the stop, and the error is in the diagnostics', threw === 1 && heard.length === 1 && pm.getCurrentPlayer() === null
+            && !!report && /playbackstop.*a wrapper failed/.test(JSON.stringify(report.body.Events)), { threw, heard, report: report && report.body.Events.slice(-6) });
         w.close();
     }
 

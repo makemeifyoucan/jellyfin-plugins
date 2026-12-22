@@ -1186,7 +1186,75 @@ run(async () => {
         check('cut short again: the next file plays', last(t.pm.streamInfos).item === B);
         done(t, 'cut short');
     }
+    {
+        // A short file (its opening, its credits): two minutes short is more than the whole of it, so a fifth counts.
+        const A = book('a1', 1.5), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 9.5);
+        t.media.finish(el);
+        check('cut short (a 90 s file, at 0:10): not an end, retried from there', t.rec.ended.length === 0 && t.pm.errors.length === 1
+            && t.pm.errors[0].retried === true && t.pm.errors[0].ticks === 10 * S, { ended: t.rec.ended, errors: t.pm.errors });
+        await turns();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 64.5);
+        t.media.finish(el);
+        check('end (a 90 s file, 15 s short): the whole file', t.rec.ended.length === 1 && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 90 * S, t.rec.ended);
+        done(t, 'cut short, a short file');
+    }
+    {
+        // A last file measured too long (a VBR MP3, 5:00 measured as 6:30): a transcode ends twice at the same place,
+        // and the book is over, as on the server.
+        const A = book('a1', 6.5);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 299.5);
+        t.media.finish(el);
+        check('end (measured 90 s too long): retried once', t.rec.ended.length === 0 && t.pm.errors.length === 1, t.rec.ended);
+        await turns();
+        t.media.advance(el, 0.5);
+        t.media.finish(el);
+        check('end (measured 90 s too long): there again, the whole file', t.rec.ended.length === 1 && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 390 * S, t.rec.ended);
+        done(t, 'measured too long');
+    }
+    {
+        // A transcode really cut twice near a last file's end, its retry playing 8 s between: not the end.
+        const A = book('a1', 5);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 199.5);
+        t.media.finish(el);
+        await turns();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 7.5);
+        t.media.finish(el);
+        check('cut short twice, 8 s apart: the place kept, not the whole file', t.rec.ended.length === 1 && t.rec.ended[0].full === false && t.rec.ended[0].ticks === 208 * S, t.rec.ended);
+        done(t, 'cut short twice');
+    }
     // ---------------------------------------------------------------- stop
+    {
+        // jellyfin-web's cancelPlayback destroys the player with no stop first (`playbackmanager.js` 12.4 lines 2419-2428):
+        // the progress it goes on reporting says where the book was.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        t.media.advance(t.el(), 5);
+        t.player.destroy();
+        check('destroyed while playing: its place stays where it was', t.player.currentTime() === 605000, t.player.currentTime());
+        await turns();
+        check('destroyed while playing: ...and once the element is empty', t.player.currentTime() === 605000 && t.hub.item() === null, t.player.currentTime());
+        done(t, 'destroyed while playing');
+    }
     {
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B } });
@@ -1446,8 +1514,7 @@ run(async () => {
         done(t, 'rewind direct');
     }
     {
-        // Paused before the element knows the file's length: its own seek to the start, once it does, is no seek of the
-        // listener's, so the pause still counts.
+        // Paused as the file loads: nothing was heard, and the server's plan has stepped the start back already.
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A }, durationOf: (url, id) => (id === 'a1' && isStatic(url) ? null : undefined) });
         t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
@@ -1461,8 +1528,93 @@ run(async () => {
         t.clock(120000);
         t.player.unpause();
         await turns();
-        check('rewind (paused before the start): the pause still counts', JSON.stringify(t.rec.rewindAsked) === '[120000]' && el.currentTime === 590, { asked: t.rec.rewindAsked, t: el.currentTime });
+        check('rewind (paused before the start): Play starts where asked, no rewind from a place never heard', t.rec.rewindAsked.length === 0
+            && el.currentTime === 600 && el.paused === false, { asked: t.rec.rewindAsked, t: el.currentTime });
+        t.pm.pause();
+        await turns();
+        t.clock(120000);
+        t.pm.unpause();
+        await turns();
+        check('rewind (paused before the start): a pause once it has played counts', JSON.stringify(t.rec.rewindAsked) === '[120000]' && el.currentTime === 590, { asked: t.rec.rewindAsked, t: el.currentTime });
         done(t, 'rewind paused before the start');
+    }
+    {
+        // ... the file's first stream refused before it played, and jellyfin-web's retry the one paused as it loads.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, durationOf: () => null });
+        t.media.playRejects = url => (isStatic(url) ? 'NotSupportedError' : null);
+        t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el(), retried = t.pm.streamInfos.length === 2 && last(t.pm.streamInfos).playMethod === 'Transcode';
+        t.player.pause();
+        await turns();
+        t.media.metadata(el, Infinity);
+        await turns();
+        t.clock(120000);
+        t.player.unpause();
+        await turns();
+        check('rewind (paused as the first stream\'s retry loads): none, nothing heard yet', retried && el.paused === false && t.rec.rewindAsked.length === 0, { retried, asked: t.rec.rewindAsked });
+        done(t, 'rewind paused in a retry');
+    }
+    {
+        // Paused, its stream fails and jellyfin-web sets another, a direct one this time: the element's own seek to the
+        // start is no seek of the listener's, so the break since the pause still counts.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => (A.SupportsTranscoding === false ? 'DirectPlay' : 'Transcode') } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.pm.pause();
+        await turns();
+        t.clock(60000);
+        A.SupportsTranscoding = false; // the server's answer from now on
+        t.media.fail(el, 2);
+        await turns();
+        const change = last(t.pm.streamInfos), at = t.hub.position();
+        t.clock(60000);
+        t.pm.unpause();
+        await turns();
+        check('rewind (a new direct stream while paused): the break counts from the pause', t.pm.streamInfos.length === 2 && change.playMethod === 'DirectPlay'
+            && near(at, 10 * MIN + 0.5 * S) && JSON.stringify(t.rec.rewindAsked) === '[120000]' && near(t.hub.position(), at - 10 * S),
+        { asked: t.rec.rewindAsked, method: change.playMethod, at: at / S, now: t.hub.position() / S });
+        done(t, 'rewind direct stream while paused');
+    }
+    {
+        // A failure in DogEar's own answers stays out of the player: Play is still told, the speed still set.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        t.hub.rewindSeconds = () => { throw new Error('rewind broke'); };
+        t.hub.rateChosen = () => { throw new Error('rate broke'); };
+        t.pm.pause();
+        await turns();
+        t.clock(120000);
+        t.pm.unpause();
+        await turns();
+        check('a failing hub.rewindSeconds: plays on, and Play is told to jellyfin-web', t.el().paused === false && t.hub.position() === 10 * MIN
+            && lastProgress(t).event === 'unpause' && lastProgress(t).IsPaused === false, lastProgress(t));
+        let threw = null;
+        try {
+            t.player.setPlaybackRate(1.5);
+        } catch (e) {
+            threw = e.message;
+        }
+        await turns();
+        check('a failing hub.rateChosen: the speed set, nothing thrown into jellyfin-web', threw === null && t.el().playbackRate === 1.5, threw);
+        t.hub.ready = () => { throw new Error('ready broke'); };
+        t.hub.player = threw = null; // made once a page: as if not yet
+        try {
+            void new t.Player(t.deps);
+        } catch (e) {
+            threw = e.message;
+        }
+        await turns();
+        check('a failing hub.ready: the player is made all the same', threw === null, threw);
+        const broke = ['rewind', 'rate', 'ready'].filter(n => t.errors.some(e => e.includes(n + ' broke')));
+        check('...each failure told to the console', broke.length === 3 && t.errors.length === 3, t.errors.map(e => e.slice(0, 60)));
+        t.close();
     }
     {
         const A = book('a1', 30);
@@ -1933,6 +2085,151 @@ run(async () => {
         check('sleep: hub.wake() wakes it (DogEar\'s Play, while the tap counts)', t.hub.wake('play pressed') === true && ctx.state === 'running');
         done(t, 'sleep');
     }
+    // A book playing through its sound path for a minute.
+    const playingRouted = async () => {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.hub.boost(true, true);
+        t.clock(60000);
+        return { t, ctx: t.audio.contexts[0] };
+    };
+    // The sound path's context taken by the system, `times` times, one each `ms`.
+    const takenAgain = async (t, ctx, times, ms) => {
+        for (let i = 0; i < times; i++) {
+            t.audio.sleep(ctx);
+            await turns();
+            t.clock(ms);
+            await turns();
+        }
+    };
+    // Woken by a fresh pair's first wake, and taken again: the rest after that pair is 20 s.
+    const nextRestIs20s = async (t, ctx, name) => {
+        const woken = ctx.state;
+        await takenAgain(t, ctx, 2, 4000);
+        t.audio.sleep(ctx);
+        t.clock(11000);
+        await turns();
+        const resting = ctx.state;
+        t.clock(9000);
+        await turns();
+        check(name, woken === 'running' && resting === 'suspended' && ctx.state === 'running', { woken, resting, now: ctx.state });
+    };
+    {
+        // A context that wakes each time and is taken again (another app holds the audio).
+        const { t, ctx } = await playingRouted();
+        const r0 = t.audio.resumes;
+        await takenAgain(t, ctx, 8, 3000);
+        check('sleep: a context taken again after each wake: two wakes, then a fresh pair 10 s after the last', t.audio.resumes === r0 + 4, t.audio.resumes - r0);
+        await takenAgain(t, ctx, 32, 3000);
+        // In those 2 minutes: at 0, 3, 13, 16, 36, 39, 79 and 82 s.
+        check('sleep: ...then after 20 s, 40 s: a long call isn\'t fought over', t.audio.resumes === r0 + 8, t.audio.resumes - r0);
+        // Minutes of quiet, and three short sounds: the rest is 10 s again, not a minute.
+        t.w.document.dispatchEvent(new t.w.Event('visibilitychange'));
+        await turns();
+        t.clock(300000);
+        await takenAgain(t, ctx, 3, 4000);
+        const quiet = ctx.state;
+        t.clock(3000);
+        await turns();
+        check('sleep: ...and from 10 s again after minutes of quiet', quiet === 'suspended' && ctx.state === 'running', { quiet, now: ctx.state });
+        done(t, 'sleep taken again and again');
+    }
+    {
+        // Three short sounds of another app, 4 s apart, the phone locked: woken after the third too.
+        const { t, ctx } = await playingRouted();
+        await takenAgain(t, ctx, 3, 4000);
+        const third = ctx.state;
+        click(t.w); // the next tap wakes it before then
+        await turns();
+        const tapped = ctx.state;
+        t.audio.sleep(ctx);
+        await turns();
+        t.clock(10000);
+        await turns();
+        check('sleep: taken three times in 10 s: the next tap wakes it, or else 10 s after the last wake', third === 'suspended' && tapped === 'running' && ctx.state === 'running', { third, tapped, now: ctx.state });
+        t.clock(11000);
+        t.audio.sleep(ctx);
+        await turns();
+        check('sleep: ...and awake for a while, it is woken again at once', ctx.state === 'running');
+        done(t, 'sleep taken again');
+    }
+    {
+        // A long call, the phone's timers 12 s late: the rests grow all the same.
+        const { t, ctx } = await playingRouted();
+        const now = t.w.Date.now;
+        let late = 0;
+        t.w.Date.now = () => now.call(t.w.Date) + late;
+        await takenAgain(t, ctx, 3, 4000); // both wakes spent, the last one 8 s ago
+        late = 12000;
+        t.clock(6000);
+        await turns();
+        await nextRestIs20s(t, ctx, 'sleep: taken again and again, its timers late: the second rest is 20 s');
+        t.w.Date.now = now;
+        done(t, 'sleep taken again late');
+    }
+    {
+        // A long call: a tap late in a rest, which Android refuses, begins the rest again.
+        const { t, ctx } = await playingRouted();
+        await takenAgain(t, ctx, 3, 4000); // both wakes spent, the last one 8 s ago
+        t.audio.resumeRefused = true;
+        click(t.w);
+        await turns();
+        t.audio.resumeRefused = false;
+        const r0 = t.audio.resumes;
+        t.clock(9000);
+        await turns();
+        const resting = t.audio.resumes - r0;
+        t.clock(1000);
+        await turns();
+        check('sleep: a refused tap in a rest begins it again: no wake for 10 s, then one', resting === 0 && t.audio.resumes === r0 + 1 && ctx.state === 'running', { resting, after: t.audio.resumes - r0 });
+        done(t, 'sleep tap in a rest');
+    }
+    {
+        // A long call, the phone asleep: its word that the last wake took, and that the call took the sound path again,
+        // comes 12 s later. The next rest is longer all the same.
+        const { t, ctx } = await playingRouted();
+        const now = t.w.Date.now;
+        let late = 0;
+        t.w.Date.now = () => now.call(t.w.Date) + late;
+        await takenAgain(t, ctx, 1, 4000);
+        const heard = ctx.listeners;
+        const tell = () => heard.forEach(fn => fn.call(ctx, { type: 'statechange' }));
+        ctx.listeners = [];
+        t.audio.sleep(ctx);
+        tell(); // the second wake, unheard
+        await turns();
+        t.audio.sleep(ctx);
+        ctx.listeners = heard;
+        late = 12000;
+        tell();
+        tell();
+        await turns();
+        t.clock(1);
+        await turns();
+        await nextRestIs20s(t, ctx, 'sleep: taken again, the word of it late: the next rest is 20 s');
+        t.w.Date.now = now;
+        done(t, 'sleep word late');
+    }
+    {
+        // The boost turned on in a context the browser won't run: no unhandled rejection.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.hub.boost(true, true);
+        t.hub.boost(false, true);
+        const ctx = t.audio.contexts[0];
+        ctx.resume = () => t.w.Promise.reject(new Error('resume refused'));
+        t.player.pause();
+        await turns();
+        t.audio.sleep(ctx);
+        const on = t.hub.boost(true, true);
+        await turns();
+        check('boost: on, its resume refused', on === true && t.hub.boostOn() === true); // an unhandled rejection is a FAIL of its own (tools/checks.js)
+        done(t, 'boost resume refused');
+    }
     {
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A } });
@@ -2022,6 +2319,25 @@ run(async () => {
         t.clock(9000);
         check('asleep start, play() pending: told it stayed asleep once the wakes are spent', starts.slice(1).join() === 'b2 asleep', starts);
         done(t, 'asleep start pending');
+    }
+    {
+        // Timers that run late (a phone asleep): still two wakes, then DogEar is told.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        const starts = await callWhilePaused(t, A);
+        await t.pm.play({ items: [B] });
+        await turns();
+        const r0 = t.audio.resumes, now = t.w.Date.now;
+        let late = 0;
+        t.w.Date.now = () => now.call(t.w.Date) + late;
+        for (let i = 0; i < 6; i++) {
+            late += 12000;
+            t.clock(3000);
+            await turns();
+        }
+        check('asleep start, its timers 12 s late: told it stayed asleep, after two more wakes', starts.slice(1).join() === 'b2 started,b2 asleep' && t.audio.resumes === r0 + 2, { starts, wakes: t.audio.resumes - r0 });
+        t.w.Date.now = now;
+        done(t, 'asleep start late');
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: the Android app's audio output
@@ -2315,6 +2631,21 @@ run(async () => {
         check('leftover: ...and the next book plays, its player change announced (the bar comes back)', t.hub.item() === B
             && t.el().paused === false && t.pm.getCurrentPlayer() === t.player && changes.length === 2 && JSON.stringify(changes[1]) === JSON.stringify(['dogear', null, null]), changes);
         done(t, 'leftover refused video');
+    }
+    {
+        // ... with a 'playerchange' listener that throws: 'playbackcancelled' still reaches the listeners after this
+        // player's, as jellyfin-web's trigger has no catch (`utils/events.ts` 12.4 line 41).
+        const A = book('a1', 30), V = Object.assign(video('v1'), { refused: true });
+        const t = await setup({ items: { a1: A }, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        let threw = 0, cancelled = 0;
+        t.deps.events.on(t.pm, 'playerchange', () => { threw++; throw new Error('listener broke'); });
+        t.deps.events.on(t.pm, 'playbackcancelled', () => { cancelled++; });
+        await t.pm.play({ items: [V] });
+        await turns();
+        check('leftover: a listener that throws on that player change keeps no other from the cancelled play', threw === 1 && cancelled === 1, { threw, cancelled });
+        done(t, 'leftover refused video, a listener throws');
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a stop between two items
