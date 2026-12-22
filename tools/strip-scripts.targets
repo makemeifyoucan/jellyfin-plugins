@@ -1,28 +1,31 @@
 <Project>
-  <!-- A device script marked Strip="true" (<EmbeddedResource Include="Web\x.js" Strip="true" />) is embedded as
-       tools/strip.js leaves it: without the /* */ block it opens with, its whole-line // comments, its blank lines and
-       the white space around each line (tools/check-served.js holds every plugin's scripts to that rule). Nothing else
-       is touched: an unmarked resource is embedded as it is. Imported by the root Directory.Build.targets, so every
-       build strips, build.sh's or a plain dotnet build; one that has to strip needs Node.js, and fails without it
-       (MSB3073; on Linux, the node command's exit code 127) rather than embed a script with its comments.
+  <!-- Every script a plugin's project embeds (<EmbeddedResource Include="Web\x.js" />) is embedded as tools/strip.js
+       leaves it: without the /* */ block it opens with, its whole-line // comments, its blank lines and the white space
+       around each line (tools/check-served.js holds every plugin's scripts to that rule). Nothing else is touched: any
+       other resource is embedded as it is, and so is a script in a project that isn't a plugin's
+       (_JellyfinPluginProject). Imported by the root Directory.Build.targets, which sets that, so every build strips,
+       build.sh's or a plain dotnet build; one that has to strip needs Node.js, and fails without it (MSB3073; on Linux,
+       the node command's exit code 127) rather than embed a script with its comments.
 
        After the SDK's CreateManifestResourceNames has named each resource (ManifestResourceName and LogicalName),
-       _ScriptsToStrip lists the marked scripts, each with its stripped file: $(IntermediateOutputPath)stripped/<its
-       manifest name>. It stops the build when a marked resource isn't a .js file in the project's folder
-       (tools/check-served.js checks no other; strip.js then refuses, one script at a time, the rest it doesn't check:
-       README says where a marked script belongs) or when two share a manifest name, which the compiler doesn't forbid (a language's copy, x.de.js, is named as x.js is, and LogicalName may
-       differ): their stripped file would be one. _StripScripts writes the files, again only when a marked script,
-       strip.js, this file or the project file changes. _StrippedScripts then swaps each marked item for its stripped
-       file, keeping every metadata value (a CopyToOutputDirectory too, which then copies the stripped file), so the DLL
-       holds it under its usual name (last in its list of resources); _GenerateCompileInputs passes the swapped items to
-       the compiler, which takes the stripped files as inputs. -->
-  <Target Name="_ScriptsToStrip" AfterTargets="CreateManifestResourceNames">
+       _ScriptsToStrip lists the scripts, each with its stripped file: $(IntermediateOutputPath)stripped/<its manifest
+       name>. It stops the build when a script isn't a .js file in the project's folder (tools/check-served.js checks no
+       other; strip.js then refuses, one script at a time, the rest it doesn't check: README says where a script
+       belongs) or when two share a manifest name, which the compiler doesn't forbid (a language's copy, x.de.js, is
+       named as x.js is, and LogicalName may differ): their stripped file would be one. _StripScripts writes the files,
+       again only when a script, strip.js, this file or the project file changes. _StrippedScripts then swaps each
+       script for its stripped file, keeping every metadata value (a CopyToOutputDirectory too, which then copies the
+       stripped file), so the DLL holds it under its usual name (last in its list of resources);
+       _GenerateCompileInputs passes the swapped items to the compiler, which takes the stripped files as inputs. -->
+  <Target Name="_ScriptsToStrip" AfterTargets="CreateManifestResourceNames"
+          Condition="'$(_JellyfinPluginProject)' == 'true'">
     <PropertyGroup>
       <_StrippedDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'stripped'))</_StrippedDir>
     </PropertyGroup>
     <ItemGroup>
-      <_ScriptToStrip Include="@(EmbeddedResource->WithMetadataValue('Strip', 'true'))"
-                      Stripped="$(_StrippedDir)%(ManifestResourceName)" />
+      <!-- Ignoring case, so x.JS is one too, which the next item refuses. -->
+      <_ScriptToStrip Include="@(EmbeddedResource)" Condition="'%(EmbeddedResource.Extension)' == '.js'"
+                      Stripped="$(_StrippedDir)%(EmbeddedResource.ManifestResourceName)" />
       <!-- What tools/check-served.js doesn't check: a name not ending in .js (case and all), or a file outside the
            project's folder (compared by ordinal: by culture, a folder named as the project's and a zero-width space
            would count as in it). One condition, so the items batch by FullPath: by Extension alone, x.JS would batch
@@ -32,9 +35,9 @@
       <_StripShared Include="%(_ScriptToStrip.ManifestResourceName)" Condition="'@(_ScriptToStrip->Count())' &gt; 1" />
     </ItemGroup>
     <Error Condition="'@(_StripUnchecked)' != ''"
-           Text="Strip=&quot;true&quot; marks @(_StripUnchecked, ', '), which isn't a .js file in the project's folder: only those are stripped, as tools/check-served.js checks no other" />
+           Text="The project embeds @(_StripUnchecked, ', '), which isn't a .js file in the project's folder: every script a plugin embeds is stripped, and tools/check-served.js checks no other" />
     <Error Condition="'@(_StripShared)' != ''"
-           Text="Strip=&quot;true&quot; marks more than one resource named @(_StripShared, ', ') (names compared ignoring case): their stripped file would be one" />
+           Text="The project embeds more than one script named @(_StripShared, ', ') (names compared ignoring case): their stripped file would be one" />
   </Target>
   <Target Name="_StripScripts" AfterTargets="_ScriptsToStrip" Condition="'@(_ScriptToStrip)' != ''"
           Inputs="@(_ScriptToStrip);$(MSBuildThisFileDirectory)strip.js;$(MSBuildThisFileFullPath);$(MSBuildProjectFullPath)"
@@ -47,11 +50,10 @@
     <Exec StandardOutputImportance="low" WorkingDirectory="$(MSBuildThisFileDirectory)" Command="node strip.js"
           EnvironmentVariables="NODE_NO_WARNINGS=1;STRIP_IN=%(_ScriptToStrip.FullPath);STRIP_OUT=%(_ScriptToStrip.Stripped)" />
   </Target>
-  <!-- Runs even when _StripScripts is up to date and skipped. The marked items go by their mark, not by their file: an
-       unmarked item of the same file stays. -->
+  <!-- Runs even when _StripScripts is up to date and skipped. -->
   <Target Name="_StrippedScripts" AfterTargets="_StripScripts" Condition="'@(_ScriptToStrip)' != ''">
     <ItemGroup>
-      <EmbeddedResource Remove="@(_ScriptToStrip)" MatchOnMetadata="Strip" MatchOnMetadataOptions="CaseInsensitive" />
+      <EmbeddedResource Remove="@(_ScriptToStrip)" />
       <EmbeddedResource Include="@(_ScriptToStrip->'%(Stripped)')" />
       <!-- So dotnet clean removes them, and an incremental build keeps them. -->
       <FileWrites Include="@(_ScriptToStrip->'%(Stripped)')" />

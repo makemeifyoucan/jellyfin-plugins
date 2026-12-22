@@ -71,23 +71,21 @@ rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organiza
 also stay the same code when sent without its comments (the opening `/* */` block, whole-line `//` comments, blank
 lines and the white space around each line: `tools/strip.js`): nothing else in it spans lines, no string or template
 literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and stripped).
-A script marked `Strip="true"` in its project is stripped by the build (`tools/strip-scripts.targets`, from
-`Directory.Build.targets`), which stops on a marked file that isn't a `.js` in the project's folder, or on two of one
-manifest name. `tools/strip.js` then strips only what `check-served.js` checks, and stops the build on anything else: a
-plugin's own scripts (its folder holds a `build.yaml`), files (not links) in its `Jellyfin.Plugin.*/` folder outside
-`bin/`, `obj/` and `node_modules/` that it finds walking no linked folder (matched as the same file on disk, in
-whatever case its path is written). Its server sends the resource as it is: stripped a
-second time, a script can lose more (`/* a */`, then `/* b */` on the next line, loses `/* b */` too), which
-`check-served.js` finds. Every script a plugin embeds is marked: once the plugins are built, `tools/check-embedded.js`
-reads each DLL and compares its `.js` resources with what `tools/strip.js` leaves of the plugin's scripts, byte for
-byte. One left unmarked, one the DLL doesn't hold, or a DLL older than its scripts stops the build. That the server
-sends the resource as it is stays each plugin's own tests' to check. A build without the tests (`./build.sh --no-tests`,
-a plain `dotnet build`) strips without these checks. A build whose strip step isn't up to date (from a clean `obj/`, or
-after a change to one of the inputs `tools/strip-scripts.targets` lists) needs Node.js 18.14 or later, 19.4 or later in
-19 (`tools/strip.js` says so
-on an older one): without it the build fails (`MSB3073`; on Linux, the `node` command's exit code 127) rather than embed
-a script with its comments. The stripped copies are in the project's `obj/<configuration>/net10.0/[<runtime
-identifier>/]stripped/`.
+The build strips every script a plugin embeds (`tools/strip-scripts.targets`, from `Directory.Build.targets`), and stops
+on one that isn't a `.js` in the project's folder, or on two of one manifest name. `tools/strip.js` then strips only
+what `check-served.js` checks, and stops the build on anything else: a plugin's own scripts (its folder holds a
+`build.yaml`), files (not links) in its `Jellyfin.Plugin.*/` folder outside `bin/`, `obj/` and `node_modules/` that it
+finds walking no linked folder (matched as the same file on disk, in whatever case its path is written). Its server
+sends the resource as it is: stripped a second time, a script can lose more (`/* a */`, then `/* b */` on the next line,
+loses `/* b */` too), which `check-served.js` finds. Once the plugins are built, `tools/check-embedded.js` reads each
+DLL and compares its `.js` resources with what `tools/strip.js` leaves of the plugin's scripts, byte for byte. One the
+DLL doesn't hold, or holds with its comments, or a DLL older than its scripts stops the build. That the server sends the
+resource as it is stays each plugin's own tests' to check. A build without the tests (`./build.sh --no-tests`, a plain
+`dotnet build`) strips without these checks. A build whose strip step isn't up to date (from a clean `obj/`, or after a
+change to one of the inputs `tools/strip-scripts.targets` lists) needs Node.js 18.14 or later, 19.4 or later in 19
+(`tools/strip.js` says so on an older one): without it the build fails (`MSB3073`; on Linux, the `node` command's exit
+code 127) rather than embed a script with its comments. The stripped copies are in the project's
+`obj/<configuration>/net10.0/[<runtime identifier>/]stripped/`.
 A compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,
 `build.sh`'s or a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one,
 a plain `dotnet build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no
@@ -249,12 +247,11 @@ suite of a script that plays media can take the browser's media elements and jel
 players (`options.players`), named gates that hold a server round trip (`options.hold`, `pm.release`), and Jellyfin's
 own audio and video players, written from 12.4, from `tools/fake-jellyfin-players.js` (`makeHtmlAudioPlayer`,
 `makeHtmlVideoPlayer`; its header says what each leaves out). `build.sh` and
-`tools/package.py` find it by its `build.yaml`. Its device scripts are marked
-`Strip="true"` in its project (`<EmbeddedResource Include="Web\x.js" Strip="true" />`), and it sends the resource as
-it is: the build strips them, with no copy of the rule in the plugin. Add
-the project to the solution with `dotnet sln jellyfin-plugins.sln add <Folder>/Jellyfin.Plugin.<Name>` and a row to
-the table above. Its settings page follows *Settings pages* below, with a jsdom test of it in `tests/js/page.test.js`
-(it loads and saves the settings).
+`tools/package.py` find it by its `build.yaml`. Its device scripts are embedded in its project (`<EmbeddedResource
+Include="Web\x.js" />`), and it sends the resource as it is: the build strips them, with no copy of the rule in the
+plugin. Add the project to the solution with `dotnet sln jellyfin-plugins.sln add <Folder>/Jellyfin.Plugin.<Name>` and a
+row to the table above. Its settings page follows *Settings pages* below, with a jsdom test of it in
+`tests/js/page.test.js` (it loads and saves the settings).
 
 ## Settings pages
 

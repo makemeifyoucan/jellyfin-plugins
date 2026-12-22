@@ -107,8 +107,8 @@ as its last line, and exits non-zero on a failure.
   - from Web Client Fixes, a `dogear-` item only when it also hits books in DogEar's player or pages;
   - for a patch every plugin needs, an item for each, plus an `all-` item.
   The other conversation adapts the copy rather than pasting it, or takes from it what its own fix missed.
-- The build's own steps in `tools/` aren't shipped code. A plugin that starts stripping its device scripts' comments
-  marks them `Strip="true"` in its project (`tools/strip-scripts.targets`) rather than writing its own copy of the rule.
+- The build's own steps in `tools/` aren't shipped code. The build strips the comments of every device script a plugin
+  embeds (`tools/strip-scripts.targets`): a plugin never writes its own copy of the rule.
 - When your plugin conflicts with Web Client Fixes, Web Client Fixes changes: add a `wcf-` item.
 
 ## Each plugin alone
@@ -205,8 +205,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   with a table of handlers.
 - Code on every DOM change, `timeupdate`, timer tick or request returns at once when its feature is off or the page
   isn't its own. It reads no layout before that. A timer does nothing while the page is hidden.
-- A plugin's scripts reach devices without their comments and the white space around each line: each is marked
-  `Strip="true"`, stripped by the build (`tools/strip.js`) and sent as it is embedded, never stripped again
+- A plugin's scripts reach devices without their comments and the white space around each line: the build
+  strips each one a plugin embeds (`tools/strip.js`), and it is sent as it is embedded, never stripped again
   (`tools/check-embedded.js <Folder>` checks the built DLL). So only a script's opening `/* */` comment may span
   lines: no string or template literal text, and no other comment. Every build that runs the tests checks it
   (`tools/check-served.js <Folder>`).

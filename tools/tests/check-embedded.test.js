@@ -95,8 +95,8 @@ found('a script edited since the build: a finding', 1, ['Plug/Jellyfin.Plugin.P/
 write(a, A);
 
 write(b, B_STRIPPED);
-found('a script embedded whole: a finding that says to mark it', 1, ['Plug/Jellyfin.Plugin.P/Web/sub/b.js: embedded with its '
-    + 'comments: mark it Strip="true" in its project', 'embedded: 1 found']);
+found('a script embedded whole: a finding naming the step that should have stripped it', 1, ['Plug/Jellyfin.Plugin.P/Web/sub/b.js: embedded with its '
+    + 'comments: tools/strip-scripts.targets didn\'t strip it', 'embedded: 1 found']);
 write(b, B);
 
 write(path.join(project, 'Web', 'd.js'), 'var d;\n');

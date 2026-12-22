@@ -2,10 +2,10 @@
 // node tools/check-embedded.js <Folder>. build.sh runs it for each plugin it builds and tests, once the plugins are
 // built.
 //
-// The build strips each script marked Strip="true" (tools/strip-scripts.targets), and the plugin's server sends the
-// resource as it is. This reads the DLL itself (tools/resources.cs), so a script left unmarked, a strip step that didn't
-// run, or a DLL older than its sources fails here, whatever the build believed. What the server sends is the plugin's
-// own tests' to check, against the resource.
+// The build strips every script a plugin embeds (tools/strip-scripts.targets), and the plugin's server sends the
+// resource as it is. This reads the DLL itself (tools/resources.cs), so a strip step that didn't run, or a DLL older
+// than its sources, fails here, whatever the build believed. What the server sends is the plugin's own tests' to check,
+// against the resource.
 //
 // For each project in the folder (Jellyfin.Plugin.*/ holding a .csproj), its Release DLL's .js resources against the
 // scripts tools/check-served.js checks (scripts() in tools/strip.js), paired by manifest name (manifestName(), below).
@@ -52,7 +52,7 @@ function wrong(held, name, source) {
     if (held.equals(stripped)) {
         return null;
     }
-    return held.equals(source) ? 'embedded with its comments: mark it Strip="true" in its project'
+    return held.equals(source) ? 'embedded with its comments: tools/strip-scripts.targets didn\'t strip it'
         : `the DLL holds ${held.length} bytes that aren't the ${stripped.length} tools/strip.js leaves of it (a DLL older than the script?)`;
 }
 
