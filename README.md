@@ -300,9 +300,8 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
 - **A findings list:** a check's results as sentences, worst first, each saying what is wrong, where, and what to do
   about it ("SCI Gone: /media/gone isn't there. Is the drive or share mounted?"). Problems are error-light text, things
   to look at have the warning dot. The heading above counts them in words ("2 problems and 1 thing to look at"), or
-  says "Everything looks fine" with nothing under it ("Everything checked looks fine" when a part couldn't be checked).
-  The detail sections follow, each with a faded line when it has nothing to show ("None: every task worked the last time
-  it ran.").
+  says "Nothing wrong found" with nothing under it. The detail sections follow, each with a faded line when it has
+  nothing to show ("None: every task worked the last time it ran.").
 - **An action on one row:** a button at the row's end ("Stop…", the ellipsis because it asks first) opens a form in a
   row under it, across every column: an optional field, then the action named by what it does ("Stop playback") and a
   way out named by what stays ("Keep playing"). The field takes the focus. While the form is open, refreshing leaves

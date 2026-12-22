@@ -48,10 +48,6 @@ public static partial class LogReader
                 .Select(f => FileLine(f.Name, f.Length, f.LastWriteTimeUtc))
             : Array.Empty<LogFileLine>();
 
-    /// <summary>Whether a line has the shape of one <see cref="EntryLine"/> matches: cheap enough to ask of each line of megabytes.</summary>
-    internal static bool LooksLikeEntry(string line)
-        => line.Length > 11 && line[0] == '[' && line[5] == '-' && line[8] == '-' && line.Contains("] [", StringComparison.Ordinal);
-
     /// <summary>When the entry a line starts was written, in UTC, or null for a line that starts none.</summary>
     internal static DateTime? TimeOf(string line) => TimeOf(EntryLine().Match(line));
 

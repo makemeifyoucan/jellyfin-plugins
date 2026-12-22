@@ -369,31 +369,31 @@ static class Services
             return await Health(TwoCopies.PathsIn(at), NoPlugins, NoStorage).CheckAsync();
         }
 
-        // The page shows what was read: from the first entry to the last, of the last 24 hours.
-        string Span(HealthReport r) => r.LogFromUtc is { } from && r.LogToUtc is { } to ? $"{Math.Round((now - from).TotalMinutes)}-{Math.Round((now - to).TotalMinutes)}" : "none";
+        // The page shows when the newest entry read was written, whatever was found: here in minutes before now.
+        string Newest(HealthReport r) => r.LogNewestUtc is { } at ? Math.Round((now - at).TotalMinutes).ToString(CultureInfo.InvariantCulture) : "none";
         var none = await WithLog("log-none", string.Empty, null);
         var json = await WithLog("log-json", $"log_{day}.log", Json);
         var empty = await WithLog("log-empty", $"log_{day}.log", string.Empty);
+        var unread = new[] { none, json, empty };
+        check("health: no log, an empty one or one in another format: no newest entry, and no finding (a server that logs only errors)",
+            unread.All(r => Newest(r) == "none" && r.LogErrors.Count == 0 && r.Findings.All(f => f.Area != "Log")), string.Join(" ", unread.Select(Newest)));
         // Logging moved elsewhere early yesterday: the day's log is there, with entries all older than 24 hours.
         var yesterday = TimeZoneInfo.ConvertTimeFromUtc(now.AddHours(-24), TimeZoneInfo.Local).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-        var moved = await WithLog("log-moved", $"log_{yesterday}.log", Error(now.AddHours(-25), "INF", "The last here"), now.AddHours(-25));
-        var unread = new[] { none, json, empty, moved };
-        check("health: no log, an empty one, one in another format, or one without an entry of the last 24 hours: nothing was read of those hours, and no finding (a server that logs only errors)",
-            unread.All(r => Span(r) == "none" && r.LogErrors.Count == 0 && r.Findings.All(f => f.Area != "Log")), string.Join(" ", unread.Select(Span)));
+        var moved = await WithLog("log-moved", $"log_{yesterday}.log", Error(now.AddHours(-25), "ERR", "The last here"), now.AddHours(-25));
+        check("health: a log that ended over 24 hours ago: its last entry's time, and no error", Newest(moved) == "1500" && moved.LogErrors.Count == 0, Newest(moved));
         var renamed = await WithLog("log-renamed", "jellyfin.log", Error(now.AddMinutes(-3), "ERR", "Under its own name"));
-        check("health: a log under another name is read", Span(renamed) == "3-3" && renamed.LogErrors.Count == 1 && !renamed.LogCut, Span(renamed));
-        // Changed to JSON during the day, in the same file, then in a file of another name: what was read ends there.
-        await WithLog("log-changed", $"log_{yesterday}.log", Error(now.AddHours(-30), "INF", "Old") + Error(now.AddHours(-20), "INF", "Text"));
-        await WithLog("log-changed", $"log_{day}.log", Error(now.AddMinutes(-90), "INF", "Text") + Error(now.AddMinutes(-60), "ERR", "The last text") + "   at Some.Stack()\n[2001:db8::1] - no entry - [x] [y]\n" + Json);
-        var changed = await WithLog("log-changed", "jellyfin.log", Json);
-        check("health: a log that goes on in another format: read from 24 hours ago to its last entry in Jellyfin's", Span(changed) == "1440-60" && !changed.LogCut, Span(changed));
+        check("health: a log under another name is read", Newest(renamed) == "3" && renamed.LogErrors.Count == 1, Newest(renamed));
+        // The format changed during the day, in the same file: lines that aren't entries, or only look like one, come last.
+        await WithLog("log-changed", $"log_{yesterday}.log", Error(now.AddHours(-20), "INF", "Text"));
+        var changed = await WithLog("log-changed", $"log_{day}.log", Error(now.AddMinutes(-60), "ERR", "The last text") + "   at Some.Stack()\n[2001:db8::1] - no entry - [x] [y]\n" + Json +
+            Error(now.AddMinutes(-9), "Information", "Longer level"));
+        check("health: a log that goes on in another format: the newest entry is the last in Jellyfin's", Newest(changed) == "60" && changed.LogErrors.Count == 1, Newest(changed));
 
-        // A log longer than what is read of it: said when what was left out may be of the last 24 hours, not when it is older.
+        // A log longer than what is read of it: its end is.
         var line = Error(now.AddHours(-2), "INF", new string('x', 1000));
         var filler = string.Concat(Enumerable.Repeat(line, (HealthService.LogTailBytes / line.Length) + 10));
-        var older = Error(now.AddHours(-30), "INF", new string('x', 1000));
-        var cut = await WithLog("log-cut", $"log_{day}.log", filler);
-        var whole = await WithLog("log-whole", $"log_{day}.log", string.Concat(Enumerable.Repeat(older, (HealthService.LogTailBytes / older.Length) + 10)) + line);
+        var cut = await WithLog("log-cut", $"log_{day}.log", Error(now.AddHours(-3), "ERR", "Left out") + filler + Error(now.AddMinutes(-5), "ERR", "At the end"));
+        check("health: a long log: its end is read", Newest(cut) == "5" && cut.LogErrors.Select(g => g.Message).SequenceEqual(new[] { "At the end" }), Newest(cut) + " " + string.Join(",", cut.LogErrors.Select(g => g.Message)));
         // One another program holds shut (as no other reader is let in), beside one that is read.
         await WithLog("log-shut", $"log_{yesterday}.log", Error(now.AddHours(-20), "INF", "Yesterday"));
         HealthReport shut;
@@ -402,7 +402,7 @@ static class Services
             shut = await Health(TwoCopies.PathsIn(Path.Combine(root, "log-shut")), NoPlugins, NoStorage).CheckAsync();
         }
 
-        check("health: a log that can't be opened is one not read whole", shut.LogCut && Span(shut) == "1200-1200", $"{shut.LogCut} {Span(shut)}");
+        check("health: a log that can't be opened: the newest entry is the last of the one before", Newest(shut) == "1200", Newest(shut));
 
         // Rolled hourly by a logging.json of one's own: 24 files of 1 MB, of which the newest 16 MB are read.
         HealthReport hourly = new();
@@ -412,19 +412,8 @@ static class Services
         }
 
         var hourlyErrors = string.Join(",", hourly.LogErrors.Select(g => $"{g.Message} x{g.Count}"));
-        check("health: of many logs, the newest are read, and that some weren't is said", hourly.LogCut && hourlyErrors.StartsWith("Lately x12,Between x", StringComparison.Ordinal) && !hourlyErrors.Contains("Long since", StringComparison.Ordinal),
-            hourly.LogCut + " " + hourlyErrors);
-
-        // Four files that leave a few bytes of the 16 MB for a fifth: what is read of that one holds no whole line.
-        HealthReport barely = new();
-        for (var i = 4; i >= 0; i--)
-        {
-            var size = i == 4 ? 3_000_000 : HealthService.LogTailBytes - (i == 3 ? 100 : 0);
-            var text = Error(now.AddHours(-1 - i), i == 4 ? "FTL" : "INF", "Start");
-            barely = await WithLog("log-barely", $"jellyfin-{i}.log", text + new string('x', size - text.Length), now.AddHours(-i));
-        }
-
-        check("health: a log of which only a part without an entry is read: said to be cut, as a fatal error before it would be missing", barely.LogCut && barely.LogFatal == 0, $"{barely.LogCut} {barely.LogFatal}");
+        check("health: of many logs, the newest are read, 16 MB in all", Newest(hourly) == "0" && hourlyErrors.StartsWith("Lately x12,Between x", StringComparison.Ordinal) && !hourlyErrors.Contains("Long since", StringComparison.Ordinal),
+            Newest(hourly) + " " + hourlyErrors);
 
         // Rolled by the minute: many small files, all read.
         var minutes = Directory.CreateDirectory(Path.Combine(root, "log-minutes", "log")).FullName;
@@ -436,8 +425,7 @@ static class Services
         }
 
         var byMinute = await Health(TwoCopies.PathsIn(Path.Combine(root, "log-minutes")), NoPlugins, NoStorage).CheckAsync();
-        check("health: a log rolled by the minute: every file of the day is read", !byMinute.LogCut && byMinute.LogFatal == 1, $"{byMinute.LogCut} {byMinute.LogFatal}");
-        check("health: a log read only from part-way through the last 24 hours is said to be; one whose part left out is older isn't", cut.LogCut && !whole.LogCut && !rolled.LogCut && Span(whole) == "1440-120", $"{cut.LogCut} {whole.LogCut} {Span(whole)}");
+        check("health: a log rolled by the minute: every file of the day is read", byMinute.LogFatal == 1, $"{byMinute.LogFatal}");
 
         // A noisy day: a fatal error in the morning, then more distinct errors than the page lists. The fatal error is
         // still said, and once: Jellyfin logged the same message as an error first.

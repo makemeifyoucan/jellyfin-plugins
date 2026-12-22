@@ -144,8 +144,8 @@ worst first, each with what to do about it; then the detail:
   asking for.
 - **Scheduled tasks that failed** the last time they ran, with the error.
 - **Errors in the server's log:** the last 24 hours of errors, alike ones together (names, paths and numbers set
-  aside), how many times and when last, with the exception's first line. Fatal ones are a problem. It says from when
-  to when the entries it read go, and whether that is all of them.
+  aside), how many times and when last, with the exception's first line. Fatal ones are a problem. It reads the end
+  of long logs only, and says how much, and when the newest entry it read was written.
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 
@@ -249,11 +249,12 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - Sessions comes from Jellyfin's session manager, with the CPU of Jellyfin and its ffmpeg processes measured over the
   time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup (less the
   file cache the kernel can take back, as Docker counts it). Health
-  uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of each of the last 24
-  hours' log files: the days' logs, then Jellyfin's under another name (a `logging.json` of your own), the
-  newest first and 16 MB in all; the page says from when to when the entries it read go, and
-  whether that is all of them. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
-  pages in `Status`, which they ask for every 5 minutes; a device keeps the keys it dismissed in its local storage.
+  uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of each of the last
+  24 hours' log files: the days' logs, then Jellyfin's under another name (a `logging.json` of your own), the newest
+  first and 16 MB in all; the page says so, and when the newest entry it read was written, not whether every error is
+  there: a log can end or change its format without a trace. The health alerts' findings, each with a key that changes
+  only when the finding does, go to the dashboard's pages in `Status`, which they ask for every 5 minutes; a device
+  keeps the keys it dismissed in its local storage.
 - Updates has Jellyfin read each repository that is turned on (`IInstallationManager.GetPackages`), and reads the list of
   stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check
   for a newer version of itself. An update is installed by Jellyfin's own installer (`Packages/Installed`), for that

@@ -361,9 +361,7 @@ public sealed class HealthService : IHostedService, IDisposable
             var read = await log.ConfigureAwait(false);
             report.LogErrors = read.Groups.Take(50).ToList();
             report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
-            report.LogFromUtc = read.FromUtc;
-            report.LogToUtc = read.ToUtc;
-            report.LogCut = read.Cut;
+            report.LogNewestUtc = read.NewestUtc;
         }
 
         // A list that can't be read for now (an install changing it) shows no plugins until the next look.
@@ -455,10 +453,9 @@ public sealed class HealthService : IHostedService, IDisposable
             _logger.LogDebug(ex, "Server Control Interface: couldn't list {Path}", _paths.LogDirectoryPath);
         }
 
-        var all = HealthRules.LogFiles(files, nowUtc, TimeZoneInfo.Local);
         var chosen = new List<(string Name, long Most)>();
         long left = LogTotalBytes;
-        foreach (var file in all)
+        foreach (var file in HealthRules.LogFiles(files, nowUtc, TimeZoneInfo.Local))
         {
             if (left <= 0)
             {
@@ -470,26 +467,23 @@ public sealed class HealthService : IHostedService, IDisposable
         }
 
         var read = new LogRead();
-        read.Groups = HealthRules.ScanLog(LogLines(chosen, nowUtc.AddHours(-24), read), nowUtc.AddHours(-24));
-        read.Cut = read.WholeFiles < all.Count;
+        read.Groups = HealthRules.ScanLog(LogLines(chosen, read), nowUtc.AddHours(-24));
         return read;
     }
 
-    // The files' lines, the oldest file first, read as the scan asks for them, not kept. A file is noted in read only once
-    // it is read through: whatever goes wrong before that leaves it out.
-    private IEnumerable<string> LogLines(List<(string Name, long Most)> files, DateTime sinceUtc, LogRead read)
+    // The files' lines, the oldest file first, read as the scan asks for them, not kept. The newest entry's time is noted in
+    // read on the way.
+    private IEnumerable<string> LogLines(List<(string Name, long Most)> files, LogRead read)
     {
         foreach (var (name, most) in Enumerable.Reverse(files))
         {
             var path = Path.Combine(_paths.LogDirectoryPath, name);
-            using var reader = OpenTail(path, most, out var cut);
+            using var reader = OpenTail(path, most);
             if (reader is null)
             {
                 continue;
             }
 
-            DateTime? first = null;
-            var last = string.Empty; // the last line that looks like an entry's: read for its time at the end alone
             while (true)
             {
                 string? line;
@@ -505,14 +499,12 @@ public sealed class HealthService : IHostedService, IDisposable
 
                 if (line is null)
                 {
-                    read.Note(cut, first, LogReader.TimeOf(last), sinceUtc);
                     break;
                 }
 
-                if (LogReader.LooksLikeEntry(line))
+                if (line.StartsWith('[') && LogReader.TimeOf(line) is { } at && (read.NewestUtc is not { } newest || at > newest))
                 {
-                    first ??= LogReader.TimeOf(line);
-                    last = line;
+                    read.NewestUtc = at;
                 }
 
                 yield return line;
@@ -520,11 +512,9 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // Jellyfin keeps writing the file: read it shared, only its end (cut: it holds more). Null when it's
-    // gone or can't be read.
-    private StreamReader? OpenTail(string path, long most, out bool cut)
+    // Jellyfin keeps writing the file: read it shared, only its end. Null when it's gone or can't be read.
+    private StreamReader? OpenTail(string path, long most)
     {
-        cut = false;
         FileStream? stream = null;
         StreamReader? reader = null;
         try
@@ -537,9 +527,8 @@ public sealed class HealthService : IHostedService, IDisposable
             stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
             var skip = Math.Max(0, stream.Length - most);
             stream.Seek(skip, SeekOrigin.Begin);
-            cut = skip > 0;
             reader = new StreamReader(stream, Encoding.UTF8, true, 65536);
-            if (cut)
+            if (skip > 0)
             {
                 reader.ReadLine(); // the cut line
             }
@@ -555,31 +544,11 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // The log's errors of the last 24 hours, the latest group first, and what was read of it: from when
-    // (24 hours ago at most) to when, and whether there was more.
+    // The log's errors of the last 24 hours, the latest group first, and when the newest entry read was written.
     private sealed class LogRead
     {
         public List<LogGroup> Groups { get; set; } = new();
 
-        public DateTime? FromUtc { get; private set; }
-
-        public DateTime? ToUtc { get; private set; }
-
-        // Read as far back as those hours go.
-        public int WholeFiles { get; private set; }
-
-        public bool Cut { get; set; }
-
-        // A file read through; cut: from the middle.
-        public void Note(bool cut, DateTime? first, DateTime? last, DateTime sinceUtc)
-        {
-            WholeFiles += !cut || first <= sinceUtc ? 1 : 0;
-            if (last >= sinceUtc)
-            {
-                var from = first > sinceUtc ? first : sinceUtc;
-                FromUtc = FromUtc < from ? FromUtc : from;
-                ToUtc = ToUtc > last ? ToUtc : last;
-            }
-        }
+        public DateTime? NewestUtc { get; set; }
     }
 }

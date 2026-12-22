@@ -14,7 +14,7 @@ const G = 1073741824;
 const now = Date.now();
 
 const sick = {
-    CheckedUtc: iso(now), LogFromUtc: iso(now - 864e5), LogToUtc: iso(now - 6e4),
+    CheckedUtc: iso(now), LogNewestUtc: iso(now - 6e4),
     Findings: [
         { Level: 'Error', Area: 'Libraries', Text: 'Shows: /media/shows isn\'t there.' },
         { Level: 2, Area: 'Storage', Text: 'The disk with Transcodes has 1.0 GB free.' },
@@ -34,7 +34,7 @@ const sick = {
     FfmpegPath: '/usr/lib/jellyfin-ffmpeg/ffmpeg', FfmpegVersion: '7.1.1',
     HardwareAcceleration: 'none', ServerVersion: '12.4.0', StartedUtc: iso(now - (26 * 3600000 + 5 * 60000)), UncleanStarts: 2
 };
-const fine = { CheckedUtc: iso(now), Findings: [], LogFromUtc: iso(now - 864e5), LogToUtc: iso(now - 6e4), Disks: [{ Id: 'a', FreeBytes: 400 * G, TotalBytes: 1000 * G, Level: 0, Folders: [{ Label: 'Server data', Path: '/config', Server: true }] }],
+const fine = { CheckedUtc: iso(now), Findings: [], LogNewestUtc: iso(now - 6e4), Disks: [{ Id: 'a', FreeBytes: 400 * G, TotalBytes: 1000 * G, Level: 0, Folders: [{ Label: 'Server data', Path: '/config', Server: true }] }],
     Missing: [], FailedTasks: [], LogErrors: [], FfmpegPath: '/ffmpeg', FfmpegVersion: '7.1', HardwareAcceleration: 'qsv', ServerVersion: '12.4.0', StartedUtc: iso(now - 30000), UncleanStarts: 0 };
 
 async function open(answers) {
@@ -90,9 +90,9 @@ run(async () => {
         doc.querySelector('#sciCheck').click();
         check('Check again: off while checking', doc.querySelector('#sciCheck').disabled && doc.querySelector('#sciVerdict').textContent === 'Checking…');
         await wait(20);
-        check('Check again: draws the new report', shown.gets.length === 2 && doc.querySelector('#sciVerdict').textContent === 'Everything looks fine' && !doc.querySelector('#sciCheck').disabled);
+        check('Check again: draws the new report', shown.gets.length === 2 && doc.querySelector('#sciVerdict').textContent === 'Nothing wrong found' && !doc.querySelector('#sciCheck').disabled);
         check('fine: nothing listed, faded words', doc.querySelectorAll('#sciFindings li').length === 0 && /None: every task worked/.test(doc.querySelector('#sciTasks .sciNothing').textContent) &&
-            /^No errors found\.$/.test(doc.querySelector('#sciLog .sciNothing').textContent) && /None/.test(doc.querySelector('#sciServer .sciNothing').textContent));
+            /^None found\.$/.test(doc.querySelector('#sciLog .sciNothing').textContent) && /None/.test(doc.querySelector('#sciServer .sciNothing').textContent));
         check('fine: no missing folders, acceleration in the Sessions page\'s words', !/Not there/.test(doc.querySelector('#sciStorage').textContent) &&
             /Hardware acceleration.*Intel Quick Sync/.test(doc.querySelector('#sciServer').textContent) && !/qsv/.test(doc.querySelector('#sciServer').textContent) &&
             /Under 1m/.test(doc.querySelector('#sciServer').textContent), doc.querySelector('#sciServer').textContent);
@@ -137,21 +137,20 @@ run(async () => {
     }
     {
         // A folder whose free space the system doesn't give; no entry found in the log, or only its end read.
-        const some = Object.assign({}, fine, { Disks: [], Unmeasured: [{ Label: 'Shows', Path: '/media/shows' }], LogFromUtc: null, LogToUtc: null });
-        const cut = Object.assign({}, fine, { LogCut: true });
-        const { doc, errors, close } = await open([some, cut, Object.assign({}, sick, { LogCut: true })]);
+        const some = Object.assign({}, fine, { Disks: [], Unmeasured: [{ Label: 'Shows', Path: '/media/shows' }], LogNewestUtc: null });
+        const { doc, errors, close } = await open([some, fine, sick]);
         const text = id => doc.querySelector(id).textContent;
         check('storage: a folder whose free space isn\'t known is named, not "No disks reported"', /Free space not known:Shows \/media\/shows/.test(text('#sciStorage')) && !/No disks reported/.test(text('#sciStorage')), text('#sciStorage'));
-        check('log: no entry found: says its errors couldn\'t be checked, not that there are none', text('#sciVerdict') === 'Everything checked looks fine' && /No entry of the last 24 hours was found.*couldn't be checked.*log only errors/.test(text('#sciLog')) && !/No errors/.test(text('#sciLog')), text('#sciLog'));
+        const looks = 'Looks at the last 24 hours of Jellyfin\'s log, in its usual format: at most the last 4 MB of a file, 16 MB in all. ';
+        check('log: no entry read: says so, and why it can be', text('#sciLog').startsWith('None found.' + looks + 'It found no entry to read: Jellyfin may log only errors'), text('#sciLog'));
         doc.querySelector('#sciCheck').click();
         await wait(20);
         const none = text('#sciLog');
         doc.querySelector('#sciCheck').click();
         await wait(20);
-        const at = t => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-        const read = 'Read: the log\'s entries from ' + at(now - 864e5) + ' to ' + at(now - 6e4) + '. Not all of them';
-        check('log: says what was read, and that errors may be missing when it wasn\'t all, with none found and with some', none.startsWith('No errors found.' + read) && /may be missing/.test(none) &&
-            /Database is locked/.test(text('#sciLog')) && text('#sciLog').includes(read) && errors.length === 0, none + ' / ' + text('#sciLog'));
+        const read = looks + 'The newest entry it read is from ' + new Date(now - 6e4).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + '.';
+        check('log: says what it looks at and the newest entry it read, with none found and with some', none === 'None found.' + read &&
+            /Database is locked/.test(text('#sciLog')) && text('#sciLog').endsWith(read) && errors.length === 0, none + ' / ' + text('#sciLog'));
         close();
     }
     {
@@ -184,7 +183,7 @@ run(async () => {
         shown.held[0](sick);
         await wait(10);
         check('two checks out, the second answering first: the first\'s older report not drawn over it', shown.held.length === 2 &&
-            doc.querySelector('#sciVerdict').textContent === 'Everything looks fine' && !doc.querySelector('#sciCheck').disabled && shown.loading === 0 && errors.length === 0,
+            doc.querySelector('#sciVerdict').textContent === 'Nothing wrong found' && !doc.querySelector('#sciCheck').disabled && shown.loading === 0 && errors.length === 0,
             doc.querySelector('#sciVerdict').textContent + ' / ' + shown.loading);
         close();
     }
