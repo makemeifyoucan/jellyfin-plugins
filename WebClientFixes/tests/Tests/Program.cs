@@ -1888,6 +1888,32 @@ using (var lsHttp = new HttpClient())
     await Task.WhenAll(lsMany);
     Check("late-stop: Stops with nothing to end aren't kept, and none is once its files are gone", lsKeptDuring == 1 && LsKept() == 0, $"kept {lsKeptDuring}, then {LsKept()}");
 
+    // What isn't counted: a Stop the Start didn't wait out (it clears the Start when it is handled at last), with its
+    // files still there or gone; and a Stop that came after the Start.
+    foreach (var (lsFiles, lsDeleteMs) in new[] { ("still there", 3000), ("gone", 250) })
+    {
+        lsStepped = LsStepped();
+        lsWorld.Clear();
+        lsWorld.DeleteMs = lsDeleteMs;
+        lsWorld.Transcode("held");
+        var lsHeld = await LsSend("stop", "held", "?hold=uncounted-" + lsDeleteMs);
+        await await LsSend("start", "passed");
+        Check($"late-stop: a Start that went on at the limit, the Stop before it not handled and its files {lsFiles}: not counted", lsWorld.Log().Contains("start:passed", StringComparison.Ordinal) && !lsWorld.Log().Contains("stop:held", StringComparison.Ordinal) && LsStepped() == lsStepped, $"{lsWorld.Log()} stepped {LsStepped() - lsStepped}");
+        lsWorld.Gate("uncounted-" + lsDeleteMs).SetResult();
+        await lsHeld;
+        lsWorld.DeleteMs = 250;
+    }
+
+    lsStepped = LsStepped();
+    lsWorld.Clear();
+    lsWorld.Transcode("a");
+    lsWorld.Transcode("b");
+    var lsAhead = await LsSend("stop", "a", "?slow=100");
+    var lsBetween = await LsSend("start", "b");
+    var lsBehind = await LsSend("stop", "b");
+    await Task.WhenAll(lsAhead, lsBetween, lsBehind);
+    Check("late-stop: a Start counts the Stop ahead of it, not the one that came after it", LsHandled().StartsWith("stop:a start:b stop:b", StringComparison.Ordinal) && LsStepped() == lsStepped + 1, $"{lsWorld.Log()} stepped {LsStepped() - lsStepped}");
+
     // A Start after a Stop whose files are gone, and after a Stop played directly: nothing to count.
     lsStepped = LsStepped();
     lsWorld.Clear();

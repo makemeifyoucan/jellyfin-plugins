@@ -623,8 +623,9 @@ handles the Stop at once, and the filter awaits the task before the Stop's answe
 that fails is logged and the Stop is still handled, where Jellyfin would answer with an error and never handle it.
 After a transcoded Live TV channel, the Stop's handling, which lets go of the channel's stream, comes about 1.5 seconds
 sooner, as it already does after a channel played directly. *Stepped in* counts, while the fix is on (not while it is
-checked or watched), each Stop whose transcode's files weren't deleted yet when the next Start of its sign-in had its
-turn: the Start Jellyfin would have cleared. What it leaves:
+checked or watched), each Stop that Jellyfin had handled, and whose transcode's files weren't deleted yet, when the
+next Start of its sign-in had its turn: the Start Jellyfin would have cleared. A Stop the Start didn't wait out (past
+the 3 seconds) isn't counted. What it leaves:
 
 - A Start that reaches the server ahead of its Stop (sent within about 2 ms of each other) is cleared as before; so is
   one that waited past the 3 seconds.
