@@ -1186,10 +1186,11 @@ run(async () => {
         check('cut short again: the next file plays', last(t.pm.streamInfos).item === B);
         done(t, 'cut short');
     }
-    // A transcode cut 10 minutes short, its retry held back before the server answers for it.
-    async function cutShortWithRetryHeld() {
+    // A transcode cut 10 minutes short, its retry held back before the server answers for it (or at
+    // hold, one of the fake's steps).
+    async function cutShortWithRetryHeld(hold) {
         const A = book('a1', 30), g = gatedProfile();
-        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        const t = await setup({ items: { a1: A }, profile: hold ? undefined : g.profile, pm: { answer: () => 'Transcode', hold } });
         await t.pm.play({ items: [A] });
         await turns();
         const el = t.el();
@@ -1217,15 +1218,7 @@ run(async () => {
     {
         // The retry stuck in jellyfin-web's change of stream (the old transcode's stop never answered, which leaves
         // isChangingStream set): Play waits for it in its first 15 s, then asks again, from 20:00.
-        const A = book('a1', 30);
-        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode', hold: ['stopEncoding'] } });
-        await t.pm.play({ items: [A] });
-        await turns();
-        const el = t.el();
-        t.media.advance(el, 0.5);
-        t.media.advance(el, 1199.5);
-        t.media.finish(el);
-        await turns();
+        const { t, el } = await cutShortWithRetryHeld(['stopEncoding']);
         const changing = t.player.isChangingStream === true && t.pm.held('stopEncoding') === 1;
         t.pm.unpause();
         await turns();

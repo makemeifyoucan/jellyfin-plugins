@@ -2042,8 +2042,8 @@
                 diag('play error', plan.Error);
                 sendDiagnostics('play error: ' + plan.Error);
                 if (plan.Error === 'chapters-changed') {
-                    if (planned.from && planned.book === normId((state.detail || { Book: {} }).Book.Id)) {
-                        state.fileIndex = planned.from.file; // the place shown was the chapter's
+                    if (planned.from && state.detail && normId(state.detail.Book.Id) === planned.book) {
+                        state.fileIndex = planned.from.file; // back from the place picked: that chapter is gone
                         state.pos = planned.from.pos;
                     }
                     bookChanged(plan.BookId);

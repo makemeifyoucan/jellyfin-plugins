@@ -9264,10 +9264,12 @@ run(async () => {
         w.close();
     }
 
+    // The server's answer to a chapter the book no longer has.
+    const chapterGone = (plan, q) => (q.chapterIndex ? Object.assign(plan, { ItemIds: [], Error: 'chapters-changed' }) : plan);
     // ---------------- a chapter the book no longer has (edited on another device since the page opened): told, and the page
     // shows the book's chapters as they are now
     {
-        const { w, doc, calls } = await setup('#/home', { __play: (plan, q) => (q.chapterIndex ? Object.assign(plan, { ItemIds: [], Error: 'chapters-changed' }) : plan) });
+        const { w, doc, calls } = await setup('#/home', { __play: chapterGone });
         await wait(900);
         doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
         await wait(150);
@@ -11048,7 +11050,7 @@ run(async () => {
     }
     {
         // A chapter the book no longer has tapped there: the player is back at the book's place, where a skip counts from.
-        const t = await stoppedBook({ __play: (plan, q) => (q.chapterIndex ? Object.assign(plan, { ItemIds: [], Error: 'chapters-changed' }) : plan) });
+        const t = await stoppedBook({ __play: chapterGone });
         const rows = t.player().querySelectorAll('[data-chapter]');
         rows[rows.length - 1].click();
         await wait(1500);
