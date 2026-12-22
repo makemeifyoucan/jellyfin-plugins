@@ -357,18 +357,20 @@ Check("snapshot: no plan -> null", PlanLine.From(null) is null);
 // Its dialog lists them, and a start that didn't follow a clean stop notes the ones that failed in the history.
 var restartDir = Directory.CreateTempSubdirectory().FullName;
 TwoCopies.StateFile(restartDir, "history.json", "[]"); // it ran here before: this start is "unexpected"
-static LocalPlugin Installed(string name, string version, PluginStatus status) =>
-    new($"/plugins/{name}_{version}", true, new PluginManifest { Id = Guid.NewGuid(), Name = name, Version = version, Status = status });
+// waiting: as Jellyfin marks one installed, updated, or turned on or off since it started (its manifest never says so).
+static LocalPlugin Installed(string name, string version, PluginStatus status, bool waiting = false) =>
+    new($"/plugins/{name}_{version}", true, new PluginManifest { Id = Guid.NewGuid(), Name = name, Version = version, Status = status }) { RestartRequired = waiting };
 var installed = new[]
 {
-    Installed("Broken", "1.0.0.0", PluginStatus.Malfunctioned), Installed("Old", "0.9.0.0", PluginStatus.NotSupported), Installed("New", "2.0.0.0", PluginStatus.Restart),
+    Installed("Broken", "1.0.0.0", PluginStatus.Malfunctioned), Installed("Old", "0.9.0.0", PluginStatus.NotSupported), Installed("New", "2.0.0.0", PluginStatus.Active, true),
+    Installed("New", "1.0.0.0", PluginStatus.Superseded), Installed("New", "1.5.0.0", PluginStatus.Superseded, true), Installed("TurnedOff", "1.0.0.0", PluginStatus.Disabled, true),
     Installed("Gone", "3.0.0.0", PluginStatus.Deleted), Installed("Fine", "1.0.0.0", PluginStatus.Active), Installed("Off", "1.0.0.0", PluginStatus.Disabled)
 };
 var restartService = Services.Restart(TwoCopies.PathsIn(restartDir), Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? installed : null), true);
 var restartSnapshot = restartService.Snapshot();
 string Lines(IEnumerable<PluginLine> lines) => string.Join(",", lines.Select(p => $"{p.Name} {p.Version} {p.Status}"));
-Check("restart: the dialog lists the plugins waiting for a restart (installed, updated, removed) and those that failed to load or aren't made for this version",
-    Lines(restartSnapshot.WaitingPlugins) == "New 2.0.0.0 Restart,Gone 3.0.0.0 Deleted" && Lines(restartSnapshot.FailedPlugins) == "Broken 1.0.0.0 Malfunctioned,Old 0.9.0.0 NotSupported",
+Check("restart: the dialog lists the plugins waiting for a restart (installed, updated, turned off, removed; not a version replaced since) and those that failed to load or aren't made for this version",
+    Lines(restartSnapshot.WaitingPlugins) == "New 2.0.0.0 Restart,TurnedOff 1.0.0.0 Restart,Gone 3.0.0.0 Deleted" && Lines(restartSnapshot.FailedPlugins) == "Broken 1.0.0.0 Malfunctioned,Old 0.9.0.0 NotSupported",
     Lines(restartSnapshot.WaitingPlugins) + " | " + Lines(restartSnapshot.FailedPlugins));
 await restartService.StartAsync(CancellationToken.None);
 await TwoCopies.Until(() => restartService.History.Entries.Count > 0); // its first tick notes this start
@@ -767,6 +769,7 @@ Check("atomic file: written, its folder made, replaced; a failed move throws and
 Directory.Delete(atomicDir, true);
 
 await Services.Run(Check);
+await Updates.Run(Check);
 await IndexPage.Run(Check);
 await MaintenanceGate.Run(Check);
 await TwoCopies.Run(Check);

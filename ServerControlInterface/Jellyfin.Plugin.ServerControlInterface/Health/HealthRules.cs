@@ -171,5 +171,5 @@ public static partial class HealthRules
         return days.Where(parts.ContainsKey).SelectMany(day => parts[day].OrderByDescending(p => p.Part).Take(2).Select(p => p.Name)).ToList();
     }
 
-    private static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
+    internal static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
 }

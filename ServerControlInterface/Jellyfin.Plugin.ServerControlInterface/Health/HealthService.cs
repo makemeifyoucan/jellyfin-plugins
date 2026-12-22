@@ -219,7 +219,7 @@ public sealed class HealthService : IHostedService, IDisposable
             }
             else if (PluginLine.IsWaiting(p.Status))
             {
-                yield return new Finding { Level = Level.Warning, Area = "Plugins", Text = $"{p.Name} {p.Version} waits for a restart to be " + (p.Status == PluginStatus.Deleted ? "removed." : "loaded.") };
+                yield return new Finding { Level = Level.Warning, Area = "Plugins", Text = $"{p.Name} {p.Version} waits for a restart" + (p.Status == PluginStatus.Deleted ? " to be removed." : ": it was installed, updated, or turned on or off.") };
             }
         }
 
@@ -351,7 +351,7 @@ public sealed class HealthService : IHostedService, IDisposable
 
         // A list that can't be read for now (an install changing it) shows no plugins until the next look.
         var installed = Plugin.Installed(_plugins);
-        var plugins = (installed ?? Array.Empty<LocalPlugin>()).Select(p => (p.Name, p.Version.ToString(), p.Manifest.Status)).ToList();
+        var plugins = (installed ?? Array.Empty<LocalPlugin>()).Select(p => (p.Name, p.Version.ToString(), PluginLine.StatusOf(p))).ToList();
         report.Findings = Findings(report, plugins, _host.HasPendingRestart);
         report.Errors = report.Findings.Count(x => x.Level == Level.Error);
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);

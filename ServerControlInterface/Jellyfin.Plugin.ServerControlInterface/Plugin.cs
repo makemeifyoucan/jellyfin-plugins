@@ -17,7 +17,7 @@ namespace Jellyfin.Plugin.ServerControlInterface;
 
 /// <summary>
 /// Server Control Interface: admin control of the server from the dashboard. A Restart dialog in place of Jellyfin's, a
-/// corner card that follows every restart, and pages of its own: Sessions, Server health, Server log; and maintenance mode.
+/// corner card that follows every restart, and pages of its own: Sessions, Server health, Server log, Updates; and maintenance mode.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -206,12 +206,14 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             MenuIcon = icon
         };
 
+        // The page script puts those named ServerControl… beneath Dashboard in the sidebar (sci.js, MENU and MENU_PAGES).
         return new[]
         {
             Page(PluginName, PluginName, "configPage.html", "settings_power"),
             Page("ServerControlSessions", "Sessions", "sessionsPage.html", "cast_connected"),
             Page("ServerControlHealth", "Server health", "healthPage.html", "monitor_heart"),
-            Page("ServerControlLog", "Server log", "logPage.html", "receipt_long")
+            Page("ServerControlLog", "Server log", "logPage.html", "receipt_long"),
+            Page("ServerControlUpdates", "Updates", "updatesPage.html", "system_update_alt")
         };
     }
 
