@@ -2163,11 +2163,13 @@ run(async () => {
         check('card: ...and a look at the server with the plan unchanged rewrites nothing: the button still says it didn\'t cancel',
             kept === b && /Didn't cancel/.test(kept.textContent), kept && kept.textContent);
         server.cancelStatus = 404;
+        const held = t.w.ServerControlInterface.state().status;
         if (b) {
             t.click(b);
         }
         await until(() => !t.card());
         check('card: ...and a plan already gone (404) counts as cancelled', !t.card() && !t.w.ServerControlInterface.state().status.Plan);
+        check('card: ...in a status of its own: one taken before the cancel still holds the plan', !!held.Plan);
         await shut(t);
     }
     {

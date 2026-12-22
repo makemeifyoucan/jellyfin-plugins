@@ -322,6 +322,16 @@
         });
     }
 
+    // A change made here, shown before the next look: in a copy, so a status taken with state() stays as it was then.
+    function amendStatus(name, value) {
+        if (status) {
+            var next = {};
+            Object.keys(status).forEach(function (k) { next[k] = status[k]; });
+            next[name] = value;
+            status = next;
+        }
+    }
+
     function maintenanceOn() {
         return status && status.Maintenance && status.Maintenance.On ? status.Maintenance : null;
     }
@@ -1506,9 +1516,7 @@
                 // A look sent before this answer may have been read before the cancel (the server takes requests in
                 // any order): one sent now is the latest, so none of those is kept, and it shows what came since
                 // (another administrator's plan, say), as for a plan made from the dialog.
-                if (status) {
-                    status.Plan = null;
-                }
+                amendStatus('Plan', null);
                 renderPlan();
                 keepFocus(b);
                 loadStatus().catch(function () { /* the next look */ });
@@ -1529,9 +1537,7 @@
             b.disabled = true;
             api('ServerControlInterface/Maintenance', { method: 'DELETE' }).then(json).then(function (line) {
                 // As for a cancel: shown at once, then a look sent now.
-                if (status) {
-                    status.Maintenance = line;
-                }
+                amendStatus('Maintenance', line);
                 renderPlan();
                 keepFocus(b);
                 loadStatus().catch(function () { /* the next look */ });
@@ -2102,9 +2108,7 @@
             if (mode === 'now') {
                 follow('restart');
             } else {
-                if (status) {
-                    status.Plan = plan;
-                }
+                amendStatus('Plan', plan);
                 loadStatus().catch(function () { renderPlan(); });
             }
         }, sendFailed(d, 'Restart'));
