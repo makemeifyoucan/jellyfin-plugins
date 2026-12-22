@@ -7310,6 +7310,45 @@ Check("migration: an older record (no ids, no file starts) moves its recorded bo
     && store.GetBookmarks(noIdOther, noIdOld).Count == 0 && store.GetSettings(noIdListener, noIdItem.Id).Book.Speed == 1.4,
     $"{noIdApplied} {string.Join(",", noIdMarks.Select(b => $"{b.Note}@{b.PositionTicks}#{b.Id}"))} {noIdOthers.Count} {store.GetSettings(noIdListener, noIdItem.Id).Book.Speed}");
 
+// ---------- a migration that fails part way (an edit whose chapter titles don't fit its files): logged, not thrown, and
+// kept on file; the next rebuild finishes it, and a place heard on since stays (dogear-server-review-low, finding 2).
+var halfwayDir = Directory.CreateTempSubdirectory("abp-partway").FullName;
+var halfwayFile = Path.Combine(halfwayDir, "Part Way.m4b");
+File.WriteAllBytes(halfwayFile, new byte[10]);
+var halfwayItem = new AudioBook { Id = Guid.NewGuid(), Path = halfwayFile, Name = "Part Way", RunTimeTicks = TimeSpan.FromMinutes(10).Ticks };
+var halfwayBook = OneFileBook(halfwayItem, halfwayDir, "Part Way");
+var halfwayListener = Guid.NewGuid();
+var halfwayOld = Guid.NewGuid();
+var halfwayOldKeys = new List<FileKey?> { new FileKey(77, "Part Way.mp3") };
+var halfwayMigration = new M4bCombiner.PendingMigration { NewPath = halfwayFile, NewPaths = new() { halfwayFile }, OldBookId = halfwayOld, OldFileIds = new() { Guid.NewGuid() }, OldKeys = halfwayOldKeys };
+halfwayMigration.Positions.Add(new M4bCombiner.PendingPosition { UserId = halfwayListener, BookPositionTicks = TimeSpan.FromMinutes(2).Ticks, LastActivityUtc = DateTime.UtcNow.AddMinutes(-5) });
+store.SaveSettings(halfwayListener, halfwayOld, 1.4, null, null, null);
+BookOverride HalfwayEdit(int file) => new() { Chapters = new ChapterEdit { Files = halfwayOldKeys.ToList(), Titles = new() { [file] = "Renamed" } } };
+overrides.Update(halfwayBook.Key, _ => HalfwayEdit(7));
+var halfwayData = DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { halfwayMigration })));
+var halfwayCombiner = LateCombiner(halfwayData);
+await halfwayCombiner.StartAsync(default);
+async Task<int> ApplyHalfway()
+{
+    try { return await halfwayCombiner.ApplyPendingAsync(new[] { halfwayBook }); }
+    catch (ArgumentOutOfRangeException) { return -1; }
+}
+
+var halfwayFirst = await ApplyHalfway();
+var halfwayKept = Directory.EnumerateFiles(halfwayData, "combine-pending.json", SearchOption.AllDirectories).Any(f => File.ReadAllText(f).Contains(halfwayOld.ToString(), StringComparison.Ordinal));
+var halfwayMoved = store.Get(halfwayListener, halfwayItem.Id)?.P;
+store.Set(halfwayListener, halfwayItem.Id, TimeSpan.FromMinutes(6).Ticks, false); // heard on in the new file
+overrides.Update(halfwayBook.Key, _ => HalfwayEdit(0));
+var halfwaySecond = await ApplyHalfway();
+var halfwayGone = !Directory.EnumerateFiles(halfwayData, "combine-pending.json", SearchOption.AllDirectories).Any();
+await halfwayCombiner.StopAsync(default);
+Release(halfwayCombiner);
+Check("migration: one that fails part way isn't thrown away: kept on file, finished at the next rebuild, a place heard on since kept",
+    halfwayFirst == 0 && halfwayKept && halfwayMoved == TimeSpan.FromMinutes(2).Ticks && halfwaySecond == 1 && halfwayGone
+    && store.Get(halfwayListener, halfwayItem.Id)?.P == TimeSpan.FromMinutes(6).Ticks && store.GetSettings(halfwayListener, halfwayItem.Id).Book.Speed == 1.4,
+    $"{halfwayFirst} {halfwayKept} {halfwayMoved} {halfwaySecond} {halfwayGone} {store.Get(halfwayListener, halfwayItem.Id)?.P}");
+overrides.Update(halfwayBook.Key, _ => new BookOverride());
+
 // ---------- a pending combine from an older record (ids, no old file starts): a bookmark added since can't be placed in
 // the one new file, so it is dropped as that version did, not put at a guessed place (review round 4).
 var oldCombineDir = Directory.CreateTempSubdirectory("abp-oldcombine").FullName;

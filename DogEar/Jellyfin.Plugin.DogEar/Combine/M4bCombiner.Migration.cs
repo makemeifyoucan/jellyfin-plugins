@@ -154,26 +154,56 @@ public sealed partial class M4bCombiner
             if (byPath.TryGetValue(paths[0], out var book) && book.Files.Count == paths.Count
                 && paths.All(p => byPath.TryGetValue(p, out var other) && other == book) && book.Files.All(f => (f.RunTimeTicks ?? 0) > 0))
             {
-                await ApplyAsync(m, book).ConfigureAwait(false);
-                applied++;
+                applied += await ApplyAsync(m, book).ConfigureAwait(false) ? 1 : 0;
             }
         }
 
         return applied;
     }
 
-    private async Task ApplyAsync(PendingMigration m, Book book)
+    // The migration stays on file until everything has moved, so a server stopped part way, or a failure, leaves it for
+    // the next start or rebuild. Every step may run twice; the listeners' places, which a second run would take back to
+    // where they were recorded, leave the list one by one. Whether it was applied, by this call.
+    private async Task<bool> ApplyAsync(PendingMigration m, Book book)
     {
         lock (_pendingLock)
         {
-            if (!_pending.Remove(m))
+            if (m.Applying || !_pending.Contains(m))
             {
-                return; // already applied by an earlier rebuild
+                return false; // another rebuild applies it, or has
+            }
+
+            m.Applying = true;
+        }
+
+        var moved = false;
+        try
+        {
+            await MoveToNewFilesAsync(m, book).ConfigureAwait(false);
+            moved = true;
+            _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "DogEar couldn't move everyone's progress and bookmarks of '{Title}' to its new files: tried again after the next library scan", book.Title);
+        }
+
+        lock (_pendingLock)
+        {
+            m.Applying = false;
+            if (moved)
+            {
+                _pending.Remove(m);
             }
 
             SavePending();
         }
 
+        return moved;
+    }
+
+    private async Task MoveToNewFilesAsync(PendingMigration m, Book book)
+    {
         var kept = book.Files.Select(f => f.Id).ToHashSet();
         var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
 
@@ -199,7 +229,7 @@ public sealed partial class M4bCombiner
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
-        foreach (var p in m.Positions)
+        foreach (var p in m.Positions.ToList())
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
             var file = book.Files[index];
@@ -209,12 +239,22 @@ public sealed partial class M4bCombiner
             _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index), at);
             _store.Remove(p.UserId, gone);
             WatchSync.Push(_users, _userData, _books.LiveItem, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
+            lock (_pendingLock)
+            {
+                m.Positions.Remove(p);
+            }
         }
 
         // A book that kept its id (several files, each converted) kept its favourites, and one taken off meanwhile stays off.
         if (book.Id != m.OldBookId)
         {
-            foreach (var userId in m.Favorites)
+            List<Guid> favorites;
+            lock (_pendingLock)
+            {
+                favorites = m.Favorites.ToList(); // OnFavoriteSaved changes it
+            }
+
+            foreach (var userId in favorites)
             {
                 WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative);
             }
@@ -249,7 +289,6 @@ public sealed partial class M4bCombiner
         }
 
         _store.Flush();
-        _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
     }
 
     /// <summary>
@@ -386,6 +425,10 @@ public sealed partial class M4bCombiner
 
     public sealed class PendingMigration
     {
+        /// <summary>Gets or sets a value indicating whether a rebuild is applying it now (under _pendingLock).</summary>
+        [JsonIgnore]
+        public bool Applying { get; set; }
+
         /// <summary>Gets or sets the first of the new files (the only one, in entries written before there could be several).</summary>
         public string NewPath { get; set; } = string.Empty;
 
