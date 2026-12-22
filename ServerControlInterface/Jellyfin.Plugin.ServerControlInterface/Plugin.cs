@@ -206,7 +206,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             MenuIcon = icon
         };
 
-        // The page script puts those named ServerControl… beneath Dashboard in the sidebar (sci.js, MENU).
+        // The page script puts those named ServerControl… beneath Dashboard in the sidebar (sci.js, MENU and MENU_PAGES).
         return new[]
         {
             Page(PluginName, PluginName, "configPage.html", "settings_power"),

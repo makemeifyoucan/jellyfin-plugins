@@ -2879,12 +2879,27 @@ run(async () => {
         d = draw(t, PLUGINS); // the window across a phone's width: another drawer
         await until(() => said(d) === MOVED, 500);
         check('sidebar: drawn again, placed again', said(d) === MOVED && selected(d) === 'Server health', said(d));
-        d.querySelectorAll('ul')[1].innerHTML = HEAD + PLUGINS.replace(link(page('ServerControlUpdates'), 'Updates'), '');
-        await until(() => !/Updates/.test(said(d)), 500);
-        check('sidebar: follows the list of pages', said(d) === MOVED.replace(',Updates', ''), said(d));
-        d.querySelectorAll('ul')[1].innerHTML = HEAD + link('#/dashboard/plugins', 'Plugins');
+        // jellyfin-web gives all of a plugin's links one React key (PluginDrawerSection.tsx:49): when its list changes, React
+        // can leave old ones beside the new (another plugin uninstalled), or all but the last (this one uninstalled).
+        const list = d.querySelectorAll('ul')[1];
+        for (const n of ['Sessions', 'Health', 'Log']) { list.insertAdjacentHTML('beforeend', link(page('ServerControl' + n), 'Left ' + n)); }
         await wait(20);
-        check('sidebar: the plugin uninstalled, its pages go from beneath Dashboard too', said(d) === 'Dashboard,General,Plugins', said(d));
+        check('sidebar: links left over from an older list: each page once', said(d) === MOVED, said(d));
+        const left = [...list.querySelectorAll('a')].pop();
+        const was = left.getAttribute('href');
+        left.setAttribute('href', page('Another'));
+        t.doc.body.appendChild(t.doc.createElement('p'));
+        await wait(20);
+        check('sidebar: a hidden link React reuses for another page shows again', left.style.display === '', left.outerHTML);
+        left.setAttribute('href', was);
+        [...list.querySelectorAll('a')].filter(a => /^Left|^Updates/.test(a.textContent)).forEach(a => a.remove());
+        await wait(20);
+        check('sidebar: the plugin uninstalled, all but its last link left over: none of its pages shown', !t.doc.querySelector('#sciMenu') && !/Sessions|Server health|Server log/.test(said(d)), said(d));
+        list.innerHTML = HEAD + PLUGINS;
+        await until(() => said(d) === MOVED, 500);
+        list.innerHTML = HEAD + link('#/dashboard/plugins', 'Plugins');
+        await wait(20);
+        check('sidebar: the plugin uninstalled and no link left, its pages go from beneath Dashboard too', said(d) === 'Dashboard,General,Plugins', said(d));
         d.remove();
         t.w.location.hash = '#/home';
         await wait(20);

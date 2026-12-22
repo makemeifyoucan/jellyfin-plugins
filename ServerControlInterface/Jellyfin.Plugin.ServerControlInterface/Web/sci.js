@@ -1993,6 +1993,7 @@
     // about the server: copies of their links go beneath Dashboard, and the links themselves are hidden once the copies
     // are there. The settings page stays under Plugins, and so do all of them in a sidebar laid out another way.
     var MENU = /^#\/configurationpage\?name=ServerControl\w+$/; // Plugin.cs, GetPages
+    var MENU_PAGES = 4;
     var menuWatch = null;
 
     // The admin pages with a sidebar: not the metadata manager (12.4's src/apps/dashboard/AppLayout.tsx:33-34).
@@ -2011,22 +2012,28 @@
             menuWatch = null;
             return;
         }
-        var links = linksIn('plugins').filter(function (a) { return MENU.test(a.getAttribute('href')); });
-        var home = links.length && linksIn('server').filter(function (a) { return a.getAttribute('href') === '#/dashboard'; })[0];
+        function isPage(a) { return MENU.test(a.getAttribute('href')); }
+        var listed = linksIn('plugins');
+        var links = listed.filter(isPage);
+        // Each page once, and all of them or none: jellyfin-web gives a plugin's links one React key (PluginDrawerSection.tsx:49),
+        // so a list that changed can keep old links beside the new, or, this plugin uninstalled, all but its last.
+        var pages = links.filter(function (a, i) {
+            return !links.slice(0, i).some(function (b) { return b.getAttribute('href') === a.getAttribute('href'); });
+        });
+        var home = pages.length === MENU_PAGES && linksIn('server').filter(function (a) { return a.getAttribute('href') === '#/dashboard'; })[0];
         var row = home && closest(home, 'li');
         var menu = document.getElementById('sciMenu');
-        if (menu && (!row || menu.children.length !== links.length)) {
-            menu.remove(); // the list of pages changed, or this plugin was just uninstalled
-            menu = null;
-        }
-        if (!row) {
-            return; // not drawn yet, or laid out another way
+        if (!row) { // not drawn yet, laid out another way, or this plugin just uninstalled
+            if (menu) {
+                menu.remove();
+            }
+            return;
         }
         if (!menu) {
             menu = document.createElement('li');
             menu.id = 'sciMenu';
             menu.style.listStyle = 'none';
-            links.forEach(function (a) {
+            pages.forEach(function (a) {
                 var copy = a.cloneNode(true);
                 copy.style.display = '';
                 copy.style.paddingLeft = '32px'; // as Jellyfin indents Libraries' own pages (ServerDrawerSection.tsx:115)
@@ -2034,7 +2041,8 @@
             });
             row.parentNode.insertBefore(menu, row.nextSibling);
         }
-        links.forEach(function (a) { a.style.display = 'none'; });
+        // The others shown: React may have reused a link hidden here for another page.
+        listed.forEach(function (a) { a.style.display = isPage(a) ? 'none' : ''; });
         var open = location.hash.split('&')[0];
         [].forEach.call(menu.children, function (copy) {
             copy.classList.toggle('Mui-selected', copy.getAttribute('href') === open);
