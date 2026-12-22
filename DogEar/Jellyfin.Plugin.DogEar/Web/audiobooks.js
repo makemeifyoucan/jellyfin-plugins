@@ -4333,8 +4333,8 @@
         }
     }
 
-    // After Back/Forward: close what this entry doesn't have, reopen what it has.
-    function syncHistory() {
+    // After Back/Forward: close what this entry doesn't have, reopen what it has. moved: it came from another address.
+    function syncHistory(moved) {
         var chain = historyChain();
         var has = {};
         chain.forEach(function (c) { has[c.key] = true; });
@@ -4352,7 +4352,7 @@
         });
         chain.forEach(function (c) {
             if (c.kind !== 'dialog' && SCREENS[c.kind] && !closedKeys[c.key] && !screens.some(function (s) { return s.key === c.key; })) {
-                safely('page change', function () { openScreen(c.kind, c.arg, { key: c.key, replay: true }); });
+                safely('page change', function () { openScreen(c.kind, c.arg, { key: c.key, replay: true, moved: moved }); });
             }
         });
     }
@@ -4422,8 +4422,9 @@
         var top = topScreen(), was = opts.replay && places[s.key];
         s.place = was ? was.y : 0; // gone to once it has drawn (toPlace)
         if (!top) {
-            // Reopened, the page under it is Jellyfin's again, built anew or not: back to where it was then.
-            nativeScroll = was ? was.under : window.scrollY || 0;
+            // Reopened from another address, Jellyfin's page under it is built anew or shown again: back to where it was
+            // then. By Forward from that page, it is where it is now.
+            nativeScroll = was && opts.moved ? was.under : window.scrollY || 0;
         }
         if (opts.replay) {
             // Opened again by Forward (syncHistory): the history has its entry, so closing it goes back there. Without
@@ -8279,10 +8280,11 @@
             }
         }, 50);
         window.addEventListener('popstate', function () {
-            if (onLocation()) {
+            var moved = onLocation();
+            if (moved) {
                 setTimeout(onRoute, 50);
             }
-            syncHistory();
+            syncHistory(moved);
         });
         window.addEventListener('hashchange', function () {
             startOrRetry(); // one that throws leaves the page change below: some browsers send no popstate

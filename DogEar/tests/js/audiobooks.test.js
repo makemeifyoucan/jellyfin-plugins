@@ -9759,6 +9759,12 @@ run(async () => {
         const over = shown();
         await back();
         check('...: Forward again to the page over it, then Back: still where it was', over === 'book' && shown() === 'browser' && y === 120, { over, shown: shown(), y });
+        await back();
+        y = 900;
+        w.history.forward();
+        await wait(800);
+        await back();
+        check('...: Jellyfin\'s page scrolled on, then Forward and Back: where it was last', shown() === '' && y === 900, { shown: shown(), y });
         w.close();
     }
     // The start watch rebuilt (dogear-start-lost-same-file's four gaps): what counts is a stream of the start's file asked
