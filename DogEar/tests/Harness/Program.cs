@@ -205,6 +205,11 @@ Eq("txt count", 3, tc.Count);
 Eq("txt ms", TimeSpan.FromMinutes(5).Ticks + TimeSpan.FromSeconds(12).Ticks + 500 * TimeSpan.TicksPerMillisecond, tc[1].StartTicks);
 Eq("txt hours", new TimeSpan(1, 2, 3).Ticks, tc[2].StartTicks);
 
+// Minutes that don't roll over into hours, as some tools write them; a line with an hours part of four digits isn't one.
+var longMinutes = ChapterFileParser.ParseText("0:00 One\n98:10 Two\n104:45 Three\n1:50:00 Four\n1234:56 - Five\n1000:00:00 Not one\n104:450 Nor this\n");
+Eq("txt minutes past 99", "00:00:00 One, 01:38:10 Two, 01:44:45 Three, 01:50:00 Four, 20:34:56 Five",
+    string.Join(", ", longMinutes.Select(c => TimeSpan.FromTicks(c.StartTicks).ToString("c") + " " + c.Title)));
+
 var ogm = "CHAPTER01=00:00:00.000\nCHAPTER01NAME=Start\nCHAPTER02=00:10:00.000\nCHAPTER02NAME=Middle\n";
 var oc = ChapterFileParser.ParseText(ogm);
 Eq("ogm count", 2, oc.Count);
