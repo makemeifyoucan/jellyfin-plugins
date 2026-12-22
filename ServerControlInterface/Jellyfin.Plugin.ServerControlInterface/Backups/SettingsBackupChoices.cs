@@ -29,7 +29,7 @@ public sealed class SettingsBackupChoice
     /// <summary>The copy is from before Jellyfin's first setup was finished: put back, the setup would open again, to anyone.</summary>
     public const string BeforeSetup = "setup";
 
-    /// <summary>It names a folder that isn't there now, or that Jellyfin can't write in: Jellyfin wouldn't start.</summary>
+    /// <summary>It names a folder that isn't there now, or that Jellyfin can't write in: it may not start with that.</summary>
     public const string NoFolder = "folder";
 
     /// <summary>What the copy holds of it isn't what was copied.</summary>

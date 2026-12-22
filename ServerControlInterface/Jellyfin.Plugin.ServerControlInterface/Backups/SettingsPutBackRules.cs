@@ -13,13 +13,15 @@ public static class SettingsPutBackRules
 {
     private const string OptionsFile = "/options.xml";
     private const string Folders = "PathInfos";
+    private const string General = SettingsFiles.ConfigPrefix + "system.xml";
 
-    // The folders Jellyfin makes at each start, or doesn't start (12.4's BaseConfigurationManager.cs:228-231,
-    // ServerConfigurationManager.cs:74-80, Program.cs:199). Changed on the dashboard, it tries them first.
+    // The folders Jellyfin makes at each start if they are missing, and doesn't start when it can't (12.4's
+    // BaseConfigurationManager.cs:228-231, ServerConfigurationManager.cs:74-80, Program.cs:199). The dashboard takes only
+    // one that is there, so the same here.
     private static readonly (string Path, string Element)[] NeededFolders =
     {
-        (SettingsFiles.ConfigPrefix + "system.xml", "CachePath"),
-        (SettingsFiles.ConfigPrefix + "system.xml", "MetadataPath"),
+        (General, "CachePath"),
+        (General, "MetadataPath"),
         (SettingsFiles.ConfigPrefix + "encoding.xml", "TranscodingTempPath")
     };
 
@@ -33,8 +35,12 @@ public static class SettingsPutBackRules
     public static List<SettingsBackupChoice> Choices(SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
     {
         var plugins = (copy.Plugins ?? new()).Concat(now.Plugins).ToList();
-        var held = copy.Files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
-        var since = now.Files.Keys.Where(f => f.StartsWith(SettingsFiles.ConfigPrefix, StringComparison.Ordinal) && !held.Contains(f)).Select(f => SettingsParts.Of(f, plugins)).ToHashSet();
+
+        // The parts of Jellyfin's own settings that have files now which the copy doesn't.
+        var added = now.Files.Keys.Except(copy.Files.Select(f => f.Path))
+            .Where(f => f.StartsWith(SettingsFiles.ConfigPrefix, StringComparison.Ordinal))
+            .Select(f => SettingsParts.Of(f, plugins))
+            .ToHashSet();
         return copy.Files
             .Where(f => !IsLibrary(f.Path) || f.Path.EndsWith(OptionsFile, StringComparison.Ordinal))
             .Select(f => (f.Path, Part: SettingsParts.Of(f.Path, plugins), Blocked: Blocked(f.Path, copy, then, now)))
@@ -49,8 +55,8 @@ public static class SettingsPutBackRules
                     Files = g.Select(f => f.Path).ToList(),
                     Blocked = g.Key.Blocked,
                     MovesServer = g.Any(f => f.Path == SettingsFiles.ConfigPrefix + "network.xml"),
-                    Keeps = since.Contains(g.Key.Part),
-                    Same = g.Key.Blocked is null && !since.Contains(g.Key.Part) && g.All(f => Same(f.Path, then[f.Path], now))
+                    Keeps = added.Contains(g.Key.Part),
+                    Same = g.Key.Blocked is null && !added.Contains(g.Key.Part) && g.All(f => Same(f.Path, then[f.Path], now))
                 };
                 if (g.Key.Plugin is { } file && Installed(file, copy, now) is { } plugin && Ran(file, copy)?.Version is { } version && version != plugin.Version)
                 {
@@ -113,13 +119,13 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Damaged;
         }
 
-        if (path == SettingsFiles.ConfigPrefix + "system.xml" && Load(bytes).Root?.Element("IsStartupWizardCompleted")?.Value != "true")
+        if (path == General && Load(bytes).Root?.Element("IsStartupWizardCompleted")?.Value != "true")
         {
             return SettingsBackupChoice.BeforeSetup;
         }
 
-        var folders = NeededFolders.Where(f => f.Path == path).Select(f => Load(bytes).Root?.Element(f.Element)?.Value).Where(f => !string.IsNullOrWhiteSpace(f));
-        return folders.All(f => now.CanWriteIn(f!)) ? null : SettingsBackupChoice.NoFolder; // not null: the line before
+        var missing = NeededFolders.Any(f => f.Path == path && Load(bytes).Root?.Element(f.Element)?.Value is { } folder && !string.IsNullOrWhiteSpace(folder) && !now.CanWriteIn(folder));
+        return missing ? SettingsBackupChoice.NoFolder : null;
     }
 
     private static bool Same(string path, byte[] then, SettingsNow now)

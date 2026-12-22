@@ -243,8 +243,8 @@ isn't, with why.
 - **Never:** the database engine's settings, which must match the database, and General settings from before Jellyfin's
   first setup was finished, which would open the setup again to anyone.
 - **Not while a folder it names is missing:** General settings name Jellyfin's cache and metadata folders and Transcoding
-  its temporary one, if you chose your own. Jellyfin doesn't start without them, so such a part goes back only once the
-  folder is there and Jellyfin can write in it.
+  its temporary one, if you chose your own. Jellyfin doesn't start when it can't make or use one of them, so such a part
+  goes back only once the folder is there and Jellyfin can write in it.
 - Nothing is deleted: a setting that had no file when the copy was made (one never changed from Jellyfin's default) stays
   as it is now.
 - One copy at a time: restart or cancel before asking for something from another. The copy something waits for isn't

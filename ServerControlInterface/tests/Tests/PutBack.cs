@@ -46,6 +46,8 @@ static class PutBack
     private static string Told(IEnumerable<SettingsBackupChoice> choices)
         => string.Join(", ", choices.Select(c => c.Name + (c.Blocked is not null ? "!" + c.Blocked : c.Same ? "=" : "~") + (c.VersionNow is null ? string.Empty : $" {c.Version}>{c.VersionNow}")));
 
+    private static string Naming(string element, string folder) => Backups.System12.Replace("</ServerConfiguration>", $"<{element}>{folder}</{element}></ServerConfiguration>", StringComparison.Ordinal);
+
     private static byte[] Bytes(string text) => Encoding.UTF8.GetBytes(text);
 
     private static void Rules(Action<string, bool, string?> check)
@@ -96,7 +98,7 @@ static class PutBack
         check("put back: a file the server lost, or can't read, counts as changed", told.Contains("Networking~", StringComparison.Ordinal) && told.Contains("Off~", StringComparison.Ordinal) && told.Contains("Library Films~", StringComparison.Ordinal), told);
         foreach (var (path, element) in new[] { (General, "CachePath"), (General, "MetadataPath"), ("config/encoding.xml", "TranscodingTempPath") })
         {
-            string With(string folder) => Told(SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]>(then) { [path] = Bytes(Backups.System12.Replace("</ServerConfiguration>", $"<{element}>{folder}</{element}></ServerConfiguration>", StringComparison.Ordinal)) }, Now("12.4.0")));
+            string With(string folder) => Told(SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]>(then) { [path] = Bytes(Naming(element, folder)) }, Now("12.4.0")));
             var name = path == General ? "General" : "Transcoding";
             check($"put back: not settings whose {element} Jellyfin can't write in now, with which it wouldn't start", With("/gone").Contains(name + "!folder,", StringComparison.Ordinal) && With("/there").Contains(name + "~,", StringComparison.Ordinal) && With(" ").Contains(name + "~,", StringComparison.Ordinal), With("/gone") + " | " + With("/there"));
         }
@@ -319,7 +321,7 @@ static class PutBack
         // Jellyfin's cache was on a drive taken out since.
         var drive = Path.Combine(root, "drive");
         Directory.CreateDirectory(drive);
-        Backups.Put(root, General, Backups.System12.Replace("</ServerConfiguration>", $"<CachePath>{drive}</CachePath></ServerConfiguration>", StringComparison.Ordinal));
+        Backups.Put(root, General, Naming("CachePath", drive));
         server = new Backups.Server(root);
         await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
         Backups.Put(root, General, Backups.System12);

@@ -202,5 +202,9 @@ public sealed class SettingsBackupStore
     /// <param name="Entry">Which one.</param>
     /// <param name="Manifest">What it says it holds.</param>
     /// <param name="Files">What is in it, by path; a file that isn't what was copied is not there.</param>
-    public sealed record Copy(Entry Entry, SettingsBackupManifest Manifest, IReadOnlyDictionary<string, byte[]> Files);
+    public sealed record Copy(Entry Entry, SettingsBackupManifest Manifest, IReadOnlyDictionary<string, byte[]> Files)
+    {
+        /// <summary>Gets a value indicating whether everything it says it holds is there, undamaged.</summary>
+        public bool IsWhole => Files.Count == Manifest.Files.Count;
+    }
 }

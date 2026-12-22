@@ -144,8 +144,9 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
                 LeftOut = leftOut
             };
 
-            // A newest copy of the same, but damaged, brings nothing back.
-            if (kind != SettingsBackupManifest.Hand && _store.List().FirstOrDefault() is { } newest && _store.Open(newest.Id) is { } last && last.Files.Count == last.Manifest.Files.Count && SettingsParts.Same(last.Manifest, manifest))
+            // Nothing changed since the newest copy: no new one, unless that one is damaged.
+            if (kind != SettingsBackupManifest.Hand && _store.List().FirstOrDefault() is { } newest && _store.Read(newest) is { } last && SettingsParts.Same(last, manifest)
+                && _store.Open(newest.Id) is { IsWhole: true })
             {
                 return false;
             }
