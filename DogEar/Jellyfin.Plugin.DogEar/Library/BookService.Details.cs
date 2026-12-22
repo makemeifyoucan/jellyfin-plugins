@@ -83,20 +83,7 @@ public sealed partial class BookService
     /// </summary>
     public bool IsFavoriteNow(User user, Book book, ref bool indexOnly)
     {
-        if (!indexOnly)
-        {
-            try
-            {
-                return LiveUserData(user, book.Representative, out _) is { IsFavorite: true };
-            }
-            catch (Exception ex)
-            {
-                indexOnly = true;
-                _logger.LogWarning(ex, "Could not read favourites from Jellyfin for {Book}; what DogEar knew of them is used", book.Title);
-            }
-        }
-
-        return IsFavorite(user, book);
+        return TryLiveUserData(user, book, book.Representative, ref indexOnly)?.IsFavorite ?? IsFavorite(user, book);
     }
 
     /// <inheritdoc cref="WatchState.FavoriteSaved"/>
