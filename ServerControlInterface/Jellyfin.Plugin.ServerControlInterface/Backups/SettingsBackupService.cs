@@ -65,7 +65,14 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
 
         // Every service has stopped by then, and the next start hasn't begun, also in Jellyfin's own restart (12.4's
         // Program.cs:145-163): what is written here is what it reads. StopAsync has waited for the copy.
-        _lifetime.ApplicationStopped.Register(() => _putBack.Stopped(_stopCopy is { IsCompletedSuccessfully: true, Result: true }));
+        // Not when that failed: the log says why, and the drive may not answer.
+        _lifetime.ApplicationStopped.Register(() =>
+        {
+            if (_stopCopy is { IsCompletedSuccessfully: true, Result: true })
+            {
+                _putBack.Stopped();
+            }
+        });
         return Task.CompletedTask;
     }
 

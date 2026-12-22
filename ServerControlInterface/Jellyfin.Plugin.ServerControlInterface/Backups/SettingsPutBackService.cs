@@ -127,15 +127,14 @@ public sealed class SettingsPutBackService
     }
 
     /// <summary>
-    /// Once Jellyfin's services have stopped: puts back what waits, unless the settings as they are couldn't be copied
-    /// first. What isn't done waits for the next stop. The stop waits for this without a limit: the copy just made has read
+    /// Once Jellyfin's services have stopped, and the settings as they are have been copied: puts back what waits. What isn't done waits for the next stop. The stop waits for this without a limit: the copy just made has read
     /// every file this writes over, so their drives answer, and a write left running would come under the next start.
     /// </summary>
-    public void Stopped(bool copied)
+    public void Stopped()
     {
-        if (Plugin.StandsAside || !copied)
+        if (Plugin.StandsAside)
         {
-            return; // not copied: the log says why, and the drive may not answer
+            return;
         }
 
         try
@@ -145,6 +144,12 @@ public sealed class SettingsPutBackService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Server Control Interface: couldn't put settings back; the next stop tries again");
+        }
+        finally
+        {
+            // Jellyfin keeps every library's options in a static, which its own restart doesn't clear (12.4's
+            // CollectionFolder.cs:35): it would go on with the old ones, and write them back.
+            CollectionFolder.OnCollectionFolderChange();
         }
     }
 
@@ -192,9 +197,6 @@ public sealed class SettingsPutBackService
             }
         }
 
-        // Jellyfin keeps every library's options in a static, which its own restart doesn't clear (12.4's
-        // CollectionFolder.cs:35): it would go on with the old ones, and write them back.
-        CollectionFolder.OnCollectionFolderChange();
         request.DoneUtc = DateTime.UtcNow;
         Save(request);
         _logger.LogInformation("Server Control Interface: put back {Back} of {Count} settings files from {Backup}", request.Files.Count(f => f.State == SettingsPutBackFile.Back), request.Files.Count, request.Backup);
@@ -243,7 +245,11 @@ public sealed class SettingsPutBackService
                 // One updated while turned off has its assemblies listed under the version before alone, until the next start
                 // (12.4's PluginManager.cs:245, 827).
                 var plugin = SettingsBackupPlugin.Of(versions.First());
-                plugin.Guesses = plugin.File is null ? versions.SelectMany(v => SettingsBackupPlugin.Of(v).Guesses).ToList() : plugin.Guesses;
+                if (plugin.File is null)
+                {
+                    plugin.Guesses = versions.SelectMany(v => SettingsBackupPlugin.Of(v).Guesses).ToList();
+                }
+
                 return plugin;
             })
             .ToList();

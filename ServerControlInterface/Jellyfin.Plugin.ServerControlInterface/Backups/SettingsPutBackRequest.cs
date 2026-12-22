@@ -23,7 +23,7 @@ public sealed class SettingsPutBackRequest
 
     /// <summary>
     /// Gets or sets a value indicating whether it still waits though Jellyfin has stopped since: that stop was cut short (or
-    /// was a crash), or couldn't copy the settings as they were first. Not on disk: a request that outlives a start says it.
+    /// was a crash), or couldn't copy the settings as they were first. Worked out as it is read, from the request having outlived a start: what is on disk isn't used.
     /// </summary>
     public bool Missed { get; set; }
 

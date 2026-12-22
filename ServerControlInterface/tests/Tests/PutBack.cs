@@ -24,7 +24,6 @@ static class PutBack
             Libraries(check);
             await AtTheStop(check, Path.Combine(root, "stop"));
             await TurnedOff(check, Path.Combine(root, "off"));
-            await UpdatedWhileOff(check, Path.Combine(root, "updated"));
             await Refused(check, Path.Combine(root, "refused"));
             await CutShort(check, Path.Combine(root, "cut"));
             await NotCopied(check, Path.Combine(root, "notcopied"));
@@ -173,24 +172,18 @@ static class PutBack
 
     private static async Task TurnedOff(Action<string, bool, string?> check, string root)
     {
-        Backups.DataFolder(root);
-        var server = new Backups.Server(root);
-        Backups.Put(root, "plugins/configurations/Jellyfin.Plugin.Off.xml", "<A/>");
-        await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
-        var off = (await server.PutBack.ChoicesAsync(Backups.Store(root).List()[0].Id, default))!.Parts[^1];
-        check("put back: a plugin turned off since before the copy is installed all the same", off is { Name: "Off", Blocked: null, VersionNow: null }, off.Name + " " + off.Blocked);
-    }
-
-    // Updated while turned off: Jellyfin has both versions until its next start, the new one without its assemblies (12.4's
-    // PluginManager.cs:245, 827).
-    private static async Task UpdatedWhileOff(Action<string, bool, string?> check, string root)
-    {
-        Backups.DataFolder(root);
-        Backups.Put(root, "plugins/configurations/Jellyfin.Plugin.Off.xml", "<A/>");
-        var server = new Backups.Server(root) { OffUpdated = true };
-        await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
-        var off = (await server.PutBack.ChoicesAsync(Backups.Store(root).List()[0].Id, default))!.Parts[^1];
-        check("put back: ...and one updated while turned off", off is { Name: "Off", Blocked: null }, off.Name + " " + off.Blocked);
+        // One updated while turned off: Jellyfin has both versions until its next start, the new one without its assemblies
+        // (12.4's PluginManager.cs:245, 827).
+        foreach (var updated in new[] { false, true })
+        {
+            var folder = Path.Combine(root, updated.ToString());
+            Backups.DataFolder(folder);
+            Backups.Put(folder, "plugins/configurations/Jellyfin.Plugin.Off.xml", "<A/>");
+            var server = new Backups.Server(folder) { OffUpdated = updated };
+            await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
+            var off = (await server.PutBack.ChoicesAsync(Backups.Store(folder).List()[0].Id, default))!.Parts[^1];
+            check("put back: a plugin turned off since before the copy is installed all the same" + (updated ? ", updated meanwhile too" : string.Empty), off is { Name: "Off", Blocked: null, VersionNow: null }, off.Name + " " + off.Blocked);
+        }
     }
 
     private static async Task Refused(Action<string, bool, string?> check, string root)
@@ -266,6 +259,23 @@ static class PutBack
         server = new Backups.Server(root);
         await server.Stop();
         check("put back: ...and the next stop does it", Told(server.PutBack.Current()) == "done: General back" && Read(root, General) == Backups.System12, Told(server.PutBack.Current()));
+
+        // A drive that doesn't answer: the copy fails for it, and nothing more is asked of it.
+        var stuck = Path.Combine(root, "stuck");
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        (server, _) = await ChangedSince(stuck);
+        using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", StateOf(stuck)))
+        {
+            await mkfifo.WaitForExitAsync();
+        }
+
+        server.Backups.StopWait = TimeSpan.FromSeconds(0.3);
+        var stop = server.Stop();
+        check("put back: a stop isn't held up when what waits can't be read", await Task.WhenAny(stop, Task.Delay(5000)) == stop, null);
     }
 
     private static async Task Failing(Action<string, bool, string?> check, string root)
@@ -359,22 +369,24 @@ static class PutBack
         await server.Stop();
         check("put back: a library's options are out of Jellyfin's memory", cache.Count == 0 && !Read(root, Films).Contains("Enabled", StringComparison.Ordinal), cache.Count.ToString());
 
-        // A drive that doesn't answer: the copy fails for it, and nothing more is asked of it.
-        var stuck = Path.Combine(root, "stuck");
-        if (OperatingSystem.IsWindows())
+        // Written, and then the next file's note can't be saved: said by the warning that it can't be read.
+        var half = Path.Combine(root, "half");
+        (server, id) = await ChangedSince(half);
+        await server.PutBack.AskAsync(id, [Films, DogEar], null, default);
+        cache["/films"] = new MediaBrowser.Model.Configuration.LibraryOptions();
+        server.OnLine = line =>
         {
-            return;
+            if (line.Contains("couldn't be read", StringComparison.Ordinal))
+            {
+                Unwritable(StateOf(half));
+            }
+        };
+        using (new FileStream(Path.Combine(half, DogEar), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await server.Stop();
         }
 
-        (server, _) = await ChangedSince(stuck);
-        using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", StateOf(stuck)))
-        {
-            await mkfifo.WaitForExitAsync();
-        }
-
-        server.Backups.StopWait = TimeSpan.FromSeconds(0.3);
-        var stop = server.Stop();
-        check("put back: a stop isn't held up when what waits can't be read", await Task.WhenAny(stop, Task.Delay(5000)) == stop, null);
+        check("put back: ...also when the rest isn't done", cache.Count == 0 && !Read(half, Films).Contains("Enabled", StringComparison.Ordinal) && Read(half, DogEar) == Changed, cache.Count + " " + string.Join("|", server.Lines));
     }
 
     private static async Task OnePartDamaged(Action<string, bool, string?> check, string root)
