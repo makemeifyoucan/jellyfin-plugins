@@ -1,7 +1,8 @@
 # CLAUDE.md
 
-Guidance for Claude Code in this repository of Jellyfin plugins. Read `README.md` first: it has the commands, the
-build, the live checks and the release steps in full. This file says what a Claude session must do.
+Guidance for Claude Code in this repository of Jellyfin plugins. This file says what a Claude session must do.
+`README.md` has the detail: read the sections the task needs, before you start on it, not the whole file. *Build* has the
+commands, the live checks and `tools/`; then *Releasing*, *Adding a plugin* and *Settings pages*.
 
 ## Project overview and tech stack
 
