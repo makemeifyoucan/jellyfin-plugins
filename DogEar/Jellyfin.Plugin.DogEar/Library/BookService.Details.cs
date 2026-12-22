@@ -81,7 +81,9 @@ public sealed partial class BookService
     /// <see cref="IsFavorite(User, Book)"/> for a convert's record, asked of Jellyfin too: DogEar doesn't hear of the data
     /// Jellyfin gives back to an item that returned (<see cref="WatchSync.PushFavorite"/>). A folder's no doesn't count, as
     /// Jellyfin answers a blank for one once a file in it changed (LibraryManager.cs v12.4 line 2729 drops the folder's
-    /// user data). <paramref name="indexOnly"/> as in <see cref="PlayedMarks"/>.
+    /// user data). For an item gone from the library DogEar's word stands alone, so a favourite only Jellyfin has is
+    /// missed then: the index's old copy can't tell it from one taken off since.
+    /// <paramref name="indexOnly"/> as in <see cref="PlayedMarks"/>.
     /// </summary>
     public bool IsFavoriteToRecord(User user, Book book, ref bool indexOnly)
     {
