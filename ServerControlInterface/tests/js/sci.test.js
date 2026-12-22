@@ -1155,6 +1155,15 @@ run(async () => {
         await shut(t);
     }
     {
+        // The plugins waiting for a restart include ones turned off, which don't load: not said to be installed or updated.
+        const server = makeServer();
+        server.state = 'down';
+        const t = await open({ server, session: { kind: 'restart', startedAt: Date.now() - 70000, phase: 'offline', oldBoot: 'boot-1', wentDown: true, typical: 20, waiting: ['Off 1.0.0.0'] } });
+        await until(() => t.card());
+        check('a slow restart: names the plugins changed for it', /A plugin changed for this restart is the usual cause:Off 1\.0\.0\.0/.test(t.card().textContent), t.card().textContent);
+        await shut(t);
+    }
+    {
         // A dropped connection says nothing of how long a restart takes, early or late: nothing says one is under way.
         const said = [];
         for (const ago of [5000, 70000]) {
@@ -2583,7 +2592,7 @@ run(async () => {
         const text = t.dialog().textContent;
         check('shutdown: in a container, says Docker often starts it again, and how to keep it stopped',
             /Docker or Podman, or the image's own supervisor, often starts Jellyfin again at once/.test(text) && /docker stop or podman stop/.test(text), text);
-        check('shutdown: the plugins waiting load (or go) at the next start', /Waiting for Jellyfin's next start: DogEar 0\.9\.2\.0, Old 1\.0\.0\.0 \(removed\)\. They load, or a removed one goes, when it next starts\./.test(text), text);
+        check('shutdown: the plugins waiting are said to take effect at the next start', /Waiting for Jellyfin's next start: DogEar 0\.9\.2\.0, Old 1\.0\.0\.0 \(removed\)\. The changes take effect when it next starts\./.test(text), text);
         check('shutdown: the scheduled restart is dropped', /Already scheduled: .*\. Shutting down drops it\./.test(text), text);
         check('shutdown: maintenance mode stays on until its end', /Maintenance mode stays on until .*: only administrators get back in\./.test(text), text);
         check('shutdown: no choices of when, and the button says what it stops',
@@ -2832,6 +2841,78 @@ run(async () => {
         const t = await open({ server, hash: '#/metadata' });
         await until(() => t.card(), 500);
         check('start: the plan card on the metadata manager, an admin page too', !!t.card());
+        await shut(t);
+    }
+    {
+        // The dashboard's sidebar as jellyfin-web 12.4 draws it (ServerDrawerSection.tsx, PluginDrawerSection.tsx).
+        const link = (href, title) => `<a class="MuiListItemButton-root" href="${href}"><span>${title}</span></a>`;
+        const page = n => '#/configurationpage?name=' + n;
+        const PLUGINS = link('#/dashboard/plugins', 'Plugins') + link(page('Server%20Control%20Interface'), 'Server Control Interface') + link(page('ServerControlSessions'), 'Sessions') +
+            link(page('ServerControlHealth'), 'Server health') + link(page('ServerControlLog'), 'Server log') + link(page('ServerControlUpdates'), 'Updates') + link(page('DogEar'), 'DogEar');
+        const HEAD = '<div id="plugins-subheader">Plugins</div>';
+        const draw = (t, plugins, home) => {
+            const d = t.doc.createElement('div');
+            d.className = 'drawer';
+            d.innerHTML = `<ul aria-labelledby="server-subheader"><div id="server-subheader">Server</div>${home || '<li>' + link('#/dashboard', 'Dashboard') + '</li>'}<li>${link('#/dashboard/settings', 'General')}</li></ul><ul aria-labelledby="plugins-subheader"><div id="plugins-subheader">Plugins</div>${plugins}</ul>`;
+            t.doc.body.appendChild(d);
+            return d;
+        };
+        const said = d => [...d.querySelectorAll('a')].filter(a => a.style.display !== 'none').map(a => a.textContent).join(',');
+        const selected = d => [...d.querySelectorAll('.Mui-selected')].map(a => a.textContent).join(',');
+        const MOVED = 'Dashboard,Sessions,Server health,Server log,Updates,General,Plugins,Server Control Interface,DogEar';
+
+        const t = await open({ server: makeServer(), hash: '#/dashboard' });
+        let d = draw(t, '');
+        await wait(20);
+        check('sidebar: nothing changed before its list of pages has come', said(d) === 'Dashboard,General');
+        d.querySelectorAll('ul')[1].innerHTML = HEAD + PLUGINS;
+        await until(() => said(d) === MOVED, 500);
+        check('sidebar: the plugin\'s pages beneath Dashboard, its settings and other plugins\' pages under Plugins', said(d) === MOVED, said(d));
+        check('sidebar: none of them selected on another page', selected(d) === '');
+        t.w.location.hash = '#/configurationpage?name=ServerControlHealth';
+        t.doc.body.appendChild(t.doc.createElement('p')); // the page drawn
+        await until(() => selected(d) === 'Server health', 500);
+        check('sidebar: the page that is open is the one selected', selected(d) === 'Server health', selected(d));
+        for (let i = 0; i < 3; i++) { t.doc.body.appendChild(t.doc.createElement('p')); await wait(5); }
+        check('sidebar: added once', t.doc.querySelectorAll('#sciMenu').length === 1 && said(d) === MOVED, said(d));
+        d.remove();
+        d = draw(t, PLUGINS); // the window across a phone's width: another drawer
+        await until(() => said(d) === MOVED, 500);
+        check('sidebar: drawn again, placed again', said(d) === MOVED && selected(d) === 'Server health', said(d));
+        // jellyfin-web gives all of a plugin's links one React key (PluginDrawerSection.tsx:49): when its list changes, React
+        // can leave old ones beside the new (another plugin uninstalled), or all but the last (this one uninstalled).
+        const list = d.querySelectorAll('ul')[1];
+        for (const n of ['Sessions', 'Health', 'Log']) { list.insertAdjacentHTML('beforeend', link(page('ServerControl' + n), 'Left ' + n)); }
+        await wait(20);
+        check('sidebar: links left over from an older list: each page once', said(d) === MOVED, said(d));
+        const left = [...list.querySelectorAll('a')].pop();
+        const was = left.getAttribute('href');
+        left.setAttribute('href', page('Another'));
+        t.doc.body.appendChild(t.doc.createElement('p'));
+        await wait(20);
+        check('sidebar: a hidden link React reuses for another page shows again', left.style.display === '', left.outerHTML);
+        left.setAttribute('href', was);
+        [...list.querySelectorAll('a')].filter(a => /^Left|^Updates/.test(a.textContent)).forEach(a => a.remove());
+        await wait(20);
+        check('sidebar: the plugin uninstalled, all but its last link left over: none of its pages shown', !t.doc.querySelector('#sciMenu') && !/Sessions|Server health|Server log/.test(said(d)), said(d));
+        list.innerHTML = HEAD + PLUGINS;
+        await until(() => said(d) === MOVED, 500);
+        list.innerHTML = HEAD + link('#/dashboard/plugins', 'Plugins');
+        await wait(20);
+        check('sidebar: the plugin uninstalled and no link left, its pages go from beneath Dashboard too', said(d) === 'Dashboard,General,Plugins', said(d));
+        d.remove();
+        t.w.location.hash = '#/home';
+        await wait(20);
+        d = draw(t, PLUGINS);
+        await wait(20);
+        check('sidebar: not looked at off the dashboard', !t.doc.querySelector('#sciMenu'));
+        t.w.location.hash = '#/dashboard';
+        await until(() => said(d) === MOVED, 500);
+        check('sidebar: back on the dashboard, placed again', said(d) === MOVED, said(d));
+        d.remove();
+        d = draw(t, PLUGINS, link('#/dashboard', 'Dashboard'));
+        await wait(20);
+        check('sidebar: laid out another way, left as it is', !t.doc.querySelector('#sciMenu') && [...d.querySelectorAll('a')].every(a => a.style.display !== 'none'));
         await shut(t);
     }
 
