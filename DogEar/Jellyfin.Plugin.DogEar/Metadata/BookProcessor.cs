@@ -135,14 +135,12 @@ public sealed class BookProcessor
             // as Jellyfin's first refresh would have had it (MetadataService.cs v12.4 lines 893-897). Known limit: so it does
             // what was edited by hand in Jellyfin meanwhile and not locked.
             var first = item is not Folder && lookedUp is null;
-            var hasCover = item.HasImage(ImageType.Primary, 0); // asked again as the match is written
             await _metadata.ApplyAsync(item, c, overwrite || first ? ApplyMode.Overwrite : ApplyMode.Fill, ct,
-                keepCover: () => (first && hasCover) || _overrides.Get(book.Key) is { HasOwnCover: true }, keepAsin: () => _overrides.Get(book.Key) is { HasItemEdits: true },
+                keepCover: i => (first && i.HasImage(ImageType.Primary, 0)) || _overrides.Get(book.Key) is { HasOwnCover: true }, keepAsin: () => _overrides.Get(book.Key) is { HasItemEdits: true },
                 keepYear: () => _overrides.Get(book.Key) is { Year: not null },
                 stillWanted: current =>
                 {
                     complete = Complete(current);
-                    hasCover = current.HasImage(ImageType.Primary, 0);
                     return current.GetProviderId(ProviderKeys.Match) == lookedUp && (overwrite || !complete) && (current is Folder || !current.IsLocked);
                 },
                 saved: (current, _) => complete = Complete(current),

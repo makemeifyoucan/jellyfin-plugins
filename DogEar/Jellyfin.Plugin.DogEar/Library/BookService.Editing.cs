@@ -487,7 +487,7 @@ public sealed partial class BookService
     /// </summary>
     private async Task SetCoverFromUrlAsync(Book book, string url, CancellationToken ct, Action? record = null, Func<bool>? wanted = null)
     {
-        var cover = await _covers.DownloadAsync(url, evenIfDown: true, ct).ConfigureAwait(false);
+        var cover = await _covers.DownloadAsync(url, ct).ConfigureAwait(false);
         await ItemWrites.RunAsync(_library, book.Representative, async item =>
         {
             if (wanted?.Invoke() == false)

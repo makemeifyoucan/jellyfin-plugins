@@ -55,15 +55,14 @@ public sealed class CoverDownloader
     /// Asks for the image at the address, as an image (in place of the client's own Accept), with Jellyfin's client and
     /// the sources' timeout and cap (see the class): the whole answer is read within the timeout, or the request fails
     /// as HttpClient's do. Jellyfin's own image refresh downloads through it too (<see cref="AudioBookProvider"/>).
-    /// <paramref name="evenIfDown"/>: ask a host that has just timed out twice too.
     /// </summary>
-    public async Task<HttpResponseMessage> GetImageAsync(string url, bool evenIfDown, CancellationToken ct)
+    public async Task<HttpResponseMessage> GetImageAsync(string url, CancellationToken ct)
     {
         // Not disposed here: the answer carries it, and Jellyfin's refresh reads the address back from it
         // (`MediaBrowser.Providers/Manager/ItemImageProvider.cs:599`); a GET holds nothing to free.
         var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
         request.Headers.Accept.ParseAdd("image/*");
-        return await SourceBase.SendAsync(_http, request, evenIfDown, ct).ConfigureAwait(false);
+        return await SourceBase.SendAsync(_http, request, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -71,9 +70,9 @@ public sealed class CoverDownloader
     /// status or an answer that isn't an image is an <see cref="HttpRequestException"/>, and the timeout a
     /// <see cref="TaskCanceledException"/> with <paramref name="ct"/> not cancelled.
     /// </summary>
-    public async Task<(byte[] Image, string MimeType)> DownloadAsync(string url, bool evenIfDown, CancellationToken ct)
+    public async Task<(byte[] Image, string MimeType)> DownloadAsync(string url, CancellationToken ct)
     {
-        using var response = await GetImageAsync(url, evenIfDown, ct).ConfigureAwait(false);
+        using var response = await GetImageAsync(url, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
 
         // The type as Jellyfin takes it (`MediaBrowser.Providers/Manager/ProviderManager.cs:217-240`): the answer's, or

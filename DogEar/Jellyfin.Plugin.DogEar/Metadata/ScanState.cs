@@ -183,25 +183,9 @@ public sealed class ScanState : IDisposable
     {
         lock (_lock)
         {
-            var removed = 0;
-            foreach (var key in _data.SearchFailed.Where(f => f.Value < listedAt && !bookKeys.Contains(f.Key)).Select(f => f.Key).ToList())
-            {
-                removed += _data.SearchFailed.Remove(key) ? 1 : 0;
-            }
-
-            foreach (var key in _data.Tried.Keys.Where(k => !OfBook(k, bookKeys)).ToList())
-            {
-                removed += _data.Tried.Remove(key) ? 1 : 0;
-            }
-
-            foreach (var byFile in new[] { _data.Chapters, _data.Imported, _data.LikeSidecar })
-            {
-                foreach (var id in byFile.Keys.Where(id => !fileIds.Contains(id)).ToList())
-                {
-                    removed += byFile.Remove(id) ? 1 : 0;
-                }
-            }
-
+            var removed = RemoveWhere(_data.Tried, t => !OfBook(t.Key, bookKeys))
+                + RemoveWhere(_data.SearchFailed, f => f.Value < listedAt && !bookKeys.Contains(f.Key))
+                + new[] { _data.Chapters, _data.Imported, _data.LikeSidecar }.Sum(byFile => RemoveWhere(byFile, f => !fileIds.Contains(f.Key)));
             if (removed > 0)
             {
                 MarkDirty();
@@ -210,6 +194,9 @@ public sealed class ScanState : IDisposable
             return removed;
         }
     }
+
+    private static int RemoveWhere<TKey, TValue>(Dictionary<TKey, TValue> from, Func<KeyValuePair<TKey, TValue>, bool> gone)
+        where TKey : notnull => from.Where(gone).ToList().Count(entry => from.Remove(entry.Key));
 
     // An attempt is "<book key>|<title>|<author>" (BookProcessor), and a folder name can hold '|' itself: any '|' may end
     // the book key.

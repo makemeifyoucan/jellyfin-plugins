@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Threading.Tasks;
 
 namespace Jellyfin.Plugin.DogEar.Metadata;
 
@@ -18,6 +19,15 @@ public static class DownHosts
 
     /// <summary>Whether the host isn't to be asked now.</summary>
     public static bool Has(string host) => TimedOut.TryGet(host, out var row) && row.Times >= 2;
+
+    /// <summary>Ends a request to a host that isn't to be asked now, as one past the timeout ends.</summary>
+    public static void ThrowIfDown(string host)
+    {
+        if (Has(host))
+        {
+            throw new TaskCanceledException($"{host} isn't asked: it has just timed out twice", new TimeoutException());
+        }
+    }
 
     /// <summary>
     /// Notes that a request to the host timed out. One sent (<paramref name="sentAt"/>, a Stopwatch timestamp) before the

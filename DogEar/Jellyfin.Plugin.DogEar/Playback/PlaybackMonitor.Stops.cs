@@ -87,7 +87,7 @@ public sealed partial class PlaybackMonitor
             {
                 if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, e.PlaySessionId))
                 {
-                    _books.PutBackJellyfinCopy(user, e.Item, ifOnRecord: true);
+                    _books.PutBackJellyfinCopy(user, e.Item);
                     continue; // Jellyfin's idle Stop after a late report (_plays)
                 }
 
@@ -103,7 +103,7 @@ public sealed partial class PlaybackMonitor
                 // Known limit: if it was the play before's, its place is back where the plugin has no record of the file.
                 if (startOver.Before is not null)
                 {
-                    _books.PutBackJellyfinCopy(user, e.Item);
+                    _books.PutBackJellyfinCopy(user, e.Item, startedOver: true);
                 }
 
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
@@ -119,7 +119,7 @@ public sealed partial class PlaybackMonitor
                 || (runtime > 0 && (ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5) || (e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id))));
             if (!finished && _books.JustFinished(user.Id, e.Item.Id))
             {
-                _books.PutBackJellyfinCopy(user, e.Item, ifOnRecord: true);
+                _books.PutBackJellyfinCopy(user, e.Item);
                 continue; // the stop that follows Mark played or the player's finish (skipped end credits, Start now in Up next)
             }
 

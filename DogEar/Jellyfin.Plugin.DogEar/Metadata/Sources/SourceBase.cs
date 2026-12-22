@@ -53,18 +53,13 @@ public abstract class SourceBase : IBookMetadataSource
     }
 
     /// <summary>
-    /// Sends one lookup or cover request with <see cref="Client"/>, and reads its answer whole. A host that has just timed
-    /// out twice (<see cref="DownHosts"/>) isn't asked, unless <paramref name="evenIfDown"/>: the request ends at once, as one
-    /// past the timeout does.
+    /// Sends one lookup or cover request with <see cref="Client"/>, and reads its answer whole; <see cref="DownHosts"/>
+    /// learns whether its host answered. Whether to ask a host that has just timed out is the caller's to say
+    /// (<see cref="DownHosts.ThrowIfDown"/>).
     /// </summary>
-    internal static async Task<HttpResponseMessage> SendAsync(IHttpClientFactory http, HttpRequestMessage request, bool evenIfDown, CancellationToken ct)
+    internal static async Task<HttpResponseMessage> SendAsync(IHttpClientFactory http, HttpRequestMessage request, CancellationToken ct)
     {
         var host = request.RequestUri!.Host; // set by both callers
-        if (!evenIfDown && DownHosts.Has(host))
-        {
-            throw new TaskCanceledException($"{host} isn't asked: it has just timed out twice", new TimeoutException());
-        }
-
         using var client = Client(http);
         var sentAt = Stopwatch.GetTimestamp();
         try
@@ -120,7 +115,8 @@ public abstract class SourceBase : IBookMetadataSource
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
             request.Headers.UserAgent.ParseAdd(UserAgent);
             request.Headers.Accept.ParseAdd("application/json");
-            using var resp = await SendAsync(_http, request, evenIfDown: false, ct).ConfigureAwait(false);
+            DownHosts.ThrowIfDown(request.RequestUri!.Host); // set above
+            using var resp = await SendAsync(_http, request, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 if (!IsAnswer(resp.StatusCode))

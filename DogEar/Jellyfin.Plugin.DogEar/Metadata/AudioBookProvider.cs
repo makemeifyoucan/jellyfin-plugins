@@ -198,7 +198,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     /// </summary>
     public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)
     {
-        return _covers.GetImageAsync(url, evenIfDown: true, cancellationToken);
+        return _covers.GetImageAsync(url, cancellationToken);
     }
 
     private (string Title, string? Author, string? Key) Describe(SongInfo info)

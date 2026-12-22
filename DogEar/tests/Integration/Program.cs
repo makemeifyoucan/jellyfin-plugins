@@ -3221,11 +3221,11 @@ Raise("PlaybackStopped", Stop(againFiles[0], 0.1));
 // Jellyfin's copy put back from a finished record (its P is the file's length) or an undated one (ResumeCalculator's
 // sentinel dates): as WatchSync.Push writes a record, played at 0, and a time not known dates nothing, not year 1.
 store.Set(user.Id, againFiles[1].Id, againFiles[1].RunTimeTicks ?? 0, true, heardUtc: ResumeCalculator.PlayedWithoutDate);
-svc.PutBackJellyfinCopy(user, againFiles[1]);
+svc.PutBackJellyfinCopy(user, againFiles[1], startedOver: true);
 var finishedCopy = userData[(user.Id, againFiles[1].Id)];
 var finishedOk = finishedCopy is { Played: true, PlaybackPositionTicks: 0, LastPlayedDate: null };
 store.Set(user.Id, againFiles[1].Id, TimeSpan.FromMinutes(2).Ticks, false, heardUtc: ResumeCalculator.StartedWithoutDate);
-svc.PutBackJellyfinCopy(user, againFiles[1]);
+svc.PutBackJellyfinCopy(user, againFiles[1], startedOver: true);
 var undatedCopy = userData[(user.Id, againFiles[1].Id)];
 Check("start over: Jellyfin's copy put back from a finished or undated record is played at 0, and undated",
     finishedOk && undatedCopy is { Played: false, LastPlayedDate: null } && undatedCopy.PlaybackPositionTicks == TimeSpan.FromMinutes(2).Ticks,
@@ -3236,7 +3236,7 @@ store.Remove(user.Id, new[] { againFiles[1].Id });
 // it isn't written over the mark, so neither Jellyfin nor DogEar comes back to its place.
 store.Set(user.Id, againFiles[1].Id, TimeSpan.FromSeconds(40).Ticks, false, heardUtc: DateTime.UtcNow.AddMinutes(-1));
 onReadUserData = () => store.Remove(user.Id, new[] { againFiles[1].Id });
-svc.PutBackJellyfinCopy(user, againFiles[1]);
+svc.PutBackJellyfinCopy(user, againFiles[1], startedOver: true);
 onReadUserData = null;
 var afterMark = userData[(user.Id, againFiles[1].Id)];
 Check("start over: a Mark unplayed while Jellyfin's copy is put back isn't undone",
@@ -4421,14 +4421,15 @@ async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked =
     peopleOf[newOne.Id] = new List<PersonInfo> { new() { Name = "Leckie, Ann", Type = Jellyfin.Data.Enums.PersonKind.Author } };
     keepPeople.Add(newOne.Id);
     ResponseCache.Clear();
-    var refreshed = await new AudioBookProvider(service, index, covers, state, NullLogger<AudioBookProvider>.Instance)
+    Task<MetadataResult<AudioBook>> Refresh() => new AudioBookProvider(service, index, covers, state, NullLogger<AudioBookProvider>.Instance)
         .GetMetadata(new SongInfo { Path = newOne.Path, Name = newOne.Name, ProviderIds = new() }, default);
+    var refreshed = await Refresh();
     if (duringRefresh != System.Net.HttpStatusCode.NotFound)
     {
         // Refreshed by hand once the source answers, a refresh that then fails before Jellyfin saves: still to be asked for.
         search = System.Net.HttpStatusCode.OK;
         ResponseCache.Clear();
-        await new AudioBookProvider(service, index, covers, state, NullLogger<AudioBookProvider>.Instance).GetMetadata(new SongInfo { Path = newOne.Path, Name = newOne.Name, ProviderIds = new() }, default);
+        await Refresh();
         search = duringRefresh;
         asked = 1;
     }
@@ -4464,7 +4465,7 @@ var newDown = await NewOne(System.Net.HttpStatusCode.TooManyRequests);
 Check("a new one-file book whose search failed: searched for again by the scans, held back between daily runs, and filled in once the source answers",
     newDown == "empty 2 2 2 4+ 4+" && newOne.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL11W" && newOne.HasImage(ImageType.Primary, 0), newDown);
 Check("...with the match's author and genre in place of the tags', as Jellyfin's first refresh would have it",
-    string.Join(",", newOne.Genres) == "Space opera" && string.Join(",", peopleOf[newOne.Id].Select(p => p.Name)) == "Ann Leckie", $"{string.Join(",", newOne.Genres)} {string.Join(",", peopleOf[newOne.Id].Select(p => p.Name))}");
+    string.Join(",", newOne.Genres) == "Space opera" && AuthorsOf(newOne) == "Ann Leckie", $"{string.Join(",", newOne.Genres)} {AuthorsOf(newOne)}");
 var newCovered = await NewOne(System.Net.HttpStatusCode.TooManyRequests, cover: true);
 Check("...and the file's own cover kept", newCovered == newDown && newOne.GetImagePath(ImageType.Primary, 0) == "/embedded.jpg", $"{newCovered} {newOne.GetImagePath(ImageType.Primary, 0)}");
 var newUnknown = await NewOne(System.Net.HttpStatusCode.NotFound);

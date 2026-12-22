@@ -249,11 +249,11 @@ public sealed partial class BookService
     /// (a sentinel of ResumeCalculator's) dating nothing. Saved as a progress: a toggle to unplayed would make WatchState
     /// drop a record set since. The record is read last, after Jellyfin's copy, so a Mark played or unplayed, or a place
     /// set, while that copy is read isn't written over. Known limit: one landing between the record's read and the save
-    /// (no I/O there) is, until the next save. <paramref name="ifOnRecord"/>: after any report but a start-over's. With no
-    /// record, that copy may be the only place there is, and is left; so is a played mark Jellyfin keeps from an earlier
-    /// listen while the file is heard again.
+    /// (no I/O there) is, until the next save. Unless the place was cleared
+    /// (<paramref name="startedOver"/>), a copy with no record is left, as it may be the only place there is, and so is a
+    /// played mark Jellyfin keeps from an earlier listen while the file is heard again.
     /// </summary>
-    public void PutBackJellyfinCopy(User user, BaseItem file, bool ifOnRecord = false)
+    public void PutBackJellyfinCopy(User user, BaseItem file, bool startedOver = false)
     {
         try
         {
@@ -264,13 +264,13 @@ public sealed partial class BookService
             }
 
             var record = _store.Get(user.Id, file.Id);
-            if (record is null && ifOnRecord)
+            if (record is null && !startedOver)
             {
                 return;
             }
 
             var finished = record?.F ?? false;
-            ud.Played = finished || (ifOnRecord && ud.Played);
+            ud.Played = finished || (!startedOver && ud.Played);
             ud.PlaybackPositionTicks = finished ? 0 : record?.P ?? 0;
             ud.LastPlayedDate = ResumeCalculator.Known(record?.T);
             _userData.SaveUserData(user, live, ud, UserDataSaveReason.PlaybackProgress, CancellationToken.None);
