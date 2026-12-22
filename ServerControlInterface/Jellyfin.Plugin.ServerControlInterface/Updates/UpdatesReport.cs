@@ -68,6 +68,9 @@ public sealed class PluginUpdateLine
 
     public bool Removed { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether Jellyfin is installing a version of it now.</summary>
+    public bool Installing { get; set; }
+
     /// <summary>Gets or sets a value indicating whether Jellyfin's Update Plugins task installs its updates.</summary>
     public bool AutoUpdate { get; set; }
 
@@ -97,9 +100,12 @@ public sealed class PluginVersionLine
     /// <summary>Gets or sets the oldest Jellyfin it runs on.</summary>
     public string? Needs { get; set; }
 
-    public string Repository { get; set; } = string.Empty;
-
-    public string RepositoryUrl { get; set; } = string.Empty;
+    /// <summary>
+    /// Gets or sets the repositories that list it, for an update. Jellyfin chooses among them as it installs: its installer
+    /// takes the repository asked for as one the plugin must be in, not as the one to install from (12.4's
+    /// Jellyfin.Api/Controllers/PackageController.cs:119-131).
+    /// </summary>
+    public List<RepositoryLine> Repositories { get; set; } = new();
 }
 
 /// <summary>What one version changed, as its repository tells it.</summary>

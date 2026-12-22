@@ -8,6 +8,7 @@ using MediaBrowser.Common.Plugins;
 using MediaBrowser.Common.Updates;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Events.Updates;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Updates;
@@ -31,6 +32,35 @@ static class Updates
         CopyRules(check);
         ServerRules(check);
         await Looks(check);
+        await Installs(check);
+    }
+
+    // Jellyfin's installer says what it begins, and how each ends.
+    private static async Task Installs(Action<string, bool, string?> check)
+    {
+        var watch = new InstallWatch();
+        var x = new InstallationInfo { Id = Guid.NewGuid() };
+        var ends = new Func<Task>[]
+        {
+            () => watch.OnEvent(new PluginInstalledEventArgs(x)), () => watch.OnEvent(new PluginUpdatedEventArgs(x)),
+            () => watch.OnEvent(new PluginInstallationCancelledEventArgs(x)), () => watch.OnEvent(new InstallationFailedEventArgs { InstallationInfo = x, Exception = new IOException() })
+        };
+        var seen = new List<bool>();
+        foreach (var end in ends)
+        {
+            await watch.OnEvent(new PluginInstallingEventArgs(x));
+            seen.Add(watch.IsInstalling(x.Id) && !watch.IsInstalling(Guid.NewGuid()));
+            await end();
+            seen.Add(!watch.IsInstalling(x.Id));
+        }
+
+        check("updates: a plugin is installing from its beginning to its end, however it ends", seen.All(s => s), string.Join(",", seen));
+        await watch.OnEvent(new PluginInstallingEventArgs(x));
+        await watch.OnEvent(new PluginInstallingEventArgs(x));
+        await ends[3]();
+        check("updates: two installs of one plugin: installing until both end", watch.IsInstalling(x.Id), null);
+        await ends[0]();
+        check("updates: both ended", !watch.IsInstalling(x.Id), null);
     }
 
     private static void PluginRules(Action<string, bool, string?> check)
@@ -39,7 +69,7 @@ static class Updates
         PluginUpdateLine Look(string installed, params PackageInfo[] packages) => UpdateRules.Lines([Copy(id, installed)], packages, Server).Single();
 
         var update = Look("1.0.0.0", Package(id, "A", V("1.0.0.0"), V("1.2.0.0", changes: "Two"), V("1.10.0.0", "12.0.0.0", "Ten"), V("0.9.0.0")));
-        check("updates: the newest version by number, wherever it is listed", update.Update is { Version: "1.10.0.0", Repository: "A", RepositoryUrl: "https://a/m.json", Needs: "12.0.0.0" } && update.Listed, update.Update?.Version);
+        check("updates: the newest version by number, wherever it is listed", update.Update is { Version: "1.10.0.0", Repositories: [{ Name: "A", Url: "https://a/m.json" }], Needs: "12.0.0.0" } && update.Listed, update.Update?.Version);
         check("updates: what each version since the installed one changed, the newest first", string.Join(",", update.Notes.Select(n => n.Version + " " + n.Changes)) == "1.10.0.0 Ten,1.2.0.0 Two", null);
         check("updates: the version's date, as UTC", update.Update?.ReleasedUtc == new DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc), update.Update?.ReleasedUtc?.ToString("O"));
 
@@ -57,8 +87,8 @@ static class Updates
             Look("1.0.0.0", Package(id, "A", V("2.0.0.0", "twelve"))) is { Update: null, NeedsServer: null }, null);
 
         var two = Look("1.0.0.0", Package(id, "A", V("2.0.0.0")), Package(id, "B", V("2.0.0.0"), V("1.5.0.0")));
-        check("updates: a version two repositories list is the first's, as Jellyfin installs it, and is told once",
-            two.Update?.Repository == "A" && string.Join(",", two.Notes.Select(n => n.Version)) == "2.0.0.0,1.5.0.0", null);
+        check("updates: a version two repositories list names both, and is told once",
+            string.Join(",", two.Update!.Repositories.Select(r => r.Name)) == "A,B" && string.Join(",", two.Notes.Select(n => n.Version)) == "2.0.0.0,1.5.0.0", null);
 
         var many = Look("1.0.0.0", Package(id, "A", Enumerable.Range(1, 30).Select(i => V($"2.{i}.0.0", changes: new string('x', 5000))).ToArray()));
         check("updates: the changes of many versions, and long ones, are cut", many.Notes.Count == UpdateRules.MaxNotes && many.Notes.All(n => n.Changes?.Length == UpdateRules.MaxChanges + 1), null);
@@ -75,6 +105,9 @@ static class Updates
             updated is [{ Version: "3.0.0.0", Running: "1.0.0.0", Waiting: true, Removed: false, Update: null }], null);
         check("updates: an older version installed over a newer one is the one compared", Look(Copy(id, "2.0.0.0", PluginStatus.Superseded, runs: true), Copy(id, "1.0.0.0", waiting: true))
             is [{ Version: "1.0.0.0", Update.Version: "3.0.0.0" }], null);
+        check("updates: an older version Jellyfin runs beside a newer one that failed to load, or is turned off, is the one compared",
+            Look(Copy(id, "2.0.0.0", PluginStatus.Malfunctioned), Copy(id, "1.0.0.0", waiting: true)) is [{ Version: "1.0.0.0", Waiting: true, Update.Version: "3.0.0.0" }]
+            && Look(Copy(id, "2.0.0.0", PluginStatus.Disabled), Copy(id, "1.0.0.0", runs: true)) is [{ Version: "1.0.0.0", Disabled: false, Running: "1.0.0.0" }], null);
         check("updates: a plugin turned off is offered its update, and said to be off", Look(Copy(id, "1.0.0.0", PluginStatus.Disabled)) is [{ Disabled: true, Waiting: false, Running: null, Update.Version: "3.0.0.0" }], null);
         check("updates: a removed plugin is offered none", Look(Copy(id, "1.0.0.0", PluginStatus.Deleted, runs: true)) is [{ Removed: true, Waiting: true, Update: null }], null);
         check("updates: Jellyfin's bundled plugins are left out", Look(Copy(id, "1.0.0.0", runs: true, bundled: true)).Length == 0, null);
@@ -125,22 +158,25 @@ static class Updates
             };
         });
 
-        var report = await Service(installer, repositories, id, _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Listing) }).CheckAsync();
+        var installs = new InstallWatch();
+        await installs.OnEvent(new PluginInstallingEventArgs(new InstallationInfo { Id = id }));
+        var report = await Service(installer, repositories, id, installs, _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Listing) }).CheckAsync();
         check("updates: a look reads the repositories turned on, versions for a newer Jellyfin included",
             asked.Count == 4 && asked.All(u => u.EndsWith(" False", StringComparison.Ordinal)) && !asked.Any(u => u.StartsWith("https://off", StringComparison.Ordinal)), string.Join(", ", asked));
-        check("updates: a look has the plugins and Jellyfin's newest, whatever a repository does", report is { Repositories: 4, ServerVersion: "12.4.0", NewestServer.Version: "12.10", Plugins: [{ Update.Version: "2.0.0.0" }] }, null);
+        check("updates: a look has the plugins and Jellyfin's newest, whatever a repository does", report is { Repositories: 4, ServerVersion: "12.4.0", NewestServer.Version: "12.10", Plugins: [{ Update.Version: "2.0.0.0", Installing: true }] }, null);
         check("updates: the repositories that gave nothing are named", string.Join(",", report.Unread.Select(r => r.Name)) == "Empty,Throws,No versions", string.Join(",", report.Unread.Select(r => r.Name)));
 
-        var offline = await Service(installer, repositories, id, _ => throw new HttpRequestException("offline")).CheckAsync();
-        check("updates: no answer from Jellyfin's download server: its newest version unknown, the plugins still told", offline is { NewestServer: null, Plugins.Count: 1 }, null);
+        var offline = await Service(installer, repositories, id, new InstallWatch(), _ => throw new HttpRequestException("offline")).CheckAsync();
+        check("updates: no answer from Jellyfin's download server: its newest version unknown, the plugins still told", offline is { NewestServer: null, Plugins: [{ Installing: false }] }, null);
     }
 
-    private static UpdatesService Service(IInstallationManager installer, RepositoryInfo[] repositories, Guid id, Func<HttpRequestMessage, HttpResponseMessage> answer) => new(
+    private static UpdatesService Service(IInstallationManager installer, RepositoryInfo[] repositories, Guid id, InstallWatch installs, Func<HttpRequestMessage, HttpResponseMessage> answer) => new(
         installer,
         Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { Copy(id, "1.0.0.0") } : null),
         Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "get_Configuration" ? new ServerConfiguration { PluginRepositories = repositories } : null),
         Fake<IServerApplicationHost>.Of((m, _) => m.Name switch { "get_ApplicationVersion" => Server, "get_ApplicationVersionString" => "12.4.0", _ => null }),
         Fake<IHttpClientFactory>.Of((_, _) => new HttpClient(new Answers(answer))),
+        installs,
         NullLogger<UpdatesService>.Instance);
 
     private static LocalPlugin Copy(Guid id, string version, PluginStatus status = PluginStatus.Active, bool waiting = false, bool runs = false, bool bundled = false) =>

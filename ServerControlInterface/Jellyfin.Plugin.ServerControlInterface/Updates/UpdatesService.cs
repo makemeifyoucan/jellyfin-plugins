@@ -36,6 +36,7 @@ public sealed class UpdatesService
     private readonly IServerConfigurationManager _config;
     private readonly IServerApplicationHost _host;
     private readonly IHttpClientFactory _http;
+    private readonly InstallWatch _installs;
     private readonly ILogger<UpdatesService> _logger;
 
     public UpdatesService(
@@ -44,6 +45,7 @@ public sealed class UpdatesService
         IServerConfigurationManager config,
         IServerApplicationHost host,
         IHttpClientFactory http,
+        InstallWatch installs,
         ILogger<UpdatesService> logger)
     {
         _installer = installer;
@@ -51,6 +53,7 @@ public sealed class UpdatesService
         _config = config;
         _host = host;
         _http = http;
+        _installs = installs;
         _logger = logger;
     }
 
@@ -67,12 +70,14 @@ public sealed class UpdatesService
 
         // After the repositories, which can take a while: the list as it is now.
         var installed = Plugin.Installed(_plugins);
+        var lines = installed is null ? null : UpdateRules.Lines(installed, packages.SelectMany(p => p).ToList(), _host.ApplicationVersion);
+        lines?.ForEach(l => l.Installing = _installs.IsInstalling(l.Id));
         return new UpdatesReport
         {
             CheckedUtc = DateTime.UtcNow,
             ServerVersion = _host.ApplicationVersionString,
             NewestServer = newest,
-            Plugins = installed is null ? null : UpdateRules.Lines(installed, packages.SelectMany(p => p).ToList(), _host.ApplicationVersion),
+            Plugins = lines,
             Repositories = repositories.Count,
             Unread = repositories.Where((_, i) => packages[i].Count == 0).Select(r => new RepositoryLine { Name = r.Name ?? string.Empty, Url = r.Url! }).ToList()
         };

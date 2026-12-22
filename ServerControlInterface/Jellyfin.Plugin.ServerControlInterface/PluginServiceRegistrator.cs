@@ -4,7 +4,10 @@ using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Sessions;
 using Jellyfin.Plugin.ServerControlInterface.Updates;
 using Jellyfin.Plugin.ServerControlInterface.Web;
+using MediaBrowser.Common.Updates;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Events;
+using MediaBrowser.Controller.Events.Updates;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -24,6 +27,12 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<MaintenanceService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<MaintenanceService>());
         serviceCollection.AddSingleton<UpdatesService>();
+        serviceCollection.AddSingleton<InstallWatch>();
+        serviceCollection.AddSingleton<IEventConsumer<PluginInstallingEventArgs>>(sp => sp.GetRequiredService<InstallWatch>());
+        serviceCollection.AddSingleton<IEventConsumer<PluginInstalledEventArgs>>(sp => sp.GetRequiredService<InstallWatch>());
+        serviceCollection.AddSingleton<IEventConsumer<PluginUpdatedEventArgs>>(sp => sp.GetRequiredService<InstallWatch>());
+        serviceCollection.AddSingleton<IEventConsumer<PluginInstallationCancelledEventArgs>>(sp => sp.GetRequiredService<InstallWatch>());
+        serviceCollection.AddSingleton<IEventConsumer<InstallationFailedEventArgs>>(sp => sp.GetRequiredService<InstallWatch>());
         serviceCollection.AddTransient<IStartupFilter, MaintenanceStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, ScriptInjectionStartupFilter>();
     }

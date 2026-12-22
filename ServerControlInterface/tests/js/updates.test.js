@@ -10,7 +10,7 @@ const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerC
 const { check, run, pageWindow, start } = pageChecks();
 
 const MINE = 'https://example.org/m.json';
-const version = (v, more) => Object.assign({ Version: v, Package: 'Pack & Co', ReleasedUtc: '2026-10-01T12:00:00Z', Changes: 'Changes in ' + v, Repository: 'Mine', RepositoryUrl: MINE }, more);
+const version = (v, more) => Object.assign({ Version: v, Package: 'Pack & Co', ReleasedUtc: '2026-10-01T12:00:00Z', Changes: 'Changes in ' + v, Repositories: [{ Name: 'Mine', Url: MINE }] }, more);
 const plugin = (id, name, more) => Object.assign({ Id: id, Name: name, Version: '1.0.0.0', Running: '1.0.0.0', Listed: true, Notes: [] }, more);
 const newest = { Version: '12.4', ReleasedUtc: '2026-10-26T21:22:00Z', NotesUrl: 'https://github.com/jellyfin/jellyfin/releases/tag/v12.4', Newer: false, Major: false };
 const base = { CheckedUtc: '2026-12-22T08:00:00Z', ServerVersion: '12.4.0', NewestServer: newest, Plugins: [plugin('a1', 'Alpha')], Repositories: 1, Unread: [] };
@@ -19,7 +19,7 @@ const some = Object.assign({}, base, {
         plugin('a1', 'Alpha'),
         plugin('b2', 'Beta <b>', { Update: version('1.2.0.0'), Notes: [version('1.2.0.0', { Changes: '<img src=x> new' }), version('1.1.0.0', { Changes: null })] }),
         plugin('c3', 'Gamma', { Version: '2.0.0.0', Waiting: true }),
-        plugin('d4', 'Delta', { Disabled: true, Running: null, AutoUpdate: true, Update: version('3.0.0.0', { RepositoryUrl: 'https://repo.jellyfin.org/files/plugin/manifest.json' }), Notes: [version('3.0.0.0')] }),
+        plugin('d4', 'Delta', { Disabled: true, Running: null, AutoUpdate: true, Update: version('3.0.0.0', { Repositories: [{ Name: 'Stable', Url: 'https://repo.jellyfin.org/files/plugin/manifest.json' }] }), Notes: [version('3.0.0.0')] }),
         plugin('e5', 'Epsilon', { Listed: false }),
         plugin('f6', 'Zeta', { NeedsServer: version('4.0.0.0', { Needs: '13.0.0.0' }) }),
         plugin('g7', 'Eta', { Removed: true, Waiting: true }),
@@ -194,6 +194,35 @@ run(async () => {
             check('odd answer: said, no errors (' + odd + ')', page.text('sciVerdict') === 'Couldn\'t check for updates' && page.errors.length === 0 && !page.doc.querySelector('#sciCheck').disabled, page.errors.join(' | '));
             page.close();
         }
+    }
+    {
+        // Jellyfin says what it is installing: started from another page, or before this one was opened again.
+        const busy = copy(some);
+        busy.Plugins.find(p => p.Id === 'b2').Installing = true;
+        const page = await open(busy);
+        check('already installing on the server: said, not offered again, the others are', page.update('b2').disabled && page.update('b2').textContent === 'Installing…' && !page.update('h8').disabled);
+        page.close();
+        const slow = await open(some, busy);
+        await install(slow, 'b2', 504);
+        check('a proxy that gave up while Jellyfin goes on: still installing, not to be pressed again', slow.text('sciResult') === 'Jellyfin is still installing Beta <b> 1.2.0.0. Check again in a minute.' &&
+            !slow.doc.querySelector('#sciResult').className && slow.update('b2').disabled, slow.text('sciResult'));
+        slow.close();
+    }
+    {
+        // Jellyfin chooses among the repositories that list a version, whichever is asked for: each is named.
+        const JELLYFINS = 'https://repo.jellyfin.org/files/plugin/manifest.json';
+        const two = Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha', { Update: version('2.0.0.0', { Repositories: [{ Name: 'Stable', Url: JELLYFINS }, { Name: 'Mine', Url: MINE }] }), Notes: [version('2.0.0.0')] })] });
+        const page = await open(two);
+        page.update('a1').click();
+        const both = page.doc.querySelector('[data-updateform]').textContent;
+        check('a version two repositories list: both named, with the warning when one isn\'t Jellyfin\'s own', /from Stable\? .*Mine .*https:\/\/example\.org\/m\.json.*Jellyfin chooses/.test(both) && /aren't all Jellyfin's own/.test(both), both);
+        page.close();
+        const one = Object.assign({}, base, { Unread: [{ Name: 'Gone', Url: 'https://gone/m.json' }], Plugins: [plugin('a1', 'Alpha', { Update: version('2.0.0.0', { Repositories: [{ Name: 'Stable', Url: JELLYFINS }] }), Notes: [version('2.0.0.0')] })] });
+        const blind = await open(one);
+        blind.update('a1').click();
+        const may = blind.doc.querySelector('[data-updateform]').textContent;
+        check('a repository that couldn\'t be read may list it too: said, with the warning', /Gone .*https:\/\/gone\/m\.json.*couldn't be read/.test(may) && /aren't all Jellyfin's own/.test(may), may);
+        blind.close();
     }
     {
         const { w, doc, shown, text, close } = await open(some);

@@ -169,8 +169,9 @@ again**, never by itself.
   which repository has it and since when, and what each version since yours changed, under **What's new**. A newer version
   that needs a newer Jellyfin is named but not offered. A plugin in none of your repositories says so, and one turned off
   too. The plugins that come with Jellyfin aren't listed: they are updated with it.
-- **Update…** asks first, naming the version and the repository (with a warning when it isn't Jellyfin's own), then has
-  Jellyfin install it. It takes effect at the next restart: **Restart…**, above the list, opens the Restart dialog. An
+- **Update…** asks first, naming the version and every repository that lists it, because Jellyfin chooses among them
+  (with a warning when one isn't Jellyfin's own), then has Jellyfin install it. While Jellyfin installs one, whoever asked,
+  that plugin's button says *Installing…*. It takes effect at the next restart: **Restart…**, above the list, opens the Restart dialog. An
   update turns a plugin that was turned off on again, as Jellyfin's installer does.
 - A repository that can't be read, or lists nothing, is named, and the page doesn't say everything is up to date.
 
@@ -240,7 +241,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - Updates has Jellyfin read each repository that is turned on (`IInstallationManager.GetPackages`), and reads the list of
   stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check
   for a newer version of itself. An update is installed by Jellyfin's own installer (`Packages/Installed`), for that
-  version and repository; the page then looks again, because Jellyfin answers success for a package it couldn't unpack.
+  version; the page then looks again, because Jellyfin answers success for a package it couldn't unpack.
 - The side panel: Jellyfin 12.4 lists every plugin's pages under Plugins, whatever section they ask for. The page script
   puts copies of these four links beneath Dashboard and hides the ones under Plugins, on the dashboard's pages only.
 - The page half is one script added to jellyfin-web's `index.html` as it is served (nothing on disk changes). It

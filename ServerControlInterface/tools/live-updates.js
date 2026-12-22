@@ -3,13 +3,15 @@
 // beneath Dashboard, opened from there, placed again when the window crosses a phone's width; then an update installed
 // from the page. For that it installs an older Home Load Probe from this repository's own published manifest (so it
 // needs GitHub and repo.jellyfin.org), beside a repository that doesn't exist, and updates it with Update…, a restart
-// pending until the end. It puts the repositories back and removes the plugin.
+// pending until the end. Last, an install that takes its time, from a repository of its own on this machine: the page,
+// opened again meanwhile, still says it is installing. It puts the repositories back and removes the plugin.
 // From the repository root, inside the build lock (CLAUDE.md The lock: live-server.sh starts a server only there):
 //   flock -o "$(tools/lock-path.sh)" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT;
 //     JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh &&
 //     node ServerControlInterface/tools/live-updates.js <out-dir>'
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const { chromium } = require('playwright');
 const { BASE, PASSWORD, DEVICES, check, finish, apiAs, signIn } = require('./live-common.js');
@@ -99,6 +101,40 @@ async function updateChecks(page, device) {
     await page.keyboard.press('Escape');
 }
 
+// A version whose download waits until it is let go, and is then no zip: installing until Jellyfin gives up on it.
+async function slowChecks(page, token, packages) {
+    let letGo;
+    const held = new Promise(r => { letGo = r; });
+    const server = http.createServer(async (req, res) => {
+        if (/zip$/.test(req.url)) { await held; res.end('not a zip'); return; }
+        const own = packages.find(p => p.name === PROBE);
+        const slow = { version: '99.0.0.0', changelog: 'Slow', targetAbi: '12.0.0.0', sourceUrl: `http://127.0.0.1:${server.address().port}/slow.zip`, checksum: '0'.repeat(32), timestamp: '2026-12-22T00:00:00Z' };
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify([{ ...own, versions: [slow] }]));
+    });
+    await new Promise(r => { server.listen(0, '127.0.0.1', r); });
+    try {
+        await api('POST', '/Repositories', { token, body: [{ Name: 'Slow', Url: `http://127.0.0.1:${server.address().port}/manifest.json`, Enabled: true }] });
+        const button = page.locator('#sciPlugins tbody tr', { hasText: PROBE }).first().locator('[data-update]');
+        await page.click('#sciCheck');
+        await checked(page);
+        await button.click();
+        await page.click('[data-updateform] button[type=submit]');
+        await page.waitForTimeout(1000);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await checked(page);
+        check('desktop: opened again while Jellyfin installs, the page still says so', await button.textContent() === 'Installing…' && await button.isDisabled(), await button.textContent());
+        letGo();
+        await page.waitForTimeout(1500);
+        await page.click('#sciCheck');
+        await checked(page);
+        check('desktop: the install failed, it can be tried again', await button.textContent() === 'Update…' && await button.isEnabled(), await button.textContent());
+    } finally {
+        letGo();
+        server.close();
+    }
+}
+
 (async () => {
     fs.mkdirSync(out, { recursive: true });
     const token = (await api('POST', '/Users/AuthenticateByName', { body: { Username: 'admin', Pw: PASSWORD } })).AccessToken;
@@ -106,7 +142,8 @@ async function updateChecks(page, device) {
     let browser;
     try {
         await api('POST', '/Repositories', { token, body: [{ Name: 'Will', Url: MANIFEST, Enabled: true }, { Name: 'No such repository', Url: GONE, Enabled: true }] });
-        const versions = (await api('GET', '/Packages', { token })).find(p => p.name === PROBE).versions.map(v => v.version);
+        const packages = await api('GET', '/Packages', { token });
+        const versions = packages.find(p => p.name === PROBE).versions.map(v => v.version);
         await api('POST', `/Packages/Installed/${encodeURIComponent(PROBE)}?version=${versions[1]}`, { token });
         browser = await chromium.launch();
         for (const [device, options] of DEVICES) {
@@ -120,6 +157,11 @@ async function updateChecks(page, device) {
             check(`${device}: no page errors`, errors.length === 0, errors.join(' | '));
             await context.close();
         }
+        const page = await (await browser.newContext(DEVICES[0][1])).newPage();
+        await signIn(page);
+        await page.goto(BASE + '#/configurationpage?name=ServerControlUpdates', { waitUntil: 'networkidle' });
+        await checked(page);
+        await slowChecks(page, token, packages);
     } catch (e) {
         check('ran to its end', false, e.stack);
     } finally {

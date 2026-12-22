@@ -57,8 +57,11 @@ const out = path.resolve(process.argv[2] || 'live-restart');
             await page.waitForFunction(() => /None\./.test([...document.querySelectorAll('#sciPlan')].find(e => e.offsetParent).textContent), null, { timeout: 10000 });
             check('desktop: Cancel takes it back and hides itself', await page.locator('#sciCancel:visible').count() === 0);
             await page.goto(BASE + '#/dashboard', { waitUntil: 'networkidle' });
-            await page.waitForTimeout(1000);
-            check('desktop: the corner is empty again', await page.locator('#sciCard').count() === 0);
+            // Not an empty corner: a health alert may take the plan's place.
+            await page.waitForFunction(() => !/Restart scheduled/.test((document.querySelector('#sciCard') || {}).textContent), null, { timeout: 5000 }).catch(() => null);
+            const corner = page.locator('#sciCard');
+            const left = await corner.count() ? await corner.textContent() : '';
+            check('desktop: the scheduled restart is gone from the corner', !/Restart scheduled/.test(left), left);
             await button.click();
             await dialog.waitFor({ timeout: 5000 });
             await page.waitForFunction(() => document.querySelector('.sciDialog [data-act="go"]').textContent === 'Restart now', null, { timeout: 10000 });

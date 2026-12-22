@@ -60,8 +60,9 @@ public static partial class UpdateRules
 
     private static PluginUpdateLine Line(List<LocalPlugin> copies, IReadOnlyList<PackageInfo> packages, Version server)
     {
-        // The copy the next start keeps: not one replaced by an update, nor one removed while another stays.
-        var kept = copies.OrderBy(p => p.Manifest.Status switch { PluginStatus.Superseded => 2, PluginStatus.Deleted => 1, _ => 0 })
+        // The copy the next start runs: Jellyfin loads the newest that is on and can load, even beside a newer one that is
+        // turned off or failed (12.4's PluginManager.cs:815-834). With none, the newest that isn't removed or replaced.
+        var kept = copies.OrderBy(p => p.IsEnabledAndSupported ? 0 : p.Manifest.Status switch { PluginStatus.Superseded => 3, PluginStatus.Deleted => 2, _ => 1 })
             .ThenByDescending(p => p.Version).First();
         var line = new PluginUpdateLine
         {
@@ -75,7 +76,6 @@ public static partial class UpdateRules
             AutoUpdate = kept.Manifest.AutoUpdate
         };
 
-        // The packages are in the repositories' order, and the sort keeps it: of a version two repositories list, the first's.
         var listed = packages.Where(p => p.Id == kept.Id)
             .SelectMany(p => p.Versions.Select(v => (Package: p, Version: v, Number: Whole(v.VersionNumber))))
             .OrderByDescending(v => v.Number).ToList();
@@ -90,6 +90,8 @@ public static partial class UpdateRules
         if (runs.Count > 0)
         {
             line.Update = Told(runs[0].Package, runs[0].Version);
+            line.Update.Repositories = runs.Where(v => v.Number.Equals(runs[0].Number)).Select(v => new RepositoryLine { Name = v.Version.RepositoryName, Url = v.Version.RepositoryUrl })
+                .DistinctBy(r => r.Url).ToList();
             line.Notes = runs.DistinctBy(v => v.Number).Take(MaxNotes).Select(v => Changes(v.Version)).ToList();
         }
 
@@ -114,9 +116,7 @@ public static partial class UpdateRules
             Version = version.Version,
             Package = package.Name,
             ReleasedUtc = Date(version.Timestamp),
-            Needs = string.IsNullOrEmpty(version.TargetAbi) ? null : version.TargetAbi,
-            Repository = version.RepositoryName,
-            RepositoryUrl = version.RepositoryUrl
+            Needs = string.IsNullOrEmpty(version.TargetAbi) ? null : version.TargetAbi
         };
     }
 
