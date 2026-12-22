@@ -164,6 +164,9 @@ run(async () => {
         const blind = await open(Object.assign({}, base, { NewestServer: null, Plugins: null }));
         check('not everything read: not said to be up to date', blind.text('sciVerdict') === 'No updates found, but not everything could be checked' && /Unknown/.test(blind.text('sciJellyfin')) && /Check again/.test(blind.text('sciFindings')) && blind.text('sciPlugins') === 'Unknown.', blind.text('sciFindings'));
         blind.close();
+        const off = await open(Object.assign({}, base, { Repositories: 0, Plugins: [plugin('e5', 'Epsilon', { Listed: false })] }));
+        check('no repository turned on: said, not said to be up to date', /No plugin repository is turned on/.test(off.text('sciFindings')) && !/up to date/.test(off.text('sciVerdict')), off.text('sciVerdict'));
+        off.close();
         const none = await open(Object.assign({}, base, { Plugins: [] }));
         check('no plugins', none.text('sciPlugins') === 'No plugins installed.');
         none.close();

@@ -133,9 +133,10 @@
                     findings.push(dot(esc('The plugin repository "' + (r.Name || r.Url) + '" couldn\'t be read, or lists no plugins. The server\'s log says which.') +
                         ' <span class="secondaryText sciPath">' + esc(r.Url) + '</span>'));
                 });
+                if (!report.Repositories) { findings.push(dot('No plugin repository is turned on, so there is nowhere to look for plugin updates. Dashboard › Plugins › Repositories has them.')); }
                 if (!report.Plugins) { findings.push(dot('Jellyfin was changing its plugins as they were read. Check again.')); }
                 q('sciVerdict').textContent = updates ? plural(updates, 'update', 'updates') + ' available'
-                    : !server || unread.length || !report.Plugins ? 'No updates found, but not everything could be checked' : 'Everything is up to date';
+                    : !server || unread.length || !report.Repositories || !report.Plugins ? 'No updates found, but not everything could be checked' : 'Everything is up to date';
                 q('sciFindings').innerHTML = findings.map(function (f) { return '<li>' + f + '</li>'; }).join('');
                 q('sciChecked').textContent = 'Checked ' + when(report.CheckedUtc, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + '.';
             }
