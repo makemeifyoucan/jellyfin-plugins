@@ -244,17 +244,22 @@ public sealed class BooksController : DogEarControllerBase
                     continue;
                 }
 
+                // The names come from a book under the folder that the user may see: a hidden one's (library access, a
+                // parental rating) could carry an edit's names (dogear-locate-ignores-access). Its path is checked first,
+                // as the visibility check is the expensive part.
+                Book? SeenUnder(string folder) => Books.Index.GetBooks(id).FirstOrDefault(b =>
+                    b.FolderPath is not null && PathUtil.IsUnder(b.FolderPath, folder) && Books.CanList(b, user, libraryIds));
                 var parts = BookPathParser.SplitRelative(root, item.Path);
                 var dto = new LocateDto { LibraryId = id, Author = BookPathParser.CleanName(parts[0]) };
                 if (parts.Count >= 2)
                 {
                     // Prefer the series name as the books in it are indexed (handles edits and odd folder names).
                     var seriesFolder = Path.Combine(root, parts[0], parts[1]);
-                    var inSeries = Books.Index.GetBooks(id).FirstOrDefault(b => b.FolderPath is not null && PathUtil.IsUnder(b.FolderPath, seriesFolder));
+                    var inSeries = SeenUnder(seriesFolder);
                     dto.Series = inSeries?.Series ?? BookPathParser.CleanName(parts[1]);
                     dto.Author = inSeries?.Author ?? dto.Author;
                 }
-                else if (Books.Index.GetBooks(id).FirstOrDefault(b => b.FolderPath is not null && PathUtil.IsUnder(b.FolderPath, item.Path)) is { } byAuthor)
+                else if (SeenUnder(item.Path) is { } byAuthor)
                 {
                     dto.Author = byAuthor.Author ?? dto.Author;
                 }

@@ -6692,6 +6692,36 @@ Check("visibility: a book whose check fails answers 503, and so does Locate; a l
     Code(checkFailsBook) == 503 && Code(checkFailsLocate) == 503 && listedWithout == listedWithIt - 1 && listLines.Any(l => l.StartsWith("Warning: DogEar couldn't check whether", StringComparison.Ordinal)),
     $"{Code(checkFailsBook)} {Code(checkFailsLocate)} {listedWithIt} {listedWithout} {string.Join(" | ", listLines)}");
 
+// A book hidden from the user (library access, parental rating): Locate names nothing of it from the index, neither for
+// the book nor for the series and author folders above it, where an edit's names would otherwise show
+// (dogear-locate-ignores-access). Seen first, while the book is visible: the edit's names are what the folders answer.
+var hiddenBook = new FailingVisibility { Id = Guid.NewGuid(), Path = $"{Root}/Hidden Author/Hidden Saga/Hidden Title/hidden.m4b", RunTimeTicks = TimeSpan.FromMinutes(20).Ticks, Name = "Hidden Title", Size = 88_000_007 };
+var hiddenSeries = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Hidden Author/Hidden Saga", Name = "Hidden Saga" };
+var hiddenAuthor = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Hidden Author", Name = "Hidden Author" };
+allItems.Add(hiddenBook);
+folders.AddRange(new[] { hiddenSeries, hiddenAuthor });
+index.Invalidate();
+var hiddenKey = index.GetBooks().First(b => b.Id == hiddenBook.Id).Key;
+overrides.Set(hiddenKey, new BookOverride { Series = "Secret Series", Author = "Secret Name" });
+index.Invalidate();
+LocateDto? Located(Guid id) => (listBooks.Locate(id).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as LocateDto;
+var seenSeries = Located(hiddenSeries.Id);
+var seenAuthor = Located(hiddenAuthor.Id);
+FailingVisibility.Hidden.Add(hiddenBook.Id);
+var hiddenBookCode = Code(listBooks.Locate(hiddenBook.Id));
+var hiddenSeriesDto = Located(hiddenSeries.Id);
+var hiddenAuthorDto = Located(hiddenAuthor.Id);
+FailingVisibility.Hidden.Remove(hiddenBook.Id);
+overrides.Set(hiddenKey, new BookOverride()); // an empty edit is removed
+allItems.Remove(hiddenBook);
+folders.Remove(hiddenSeries);
+folders.Remove(hiddenAuthor);
+index.Invalidate();
+Check("visibility: Locate names nothing from the index of a book hidden from the user: the book is 404, its folders answer their own names",
+    seenSeries is { Series: "Secret Series", Author: "Secret Name" } && seenAuthor is { Author: "Secret Name" } && hiddenBookCode == 404
+        && hiddenSeriesDto is { Series: "Hidden Saga", Author: "Hidden Author", BookId: null } && hiddenAuthorDto is { Author: "Hidden Author", Series: null },
+    $"{seenSeries?.Series}/{seenSeries?.Author} {seenAuthor?.Author} {hiddenBookCode} {hiddenSeriesDto?.Series}/{hiddenSeriesDto?.Author} {hiddenAuthorDto?.Author}");
+
 // The library list fails with none read before: the provider answers nothing, the path of a book added counts as
 // managed, a book and a book list answer 503 while no build has worked, and Recently Added's pass is tried again.
 SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(300));
@@ -7230,12 +7260,16 @@ public class FailingStream : MemoryStream
     public override int Read(Span<byte> buffer) => Position < Length ? base.Read(buffer) : throw new IOException("test: the read fails part-way");
 }
 
-// An audiobook whose visibility check can be made to fail (Jellyfin's IsVisible throwing: a broken parental rating, say).
+// An audiobook whose visibility check can be made to fail (Jellyfin's IsVisible throwing: a broken parental rating, say),
+// or to say no.
 // By id: the index holds copies of the items (Stored.Read).
 public class FailingVisibility : AudioBook
 {
     public static readonly HashSet<Guid> Failing = new();
 
+    // Hidden from every user, as a parental rating over the user's limit would hide it.
+    public static readonly HashSet<Guid> Hidden = new();
+
     public override bool IsVisible(User user, bool skipAllowedTagsCheck = false) =>
-        Failing.Contains(Id) ? throw new InvalidOperationException("test: the visibility check fails") : base.IsVisible(user, skipAllowedTagsCheck);
+        Failing.Contains(Id) ? throw new InvalidOperationException("test: the visibility check fails") : !Hidden.Contains(Id) && base.IsVisible(user, skipAllowedTagsCheck);
 }
