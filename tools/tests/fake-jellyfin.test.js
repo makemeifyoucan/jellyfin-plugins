@@ -612,13 +612,14 @@ async function methodsWithNoCurrentPlayer() {
 
 // ---- the waits of a play
 
-// options.delay is each server round trip: a play has three before the player's play() (the items, the checks before
-// PlaybackInfo, PlaybackInfo), and an end with a next item one more before the next play begins.
+// options.delay is each server round trip: a play of items given has two before the player's play() (the checks before
+// PlaybackInfo, PlaybackInfo), a play by ids three (the items first), and an end with a next item one more than the two
+// before the next play begins.
 // Counted as the fake's waits of that length begun before each play(), not in time: a timer that fires late (the
 // virtual clock's switches, real time) does not change the count.
 async function theWaitsOfAPlay() {
     const delay = 50;
-    const t = setup({ delay });
+    const t = setup({ delay, library: { b3: book('b3') } });
     let trips = 0;
     const setTimeout = t.window.setTimeout;
     t.window.setTimeout = function (fn, ms) {
@@ -633,7 +634,7 @@ async function theWaitsOfAPlay() {
     };
     t.pm.play({ items: [book('b1'), book('b2')] });
     await sleep(1000);
-    check('the waits of a play, with delay 50: play() is called three round trips after the play', tripsAt[0] === 3, tripsAt);
+    check('the waits of a play, with delay 50: play() is called two round trips after a play of items given', tripsAt[0] === 2, tripsAt);
     const end = trips;
     t.player.unload();
     await sleep(1000);
@@ -647,6 +648,12 @@ async function theWaitsOfAPlay() {
     t.pm.seek(1200000000);
     await sleep(1000);
     check('the waits of a play, with delay 50: a change of stream plays two round trips after the seek', tripsAt[3] - seek === 2, tripsAt);
+    await t.pm.stop();
+    await sleep(1000);
+    const byIds = trips;
+    t.pm.play({ ids: ['b3'] });
+    await sleep(1000);
+    check('the waits of a play, with delay 50: a play by ids calls play() three round trips after', tripsAt[4] - byIds === 3, tripsAt);
 }
 
 // ---- a player attached later
@@ -2290,12 +2297,12 @@ async function aVideoInTheServer() {
 // ---- named gates: each gate held and let go
 
 // A held gate's round trip waits for pm.release; the steps after it wait with it. The plays (pin play ...) show where a
-// play is. items, precheck and playbackInfo are a play's three round trips before player.play; user comes at an end,
-// before the next item; changeInfo and stopEncoding are a change of stream's two (theWaitsOfAPlay counts them).
+// play is. items, precheck and playbackInfo are the three round trips of a play by ids before player.play; user comes
+// at an end, before the next item; changeInfo and stopEncoding are a change of stream's two (theWaitsOfAPlay counts them).
 async function eachGateHeldAndLetGo() {
     const plays = t => t.since().filter(l => / play /.test(l));
-    const t = setup({ hold: ['items', 'precheck', 'playbackInfo'] });
-    const played = t.pm.play({ items: [book('b1'), book('b2')] });
+    const t = setup({ hold: ['items', 'precheck', 'playbackInfo'], library: { b1: book('b1'), b2: book('b2') } });
+    const played = t.pm.play({ ids: ['b1', 'b2'] });
     const at = [];
     for (const name of ['items', 'precheck', 'playbackInfo']) {
         await turns();
@@ -2338,9 +2345,9 @@ async function eachGateHeldAndLetGo() {
 
 // pm.release lets the oldest waiting step go: two plays held at items go on in the order they came.
 async function twoStepsOfOneGate() {
-    const t = setup({ hold: ['items'] });
-    t.pm.play({ items: [book('b1')] });
-    t.pm.play({ items: [book('b2')] });
+    const t = setup({ hold: ['items'], library: { b1: book('b1'), b2: book('b2') } });
+    t.pm.play({ ids: ['b1'] });
+    t.pm.play({ ids: ['b2'] });
     await turns();
     const both = t.pm.held('items');
     t.pm.release('items');
@@ -2366,8 +2373,8 @@ async function aReleaseWithNothingWaiting() {
 // pm.release(name, error): items rejects the promise pm.play returned; playbackInfo goes on to onPlaybackRejection
 // (2409-2410: the play cancelled, ErrorDefault shown). The other gates refuse an error: 12.4 handles none there.
 async function aFailedStep() {
-    const t = setup({ hold: ['items'] });
-    const play = t.pm.play({ items: [book('b1')] });
+    const t = setup({ hold: ['items'], library: { b1: book('b1') } });
+    const play = t.pm.play({ ids: ['b1'] });
     await turns();
     t.pm.release('items', new Error('no items'));
     const items = await rejected(play);
@@ -2390,7 +2397,7 @@ async function aFailedStep() {
 // ---- named gates: the names
 
 async function theGatesNames() {
-    const t = setup();
+    const t = setup({ library: { b1: book('b1') } });
     pinned('gates: an unknown name throws, in options.hold and in each method', [
         thrown(() => makePlaybackManager(t.window, null, { hold: ['nope'] })),
         thrown(() => t.pm.hold('nope')), thrown(() => t.pm.unhold('nope')), thrown(() => t.pm.held('nope')),
@@ -2398,7 +2405,7 @@ async function theGatesNames() {
     ], ['no gate named nope', 'no gate named nope', 'no gate named nope', 'no gate named nope', 'no gate named nope']);
     t.pm.hold('items');
     t.pm.unhold('items');
-    await t.pm.play({ items: [book('b1')] });
+    await t.pm.play({ ids: ['b1'] });
     await turns();
     pinned('gates: a gate no longer held lets a new step go on its timer', [t.pm.held('items'), t.since().filter(l => / play /.test(l))], [
         0, ['pin play b1 DirectPlay from 0']
