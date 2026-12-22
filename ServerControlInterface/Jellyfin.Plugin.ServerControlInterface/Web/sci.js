@@ -68,7 +68,7 @@
         reload: param('reload') !== '0',
         alerts: param('alerts') === '1',
         maint: param('m') === '1',
-        server: (param('s') || '').toLowerCase() // this server's id
+        server: decodeURIComponent(param('s') || '').toLowerCase() // this server's id
     };
     // Timings, in milliseconds; tests shorten them.
     var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000, answerIn: 10000 };
@@ -261,9 +261,11 @@
     // case, as Jellyfin takes its base URL. Also at the address jellyfin-web found it under: its local one, say, on a page
     // opened at its public one (12.4's src/lib/jellyfin-apiclient/connectionManager.js:481-489).
     function ours(url) {
-        var asked = new URL(url, location.href).href.replace(/^ws/, 'http').toLowerCase();
-        return asked.indexOf(base.toLowerCase()) === 0 ||
-            (!!OPT.server && signedInServer() === OPT.server && asked.indexOf(client().serverAddress().replace(/\/*$/, '/').toLowerCase()) === 0);
+        var whole = function (address) { // one way of writing it: http://srv:80 is http://srv
+            return new URL(address, location.href).href.replace(/^ws/, 'http').toLowerCase();
+        };
+        return whole(url).indexOf(whole(base)) === 0 ||
+            (!!OPT.server && signedInServer() === OPT.server && whole(url).indexOf(whole(client().serverAddress().replace(/\/*$/, '/'))) === 0);
     }
 
     // The id of the server jellyfin-web's client is for, or '' while it has none.

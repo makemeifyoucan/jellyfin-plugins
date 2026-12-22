@@ -1183,12 +1183,12 @@ run(async () => {
         // and its token isn't sent here. The same address in another case is this server.
         // So is it at an address of its own that jellyfin-web found by itself (its local one, on a page opened at its
         // public one): its restart request, sent there, is held too.
-        const at = async (address, id) => {
+        const at = async (address, id, query) => {
             const server = makeServer();
             server.maint = { On: true, Message: 'Off', By: 'admin' };
             server.address = address;
             server.id = id;
-            const t = await open({ server });
+            const t = await open({ server, query });
             await wait(60);
             const seen = [t.w.ServerControlInterface.state().admin, !!t.card(), server.requests.some(r => r.auth)].join();
             const restart = new t.w.XMLHttpRequest();
@@ -1211,6 +1211,12 @@ run(async () => {
         await shut(t);
         check('multiserver: another server\'s administrator is nobody here, and their token stays there', other === 'false,false,false,false' && same === 'true,true,true,true', other + ' / ' + same);
         check('multiserver: this server at another address of its own is still this one', local === 'true,true,true,true', local);
+        // Jellyfin writes its own address with its port, 80 too, which a request's address leaves out.
+        const port = await at('http://192.168.1.10:80', 'srv1');
+        check('multiserver: ...also at one that names the usual port', port === 'true,true,true,true', port);
+        // An id kept by hand in data/device.txt, with the line end an editor leaves (Jellyfin takes it as it stands).
+        const line = await at('http://192.168.1.10:8096', 'srv1\n', 'v=1&replace=1&card=1&reload=1&s=srv1%0A');
+        check('multiserver: ...and whose id has a character an address escapes', line === 'true,true,true,true', line);
     }
     {
         // The restart card hidden: once the server is back it shows again, with the reload's countdown and Stay, so the

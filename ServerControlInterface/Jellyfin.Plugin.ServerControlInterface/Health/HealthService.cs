@@ -367,6 +367,7 @@ public sealed class HealthService : IHostedService, IDisposable
             report.LogErrors = read.Groups.Take(50).ToList();
             report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
             report.LogUnread = read.Unread;
+            report.LogEmpty = !read.Unread && !read.AnyEntry;
             report.LogCut = read.Cut;
         }
 
@@ -459,30 +460,24 @@ public sealed class HealthService : IHostedService, IDisposable
             _logger.LogDebug(ex, "Server Control Interface: couldn't list {Path}", _paths.LogDirectoryPath);
         }
 
-        var read = new LogRead();
+        var all = HealthRules.LogFiles(files, nowUtc, TimeZoneInfo.Local);
         var chosen = new List<(string Name, long Most)>();
         long left = LogTotalBytes;
-        foreach (var file in HealthRules.LogFiles(files, nowUtc, TimeZoneInfo.Local))
+        foreach (var file in all.TakeWhile(_ => left > 0))
         {
-            if (left <= 0)
-            {
-                read.Cut = true;
-                break;
-            }
-
             chosen.Add((file.Name, Math.Min(LogTailBytes, left)));
             left -= Math.Min(LogTailBytes, file.Size);
         }
 
+        var read = new LogRead();
         read.Groups = HealthRules.ScanLog(LogLines(chosen, nowUtc.AddHours(-24), read), nowUtc.AddHours(-24));
-        // No entry is no news only when that is sure: there is a log (maybe an older one: a server that logs only errors),
-        // and each file of these hours was read and is empty.
-        read.Unread = !read.AnyEntry && (files.Count == 0 || read.Empty < chosen.Count);
+        read.Cut = read.Whole < all.Count;
+        read.Unread = !read.AnyEntry && (files.Count == 0 || read.Empty < all.Count);
         return read;
     }
 
-    // The files' lines, the oldest file first, read as the scan asks for them, not kept. Noted in read: whether any was an
-    // entry, how many files were empty, and whether one read from the middle began within the time asked for.
+    // The files' lines, the oldest file first, read as the scan asks for them, not kept. Noted in read once a file is
+    // through: whatever goes wrong before that leaves it uncounted.
     private IEnumerable<string> LogLines(List<(string Name, long Most)> files, DateTime sinceUtc, LogRead read)
     {
         foreach (var (name, most) in Enumerable.Reverse(files))
@@ -494,9 +489,8 @@ public sealed class HealthService : IHostedService, IDisposable
                 continue;
             }
 
-            var empty = true;
-            var started = false; // an entry seen in this file: from then on, no line is matched here
-
+            var empty = !cut;
+            DateTime? first = null; // the time of its first entry: from then on, no line is matched here
             while (true)
             {
                 string? line;
@@ -512,18 +506,14 @@ public sealed class HealthService : IHostedService, IDisposable
 
                 if (line is null)
                 {
+                    read.Whole += !cut || first <= sinceUtc ? 1 : 0;
                     read.Empty += empty ? 1 : 0;
                     break;
                 }
 
                 empty &= line.Length == 0;
-                if (!started && LogReader.TimeOf(line) is { } at)
-                {
-                    started = true;
-                    read.AnyEntry = true;
-                    read.Cut |= cut && at > sinceUtc;
-                }
-
+                first ??= LogReader.TimeOf(line);
+                read.AnyEntry |= first is not null;
                 yield return line;
             }
         }
@@ -571,10 +561,13 @@ public sealed class HealthService : IHostedService, IDisposable
 
         public bool AnyEntry { get; set; }
 
+        // Files read as far back as those hours go, and files with nothing in them.
+        public int Whole { get; set; }
+
         public int Empty { get; set; }
 
-        public bool Unread { get; set; }
-
         public bool Cut { get; set; }
+
+        public bool Unread { get; set; }
     }
 }

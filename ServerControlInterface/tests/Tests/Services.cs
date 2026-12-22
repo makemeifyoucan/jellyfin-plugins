@@ -377,6 +377,7 @@ static class Services
         var nothingLately = await WithLog("log-quiet", "log_20250101.log", Error(now.AddDays(-9), "ERR", "Long ago"), now.AddDays(-9));
         check("health: a log with nothing in it, or none of the last 24 hours beside older ones (a server that logs only errors), is a quiet one, not one that couldn't be read",
             !empty.LogUnread && !nothingLately.LogUnread && nothingLately.LogErrors.Count == 0, $"{empty.LogUnread} {nothingLately.LogUnread}");
+        check("health: ...which is said, as such a server may log somewhere else: not that there were no errors", empty.LogEmpty && nothingLately.LogEmpty && !none.LogEmpty && !rolled.LogEmpty, $"{empty.LogEmpty} {nothingLately.LogEmpty}");
         var renamed = await WithLog("log-renamed", "jellyfin.log", Error(now.AddMinutes(-3), "ERR", "Under its own name"));
         check("health: with no log to read, or one in another format, it says the log couldn't be read; one under another name is read",
             SaysUnread(none) && SaysUnread(json) && !SaysUnread(renamed) && renamed.LogErrors.Count == 1 && !rolled.LogUnread, $"{none.LogUnread} {json.LogUnread} {renamed.LogUnread} {renamed.LogErrors.Count} errors");
@@ -407,6 +408,17 @@ static class Services
         var hourlyErrors = string.Join(",", hourly.LogErrors.Select(g => $"{g.Message} x{g.Count}"));
         check("health: of many logs, the newest are read, and that some weren't is said", hourly.LogCut && hourlyErrors.StartsWith("Lately x12,Between x", StringComparison.Ordinal) && !hourlyErrors.Contains("Long since", StringComparison.Ordinal),
             hourly.LogCut + " " + hourlyErrors);
+        // Four files that leave a few bytes of the 16 MB for a fifth: what is read of that one holds no whole line.
+        HealthReport barely = new();
+        for (var i = 4; i >= 0; i--)
+        {
+            var size = i == 4 ? 3_000_000 : HealthService.LogTailBytes - (i == 3 ? 100 : 0);
+            var text = Error(now.AddHours(-1 - i), i == 4 ? "FTL" : "INF", "Start");
+            barely = await WithLog("log-barely", $"jellyfin-{i}.log", text + new string('x', size - text.Length), now.AddHours(-i));
+        }
+
+        check("health: a log of which only a part without an entry is read: said to be cut, as a fatal error before it would be missing", barely.LogCut && barely.LogFatal == 0, $"{barely.LogCut} {barely.LogFatal}");
+
         // Rolled by the minute: many small files, all read.
         var minutes = Directory.CreateDirectory(Path.Combine(root, "log-minutes", "log")).FullName;
         for (var i = 0; i < 300; i++)

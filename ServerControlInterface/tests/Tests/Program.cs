@@ -520,14 +520,14 @@ Check("log: files, today and yesterday, every part, newest first (Jellyfin goes 
     string.Join(",", FilesIn(logFolder, t0, TimeZoneInfo.Utc)) == "log_20261207_002.log,log_20261207_001.log,log_20261207.log,log_20261206_001.log,log_20261206.log" && FilesIn([], t0, TimeZoneInfo.Utc).Count == 0,
     string.Join(",", FilesIn(logFolder, t0, TimeZoneInfo.Utc)));
 // A logging.json of one's own names the log otherwise, or rolls it hourly: the server's files written in the last 24
-// hours, newest first, with the days' logs (there for a day after the change). An older one, a conversion's log and an
+// hours, newest first, after the days' logs (there for a day after the change). An older one, a conversion's log and an
 // app's upload aren't read.
 LogFileLine Written(string name, int hoursAgo) => LogReader.FileLine(name, 1, t0.AddHours(-hoursAgo));
 var ownNames = new[] { Written("jellyfin.log", 30), Written("log_2026120711.log", 1), Written("log_2026120712.log", 0), Written("FFmpeg.Transcode-1.log", 0), Written("upload_x.log", 0), Written("log_20261101.log", 0) };
-Check("log: files under another name than a day's log: the server's written in the last 24 hours, newest first, with a day's log of these days",
+Check("log: files under another name than a day's log: the server's written in the last 24 hours, newest first, after the days' logs, which another program's in the folder mustn't crowd out",
     string.Join(",", Named(HealthRules.LogFiles(ownNames, t0, TimeZoneInfo.Utc))) == "log_20261101.log,log_2026120712.log,log_2026120711.log"
     && string.Join(",", Named(HealthRules.LogFiles(ownNames.Concat([Written("log_20261207.log", 2), Written("log_20261207_001.log", 1), Written("log_20261207_002.log", 1)]), t0, TimeZoneInfo.Utc)))
-        == "log_20261101.log,log_2026120712.log,log_20261207_002.log,log_20261207_001.log,log_2026120711.log,log_20261207.log",
+        == "log_20261207_002.log,log_20261207_001.log,log_20261207.log,log_20261101.log,log_2026120712.log,log_2026120711.log",
     string.Join(",", Named(HealthRules.LogFiles(ownNames, t0, TimeZoneInfo.Utc))));
 // The files are named by the server's date: ahead of UTC, its today is UTC's tomorrow; behind it, until its midnight, its
 // yesterday is UTC's day before yesterday.

@@ -250,8 +250,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup (less the
   file cache the kernel can take back, as Docker counts it). Health
   uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of each of the last 24
-  hours' log files: the days' logs, and Jellyfin's under another name (a `logging.json` of your own), the
-  newest 16 MB in all. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
+  hours' log files: the days' logs, then Jellyfin's under another name (a `logging.json` of your own), the
+  newest first and 16 MB in all; when some of those hours' log wasn't read, or nothing was written to it, the page says so. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
   pages in `Status`, which they ask for every 5 minutes; a device keeps the keys it dismissed in its local storage.
 - Updates has Jellyfin read each repository that is turned on (`IInstallationManager.GetPackages`), and reads the list of
   stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check
