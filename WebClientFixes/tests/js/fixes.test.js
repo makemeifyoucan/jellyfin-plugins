@@ -151,7 +151,7 @@ async function setup(fixes, opts = {}) {
     if (opts.audio !== false) { webAudio(w); }
     if (opts.apiClient !== false) {
         w.ApiClient = {
-            accessToken: () => 'token', getUrl: p => 'http://srv/' + p,
+            accessToken: () => 'token', getCurrentUserId: () => 'user', getUrl: p => 'http://srv/' + p,
             ajax(req) { posts.push({ url: req.url, body: JSON.parse(req.data) }); return Promise.resolve(); }
         };
     }
@@ -4009,6 +4009,44 @@ async function speedChanges(fixes, opts = {}) {
         });
     }
     test('pause-key', async check => {
+        const s = await pauseSetup('f=&c=pause-key', { fixed: true }), signIn = asUser(s);
+        signIn(null);
+        s.press(19, '');
+        await wait(1000);
+        signIn('admin');
+        await wait(5000);
+        check('said: a clean pass seen before anyone signed in on the page: nobody\'s word, never sent', checksOf(s) === '', checksOf(s));
+        s.press(19, '');
+        await wait(1000);
+        const own = checksOf(s);
+        signIn(null);
+        await wait(3600000);
+        s.press(19, '');
+        await wait(1000);
+        signIn('kid');
+        await wait(5000);
+        const asKid = checksOf(s);
+        signIn('admin');
+        await wait(61000);
+        check('said: ...one seen after a sign-out: held for the user who signed out, never sent as the next one\'s', own === 'pause-key:clean' && asKid === own && checksOf(s) === own + ',' + own, own + ' ' + asKid + ' ' + checksOf(s));
+    });
+    test('pause-key', async check => {
+        const s = await pauseSetup('f=&c=pause-key', { fixed: true }), signIn = asUser(s);
+        const ajax = s.w.ApiClient.ajax;
+        s.w.ApiClient.ajax = () => Promise.reject(new TypeError('Failed to fetch'));
+        signIn('kid');
+        s.press(19, '');
+        await wait(50);
+        s.w.ApiClient.ajax = ajax;
+        signIn('admin');
+        await wait(12 * 60000);
+        const meanwhile = checksOf(s);
+        signIn('kid');
+        s.press(19, '');
+        await wait(1000);
+        check('said: a clean pass given up on (its user not back within ten minutes) doesn\'t hold back that user\'s next one', meanwhile === '' && checksOf(s) === 'pause-key:clean', meanwhile + ' ' + checksOf(s));
+    });
+    test('pause-key', async check => {
         const s = await pauseSetup('f=&w=pause-key');
         s.press(19, '');
         await wait(50);
@@ -6297,7 +6335,7 @@ async function speedChanges(fixes, opts = {}) {
         const socket = sdkApi();
         const original = socket.Api.prototype.subscribe;
         const apiClient = {
-            accessToken: () => 'token', getUrl: p => 'http://srv/' + p,
+            accessToken: () => 'token', getCurrentUserId: () => 'user', getUrl: p => 'http://srv/' + p,
             ajax(req) { s.posts.push({ url: req.url, body: JSON.parse(req.data) }); return Promise.resolve(); }
         };
         const sdkLater = () => { apiClient._sdk = socket.api; apiClient.subscribe = socket.api.subscribe.bind(socket.api); };
@@ -10326,6 +10364,22 @@ async function speedChanges(fixes, opts = {}) {
         gone.client.getQueryCache().listeners.forEach(l => l({ type: 'updated', action: { type: 'error', error: { status: 401 } }, query: { queryKey: ['Gone'], queryHash: '["Gone"]', state: { status: 'error', errorUpdatedAt: 1 } } }));
         await wait(0);
         check('0.16 server-name check: a query refused after leaving the cache tells nothing', checksOf(gone) === '', checksOf(gone));
+    });
+    test('server-name', async check => {
+        // The refusal comes once the sign-out is done: it is the word of the user who signed out, sent when they sign
+        // back in, though nothing else of theirs was told on the page.
+        const n = await signInAgain('f=&c=server-name', REFUSALS['left failed']), api = n.w.ApiClient;
+        const user = id => { api.getCurrentUserId = () => id; api.accessToken = () => id; };
+        user('kid');
+        await n.signIn('t1');
+        n.tick(1000);
+        user(null);
+        await n.signOut();
+        await wait(1000);
+        const signedOut = checksOf(n);
+        user('kid');
+        await wait(5000);
+        check('said: server-name: a clean pass seen just after a sign-out is the word of who signed out: sent once they are back', signedOut === '' && checksOf(n) === 'server-name:clean', signedOut + ' ' + checksOf(n));
     });
     test('server-name', async check => {
         const runs = await Promise.all([signInAgain('f=&w=server-name', { unauthorized: () => {} }), signInAgain('f=&w=server-name')]);

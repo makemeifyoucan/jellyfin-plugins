@@ -456,9 +456,10 @@ subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a devic
 page reloads); the device and app names are Jellyfin's for the request (its Authorization header's, else its sign-in's:
 any signed-in user can name another device). A report waits for the page to sign in however long it takes (a fix may
 step in on the sign-in page); one the server didn't take (restarting, or out of reach) goes again a minute later, a
-count with the next report and a check's result up to ten times (a clean pass or `fixed` only while the user it was sent
-as is still signed in, since it is their word); an answer of 4xx is final (the server still counts the fixes it knows in
-a report it refuses for one it doesn't). A report of a fix made on the server alone (`app-script-cache`,
+count with the next report and a check's result up to ten times (a clean pass or `fixed` is the word of the user signed
+in on the page as it was seen, or of the last one after a sign-out: it is sent only while they are signed in, and one
+seen before anyone signed in isn't told); an answer of 4xx is final (the server still counts the fixes it knows in a
+report it refuses for one it doesn't). A report of a fix made on the server alone (`app-script-cache`,
 `sessions-hardware`, `library-add-scan`, `playing-favorite`: `OnServer` in the catalogue) is refused with 400 and
 recorded nowhere: the server counts those by itself, and checks the last three, and today's script sends none, so it
 could only be forged (or come from a page still running a script up to 0.17.0, which checked playing-favorite on the
@@ -474,12 +475,12 @@ settles waits for, the Jellyfin release that fixed it), in the settings page's o
 every device); the switches, the server log, the settings page and retirement all read it. `Web/fixes.js` has shared
 helpers, then one section per fix in the same order, each ending with `FIXES['<id>']`, the function that installs its
 hooks; the comment that opens it maps the sections. `evidence` sends what a check saw: a clean pass at most once an hour
-per fix (the server counts no more), anything else once a page, for each user signed in on the page; the bug also brings
-a watched fix back on this device (`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that
-Jellyfin handles the bug) has the fix stand down on this page (the server retires it once enough people say so).
-Comments are for people: the build drops whole-line ones from the script devices get, so they cost devices nothing.
-`Retirement/` holds the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection and the
-fixes' parts on the server.
+per fix (the server counts no more), anything else once a page, for each user of the page; the bug also brings a watched
+fix back on this device (`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin
+handles the bug) has the fix stand down on this page (the server retires it once enough people say so). Comments are for
+people: the build drops whole-line ones from the script devices get, so they cost devices nothing. `Retirement/` holds
+the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection and the fixes' parts on the
+server.
 
 Three shared helpers reach jellyfin-web's insides without polling. `withPlaybackManager` takes `playbackManager` from
 the Android app's `NavigationHelper` (waited for only in the app), or in browsers from the first
