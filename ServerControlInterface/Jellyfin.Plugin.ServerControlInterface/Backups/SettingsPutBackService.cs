@@ -177,11 +177,12 @@ public sealed class SettingsPutBackService
 
             try
             {
-                var to = SettingsFiles.FileOf(_paths, file.Path);
-                to = File.ResolveLinkTarget(to, true)?.FullName ?? to;
+                var to = AtomicFile.Target(SettingsFiles.FileOf(_paths, file.Path));
 
                 // Noted before anything is written, and nothing is when that can't be saved: no stop writes a file a second
                 // time, over what was changed since. What came of it is saved with the next.
+                // The copy made first can lack the old one: it left it out (over 5 MB, not whole, not readable), or it was
+                // saved since. Then it is set aside, by its name alone: that needs no reading.
                 file.SetAside = File.Exists(to) && !kept.Contains(file.Path);
                 file.Why = SettingsPutBackFile.CutShort;
                 if (!Save(request))
@@ -189,7 +190,16 @@ public sealed class SettingsPutBackService
                     return;
                 }
 
-                Write(to, SettingsPutBackRules.Content(file.Path, copy!.Files[file.Path], now), file.SetAside); // no copy: said above
+                var bytes = SettingsPutBackRules.Content(file.Path, copy!.Files[file.Path], now); // no copy: said above
+                if (file.SetAside)
+                {
+                    AtomicFile.WriteSettingsAside(to, bytes, to + ".replaced");
+                }
+                else
+                {
+                    AtomicFile.WriteSettings(to, bytes);
+                }
+
                 (file.State, file.Why) = (SettingsPutBackFile.Back, null);
             }
             catch (Exception ex)
@@ -202,42 +212,6 @@ public sealed class SettingsPutBackService
         request.DoneUtc = DateTime.UtcNow;
         Save(request);
         _logger.LogInformation("Server Control Interface: put back {Back} of {Count} settings files from {Backup}", request.Files.Count(f => f.State == SettingsPutBackFile.Back), request.Files.Count, request.Backup);
-    }
-
-    // Writes a file, or leaves the old one there. The copy made first can lack the old one: it left it out (over 5 MB, not
-    // whole, not readable), or it was saved since. Then it is set aside, by its name alone: that needs no reading.
-    private static void Write(string to, byte[] bytes, bool setAside)
-    {
-        if (!setAside)
-        {
-            AtomicFile.WriteSettings(to, bytes);
-            return;
-        }
-
-        var aside = to + ".replaced";
-        File.Move(to, aside, true);
-        try
-        {
-            AtomicFile.WriteSettings(to, bytes);
-        }
-        catch
-        {
-            File.Move(aside, to, true);
-            throw;
-        }
-
-        if (!OperatingSystem.IsWindows())
-        {
-            try
-            {
-                // Read by others as before, and by Jellyfin even if it couldn't be.
-                File.SetUnixFileMode(to, File.GetUnixFileMode(aside) | UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // A drive that keeps no modes, as AtomicFile has it.
-            }
-        }
     }
 
     private bool Save(SettingsPutBackRequest request)

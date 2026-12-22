@@ -16,13 +16,13 @@ public static class AtomicFile
     /// empty; one an interrupted write left behind (the server killed) is removed by a later write, once it is old enough
     /// not to be another copy's write in progress.
     /// </summary>
-    public static void Write(string path, byte[] bytes) => Write(path, bytes, false, null);
+    public static void Write(string path, byte[] bytes) => Write(path, bytes, false, null, null);
 
     /// <summary>
     /// Writes as <see cref="Write(string, byte[])"/> does, a file only the account Jellyfin runs as can read, from the
     /// moment it is made (on Windows, one with its folder's permissions).
     /// </summary>
-    public static void WritePrivate(string path, byte[] bytes) => Write(path, bytes, false, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    public static void WritePrivate(string path, byte[] bytes) => Write(path, bytes, false, UnixFileMode.UserRead | UnixFileMode.UserWrite, null);
 
     /// <summary>
     /// Writes the settings file as <see cref="Write(string, byte[])"/> does, beside the file a link points to (the link
@@ -33,13 +33,22 @@ public static class AtomicFile
     /// not tried in place (a full disk, no inodes left, a quota reached, a share's I/O error, a write that fails
     /// part-way): truncating would free the space another process can take, or leave the file empty.
     /// </summary>
-    public static void WriteSettings(string path, byte[] bytes)
+    public static void WriteSettings(string path, byte[] bytes) => Write(Target(path), bytes, true, null, null);
+
+    /// <summary>
+    /// Writes as <see cref="WriteSettings"/> does, and keeps the old file beside the new one as <paramref name="aside"/>.
+    /// Never in place, which would lose the old one. The new one can be read by Jellyfin even where the old one couldn't.
+    /// </summary>
+    public static void WriteSettingsAside(string path, byte[] bytes, string aside) => Write(Target(path), bytes, true, null, aside);
+
+    /// <summary>The file a link points to in the end, whether it is there or not; of any other path, itself.</summary>
+    public static string Target(string path)
     {
         var file = new FileInfo(path);
-        Write(file.LinkTarget is null ? path : file.ResolveLinkTarget(true)!.FullName, bytes, true, null);
+        return file.LinkTarget is null ? path : file.ResolveLinkTarget(true)!.FullName;
     }
 
-    private static void Write(string path, byte[] bytes, bool orInPlace, UnixFileMode? mode)
+    private static void Write(string path, byte[] bytes, bool orInPlace, UnixFileMode? mode, string? aside)
     {
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(folder);
@@ -59,17 +68,22 @@ public static class AtomicFile
                 step = Step.Writing;
                 if (orInPlace)
                 {
-                    KeepMode(stream, path);
+                    KeepMode(stream, path, aside is not null);
                 }
 
                 stream.Write(bytes);
                 stream.Flush(true);
             }
 
+            if (aside is not null)
+            {
+                File.Move(path, aside, true);
+            }
+
             step = Step.Moving;
             File.Move(temp, path, true);
         }
-        catch (Exception ex) when (orInPlace && InPlaceAfter(step, ex))
+        catch (Exception ex) when (orInPlace && aside is null && InPlaceAfter(step, ex))
         {
             Remove(temp);
             using var stream = new FileStream(path, FileMode.Create, FileAccess.Write);
@@ -79,6 +93,11 @@ public static class AtomicFile
         catch
         {
             Remove(temp);
+            if (aside is not null && step == Step.Moving)
+            {
+                File.Move(aside, path, true);
+            }
+
             throw;
         }
     }
@@ -96,7 +115,7 @@ public static class AtomicFile
 
     // The old file's mode, best effort: a drive that keeps no modes or a share that refuses chmod (vfat, exFAT, some SMB
     // and NFS mounts: EPERM) still gets the new file written beside the old one and moved over it.
-    private static void KeepMode(FileStream stream, string path)
+    private static void KeepMode(FileStream stream, string path, bool readable)
     {
         if (OperatingSystem.IsWindows() || !File.Exists(path))
         {
@@ -105,7 +124,7 @@ public static class AtomicFile
 
         try
         {
-            File.SetUnixFileMode(stream.SafeFileHandle, File.GetUnixFileMode(path));
+            File.SetUnixFileMode(stream.SafeFileHandle, File.GetUnixFileMode(path) | (readable ? UnixFileMode.UserRead | UnixFileMode.UserWrite : 0));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

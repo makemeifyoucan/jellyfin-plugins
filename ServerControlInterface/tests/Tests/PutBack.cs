@@ -12,6 +12,7 @@ static class PutBack
 {
     private const string General = "config/system.xml";
     private const string DogEar = "plugins/configurations/Jellyfin.Plugin.DogEar.xml";
+    private const string Off = "plugins/configurations/Jellyfin.Plugin.Off.xml";
     private const string Films = "root/default/Films/options.xml";
     private const string Changed = "<PluginConfiguration><Changed/></PluginConfiguration>";
 
@@ -178,7 +179,7 @@ static class PutBack
         {
             var folder = Path.Combine(root, updated.ToString());
             Backups.DataFolder(folder);
-            Backups.Put(folder, "plugins/configurations/Jellyfin.Plugin.Off.xml", "<A/>");
+            Backups.Put(folder, Off, "<A/>");
             var server = new Backups.Server(folder) { OffUpdated = updated };
             await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
             var off = (await server.PutBack.ChoicesAsync(Backups.Store(folder).List()[0].Id, default))!.Parts[^1];
@@ -336,6 +337,13 @@ static class PutBack
             At(DogEar) == big && At(Films) == "<LibraryOptions><Ena" && At(General).Contains("saved as it stopped", StringComparison.Ordinal) && At("config/logging.json") == "none"
             && string.Join(",", server.PutBack.Current()!.Files.Where(f => f.SetAside).Select(f => f.Part)) == "General,Library Films,DogEar" && Read(root, DogEar) == "<PluginConfiguration/>", Told(server.PutBack.Current()));
 
+        // One deleted since has nothing to set aside.
+        (server, id) = await ChangedSince(Path.Combine(root, "gone"));
+        await server.PutBack.AskAsync(id, [DogEar], null, default);
+        File.Delete(Path.Combine(root, "gone", DogEar));
+        await server.Stop();
+        check("put back: a file deleted since is back", Told(server.PutBack.Current()) == "done: DogEar back" && !server.PutBack.Current()!.Files[0].SetAside && Read(Path.Combine(root, "gone"), DogEar) == "<PluginConfiguration/>", Told(server.PutBack.Current()) + string.Join("|", server.Lines));
+
         // One that can't be read, for now or for good: the stop's copy leaves it out. Its mode here has lost its reader, which
         // the new file mustn't.
         (server, id) = await ChangedSince(Path.Combine(root, "locked"));
@@ -354,9 +362,8 @@ static class PutBack
                 && File.GetUnixFileMode(locked) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead), Told(server.PutBack.Current()) + string.Join("|", server.Lines));
         }
 
-        // One that can't be set aside (a link into /proc) stays as it is.
-
-        // What is on disk as a write fails is what a stop killed there leaves. (A link into /proc: read, never written.)
+        // What is on disk as a write fails is what a stop killed there leaves. (A link into /proc: read, never written or
+        // set aside.)
         var killed = Path.Combine(root, "killed");
         (server, id) = await ChangedSince(killed);
         File.Delete(Path.Combine(killed, DogEar));
@@ -381,13 +388,13 @@ static class PutBack
 
         // Written, and then the note of a later file can't be saved (from the moment the one between fails).
         var half = Path.Combine(root, "half");
-        (server, id) = await ChangedSince(half);
-        const string Off = "plugins/configurations/Jellyfin.Plugin.Off.xml";
+        (server, _) = await ChangedSince(half);
         Backups.Put(half, Off, "<A/>");
         await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
         Backups.Put(half, Off, "<B/>");
         Backups.Put(half, Films, "<LibraryOptions><Other/></LibraryOptions>");
-        await server.PutBack.AskAsync(Backups.Store(half).List()[0].Id, [Films, DogEar, Off], null, default);
+        id = Backups.Store(half).List()[0].Id;
+        await server.PutBack.AskAsync(id, [Films, DogEar, Off], null, default);
         Unwritable(Path.Combine(half, DogEar));
         cache["/films"] = new MediaBrowser.Model.Configuration.LibraryOptions();
         server.OnLine = line =>
