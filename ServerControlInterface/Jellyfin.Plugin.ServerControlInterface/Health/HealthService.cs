@@ -367,7 +367,7 @@ public sealed class HealthService : IHostedService, IDisposable
             report.LogErrors = read.Groups.Take(50).ToList();
             report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
             report.LogUnread = read.Unread;
-            report.LogEmpty = !read.Unread && !read.AnyEntry;
+            report.LogEmpty = read.Quiet;
             report.LogCut = read.Cut;
         }
 
@@ -463,21 +463,27 @@ public sealed class HealthService : IHostedService, IDisposable
         var all = HealthRules.LogFiles(files, nowUtc, TimeZoneInfo.Local);
         var chosen = new List<(string Name, long Most)>();
         long left = LogTotalBytes;
-        foreach (var file in all.TakeWhile(_ => left > 0))
+        foreach (var file in all)
         {
+            if (left <= 0)
+            {
+                break;
+            }
+
             chosen.Add((file.Name, Math.Min(LogTailBytes, left)));
             left -= Math.Min(LogTailBytes, file.Size);
         }
 
         var read = new LogRead();
         read.Groups = HealthRules.ScanLog(LogLines(chosen, nowUtc.AddHours(-24), read), nowUtc.AddHours(-24));
-        read.Cut = read.Whole < all.Count;
-        read.Unread = !read.AnyEntry && (files.Count == 0 || read.Empty < all.Count);
+        read.Cut = read.WholeFiles < all.Count;
+        read.Unread = !read.AnyEntry && (files.Count == 0 || read.EmptyFiles < all.Count);
+        read.Quiet = !read.AnyEntry && !read.Unread;
         return read;
     }
 
-    // The files' lines, the oldest file first, read as the scan asks for them, not kept. Noted in read once a file is
-    // through: whatever goes wrong before that leaves it uncounted.
+    // The files' lines, the oldest file first, read as the scan asks for them, not kept. A file is counted in
+    // read only once it is read through: whatever goes wrong before that leaves it out.
     private IEnumerable<string> LogLines(List<(string Name, long Most)> files, DateTime sinceUtc, LogRead read)
     {
         foreach (var (name, most) in Enumerable.Reverse(files))
@@ -506,8 +512,8 @@ public sealed class HealthService : IHostedService, IDisposable
 
                 if (line is null)
                 {
-                    read.Whole += !cut || first <= sinceUtc ? 1 : 0;
-                    read.Empty += empty ? 1 : 0;
+                    read.WholeFiles += !cut || first <= sinceUtc ? 1 : 0;
+                    read.EmptyFiles += empty ? 1 : 0;
                     break;
                 }
 
@@ -562,12 +568,14 @@ public sealed class HealthService : IHostedService, IDisposable
         public bool AnyEntry { get; set; }
 
         // Files read as far back as those hours go, and files with nothing in them.
-        public int Whole { get; set; }
+        public int WholeFiles { get; set; }
 
-        public int Empty { get; set; }
+        public int EmptyFiles { get; set; }
 
         public bool Cut { get; set; }
 
         public bool Unread { get; set; }
+
+        public bool Quiet { get; set; }
     }
 }

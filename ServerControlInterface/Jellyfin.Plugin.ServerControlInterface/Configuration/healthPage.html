@@ -194,10 +194,10 @@
             function drawLog() {
                 var groups = list(report.LogErrors);
                 var cut = report.LogCut ? '<div class="fieldDescription">Not all of the log was read (at most the last 4 MB of a file, 16 MB in all): errors may be missing.</div>' : '';
-                if (report.LogUnread || report.LogEmpty) {
-                    q('sciLog').innerHTML = '<p class="sciNothing">' + (report.LogUnread
-                        ? 'The server\'s log couldn\'t be read, or is in a format this page doesn\'t know, so its errors weren\'t checked.'
-                        : 'Nothing was written to the server\'s log in the last 24 hours. A server set to log only errors can be that quiet; the errors of one that logs somewhere else aren\'t checked.') + '</p>';
+                var why = report.LogUnread ? 'The server\'s log couldn\'t be read, or is in a format this page doesn\'t know, so its errors weren\'t checked.'
+                    : report.LogEmpty ? 'Nothing was written to the server\'s log in the last 24 hours. A server set to log only errors can be that quiet; the errors of one that logs somewhere else aren\'t checked.' : '';
+                if (why) {
+                    q('sciLog').innerHTML = '<p class="sciNothing">' + why + '</p>';
                     return;
                 }
                 q('sciLog').innerHTML = (groups.length
