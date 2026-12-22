@@ -7373,7 +7373,7 @@ async function speedChanges(fixes, opts = {}) {
         };
         p.replace = () => send('replace', { destination: { url: entries[at].url, key: '' } });
         p.back = (by = -1) => { send('traverse', { destination: entries[at + by] }); at += by; go(); };
-        p.show = (el, isRestored) => { el.dispatchEvent(new w.CustomEvent('pageshow', { bubbles: true, detail: { isRestored } })); if (!isRestored) { w.scrollTo(0, 0); } };
+        p.show = (el, isRestored) => { el.dispatchEvent(new w.CustomEvent('pageshow', { bubbles: true, detail: { isRestored } })); if (!isRestored) { w.scrollTo(0, 0); } return el; };
         // Another page in place of the one shown, which goes; put shows it too.
         p.swap = el => doc.querySelectorAll('.page').forEach(o => { if (o !== el) { o.remove(); } });
         p.put = (id, h) => { const el = p.page(id, h); p.swap(el); p.show(el); };
@@ -7531,7 +7531,7 @@ async function speedChanges(fixes, opts = {}) {
             ['back-place: a dialog closed (Back at the same address): left where it is', [async p => { const el = p.page('indexPage', 2000); p.show(el, false); await p.scroll(694); p.push('#/home'); await p.scroll(100); p.back(); }], r => r.p.y === 100 && r.p.heard === r.p.listening],
             ['back-place: Forward too', [async p => { await p.leave(); await p.scroll(90); await p.home(2000, { whole: true }); p.back(1); p.put('itemDetailPage', 900); }], r => r.p.y === 90],
             ['back-place: a page shown late, at another address: not taken for it', [async p => { await p.leave(); p.back(); p.w.history.replaceState(null, '', '#/details?id=b'); p.put('itemDetailPage', 2000); }], r => r.p.y === 0],
-            ['back-place: a second page shown there, the first one gone: not taken for it', [async p => { await p.leave(); (await p.home(800)).classList.add('hide'); p.show(p.page('other', 2000)); }], r => r.p.y === 0],
+            ['back-place: a second page shown there, the first one gone: not taken for it', [async p => { await p.leave(); (await p.home(800)).classList.add('hide'); p.show(p.page('other', 2000)); await sleep(10000); }], r => r.p.y === 0],
             ['back-place: a second Back before the page loads loses no place', [async p => {
                 await p.leave();
                 await p.scroll(100);
@@ -7552,16 +7552,26 @@ async function speedChanges(fixes, opts = {}) {
                 await p.open('#/details?id=a', 'itemDetailPage', 900);
                 await p.home(2000, { html: tabs(1) });
             }], r => r.p.y === 694],
-            ['back-place: a page opened without leaving Home, not scrolled since: its place', [async p => {
-                p.show(p.page('indexPage', 2000), false); await p.scroll(694); p.push('#/home?tab=1');
-                await p.open('#/details?id=a', 'itemDetailPage', 900);
+            ['back-place: a link followed before the page opened shows: the place of the page still up isn\'t its own', [async p => {
+                p.show(p.page('indexPage', 2000), false); await p.scroll(694); p.push('#/details?id=b');
+                await p.open('#/details?id=c', 'itemDetailPage', 900);
+                p.back(); p.put('itemDetailPage', 2000);
+            }], r => r.p.y === 0],
+            ['back-place: a link tapped before the page gone back to shows: its place stays', [async p => {
+                await p.leave(); await p.scroll(50); p.back(); p.w.dispatchEvent(new p.w.Event('pointerdown'));
+                await p.open('#/details?id=b', 'itemDetailPage', 900);
                 await p.home();
             }], r => r.p.y === 694],
-            ['back-place: Lyrics, which goes to the line being sung by itself: left alone', [async p => {
-                await p.open('#/lyrics', 'lyricsPage', 2000); await p.scroll(694);
+            ['back-place: Lyrics with times, which go to the line being sung by themselves: left alone', [async p => {
+                p.push('#/lyrics'); p.swap(p.show(p.page('lyricPage', 2000, '<div class="lyricsLine dynamicLyric"></div>'))); await p.scroll(694);
                 await p.open('#/details?id=a', 'itemDetailPage', 900);
-                p.back(); p.put('lyricsPage', 2000); await p.scroll(1000);
+                p.back(); p.put('lyricPage', 2000); await p.scroll(1000);
             }], r => r.p.y === 1000 && r.p.heard === r.p.listening],
+            ['back-place: Lyrics without times: put back', [async p => {
+                p.push('#/lyrics'); p.swap(p.show(p.page('lyricPage', 2000, '<div class="lyricsLine"></div>'))); await p.scroll(694);
+                await p.open('#/details?id=a', 'itemDetailPage', 900);
+                p.back(); p.put('lyricPage', 2000);
+            }], r => r.p.y === 694],
             ['back-place: every page covered (DogEar\'s screens), scrolled to the top, then left: the place stays', [async p => {
                 const el = p.page('indexPage', 2000); p.show(el, false); await p.scroll(694);
                 el.classList.add('hide'); p.y = 0; p.w.dispatchEvent(new p.w.Event('scroll')); await sleep(5);
