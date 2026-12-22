@@ -85,8 +85,9 @@
                         <summary class="button-link focusable">Details</summary>
                         <div>After each Jellyfin upgrade, devices report when the situation behind a fix's bug comes up and whether Jellyfin
                             handled it by itself. The fix stays on meanwhile. Handled 5 times on 2 different days, on at least 2 devices, with
-                            no sign of the bug, and the fix is turned off while devices keep watching for the bug. If it shows up, the fix is
-                            back on at once. After a month without it, the fix is retired. Checks stop after 30 days either way, and start
+                            no sign of the bug, and the fix is turned off while devices keep watching for the bug. It takes
+                            an administrator's device among them, or devices of two different users. If the bug shows up on anyone's device,
+                            the fix is back on at once. After a month without it, the fix is retired. Checks stop after 30 days either way, and start
                             again only with the next upgrade. The subtitle fix is checked by playing one video with Jellyfin's own Auto
                             choice, the first with subtitles in a Chromium browser after the upgrade: that video shows subtitles the
                             browser's way, and from the next subtitle track on the fix is back, unless Jellyfin now picks its own subtitle
@@ -1048,7 +1049,8 @@
                     case 'checking': return lines([DOT + 'On, checking until ' + esc(day(f.Until)), small(f.Waiting
                         ? 'Waiting for ' + esc(f.Waiting)
                         : 'Jellyfin handled it ' + f.Clean + ' of ' + f.CleanNeeded + ' times, on ' + f.CleanDays + ' of ' + f.DaysNeeded +
-                            ' days, on ' + f.CleanDevices + ' of ' + f.DevicesNeeded + ' devices')]);
+                            ' days, on ' + f.CleanDevices + ' of ' + f.DevicesNeeded + ' devices'),
+                        f.NeedsAgreement && small('Still needs a report from an administrator or a second user')]);
                     case 'watching': return DOT + 'Off, watching for the bug until ' + esc(day(f.Until));
                     case 'retired': return muted('Retired');
                     default: return 'On';

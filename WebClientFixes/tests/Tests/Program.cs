@@ -78,7 +78,7 @@ Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.
 // which its Waiting says it waits for.
 var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "next-stop", "early-tracks", "queue-space", "sessions-hardware", "library-add-scan" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
-CheckEqual("catalogue: evidence-checked but app-links, app-notification, dashboard-pages, sidebar-links, library-options, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-notification:none,dashboard-pages:none,sidebar-links:none,library-options:none,still-watching:none,keep-sign-in:none");
+CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, dashboard-pages, sidebar-links, library-options, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,dashboard-pages:none,sidebar-links:none,library-options:none,still-watching:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles is settled by one look, and says what it waits for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer");
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
@@ -541,10 +541,11 @@ Check("retire: an unreadable file: every fix as its switch says, and a warning",
 var apiRetirement = Retirement("api", logger: NullLogger.Instance);
 apiRetirement.OnStartup(new Version(12, 4, 0), conf);
 apiRetirement.OnStartup(new Version(12, 5, 0), conf);
-FixesController Controller(FixLog l, FixRetirement? retirement = null)
+// A request as Jellyfin's sign-in claims describe it (CustomAuthenticationHandler.cs 59-71 at v12.4).
+FixesController Controller(FixLog l, FixRetirement? retirement = null, string user = "listener", bool admin = false, string deviceId = "test-device-id")
 {
     var ctx = new DefaultHttpContext();
-    ctx.User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "listener"), new Claim("Jellyfin-Device", "Test Phone"), new Claim("Jellyfin-DeviceId", "test-device-id"), new Claim("Jellyfin-Client", "Jellyfin Android") }, "test"));
+    ctx.User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, user), new Claim(ClaimTypes.Role, admin ? "Administrator" : "User"), new Claim("Jellyfin-UserId", user), new Claim("Jellyfin-Device", "Test Phone"), new Claim("Jellyfin-DeviceId", deviceId), new Claim("Jellyfin-Client", "Jellyfin Android") }, "test"));
     return new FixesController(l, retirement ?? apiRetirement) { ControllerContext = new ControllerContext { HttpContext = ctx } };
 }
 
@@ -588,7 +589,8 @@ Check("api: parental-refusal's step-in and its bug are still a device's to repor
 var staleBefore = Count3("stale-player");
 Check("api: a step-ins report naming a fix made on the server alone and a device's: 400, the device's still counted", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "stale-player" } }) is BadRequestResult && Count3("stale-player") == staleBefore + 1 && Count3("sessions-hardware") == 0, $"{Count3("stale-player") - staleBefore}");
 Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-audio").Reason!.Contains("on Test Phone: the audio output was still suspended", StringComparison.Ordinal), S(apiRetirement, "wake-audio").Reason);
-var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status().Result!).Value!;
+IReadOnlyList<FixStatus> Statuses(FixRetirement? x = null) => (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2, x).Status().Result!).Value!;
+var status = Statuses();
 var spStatus = status.Single(x => x.Id == "stale-player");
 Check("0.10 api: status carries mode, end date, clean passes and the Jellyfin version", spStatus.Mode == "Checking" && spStatus.Until == now + FixRetirement.CheckFor && spStatus.Clean == 1 && spStatus.CleanDays == 1 && spStatus.CleanDevices == 1 && spStatus.JellyfinVersion == "12.5.0" && spStatus.AutoRetire && status.Single(x => x.Id == "wake-audio").Mode == "Active", $"{spStatus.Mode} {spStatus.Until} {spStatus.Clean} {spStatus.JellyfinVersion}");
 Check("0.17.1 api: status says what a one-look check waits for, and what a check needs (the page reads them)", status.Single(x => x.Id == "native-subtitles").Waiting == "a video with subtitles in a Chromium browser on a computer" && spStatus.Waiting is null && status.All(x => x.CleanNeeded == FixRetirement.CleanNeeded && x.DaysNeeded == FixRetirement.DaysNeeded && x.DevicesNeeded == FixRetirement.DevicesNeeded));
@@ -596,6 +598,103 @@ Check("0.17.1 api: an older script's results are taken", Controller(log2).Checke
 // parental-refusal: a user refused by their access schedule still reports (Jellyfin's policy for a sign-in without the schedule).
 Check("0.17 api: reports and checks are taken from a user outside their access schedule", new[] { nameof(FixesController.Applied), nameof(FixesController.AppliedAll), nameof(FixesController.Checked) }.All(m => typeof(FixesController).GetMethod(m)!.GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Single().Policy == MediaBrowser.Common.Api.Policies.IgnoreParentalControl));
 Check("0.10 api: restore", Controller(log2).Restore("stale-player") is NoContentResult && S(apiRetirement, "stale-player").Mode == FixMode.Active && Controller(log2).Restore("nope") is BadRequestResult);
+// ---------------- who says Jellyfin fixed it
+// Any signed-in user can post a check, naming any device in the request's header, so what switches a fix off takes an
+// administrator's report or two users': Jellyfin sets both claims from the token's user. The bug counts from anyone.
+var saidNow = new DateTime(2027, 3, 1, 10, 0, 0, DateTimeKind.Utc);
+FixRetirement Said(string name)
+{
+    var x = Retirement("said-" + name, clock: () => saidNow, logger: NullLogger.Instance);
+    x.OnStartup(new Version(12, 5, 0), pconf);
+    x.OnStartup(new Version(12, 6, 0), pconf);
+    return x;
+}
+
+bool Says(FixRetirement x, string user, string fix, string result, string device = "phone", bool admin = false) =>
+    Controller(log2, x, user, admin, device).Checked(new CheckedReport { Fix = fix, Result = result }) is NoContentResult;
+// Five clean passes by one user on two days, naming a device each.
+void SaysClean(FixRetirement x, string user, bool admin = false)
+{
+    foreach (var d in new[] { "a", "b", "c", "d" })
+    {
+        Says(x, user, "wake-audio", "clean", d, admin);
+    }
+
+    saidNow = saidNow.AddDays(1);
+    Says(x, user, "wake-audio", "clean", "a", admin);
+}
+
+FixStatus Shown(FixRetirement x, string id) => Statuses(x).Single(f => f.Id == id);
+
+var look = Said("look");
+Check("said: one user's 'fixed' (taken, 204), again under another device's name: still checking", Says(look, "kid", "native-subtitles", "fixed") && Says(look, "kid", "native-subtitles", "fixed", "tablet") && S(look, "native-subtitles").Mode == FixMode.Checking, S(look, "native-subtitles").Mode.ToString());
+look = Retirement("said-look", clock: () => saidNow, logger: NullLogger.Instance);
+Says(look, "parent", "native-subtitles", "fixed");
+Check("said: ...a second user's, after a restart: retired", S(look, "native-subtitles").Mode == FixMode.Retired, S(look, "native-subtitles").Mode.ToString());
+var lookAdmin = Said("look-admin");
+Says(lookAdmin, "admin", "native-subtitles", "fixed", admin: true);
+Check("said: an administrator's 'fixed': retired at once", S(lookAdmin, "native-subtitles").Mode == FixMode.Retired, S(lookAdmin, "native-subtitles").Mode.ToString());
+
+var kidOnly = Said("kid");
+SaysClean(kidOnly, "kid");
+Check("said: five clean passes on two days by one user naming four devices: still checking, all counted", S(kidOnly, "wake-audio") is { Mode: FixMode.Checking, Clean: 5 }, S(kidOnly, "wake-audio").Mode.ToString());
+Check("said: the status says it needs someone else, not where nothing was reported or an administrator did", Shown(kidOnly, "wake-audio").NeedsAgreement && !Shown(kidOnly, "stale-player").NeedsAgreement && !Shown(kidOnly, "native-subtitles").NeedsAgreement);
+Says(kidOnly, "kid", "native-subtitles", "fixed");
+Check("said: ...nor once one user's 'fixed' is in", Shown(kidOnly, "native-subtitles").NeedsAgreement);
+Check("said: the user's id isn't kept", !File.ReadAllText(Path.Combine(dir, "said-kid", "retirement.json")).Contains("kid", StringComparison.Ordinal));
+Says(kidOnly, "parent", "wake-audio", "clean", "tv");
+Check("said: ...and a second user's: watched", S(kidOnly, "wake-audio").Mode == FixMode.Watching, S(kidOnly, "wake-audio").Mode.ToString());
+var kidAndAdmin = Said("kid-admin");
+SaysClean(kidAndAdmin, "kid");
+Says(kidAndAdmin, "admin", "wake-audio", "clean", "tv", admin: true);
+Check("said: ...or an administrator's: watched", S(kidAndAdmin, "wake-audio").Mode == FixMode.Watching, S(kidAndAdmin, "wake-audio").Mode.ToString());
+var adminOnly = Said("admin");
+Says(adminOnly, "kid", "native-subtitles", "fixed");
+Says(adminOnly, "admin", "stale-player", "clean", admin: true);
+Says(adminOnly, "kid", "stale-player", "clean", "tablet");
+Check("said: the status asks for no one else once an administrator has reported", Shown(adminOnly, "native-subtitles").NeedsAgreement && Shown(adminOnly, "stale-player") is { Mode: "Checking", Clean: 2, NeedsAgreement: false });
+SaysClean(adminOnly, "admin", admin: true);
+Check("said: an administrator's own five, on two days and more than one device: watched", S(adminOnly, "wake-audio").Mode == FixMode.Watching, S(adminOnly, "wake-audio").Mode.ToString());
+Check("said: the bug from one user brings a watched fix back", Says(adminOnly, "kid", "wake-audio", "bug") && S(adminOnly, "wake-audio").Mode == FixMode.Active);
+adminOnly.OnStartup(new Version(12, 7, 0), pconf);
+SaysClean(adminOnly, "kid");
+Check("said: an administrator's word is for its own check: the next upgrade's asks again", S(adminOnly, "wake-audio").Mode == FixMode.Checking, S(adminOnly, "wake-audio").Mode.ToString());
+
+// Someone else's word is heard even when their pass isn't counted: a device counted within the hour (a shared browser),
+// or a new one past the most a check keeps track of.
+var shared = Said("shared");
+SaysClean(shared, "kid");
+Says(shared, "parent", "wake-audio", "clean", "a");
+Check("said: a second user on a device counted within the hour: heard, so watched", S(shared, "wake-audio") is { Mode: FixMode.Watching, Clean: 5 }, S(shared, "wake-audio").Mode.ToString());
+var full = Said("full");
+for (var i = 0; i < FixRetirement.MaxDevicesTracked; i++)
+{
+    Says(full, "kid", "wake-audio", "clean", "made-up-" + i);
+}
+
+Says(full, "admin", "wake-audio", "clean", "desk", admin: true);
+Check("said: an administrator past 32 made-up devices: heard, not counted", Shown(full, "wake-audio") is { Mode: "Checking", Clean: FixRetirement.MaxDevicesTracked, NeedsAgreement: false });
+
+var ranOut = Said("ran-out");
+SaysClean(ranOut, "kid");
+Says(ranOut, "kid", "native-subtitles", "fixed");
+saidNow += FixRetirement.CheckFor;
+ranOut.Expire();
+Check("said: a check one user alone reported in runs out with the fix on, saying what was missing", S(ranOut, "wake-audio") is { Mode: FixMode.Active, Users.Count: 0 } && S(ranOut, "wake-audio").Reason!.Contains("on 4 of 2 devices, without an administrator's report or a second user's)", StringComparison.Ordinal) && S(ranOut, "native-subtitles").Reason!.Contains("on a computer, without an administrator's report or a second user's)", StringComparison.Ordinal), S(ranOut, "wake-audio").Reason);
+Check("said: ...and one nobody reported in doesn't say that", S(ranOut, "stale-player") is { Mode: FixMode.Active } quiet && !quiet.Reason!.Contains("without", StringComparison.Ordinal), S(ranOut, "stale-player").Reason);
+
+// A check under way as the plugin updates: its file has no users (or, edited by hand, a null).
+foreach (var (name, users) in new[] { ("before", string.Empty), ("null", ", \"Users\": null") })
+{
+    var saidDir = Directory.CreateDirectory(Path.Combine(dir, "said-" + name)).FullName;
+    File.WriteAllText(Path.Combine(saidDir, "retirement.json"), "{\"LastJellyfinVersion\": \"12.6.0\", \"Fixes\": {\"wake-audio\": {\"Mode\": \"Checking\", \"Until\": \"2099-12-31T10:00:00Z\", \"Clean\": 4, \"CleanDays\": [\"2027-01-01\"], \"LastCleanByDevice\": {\"A\": \"2027-01-01T10:00:00Z\"}" + users + "}}}");
+    var before = Retirement("said-" + name, clock: () => saidNow, logger: NullLogger.Instance);
+    Says(before, "kid", "wake-audio", "clean");
+    var asked = S(before, "wake-audio").Mode;
+    Says(before, "admin", "wake-audio", "clean", "tv", admin: true);
+    Check($"said: a check begun before users were noted ({name}) keeps its count and asks for one", asked == FixMode.Checking && S(before, "wake-audio").Mode == FixMode.Watching, $"{asked} {S(before, "wake-audio").Mode}");
+}
+
 var sc = Controller(log2);
 sc.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&f=stale-player");
 var script = sc.GetScript() as FileContentResult;
@@ -830,7 +929,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-notification,dashboard-pages,sidebar-links,library-options,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-notification", "dashboard-pages", "sidebar-links", "library-options", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-script-cache,app-notification,dashboard-pages,sidebar-links,library-options,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-script-cache", "app-notification", "dashboard-pages", "sidebar-links", "library-options", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
@@ -1677,7 +1776,6 @@ var notRedirected = new (string Path, string Query)[]
 };
 var wronglyRedirected = string.Join(" ", notRedirected.Where(r => AppScriptCacheStartupFilter.RedirectTarget(r.Path, r.Query) is not null).Select(r => r.Path + r.Query));
 Check("0.17.1 app-script-cache: nothing else is redirected (browsers' requests, no build hash, another query or script)", wronglyRedirected.Length == 0, wronglyRedirected);
-Check("0.17.1 app-script-cache: a clean pass's shape is exactly the build hash with deferred=true, no ts", AppScriptCacheStartupFilter.IsFixedShape("/web/main.jellyfin.bundle.js", "?" + ScHash + "?deferred=true") && !AppScriptCacheStartupFilter.IsFixedShape("/web/main.jellyfin.bundle.js", AppQuery) && !AppScriptCacheStartupFilter.IsFixedShape("/web/main.jellyfin.bundle.js", "?" + ScHash) && !AppScriptCacheStartupFilter.IsFixedShape("/web/main.jellyfin.bundle.js", "?deferred=true"));
 const string PixelAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A.240805.005; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.135 Mobile Safari/537.36";
 const string TabletAgent = "Mozilla/5.0 (Linux; Android 13; SM-X200; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.6723.86 Safari/537.36";
 Check("0.17.1 app-script-cache: the device named from the web view's user agent (not Chrome's reduced \"K\", nor a computer)", AppScriptCacheStartupFilter.DeviceName(PixelAgent) == "Pixel 8" && AppScriptCacheStartupFilter.DeviceName(TabletAgent) == "SM-X200" && AppScriptCacheStartupFilter.DeviceName("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36") is null && AppScriptCacheStartupFilter.DeviceName("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36") is null && AppScriptCacheStartupFilter.DeviceName(string.Empty) is null);
@@ -1873,44 +1971,20 @@ using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = f
     var switchedOn = await Start();
     Check("0.17.1 app-script-cache: switched off: passed on as it came, not counted; back on, no restart: redirected", Passed(switchedOff) && scServed.Count == 1 && switchedOn == redirected && ScStepped() == 5, $"{switchedOff} {switchedOn}");
 
-    // Checking, after a Jellyfin upgrade: an app without ts a clean pass, only from an address an app signed in from;
-    // one with ts the bug from anywhere (it can only keep the fix on), redirected all the same.
+    // Not checked after a Jellyfin upgrade: the request carries no sign-in, so a made-up one without ts must tell nothing.
+    // An update from a version that checked it, mid-check or watching, puts it back on (0.18.1's "nolongerchecked").
     scRetire.OnStartup(new Version(12, 5, 0), cfg);
-    var scChecking = scRetire.Modes(cfg).Check.Contains("app-script-cache");
-    var cleanStart = await Start("?" + ScHash + "?deferred=true");
-    var cleanState = S(scRetire, "app-script-cache");
-    Check("0.17.1 app-script-cache: checking, the main script asked for without ts: a clean pass, passed on", scChecking && Passed(cleanStart) && cleanState.Mode == FixMode.Checking && cleanState.Clean == 1 && ScStepped() == 5, $"{cleanState.Mode} {cleanState.Clean}");
-    var browserChecked = await Start("?" + ScHash, agent: TabletAgent);
-    Check("0.17.1 app-script-cache: checking, a browser's request tells nothing", Passed(browserChecked) && S(scRetire, "app-script-cache").Clean == 1 && S(scRetire, "app-script-cache").Mode == FixMode.Checking);
-    var strangerClean = await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 5", StringComparison.Ordinal), forwardedFor: "198.51.100.9");
-    var strangerCleanState = S(scRetire, "app-script-cache");
-    Check("0.18.1 app-script-cache: checking, without ts from an address no app signed in from: no clean pass, not counted", Passed(strangerClean) && strangerCleanState.Mode == FixMode.Checking && strangerCleanState.Clean == 1 && ScStepped() == 5, $"{strangerCleanState.Mode} {strangerCleanState.Clean}");
-    var checkedBug = await Start(agent: TabletAgent);
-    var bugState = S(scRetire, "app-script-cache");
-    var afterBug = await Start("?" + ScHash + "?deferred=true", agent: TabletAgent, soon: true);
-    var afterBugState = S(scRetire, "app-script-cache");
-    Check("0.17.1 app-script-cache: checking, a request with ts: the bug (on until the next upgrade), redirected all the same; the redirect's target counts for nothing", checkedBug == redirected && bugState.Mode == FixMode.Active && bugState.Reason!.Contains("on SM-X200: the Android app asked for jellyfin-web's main script with a new URL", StringComparison.Ordinal) && ScStepped() == 6 && Passed(afterBug) && afterBugState.Mode == FixMode.Active && afterBugState.Clean == bugState.Clean, bugState.Reason);
-    scRetire.OnStartup(new Version(12, 5, 1), cfg);
-    var strangerBug = await Start(agent: PixelAgent.Replace("Pixel 8", "Pixel 5", StringComparison.Ordinal), forwardedFor: "198.51.100.9");
-    var strangerBugState = S(scRetire, "app-script-cache");
-    Check("0.18.1 app-script-cache: checking, a request with ts from an address no app signed in from: the bug all the same, for no device (its user agent names none), redirected, not counted", strangerBug == redirected && strangerBugState.Mode == FixMode.Active && strangerBugState.Reason!.Contains("still needs it (the Android app asked", StringComparison.Ordinal) && !strangerBugState.Reason.Contains("Pixel 5", StringComparison.Ordinal) && ScStepped() == 6, strangerBugState.Reason);
-
-    // Watching (off, after clean passes from apps without ts): a request with ts brings it back, and is redirected.
-    scRetire.OnStartup(new Version(12, 6, 0), cfg);
-    foreach (var model in new[] { "Pixel 6", "Pixel 7", "Pixel 9", "Pixel 10" })
+    var scUpgraded = S(scRetire, "app-script-cache").Mode == FixMode.Active && scRetire.Modes(cfg).Fix.Contains("app-script-cache");
+    for (var i = 0; i < 6; i++)
     {
-        AppSignIn(model);
-        await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", model, StringComparison.Ordinal), soon: true);
+        scNow = scNow.AddHours(13);
+        AppSignIn("Model " + i, "203.0.113.8");
+        await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Model " + i, StringComparison.Ordinal), forwardedFor: "203.0.113.8");
     }
 
-    scNow = scNow.AddDays(1);
-    await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 6", StringComparison.Ordinal));
-    var scWatched = S(scRetire, "app-script-cache").Mode == FixMode.Watching && scRetire.Modes(cfg).Watch.Contains("app-script-cache");
-    var watchedClean = await Start("?" + ScHash + "?deferred=true");
-    var cameBack = await Start(agent: PixelAgent.Replace("Pixel 8", "Pixel 5", StringComparison.Ordinal), forwardedFor: "198.51.100.9");
-    var backState = S(scRetire, "app-script-cache");
-    Check("0.17.1 app-script-cache: watched after clean passes (an app without ts passed on); then a request with ts, from anywhere (a phone on mobile data): back on, for no device, and redirected", scWatched && Passed(watchedClean) && cameBack == redirected && backState.Mode == FixMode.Active && backState.Reason!.Contains("came back", StringComparison.Ordinal) && !backState.Reason.Contains("Pixel 5", StringComparison.Ordinal) && ScStepped() == 6, $"{scWatched} {cameBack} {backState.Mode} {backState.Reason}");
-    // Chrome's reduced user agent ("K") names no model: of the six devices signed in from there, the address counts as one.
+    var afterUpgrade = await Start(soon: true);
+    Check("app-script-cache: not checked after an upgrade: requests without ts, from six phones over three days, change nothing; the app's is redirected", scUpgraded && S(scRetire, "app-script-cache") is { Mode: FixMode.Active, Clean: 0 } && afterUpgrade == redirected, S(scRetire, "app-script-cache").Mode.ToString());
+    // Chrome's reduced user agent ("K") names no model: of the two devices signed in from there, the address counts as one.
     var reducedAgent = await Start(agent: "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36");
     Check("0.18.1 app-script-cache: a user agent naming no model, from an address several devices signed in from: counted once, as the address's Android device", reducedAgent == redirected && ScStepped() == 7 && scLogger.Lines[^1].Contains("an Android device (Jellyfin for Android)", StringComparison.Ordinal), $"{ScStepped()} {scLogger.Lines[^1]}");
 
