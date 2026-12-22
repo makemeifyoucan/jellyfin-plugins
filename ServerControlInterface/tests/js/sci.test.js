@@ -93,7 +93,7 @@ function statusReads(server) {
 
 function statusOf(server) {
     return {
-        BootId: server.boot, InContainer: true, PendingRestart: server.waiting.length > 0,
+        BootId: server.boot, InContainer: server.inContainer !== false, PendingRestart: 'pendingRestart' in server ? server.pendingRestart : server.waiting.length > 0,
         WaitingPlugins: server.waiting, FailedPlugins: server.failed, Streams: server.streams, Tasks: server.tasks,
         Plan: server.plan, TypicalSeconds: server.typical, History: server.history,
         CountdownMinutes: 7, ViewerMessage: 'Back soon.', Maintenance: server.maint, Alerts: server.alerts
@@ -2483,6 +2483,49 @@ run(async () => {
         t.w.ServerControlInterface.openRestartDialog();
         await until(() => /Couldn't ask/.test(part('now').textContent));
         check('dialog: no answer about the server: says so, and Now is picked', /Couldn't ask the server what is happening \(HTTP 500\)\./.test(part('now').textContent) && picked() === 'now', part('now').textContent);
+        check('no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+
+    {
+        // The Restart dialog's own words, pinned before a shut-down form shares its code: the title, what waits for the
+        // restart (a removed plugin too, and Jellyfin's own "restart needed" alone), the notification choice, and the
+        // notification once the server is back.
+        const server = makeServer();
+        server.waiting.push({ Name: 'Old', Version: '1.0.0.0', Status: 'Deleted' });
+        const t = await open({ server });
+        const { w, doc } = t;
+        t.click(doc.querySelector('#restart svg'));
+        await until(() => /Waiting for this restart/.test(t.dialog().textContent));
+        const text = t.dialog().textContent;
+        check('restart words: the title', t.dialog().querySelector('#sciDialogTitle').textContent === 'Restart Jellyfin');
+        check('restart words: the plugins waiting, a removed one marked', /Waiting for this restart: DogEar 0\.9\.2\.0, Old 1\.0\.0\.0 \(removed\)\./.test(text), text);
+        check('restart words: the notification choice', /Tell me when it's back, with a notification and a sound, if this tab is in the background/.test(text), text);
+        check('restart words: Now has the focus', doc.activeElement === t.dialog().querySelector('[data-mode="now"]'), doc.activeElement.outerHTML.slice(0, 80));
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        server.waiting = [];
+        server.pendingRestart = true;
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && !/Checking what is happening/.test(t.dialog().textContent));
+        check('restart words: Jellyfin\'s own "restart needed", with no plugin waiting', /Jellyfin says a restart is needed to apply changes\./.test(t.dialog().textContent), t.dialog().textContent);
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        delete server.pendingRestart;
+        // Back in the background, with notifications chosen and allowed: what the notification says.
+        w.localStorage.setItem('sci-prefs', JSON.stringify({ notify: true }));
+        const shown = [];
+        w.Notification = function (title, options) { shown.push(title + ' | ' + options.body); };
+        w.Notification.permission = 'granted';
+        Object.defineProperty(doc, 'hidden', { configurable: true, get: () => true });
+        announce(t);
+        await until(() => t.card());
+        server.state = 'down';
+        await wait(60);
+        server.boot = 'boot-2';
+        server.state = 'up';
+        await until(() => shown.length > 0, 1000);
+        delete doc.hidden;
+        delete w.Notification;
+        check('restart words: the notification once back', shown.join() === 'Jellyfin is back | The restart has finished.', shown.join());
         check('no errors', t.errors.length === 0, t.errors.join(' | '));
         await shut(t);
     }
