@@ -388,14 +388,14 @@
                 return; // nor before that, while a seek's new stream is on its way (see "where a seek lands")
             }
             var at = fileMs(), rt = runtimeMs(), item = opts.item || {};
-            // How far from where the last one was cut short: its retry played this much.
-            var retried = cutShort && cutShort.id === item.Id ? Math.abs(cutShort.ms - at) : Infinity;
+            // How much the retry of a stream cut short played before it ended too (Infinity: this one is no retry).
+            var retryPlayed = cutShort && cutShort.id === item.Id ? Math.abs(cutShort.ms - at) : Infinity;
             // Direct play knows the file's real length: a VBR file's can fall short of the one Jellyfin measured. So can a
             // transcode's: a retry that finds nothing more to play, in the file's second half, is at its end.
             var full = direct() && elementSeconds()
                 ? el.currentTime >= el.duration - 1
-                : !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (retried < 2000 ? 2 : 5));
-            if (!full && !(retried < 10000)) {
+                : !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (retryPlayed < 2000 ? 2 : 5));
+            if (!full && retryPlayed >= 10000) {
                 // Cut short: an error, which jellyfin-web answers with a new stream from here (or stops, reporting here).
                 cutShort = { id: item.Id, ms: at };
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
@@ -1100,21 +1100,22 @@
         // through those wakes is told to DogEar (tellStart: 'asleep').
         var WAKES_WHILE_PLAYING = 2;
         var lastWake = 0, sleepTimer = null, sleepWakes = 0, wakeOnTap = null;
-        var wakeTook = false; // the context has run since the first of those wakes
-        var wakeRest = 10000; // how long after its last wake a spent pair may be followed by a fresh one
+        var WAKE_REST_MS = 10000;
+        var wakeTook = false; // the context has run since the pair was last fresh
+        var wakeRest = WAKE_REST_MS; // how long after its last wake a spent pair may be followed by a fresh one
         var startAsleep = null; // a stream starting, until its sound path is seen awake or it stops (see watchSleep)
 
         // The element's 'play' (see "the element"): the sound path woken, and watched while asleep (watchSleep).
         function elementPlayed() {
             wake('play');
-            freshWakes(); // played again: a fresh pair, should its sound path stay asleep
-            wakeRest = 10000;
+            freshWakes(WAKE_REST_MS); // played again: a fresh pair, should its sound path stay asleep
             watchSleep();
         }
 
-        function freshWakes() {
+        function freshWakes(rest) {
             sleepWakes = 0;
             wakeTook = false;
+            wakeRest = rest;
         }
 
         // A stream starting (play): a new file's hasn't been heard; and DogEar is told should it start into a sound path
@@ -1160,10 +1161,8 @@
         // The context fell asleep, or runs again (its 'statechange'); or a spent pair of wakes has had its rest (watchSleep).
         function fellAsleep() {
             if (!elementPlays() || Date.now() - lastWake >= wakeRest) {
-                if (wakeTook && sleepWakes >= WAKES_WHILE_PLAYING) {
-                    wakeRest = Math.min(60000, wakeRest * 2);
-                }
-                freshWakes();
+                var spent = wakeTook && sleepWakes >= WAKES_WHILE_PLAYING;
+                freshWakes(spent ? Math.min(60000, wakeRest * 2) : wakeRest);
             }
             watchSleep();
         }
@@ -1172,8 +1171,8 @@
         // on in one ('play': the element's clock may not move then, nor its play() settle). Woken, then again 3 s on while
         // it stays asleep (Android can say yes and leave it asleep), twice in all, and never sooner than 3 s after the last
         // wake. After those the next tap tries; and where one of them took (the system took the context again: a call, a
-        // notification's sound), a fresh pair does, 10 s after the last wake: the page hears nothing when the system is
-        // done with it. Then after 20 s, 40 s and each minute, so a long call isn't fought over.
+        // notification's sound), so does a fresh pair once the last wake has had its rest (wakeRest), as the page hears
+        // nothing when the system is done with it: 10 s, then 20 s, 40 s and each minute, so a long call isn't fought over.
         function watchSleep() {
             clearTimeout(sleepTimer);
             sleepTimer = null;

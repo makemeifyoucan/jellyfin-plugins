@@ -275,6 +275,7 @@ public sealed partial class M4bCombiner
         var key = book.KeyAt(0);
         _store.MoveSettings(null, m.OldBookId, book.Id, key); // everyone's speed and voice boost for the book
         _books.Listening.MoveBook(m.OldBookId, book.Id, key); // and everyone's listening history
+        _books.Listening.Flush(); // on disk before the record goes, as SavePending does for the places
 
         // Read, moved and saved in one hold of the store's lock: an edit saved meanwhile isn't lost (BookOverrides.Update).
         if (_overrides.Update(book.Key, o =>
@@ -339,15 +340,14 @@ public sealed partial class M4bCombiner
     }
 
     // Called under _pendingLock. A write that fails is tried again at the next index rebuild (ApplyPendingAsync) and at
-    // shutdown: a migration applied but still on file would be applied again after a restart. What moved
-    // goes on disk first: everyone's places, without which the record stays as it is on file, their only copy; and the
-    // listening history, whose failure keeps nothing back (the record's places, moved again, would undo later ones).
+    // shutdown: a migration applied but still on file would be applied again after a restart. Everyone's
+    // places go on disk first: until they are, the record on file is the only copy of those moved off it.
     private bool SavePending()
     {
-        _books.Listening.Flush();
-        _pendingUnsaved = !(_store.Flush()
-            && (_pending.Count == 0 ? _pendingFile.Delete() : _pendingFile.Write(JsonSerializer.Serialize(_pending))));
-        return !_pendingUnsaved;
+        var saved = _store.Flush()
+            && (_pending.Count == 0 ? _pendingFile.Delete() : _pendingFile.Write(JsonSerializer.Serialize(_pending)));
+        _pendingUnsaved = !saved;
+        return saved;
     }
 
     // The book page lists the old files until the rescan (MoveBookmarks): a favourite added or taken off there meanwhile.

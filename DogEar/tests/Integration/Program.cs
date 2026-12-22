@@ -2215,7 +2215,7 @@ using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<
         unsavedKept is [{ } stillThere] && stillThere.OldBookId == unsavedEarlier.OldBookId, JsonSerializer.Serialize(unsavedKept));
 
     // Everyone's progress can't be saved: refused too (the record's places go off it only once theirs are on disk).
-    var progressBlock = Path.Combine(tmp, "Audiobooks", "progress.json.tmp");
+    var progressBlock = DataFile(tmp, "progress.json.tmp");
     Directory.CreateDirectory(progressBlock);
     store.Set(user.Id, Guid.NewGuid(), 1, false);
     var unsavedAgain = await unsavedCombiner.StartAsync(unsavedBook, false, AudioFormat.Aac, default);
@@ -7352,12 +7352,12 @@ var halfwayFirst = await ApplyHalfway();
 var halfwayKept = ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(halfwayData), "combine-pending.json")?.Any(p => p.OldBookId == halfwayOld) == true;
 var halfwayMoved = store.Get(halfwayListener, halfwayItem.Id)?.P;
 var halfwayOnDisk = HalfwayPlaceOnDisk();
-var halfwayHistory = File.ReadAllText(Path.Combine(tmp, "Audiobooks", "listening.json")).Contains(halfwayBook.Id.ToString(), StringComparison.Ordinal);
+var halfwayHistory = File.ReadAllText(DataFile(tmp, "listening.json")).Contains(halfwayBook.Id.ToString(), StringComparison.Ordinal);
 store.Set(halfwayListener, halfwayItem.Id, TimeSpan.FromMinutes(6).Ticks, false); // heard on in the new file
 var halfwayFavorite = userData.GetValueOrDefault((user.Id, halfwayItem.Id)) is { IsFavorite: true };
 SetFavorite(user, halfwayItem, false); // and no favourite any more
 overrides.Update(halfwayBook.Key, _ => HalfwayEdit(0));
-var historyBlock = Path.Combine(tmp, "Audiobooks", "listening.json.tmp"); // the history can't be saved: the record goes all the same
+var historyBlock = DataFile(tmp, "listening.json.tmp"); // the history can't be saved: the record goes all the same
 Directory.CreateDirectory(historyBlock);
 listening.Add(halfwayListener, halfwayBook.Id, DateTime.UtcNow.AddMinutes(-4), DateTime.UtcNow.AddMinutes(-3));
 var halfwaySecond = await ApplyHalfway();

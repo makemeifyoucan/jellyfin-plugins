@@ -2085,6 +2085,15 @@ run(async () => {
         check('sleep: hub.wake() wakes it (DogEar\'s Play, while the tap counts)', t.hub.wake('play pressed') === true && ctx.state === 'running');
         done(t, 'sleep');
     }
+    // The sound path's context taken by the system, `times` times, one each `ms`.
+    const takenAgain = async (t, ctx, times, ms) => {
+        for (let i = 0; i < times; i++) {
+            t.audio.sleep(ctx);
+            await turns();
+            t.clock(ms);
+            await turns();
+        }
+    };
     {
         // A context that wakes each time and is taken again (another app holds the audio).
         const A = book('a1', 30);
@@ -2094,19 +2103,9 @@ run(async () => {
         t.hub.boost(true, true);
         t.clock(60000);
         const ctx = t.audio.contexts[0], r0 = t.audio.resumes;
-        for (let i = 0; i < 8; i++) {
-            t.audio.sleep(ctx);
-            await turns();
-            t.clock(3000);
-            await turns();
-        }
+        await takenAgain(t, ctx, 8, 3000);
         check('sleep: a context taken again after each wake: two wakes, then a fresh pair 10 s after the last', t.audio.resumes === r0 + 4, t.audio.resumes - r0);
-        for (let i = 0; i < 32; i++) {
-            t.audio.sleep(ctx);
-            await turns();
-            t.clock(3000);
-            await turns();
-        }
+        await takenAgain(t, ctx, 32, 3000);
         // In those 2 minutes: at 0, 3, 13, 16, 36, 39, 79 and 82 s.
         check('sleep: ...then after 20 s, 40 s: a long call isn\'t fought over', t.audio.resumes === r0 + 8, t.audio.resumes - r0);
         done(t, 'sleep taken again and again');
@@ -2120,12 +2119,7 @@ run(async () => {
         t.hub.boost(true, true);
         t.clock(60000);
         const ctx = t.audio.contexts[0];
-        for (let i = 0; i < 3; i++) {
-            t.audio.sleep(ctx);
-            await turns();
-            t.clock(4000);
-            await turns();
-        }
+        await takenAgain(t, ctx, 3, 4000);
         const third = ctx.state;
         click(t.w); // the next tap wakes it before then
         await turns();
