@@ -16,7 +16,13 @@ public static class AtomicFile
     /// empty; one an interrupted write left behind (the server killed) is removed by a later write, once it is old enough
     /// not to be another copy's write in progress.
     /// </summary>
-    public static void Write(string path, byte[] bytes) => Write(path, bytes, false);
+    public static void Write(string path, byte[] bytes) => Write(path, bytes, false, null);
+
+    /// <summary>
+    /// Writes as <see cref="Write(string, byte[])"/> does, a file only the account Jellyfin runs as can read, from the
+    /// moment it is made (on Windows, one with its folder's permissions).
+    /// </summary>
+    public static void WritePrivate(string path, byte[] bytes) => Write(path, bytes, false, UnixFileMode.UserRead | UnixFileMode.UserWrite);
 
     /// <summary>
     /// Writes the settings file as <see cref="Write(string, byte[])"/> does, beside the file a link points to (the link
@@ -30,10 +36,10 @@ public static class AtomicFile
     public static void WriteSettings(string path, byte[] bytes)
     {
         var file = new FileInfo(path);
-        Write(file.LinkTarget is null ? path : file.ResolveLinkTarget(true)!.FullName, bytes, true);
+        Write(file.LinkTarget is null ? path : file.ResolveLinkTarget(true)!.FullName, bytes, true, null);
     }
 
-    private static void Write(string path, byte[] bytes, bool orInPlace)
+    private static void Write(string path, byte[] bytes, bool orInPlace, UnixFileMode? mode)
     {
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(folder);
@@ -42,7 +48,13 @@ public static class AtomicFile
         var step = Step.Making;
         try
         {
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (mode is not null && !OperatingSystem.IsWindows())
+            {
+                options.UnixCreateMode = mode;
+            }
+
+            using (var stream = new FileStream(temp, options))
             {
                 step = Step.Writing;
                 if (orInPlace)
@@ -112,7 +124,11 @@ public static class AtomicFile
         }
     }
 
-    private static void RemoveLeftovers(string folder, string name)
+    /// <summary>
+    /// Removes what interrupted writes of a file left in its folder, once old enough. <paramref name="name"/> can hold
+    /// wildcards, for files that are each written once.
+    /// </summary>
+    public static void RemoveLeftovers(string folder, string name)
     {
         try
         {

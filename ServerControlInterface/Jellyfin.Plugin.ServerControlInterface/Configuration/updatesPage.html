@@ -227,7 +227,7 @@
                 return '<form data-updateform="' + esc(p.Id) + '"><p>' + esc('Install ' + p.Name + ' ' + u.Version + ' from ' + name(from[0]) + '?') + at(from[0]) + '</p>' +
                     from.slice(1).map(function (r) { return '<p>' + esc(name(r)) + at(r) + ' lists it too, and Jellyfin chooses which one it installs from.</p>'; }).join('') +
                     unread.map(function (r) { return '<p>' + esc(name(r)) + at(r) + ' couldn\'t be read. If it lists this version too, Jellyfin may install it from there.</p>'; }).join('') +
-                    '<p>It takes effect at Jellyfin\'s next restart.' + (p.Disabled ? ' This plugin is turned off: the update turns it on again.' : '') + '</p>' +
+                    '<p>Your settings are copied first. The update takes effect at Jellyfin\'s next restart.' + (p.Disabled ? ' This plugin is turned off: the update turns it on again.' : '') + '</p>' +
                     // As Jellyfin's own plugin page warns before it installs from any other repository.
                     (own ? '' : '<p>' + (all.length > 1 ? 'These aren\'t all Jellyfin\'s own repositories.' : 'This isn\'t Jellyfin\'s own repository.') + ' A plugin can do anything the server can: install it only if you trust who made it.</p>') +
                     '<div class="sciButtons"><button is="emby-button" type="submit" class="raised button-submit"><span>Install update</span></button>' +

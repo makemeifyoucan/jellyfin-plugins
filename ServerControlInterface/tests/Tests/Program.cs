@@ -42,7 +42,7 @@ Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButt
 
 // ---------------- The page script as devices get it (PageScript)
 // Every device that opens Jellyfin downloads sci.js once a version (then caches it for a year), stripped of its comments
-// and indentation by the build (Strip="true"), then compressed once by PageScript at the smallest size, Brotli for
+// and indentation by the build (tools/strip.js), then compressed once by PageScript at the smallest size, Brotli for
 // browsers and the apps, gzip for the rest, plain for a device that takes neither. The budget is on Brotli; every build
 // prints all three. Raise it only on purpose, and say why in the commit (the root CLAUDE.md, Scripts every device loads).
 const double ScriptBudgetKb = 18;
@@ -807,6 +807,7 @@ Directory.Delete(atomicDir, true);
 
 await Services.Run(Check);
 await Updates.Run(Check);
+await Backups.Run(Check);
 await IndexPage.Run(Check);
 await MaintenanceGate.Run(Check);
 await TwoCopies.Run(Check);
