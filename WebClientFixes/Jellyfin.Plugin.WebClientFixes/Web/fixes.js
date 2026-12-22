@@ -6908,24 +6908,30 @@
 
     // ------------------------------------------------------------------ next-stop: the next item's plays
 
+    // A play that comes after a Stop: the move's (a Stop in it), or the held gap's item (held: whether this play is its
+    // item's; its one play). Its answer, in an array (not started, unless the fix only watches), or null: the play goes
+    // on. Either way the move is over.
+    function playAfterStop(held, play, player, streamInfo) {
+        var h = held ? heldGap : null, m = move;
+        move = null; // the move's play: a gap of no item, or the move over
+        if (h) {
+            heldGap = null;
+            return [heldPlay(h, play, player, streamInfo, 'Stop pressed as the next item was starting: its play came after the Stop', 'kept the next item from playing after a Stop pressed as it was starting')];
+        }
+        if (m && m.stopped) {
+            return [heldPlay(m, play, player, streamInfo, 'Stop pressed just after Next or a pick: the new item played after it', 'kept an item from playing after a Stop pressed just after Next or a pick')];
+        }
+        return null;
+    }
+
     // The play of one of Jellyfin's players with a queue of its own, handed the new list (options.items, see above): the
     // gap of an item it holds, or the move, is over; the held gap's item, or any after a Stop in the move, isn't started.
     function ownQueuePlay(options, play, player) {
-        var held = heldGap && playsItem(options, heldGap.item) ? heldGap : null, m = move;
         if (gap && playsItem(options, gap.item)) {
             gap = null;
         }
-        if (m) {
-            move = null;
-            if (m.stopped && !held) {
-                return heldPlay(m, play, player, options, 'Stop pressed just after Next or a pick: the new item played after it', 'kept an item from playing after a Stop pressed just after Next or a pick');
-            }
-        }
-        if (held) {
-            heldGap = null; // its one play
-            return heldPlay(held, play, player, options, 'Stop pressed as the next item was starting: its play came after the Stop', 'kept the next item from playing after a Stop pressed as it was starting');
-        }
-        return play();
+        var after = playAfterStop(!!heldGap && playsItem(options, heldGap.item), play, player, options);
+        return after ? after[0] : play();
     }
 
     // The play of one of Jellyfin's own players (onPlay), wrapped once a gap opens: the held gap's next item isn't
@@ -6936,16 +6942,10 @@
         if (isReload(streamInfo)) {
             return play();
         }
-        var item = streamItem(streamInfo), held = heldGap, g = gap, m = move;
-        if (m) {
-            move = null; // the move's play: a gap of no item, or the move over
-            if (m.stopped && !(held && item === held.item)) {
-                return heldPlay(m, play, player, streamInfo, 'Stop pressed just after Next or a pick: the new item played after it', 'kept an item from playing after a Stop pressed just after Next or a pick');
-            }
-        }
-        if (held && item === held.item) {
-            heldGap = null; // its one play
-            return heldPlay(held, play, player, streamInfo, 'Stop pressed as the next item was starting: its play came after the Stop', 'kept the next item from playing after a Stop pressed as it was starting');
+        var item = streamItem(streamInfo), g = gap;
+        var after = playAfterStop(!!heldGap && item === heldGap.item, play, player, streamInfo);
+        if (after) {
+            return after[0];
         }
         if (!g || item !== g.item) {
             return play();
