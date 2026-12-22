@@ -13118,6 +13118,42 @@ run(async () => {
             { first, item: playingItem(t), label: sleepLabelOf(t) });
         t.w.close();
     }
+    {
+        // ... a Stop then, and another book started with a timer of its own before the server has answered: that timer stays
+        const t = await credBook(28 * 60 - 5);
+        intercept(t, /\/Finished/, go => wait(8000).then(go));
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        t.pm.stop();
+        await wait(300);
+        await addAudio(t.w, B1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, '30');
+        await wait(8000);
+        check('a Stop at the book\'s end, then another book with a timer: the server\'s late answer leaves the timer', playingItem(t) === B1 && /^29:/.test(sleepLabelOf(t)),
+            { item: playingItem(t), label: sleepLabelOf(t) });
+        t.w.close();
+    }
+    {
+        // ... the listener's Pause (after a Play) while the next book's start is on its way holds for a chapter picked
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, SPLIT_ROUTES, { __play: atChapter(SPLIT) }));
+        const a = await addAudio(t.w, SPLIT_IDS[1], 5 * 60 - 5);
+        await wait(300);
+        await openQueue(t.w);
+        intercept(t, /book6\/Play/, slowly);
+        await seekTo(t.w, a, 5 * 60 - 0.4);
+        await wait(300);
+        const button = t.doc.querySelector('.abp-player [data-act="play"]');
+        button.click(); // Play, as the book that ended shows
+        await wait(100);
+        button.click();
+        await wait(100);
+        t.doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await wait(3000);
+        const el = t.hub.element();
+        check('a Pause while the next book starts, then a chapter picked: it stays paused', playingItem(t) === SPLIT_IDS[0] && !!el && el.paused, { item: playingItem(t), paused: el && el.paused });
+        t.w.close();
+    }
     for (const refused of ['Play', 'Play and Finished']) {
         // the next book refused: the book that ended doesn't stay paused in the player (its reports reopened it), unless
         // it isn't marked finished: then it ends again at Play
@@ -13234,6 +13270,23 @@ run(async () => {
         await wait(500);
         const shown = browser.querySelector('.abp-groups').textContent;
         check(`the narrators not loading (${how}): it says so, no wrong answer`, /Could not load the narrators/.test(shown), shown.slice(0, 80));
+        t.w.close();
+    }
+    {
+        // ... also when the page's first books, without them, come after they were asked for
+        const t = await setup('#/home');
+        await wait(500);
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => (new URL(url).pathname !== '/Audiobooks/Books' ? getJSON(url)
+            : /people=true/.test(url) ? wait(1500).then(REFUSED) : wait(800).then(() => getJSON(url)));
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(300);
+        const browser = t.doc.querySelector('.abp-browser');
+        browser.querySelector('.abp-filter').value = 'some narrator';
+        browser.querySelector('.abp-filter').dispatchEvent(new t.w.Event('input'));
+        await wait(2500);
+        const shown = browser.querySelector('.abp-groups').textContent;
+        check('the narrators asked for before the first books came, then refused: it says so', /Could not load the narrators/.test(shown), shown.slice(0, 80));
         t.w.close();
     }
     {

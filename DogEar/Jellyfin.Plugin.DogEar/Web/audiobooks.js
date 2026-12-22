@@ -77,8 +77,9 @@
         pickedBook: null,      // {id, file, pos}: the stopped book whose place was picked since its stop, and its place before
                                // (stoppedHere, dropPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
-        goingOn: null,         // {book, file, at, marked, plan, over}: the book that ended here, its file, when, whether marked
-                               // finished, and the next book's start (its record) or that none was made (settleNext)
+        goingOn: null,         // {book, file, at, picks, planned, marked, plan}: the book that ended here (its details), its
+                               // file, when, what had been asked for by then (hub.picks, planned), whether it is marked
+                               // finished, and the next book's start (its record) once asked for (bookEnded, settleNext)
         creditsRest: null,     // {book, at}: the book seen at rest, paused, at its skipped end credits, since when (look): over at a Stop (onStopped)
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
@@ -756,6 +757,12 @@
         return !!d && state.endHandledFor === d.Book.Id;
     }
 
+    // Whether nothing was asked for since a book's end (goingOn), in DogEar or in Jellyfin, a Stop included: the next book
+    // would undo it.
+    function nextStands(g) {
+        return state.goingOn === g && hub.picks() === g.picks && state.planned === g.planned;
+    }
+
     // The next book asked for at a book's end (bookEnded: state.goingOn), settled as look sees how that went. Nothing until
     // its start is over: asked for, on its way, or to be sent again (watchStart). Then, unless its file plays:
     // - the book that ended is still in the player, paused: stopped, as with no next book. Left there, jellyfin-web went on
@@ -765,10 +772,10 @@
     // Whether it stopped the book.
     function settleNext(a) {
         var g = state.goingOn, p = g && g.plan;
-        if (!g || !(g.over || p)) {
+        if (!g || (!p && nextStands(g))) {
             return false;
         }
-        var stands = !g.over && state.planned === p && !overtakenBy(p), came = stands && !!a && playingId() === p.file;
+        var stands = !!p && state.planned === p && !overtakenBy(p), came = stands && !!a && playingId() === p.file;
         if (stands && !came && (planPending() || (p.watch && !p.watch.told))) {
             return false;
         }
@@ -776,15 +783,15 @@
         if (came) {
             return false;
         }
-        var still = !!a && playingId() === g.file;
-        if (still && a.paused && g.marked && stands) {
+        if (stands && g.marked && a && a.paused && playingId() === g.file) {
             askStop();
             return true;
         }
-        if (state.endHandledFor === g.book) {
-            state.endHandledFor = null;
+        var stopped = hub.lastStop() > g.at;
+        if (!stopped) {
+            endAgain(g.book); // a stopped one may once it plays again (look)
         }
-        if (!a || hub.lastStop() > g.at) {
+        if (stopped || !a) {
             clearSleep();
             render();
         }
@@ -1561,7 +1568,7 @@
                 toast('Finished: ' + d.Book.Title);
             }
         }
-        var going = state.goingOn = next && { book: d.Book.Id, file: playingId(), at: Date.now(), marked: false, plan: null, over: false };
+        var going = state.goingOn = next && { book: d, file: playingId(), at: Date.now(), picks: picks, planned: planned, marked: false, plan: null };
         api.post('Books/' + d.Book.Id + '/Finished', { played: true }).then(function () {
             if (going) {
                 going.marked = true;
@@ -1572,10 +1579,8 @@
                 endAgain(d);
             }
         }).then(function () {
-            // Not after a Stop (Jellyfin's bar, the notification), or anything else picked meanwhile, in DogEar or in
-            // Jellyfin: the next book would undo it. (auto: see otherStart.)
-            if (!going || hub.picks() !== picks || state.planned !== planned) {
-                return false;
+            if (!going || !nextStands(going)) {
+                return false; // auto, below: see otherStart
             }
             var sent = playBook(next.Id, { auto: true });
             going.plan = state.planned;
@@ -1584,7 +1589,6 @@
             if (sent) {
                 toast('Now playing: ' + next.Title); // only when its start was sent (playBook): a failed one has told why
             } else if (going) {
-                going.over = !going.plan;
                 tickSoon(); // settleNext
             }
         }).then(refreshShelfSoon);
@@ -2439,7 +2443,8 @@
             return; // it would replace that start, and the other book never play (dogear-next-during-other-start-replaces-it)
         }
         // Not the pause a book's own end made while the server is asked for the next one (bookEnded): the chapter plays.
-        var kept = !state.goingOn && pauseKept(), was = state.planned;
+        // The listener's own on a start on its way holds.
+        var kept = state.planned.pause || (!state.goingOn && pauseKept()), was = state.planned;
         playBook(state.detail.Book.Id, opts);
         if (kept && state.planned !== was) {
             state.planned.pause = { held: inFile && kept.held };
@@ -6395,13 +6400,14 @@
                 b.searchText = [b.Title, b.Author, b.Series].concat(b.Narrators || [], b.Genres || []).filter(Boolean).join('\n').toLowerCase();
             });
             st.all = books;
-            st.withPeople = st.narrators = st.withPeople || !!people;
+            st.narrators = !!people; // what is shown has them; withPeople: they are there or asked for
+            st.withPeople = st.withPeople || st.narrators;
             drawBrowser(s);
         }, function (err) {
             if (s.closed) {
                 return;
             }
-            st.withPeople = st.withPeople && !people; // the narrators, asked for again at the next draw
+            st.withPeople = !!st.narrators; // else asked for again at the next draw
             if (keptDrawn(s, err, 'audiobooks')) {
                 // What was drawn meanwhile without the narrators, where they are what is asked for, would be wrong.
                 if (people && !st.narrators && (st.group === 'narrator' || s.el.querySelector('.abp-groups .abp-empty'))) {
