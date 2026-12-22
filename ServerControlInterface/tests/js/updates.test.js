@@ -99,7 +99,7 @@ run(async () => {
         update('b2').click();
         const form = doc.querySelector('[data-updateform]');
         check('Update… opens a form under its row, across the table, the focus on Install update', row('Beta <b>').nextSibling.contains(form) && form.closest('td').colSpan === 4 && doc.activeElement.textContent === 'Install update');
-        check('the form names the plugin, version, repository and its address, and when it takes effect', /Install Beta <b> 1\.2\.0\.0 from Mine\? https:\/\/example\.org\/m\.json/.test(form.textContent) && /next restart/.test(form.textContent), form.textContent);
+        check('the form names the plugin, version, repository and its address, says the settings are copied first, and when it takes effect', /Install Beta <b> 1\.2\.0\.0 from Mine\? https:\/\/example\.org\/m\.json/.test(form.textContent) && /Your settings are copied first\./.test(form.textContent) && /next restart/.test(form.textContent), form.textContent);
         check('the form warns of a repository that isn\'t Jellyfin\'s own', /isn't Jellyfin's own repository/.test(form.textContent));
         check('nothing is installed by opening it', shown.posts.length === 0);
         doc.querySelector('[data-keep]').click();

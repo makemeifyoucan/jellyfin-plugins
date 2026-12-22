@@ -3263,7 +3263,8 @@ run(async () => {
         const link = (href, title) => `<a class="MuiListItemButton-root" href="${href}"><span>${title}</span></a>`;
         const page = n => '#/configurationpage?name=' + n;
         const PLUGINS = link('#/dashboard/plugins', 'Plugins') + link(page('Server%20Control%20Interface'), 'Server Control Interface') + link(page('ServerControlSessions'), 'Sessions') +
-            link(page('ServerControlHealth'), 'Server health') + link(page('ServerControlLog'), 'Server log') + link(page('ServerControlUpdates'), 'Updates') + link(page('DogEar'), 'DogEar');
+            link(page('ServerControlHealth'), 'Server health') + link(page('ServerControlLog'), 'Server log') + link(page('ServerControlUpdates'), 'Updates') +
+            link(page('ServerControlBackups'), 'Settings backups') + link(page('DogEar'), 'DogEar');
         const HEAD = '<div id="plugins-subheader">Plugins</div>';
         const draw = (t, plugins, home) => {
             const d = t.doc.createElement('div');
@@ -3274,7 +3275,7 @@ run(async () => {
         };
         const said = d => [...d.querySelectorAll('a')].filter(a => a.style.display !== 'none').map(a => a.textContent).join(',');
         const selected = d => [...d.querySelectorAll('.Mui-selected')].map(a => a.textContent).join(',');
-        const MOVED = 'Dashboard,Sessions,Server health,Server log,Updates,General,Plugins,Server Control Interface,DogEar';
+        const MOVED = 'Dashboard,Sessions,Server health,Server log,Updates,Settings backups,General,Plugins,Server Control Interface,DogEar';
 
         const t = await open({ server: makeServer(), hash: '#/dashboard' });
         let d = draw(t, '');
@@ -3307,9 +3308,9 @@ run(async () => {
         await wait(20);
         check('sidebar: a hidden link React reuses for another page shows again', left.style.display === '', left.outerHTML);
         left.setAttribute('href', was);
-        [...list.querySelectorAll('a')].filter(a => /^Left|^Updates/.test(a.textContent)).forEach(a => a.remove());
+        [...list.querySelectorAll('a')].filter(a => /^Left|^Settings backups/.test(a.textContent)).forEach(a => a.remove());
         await wait(20);
-        check('sidebar: the plugin uninstalled, all but its last link left over: none of its pages shown', !t.doc.querySelector('#sciMenu') && !/Sessions|Server health|Server log/.test(said(d)), said(d));
+        check('sidebar: the plugin uninstalled, all but its last link left over: none of its pages shown', !t.doc.querySelector('#sciMenu') && !/Sessions|Server health|Server log|Updates/.test(said(d)), said(d));
         list.innerHTML = HEAD + PLUGINS;
         await until(() => said(d) === MOVED, 500);
         list.innerHTML = HEAD + link('#/dashboard/plugins', 'Plugins');

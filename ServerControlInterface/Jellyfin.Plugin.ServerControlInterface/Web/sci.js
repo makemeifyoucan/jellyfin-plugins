@@ -2163,7 +2163,7 @@
     // about the server: copies of their links go beneath Dashboard, and the links themselves are hidden once the copies
     // are there. The settings page stays under Plugins, and so do all of them in a sidebar laid out another way.
     var MENU = /^#\/configurationpage\?name=ServerControl\w+$/; // Plugin.cs, GetPages
-    var MENU_PAGES = 4;
+    var MENU_PAGES = 5;
     var menuWatch = null;
 
     // The admin pages with a sidebar: not the metadata manager (12.4's src/apps/dashboard/AppLayout.tsx:33-34).

@@ -147,14 +147,15 @@ static class TwoCopies
         check("copies: both read the settings file (countdown 9 minutes), neither through Jellyfin's serializer; the file as it was",
             CountdownIn(copyA) == 9 && CountdownIn(copyB) == 9 && jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved, CountdownIn(copyA) + "/" + CountdownIn(copyB));
         check("copies: only the copy that acts offers its pages (the dashboard lists every copy's)",
-            ((IHasWebPages)pluginA).GetPages().Count() == 5 && !((IHasWebPages)pluginB).GetPages().Any(), null);
+            ((IHasWebPages)pluginA).GetPages().Count() == 6 && !((IHasWebPages)pluginB).GetPages().Any(), null);
         var pages = string.Join(" | ", ((IHasWebPages)pluginA).GetPages().Select(p => $"{p.Name}, {p.DisplayName}, {p.EmbeddedResourcePath}, {p.EnableInMainMenu}, {p.MenuSection}, {p.MenuIcon}"));
         check("copies: the pages, each in the dashboard's Server menu with its icon",
             pages == "Server Control Interface, Server Control Interface, Jellyfin.Plugin.ServerControlInterface.Configuration.configPage.html, True, server, settings_power"
                 + " | ServerControlSessions, Sessions, Jellyfin.Plugin.ServerControlInterface.Configuration.sessionsPage.html, True, server, cast_connected"
                 + " | ServerControlHealth, Server health, Jellyfin.Plugin.ServerControlInterface.Configuration.healthPage.html, True, server, monitor_heart"
                 + " | ServerControlLog, Server log, Jellyfin.Plugin.ServerControlInterface.Configuration.logPage.html, True, server, receipt_long"
-                + " | ServerControlUpdates, Updates, Jellyfin.Plugin.ServerControlInterface.Configuration.updatesPage.html, True, server, system_update_alt", pages);
+                + " | ServerControlUpdates, Updates, Jellyfin.Plugin.ServerControlInterface.Configuration.updatesPage.html, True, server, system_update_alt"
+                + " | ServerControlBackups, Settings backups, Jellyfin.Plugin.ServerControlInterface.Configuration.backupsPage.html, True, server, settings_backup_restore", pages);
 
         // Once the acting copy is uninstalled while the server runs, the other answers Jellyfin's settings API: it saves
         // new settings with its own serializer, which the file then has.

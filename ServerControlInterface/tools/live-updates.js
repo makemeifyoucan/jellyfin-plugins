@@ -23,7 +23,7 @@ const { api } = apiAs('Updates check');
 const MANIFEST = 'https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json';
 const GONE = 'https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/no-such-manifest.json';
 const PROBE = 'Home Load Probe';
-const OWN = ['Sessions', 'Server health', 'Server log', 'Updates'];
+const OWN = ['Sessions', 'Server health', 'Server log', 'Updates', 'Settings backups'];
 const FAILED = /unexpected null reference/i; // jellyfin-web's own Scroller, leaving the home page
 
 // What the sidebar shows, section by section, and which of it is selected.
@@ -33,12 +33,12 @@ function sidebar() {
 }
 
 async function placed(page) {
-    await page.waitForFunction(() => document.querySelectorAll('#sciMenu a').length === 4, null, { timeout: 15000 }).catch(() => null);
+    await page.waitForFunction(() => document.querySelectorAll('#sciMenu a').length === 5, null, { timeout: 15000 }).catch(() => null);
     return page.evaluate(sidebar);
 }
 
 function beneath(menu) {
-    return menu.server.slice(0, 6).join() === ['Dashboard', ...OWN, 'General'].join() && !menu.plugins.some(t => OWN.includes(t)) && menu.plugins.includes('Server Control Interface');
+    return menu.server.slice(0, OWN.length + 2).join() === ['Dashboard', ...OWN, 'General'].join() && !menu.plugins.some(t => OWN.includes(t)) && menu.plugins.includes('Server Control Interface');
 }
 
 async function checked(page) {

@@ -1,12 +1,13 @@
 # Server Control Interface (Jellyfin 12.x plugin)
 
-Admin control of a Jellyfin server from its dashboard, in six parts. **Restarting**: you choose when Jellyfin
+Admin control of a Jellyfin server from its dashboard, in seven parts. **Restarting**: you choose when Jellyfin
 restarts, without cutting anyone off by surprise, and a card in the corner tells you when it's back. **Sessions**: who
 is playing what, how the server delivers it and why it converts, with the server's load, and a way to stop playback or
 message everyone. **Server health**: what needs a look, from full disks to missing library folders and errors in the
 log, and a card on the dashboard when something turns bad. **Server log**: Jellyfin's log to search, filter and follow,
 each error with its exception. **Updates**: what is newer than what you have, Jellyfin and plugins, and a button to
-install each plugin's. **Maintenance mode**: only administrators can use Jellyfin while you work on it; everyone else sees your message.
+install each plugin's. **Settings backups**: copies of Jellyfin's, your libraries' and your plugins' settings, made
+before anything risky and every day. **Maintenance mode**: only administrators can use Jellyfin while you work on it; everyone else sees your message.
 Only administrators see any of it (but the maintenance screen).
 
 ## Install
@@ -18,7 +19,8 @@ Only administrators see any of it (but the maintenance screen).
 2. Restart Jellyfin, then reload the web client.
 
 Everything is on from the start. Dashboard › Server Control Interface (in the side panel, under Plugins) has the
-switches. The other pages, Sessions, Server health, Server log and Updates, are in the side panel beneath Dashboard. With
+switches. The other pages, Sessions, Server health, Server log, Updates and Settings backups, are in the side panel
+beneath Dashboard. With
 the dialog, the card and the health alerts all off, or in a Jellyfin whose side panel is laid out another way, they stay
 where Jellyfin puts every plugin's pages, under Plugins.
 
@@ -197,6 +199,32 @@ again** and once an update asked for there is installed, never by itself.
 Jellyfin's own *Update Plugins* task installs updates by itself for the plugins that allow it, and those say so. The
 plugins of this repository don't: they are updated only when you do it.
 
+## Settings backups
+
+Dashboard › Settings backups (in the side panel, beneath Dashboard). Jellyfin can lose settings without a word: a plugin
+whose settings file it can't read (cut off by a full disk, say) starts with the defaults, which then replace the file.
+Jellyfin's own backup (Dashboard › Backups) holds no plugin's settings. So this plugin keeps copies of them.
+
+- **When:** before a plugin is installed or updated, whoever asked for it (Jellyfin's own page and its *Update Plugins*
+  task too); as Jellyfin stops or restarts; once a day (the scheduled task *Copy the server's settings*, whose time you can
+  change in Dashboard › Scheduled Tasks); and when you press **Back up now**. The first three make no copy when nothing
+  changed since the last one.
+- **What is in one:** Jellyfin's settings (the `.xml` and `.json` files of its `config` folder), its scheduled tasks'
+  times, each library's folders and options, and each plugin's settings file. **Not in one:** the database (users, their
+  passwords, API keys made in the dashboard, what was watched, each user's home screen), which Jellyfin's own backup has,
+  and the files a plugin keeps in a folder of its own. A settings file over 5 MB, or one that isn't whole XML or JSON, is
+  left out, and named.
+- **The list** says when each copy was made and why, which Jellyfin ran, and what changed since the one before it, in
+  words (*Transcoding*, *Library Films*, a plugin's name), with the plugins that were updated, new or gone.
+- **Download** saves a copy as a zip. It can hold passwords and API keys that Jellyfin or a plugin keeps in its settings:
+  put it somewhere safe. **Delete…** asks first.
+- **Kept:** the last 10 automatic copies and the newest of each month for a year. Those you make stay until you delete
+  them. They are in Jellyfin's data folder (`data/ServerControlInterface/settings-backups`; the page names it), where only
+  the account Jellyfin runs as can read them. That is the same disk as the settings: for a copy that survives the disk,
+  download one, or include that folder in the server's own backups.
+- A copy that can't be made holds nothing up: an install waits for it for 10 seconds at most, a stop for 5. The server's
+  log says why, and when the daily one fails, Server health reports the failed task.
+
 ## Server log
 
 Dashboard › Server log: Jellyfin's log, newest first, an entry with its details (an error's exception, a stack trace)
@@ -249,7 +277,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   included: Jellyfin restarts inside its own process, so Docker isn't involved). It also keeps the scheduled restart,
   sends the warnings with Jellyfin's own message command, and restarts with Jellyfin's own restart. Endpoints, under
   `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Shutdown` (POST), `Sessions`,
-  `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Updates`, `Log/Files`, `Log` (`file`, `level`, `q`,
+  `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Updates`, `Backups` (GET, POST),
+  `Backups/{id}` (DELETE), `Backups/{id}/File`, `Log/Files`, `Log` (`file`, `level`, `q`,
   `before`, `after`, `limit`), `Maintenance` (POST, DELETE), administrators
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
@@ -272,8 +301,12 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check
   for a newer version of itself. An update is installed by Jellyfin's own installer (`Packages/Installed`), for that
   version; the page then looks again, because Jellyfin answers success for a package it couldn't unpack.
+- Settings backups writes one zip a copy, with a list of its files, their checksums and the versions that ran
+  (`settings-backup.json`). A file Jellyfin is writing as it is read is read again; an automatic copy is compared with the
+  newest by those checksums and versions. The copies aren't kept beside the plugins' settings because Jellyfin 12.4 can
+  delete that whole folder as it starts, when the path of its data folder has an underscore (`jellyfin #17699`).
 - The side panel: Jellyfin 12.4 lists every plugin's pages under Plugins, whatever section they ask for. The page script
-  puts copies of these four links beneath Dashboard and hides the ones under Plugins, on the dashboard's pages only.
+  puts copies of these five links beneath Dashboard and hides the ones under Plugins, on the dashboard's pages only.
 - The page half is one script added to jellyfin-web's `index.html` as it is served (nothing on disk changes). It
   listens to jellyfin-web's live connection for the server's restart and shutdown messages, takes the Restart
   and Shut down buttons' clicks before Jellyfin's handler, and holds restart and shutdown requests. During a restart
@@ -300,9 +333,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 ```
 
 Its tests: `tests/Tests` (the scheduled-restart rules, the history, the script injection, the load and session words,
-the disk levels, the log grouping, the health findings and what counts as an update) and `tests/js` (the page script in
-jsdom against a fake server that restarts, the settings page, and the Sessions, Server health, Server log and Updates
-pages).
+the disk levels, the log grouping, the health findings, what counts as an update, and the settings backup) and `tests/js` (the page script in
+jsdom against a fake server that restarts, the settings page, and the Sessions, Server health, Server log, Updates
+and Settings backups pages).
 
 In a real Jellyfin, with this plugin alone:
 
@@ -315,6 +348,7 @@ node tools/live-pages.js out
 node ServerControlInterface/tools/live-restart.js out
 node ServerControlInterface/tools/live-pages.js out
 node ServerControlInterface/tools/live-updates.js out
+node ServerControlInterface/tools/live-backups.js out
 node ServerControlInterface/tools/live-maintenance.js out
 node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android
 node ServerControlInterface/tools/maintenance.js \
@@ -337,7 +371,7 @@ when maintenance mode is already on). 0.3.1.0's medians in the cloud container, 
 on first visits in four runs of five (12.1 ms in the fifth, the container's noise) and 1.6-2.1 ms on reloads; with
 maintenance mode on, 6.4-13.5 ms and 3.0-4.2 ms (five runs).
 
-The five live checks share `tools/live-common.js`: the server's address and password, their FAIL lines, the API as
+The six live checks share `tools/live-common.js`: the server's address and password, their FAIL lines, the API as
 a device of their own, the shared films, and signing in through the web client.
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
@@ -359,6 +393,10 @@ doesn't matter.
 crosses a phone's width), then installs an older Home Load Probe from this repository's published manifest and updates it
 from the Updates page. It needs GitHub and `repo.jellyfin.org`; it puts the repositories back and removes the plugin.
 With Home Load Probe installed already (the final check before a release, with every plugin), it leaves the update out.
+
+`live-backups.js` changes a setting and runs the daily task, installs an older Home Load Probe (from the same manifest)
+and restarts, and checks the copy each makes; then, on the page, Back up now, Download (each file compared with the
+server's) and Delete. It puts the settings back; its copies stay.
 
 `live-pages.js` gives the server something to show: a second "device" (with a live connection, as a real app has) that
 says it plays Delta, one of the shared films, and a library of its own whose folder is then removed. On a desktop and a
