@@ -97,12 +97,17 @@ public sealed partial class M4bCombiner
     }
 
     // The filter that puts one channel on both sides as loud as it was: "-ac 2" alone makes it 3 dB quieter than the stereo
-    // beside it (libswresample rematrix.c, M_SQRT1_2). An mp3 or AAC can go from mono (FC) to stereo (FL, FR) or back part
-    // way, so by the channels' names; another file's one channel can have any name, so by its place.
-    private static string? SidesOf(ProbeInfo probe) =>
-        probe.Codec is "mp3" or "aac" ? "aformat=channel_layouts=mono|stereo,pan=stereo|FL=FL+FC|FR=FR+FC"
-        : probe.Channels == 1 ? "pan=stereo|c0=c0|c1=c0"
-        : null;
+    // beside it (libswresample rematrix.c, M_SQRT1_2). Null where that alone will do.
+    private static string? SidesOf(ProbeInfo probe)
+    {
+        if (probe.Codec is "mp3" or "aac")
+        {
+            // It can go from mono (FC) to stereo (FL, FR) or back part way, so by name. Any other layout is made stereo first.
+            return "aformat=channel_layouts=mono|stereo,pan=stereo|FL=FL+FC|FR=FR+FC";
+        }
+
+        return probe.Channels == 1 ? "pan=stereo|c0=c0|c1=c0" : null; // by its place: the one channel can have any name
+    }
 
     // The raw audio, as ffmpeg's arguments before the decoders' output and the encoder's input.
     private static string[] RawArgs(int rate, int channels) => new[]

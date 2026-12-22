@@ -266,10 +266,11 @@ public sealed partial class M4bCombiner
 
         Output NewOutput(IReadOnlyList<int> inputs, string final, string partial, Dictionary<string, string?> tags)
         {
-            var first = probes[inputs[0]];
+            var sources = inputs.Select(i => probes[i]).ToList();
+            var first = sources[0];
             // Files that needn't be decoded on their own are of one JoinKind, in which only mp3s can differ in these two.
-            var copy = decodeRate is null && first.Codec == format.Codec && inputs.All(i => probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
-            var channels = ChannelsOf(inputs.Select(i => probes[i]));
+            var copy = decodeRate is null && first.Codec == format.Codec && sources.All(p => p.SampleRate == first.SampleRate && p.Channels == first.Channels);
+            var channels = ChannelsOf(sources);
             return new Output(
                 inputs,
                 partial,
@@ -277,10 +278,10 @@ public sealed partial class M4bCombiner
                 ChaptersOf(chapters, inputs, probes),
                 tags,
                 copy,
-                format.Kbps(inputs.Max(i => probes[i].BitRate), channels),
+                format.Kbps(sources.Max(p => p.BitRate), channels),
                 channels,
-                inputs.Sum(i => probes[i].DurationSeconds),
-                decodeRate is { } rate ? new MeasuredFiles(rate, inputs.Select(i => probes[i]).ToList()) : null);
+                sources.Sum(p => p.DurationSeconds),
+                decodeRate is { } rate ? new MeasuredFiles(rate, sources) : null);
         }
     }
 

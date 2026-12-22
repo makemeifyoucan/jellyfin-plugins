@@ -2157,13 +2157,8 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
     var leftOnRight = (await Tones(left.Out, 1, channel: 1))[0];
     Check("combine: mixed, one channel named left is on both sides, as loud", leftOnRight.Length is > 2.8 and < 3.3 && leftOnRight.Level is > 0.11 and < 0.14, $"{left.State} {left.Said} {left.Made} {leftOnRight}");
 
-    // Written to a pipe, a .wav states no length. Jellyfin's ffmpeg reads its sound in big packets.
-    var piped = await Changed("Mixed with a wav from a pipe", new[] { (".wav", new[] { "-ac", "2" }), aac32 }, 10, async f =>
-    {
-        using var wav = new MemoryStream();
-        await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-i", f, "-c", "copy", "-f", "wav", "pipe:1" }, null, default, read: (from, token) => from.CopyToAsync(wav, token));
-        await File.WriteAllBytesAsync(f, wav.ToArray());
-    });
+    // Written where ffmpeg can't go back (a pipe), a .wav states no length. Jellyfin's ffmpeg reads its sound in big packets.
+    var piped = await Changed("Mixed with a wav from a pipe", new[] { (".wav", new[] { "-ac", "2" }), aac32 }, 10, f => Remade(f, Array.Empty<string>(), "-c", "copy", "-seekable", "0"));
     Check("combine: mixed, a wav that states no length has its own bit rate", piped.State == "done" && piped.Made is { BitRate: > 90_000 }, $"{piped.State} {piped.Said} {piped.Made}");
 
     var film = await Changed("Mixed with a longer picture track", new[] { (".m4a", new[] { "-c:a", "aac" }), (".mp3", mp3Tone) }, 3, f =>
