@@ -98,14 +98,24 @@ starts on a newer Jellyfin version than last time, each fix that is switched on 
 
 | Mode | The fix | What devices do | Ends |
 |---|---|---|---|
-| **Checking** | still on | report when the situation behind the bug comes up and Jellyfin handles it by itself (a *clean pass*), or when the bug happens | **5 clean passes on 2 different days, from at least 2 devices**, with no bug: *Watching*. **The bug**: back *on* until the next upgrade. **Jellyfin fixed it**, where one look settles that (`fixed`, the subtitle fix's check): *Retired* at once. **30 days** without enough clean passes: back *on*, checks end |
+| **Checking** | still on | report when the situation behind the bug comes up and Jellyfin handles it by itself (a *clean pass*), or when the bug happens | **5 clean passes on 2 different days, from at least 2 devices**, with no bug: *Watching* (whose word it takes: below). **The bug**: back *on* until the next upgrade. **Jellyfin fixed it**, where one look settles that (`fixed`, the subtitle fix's check): *Retired*, on the same word. **30 days** without enough clean passes: back *on*, checks end |
 | **Watching** | off | Jellyfin runs as it is; when the bug shows up anyway, the device reports it and switches the fix back on at once | **The bug**: back *on* for every device. **30 days** without it: *Retired* |
 | **Retired** | off | nothing: the script leaves it out | an admin turns it back on (*Turn back on*, or its switch off and on), or Jellyfin is downgraded below the version that handled the bug |
 
 Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most
-(and sends a clean pass no more often; a check keeps track of 32 devices at most), and one device alone can't retire a
-fix checked by clean passes for everyone: with a single affected device (one LG TV, say) the check simply ends after 30
-days and the fix stays on. Only a fix one look settles (`native-subtitles`) retires on one device's word.
+(and sends a clean pass no more often for each user signed in on it; a check keeps track of 32 devices at most), and one
+device alone can't retire a fix checked by clean passes for everyone: with a single affected device (one LG TV, say) the
+check simply ends after 30 days and the fix stays on. Only a fix one look settles (`native-subtitles`) can retire on one
+device's word.
+
+Any signed-in user can post a report by hand, and name any device in the request's `Authorization` header. So reports
+that Jellyfin handled a bug (a clean pass, `fixed`) turn a fix off only when one of the check's came from an
+administrator, or when they came from two different users. Jellyfin takes both the role and the user from the sign-in's
+token (`CustomAuthenticationHandler.cs` 53-64 at v12.4), so a request can't fake them. The bug counts from anyone. With
+reports from one other user alone, the fix's *State* says what is still needed, and the check ends after 30 days with
+the fix on. What the server sees by itself needs nobody to agree. This isn't proof against someone with two accounts, or
+against one user adding made-up reports to another's real one.
+
 Changes reach a device at its next page load, like a change of switches.
 
 What counts, for each fix:
@@ -159,18 +169,9 @@ What counts, for each fix:
   reconnect within 10 s, still in the same session: Jellyfin no longer sets up again on it. Watching, a reconnect runs as Jellyfin's until it is
   announced as a connection, which is reported, and from then on held back; a seek to an unknown position is sent as
   Jellyfin sends it until then.
-- `app-script-cache`: checked by the server itself, on each request for jellyfin-web's main script with the app's
-  `?<build hash>?deferred=true`. With `&ts=<time>` after it is the bug (and it is redirected, as the fix always does);
-  without, a clean pass: an app that no longer adds the time. The fix's own redirect target has that shape too, but it
-  always follows a request with the time from the same start, whose bug has ended the check by then (on until the next
-  upgrade). A script request carries no sign-in, so a clean pass counts only from an address the Android app was
-  signed in from in the last 7 days, and for that sign-in's device (of several behind one address, the one its user
-  agent's model names, else the address itself, as one device): an invented user agent from anywhere else can't retire
-  the fix. A bug counts from anywhere, for no device in particular: it can only keep the fix on, or bring it back, and a
-  phone on mobile data starts from a new address each time. Behind a reverse proxy, clean passes count only once it is
-  a known proxy in Jellyfin's networking settings (until then every request seems to come from the proxy). So the check
-  follows the apps in use, not Jellyfin: it retires the fix only once every app that starts has stopped adding the
-  time, and watching, the first start of an older app brings it back, and is redirected.
+- `app-script-cache`: not checked. What would show the app no longer adds the time is its script request, which carries
+  no sign-in: anyone can write one, so nobody could answer for it. An app that no longer adds the time is left alone,
+  so the fix costs nothing then: it stays on through upgrades until it's switched off, or a plugin release retires it.
 - `app-notification`: not checked. jellyfin-web sending the notification a speed (`playbackRate`) wouldn't show that
   the app uses it: the app copies a fixed list of keys (`NativeInterface.kt` `updateMediaSession`) and sets 1x itself
   (`MediaExtensions.kt`). So the fix sends listening time without the speed, whatever jellyfin-web sends (an app that
@@ -206,11 +207,12 @@ What counts, for each fix:
   on). Watching, `getPos` gives Jellyfin's answer as it is until its target would leave a row off screen: that row is
   reported, and centred, and so is every row after it.
 - `native-subtitles`: clean passes don't apply. Instead, once a page, one video reads subtitle styling as Jellyfin's own
-  "Auto", to see what Jellyfin picks by itself in a Chromium browser on a computer. The browser's text track is the
-  bug: the fix stays on, and is back from the next subtitle track on (that one video shows subtitles the browser's
-  way). Jellyfin's own subtitle element means Jellyfin fixed it (`fixed`): the fix is retired at once. It looks only
-  outside fullscreen, and three times a page at most. Meanwhile its *State* on the settings page shows what the check
-  waits for (the fix's `Waiting` in `Fixes.cs`) instead of a count.
+  "Auto", to see what Jellyfin picks by itself in a Chromium browser on a computer. The browser's text track is the bug:
+  the fix stays on, and is back from the next subtitle track on (that one video shows subtitles the browser's way).
+  Jellyfin's own subtitle element means Jellyfin fixed it (`fixed`): the fix is retired, on an administrator's word or
+  two users'. It looks only outside fullscreen, and three times a page at most, and not again when someone else signs in
+  on that page (their look comes with their next page load). Meanwhile its *State* on the settings page shows what the
+  check waits for (the fix's `Waiting` in `Fixes.cs`) instead of a count.
 - `letter-bar`: a library's letter bar appearing with more letters than fit beside the library. Jellyfin keeping them
   inside (within the space, or scrolling) is a clean pass; running past it is the bug. It is measured without the
   fix's rule, so the check sees what Jellyfin does by itself.
@@ -412,7 +414,7 @@ Jellyfin or later the fix is retired at start-up without checks, once: an admin 
 restarts, and going back below that Jellyfin switches it on again until the next upgrade past it.
 
 *Turn off fixes Jellyfin no longer needs* on the settings page switches all of this off: every fix then simply follows
-its switch. The state is kept in `plugins/configurations/WebClientFixes/retirement.json` (device ids only as short
+its switch. The state is kept in `plugins/configurations/WebClientFixes/retirement.json` (device and user ids only as short
 hashes), and every change of mode is a line in the server log, such as
 `Web Client Fixes: Stuck now-playing bar (phones) is now Active: Jellyfin 12.5.0 still needs it (on Test Phone: Cannot read properties of undefined (reading 'Type')): stays on until the next upgrade`.
 
@@ -452,30 +454,33 @@ loaded before 0.24 send each fix on its own to `POST /WebClientFixes/Applied`, w
 what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug` or `fixed`; `native` and `jellyfin-own`, which the
 subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a device runs the script it loaded until its
 page reloads); the device and app names are Jellyfin's for the request (its Authorization header's, else its sign-in's:
-any signed-in user can name another device). A report waits for the page to sign in however long it takes (a
-fix may step in on the sign-in page); one the server didn't take (restarting, or out of reach) goes again a minute later,
-a count with the next report and a check's result up to ten times; an answer of 4xx is final (the server still counts
-the fixes it knows in a report it refuses for one it doesn't). A report of a fix made on the server alone
-(`app-script-cache`, `sessions-hardware`, `library-add-scan`, `playing-favorite`: `OnServer` in the catalogue) is
-refused with 400 and recorded nowhere: those count and check themselves, and today's script sends none, so it could only
-be forged (or come from a page still running a script up to 0.17.0, which checked playing-favorite on the device: refused
-on purpose). So is a clean pass of `parental-refusal` (`CleanOnServer` in the catalogue): the server records its clean
-passes, so a device's could only be forged. For a fix switched off, a page loaded before the switch still runs it: its
-steps still count, but the server takes no check result for it. The settings page reads `GET /WebClientFixes/Status`
-(each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) into
-the row whose `data-fix` is the fix's id, and turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins
-only).
+any signed-in user can name another device). A report waits for the page to sign in however long it takes (a fix may
+step in on the sign-in page); one the server didn't take (restarting, or out of reach) goes again a minute later, a
+count with the next report and a check's result up to ten times (a clean pass or `fixed` is the word of the user signed
+in on the page as it was seen, or of the last one after a sign-out: it is sent only while they are signed in, and one
+seen before anyone signed in isn't told); an answer of 4xx is final (the server still counts the fixes it knows in a
+report it refuses for one it doesn't). A report of a fix made on the server alone (`app-script-cache`,
+`sessions-hardware`, `library-add-scan`, `playing-favorite`: `OnServer` in the catalogue) is refused with 400 and
+recorded nowhere: the server counts those by itself, and checks the last three, and today's script sends none, so it
+could only be forged (or come from a page still running a script up to 0.17.0, which checked playing-favorite on the
+device: refused on purpose). So is a clean pass of `parental-refusal` (`CleanOnServer` in the catalogue): the server
+records its clean passes, so a device's could only be forged. For a fix switched off, a page loaded before the switch
+still runs it: its steps still count, but the server takes no check result for it. The settings page reads `GET
+/WebClientFixes/Status` (each fix's state, with what a check needs to turn a fix off and, for a fix one look settles,
+what it waits for) into the row whose `data-fix` is the fix's id, and turns a fix back on with `POST
+/WebClientFixes/Restore?fix=<id>` (admins only).
 
 The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, what a check one look
 settles waits for, the Jellyfin release that fixed it), in the settings page's order (Android, phones, TVs, computers,
 every device); the switches, the server log, the settings page and retirement all read it. `Web/fixes.js` has shared
 helpers, then one section per fix in the same order, each ending with `FIXES['<id>']`, the function that installs its
 hooks; the comment that opens it maps the sections. `evidence` sends what a check saw: a clean pass at most once an hour
-per fix (the server counts no more), anything else once a page; the bug also brings a watched fix back on this device
-(`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin handles the bug) has the fix
-stand down on this page as the server retires it. Comments are for people: the build drops whole-line ones from the
-script devices get, so they cost devices nothing. `Retirement/` holds the checks after upgrades, `Api/` the endpoints
-and the counts, `Web/` the page injection and the fixes' parts on the server.
+per fix (the server counts no more), anything else once a page, for each user of the page; the bug also brings a watched
+fix back on this device (`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin
+handles the bug) has the fix stand down on this page (the server retires it once enough people say so). Comments are for
+people: the build drops whole-line ones from the script devices get, so they cost devices nothing. `Retirement/` holds
+the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection and the fixes' parts on the
+server.
 
 Three shared helpers reach jellyfin-web's insides without polling. `withPlaybackManager` takes `playbackManager` from
 the Android app's `NavigationHelper` (waited for only in the app), or in browsers from the first
@@ -543,23 +548,23 @@ restart forgets them all, and then nothing is put back: a guess could undo a new
 in *Stepped in*, for the device whose copy undid it, and it records its checks itself.
 
 `app-script-cache` works there alone too (`Web/AppScriptCache.cs`, a third startup filter, ahead of Jellyfin's own
-handling; no section in `fixes.js`). While its switch is on (read on every request), a GET of a `.bundle.js` with a query is looked at:
-a path ending in `/web/main.<name>.bundle.js` (any base URL) with exactly `?<build hash>?deferred=true&ts=<digits>` is
-answered there with a 302 to `main.<name>.bundle.js?<build hash>?deferred=true` (relative, so the same folder behind
-any base URL or reverse proxy path) and `Cache-Control: no-store` on the redirect alone; nothing reaches Jellyfin for
-it. The target goes through Jellyfin untouched, so the script is served to the app exactly as to browsers. No cache
-header is added to it: it carries the build hash, but a plugin that rewrites jellyfin-web's files as they are served
-can change it under the same hash, and the web view keeps it anyway on Jellyfin's ETag and Last-Modified (fresh by
-their age, then a 304). Each redirect counts in *Stepped in* once an hour per device (every start of the app steps
-in), and it records its checks itself. *Stepped in* and clean passes count only from an address the Android app was
-signed in from lately, for that sign-in's device and app (`Web/AndroidSignIns.cs`: Jellyfin's session events, a
-session starting and its activity, with the address Jellyfin gave it; kept in memory, 7 days, 500 address and device
-pairs at most); of several devices signed in there, the one the user agent's model names, else the address as one
-"Android device" (an app signs in with the phone's name, often not its model). A bug counts from anywhere, for no
-device. The request's own address is worked out as Jellyfin's forwarded headers will give it further on (its options,
-on a copy of the request), so behind a reverse proxy Jellyfin knows it is the client's; with an `X-Forwarded-For`
-left over (a proxy Jellyfin doesn't know, whose address every request through it would share) there is none. After a
-server restart, an app's start counts from its next start (the app signs in just after the script request).
+handling; no section in `fixes.js`). While its switch is on (read on every request), a GET of a `.bundle.js` with a
+query is looked at: a path ending in `/web/main.<name>.bundle.js` (any base URL) with exactly `?<build
+hash>?deferred=true&ts=<digits>` is answered there with a 302 to `main.<name>.bundle.js?<build hash>?deferred=true`
+(relative, so the same folder behind any base URL or reverse proxy path) and `Cache-Control: no-store` on the redirect
+alone; nothing reaches Jellyfin for it. The target goes through Jellyfin untouched, so the script is served to the app
+exactly as to browsers. No cache header is added to it: it carries the build hash, but a plugin that rewrites
+jellyfin-web's files as they are served can change it under the same hash, and the web view keeps it anyway on
+Jellyfin's ETag and Last-Modified (fresh by their age, then a 304). Each redirect counts in *Stepped in* once an hour
+per device (every start of the app steps in), and only from an address the Android app was signed in from lately, for
+that sign-in's device and app (`Web/AndroidSignIns.cs`: Jellyfin's session events, a session starting and its activity,
+with the address Jellyfin gave it; kept in memory, 7 days, 500 address and device pairs at most); of several devices
+signed in there, the one the user agent's model names, else the address as one "Android device" (an app signs in with
+the phone's name, often not its model). The request's own address is worked out as Jellyfin's forwarded headers will
+give it further on (its options, on a copy of the request), so behind a reverse proxy Jellyfin knows it is the client's;
+with an `X-Forwarded-For` left over (a proxy Jellyfin doesn't know, whose address every request through it would share)
+there is none. After a server restart, an app's start counts from its next start (the app signs in just after the script
+request).
 
 `sessions-hardware` works there alone too (`Web/SessionsHardware.cs`, an MVC action filter, not a startup filter; no
 section in `fixes.js`), which an MVC convention puts on Jellyfin's `SessionController.GetSessions` (`GET /Sessions`)
@@ -611,7 +616,7 @@ counts the libraries whose scan was asked for, each for the device that added it
      `bug('<id>', detail)` when it happened, which tells it and returns whether to repair it; in watch mode
      (`watching('<id>')`) let Jellyfin's own code run until then (the bug brings the fix back on, so `repairing('<id>')`
      is true from then on); where one look leaves no doubt (as `native-subtitles`' does), `fixed('<id>', detail)` when
-     Jellyfin handled it by itself, which retires the fix at once on one device's word: such a fix has a `Waiting` in
+     Jellyfin handled it by itself, which retires the fix with no count or watch: such a fix has a `Waiting` in
      `Fixes.cs` (what the look waits for, shown in its *State*), and the server takes `fixed` only from a fix with one,
      and counts no clean passes for it; a fix that can't be checked without letting the bug happen isn't checked
      (`FixCatalog.None`)

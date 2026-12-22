@@ -11,12 +11,12 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 
 /// <summary>
 /// Where the Android app has been signed in from lately, for app-script-cache: the app's script request carries no
-/// sign-in, so it counts in Stepped in, and as a check's clean pass, only from an address the app was signed in from in
-/// the last <see cref="Recent"/>, and for that sign-in's device. Anyone can send a script request with an invented user
-/// agent; only someone at the address of a signed-in app can have it counted, and never under a name of their own.
-/// Fed by Jellyfin's session events (a session starting, and its activity, at most every 10 s), with the address Jellyfin
-/// gave the session: the client's own, after a reverse proxy Jellyfin knows. Kept in memory: after a server restart an
-/// app's start counts once the app has signed in again (it signs in just after the script request of its start).
+/// sign-in, so it counts in Stepped in only from an address the app was signed in from in the last <see
+/// cref="Recent"/>, and for that sign-in's device. Anyone can send a script request with an invented user agent; only
+/// someone at the address of a signed-in app can have it counted, and never under a name of their own. Fed by
+/// Jellyfin's session events (a session starting, and its activity, at most every 10 s), with the address Jellyfin gave
+/// the session: the client's own, after a reverse proxy Jellyfin knows. Kept in memory: after a server restart an app's
+/// start counts once the app has signed in again (it signs in just after the script request of its start).
 /// </summary>
 public sealed class AndroidSignIns : IHostedService
 {

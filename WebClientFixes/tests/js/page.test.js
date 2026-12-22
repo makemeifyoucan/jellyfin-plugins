@@ -15,7 +15,7 @@ const { check, run } = checks();
 // page reads them.
 const STATUS = [
     { Id: 'native-subtitles', Name: 'Subtitles vanishing in fullscreen (Chromium)', Enabled: true, Mode: 'Checking', Waiting: 'a video with subtitles in a Chromium browser on a computer', Until: '2026-12-31T00:00:00Z', Clean: 0, CleanDays: 0, CleanDevices: 0, CleanNeeded: 5, DaysNeeded: 2, DevicesNeeded: 2, Count: 0, VersionCount: 0, JellyfinVersion: '12.5.0' },
-    { Id: 'pause-key', Name: 'Remote\'s Pause key ignored (LG TVs)', Enabled: true, Mode: 'Checking', Until: '2026-12-31T00:00:00Z', Clean: 2, CleanDays: 1, CleanDevices: 1, CleanNeeded: 6, DaysNeeded: 3, DevicesNeeded: 4, Count: 40, VersionCount: 3, CountVersion: '12.5.0', CountSince: '2026-11-01T00:00:00Z', LastUtc: '2026-11-30T20:00:00Z', LastDevice: 'Living room', LastClient: 'Jellyfin for webOS', LastDetail: 'keyCode 19' },
+    { Id: 'pause-key', Name: 'Remote\'s Pause key ignored (LG TVs)', Enabled: true, Mode: 'Checking', Until: '2026-12-31T00:00:00Z', Clean: 2, CleanDays: 1, CleanDevices: 1, NeedsAgreement: true, CleanNeeded: 6, DaysNeeded: 3, DevicesNeeded: 4, Count: 40, VersionCount: 3, CountVersion: '12.5.0', CountSince: '2026-11-01T00:00:00Z', LastUtc: '2026-11-30T20:00:00Z', LastDevice: 'Living room', LastClient: 'Jellyfin for webOS', LastDetail: 'keyCode 19' },
     { Id: 'stale-player', Enabled: true, Mode: 'Retired', Count: 0, VersionCount: 0, Reason: '<b>not markup</b>' }
 ];
 
@@ -57,6 +57,7 @@ run(async () => {
         const s = await open('ok', 'ok');
         check('page: switches show the stored settings (missing ones on)', s.q('FixStalePlayer').checked && !s.q('FixNowPlayingStop').checked && s.q('FixPauseKey').checked && s.q('AutoRetire').checked);
         check('page: a fix checked by clean passes shows its count, days and devices, of what the server says a check needs', /handled it 2 of 6 times, on 1 of 3 days, on 1 of 4 devices/.test(s.status()), s.status());
+        check('page: a check with reports from one ordinary user alone says who else it needs, and no other check does', /of 4 devices<\/small><br><small[^>]*>Still needs a report from an administrator or a second user<\/small>/.test(s.cell('pause-key', 'wcfState')) && !/Still needs/.test(s.cell('native-subtitles', 'wcfState')), s.cell('pause-key', 'wcfState'));
         check('0.11 page: the subtitle fix (checked by one look) says what it waits for (its Waiting, from the server), not a count', /Waiting for a video with subtitles in a Chromium browser on a computer/.test(s.status()) && !/handled it 0 of 5/.test(s.status()), s.status());
         check('page: server text is escaped', s.status().includes('&lt;b&gt;not markup&lt;/b&gt;'));
         // 0.18: one table, each row a fix's switch beside what it is doing, found by the fix's id.
