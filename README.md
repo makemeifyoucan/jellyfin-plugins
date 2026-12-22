@@ -20,8 +20,9 @@ In Jellyfin, open **Dashboard › Plugins › Manage Repositories** and add a re
 https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json
 ```
 
-Then install the plugins you want on Jellyfin's **Plugins** page (under *Available*) and restart Jellyfin. New versions
-appear there as updates.
+Then install the plugins you want on Jellyfin's **Plugins** page (under *Available*) and restart Jellyfin. A plugin's
+newer versions are listed on its own page there, under *Revision History*; Server Control Interface's *Updates* page
+lists every plugin's.
 
 To install by hand instead, download a plugin's zip from the Releases page (each plugin version is its own release,
 for example *DogEar 0.5.0.0*), unzip it into a new folder in Jellyfin's
@@ -31,20 +32,23 @@ plugin's README has the details.
 ## What the plugins send where
 
 - Your server contacts others for two plugins only:
-  - DogEar's metadata: a book's title and author go to the sources listed in its settings (Audible and Audnexus, iTunes,
-    Open Library, Google Books). A matched book's ASIN or id goes to the source it was matched on, also once that source
-    is off the list. An ASIN also goes to Audible to find a series' other books: once a day for each series someone has
-    started, while *New in Your Series* is on. Covers are downloaded from the sources' image hosts, or from an address
-    you give.
+  - DogEar's metadata, from Audible, Audnexus, iTunes, Open Library and Google Books:
+    - A book's title and author go to the sources listed in its settings, to match the book: after a library scan, once a
+      day, when a book is new or refreshed, and in Identify (there, what you type).
+    - A book's ASIN goes to Audible and Audnexus, and the id another source gave it to that source, whether or not the
+      source is still listed: for the book's details, for its chapter times (off by default), and for the other books of
+      its series, when someone opens the series or one of its books, and once a day for the series people have started
+      while *New in Your Series* is on.
+    - Covers are downloaded from the sources' image hosts, or from an address you give.
   - Server Control Interface's *Updates* page, when an administrator opens it, presses **Check again** or has just
-    installed an update there: the server reads each plugin repository switched on in Jellyfin (as Jellyfin's own Plugins
-    page does) and the list of Jellyfin's stable releases on `repo.jellyfin.org`. These requests name Jellyfin and its
-    version, and say nothing about your plugins, users or media. **Install update** has Jellyfin read the repositories
-    again and download that plugin from the address its repository lists.
+    used **Install update** there: the server reads each plugin repository switched on in Jellyfin (as Jellyfin's own
+    Plugins page does) and the list of Jellyfin's stable releases on `repo.jellyfin.org`. These requests name Jellyfin
+    and its version, and say nothing about your plugins, users or media. **Install update** has Jellyfin read the repositories
+    again, and download that plugin and any missing plugin pictures from the addresses they list.
 - Devices send their reports to your own server only: playback diagnostics (DogEar), which fix stepped in and what its
   checks found (Web Client Fixes), and load times while the probe is on (Home Load Probe).
-- DogEar's *New in Your Series* row and its Identify results load their covers from the sources' image hosts, on the
-  device that shows them.
+- On a device, DogEar's *New in Your Series* row loads its covers from the sources' image hosts, and so do its results in
+  Identify and in Jellyfin's own Identify and image search.
 - Server Control Interface's restart warnings and messages go to your own viewers' screens. *Server health* and *Server
   log* read the server's own log files where they are.
 
@@ -290,8 +294,8 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   health*, *Server log* and *Updates*) are pages of their own in the dashboard's side panel (`EnableInMainMenu` and a
   Material icon, `MenuIcon`), each with an intro saying what it shows. Jellyfin 12.4 lists every such page under Plugins,
   whatever `MenuSection` says (jellyfin-web v12.4, `PluginDrawerSection.tsx:47-57`); Server Control Interface's own script
-  puts its four beneath Dashboard instead, while it is switched on. A page that shows live state says how often it
-  updates and only asks the server while it is open and the tab is in front; a page that checks something slow asks
+  puts its four beneath Dashboard instead, on a page that loads the script. A page that shows live state says how often
+  it updates and only asks the server while it is open and the tab is in front; a page that checks something slow asks
   once when opened and has a **Check again** button beside its heading.
 - **A findings list:** a check's results as sentences, worst first, each saying what is wrong, where, and what to do
   about it ("SCI Gone: /media/gone isn't there. Is the drive or share mounted?"). Problems are error-light text, things
