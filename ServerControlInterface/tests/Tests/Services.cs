@@ -585,7 +585,10 @@ static class Services
         var activity = new List<string>();
         var told = new List<string>();
         var stopped = new List<string>();
-        var viewers = new[] { Playing("one"), Playing("two") };
+        // Between them, one whose connection is disposed of just then: Jellyfin's controller throws, so its session does.
+        var leaving = Playing("leaving");
+        leaving.SessionControllers = [Fake<ISessionController>.Of((_, _) => throw new ObjectDisposedException("WebSocketController"))];
+        var viewers = new[] { Playing("one"), leaving, Playing("two") };
         var sessions = Fake<ISessionManager>.Of((m, args) => m.Name switch
         {
             "get_Sessions" => viewers,
@@ -625,9 +628,7 @@ static class Services
         check("maint: \"now\" from a page that went away at once still tells and stops both viewers (not with the request's token)",
             string.Join(",", told) == "one,two" && string.Join(",", stopped) == "one,two", $"told={string.Join(",", told)} stopped={string.Join(",", stopped)}");
 
-        // One whose connection is disposed of just then (Jellyfin's controller throws): the caller goes on with the others.
-        var leaving = Playing("leaving");
-        leaving.SessionControllers = [Fake<ISessionController>.Of((_, _) => throw new ObjectDisposedException("WebSocketController"))];
+        // Disposed of once listed: the caller goes on with the others.
         bool? reached;
         try
         {
@@ -645,6 +646,8 @@ static class Services
         stopped.Clear();
         var sessionsApi = new SessionsHealthController(Sessions(sessions), Health(paths, NoPlugins, NoStorage)) { ControllerContext = Context() };
         var sent = await sessionsApi.Message(new MessageRequest { Text = "Back soon" }) as OkObjectResult;
+        var listed = (await sessionsApi.Sessions()).Value;
+        check("sessions: the page lists the others while one's connection is being disposed of", listed?.Sessions.Count == 2, listed?.Sessions.Count.ToString(CultureInfo.InvariantCulture));
         string stop;
         try
         {

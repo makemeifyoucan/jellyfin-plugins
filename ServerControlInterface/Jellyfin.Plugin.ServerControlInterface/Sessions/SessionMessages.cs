@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,6 +12,24 @@ namespace Jellyfin.Plugin.ServerControlInterface.Sessions;
 /// <summary>A message on a session's screen, as every part of the plugin sends one.</summary>
 public static class SessionMessages
 {
+    /// <summary>
+    /// The sessions in use, as Jellyfin has it, less one whose connection is being disposed of: asked then, its controller
+    /// throws (WebSocketController.cs:43 in 12.4), and nobody else would be listed or told.
+    /// </summary>
+    public static List<SessionInfo> Active(ISessionManager sessions) => sessions.Sessions.Where(IsActive).ToList();
+
+    private static bool IsActive(SessionInfo session)
+    {
+        try
+        {
+            return session.IsActive;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Shows a message on a session's screen, from no controlling session (Jellyfin's ISessionManager is
     /// <c>#nullable disable</c>, so null needs no <c>!</c>). False when it couldn't: a client with no connection open to

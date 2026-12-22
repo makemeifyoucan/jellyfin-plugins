@@ -398,7 +398,7 @@ public sealed class RestartService : IHostedService, IDisposable
 
     private async Task WarnAsync(RestartPlan plan, string text)
     {
-        foreach (var session in _sessions.Sessions.Where(s => s.IsActive).ToList())
+        foreach (var session in SessionMessages.Active(_sessions))
         {
             await SessionMessages.SendAsync(_sessions, session, "Restart", text, 15000, _logger).ConfigureAwait(false);
         }

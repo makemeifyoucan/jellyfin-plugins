@@ -134,7 +134,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         var now = DateTime.UtcNow;
         var text = MaintenanceRules.CleanMessage(message);
         var finish = mode == "finish";
-        var viewers = _sessions.Sessions.Where(s => s.IsActive && !IsAdministrator(s.UserId == Guid.Empty ? null : _users.GetUserById(s.UserId))).ToList();
+        var viewers = SessionMessages.Active(_sessions).Where(s => !IsAdministrator(s.UserId == Guid.Empty ? null : _users.GetUserById(s.UserId))).ToList();
         bool wasOn;
         lock (_lock)
         {
