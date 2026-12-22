@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.ServerControlInterface.Logs;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using MediaBrowser.Common.Configuration;
@@ -32,6 +33,9 @@ public sealed class HealthService : IHostedService, IDisposable
 
     /// <summary>The most of each log file read, from its end.</summary>
     public const int LogTailBytes = 4 * 1024 * 1024;
+
+    /// <summary>The most read of all of them together, the newest first.</summary>
+    public const int LogTotalBytes = 4 * LogTailBytes;
 
     /// <summary>How often the alerts' check runs; the first is a minute after Jellyfin starts.</summary>
     public static readonly TimeSpan AlertsEvery = TimeSpan.FromMinutes(5);
@@ -129,7 +133,8 @@ public sealed class HealthService : IHostedService, IDisposable
 
         // Jellyfin starts its hosted services, this one's timer among them, before it adds its scheduled tasks and finds
         // ffmpeg (Jellyfin.Server/Program.cs:235 and 253, ApplicationHost.cs:424-438): a check before then would say
-        // ffmpeg is missing and leave the tasks out.
+        // ffmpeg is missing and leave the tasks out. (The page can't ask before then: Jellyfin answers 503 itself, 12.4's
+        // ServerStartupMessageMiddleware.cs:38-46.)
         if (!_host.CoreStartupHasCompleted || Interlocked.Exchange(ref _watching, 1) == 1)
         {
             return;
@@ -163,7 +168,7 @@ public sealed class HealthService : IHostedService, IDisposable
     }
 
     /// <summary>The findings from what was checked, worst first. Pure, for tests.</summary>
-    public static List<Finding> Findings(HealthReport r, IEnumerable<(string Name, string Version, PluginStatus Status)> plugins, bool pendingRestart)
+    public static List<Finding> Findings(HealthReport r, IReadOnlyList<(string Name, string Version, PluginStatus Status)>? plugins, bool pendingRestart)
         => StorageFindings(r).Concat(PluginFindings(plugins, pendingRestart)).Concat(ServerFindings(r)).OrderByDescending(x => x.Level).ToList();
 
     private static IEnumerable<Finding> StorageFindings(HealthReport r)
@@ -203,8 +208,14 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    private static IEnumerable<Finding> PluginFindings(IEnumerable<(string Name, string Version, PluginStatus Status)> plugins, bool pendingRestart)
+    private static IEnumerable<Finding> PluginFindings(IReadOnlyList<(string Name, string Version, PluginStatus Status)>? plugins, bool pendingRestart)
     {
+        if (plugins is null)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Plugins", Text = "Jellyfin was changing its plugins as they were read: they weren't checked. Check again." };
+            plugins = [];
+        }
+
         foreach (var p in plugins)
         {
             if (PluginLine.IsFailed(p.Status))
@@ -265,10 +276,15 @@ public sealed class HealthService : IHostedService, IDisposable
             };
         }
 
+        if (r.MaintenanceUnsaved is { } unsaved)
+        {
+            yield return new Finding { Level = Level.Error, Area = "Maintenance", Key = $"maintenance:unsaved:{r.MaintenanceSinceUtc?.Ticks}", Text = unsaved };
+        }
+
         var fatal = r.LogFatal;
         if (fatal > 0)
         {
-            yield return new Finding { Level = Level.Error, Area = "Log", Text = fatal == 1 ? "The log has a fatal error in the last 24 hours." : $"The log has {fatal} fatal errors in the last 24 hours." };
+            yield return new Finding { Level = Level.Error, Area = "Log", Text = fatal == 1 ? "Found a fatal error in the log's last 24 hours." : $"Found {fatal} fatal errors in the log's last 24 hours." };
         }
     }
 
@@ -287,11 +303,12 @@ public sealed class HealthService : IHostedService, IDisposable
             .OrderByDescending(a => a.Problem).ToList();
     }
 
-    /// <summary>Checks the server; the log only with <paramref name="readLog"/> (it reads up to a few tens of MB).</summary>
+    /// <summary>Checks the server; the log only with <paramref name="readLog"/> (it reads up to 16 MB).</summary>
     public async Task<HealthReport> CheckAsync(bool readLog = true)
     {
         var now = DateTime.UtcNow;
         var unclean = _restart.History.Entries.Where(e => e.Kind == "unexpected" && e.ReadyUtc > now.AddDays(-30)).Select(e => e.ReadyUtc).ToList();
+        var maintenance = _maintenance.Line();
         var report = new HealthReport
         {
             CheckedUtc = now,
@@ -302,7 +319,8 @@ public sealed class HealthService : IHostedService, IDisposable
             StartedUtc = _restart.StartedUtc,
             UncleanStarts = unclean.Count,
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
-            MaintenanceSinceUtc = _maintenance.IsOn ? _maintenance.Line().SinceUtc ?? now : null,
+            MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
+            MaintenanceUnsaved = maintenance.Unsaved,
             FailedTasks = _tasks.ScheduledTasks
                 .Where(t => t.LastExecutionResult?.Status == TaskCompletionStatus.Failed)
                 .Select(t => new TaskFailure { Name = t.Name, EndUtc = t.LastExecutionResult.EndTimeUtc, Error = t.LastExecutionResult.ErrorMessage })
@@ -342,22 +360,25 @@ public sealed class HealthService : IHostedService, IDisposable
             var folders = await storage.ConfigureAwait(false);
             report.Disks = HealthRules.Disks(folders);
             report.Missing = folders.Where(f => !f.Found).ToList();
+            report.Unmeasured = folders.Where(f => f.Found && f.FreeBytes < 0).ToList();
         }
 
         if (log is not null)
         {
-            (report.LogErrors, report.LogFatal) = await log.ConfigureAwait(false);
+            var read = await log.ConfigureAwait(false);
+            report.LogErrors = read.Groups.Take(50).ToList();
+            report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
+            report.LogNewestUtc = read.NewestUtc;
         }
 
-        // A list that can't be read for now (an install changing it) shows no plugins until the next look.
-        var installed = Plugin.Installed(_plugins);
-        var plugins = (installed ?? Array.Empty<LocalPlugin>()).Select(p => (p.Name, p.Version.ToString(), PluginLine.StatusOf(p))).ToList();
+        var plugins = Plugin.Installed(_plugins)?.Select(p => (p.Name, p.Version.ToString(), PluginLine.StatusOf(p))).ToList(); // null: an install was changing the list
         report.Findings = Findings(report, plugins, _host.HasPendingRestart);
         report.Errors = report.Findings.Count(x => x.Level == Level.Error);
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
         // With the alerts off, nothing is kept to send at once when they are turned on again. Turned off and on within
         // one tick (WatchAsync clears them too), the last check's are still sent until the next.
-        _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, installed is null) : null;
+        _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null) : null;
+
         return report;
     }
 
@@ -384,13 +405,20 @@ public sealed class HealthService : IHostedService, IDisposable
                 return;
             }
 
+            // One Jellyfin makes when it needs it is no problem while the folder it goes in is there: nothing to say of it yet.
             var path = folder.ResolvedPath ?? folder.Path;
+            var found = Directory.Exists(path);
+            if (!found && madeWhenNeeded && Directory.Exists(Path.GetDirectoryName(path)))
+            {
+                return;
+            }
+
             list.Add(new FolderLine
             {
                 Label = label,
                 Path = folder.Path,
                 Server = server,
-                Found = Directory.Exists(path) || (madeWhenNeeded && Path.GetDirectoryName(path) is { } parent && Directory.Exists(parent)),
+                Found = found,
                 FreeBytes = folder.FreeSpace,
                 UsedBytes = folder.UsedSpace,
                 DeviceId = folder.DeviceId,
@@ -418,31 +446,45 @@ public sealed class HealthService : IHostedService, IDisposable
         return list;
     }
 
-    // The latest error groups, and the fatal entries counted before the list is cut.
-    private (List<LogGroup> Groups, int Fatal) ReadLog(DateTime nowUtc)
+    // The newest 16 MB of the last 24 hours' logs, of each file at most its last 4 MB.
+    private LogRead ReadLog(DateTime nowUtc)
     {
-        List<string> names;
+        var files = new List<LogFileLine>();
         try
         {
-            names = HealthRules.LogFiles(Directory.EnumerateFiles(_paths.LogDirectoryPath).Select(f => Path.GetFileName(f)), nowUtc, TimeZoneInfo.Local);
+            files = LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server").ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogDebug(ex, "Server Control Interface: couldn't list {Path}", _paths.LogDirectoryPath);
-            names = new List<string>();
         }
 
-        var groups = HealthRules.ScanLog(LogLines(names), nowUtc.AddHours(-24));
-        return (groups.Take(50).ToList(), groups.Sum(g => g.FatalCount));
+        var chosen = new List<(string Name, long Most)>();
+        long left = LogTotalBytes;
+        foreach (var file in HealthRules.LogFiles(files, nowUtc, TimeZoneInfo.Local))
+        {
+            if (left <= 0)
+            {
+                break;
+            }
+
+            chosen.Add((file.Name, Math.Min(LogTailBytes, left)));
+            left -= Math.Min(LogTailBytes, file.Size);
+        }
+
+        var read = new LogRead();
+        read.Groups = HealthRules.ScanLog(LogLines(chosen, read), nowUtc.AddHours(-24));
+        return read;
     }
 
-    // The files' lines, the oldest file first, read as the scan asks for them: up to a few megabytes a file, not kept.
-    private IEnumerable<string> LogLines(List<string> names)
+    // The files' lines, the oldest file first, read as the scan asks for them, not kept. The newest entry's time is noted in
+    // read on the way.
+    private IEnumerable<string> LogLines(List<(string Name, long Most)> files, LogRead read)
     {
-        foreach (var name in Enumerable.Reverse(names))
+        foreach (var (name, most) in Enumerable.Reverse(files))
         {
             var path = Path.Combine(_paths.LogDirectoryPath, name);
-            using var reader = OpenTail(path);
+            using var reader = OpenTail(path, most);
             if (reader is null)
             {
                 continue;
@@ -466,13 +508,18 @@ public sealed class HealthService : IHostedService, IDisposable
                     break;
                 }
 
+                if (LogReader.TimeOf(line) is { } at && !(read.NewestUtc >= at))
+                {
+                    read.NewestUtc = at;
+                }
+
                 yield return line;
             }
         }
     }
 
-    // Jellyfin keeps writing the file: read it shared, from its last few megabytes. Null when it's gone or can't be read.
-    private StreamReader? OpenTail(string path)
+    // Jellyfin keeps writing the file: read it shared, only its end. Null when it's gone or can't be read.
+    private StreamReader? OpenTail(string path, long most)
     {
         FileStream? stream = null;
         StreamReader? reader = null;
@@ -484,7 +531,7 @@ public sealed class HealthService : IHostedService, IDisposable
             }
 
             stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
-            var skip = Math.Max(0, stream.Length - LogTailBytes);
+            var skip = Math.Max(0, stream.Length - most);
             stream.Seek(skip, SeekOrigin.Begin);
             reader = new StreamReader(stream, Encoding.UTF8, true, 65536);
             if (skip > 0)
@@ -501,5 +548,13 @@ public sealed class HealthService : IHostedService, IDisposable
             _logger.LogDebug(ex, "Server Control Interface: couldn't read {Path}", path);
             return null;
         }
+    }
+
+    // The log's errors of the last 24 hours, the latest group first, and when the newest entry read was written.
+    private sealed class LogRead
+    {
+        public List<LogGroup> Groups { get; set; } = new();
+
+        public DateTime? NewestUtc { get; set; }
     }
 }

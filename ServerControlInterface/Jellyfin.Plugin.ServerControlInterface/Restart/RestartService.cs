@@ -307,6 +307,11 @@ public sealed class RestartService : IHostedService, IDisposable
                 {
                     return;
                 }
+
+                if (step == PlanStep.Missed)
+                {
+                    _plan = null;
+                }
             }
 
             if (step == PlanStep.Warn && plan.AtUtc is { } at)
@@ -316,6 +321,10 @@ public sealed class RestartService : IHostedService, IDisposable
             else if (step == PlanStep.Restart)
             {
                 BeginRestart(plan.By, how);
+            }
+            else if (step == PlanStep.Missed)
+            {
+                _logger.LogWarning("Server Control Interface: the restart set for {At} didn't happen: the server slept, or its clock was changed, and that time has passed", plan.AtUtc);
             }
         }
         catch (Exception ex)
@@ -398,7 +407,7 @@ public sealed class RestartService : IHostedService, IDisposable
 
     private async Task WarnAsync(RestartPlan plan, string text)
     {
-        foreach (var session in _sessions.Sessions.Where(s => s.IsActive).ToList())
+        foreach (var session in SessionMessages.Active(_sessions))
         {
             await SessionMessages.SendAsync(_sessions, session, "Restart", text, 15000, _logger).ConfigureAwait(false);
         }

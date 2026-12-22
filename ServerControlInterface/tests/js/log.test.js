@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { pageChecks, wait, until } = require('./pages');
+const { pageChecks, wait, until, loseFocus } = require('./pages');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/logPage.html'), 'utf8');
 // The page script, which styles its corner card's classes for the whole document, the dashboard's pages included.
@@ -63,7 +63,10 @@ function makeServer() {
             const page = found.slice(-limit).reverse();
             const last = this.log.length ? this.log[this.log.length - 1].Offset : 0;
             const listed = this.listed();
-            const newest = after === null ? null : (listed.find(f => f.Day) || listed.find(f => f.Kind === 'server') || {}).Name || null;
+            // LogReader.Newest: a day's log when there is one, else the one followed until another was written a minute later.
+            const servers = listed.filter(f => f.Kind === 'server'), followed = servers.find(f => f.Name === u.searchParams.get('file'));
+            const first = servers.find(f => f.Day) || (followed && new Date(servers[0].ModifiedUtc) - new Date(followed.ModifiedUtc) < 60000 ? followed : servers[0]);
+            const newest = after === null || !first ? null : first.Name;
             return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: last,
                 Size: this.log.length ? last + 50 + (this.log[this.log.length - 1].Detail || '').length : 0, Cut: after === null && !!this.cut, Newest: newest });
         }
@@ -832,11 +835,98 @@ run(async () => {
         const server = makeServer();
         server.log = [{ Offset: 0, Message: '<b>ffmpeg</b> version 7.1' }, entry(10, 'Error', '<img src=x onerror=alert(1)>', { Detail: '<script>bad()</script>', FullSource: '"><b>' })];
         server.cut = true;
-        const { doc, errors, rows, close } = await open(server);
+        const { w, doc, errors, rows, close } = await open(server);
         check('odd: escaped everywhere', !doc.querySelector('#sciEntries img, #sciEntries b, #sciEntries script') && /<img src=x/.test(rows()[0].textContent) && /<b>ffmpeg<\/b>/.test(rows()[1].textContent));
         check('odd: a line without time or level leaves those cells empty', rows()[1].querySelectorAll('.sciEmpty').length === 3);
         check('odd: a very large file says only its end is read', /only its last 64 MB are read/.test(doc.querySelector('#sciSummary').textContent));
+        check('odd: everything shown: no word on lines without a level', !/no level/.test(doc.querySelector('#sciSummary').textContent));
+        server.read = u => Promise.resolve({ Entries: u.searchParams.get('q') ? [] : server.log.slice().reverse(), More: false, Last: 10, Size: 60, Cut: true });
+        doc.querySelector('#sciLevel').value = 'Warning';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('odd: a level asked for: says lines that name none are shown too', /: warnings and errors\. Lines that name no level are shown too\./.test(doc.querySelector('#sciSummary').textContent),
+            doc.querySelector('#sciSummary').textContent);
+        doc.querySelector('#sciSearch').value = 'x';
+        doc.querySelector('#sciSearch').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter' }));
+        await wait(20);
+        check('odd: nothing found in a very large file: still says only its end is read', /^No entries: .*only its last 64 MB are read/.test(doc.querySelector('#sciSummary').textContent),
+            doc.querySelector('#sciSummary').textContent);
         check('odd: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // The date beside the time wherever the file isn't that day's: a log of another name can hold many days.
+        const server = makeServer();
+        server.files = [{ Name: 'log_20261207.log', Size: 1024, ModifiedUtc: '2026-12-07T10:00:00Z', Kind: 'server' }, { Name: 'mine.txt', Size: 1024, ModifiedUtc: '2026-12-07T10:00:00Z', Kind: 'other' }];
+        const { w, doc, rows, close } = await open(server);
+        const day = rows()[0].cells[0].textContent;
+        doc.querySelector('#sciFile').value = 'mine.txt';
+        doc.querySelector('#sciFile').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('entries: the time alone in a day\'s log, with its date in any other file', day === '08:40:05' && rows()[0].cells[0].textContent === '2026-12-07 08:40:05', day + ' / ' + rows()[0].cells[0].textContent);
+        close();
+    }
+    {
+        // Show older failing: says so by the button, which keeps the focus; gone at the next try.
+        const server = makeServer();
+        const { doc, errors, rows, close } = await open(server);
+        const button = doc.querySelector('#sciOlder'), failed = () => doc.querySelector('#sciOlderFailed').textContent;
+        const press = async () => {
+            button.focus();
+            button.click();
+            loseFocus(doc);
+            await wait(20);
+        };
+        server.fails = true;
+        await press();
+        check('Show older failed: says so, the rows as they were, the focus back on it', /Couldn't read older entries/.test(failed()) && rows().length === 2 && doc.activeElement === button, failed());
+        server.fails = false;
+        await press();
+        check('Show older failed, then again: the older rows, nothing said', failed() === '' && rows().length === 4 && doc.activeElement === button && errors.length === 0, failed() + ' ' + rows().length);
+        close();
+    }
+    {
+        // ...while following, a new line coming in doesn't take the words away; the list read again does.
+        const server = makeServer();
+        const { w, doc, rows, close } = await open(server);
+        const failed = () => doc.querySelector('#sciOlderFailed').textContent;
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        const read = server.read;
+        server.read = u => u.searchParams.has('before') ? Promise.reject(new Error('500')) : read.call(server, u);
+        doc.querySelector('#sciOlder').click();
+        await wait(10);
+        server.log.push(entry(500, 'Error', 'One more'));
+        await until(() => /One more/.test(rows()[0].textContent), 500);
+        const stays = /One more/.test(rows()[0].textContent) && failed() !== '';
+        doc.querySelector('#sciLevel').value = 'Error';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('Show older failed: the words stay as new lines come in, and go when the list is read again', stays && failed() === '', stays + ' ' + failed());
+        close();
+    }
+    {
+        // Two logs of one's own written side by side (no day's log): the one followed stays, whichever was written last,
+        // until the other was written a minute later.
+        const server = makeServer();
+        const file = (name, ms) => ({ Name: name, Size: 1024, ModifiedUtc: new Date(Date.now() + ms).toISOString(), Kind: 'server' });
+        server.files = [file('a.log', 0), file('b.log', -50)];
+        const { w, doc, close } = await open(server);
+        const select = doc.querySelector('#sciFile'), box = doc.querySelector('#sciFollow');
+        box.checked = true;
+        box.dispatchEvent(new w.Event('change'));
+        server.files = [file('b.log', 50), file('a.log', 0)];
+        await wait(150);
+        const stays = select.value === 'a.log' && box.checked;
+        const pageEl = doc.querySelector('#SciLogPage');
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        pageEl.dispatchEvent(new w.Event('pageshow'));
+        await wait(50);
+        check('follow: two logs side by side: the one followed stays, back on the page too', stays && select.value === 'a.log' && box.checked && !box.disabled, stays + ' ' + select.value + ' ' + box.checked);
+        server.files = [file('b.log', 0), file('a.log', -61000)];
+        await until(() => select.value === 'b.log', 500);
+        check('follow: another written a minute later takes over', select.value === 'b.log' && box.checked, select.value);
         close();
     }
     {

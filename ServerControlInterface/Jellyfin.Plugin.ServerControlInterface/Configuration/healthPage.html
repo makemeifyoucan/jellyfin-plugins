@@ -95,6 +95,17 @@
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
             function list(x) { return Array.isArray(x) ? x : []; }
             function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+            function nowhere() { return !document.activeElement || document.activeElement === document.body; }
+            // Disabled while its request is out. A browser takes the focus from a button it disables (a keyboard's, a TV
+            // remote's): the function returned enables it again, and gives it the focus back if nothing has it since.
+            function busy(button) {
+                var had = document.activeElement === button;
+                button.disabled = true;
+                return function () {
+                    button.disabled = false;
+                    if (had && nowhere()) { button.focus({ preventScroll: true }); }
+                };
+            }
             function size(bytes) {
                 if (bytes == null || !isFinite(bytes) || bytes < 0) { return null; }
                 var gb = bytes / 1073741824;
@@ -135,7 +146,7 @@
                 var findings = list(report.Findings);
                 var errors = findings.filter(function (f) { return level(f.Level) === 2; }).length;
                 var warnings = findings.filter(function (f) { return level(f.Level) === 1; }).length;
-                q('sciVerdict').textContent = !findings.length ? 'Everything looks fine'
+                q('sciVerdict').textContent = !findings.length ? 'Nothing wrong found'
                     : [errors ? plural(errors, 'problem', 'problems') : null, warnings ? plural(warnings, 'thing', 'things') + ' to look at' : null].filter(Boolean).join(' and ');
                 q('sciFindings').innerHTML = findings.map(function (f) {
                     return '<li>' + marked(level(f.Level), esc(f.Text)) + '</li>';
@@ -144,7 +155,7 @@
             }
 
             function drawStorage() {
-                var disks = list(report.Disks), missing = list(report.Missing);
+                var disks = list(report.Disks), missing = list(report.Missing), unmeasured = list(report.Unmeasured);
                 var html = '';
                 if (disks.length) {
                     html += table(['Disk', 'Free', 'Folders'], disks.map(function (d, i) {
@@ -158,14 +169,15 @@
                             }).join('')
                         ];
                     }));
-                } else if (!report.StorageTimedOut && report.StorageError == null) {
+                } else if (!report.StorageTimedOut && report.StorageError == null && !unmeasured.length) {
                     html += '<p class="sciNothing">No disks reported.</p>';
                 }
-                if (missing.length) {
-                    html += '<p class="sciError">Not there:</p>' + missing.map(function (f) {
-                        return '<p class="sciError">' + esc(f.Label) + ' <span class="sciPath">' + esc(f.Path) + '</span></p>';
+                var folders = function (title, look, those) {
+                    return !those.length ? '' : '<p class="' + look + '">' + title + '</p>' + those.map(function (f) {
+                        return '<p class="' + look + '">' + esc(f.Label) + ' <span class="sciPath">' + esc(f.Path) + '</span></p>';
                     }).join('');
-                }
+                };
+                html += folders('Not there:', 'sciError', missing) + folders('Free space not known:', 'sciNothing', unmeasured);
                 if (report.StorageTimedOut) {
                     html += '<p><span class="sciDot"></span>A drive or share didn\'t answer in time, so storage couldn\'t be checked.</p>';
                 }
@@ -187,19 +199,24 @@
                     ? table(['Task', 'Failed', 'Error'], tasks.map(function (t) {
                         return [esc(t.Name), esc(when(t.EndUtc)), t.Error ? '<span class="sciError">' + esc(t.Error) + '</span>' : ''];
                     })) + '<div class="fieldDescription">Dashboard › Scheduled Tasks runs them again.</div>'
-                    : '<p class="sciNothing">None: every task worked the last time it ran.</p>';
+                    : '<p class="sciNothing">None failed the last time they ran.</p>';
             }
 
             function drawLog() {
                 var groups = list(report.LogErrors);
-                q('sciLog').innerHTML = groups.length
+                // Always the same words on what is looked at, and the newest entry's time: whether every error is here
+                // can't be told, as a log can end, go on elsewhere or change its format without a trace.
+                var read = '<div class="fieldDescription">Looks at the last 24 hours of Jellyfin\'s log, in its usual format: at most the last 4 MB of a file, 16 MB in all. ' +
+                    (report.LogNewestUtc ? 'The newest entry it read is from ' + esc(when(report.LogNewestUtc)) + '.'
+                        : 'It found no entry to read: Jellyfin may log only errors, somewhere else or in another format, or the files can\'t be read.') + '</div>';
+                q('sciLog').innerHTML = (groups.length
                     ? table(['Last', 'Times', 'Where', 'Message'], groups.map(function (g) {
                         return [esc(when(g.LastUtc)), esc(String(g.Count)), esc(g.Source),
                             (g.Fatal ? '<span class="sciError">Fatal: </span>' : '') + esc(g.Message) +
                             (g.Exception ? '<p class="secondaryText">' + esc(g.Exception) + '</p>' : '')];
-                    })) + '<div class="fieldDescription">The last 24 hours, alike errors together. Many come and go, a metadata site not answering for one; ' +
+                    })) + '<div class="fieldDescription">Alike errors together. Many come and go, a metadata site not answering for one; ' +
                         'one that repeats is worth a look. Server log (in the side panel) has the whole log, to search and follow.</div>'
-                    : '<p class="sciNothing">No errors in the last 24 hours.</p>';
+                    : '<p class="sciNothing">None found.</p>') + read;
             }
 
             function drawServer() {
@@ -232,8 +249,7 @@
             }
 
             function check() {
-                var mine = ++checking;
-                q('sciCheck').disabled = true;
+                var mine = ++checking, done = busy(q('sciCheck'));
                 q('sciVerdict').textContent = 'Checking…';
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Health')).then(function (r) {
                     return r && typeof r === 'object' ? r : null;
@@ -242,8 +258,8 @@
                 }).then(function (r) {
                     if (mine !== checking) { return; }
                     report = r;
-                    q('sciCheck').disabled = false;
                     draw();
+                    done();
                 });
             }
 

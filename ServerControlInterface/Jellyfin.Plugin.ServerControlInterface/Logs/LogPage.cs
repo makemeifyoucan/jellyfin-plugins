@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Logs;
 
@@ -53,6 +54,10 @@ public sealed class LogEntry
     public string? FullSource { get; set; }
 
     public string Message { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets a value indicating whether the words searched for are in it, looked for before it is cut (true with none).</summary>
+    [JsonIgnore]
+    public bool Found { get; set; }
 
     /// <summary>Gets or sets the lines after the first, cut to <see cref="LogReader.MaxDetail"/> characters, or null.</summary>
     public string? Detail { get; set; }

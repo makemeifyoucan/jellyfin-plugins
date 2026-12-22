@@ -136,7 +136,7 @@ static class IndexPage
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
         var during = await Load(http, "br", etag);
         check("page: maintenance mode on changes the page and its ETag; the old ETag gets the page in full",
-            during.Resp.StatusCode == HttpStatusCode.OK && Unbrotli(during.Raw) == Edited(maintenance) && Edited(maintenance).Contains("&m=1", StringComparison.Ordinal) && Tag(during.Resp) != etag,
+            during.Resp.StatusCode == HttpStatusCode.OK && Unbrotli(during.Raw) == Edited(maintenance) && Edited(maintenance).Contains($"&s={TwoCopies.ServerId}&m=1\"", StringComparison.Ordinal) && Tag(during.Resp) != etag,
             $"{during.Resp.StatusCode} {Tag(during.Resp)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
         var after = await Load(http, "br", etag);
@@ -187,7 +187,7 @@ static class IndexPage
 
     // The page as the plugin edits it, with maintenance mode as it is now.
     private static string Edited(MaintenanceService maintenance) =>
-        ScriptInjectionStartupFilter.Inject(Page, typeof(Plugin).Assembly.GetName().Version!.ToString(), Plugin.Config, maintenance.IsOn);
+        ScriptInjectionStartupFilter.Inject(Page, typeof(Plugin).Assembly.GetName().Version!.ToString(), Plugin.Config, maintenance.IsOn, TwoCopies.ServerId);
 
     private static string Coding(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
 
