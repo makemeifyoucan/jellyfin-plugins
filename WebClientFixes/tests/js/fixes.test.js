@@ -7340,7 +7340,6 @@ async function speedChanges(fixes, opts = {}) {
         const { w, doc, posts } = await setup(fixes, {
             before(win) {
                 Object.defineProperty(win, 'scrollY', { get: () => p.y });
-                Object.defineProperty(win, 'scrollX', { get: () => 0 });
                 win.innerWidth = 400;
                 win.scrollTo = (a, b) => {
                     const page = pageOf(), to = Math.max(0, Math.min(typeof a === 'object' ? a.top : b, (page ? page.__h : 800) - 800));
@@ -7375,9 +7374,10 @@ async function speedChanges(fixes, opts = {}) {
         p.replace = () => send('replace', { destination: { url: entries[at].url, key: '' } });
         p.back = (by = -1) => { send('traverse', { destination: entries[at + by] }); at += by; go(); };
         p.show = (el, isRestored) => { el.dispatchEvent(new w.CustomEvent('pageshow', { bubbles: true, detail: { isRestored } })); if (!isRestored) { w.scrollTo(0, 0); } };
-        // Another page in place of the one shown: that one taken away (a React page), or hidden (an older one, kept).
-        p.swap = (el, kept) => { [...doc.querySelectorAll('.page')].forEach(o => { if (o !== el) { if (kept) { o.classList.add('hide'); } else { o.remove(); } } }); el.classList.remove('hide'); };
-        p.open = async (hash, id, h) => { p.push(hash); const el = p.page(id, h); p.swap(el); p.show(el); await sleep(5); return el; };
+        // Another page in place of the one shown, which goes; put shows it too.
+        p.swap = el => doc.querySelectorAll('.page').forEach(o => { if (o !== el) { o.remove(); } });
+        p.put = (id, h) => { const el = p.page(id, h); p.swap(el); p.show(el); };
+        p.open = async (hash, id, h) => { p.push(hash); p.put(id, h); await sleep(5); };
         // Home left at y, an item opened; then Back, Home built again: empty, then whole after 200 ms (or at once).
         p.leave = async (y = 694, html) => { const el = p.page('indexPage', 2000, html); p.show(el, false); await p.scroll(y); await p.open('#/details?id=a', 'itemDetailPage', 900); };
         p.home = async (h = 2000, o = {}) => {
@@ -7490,8 +7490,8 @@ async function speedChanges(fixes, opts = {}) {
     });
     test('back-place', async check => {
         // Whatever ends a restore, half a second into it: no jump after it, nothing listened to. The first row, nothing.
-        const event = (type, on = 'w') => p => (on === 'w' ? p.w : p.doc).dispatchEvent(new p.w.Event(type, { bubbles: true }));
-        const hide = p => { Object.defineProperty(p.doc, 'hidden', { value: true, configurable: true }); event('visibilitychange', 'doc')(p); };
+        const event = type => p => p.doc.dispatchEvent(new p.w.Event(type, { bubbles: true }));
+        const hide = p => { Object.defineProperty(p.doc, 'hidden', { value: true, configurable: true }); event('visibilitychange')(p); };
         await cases(check, async end => ({ p: await placePage(['back-place']), end }), async r => {
             await r.p.leave();
             await r.p.home();
@@ -7528,8 +7528,8 @@ async function speedChanges(fixes, opts = {}) {
             ['back-place: a browser without the Navigation API: nothing', [async p => { await p.leave(); await p.home(); }, { noApi: true }], r => r.p.y === 0 && !r.p.w.__webClientFixes.failed.length],
             ['back-place: Home opened anew (a push): at its top', [async p => { await p.leave(); await p.open('#/home', 'indexPage', 2000); }], r => r.p.y === 0],
             ['back-place: a dialog closed (Back at the same address): left where it is', [async p => { const el = p.page('indexPage', 2000); p.show(el, false); await p.scroll(694); p.push('#/home'); await p.scroll(100); p.back(); }], r => r.p.y === 100 && r.p.heard === r.p.listening],
-            ['back-place: Forward too', [async p => { await p.leave(); await p.scroll(90); await p.home(2000, { whole: true }); p.back(1); const el = p.page('itemDetailPage', 900); p.swap(el); p.show(el); }], r => r.p.y === 90],
-            ['back-place: a page shown late, at another address: not taken for it', [async p => { await p.leave(); p.back(); const el = p.page('itemDetailPage', 2000); p.swap(el); p.w.history.replaceState(null, '', '#/details?id=b'); p.show(el); }], r => r.p.y === 0],
+            ['back-place: Forward too', [async p => { await p.leave(); await p.scroll(90); await p.home(2000, { whole: true }); p.back(1); p.put('itemDetailPage', 900); }], r => r.p.y === 90],
+            ['back-place: a page shown late, at another address: not taken for it', [async p => { await p.leave(); p.back(); p.w.history.replaceState(null, '', '#/details?id=b'); p.put('itemDetailPage', 2000); }], r => r.p.y === 0],
             ['back-place: a second page shown there, the first one gone: not taken for it', [async p => { await p.leave(); (await p.home(800)).classList.add('hide'); p.show(p.page('other', 2000)); }], r => r.p.y === 0],
             ['back-place: a second Back before the page loads loses no place', [async p => {
                 await p.leave();
@@ -7537,11 +7537,11 @@ async function speedChanges(fixes, opts = {}) {
                 await p.open('#/details?id=b', 'itemDetailPage', 900);
                 await p.scroll(50);
                 p.back();
-                const el = p.page('itemDetailPage', 800); p.swap(el); p.show(el); // at the top, still empty
+                p.put('itemDetailPage', 800); // at the top, still empty
                 await sleep(100);
                 await p.home(2000, { whole: true });
                 p.back(1);
-                const again = p.page('itemDetailPage', 900); p.swap(again); p.show(again);
+                p.put('itemDetailPage', 900);
             }], r => r.p.y === 100],
             ['back-place: every page covered (DogEar\'s screens), scrolled to the top: the place stays', [async p => {
                 const el = p.page('indexPage', 2000); p.show(el, false); await p.scroll(694);
@@ -7556,7 +7556,7 @@ async function speedChanges(fixes, opts = {}) {
     });
     test('back-place', async check => {
         // Checking and watching: what each says, and where it leaves the page. at: put there by a Jellyfin that does.
-        const run = async r => { await r.p.leave(r.o.left); const el = await r.p.home(r.o.h, r.o); if (r.o.at !== undefined) { r.p.y = r.o.at; } await sleep(1500); r.el = el; };
+        const run = async r => { await r.p.leave(r.o.left); await r.p.home(r.o.h, r.o); if (r.o.at !== undefined) { r.p.y = r.o.at; } await sleep(1500); };
         const make = async (query, o = {}) => ({ p: await placePage(query), o });
         const said = (r, what, y, mode) => checksOf(r.p) === what && r.p.y === y && modeOf(r.p.w, 'back-place') === mode;
         const c = 'f=&c=back-place', w = 'f=&w=back-place';

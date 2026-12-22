@@ -5473,11 +5473,14 @@
     var placeDue = null; // the restore under way
 
     // ---- the page and its place
+    //
+    // Looked up by class name at every scroll: browsers keep that list until the document changes, where a selector
+    // walks a library's whole grid each time.
 
     // The page shown: Jellyfin's older pages stay in the document, hidden; of two shown at once, while one takes the
     // other's place, the later. null for none (DogEar's screens hide them all).
     function shownPage() {
-        var pages = document.querySelectorAll('.page');
+        var pages = document.getElementsByClassName('page');
         for (var i = pages.length - 1; i >= 0; i--) {
             if (pages[i].getClientRects().length) {
                 return pages[i];
@@ -5490,7 +5493,7 @@
     // for a page without. Not read from the header, whose tabs stay Home's on the modern library pages
     // (libraryMenu.js 787-791).
     function openTab(page) {
-        var panel = page.querySelector('.pageTabContent.is-active');
+        var panel = page.getElementsByClassName('pageTabContent is-active')[0];
         return panel ? panel.getAttribute('data-index') : null;
     }
 
@@ -5508,7 +5511,7 @@
     }
 
     function scrollToPlace(y) {
-        window.scrollTo({ left: window.scrollX, top: y, behavior: 'instant' });
+        window.scrollTo({ top: y, behavior: 'instant' });
     }
 
     // ---- a restore, from the navigation to its end
@@ -5574,7 +5577,7 @@
 
     // Jellyfin's spinner showing and hiding, once it has shown a first time (loading.ts); hearing it again changes nothing.
     function hearSpinner(changes) {
-        var spinner = document.querySelector('.docspinner');
+        var spinner = document.getElementsByClassName('docspinner')[0];
         if (spinner) {
             changes.observe(spinner, { attributes: true, attributeFilter: ['class'] });
         }
