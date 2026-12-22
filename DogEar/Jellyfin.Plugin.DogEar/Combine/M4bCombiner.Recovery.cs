@@ -164,6 +164,7 @@ public sealed partial class M4bCombiner
     {
         _stopping.Cancel();
         _index.Rebuilt -= OnRebuilt;
+        _books.FavoriteSaved -= OnFavoriteSaved;
         Storage.DataHold.Waiting -= LateCleanUp;
     }
 

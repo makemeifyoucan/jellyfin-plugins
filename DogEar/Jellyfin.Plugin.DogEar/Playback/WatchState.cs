@@ -70,7 +70,7 @@ public sealed class WatchState : IDisposable
     /// </summary>
     public bool IsFavorite(User user, Guid itemId)
     {
-        if ((_favorites.TryGetValue(user.Id, out var set) ? set : LoadFavorites(user)) is not { } known)
+        if (Favorites(user) is not { } known)
         {
             return false;
         }
@@ -81,7 +81,18 @@ public sealed class WatchState : IDisposable
         }
     }
 
+    /// <summary>
+    /// Reads the user's favourites now, if they weren't yet. The set keeps an item that goes later (a book renamed),
+    /// which a read made after that leaves out.
+    /// </summary>
+    public void ReadFavorites(User user) => _ = Favorites(user);
+
+    /// <summary>Raised with the user, the item and whether it is a favourite, at each save of the user's data for a book's file or folder.</summary>
+    public event Action<Guid, Guid, bool>? FavoriteSaved;
+
     public void Dispose() => _userData.UserDataSaved -= OnSaved;
+
+    private HashSet<Guid>? Favorites(User user) => _favorites.TryGetValue(user.Id, out var set) ? set : LoadFavorites(user);
 
     // Today's empty set kept on a failed query hid every favourite until a restart (dogear-favorites-cache-failure).
     private HashSet<Guid>? LoadFavorites(User user)
@@ -187,6 +198,8 @@ public sealed class WatchState : IDisposable
                     }
                 }
             }
+
+            FavoriteSaved?.Invoke(e.UserId, e.Item.Id, ud.IsFavorite);
         }
     }
 

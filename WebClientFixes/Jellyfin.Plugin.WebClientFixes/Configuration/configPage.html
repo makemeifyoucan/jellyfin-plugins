@@ -572,6 +572,25 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="sidebar-links">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixSidebarLinks"><span>Plugin links repeated or left in the dashboard's menu</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After a plugin is uninstalled, links in the dashboard's menu show twice,
+                                                or links of the uninstalled plugin stay, until the page is reloaded.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>It happens with a plugin that has two or more pages in the menu (such as Server Control Interface), when it is
+                                                    uninstalled or when a plugin listed before it is uninstalled or installed: Jellyfin gives all of a plugin's
+                                                    links the same key and loses track of all but one. The fix gives each link its own key. This fix isn't checked
+                                                    after upgrades; a plugin update turns it off once Jellyfin has fixed the bug. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="user-policy">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
