@@ -42,16 +42,18 @@ public sealed partial class M4bCombiner
         {
             var (path, probe) = (file.First.Path, file.Second);
             var seconds = await DecodeAsync(path, probe, rate, channels, Stream.Null, token).ConfigureAwait(false);
-            var (stated, bitRate) = (probe.StatedSeconds, probe.BitRate);
-            if (stated is null)
+            if (probe.StatedSeconds is null)
             {
-                (var bytes, stated) = await FfTools.CountSoundAsync(_encoder.ProbePath, path, token).ConfigureAwait(false);
-                bitRate = seconds > 0 ? (long)(bytes * 8 / seconds) : 0;
+                var (bytes, counted) = await FfTools.CountSoundAsync(_encoder.ProbePath, path, token).ConfigureAwait(false);
+                probe = probe with { StatedSeconds = counted, BitRate = seconds > 0 ? (long)(bytes * 8 / seconds) : 0 };
             }
 
-            return stated - seconds > MeasuredSlack
-                ? throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {seconds:0} of its {stated:0} seconds: it may be cut short or damaged. Nothing was changed.")
-                : probe with { DurationSeconds = seconds, BitRate = bitRate };
+            if (probe.StatedSeconds - seconds > MeasuredSlack)
+            {
+                throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {seconds:0} of its {probe.StatedSeconds:0} seconds: it may be cut short or damaged. Nothing was changed.");
+            }
+
+            return probe with { DurationSeconds = seconds };
         }, ct).ConfigureAwait(false);
         return all.ToList();
     }

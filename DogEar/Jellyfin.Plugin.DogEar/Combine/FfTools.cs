@@ -97,19 +97,22 @@ public static class FfTools
                 }
             },
             ct).ConfigureAwait(false);
-        var bytes = packets.Sum(p => p.Key.Bytes * p.Value);
         if (packets.Count == 0)
         {
             return (0, null);
         }
 
         // Constant: a byte more or less in every packet but the odd one (damage makes one big packet).
+        var bytes = packets.Sum(p => p.Key.Bytes * p.Value);
         var usual = packets.MaxBy(p => p.Value).Key;
         var alike = packets.Where(p => p.Key.Duration == usual.Duration && Math.Abs(p.Key.Bytes - usual.Bytes) <= 1).ToList();
-        var constant = alike.Sum(p => p.Value) >= 0.99 * packets.Values.Sum();
-        return (bytes, constant && double.TryParse(usual.Duration, NumberStyles.Float, CultureInfo.InvariantCulture, out var each)
-            ? bytes * each * alike.Sum(p => p.Value) / alike.Sum(p => p.Key.Bytes * p.Value)
-            : null);
+        var (count, size) = (alike.Sum(p => p.Value), alike.Sum(p => p.Key.Bytes * p.Value));
+        if (count < 0.99 * packets.Values.Sum() || !double.TryParse(usual.Duration, NumberStyles.Float, CultureInfo.InvariantCulture, out var each))
+        {
+            return (bytes, null);
+        }
+
+        return (bytes, bytes * each * count / size);
     }
 
     // The setup header in a Vorbis stream's extradata (its last part: after byte 5 and "vorbis", Vorbis I section 4.2.1),

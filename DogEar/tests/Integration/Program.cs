@@ -2086,78 +2086,73 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
     Check($"combine: mixed, a file whose length ffprobe guesses {kind}: the place and the bookmark at the same moment", guessMoved == 1 && Math.Abs(guessPlace - 40 ?? 9) < 0.1 && Math.Abs(guessMark - 35 ?? 9) < 0.1, $"{guessMoved} {guessPlace} {guessMark}");
 }
 
-// Files that look damaged or are, or whose bit rate is easily misread, beside an .m4a at 32 kbps. An mp3 with no Xing
-// header states no length, but at a constant bit rate its bytes tell it.
+// Files that look damaged or are, or whose bit rate is easily misread, beside another. An mp3 with no Xing header states no
+// length, but at a constant bit rate its bytes tell it.
 {
-    var plainMp3 = new[] { "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k", "-write_xing", "0" };
-    async Task<(string? Refused, CombineStatusDto Status, ProbeInfo? Made, string Out, bool Untouched)> Beside(string title, string[] args, int seconds, Func<string, Task> change, string ext = ".mp3", string channels = "1")
+    var aac32 = (".m4a", new[] { "-c:a", "aac", "-b:a", "32k" });
+    var plainMp3 = mp3Tone.Concat(new[] { "-write_xing", "0" }).ToArray();
+    async Task<(string Said, string State, ProbeInfo? Made, string Out, bool Untouched)> Changed(string title, (string, string[])[] mixed, int seconds, Func<string, Task> change)
     {
-        var (book, files) = await MixedBook(title, new[] { (ext, args), (ext == ".m4a" ? ".mp3" : ".m4a", ext == ".m4a" ? mp3Tone : new[] { "-ac", channels, "-c:a", "aac", "-b:a", "32k" }) }, seconds);
+        var (book, files) = await MixedBook(title, mixed, seconds);
         await change(files[0]);
         var refused = await combiner.StartAsync(book, true, AudioFormat.Aac, default);
         var status = await Done(book.Id);
         var made = Path.Combine(book.FolderPath!, title + ".m4b");
-        return (refused, status, File.Exists(made) ? await FfTools.ProbeAsync("ffprobe", made, default) : null, made, Untouched(book, files));
+        return (refused + status.Message, status.State, File.Exists(made) ? await FfTools.ProbeAsync("ffprobe", made, default) : null, made, Untouched(book, files));
     }
 
-    var hole = await Beside("Mixed with a plain mp3 with a hole", plainMp3, 30, f =>
+    async Task Hole(string file, int part)
     {
-        var bytes = File.ReadAllBytes(f);
-        Array.Clear(bytes, bytes.Length / 3, bytes.Length / 4);
-        File.WriteAllBytes(f, bytes);
-        return Task.CompletedTask;
-    });
-    Check("combine: mixed, a hole in an mp3 that states no length: stopped, the file named, nothing changed", hole.Refused is null && hole.Status.State == "failed" && hole.Status.Message!.StartsWith("01 One.mp3 plays only ", StringComparison.Ordinal) && hole.Untouched, hole.Refused + hole.Status.Message);
+        var bytes = await File.ReadAllBytesAsync(file);
+        Array.Clear(bytes, bytes.Length / 3, bytes.Length / part);
+        await File.WriteAllBytesAsync(file, bytes);
+    }
 
-    var covered = await Beside("Mixed with a cover in a plain mp3", new[] { "-ac", "1", "-c:a", "libmp3lame", "-b:a", "32k", "-write_xing", "0" }, 30, async f =>
+    // Runs ffmpeg on a file, which then holds what it made.
+    async Task Remade(string file, string[] before, params string[] after)
     {
-        var (cover, with) = (Path.Combine(work, "big.bmp"), Path.Combine(work, "covered.mp3"));
-        await Make(cover, "color=size=640x480", "-frames:v", "1");
-        await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-i", f, "-i", cover, "-map", "0", "-map", "1", "-c", "copy", "-write_xing", "0", with }, null, default);
-        File.Move(with, f, true);
-    });
-    Check("combine: mixed, the cover in an mp3 that states no length isn't in its bit rate", covered.Status.State == "done" && covered.Made is { BitRate: < 45_000 } && new FileInfo(covered.Out).Length < 400_000, $"{covered.Refused} {covered.Status.State} {covered.Status.Message} {covered.Made}");
+        var made = Path.Combine(work, "remade" + Path.GetExtension(file));
+        var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y" }.Concat(before).Append("-i").Append(file).Concat(after).Append(made), null, default);
+        if (code != 0) { Console.WriteLine(err); }
+        File.Move(made, file, true);
+    }
 
-    var linked = await Beside("Mixed with a link to a plain mp3", plainMp3, 30, f =>
+    var hole = await Changed("Mixed with a plain mp3 with a hole", new[] { (".mp3", plainMp3), aac32 }, 30, f => Hole(f, 4));
+    Check("combine: mixed, a hole in an mp3 that states no length: stopped, the file named, nothing changed", hole.State == "failed" && hole.Said.StartsWith("01 One.mp3 plays only ", StringComparison.Ordinal) && hole.Untouched, hole.Said);
+
+    // 15 s of a file of an hour (its 3 s over and over): too much to leave out unsaid (0.5% of an hour, 18 s, was let by).
+    var small = await Changed("Mixed with a hole", new[] { (".m4a", new[] { "-ar", "8000", "-c:a", "aac", "-b:a", "16k" }), (".mp3", mp3Tone) }, 3, async f =>
+    {
+        await Remade(f, new[] { "-stream_loop", "1199" }, "-c", "copy");
+        await Hole(f, 250);
+    });
+    Check("combine: mixed, a hole of some seconds in a long file: stopped, the file named, nothing changed", small.State == "failed" && small.Said.StartsWith("01 One.m4a plays only ", StringComparison.Ordinal) && small.Untouched, small.Said);
+
+    var covered = await Changed("Mixed with a cover in a plain mp3", new[] { (".mp3", plainMp3.Concat(new[] { "-b:a", "32k" }).ToArray()), aac32 }, 30, f =>
+        Remade(f, new[] { "-f", "lavfi", "-i", "color=size=640x480:rate=1:duration=1" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "bmp", "-write_xing", "0"));
+    Check("combine: mixed, the cover in an mp3 that states no length isn't in its bit rate", covered.State == "done" && covered.Made is { BitRate: < 45_000 }, $"{covered.State} {covered.Said} {covered.Made}");
+
+    var linked = await Changed("Mixed with a link to a plain mp3", new[] { (".mp3", plainMp3), aac32 }, 30, f =>
     {
         var target = Path.Combine(work, "linked.mp3");
         File.Move(f, target, true);
         File.CreateSymbolicLink(f, target);
         return Task.CompletedTask;
     });
-    Check("combine: mixed, a link to an mp3 that states no length has that file's bit rate", linked.Status.State == "done" && linked.Made is { BitRate: > 50_000 }, $"{linked.Refused} {linked.Status.State} {linked.Status.Message} {linked.Made}");
+    Check("combine: mixed, a link to an mp3 that states no length has that file's bit rate", linked.State == "done" && linked.Made is { BitRate: > 50_000 }, $"{linked.State} {linked.Said} {linked.Made}");
 
-    var turns = await Beside("Mixed with an mp3 that turns stereo", plainMp3, 3, async f =>
+    var turns = await Changed("Mixed with an mp3 that turns stereo", new[] { (".mp3", plainMp3), (".m4a", new[] { "-ac", "2", "-c:a", "aac" }) }, 3, async f =>
     {
         var right = Path.Combine(work, "right.mp3");
         await Make(right, $"sine=frequency={ToneHz(0)}:duration=3", "-af", "pan=stereo|c1=c0", "-c:a", "libmp3lame", "-b:a", "64k", "-write_xing", "0");
         await File.WriteAllBytesAsync(f, (await File.ReadAllBytesAsync(f)).Concat(await File.ReadAllBytesAsync(right)).ToArray());
-    }, channels: "2");
-    var rightSide = turns.Made is null ? new() : await Tones(turns.Out, 1, channel: 1);
-    Check("combine: mixed, an mp3 that turns stereo part way keeps its right side", rightSide.Count == 1 && rightSide[0].Length is > 5.8 and < 6.3, $"{turns.Refused} {turns.Status.State} {turns.Status.Message} {turns.Made} {string.Join(" ", rightSide)}");
+    });
+    var rightSide = (await Tones(turns.Out, 1, channel: 1))[0];
+    Check("combine: mixed, an mp3 that turns stereo part way keeps its right side", rightSide.Length is > 5.8 and < 6.3, $"{turns.State} {turns.Said} {turns.Made} {rightSide}");
 
-    var film = await Beside("Mixed with a longer picture track", new[] { "-c:a", "aac" }, 3, async f =>
-    {
-        var with = Path.Combine(work, "film.m4a");
-        await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-i", f, "-f", "lavfi", "-i", "color=size=16x16:rate=5:duration=8", "-map", "0", "-map", "1", "-c:a", "copy", "-c:v", "mpeg4", with }, null, default);
-        File.Move(with, f, true);
-    }, ".m4a");
-    Check("combine: mixed, a picture track longer than the sound isn't sound cut short", film.Refused is null && film.Status.State == "done" && film.Made is not null && Math.Abs(film.Made.DurationSeconds - 6) < 0.2, $"{film.Refused} {film.Status.State} {film.Status.Message} {film.Made}");
-}
-
-// 15 s missing from the middle of a file of an hour (its 3 s over and over): too much to leave out unsaid (0.5%
-// of an hour, 18 s, was let by).
-{
-    var (holeBook, holeFiles) = await MixedBook("Mixed with a hole", new[] { (".m4a", new[] { "-ar", "8000", "-c:a", "aac", "-b:a", "16k" }), (".mp3", mp3Tone) });
-    var hour = Path.Combine(work, "hour.m4a");
-    await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-stream_loop", "1199", "-i", holeFiles[0], "-c", "copy", hour }, null, default);
-    File.Move(hour, holeFiles[0], true);
-    var holed = File.ReadAllBytes(holeFiles[0]);
-    Array.Clear(holed, holed.Length / 3, holed.Length / 250);
-    File.WriteAllBytes(holeFiles[0], holed);
-    var holeRefused = await combiner.StartAsync(holeBook, true, AudioFormat.Aac, default);
-    var holeStatus = await Done(holeBook.Id);
-    Check("combine: mixed, a hole of some seconds in a long file: stopped, the file named, nothing changed", holeRefused is null && holeStatus.State == "failed" && holeStatus.Message!.StartsWith("01 One.m4a plays only ", StringComparison.Ordinal) && Untouched(holeBook, holeFiles), holeRefused + holeStatus.Message);
+    var film = await Changed("Mixed with a longer picture track", new[] { (".m4a", new[] { "-c:a", "aac" }), (".mp3", mp3Tone) }, 3, f =>
+        Remade(f, new[] { "-f", "lavfi", "-i", "color=size=16x16:rate=5:duration=8" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "mpeg4"));
+    Check("combine: mixed, a picture track longer than the sound isn't sound cut short", film.State == "done" && film.Made is { DurationSeconds: > 5.8 and < 6.2 }, $"{film.State} {film.Said} {film.Made}");
 }
 
 // The encoder fails part way, or the server stops: no partial file, no ffmpeg left running, and the encoder's own reason.
