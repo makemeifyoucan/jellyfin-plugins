@@ -30,7 +30,7 @@ public sealed class AndroidSignIns : IHostedService
     private readonly TimeProvider _time;
     private readonly object _lock = new();
 
-    // Each user's latest sign-in on each device from each address (the app gives every user of a device the same id).
+    // Each user's latest sign-in on each device from each address: several can use one device.
     private readonly Dictionary<(string Address, string DeviceId, Guid User), SignIn> _kept = new();
 
     public AndroidSignIns(ISessionManager sessions, TimeProvider? time = null)
