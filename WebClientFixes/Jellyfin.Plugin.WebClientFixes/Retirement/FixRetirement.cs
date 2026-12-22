@@ -244,7 +244,14 @@ public sealed class FixRetirement
 
                         break;
                     case CheckResult.Clean when info.Waiting is null:
-                        changed = CountClean(info, s, Key(deviceId ?? deviceName), by, version, now);
+                        // Heard first: someone else's word counts even where their pass doesn't (a shared browser).
+                        changed = Hear(s, by);
+                        changed |= CountClean(s, Key(deviceId ?? deviceName), now);
+                        if (changed)
+                        {
+                            WatchIfEnough(info, s, version, now);
+                        }
+
                         break;
                 }
             }
@@ -408,28 +415,34 @@ public sealed class FixRetirement
         return s.Users.Add(Key(by.UserId));
     }
 
-    private bool CountClean(FixInfo info, FixState s, string key, Reporter? by, string version, DateTime now)
+    /// <summary>Counts a clean pass, unless its device had one within the hour or is one too many. Returns whether it counted.</summary>
+    private static bool CountClean(FixState s, string device, DateTime now)
     {
-        if (s.LastCleanByDevice.TryGetValue(key, out var last) && now - last < CleanSpacing)
+        if (s.LastCleanByDevice.TryGetValue(device, out var last) && now - last < CleanSpacing)
         {
             return false;
         }
 
         // Device ids come from the device: past MaxDevicesTracked new ones are ignored, so retirement.json stays small.
-        if (!s.LastCleanByDevice.ContainsKey(key) && s.LastCleanByDevice.Count >= MaxDevicesTracked)
+        if (!s.LastCleanByDevice.ContainsKey(device) && s.LastCleanByDevice.Count >= MaxDevicesTracked)
         {
             return false;
         }
 
-        s.LastCleanByDevice[key] = now;
+        s.LastCleanByDevice[device] = now;
         s.Clean++;
-        Hear(s, by);
         var day = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         if (!s.CleanDays.Contains(day))
         {
             s.CleanDays.Add(day);
         }
 
+        return true;
+    }
+
+    /// <summary>Turns a checked fix off, to be watched, once its clean passes are enough and enough people agree.</summary>
+    private void WatchIfEnough(FixInfo info, FixState s, string version, DateTime now)
+    {
         // The devices of this check: LastCleanByDevice starts empty with each check.
         var devices = s.LastCleanByDevice.Count;
         if (s.Clean >= CleanNeeded && s.CleanDays.Count >= DaysNeeded && devices >= DevicesNeeded && s.Agreed)
@@ -442,8 +455,6 @@ public sealed class FixRetirement
         {
             _logger.LogDebug("Web Client Fixes: {Fix} handled by Jellyfin {Version} by itself ({Clean} of {Needed}, on {Days} of {DaysNeeded} days, on {Devices} of {DevicesNeeded} devices{Agreement})", info.Name, version, s.Clean, CleanNeeded, s.CleanDays.Count, DaysNeeded, devices, DevicesNeeded, s.Agreed ? string.Empty : ", " + OneUser);
         }
-
-        return true;
     }
 
     private bool NoteSwitchesLocked(PluginConfiguration config, DateTime now)

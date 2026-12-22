@@ -112,8 +112,10 @@ that Jellyfin handled a bug (a clean pass, `fixed`) turn a fix off only when one
 administrator, or when they came from two different users. Jellyfin takes both the role and the user from the sign-in's
 token (`CustomAuthenticationHandler.cs` 53-64 at v12.4), so a request can't fake them. The bug counts from anyone. With
 reports from one other user alone, the fix's *State* says what is still needed, and the check ends after 30 days with the
-fix on. What the server sees by itself needs nobody to agree. This isn't proof against someone with two accounts, or
-against one user adding made-up reports to another's real one.
+fix on. What the server sees by itself needs nobody to agree, but `app-script-cache`'s clean passes are the word of the user
+signed in at the request's address, since anyone can write that request. This isn't proof against someone with two
+accounts, against one user adding made-up reports to another's real one, or, for `app-script-cache`, against someone
+sharing a network address with another user's phone.
 
 Changes reach a device at its next page load, like a change of switches.
 
@@ -552,23 +554,24 @@ restart forgets them all, and then nothing is put back: a guess could undo a new
 in *Stepped in*, for the device whose copy undid it, and it records its checks itself.
 
 `app-script-cache` works there alone too (`Web/AppScriptCache.cs`, a third startup filter, ahead of Jellyfin's own
-handling; no section in `fixes.js`). While its switch is on (read on every request), a GET of a `.bundle.js` with a query is looked at:
-a path ending in `/web/main.<name>.bundle.js` (any base URL) with exactly `?<build hash>?deferred=true&ts=<digits>` is
-answered there with a 302 to `main.<name>.bundle.js?<build hash>?deferred=true` (relative, so the same folder behind
-any base URL or reverse proxy path) and `Cache-Control: no-store` on the redirect alone; nothing reaches Jellyfin for
-it. The target goes through Jellyfin untouched, so the script is served to the app exactly as to browsers. No cache
-header is added to it: it carries the build hash, but a plugin that rewrites jellyfin-web's files as they are served
-can change it under the same hash, and the web view keeps it anyway on Jellyfin's ETag and Last-Modified (fresh by
-their age, then a 304). Each redirect counts in *Stepped in* once an hour per device (every start of the app steps
-in), and it records its checks itself. *Stepped in* and clean passes count only from an address the Android app was
-signed in from lately, for that sign-in's device and app (`Web/AndroidSignIns.cs`: Jellyfin's session events, a
-session starting and its activity, with the address Jellyfin gave it; kept in memory, 7 days, 500 address and device
-pairs at most); of several devices signed in there, the one the user agent's model names, else the address as one
-"Android device" (an app signs in with the phone's name, often not its model). A bug counts from anywhere, for no
-device. The request's own address is worked out as Jellyfin's forwarded headers will give it further on (its options,
-on a copy of the request), so behind a reverse proxy Jellyfin knows it is the client's; with an `X-Forwarded-For`
-left over (a proxy Jellyfin doesn't know, whose address every request through it would share) there is none. After a
-server restart, an app's start counts from its next start (the app signs in just after the script request).
+handling; no section in `fixes.js`). While its switch is on (read on every request), a GET of a `.bundle.js` with a
+query is looked at: a path ending in `/web/main.<name>.bundle.js` (any base URL) with exactly `?<build
+hash>?deferred=true&ts=<digits>` is answered there with a 302 to `main.<name>.bundle.js?<build hash>?deferred=true`
+(relative, so the same folder behind any base URL or reverse proxy path) and `Cache-Control: no-store` on the redirect
+alone; nothing reaches Jellyfin for it. The target goes through Jellyfin untouched, so the script is served to the app
+exactly as to browsers. No cache header is added to it: it carries the build hash, but a plugin that rewrites
+jellyfin-web's files as they are served can change it under the same hash, and the web view keeps it anyway on
+Jellyfin's ETag and Last-Modified (fresh by their age, then a 304). Each redirect counts in *Stepped in* once an hour
+per device (every start of the app steps in), and it records its checks itself. *Stepped in* and clean passes count only
+from an address the Android app was signed in from lately, for that sign-in's device and app (`Web/AndroidSignIns.cs`:
+Jellyfin's session events, a session starting and its activity, with its user and the address Jellyfin gave it; kept in
+memory, 7 days, 500 address and device pairs at most); of several devices signed in there, the one the user agent's
+model names, else the address as one "Android device" (an app signs in with the phone's name, often not its model),
+whose clean passes aren't taken when the devices there are several users'. A bug counts from anywhere, for no device.
+The request's own address is worked out as Jellyfin's forwarded headers will give it further on (its options, on a copy
+of the request), so behind a reverse proxy Jellyfin knows it is the client's; with an `X-Forwarded-For` left over (a
+proxy Jellyfin doesn't know, whose address every request through it would share) there is none. After a server restart,
+an app's start counts from its next start (the app signs in just after the script request).
 
 `sessions-hardware` works there alone too (`Web/SessionsHardware.cs`, an MVC action filter, not a startup filter; no
 section in `fixes.js`), which an MVC convention puts on Jellyfin's `SessionController.GetSessions` (`GET /Sessions`)

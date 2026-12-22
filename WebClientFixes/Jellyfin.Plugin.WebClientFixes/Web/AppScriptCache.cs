@@ -1,9 +1,12 @@
 using System;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Common.Extensions;
+using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -38,7 +41,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// a request with ts brings the fix back for every device, and is redirected. A script request carries no sign-in, so a
 /// clean pass and Stepped in count only from an address the Android app was signed in from lately, for that sign-in's
 /// device (<see cref="AndroidSignIns"/>): an invented user agent from anywhere else can't retire the fix or name a
-/// device. A bug counts from anywhere, for no device in particular: it can only keep the fix on, or bring it back, and a
+/// device. The clean pass is that sign-in's user's word (<see cref="Reporter"/>), and isn't taken where the address
+/// stands for several users' devices. A bug counts from anywhere, for no device in particular: it can only keep the fix on, or bring it back, and a
 /// phone on mobile data starts from a new address each time. Stepped in counts a device once an hour: every start of
 /// the app steps in.
 /// </summary>
@@ -116,9 +120,11 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
         if (target is null)
         {
             if (IsFixedShape(path, query) && FixRetirement.ModeNow(FixId) == FixMode.Checking
-                && SignedIn(context) is { } clean)
+                && SignedIn(context) is { UserId: { } userId } clean)
             {
-                FixRetirement.Current?.Record(FixId, CheckResult.Clean, clean.DeviceId, clean.Device, "the Android app asked for jellyfin-web's main script without a new URL");
+                // Anyone can write this request, so it is the word of the user signed in there, not the server's.
+                var by = new Reporter(userId.ToString("N"), context.RequestServices.GetService<IUserManager>()?.GetUserById(userId)?.HasPermission(PermissionKind.IsAdministrator) == true);
+                FixRetirement.Current?.Report(FixId, CheckResult.Clean, clean.DeviceId, clean.Device, "the Android app asked for jellyfin-web's main script without a new URL", by);
             }
 
             return next(context);

@@ -660,6 +660,21 @@ adminOnly.OnStartup(new Version(12, 7, 0), pconf);
 SaysClean(adminOnly, "kid");
 Check("said: an administrator's word is for its own check: the next upgrade's asks again", S(adminOnly, "wake-audio").Mode == FixMode.Checking, S(adminOnly, "wake-audio").Mode.ToString());
 
+// Someone else's word is heard even when their pass isn't counted: a device counted within the hour (a shared browser),
+// or a new one past the most a check keeps track of.
+var shared = Said("shared");
+SaysClean(shared, "kid");
+Says(shared, "parent", "wake-audio", "clean", "a");
+Check("said: a second user on a device counted within the hour: heard, so watched", S(shared, "wake-audio") is { Mode: FixMode.Watching, Clean: 5 }, S(shared, "wake-audio").Mode.ToString());
+var full = Said("full");
+for (var i = 0; i < FixRetirement.MaxDevicesTracked; i++)
+{
+    Says(full, "kid", "wake-audio", "clean", "made-up-" + i);
+}
+
+Says(full, "admin", "wake-audio", "clean", "desk", admin: true);
+Check("said: an administrator past 32 made-up devices: heard, not counted", Shown(full, "wake-audio") is { Mode: "Checking", Clean: FixRetirement.MaxDevicesTracked, NeedsAgreement: false });
+
 var ranOut = Said("ran-out");
 SaysClean(ranOut, "kid");
 Says(ranOut, "kid", "native-subtitles", "fixed");
@@ -1772,7 +1787,7 @@ Check("0.17.1 app-script-cache: the device named from the web view's user agent 
 var siClock = new ManualClock();
 var siSessions = Fake<ISessionManager>.Of((_, _) => null);
 var signedUser = new Guid("5f3c1a6e-8b2d-4c71-9e0a-2d6b7c8e9f10");
-SessionInfo AppSession(string device, string address, string client = "Jellyfin for Android", bool user = true) => new(siSessions, NullLogger.Instance) { Id = device, UserId = user ? signedUser : Guid.Empty, DeviceId = device + "-id", DeviceName = device, Client = client, RemoteEndPoint = address };
+SessionInfo AppSession(string device, string address, string client = "Jellyfin for Android", bool user = true, Guid? by = null) => new(siSessions, NullLogger.Instance) { Id = device, UserId = user ? by ?? signedUser : Guid.Empty, DeviceId = device + "-id", DeviceName = device, Client = client, RemoteEndPoint = address };
 var signIns = new AndroidSignIns(siSessions, siClock);
 signIns.Note(AppSession("Desk", "10.1.0.1", client: "Jellyfin Web"));
 signIns.Note(AppSession("Living room", "10.1.0.1", client: "Android TV"));
@@ -1860,7 +1875,10 @@ var scSessionManager = Fake<ISessionManager>.Of((m, a) =>
 });
 var scSignIns = new AndroidSignIns(scSessionManager, scClock);
 await scSignIns.StartAsync(CancellationToken.None);
-void AppSignIn(string device, string address = "127.0.0.1", bool activity = false) => (activity ? scSessionActivity : scSessionStarted)?.Invoke(scSessionManager, new SessionEventArgs { SessionInfo = AppSession(device, address) });
+void AppSignIn(string device, string address = "127.0.0.1", bool activity = false, Guid? by = null) => (activity ? scSessionActivity : scSessionStarted)?.Invoke(scSessionManager, new SessionEventArgs { SessionInfo = AppSession(device, address, by: by) });
+var scAdmin = new JfUser("admin", "Provider", "Reset");
+scAdmin.SetPermission(PermissionKind.IsAdministrator, true);
+var scUsers = Fake<IUserManager>.Of((m, a) => m.Name == "GetUserById" && a![0] is Guid id && id == scAdmin.Id ? scAdmin : null);
 var scServed = new List<string>(); // what reached Jellyfin's own handling, method and URL
 var scArrived = new List<string>(); // and as what: its X-Forwarded-For, then the address it came from
 var (scApp, scBase) = await TestHost(
@@ -1870,6 +1888,7 @@ var (scApp, scBase) = await TestHost(
         services.AddSingleton(scLog);
         services.AddSingleton<TimeProvider>(scClock);
         services.AddSingleton(scSignIns);
+        services.AddSingleton(scUsers);
         // As Jellyfin with a known proxy (here the loopback, the test's own client): X-Forwarded-For names the client.
         services.Configure<ForwardedHeadersOptions>(o => o.ForwardedHeaders = ForwardedHeaders.XForwardedFor);
     },
@@ -1989,6 +2008,15 @@ using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = f
 
     scNow = scNow.AddDays(1);
     await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 6", StringComparison.Ordinal));
+    // The request carries no sign-in and its sender writes the rest, so it is the word of the user the app is signed in
+    // as there; of several devices' users, when the user agent names none, it is nobody's.
+    var scOneUser = S(scRetire, "app-script-cache");
+    AppSignIn("Pixel 11", by: Guid.NewGuid());
+    await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "K", StringComparison.Ordinal));
+    var scNobody = S(scRetire, "app-script-cache");
+    Check("said: app-script-cache: five clean passes from one user's phones, and one from nobody in particular: still checking", scOneUser is { Mode: FixMode.Checking, Clean: 5 } && scNobody is { Mode: FixMode.Checking, Clean: 5 }, $"{scOneUser.Mode} {scOneUser.Clean} {scNobody.Mode} {scNobody.Clean}");
+    AppSignIn("Pixel 12", "203.0.113.8", by: scAdmin.Id);
+    await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 12", StringComparison.Ordinal), forwardedFor: "203.0.113.8");
     var scWatched = S(scRetire, "app-script-cache").Mode == FixMode.Watching && scRetire.Modes(cfg).Watch.Contains("app-script-cache");
     var watchedClean = await Start("?" + ScHash + "?deferred=true");
     var cameBack = await Start(agent: PixelAgent.Replace("Pixel 8", "Pixel 5", StringComparison.Ordinal), forwardedFor: "198.51.100.9");

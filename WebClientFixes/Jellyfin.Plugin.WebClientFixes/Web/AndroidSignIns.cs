@@ -39,8 +39,8 @@ public sealed class AndroidSignIns : IHostedService
         _time = time ?? TimeProvider.System;
     }
 
-    /// <summary>The Android app's sign-in on <paramref name="DeviceId"/> from an address, seen there last at <paramref name="Seen"/> (UTC).</summary>
-    public sealed record SignIn(string DeviceId, string Device, string Client, DateTime Seen);
+    /// <summary>The Android app's sign-in on <paramref name="DeviceId"/> from an address, seen there last at <paramref name="Seen"/> (UTC); <paramref name="UserId"/> is whose it is, null when it stands for several users' devices.</summary>
+    public sealed record SignIn(string DeviceId, string Device, string Client, DateTime Seen, Guid? UserId);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -80,7 +80,7 @@ public sealed class AndroidSignIns : IHostedService
 
         var now = _time.GetUtcNow().UtcDateTime;
         var key = (session.RemoteEndPoint, session.DeviceId);
-        var signIn = new SignIn(session.DeviceId, string.IsNullOrEmpty(session.DeviceName) ? "an Android device" : session.DeviceName, session.Client, now);
+        var signIn = new SignIn(session.DeviceId, string.IsNullOrEmpty(session.DeviceName) ? "an Android device" : session.DeviceName, session.Client, now, session.UserId);
         lock (_lock)
         {
             // The one seen longest ago is a stale one while there are any (Find passes them over anyway).
@@ -117,7 +117,7 @@ public sealed class AndroidSignIns : IHostedService
         {
             0 => null,
             1 => here[0],
-            _ => new SignIn("android@" + address, "an Android device", here[0].Client, here.Max(s => s.Seen))
+            _ => new SignIn("android@" + address, "an Android device", here[0].Client, here.Max(s => s.Seen), here.All(s => s.UserId == here[0].UserId) ? here[0].UserId : null)
         };
     }
 
