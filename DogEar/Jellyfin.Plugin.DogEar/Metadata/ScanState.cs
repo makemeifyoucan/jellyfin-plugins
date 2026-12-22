@@ -114,6 +114,29 @@ public sealed class ScanState : IDisposable
         }
     }
 
+    /// <summary>
+    /// Whether the chapters Jellyfin has for the file are those that equalled its side-car when a version before 0.10.0.0
+    /// may have imported them: DogEar's import or the file's own, nobody can tell.
+    /// </summary>
+    public bool ChaptersLikeSidecar(Guid fileId, IReadOnlyList<ChapterInfo> stored)
+    {
+        lock (_lock)
+        {
+            return _data.LikeSidecar.TryGetValue(fileId, out var s) && s == Signature(stored);
+        }
+    }
+
+    public void MarkChaptersLikeSidecar(Guid fileId, IReadOnlyList<ChapterInfo> stored)
+    {
+        lock (_lock)
+        {
+            _data.LikeSidecar[fileId] = Signature(stored);
+            MarkDirty();
+        }
+    }
+
+    public static bool SameChapters(IReadOnlyList<ChapterInfo> a, IReadOnlyList<ChapterInfo> b) => Signature(a) == Signature(b);
+
     private static string Signature(IReadOnlyList<ChapterInfo> chapters) =>
         string.Join('\n', chapters.Select(c => c.StartPositionTicks.ToString(CultureInfo.InvariantCulture) + " " + c.Name));
 
@@ -131,7 +154,7 @@ public sealed class ScanState : IDisposable
                 removed += _data.Tried.Remove(key) ? 1 : 0;
             }
 
-            foreach (var byFile in new[] { _data.Chapters, _data.Imported })
+            foreach (var byFile in new[] { _data.Chapters, _data.Imported, _data.LikeSidecar })
             {
                 foreach (var id in byFile.Keys.Where(id => !fileIds.Contains(id)).ToList())
                 {
@@ -176,6 +199,7 @@ public sealed class ScanState : IDisposable
         data.Tried = new Dictionary<string, DateTime>(data.Tried ?? new(), StringComparer.Ordinal);
         data.Chapters ??= new();
         data.Imported ??= new();
+        data.LikeSidecar ??= new();
         return data;
     }
 
@@ -187,5 +211,8 @@ public sealed class ScanState : IDisposable
 
         // The chapters DogEar last saved into Jellyfin for a file, as starts and names (ChaptersImported).
         public Dictionary<Guid, string> Imported { get; set; } = new();
+
+        // The chapters likely imported before Imported was kept, in the same form (ChaptersLikeSidecar).
+        public Dictionary<Guid, string> LikeSidecar { get; set; } = new();
     }
 }

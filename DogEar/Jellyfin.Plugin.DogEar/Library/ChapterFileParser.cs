@@ -33,8 +33,9 @@ public static partial class ChapterFileParser
     [GeneratedRegex(@"^\s*FILE\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CueFileRegex();
 
-    // 00:00:00.000 Title | 0:00:00 Title | CHAPTER01=00:00:00.000 + CHAPTER01NAME=Title (OGM style)
-    [GeneratedRegex(@"^\s*(?:(?<h>[0-9]{1,3}):)?(?<m>[0-9]{1,2}):(?<s>[0-9]{1,2})(?:[.,](?<ms>[0-9]{1,3}))?\s*[-–—:]?\s*(?<t>.*)$", RegexOptions.CultureInvariant)]
+    // 00:00:00.000 Title | 0:00:00 Title | 104:45 Title (minutes past 99 that don't roll over into hours; 1000:00:00, with
+    // a part more, isn't a time) | CHAPTER01=00:00:00.000 + CHAPTER01NAME=Title (OGM style)
+    [GeneratedRegex(@"^\s*(?:(?:(?<h>[0-9]{1,3}):)?(?<m>[0-9]{1,2}):(?<s>[0-9]{1,2})|(?<m>[0-9]{3,6}):(?<s>[0-9]{1,2})(?!:?[0-9]))(?:[.,](?<ms>[0-9]{1,3}))?\s*[-–—:]?\s*(?<t>.*)$", RegexOptions.CultureInvariant)]
     private static partial Regex TimestampLineRegex();
 
     [GeneratedRegex(@"^\s*CHAPTER(?<n>[0-9]{1,6})\s*=\s*(?<h>[0-9]{1,3}):(?<m>[0-9]{2}):(?<s>[0-9]{2})(?:[.,](?<ms>[0-9]{1,3}))?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

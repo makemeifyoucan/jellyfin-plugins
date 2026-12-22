@@ -26,7 +26,7 @@ The repository's `CLAUDE.md` applies in full. This file adds Web Client Fixes' o
 - **Its ledger entry** (root *The bug ledger*): `chosen` while the fix is under way; a `web-<slug>` entry is folded
   into `fix-<id>`.
 
-The changelog line gives the script's size as devices get it (stripped by the build, `Strip="true"` in the csproj, then
+The changelog line gives the script's size as devices get it (stripped by the build, then
 Brotli), to the nearest KB: the server tests print it on every build.
 
 ## Web Client Fixes' code
