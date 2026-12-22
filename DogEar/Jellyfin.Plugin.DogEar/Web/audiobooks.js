@@ -1032,6 +1032,7 @@
             }
             var queued = queuedAfter(info && info.nextItem);
             if (!nextHere(info)) {
+                fileEnded = false;
                 onStopped(queued);
             } else {
                 state.creditsRest = null; // Jellyfin goes on to another item here: the book no longer rests at its credits
@@ -1217,7 +1218,11 @@
     // VBR file's real length can fall a minute or more short of it. The player tells a stream cut short (a transcode
     // stopped, the server restarting) from the end of the file, as the server does (PlaybackMonitor.LastFileEndTicks):
     // that one ends nothing.
+    // fileEnded: jellyfin-web goes on to its queue's next entry with a nextTrack of its own (hookPlayer), until then.
+    var fileEnded = false;
+
     function onFileEnded(info) {
+        fileEnded = true;
         var d = state.detail, i = fileIndexOf(normId(info.itemId)), f = d && d.Files[i];
         state.endedBook = null;
         if (!f || !info.full) {
@@ -1233,6 +1238,7 @@
     }
     onPlayer('playing', function () {
         state.endedBook = null; // playing again: the stop after that end has gone by, even one never heard
+        fileEnded = false;
     });
 
     // A seek landed (hub.seeked): the element's own in direct play, a transcode's new stream from there. From the moment
@@ -3099,6 +3105,14 @@
                     }
                     return orig.apply(pm, args);
                 };
+                // jellyfin-web's own, at a file's end (onPlaybackStopped, `playbackmanager.js:3599` at 12.4), isn't the
+                // listener's Next: with a start of DogEar's on its way it went on a chapter from there, one too far. Once
+                // that start's play is sent nothing is played for it (it would replace the start's file); before, or with
+                // no start, the queue goes on.
+                if (next && fileEnded) {
+                    fileEnded = false;
+                    return planPending() && state.planned.file ? undefined : pass();
+                }
                 if (audioEl() || remoteOn() || planPending()) {
                     if (chapterNavActive()) {
                         return move();

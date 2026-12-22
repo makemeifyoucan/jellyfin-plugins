@@ -9602,16 +9602,17 @@ run(async () => {
         w.close();
     }
     {
-        // Round 7: as above, but the old file ends meanwhile and jellyfin-web's queue goes on to the book's next file:
-        // that isn't the start's either, so it is still sent again.
-        const { w, doc, hub, pm } = await setup('#/home', { __play: placedPlay });
+        // Round 7: as above, but the old file ends before the server answers and jellyfin-web's queue goes on to the
+        // book's next file: that isn't the start's either, so it is still sent again. (Once the start's play is sent, that
+        // end plays nothing: Wave 3's nextTrack checks.)
+        const { w, doc, hub, pm } = await setup('#/home', { __play: (plan, q) => wait(1500).then(() => placedPlay(plan, q)) });
         const a = await addAudio(w, multiFiles[1].ItemId, 290);
         await wait(1300);
         await openQueue(w);
         pm.hold('items');
         doc.querySelector('.abp-player [data-chapter="0"]').click();
-        await waitFor(() => pm.held('items') === 1, 2000);
         await playToEnd(w, a);
+        await waitFor(() => pm.held('items') === 1, 3000);
         await wait(1000);
         const moved = !!hub.item() && hub.item().Id === multiFiles[2].ItemId;
         pm.unhold('items'); // the start sent again goes on
@@ -12796,6 +12797,62 @@ run(async () => {
         await wait(1500);
         check('listened up to here while another book\'s start is on its way: posted, and that book plays', posted(t.calls, 'Audiobooks/Books/book1/Position').length === 1
             && t.hub.item() && t.hub.item().Id === B1, t.hub.item() && t.hub.item().Id);
+        t.w.close();
+    }
+
+    // ---------------- Next in a file's last second, in a book with chapters inside several files
+    // (dogear-next-at-file-end-skips-chapter): the file ends while the start is on its way, and jellyfin-web's own
+    // nextTrack, going on through its queue, was taken as a second Next
+    const twoFiles = Object.assign({}, multi, { HasEmbeddedChapters: true, Chapters: [0, 1, 2].flatMap(f => [0, 1].map(c => ({ Index: f * 2 + c, Title: `Chapter ${f * 2 + c + 1}`,
+        FileIndex: f, ItemId: MULTI_IDS[f], StartTicks: c * 2 * MIN, BookStartTicks: f * 5 * MIN + c * 2 * MIN, DurationTicks: c ? 3 * MIN : 2 * MIN }))) });
+    const nextAtEnd = async delay => {
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': twoFiles, __play: (plan, q) => wait(delay).then(() => {
+            const c = twoFiles.Chapters[+q.chapterIndex];
+            return Object.assign(plan, { StartIndex: c.FileIndex, StartPositionTicks: c.StartTicks });
+        }) });
+        t.a = await addAudio(t.w, B1, 5 * 60 - 1);
+        await wait(1300);
+        t.pm.nextTrack();
+        await wait(100);
+        return t;
+    };
+    const askedFor = t => posted(t.calls, 'Audiobooks/Books/book2/Play').map(c => c.query.chapterIndex).join();
+    {
+        const t = await nextAtEnd(1500);
+        await playToEnd(t.w, t.a, 5 * 60);
+        await wait(2500);
+        check('Next in a file\'s last second, the file ending before the server answers: the chapter asked for plays, none skipped',
+            askedFor(t) === '2' && t.hub.item() && t.hub.item().Id === B2 && t.hub.position() < 30 * TICKS, { asked: askedFor(t), item: t.hub.item() && t.hub.item().Id, at: t.hub.position() / TICKS });
+        t.w.close();
+    }
+    {
+        // The listener's own second Next, after the file's end, still moves on.
+        const t = await nextAtEnd(1500);
+        await playToEnd(t.w, t.a, 5 * 60);
+        t.pm.nextTrack();
+        await wait(2500);
+        check('...a second Next by the listener after that end still goes on a chapter', askedFor(t) === '2,3', askedFor(t));
+        t.w.close();
+    }
+
+    for (const [embedded, ms] of [[true, 100], [true, 400], [false, 400]]) {
+        // A start elsewhere in the book (a bookmark, in part 3) whose play is on its way as the file ends: it plays there
+        // (jellyfin-web's next file, asked after it, replaced it).
+        const book = embedded ? twoFiles : multi;
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, book, { Bookmarks: [{ Id: 'b1', FileIndex: 2, PositionTicks: MIN, BookPositionTicks: 11 * MIN, Note: 'here' }] }),
+            __pm: { delay: 300 }, __play: (plan, q) => Object.assign(plan, +q.bookPositionTicks === 11 * MIN ? { StartIndex: 2, StartPositionTicks: MIN } : { StartIndex: 1 }) });
+        const a = await addAudio(t.w, B1, 5 * 60 - 1);
+        await wait(3000);
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        t.doc.querySelector('.abp-browser [data-book="book2"] .cardText-first').click();
+        await wait(300);
+        t.doc.querySelector('.abp-book [data-bm]').click();
+        await wait(ms);
+        await playToEnd(t.w, a, 5 * 60);
+        await wait(5000);
+        check(`a bookmark in part 3 picked ${ms} ms before part 1 ends (${embedded ? 'chapters inside the files' : 'a chapter a file'}): it plays from there`,
+            t.hub.item() && t.hub.item().Id === B3 && Math.round(t.hub.position() / TICKS) === 60, { item: t.hub.item() && t.hub.item().Id, at: t.hub.position() / TICKS, plays: posted(t.calls, 'Audiobooks/Books/book2/Play').length });
         t.w.close();
     }
 
