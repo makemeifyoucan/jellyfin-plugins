@@ -3901,6 +3901,7 @@ run(async () => {
             !/Current/.test(box.querySelector('[data-format="aac"]').textContent));
         check('combine: three formats with what they mean', box.querySelectorAll('[data-format]').length === 3 && /smallest files/.test(box.querySelector('[data-format="opus"]').textContent) &&
             /chapter tags/.test(mp3().textContent));
+        check('combine: says which files are joined without re-encoding', /Files that are all in that format, with the same settings, are joined without re-encoding\./.test(box.textContent), box.textContent);
         await choose(box, 'data-one', 'false');
         check('combine: keeping the files drops the default format', checkedOf(box, 'data-format').length === 0 && combineButton(box).disabled && combineButton(box).textContent === 'Pick a format');
         check('combine: files already in a format can\'t be converted to it', mp3().disabled && !box.querySelector('[data-format="opus"]').disabled);

@@ -27,7 +27,9 @@ public sealed partial class M4bCombiner
     // The earlier migrations of the same files that this one replaces go with it (Replaced), saved in the same write:
     // an undo, by the job or at the next start, puts them back (ForgetMigration). <paramref name="id"/> is on the job's
     // record before this: an undo forgets that migration only, never an earlier one with the same new files.
-    private void RecordMigration(Book book, IReadOnlyList<string> newPaths, Guid id)
+    // <paramref name="startOf"/> says where each old file starts in the new ones: by the book's lengths or the measured
+    // ones (MeasuredFiles).
+    private void RecordMigration(Book book, IReadOnlyList<string> newPaths, Guid id, Func<int, long> startOf)
     {
         var m = new PendingMigration
         {
@@ -37,7 +39,7 @@ public sealed partial class M4bCombiner
             OldBookId = book.Id,
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
             OldKeys = book.FileKeys(),
-            OldStarts = Enumerable.Range(0, book.Files.Count).Select(book.StartOf).ToList()
+            OldStarts = Enumerable.Range(0, book.Files.Count).Select(startOf).ToList()
         };
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
@@ -47,7 +49,7 @@ public sealed partial class M4bCombiner
             var rp = _books.GetResume(book, user);
             if (rp.IsStarted || rp.IsFinished)
             {
-                m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = rp.BookPositionTicks, Finished = rp.IsFinished, LastActivityUtc = rp.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
+                m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = startOf(rp.FileIndex) + rp.PositionTicks, Finished = rp.IsFinished, LastActivityUtc = rp.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
             }
 
             if (_books.IsFavoriteToRecord(user, book, ref indexOnly))
@@ -57,7 +59,7 @@ public sealed partial class M4bCombiner
 
             foreach (var b in _store.GetBookmarks(user.Id, book.Id))
             {
-                m.Bookmarks.Add(new PendingBookmark { UserId = user.Id, BookPositionTicks = book.StartOf(b.FileIndex) + b.PositionTicks, Note = b.Note, CreatedUtc = b.CreatedUtc, Id = b.Id });
+                m.Bookmarks.Add(new PendingBookmark { UserId = user.Id, BookPositionTicks = startOf(b.FileIndex) + b.PositionTicks, Note = b.Note, CreatedUtc = b.CreatedUtc, Id = b.Id });
             }
 
             // Jellyfin's played marks, for files converted each on their own: each is a new item with none, so

@@ -7671,7 +7671,7 @@
                     return choiceRow('data-format', f.id, format === f.id, f.name, f.text, allIn(f.id) ? 'Current' : '', !usable(f.id));
                 }).join('') + '</div>';
             var f = formatOf(format);
-            html += '<p class="fieldDescription">' + (oneFile ? 'Files all in that format already are joined without re-encoding. ' : '') +
+            html += '<p class="fieldDescription">' + (oneFile ? 'Files that are all in that format, with the same settings, are joined without re-encoding. ' : '') +
                 (many ? 'The originals are kept in a hidden folder until you delete them, and everyone\'s progress, bookmarks, speed and voice boost move to the new ' + (oneFile ? 'file.' : 'files.')
                     : 'The original is kept in a hidden folder until you delete it, and everyone\'s progress, bookmarks, speed and voice boost move to the new file.') + '</p>' +
                 '<button type="button" class="raised button-submit block emby-button" data-act="combine"' + (f ? '' : ' disabled') + '>' +
