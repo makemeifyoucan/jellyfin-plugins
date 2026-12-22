@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.ServerControlInterface.Logs;
+using MediaBrowser.Model.Tasks;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Health;
 
@@ -63,6 +64,30 @@ public static partial class HealthRules
                 return disk;
             })
             .OrderByDescending(d => d.Level).ThenBy(d => d.TotalBytes > 0 ? (double)d.FreeBytes / d.TotalBytes : 1).ToList();
+    }
+
+    /// <summary>
+    /// The tasks whose last run failed, the latest first, each with when it began to fail, so its alert is the same one
+    /// until the task succeeds. Jellyfin keeps only a task's last run, so <paramref name="failingSince"/> (by the task's
+    /// id, brought up to date here) remembers it from one run to the next. A cancelled or aborted run ends no run of failures.
+    /// </summary>
+    public static List<TaskFailure> FailedTasks(IEnumerable<(string Id, string Name, TaskResult? Last)> tasks, Dictionary<string, DateTime> failingSince)
+    {
+        var failed = new List<TaskFailure>();
+        foreach (var (id, name, last) in tasks)
+        {
+            if (last?.Status == TaskCompletionStatus.Completed)
+            {
+                failingSince.Remove(id);
+            }
+            else if (last?.Status == TaskCompletionStatus.Failed)
+            {
+                failingSince.TryAdd(id, last.EndTimeUtc);
+                failed.Add(new TaskFailure { Name = name, EndUtc = last.EndTimeUtc, FailingSinceUtc = failingSince[id], Error = last.ErrorMessage });
+            }
+        }
+
+        return failed.OrderByDescending(t => t.EndUtc).ToList();
     }
 
     // An exception that wraps an error code names it after its type: "SqliteException (0x80004005): SQLite Error 5…",
