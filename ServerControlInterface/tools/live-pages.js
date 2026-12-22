@@ -123,7 +123,7 @@ function getPage(headers, where = '/web/') {
         check(`script: Brotli, ${script.raw.length} bytes sent for ${Buffer.byteLength(script.page)}, cached for a year`, script.status === 200
             && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || '')
             && /Accept-Encoding/i.test(script.headers.vary || ''), `${script.status} ${script.headers['content-encoding']} ${script.headers['cache-control']} ${script.headers.vary}`);
-        // Stripped by the build (tools/strip.js, as sci.js is marked Strip="true") and compressed once by the plugin
+        // Stripped by the build (tools/strip.js) and compressed once by the plugin
         // (PageScript), not by Jellyfin: what tools/strip.js makes of the source, the same in gzip.
         const source = fs.readFileSync(path.join(__dirname, '../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
         const expected = strip(withoutBom(source));

@@ -1,0 +1,220 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Events;
+using MediaBrowser.Controller.Events.Updates;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Backups;
+
+/// <summary>
+/// Copies Jellyfin's settings: before each plugin install, as Jellyfin begins to stop, once a day
+/// (<see cref="SettingsBackupTask"/>) and when an administrator asks. An automatic copy that would hold the same as the
+/// newest one isn't made. A copy that fails holds up neither an install nor a stop.
+/// </summary>
+public sealed class SettingsBackupService : IHostedService, IEventConsumer<PluginInstallingEventArgs>, IDisposable
+{
+    private readonly IServerApplicationPaths _paths;
+    private readonly IServerApplicationHost _host;
+    private readonly IPluginManager _plugins;
+    private readonly IHostApplicationLifetime _lifetime;
+    private readonly ILogger<SettingsBackupService> _logger;
+    private readonly SettingsBackupStore _store;
+    private readonly SemaphoreSlim _turn = new(1, 1); // one copy at a time: each is compared with the one before
+    private Task _stopCopy = Task.CompletedTask;
+
+    public SettingsBackupService(IServerApplicationPaths paths, IServerApplicationHost host, IPluginManager plugins, IHostApplicationLifetime lifetime, ILogger<SettingsBackupService> logger)
+    {
+        _paths = paths;
+        _host = host;
+        _plugins = plugins;
+        _lifetime = lifetime;
+        _logger = logger;
+        _store = new SettingsBackupStore(FolderIn(paths), logger);
+    }
+
+    /// <summary>Gets or sets how long a stop gives its copy: Docker kills a container 10 seconds after asking it to stop. Set by tests alone.</summary>
+    public TimeSpan StopWait { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Gets or sets how long a plugin install waits for its copy. Set by tests alone.</summary>
+    public TimeSpan InstallWait { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Gets or sets how long a copy asked for by hand, or the daily one, can take: then it fails, and says so. Set by tests alone.</summary>
+    public TimeSpan AskedWait { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// Where the copies are. Not beside the plugin's other files: Jellyfin 12.4 can delete plugins/configurations as it
+    /// starts (it takes it for an old version of a plugin when the data folder's path has an underscore: jellyfin #17699).
+    /// </summary>
+    public static string FolderIn(IServerApplicationPaths paths) => Path.Combine(paths.DataPath, "ServerControlInterface", "settings-backups");
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        // Begun with the stop, and waited for in StopAsync: waiting here would hold back everything else that hears of the
+        // stop (Jellyfin's word to its clients, RestartService's note of when it was).
+        _lifetime.ApplicationStopping.Register(() => _stopCopy = TryAsync(SettingsBackupManifest.Stop, null));
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => _stopCopy;
+
+    public void Dispose() => _turn.Dispose();
+
+    /// <summary>
+    /// Before a plugin version is installed, whoever asked: Jellyfin's installer waits for this before it downloads it
+    /// (12.4's InstallationManager.cs:322).
+    /// </summary>
+    public Task OnEvent(PluginInstallingEventArgs eventArgs)
+        => TryAsync(SettingsBackupManifest.Install, eventArgs.Argument.Name + " " + eventArgs.Argument.Version);
+
+    /// <summary>
+    /// Copies the settings now. Returns whether it made a copy: an automatic one that would hold the same as the newest
+    /// isn't made, and none is where another copy of the plugin runs (see the remarks on <see cref="Plugin"/>): that one
+    /// makes them. Throws when it can't, or not in time.
+    /// </summary>
+    /// <param name="kind">Why (<see cref="SettingsBackupManifest.Kind"/>).</param>
+    /// <param name="what">What is about to be installed, or null.</param>
+    /// <param name="by">Who asked, or null.</param>
+    /// <param name="cancellationToken">Gives up the copy.</param>
+    public async Task<bool> MakeAsync(string kind, string? what, string? by, CancellationToken cancellationToken)
+    {
+        if (Plugin.StandsAside)
+        {
+            return false;
+        }
+
+        var wait = kind switch
+        {
+            SettingsBackupManifest.Install => InstallWait,
+            SettingsBackupManifest.Stop => StopWait,
+            _ => AskedWait
+        };
+        using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
+        {
+            // On a thread of its own, which a file on a drive that doesn't answer can hold for good.
+            return await Task.Run(() => CopyAsync(kind, what, by, giveUp.Token), CancellationToken.None).WaitAsync(wait, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            giveUp.Cancel(); // late, it isn't made: it would hold the settings as they are after what it was made before
+        }
+    }
+
+    private async Task<bool> CopyAsync(string kind, string? what, string? by, CancellationToken cancellationToken)
+    {
+        await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var (files, leftOut) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
+            if (files.Count == 0)
+            {
+                throw new InvalidOperationException("No settings file was found in " + _paths.ConfigurationDirectoryPath);
+            }
+
+            var manifest = new SettingsBackupManifest
+            {
+                CreatedUtc = DateTime.UtcNow,
+                Kind = kind,
+                What = what,
+                By = by,
+                ServerVersion = _host.ApplicationVersionString,
+                Plugins = Running(),
+                Files = SettingsBackupStore.Describe(files),
+                LeftOut = leftOut
+            };
+            if (kind != SettingsBackupManifest.Hand && _store.List().FirstOrDefault() is { } newest && _store.Read(newest) is { } last && SettingsParts.Same(last, manifest))
+            {
+                return false;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var made = _store.Write(manifest, files);
+            _logger.LogInformation("Server Control Interface: copied the settings ({Count} files) to {File}", files.Count, made);
+            _store.Prune();
+            return true;
+        }
+        finally
+        {
+            _turn.Release();
+        }
+    }
+
+    /// <summary>
+    /// The copies, each with what changed since the one before it that can be read. A file that one left out is compared
+    /// with the last copy that has it: a plugin whose file was cut short has its defaults in the next.
+    /// </summary>
+    public SettingsBackupsReport Report()
+    {
+        var report = new SettingsBackupsReport { Folder = _store.Folder };
+        SettingsBackupManifest? before = null;
+        foreach (var entry in Enumerable.Reverse(_store.List()))
+        {
+            var line = new SettingsBackupLine { Id = entry.Id, CreatedUtc = entry.CreatedUtc, Kind = entry.Kind };
+            if (_store.Read(entry) is { } manifest)
+            {
+                line.What = manifest.What;
+                line.By = manifest.By;
+                line.ServerVersion = manifest.ServerVersion;
+                line.LeftOut = manifest.LeftOut;
+                if (before is not null)
+                {
+                    line.Changed = SettingsParts.Changed(before, manifest);
+                    line.Versions = SettingsParts.Versions(before, manifest);
+                }
+
+                before = SettingsParts.Known(before, manifest);
+            }
+            else if (!File.Exists(entry.File))
+            {
+                continue; // deleted meanwhile, not damaged
+            }
+
+            report.Copies.Add(line);
+        }
+
+        report.Copies.Reverse();
+        return report;
+    }
+
+    /// <summary>A copy's zip, or null when there is none with this id.</summary>
+    public string? FileOf(string id) => _store.Find(id)?.File;
+
+    /// <summary>Deletes a copy; false when there is none with this id.</summary>
+    public bool Delete(string id)
+    {
+        if (_store.Find(id) is not { } entry)
+        {
+            return false;
+        }
+
+        _store.Delete(entry);
+        return true;
+    }
+
+    // For what must go on without it: a failure is only logged.
+    private async Task TryAsync(string kind, string? what)
+    {
+        try
+        {
+            await MakeAsync(kind, what, null, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Server Control Interface: couldn't copy the settings ({Kind})", kind);
+        }
+    }
+
+    // The plugins Jellyfin runs, or null while its list keeps changing (an install).
+    private List<SettingsBackupPlugin>? Running()
+        => Plugin.Installed(_plugins)?
+            .Where(p => p.Instance is not null)
+            .Select(p => new SettingsBackupPlugin { Id = p.Id, Name = p.Name, Version = p.Version.ToString(), File = p.Instance!.GetPluginInfo().ConfigurationFileName }) // checked just above
+            .ToList();
+}

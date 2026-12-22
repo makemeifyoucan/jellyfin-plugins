@@ -11,6 +11,7 @@ using System.Net;
 using System.Reflection;
 using System.Runtime.Loader;
 using Jellyfin.Plugin.ServerControlInterface;
+using Jellyfin.Plugin.ServerControlInterface.Backups;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
 using Jellyfin.Plugin.ServerControlInterface.Web;
 using MediaBrowser.Common.Configuration;
@@ -146,14 +147,18 @@ static class TwoCopies
         check("copies: both read the settings file (countdown 9 minutes), neither through Jellyfin's serializer; the file as it was",
             CountdownIn(copyA) == 9 && CountdownIn(copyB) == 9 && jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved, CountdownIn(copyA) + "/" + CountdownIn(copyB));
         check("copies: only the copy that acts offers its pages (the dashboard lists every copy's)",
-            ((IHasWebPages)pluginA).GetPages().Count() == 5 && !((IHasWebPages)pluginB).GetPages().Any(), null);
+            ((IHasWebPages)pluginA).GetPages().Count() == 6 && !((IHasWebPages)pluginB).GetPages().Any(), null);
         var pages = string.Join(" | ", ((IHasWebPages)pluginA).GetPages().Select(p => $"{p.Name}, {p.DisplayName}, {p.EmbeddedResourcePath}, {p.EnableInMainMenu}, {p.MenuSection}, {p.MenuIcon}"));
         check("copies: the pages, each in the dashboard's Server menu with its icon",
             pages == "Server Control Interface, Server Control Interface, Jellyfin.Plugin.ServerControlInterface.Configuration.configPage.html, True, server, settings_power"
                 + " | ServerControlSessions, Sessions, Jellyfin.Plugin.ServerControlInterface.Configuration.sessionsPage.html, True, server, cast_connected"
                 + " | ServerControlHealth, Server health, Jellyfin.Plugin.ServerControlInterface.Configuration.healthPage.html, True, server, monitor_heart"
                 + " | ServerControlLog, Server log, Jellyfin.Plugin.ServerControlInterface.Configuration.logPage.html, True, server, receipt_long"
-                + " | ServerControlUpdates, Updates, Jellyfin.Plugin.ServerControlInterface.Configuration.updatesPage.html, True, server, system_update_alt", pages);
+                + " | ServerControlUpdates, Updates, Jellyfin.Plugin.ServerControlInterface.Configuration.updatesPage.html, True, server, system_update_alt"
+                + " | ServerControlBackups, Settings backups, Jellyfin.Plugin.ServerControlInterface.Configuration.backupsPage.html, True, server, settings_backup_restore", pages);
+        var beneath = ((IHasWebPages)pluginA).GetPages().Count(p => p.Name.StartsWith("ServerControl", StringComparison.Ordinal));
+        check("copies: the page script knows how many of them go beneath Dashboard (sci.js, MENU_PAGES)",
+            System.Text.Encoding.UTF8.GetString(PageScript.Get()!.Plain).Contains($"var MENU_PAGES = {beneath};", StringComparison.Ordinal), beneath.ToString());
 
         // Once the acting copy is uninstalled while the server runs, the other answers Jellyfin's settings API: it saves
         // new settings with its own serializer, which the file then has.
@@ -187,11 +192,14 @@ static class TwoCopies
         await both.DisposeAsync();
         check("copies: the acting copy's restart service ran (this start in the history, the stop noted)",
             File.Exists(Path.Combine(history, "history.json")) && File.Exists(Path.Combine(history, "stopping.json")), string.Join(",", Directory.Exists(history) ? Directory.GetFiles(history).Select(Path.GetFileName) : Array.Empty<string?>()));
+        var settingsCopies = SettingsBackupService.FolderIn(PathsIn(copiesDir));
+        check("copies: the acting copy's settings backup ran (one copy, as the server stopped)", Directory.Exists(settingsCopies) && Directory.GetFiles(settingsCopies).Length == 1, Files(copiesDir));
 
         // The copy that stands aside alone in a server (its own folders), with maintenance mode on in its file: nothing it
         // does shows, and it writes nothing.
         var asideDir = NewDir();
         StateFile(asideDir, "maintenance.json", "{\"on\":true,\"message\":\"Back soon\",\"mode\":\"now\",\"by\":\"admin\"}");
+        SettingsIn(asideDir); // for the settings backup to copy, did it act
         var before = Files(asideDir);
         var (aside, asideBase) = await Host(Web(), PathsIn(asideDir), manager, [copyB]);
         check("copies: standing aside, the page goes out as Jellyfin's", await http.GetStringAsync(asideBase + "/web/index.html") == Page, null);
@@ -201,7 +209,7 @@ static class TwoCopies
         check("copies: standing aside, its maintenance gate lets requests by", asideGate.StatusCode == HttpStatusCode.NotFound && !asideGate.Headers.Contains("X-Sci-Maintenance"), asideGate.StatusCode.ToString());
         await aside.StopAsync(); // a copy standing aside starts no timer: nothing to wait for
         await aside.DisposeAsync();
-        check("copies: standing aside, its services write nothing (no history, no stop noted, maintenance as it was)", Files(asideDir) == before, Files(asideDir));
+        check("copies: standing aside, its services write nothing (no history, no stop noted, no settings copied, maintenance as it was)", Files(asideDir) == before, Files(asideDir));
 
         // A copy that couldn't tell at start (Jellyfin hadn't given the running copy its instance yet) starts its timers, and
         // stands aside from their first tick once it can tell: no history, no stop noted.
@@ -211,12 +219,14 @@ static class TwoCopies
         var managerD = Manager(() => runningD);
         var linesD = new List<string>();
         var pluginD = NewPlugin(copyD, PathsIn(lateDir), new JellyfinXmlSerializer(), managerD, linesD);
+        SettingsIn(lateDir);
+        var lateBefore = Files(lateDir);
         var (late, _) = await Host(Web(), PathsIn(lateDir), managerD, [copyD]);
         runningD = pluginA; // another copy, known from now on
         await Task.Delay(1300); // past the restart service's first tick
         await late.StopAsync();
         await late.DisposeAsync();
-        check("copies: a copy that learns only after starting that it stands aside writes nothing from then on", Files(lateDir).Length == 0, Files(lateDir));
+        check("copies: a copy that learns only after starting that it stands aside writes nothing from then on", Files(lateDir) == lateBefore, Files(lateDir));
         check("copies: a copy missing from Jellyfin's plugin list names its assembly's version",
             linesD.Count(l => l.Contains("stands aside", StringComparison.Ordinal)) == 1 && linesD.Any(l => l.StartsWith("Warning: Server Control Interface " + pluginD.Version + " stands aside", StringComparison.Ordinal)),
             string.Join(" | ", linesD));
@@ -393,8 +403,11 @@ static class TwoCopies
         return running;
     }
 
-    internal static IApplicationPaths PathsIn(string root) => Fake<IApplicationPaths>.Of((m, _) => m.Name switch
+    internal static IServerApplicationPaths PathsIn(string root) => Fake<IServerApplicationPaths>.Of((m, _) => m.Name switch
     {
+        "get_DefaultUserViewsPath" => Path.Combine(root, "root", "default"),
+        "get_DataPath" => Path.Combine(root, "data"),
+        "get_ConfigurationDirectoryPath" => Path.Combine(root, "config"),
         "get_PluginsPath" => Path.Combine(root, "plugins"),
         "get_PluginConfigurationsPath" => Path.Combine(root, "plugins", "configurations"),
         "get_LogDirectoryPath" => Path.Combine(root, "log"),
@@ -461,7 +474,7 @@ static class TwoCopies
     // folder as Jellyfin does (its response compression, /web/ as index.html, no-cache). What `outside` registers goes in
     // ahead of the copies, what `inside` registers after them: a startup filter registered first wraps the ones after it.
     // IndexPage and MaintenanceGate use it too.
-    internal static async Task<(WebApplication App, string Url)> Host(string web, IApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null,
+    internal static async Task<(WebApplication App, string Url)> Host(string web, IServerApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null,
         Action<IServiceCollection>? inside = null)
     {
         var server = Fake<IServerApplicationHost>.Of((m, _) => m.Name switch
@@ -476,6 +489,7 @@ static class TwoCopies
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         var services = builder.Services;
         services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
+        services.AddSingleton<IApplicationPaths>(paths);
         services.AddSingleton(paths);
         services.AddSingleton(manager);
         services.AddSingleton(server);

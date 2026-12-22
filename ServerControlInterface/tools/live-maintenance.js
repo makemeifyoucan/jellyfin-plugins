@@ -19,7 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
-const { SERVER, BASE, PASSWORD, check, finish, sleep, apiAs, liveMovies, signIn: browserSignIn } = require('./live-common.js');
+const { SERVER, BASE, PASSWORD, check, finish, sleep, apiAs, restarted, liveMovies, signIn: browserSignIn } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-maintenance');
 const VIEWER = 'viewer', VIEWER_PASSWORD = 'viewer-pass';
@@ -145,15 +145,9 @@ async function setUp(admin) {
         await freshContext.close();
 
         // It stays on through a restart.
-        const before = (await api('GET', '/ServerControlInterface/Ping')).bootId;
-        await api('POST', '/System/Restart', { token: admin });
-        let after = before;
-        for (let i = 0; i < 60 && after === before; i++) {
-            await sleep(1000);
-            after = await api('GET', '/ServerControlInterface/Ping').then(p => p.ready ? p.bootId : before, () => before);
-        }
+        const back = await restarted(api, admin);
         const kept = await api('GET', '/ServerControlInterface/Maintenance');
-        check('restart: back, and maintenance mode is still on', after !== before && kept.On === true && kept.Message === MESSAGE, JSON.stringify(kept));
+        check('restart: back, and maintenance mode is still on', back && kept.On === true && kept.Message === MESSAGE, JSON.stringify(kept));
         await sleep(2000);
         check('restart: the viewer still sees the screen', await viewerPage.locator('#sciMaintenance').count() === 1);
 

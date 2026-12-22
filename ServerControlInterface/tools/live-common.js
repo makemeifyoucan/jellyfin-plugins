@@ -1,5 +1,5 @@
 'use strict';
-// What the plugin's live tools share (live-pages.js, live-updates.js, live-restart.js, live-maintenance.js, maintenance.js): the server
+// What the plugin's live tools share (live-pages.js, live-updates.js, live-backups.js, live-restart.js, live-maintenance.js, maintenance.js): the server
 // tools/live-server.sh started, its checks' output, its API as a device of its own, the shared live media's movies,
 // and signing in through the real web client.
 const fs = require('fs');
@@ -44,6 +44,43 @@ function apiAs(defaultDevice) {
     return { raw, api };
 }
 
+const adminToken = api => api('POST', '/Users/AuthenticateByName', { body: { Username: 'admin', Pw: PASSWORD } }).then(r => r.AccessToken);
+
+// Asks Jellyfin to restart and waits until it answers again: whether it did, within a minute.
+async function restarted(api, token) {
+    const before = (await api('GET', '/ServerControlInterface/Ping')).bootId;
+    await api('POST', '/System/Restart', { token });
+    for (let i = 0; i < 120; i++) {
+        await sleep(500);
+        if (await api('GET', '/ServerControlInterface/Ping').then(p => p.ready && p.bootId !== before, () => false)) { return true; }
+    }
+    return false;
+}
+
+// Home Load Probe as this repository's published manifest has it, for the checks that install a plugin: an older version
+// than the newest, removed again whatever version it is by then.
+const MANIFEST = 'https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json';
+const PROBE = 'Home Load Probe';
+const probes = async (api, token) => (await api('GET', '/Plugins', { token })).filter(p => p.Name === PROBE);
+async function installOlderProbe(api, token) {
+    const probe = (await api('GET', '/Packages', { token })).find(p => p.name === PROBE);
+    const version = probe.versions[1].version;
+    await api('POST', `/Packages/Installed/${encodeURIComponent(PROBE)}?version=${version}`, { token });
+    return { probe, version };
+}
+async function removeProbe(api, token) {
+    for (const p of await probes(api, token)) {
+        await api('DELETE', `/Plugins/${p.Id}/${p.Version}`, { token }).catch(e => check('Home Load Probe removed', false, e.message));
+    }
+}
+
+// A page's errors from now on, but for jellyfin-web's own Scroller's, leaving the home page.
+function pageErrors(page) {
+    const errors = [];
+    page.on('pageerror', e => { if (!/unexpected null reference/i.test(e.message)) { errors.push(e.message); } });
+    return errors;
+}
+
 // The shared live media's movies (README, *Checking the plugins in a real Jellyfin*): the files and the Movies library,
 // scanned to the end, made or added only when missing; then each item's id by its path under media/.
 function liveMovies() {
@@ -69,4 +106,6 @@ async function signIn(page, name = 'admin', pw = PASSWORD) {
     await page.waitForTimeout(500);
 }
 
-module.exports = { SERVER, BASE, PASSWORD, LIVE_DIR, DEVICES, check, finish, sleep, auth, apiAs, liveMovies, signIn };
+module.exports = {
+    SERVER, BASE, PASSWORD, LIVE_DIR, DEVICES, check, finish, sleep, auth, apiAs, adminToken, restarted, MANIFEST, PROBE, probes, installOlderProbe, removeProbe, pageErrors, liveMovies, signIn
+};

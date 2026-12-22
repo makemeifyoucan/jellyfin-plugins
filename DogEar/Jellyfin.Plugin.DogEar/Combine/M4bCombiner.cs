@@ -29,8 +29,10 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// Jellyfin skips them. They are only deleted when an admin asks.</item>
 /// <item>Everyone's position, finished state and bookmarks are carried to the new files once Jellyfin has added them.</item>
 /// </list>
-/// Sources already in the chosen codec are copied without re-encoding; the others are encoded (see <see cref="AudioFormat.Kbps"/>).
+/// Sources already in the chosen codec are copied without re-encoding; the others are encoded (see <see cref="AudioFormat.Kbps"/>),
+/// and so is all of a book whose files, in different formats, become one.
 /// This file: what can be done with a book's files, and starting a job. M4bCombiner.Job.cs: running one.
+/// M4bCombiner.Join.cs: joining files in different formats. M4bCombiner.Recovery.cs: cleaning up after a stopped one.
 /// M4bCombiner.Probe.cs: what ffprobe says about the files. M4bCombiner.Migration.cs: carrying progress to the new files.
 /// </summary>
 public sealed partial class M4bCombiner : IHostedService, IDisposable
