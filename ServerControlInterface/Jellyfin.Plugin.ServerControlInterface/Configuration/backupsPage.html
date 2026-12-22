@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Settings backups</title>
+</head>
+<body>
+<div id="SciBackupsPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-button">
+    <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
+    <style>
+        #SciBackupsPage .sciIntro { margin: 0 0 2em; }
+        #SciBackupsPage .sciHead > .sectionTitle { font-weight: 700; }
+        #SciBackupsPage .sciHead { gap: .5em; flex-wrap: wrap; margin: 0 0 1em; }
+        #SciBackupsPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
+        #SciBackupsPage .sciNothing { opacity: .7; }
+        #SciBackupsPage .sciError { color: var(--jf-palette-error-light, #f44336); }
+        #SciBackupsPage .sciDot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; margin-right: .45em;
+            background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciBackupsPage .sciTable { overflow-x: auto; margin: 0 0 1em; }
+        #SciBackupsPage .sciTable table { width: 100%; font-variant-numeric: tabular-nums; }
+        #SciBackupsPage .sciTable .detailTableHeaderCell,
+        #SciBackupsPage .sciTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; text-align: left; }
+        #SciBackupsPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciBackupsPage .sciTable p { margin: 0 0 .2em; }
+        #SciBackupsPage .sciPath { overflow-wrap: anywhere; }
+        #SciBackupsPage .sciLabel { display: none; }
+        #SciBackupsPage form { font-weight: normal; }
+        #SciBackupsPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; }
+        #SciBackupsPage form .sciButtons { margin-top: .6em; }
+        /* Phones: each row becomes a block, with the column names beside the values. */
+        @media all and (max-width: 40em) {
+            #SciBackupsPage .sciTable thead { display: none; }
+            #SciBackupsPage .sciTable table,
+            #SciBackupsPage .sciTable tbody,
+            #SciBackupsPage .sciTable tr { display: block; }
+            #SciBackupsPage .sciTable tbody tr { padding: .6em 0; }
+            #SciBackupsPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 7em; }
+            #SciBackupsPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
+            #SciBackupsPage .sciTable .sciEmpty { display: none; }
+            #SciBackupsPage .sciLabel { display: block; float: left; width: 6.5em; margin-left: -7em; font-weight: normal; }
+        }
+    </style>
+    <div data-role="content">
+        <div class="content-primary">
+            <h2 class="sectionTitle">Settings backups</h2>
+            <p class="sciIntro">Copies of Jellyfin's settings, your libraries' options and your plugins' settings. The server makes one before a
+                plugin is installed, when Jellyfin stops and once a day, if something changed since the last one. Users, their passwords and
+                what they watched aren't in them: Dashboard › Backups has those.</p>
+
+            <div class="sectionTitleContainer flex align-items-center sciHead">
+                <h3 class="sectionTitle" id="sciCount">Copies</h3>
+                <button is="emby-button" type="button" class="raised" id="sciMake"><span>Back up now</span></button>
+            </div>
+            <p id="sciResult" role="status" tabindex="-1"></p>
+            <div id="sciCopies"></div>
+            <div id="sciAbout" class="fieldDescription hide">
+                <p>A copy can hold passwords and API keys that Jellyfin or a plugin keeps in its settings: put one you download somewhere safe.</p>
+                <p>The last 10 automatic copies are kept, and the last one of each month for 12 months. The ones you make stay until you delete them.
+                    On the server they are in <span id="sciFolder" class="sciPath"></span>.</p>
+            </div>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var page = document.querySelector('#SciBackupsPage');
+            var report = null;
+            var asked = 0; // the latest request for the copies: an older one still out isn't drawn
+            var opened = null; // the copy whose Delete form is open
+
+            function q(id) { return page.querySelector('#' + id); }
+            function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+            function list(x) { return Array.isArray(x) ? x : []; }
+            function nowhere() { return !document.activeElement || document.activeElement === document.body; }
+            // Disabled while its request is out. A browser takes the focus from a button it disables (a keyboard's, a TV
+            // remote's): the function returned enables it again, and gives it the focus back if nothing has it since.
+            function busy(button) {
+                var had = document.activeElement === button;
+                button.disabled = true;
+                return function () {
+                    button.disabled = false;
+                    if (had && nowhere()) { button.focus({ preventScroll: true }); }
+                };
+            }
+            function made(copy) {
+                var d = new Date(copy.CreatedUtc);
+                return isNaN(d) ? '' : d.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+            }
+            function quiet(text) { return '<p class="sciNothing">' + esc(text) + '</p>'; }
+            function second(text) { return '<p class="secondaryText">' + esc(text) + '</p>'; }
+            function copy(id) { return list(report && report.Copies).filter(function (c) { return c.Id === id; })[0] || null; }
+            function url(id, more) { return ApiClient.getUrl('ServerControlInterface/Backups' + (id ? '/' + encodeURIComponent(id) + (more || '') : '')); }
+
+            // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
+            function table(heads, rows) {
+                return '<div class="sciTable"><table class="detailTable"><thead><tr>' +
+                    heads.map(function (h) { return '<th class="detailTableHeaderCell">' + esc(h) + '</th>'; }).join('') +
+                    '</tr></thead><tbody>' + rows.map(function (r) {
+                        return '<tr>' + r.map(function (cell, i) {
+                            return '<td class="detailTableBodyCell' + (cell ? '' : ' sciEmpty') + '"' + (r.length < heads.length ? ' colspan="' + heads.length + '"' : '') + '>' +
+                                (i && heads[i] ? '<span class="sciLabel secondaryText">' + esc(heads[i]) + '</span>' : '') + cell + '</td>';
+                        }).join('') + '</tr>';
+                    }).join('') + '</tbody></table></div>';
+            }
+
+            // ---------------- The copies
+
+            function why(c) {
+                switch (c.Kind) {
+                    case 'install': return 'Before installing ' + (c.What || 'a plugin');
+                    case 'stop': return 'Jellyfin stopped';
+                    case 'daily': return 'Daily';
+                    default: return c.By ? 'By ' + c.By : 'By hand';
+                }
+            }
+
+            function version(v) {
+                return !v.From ? v.Name + ' ' + v.To + ' is new' : !v.To ? v.Name + ' is gone' : v.Name + ' ' + v.To + ', was ' + v.From;
+            }
+
+            function changedCell(c) {
+                if (!c.ServerVersion) { return '<p class="sciError">Damaged: it can\'t be read</p>'; }
+                var said = (list(c.Changed).length ? '<p>' + esc(c.Changed.join(', ')) + '</p>' : '') +
+                    list(c.Versions).map(function (v) { return second(version(v)); }).join('') +
+                    list(c.LeftOut).map(function (l) {
+                        return '<p><span class="sciDot"></span>' + esc('Without ' + l.Path.split('/').pop() + (l.Why === 'large' ? ': over 5 MB' : ': it couldn\'t be read')) + '</p>';
+                    }).join('');
+                return c.Changed ? said || quiet('Nothing') : quiet('No earlier copy to compare with') + said;
+            }
+
+            function actions(c) {
+                return '<div class="sciButtons"><button is="emby-button" type="button" class="raised" data-download="' + esc(c.Id) + '"><span>Download</span></button>' +
+                    '<button is="emby-button" type="button" class="raised" data-delete="' + esc(c.Id) + '"><span>Delete…</span></button></div>';
+            }
+
+            function form(c) {
+                return '<form data-deleteform><p>' + esc('Delete the copy made ' + made(c) + '? It can\'t be brought back.') + '</p>' +
+                    '<div class="sciButtons"><button is="emby-button" type="submit" class="raised button-submit"><span>Delete copy</span></button>' +
+                    '<button is="emby-button" type="button" class="raised" data-keep><span>Keep it</span></button></div></form>';
+            }
+
+            function draw() {
+                var copies = list(report && report.Copies), rows = [];
+                copies.forEach(function (c) {
+                    rows.push([esc(made(c)), esc(why(c)), esc(c.ServerVersion), changedCell(c), actions(c)]);
+                    if (c.Id === opened) { rows.push([form(c)]); }
+                });
+                q('sciCount').textContent = copies.length === 1 ? '1 copy' : copies.length ? copies.length + ' copies' : 'Copies';
+                q('sciCopies').innerHTML = rows.length ? table(['Made', 'Why', 'Jellyfin', 'What changed', ''], rows)
+                    : report ? quiet('None yet. The server makes the first one within a day, or press Back up now.') : '';
+                q('sciFolder').textContent = report ? report.Folder : '';
+                q('sciAbout').classList.toggle('hide', !report);
+            }
+
+            function say(text, failed) {
+                q('sciResult').textContent = text;
+                q('sciResult').className = failed ? 'sciError' : '';
+            }
+
+            // The answer to a request for the copies, drawn. A form open stays while its copy is there, with the focus in it.
+            function show(mine, r) {
+                if (mine !== asked) { return; }
+                var on = document.activeElement && document.activeElement.closest('[data-deleteform] button');
+                report = r && typeof r === 'object' ? r : null;
+                if (!copy(opened)) { opened = null; }
+                draw();
+                if (on) {
+                    (opened ? q('sciCopies').querySelector(on.hasAttribute('data-keep') ? '[data-keep]' : '[type="submit"]') : q('sciResult')).focus({ preventScroll: true });
+                }
+            }
+
+            function load() {
+                var mine = ++asked;
+                return ApiClient.getJSON(url()).then(function (r) { show(mine, r); }, function () {
+                    show(mine, null);
+                    if (mine === asked) { say('Couldn\'t get the copies from the server. Open this page again to retry.', true); }
+                });
+            }
+
+            // ---------------- The buttons
+
+            q('sciMake').addEventListener('click', function () {
+                var mine = ++asked, done = busy(q('sciMake'));
+                say('Copying the settings…');
+                ApiClient.ajax({ type: 'POST', url: url(), dataType: 'json' }).then(function (r) {
+                    // Asked for again meanwhile (a copy deleted): that answer may be from before this copy.
+                    return mine === asked ? show(mine, r) : load();
+                }).then(function () {
+                    if (report) { say('Copied. The new copy is at the top.'); }
+                }, function (e) {
+                    say(e && e.status === 500 ? 'The settings weren\'t copied. The server\'s log says why.' : 'No answer from the server. Open this page again to see whether it made the copy.', true);
+                }).then(done);
+            });
+
+            function download(id, button) {
+                // Jellyfin's apps show the page in a web view: Android's ignores the link below without a word (2.7.3's web view
+                // has no DownloadListener).
+                if (window.NativeShell) {
+                    say('A copy can\'t be saved from a Jellyfin app. Open this page in a browser to download it.', true);
+                    return;
+                }
+                var done = busy(button);
+                say('');
+                // Through the page's own request: a plain link has no sign-in with it.
+                ApiClient.ajax({ type: 'GET', url: url(id, '/File') }).then(function (r) { return r.blob(); }).then(function (zip) {
+                    var link = document.createElement('a'), at = URL.createObjectURL(zip);
+                    link.href = at;
+                    link.download = id + '.zip';
+                    page.appendChild(link);
+                    link.click();
+                    link.remove();
+                    setTimeout(function () { URL.revokeObjectURL(at); }, 60000); // the browser reads it after the click
+                }).catch(function (e) {
+                    say(e && e.status === 404 ? 'That copy is gone.' : 'The copy wasn\'t downloaded. Try again.', true);
+                    if (e && e.status === 404) { return load(); }
+                }).then(done);
+            }
+
+            function remove(c) {
+                var buttons = q('sciCopies').querySelectorAll('[data-deleteform] button');
+                [].forEach.call(buttons, function (b) { b.disabled = true; });
+                ApiClient.ajax({ type: 'DELETE', url: url(c.Id) }).then(function () { return true; }, function (e) { return !!e && e.status === 404; }).then(function (gone) {
+                    opened = null;
+                    say(gone ? 'Deleted the copy made ' + made(c) + '.' : 'The copy wasn\'t deleted. Try again.', !gone);
+                    q('sciResult').focus({ preventScroll: true });
+                    return load();
+                });
+            }
+
+            q('sciCopies').addEventListener('click', function (e) {
+                var get = e.target.closest('[data-download]'), open = e.target.closest('[data-delete]'), keep = e.target.closest('[data-keep]');
+                if (get) { download(get.getAttribute('data-download'), get); }
+                if (!open && !keep) { return; }
+                var id = open ? open.getAttribute('data-delete') : opened;
+                opened = open ? id : null;
+                draw();
+                q('sciCopies').querySelector(open ? '[data-keep]' : '[data-delete="' + id + '"]').focus();
+            });
+            q('sciCopies').addEventListener('submit', function (e) {
+                e.preventDefault();
+                remove(copy(opened));
+            });
+
+            page.addEventListener('pageshow', function () {
+                say('');
+                Dashboard.showLoadingMsg();
+                load().then(function () { Dashboard.hideLoadingMsg(); });
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>
