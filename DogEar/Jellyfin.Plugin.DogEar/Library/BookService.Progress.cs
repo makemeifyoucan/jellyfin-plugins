@@ -162,7 +162,9 @@ public sealed partial class BookService
     /// Jellyfin's reports for those count at once (see <see cref="JustFinished"/>). Short of the end of a book finished
     /// by a Mark played moments ago, that finish is taken back as <see cref="MarkUnplayed"/> does: the way to undo the
     /// slip and keep the place. A file Jellyfin hasn't measured has no length to be part-way in: it is listened when the
-    /// place is past it. With no file measured no place can be told, and nothing changes.
+    /// place is past it, not when it is at its start (the end of the file before: also where the page's "listened up to
+    /// here" on that one's last chapter puts it), so the book goes on there. With no file measured no place can be told,
+    /// and nothing changes.
     /// </summary>
     /// <returns>Whether the place was set.</returns>
     public bool SetPosition(Book book, User user, long bookPositionTicks)
@@ -186,7 +188,7 @@ public sealed partial class BookService
         {
             var f = book.Files[i];
             var rt = f.RunTimeTicks ?? 0;
-            if (bookPositionTicks >= acc + rt && (bookPositionTicks > acc || bookPositionTicks == total))
+            if (bookPositionTicks >= acc + rt && bookPositionTicks > acc)
             {
                 _store.Set(user.Id, f.Id, rt, true, book.KeyAt(i));
                 SaveWatched(user, f, true, 0, now.AddSeconds(-(book.Files.Count - i)), UserDataSaveReason.TogglePlayed);

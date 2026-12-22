@@ -5758,8 +5758,9 @@ var afterCopy = Home(200, true).ContinueListening.Where(b => b.Series == "Singin
 Check("next in your series: another copy of the number just finished is passed over", afterCopy.SequenceEqual(new[] { "Tiger" }), string.Join(",", afterCopy));
 
 // "Listened up to here" where Jellyfin hasn't measured the files yet. Found: with none measured the place came to 0,
-// which cleared the listener's place and answered 204; a file with no length before the place, or at the end, stayed
-// unlistened, so the book resumed in it or never counted as finished.
+// which cleared the listener's place and answered 204; a file with no length before the place stayed unlistened, so the
+// book never counted as finished. One after the place stays so: "listened up to" the last measured chapter is the end of
+// what is measured, not of the book.
 AudioBook[] Unmeasured(string title, params long?[] minutes)
 {
     var parts = minutes.Select((m, n) =>
@@ -5787,10 +5788,12 @@ svc.SetPosition(firstUnmeasuredBook, user, Min(50));
 Check("\"listened up to\" past a file that isn't measured: that file is listened, the place in the next one",
     store.Get(user.Id, firstUnmeasured[0].Id) is { F: true } && ResumeOf(firstUnmeasuredBook) is { FileIndex: 1, PositionTicks: var pastUnmeasured } && pastUnmeasured == Min(50),
     $"{store.Get(user.Id, firstUnmeasured[0].Id)?.F} {ResumeOf(firstUnmeasuredBook).FileIndex} {ResumeOf(firstUnmeasuredBook).PositionTicks / Min(1)}");
-var lastUnmeasured = Unmeasured("City in Glass", 100, null);
+var lastUnmeasured = Unmeasured("City in Glass", 100, null, null);
 var lastUnmeasuredBook = index.FindByAnyId(lastUnmeasured[0].Id)!;
 svc.SetPosition(lastUnmeasuredBook, user, Min(100));
-Check("\"listened up to\" the end of a book whose last file isn't measured: finished", ResumeOf(lastUnmeasuredBook).IsFinished);
+Check("\"listened up to\" the end of the last measured file: the ones after it aren't listened, and the book goes on in the next",
+    ResumeOf(lastUnmeasuredBook) is { IsFinished: false, FileIndex: 1, PositionTicks: 0 } && store.Get(user.Id, lastUnmeasured[0].Id) is { F: true } && store.Get(user.Id, lastUnmeasured[1].Id) is null,
+    $"{ResumeOf(lastUnmeasuredBook).IsFinished} {ResumeOf(lastUnmeasuredBook).FileIndex}");
 svc.ResetProgress(lastUnmeasuredBook, user);
 svc.SetPosition(lastUnmeasuredBook, user, 0);
 Check("\"listened up to\" the start of a book: nothing listened", !ResumeOf(lastUnmeasuredBook).IsStarted && store.Get(user.Id, lastUnmeasured[1].Id) is null);
