@@ -1777,8 +1777,8 @@
             // the player is dropped then, and that change's start makes it current again; and a newer change to a
             // reader's item or a URL that fails reports nothing (lines 2659-2672): the player stays current with
             // nothing loaded, as with no plugin (Jellyfin's bug, Web Client Fixes').
-            if (!way && !changePastStop()) {
-                letGoOther(watchedPm);
+            if (!way) {
+                hub.letGo();
             }
             return new Promise(noop);
         }

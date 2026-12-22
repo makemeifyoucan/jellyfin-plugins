@@ -9697,9 +9697,7 @@ run(async () => {
             await t.pm.play({ items: [t.itemFor(SONG)] });
             await wait(1000);
             t.pm.hold('playbackInfo');
-            t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-            await wait(150);
-            t.doc.querySelector('.abp-browser [data-book="book1"] [data-card-act="play"]').click();
+            await playFromLibrary(t.doc, 'book1');
             await waitFor(() => t.pm.held('playbackInfo') === 1, 3000);
             const left = t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer && !t.pm.currentItem(t.pm.jellyfinPlayer);
             if (answered) {

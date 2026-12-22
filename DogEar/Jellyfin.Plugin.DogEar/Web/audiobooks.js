@@ -4425,14 +4425,14 @@
             // Reopened, the page under it is Jellyfin's again, built anew or not: back to where it was then.
             nativeScroll = was ? was.under : window.scrollY || 0;
         }
-        if (!s.bound && !opts.replay) {
-            // Before the page changes: the browser notes where the entry left was, and goes there itself on Back, after
-            // the pages here have closed. Noted at the top, that undid what dropScreen restores.
-            pushEntry(s);
-        } else if (opts.replay) {
+        if (opts.replay) {
             // Opened again by Forward (syncHistory): the history has its entry, so closing it goes back there. Without
             // this a close dropped the page with the entry left behind, and the next Back landed on the same page.
             s.entry = true;
+        } else if (!s.bound) {
+            // Before the page changes: the browser notes where the entry left was, and goes there itself on Back, after
+            // the pages here have closed. Noted at the top, that undid what dropScreen restores.
+            pushEntry(s);
         }
         if (s.bound && top) {
             // The route's page goes underneath anything opened on top of it.
@@ -4467,7 +4467,9 @@
         if (i < 0) {
             return;
         }
-        places[s.key] = { y: s.place || (topScreen() === s ? window.scrollY : s.scroll) || 0, under: nativeScroll };
+        if (!s.bound) { // a route's page isn't reopened under its key
+            places[s.key] = { y: s.place || (topScreen() === s ? window.scrollY : s.scroll) || 0, under: nativeScroll };
+        }
         screens.splice(i, 1);
         s.closed = true;
         if (s.onClose) {

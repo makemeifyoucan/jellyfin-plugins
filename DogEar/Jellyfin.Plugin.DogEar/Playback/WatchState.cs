@@ -152,12 +152,9 @@ public sealed class WatchState : IDisposable
             }
 
             var known = _favorites.GetOrAdd(user.Id, loaded);
-            if (known != loaded)
+            lock (known)
             {
-                lock (known)
-                {
-                    known.UnionWith(loaded);
-                }
+                known.UnionWith(loaded);
             }
 
             return known;
