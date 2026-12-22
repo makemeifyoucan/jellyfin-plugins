@@ -446,6 +446,7 @@ public sealed partial class BookService
     public async Task SaveCoverFromUrlAsync(Book book, string url, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        Metadata.DownHosts.AskAgain(); // an admin waits for this one
         await SetCoverFromUrlAsync(book, url, ct, record: () => RememberCover(book, null, url)).ConfigureAwait(false);
         _index.Invalidate();
     }

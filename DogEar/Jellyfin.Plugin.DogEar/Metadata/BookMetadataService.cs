@@ -323,19 +323,10 @@ public sealed class BookMetadataService
     // timeout, a refusal that may pass, a connection that failed.
     private async Task<(byte[] Image, string MimeType)?> DownloadCoverAsync(string name, string url, CancellationToken ct, CancellationToken? coverCt, Action? unasked)
     {
-        if (DownHosts.Has(url))
-        {
-            _logger.LogDebug("The cover for {Name} isn't asked for: its host has just timed out twice", name);
-            unasked?.Invoke();
-            return null;
-        }
-
         var downloadCt = coverCt ?? ct;
         try
         {
-            var cover = await _covers.DownloadAsync(url, downloadCt).ConfigureAwait(false);
-            DownHosts.Answered(url);
-            return cover;
+            return await _covers.DownloadAsync(url, downloadCt).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (downloadCt.IsCancellationRequested && !ct.IsCancellationRequested)
         {
@@ -349,17 +340,7 @@ public sealed class BookMetadataService
             // not cancelled: the match is saved without the cover rather than not at all, or ending the scheduled scan
             // there.
             _logger.LogWarning(ex, "Could not download cover for {Name}", name);
-            if (ex is OperationCanceledException)
-            {
-                DownHosts.AddTimeout(url);
-            }
-            else if (ex is HttpRequestException { StatusCode: not null })
-            {
-                DownHosts.Answered(url);
-            }
-
-            if (ex is OperationCanceledException or HttpRequestException { StatusCode: null }
-                || (ex is HttpRequestException { StatusCode: { } status } && !SourceBase.IsAnswer(status)))
+            if (ex is OperationCanceledException || (ex is HttpRequestException { StatusCode: var status } && !(status is { } answer && SourceBase.IsAnswer(answer))))
             {
                 unasked?.Invoke();
             }

@@ -64,23 +64,23 @@ public sealed class ScanState : IDisposable
     }
 
     /// <summary>
-    /// Whether the last search for the one-file book at this path found no description because a source couldn't be asked.
+    /// Whether the last search for this one-file book (by its key) found no description because a source couldn't be asked.
     /// Jellyfin marks such a book refreshed (MetadataService.cs v12.4 line 223) and doesn't ask for it again by itself, so
     /// <see cref="BookProcessor"/> does.
     /// </summary>
-    public bool SearchFailed(string? path)
+    public bool SearchFailed(string bookKey)
     {
         lock (_lock)
         {
-            return path is not null && _data.SearchFailed.Contains(path);
+            return _data.SearchFailed.Contains(bookKey);
         }
     }
 
-    public void MarkSearch(string path, bool failed)
+    public void MarkSearch(string bookKey, bool failed)
     {
         lock (_lock)
         {
-            if (failed ? _data.SearchFailed.Add(path) : _data.SearchFailed.Remove(path))
+            if (failed ? _data.SearchFailed.Add(bookKey) : _data.SearchFailed.Remove(bookKey))
             {
                 MarkDirty();
             }
@@ -169,11 +169,11 @@ public sealed class ScanState : IDisposable
     /// Forgets books and files that are no longer in the library, so the file doesn't grow forever. Run after a full
     /// pass over the library.
     /// </summary>
-    public int Prune(ICollection<string> bookKeys, ICollection<Guid> fileIds, ICollection<string> oneFilePaths)
+    public int Prune(ICollection<string> bookKeys, ICollection<Guid> fileIds)
     {
         lock (_lock)
         {
-            var removed = _data.SearchFailed.RemoveWhere(path => !oneFilePaths.Contains(path));
+            var removed = _data.SearchFailed.RemoveWhere(key => !bookKeys.Contains(key));
             foreach (var key in _data.Tried.Keys.Where(k => !OfBook(k, bookKeys)).ToList())
             {
                 removed += _data.Tried.Remove(key) ? 1 : 0;
@@ -225,7 +225,7 @@ public sealed class ScanState : IDisposable
         data.Chapters ??= new();
         data.Imported ??= new();
         data.LikeSidecar ??= new();
-        data.SearchFailed = new HashSet<string>(data.SearchFailed ?? new(), StringComparer.Ordinal);
+        data.SearchFailed ??= new();
         return data;
     }
 
@@ -241,7 +241,7 @@ public sealed class ScanState : IDisposable
         // The chapters likely imported before Imported was kept, in the same form (ChaptersLikeSidecar).
         public Dictionary<Guid, string> LikeSidecar { get; set; } = new();
 
-        // The paths of the files a search failed for (SearchFailed).
-        public HashSet<string> SearchFailed { get; set; } = new(StringComparer.Ordinal);
+        // The keys of the books a search failed for (SearchFailed).
+        public HashSet<string> SearchFailed { get; set; } = new();
     }
 }

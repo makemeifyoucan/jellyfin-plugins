@@ -85,7 +85,7 @@ public sealed class BookProcessor
         if (item is not Folder)
         {
             // A book locked in Jellyfin since is left alone, as Jellyfin's own refresh leaves it.
-            if (!_state.SearchFailed(item.Path) || LockedFile(item))
+            if (!_state.SearchFailed(book.Key) || item.IsLocked)
             {
                 return false;
             }
@@ -93,15 +93,13 @@ public sealed class BookProcessor
             overwrite = false;
         }
 
-        static bool LockedFile(BaseItem i) => i is not Folder && i.IsLocked;
-
         // Decided on the index's item, which most books pass without a read of Jellyfin's; the match is written on the
         // item as Jellyfin has it then (ApplyAsync), where this is asked again, and that item tells whether it is
         // complete now.
         static bool Complete(BaseItem i) => i.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(i.Overview) && i.HasImage(ImageType.Primary, 0);
         if (!overwrite && Complete(item))
         {
-            _state.MarkSearch(item.Path, failed: false);
+            _state.MarkSearch(book.Key, failed: false);
             return false;
         }
 
@@ -140,7 +138,7 @@ public sealed class BookProcessor
                 stillWanted: current =>
                 {
                     complete = Complete(current);
-                    return current.GetProviderId(ProviderKeys.Match) == lookedUp && (overwrite || !complete) && !LockedFile(current);
+                    return current.GetProviderId(ProviderKeys.Match) == lookedUp && (overwrite || !complete) && (current is Folder || !current.IsLocked);
                 },
                 saved: (current, _) => complete = Complete(current),
                 // The rest of the match is in, but the book isn't done: its cover is asked for again with the unasked ones.
@@ -150,7 +148,7 @@ public sealed class BookProcessor
         if (answered || complete)
         {
             _state.MarkTried(attempt, complete);
-            _state.MarkSearch(item.Path, failed: false);
+            _state.MarkSearch(book.Key, failed: false);
         }
         else
         {

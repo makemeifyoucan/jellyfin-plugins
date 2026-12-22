@@ -4,7 +4,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
-using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Logging;
@@ -107,8 +106,7 @@ public sealed class AudiobookScanTask : IScheduledTask, IConfigurableScheduledTa
         if (books.Count > 0)
         {
             // Every book was visited: forget books and files that are gone.
-            _state.Prune(books.Select(b => b.Key).ToHashSet(StringComparer.Ordinal), books.SelectMany(b => b.Files).Select(f => f.Id).ToHashSet(),
-                books.Where(b => b.Representative is not Folder).Select(b => b.Representative.Path).ToHashSet(StringComparer.Ordinal));
+            _state.Prune(books.Select(b => b.Key).ToHashSet(StringComparer.Ordinal), books.SelectMany(b => b.Files).Select(f => f.Id).ToHashSet());
         }
 
         _logger.LogInformation("DogEar: checked {Count} books, matched {Matched}", books.Count, matched);

@@ -1974,12 +1974,12 @@ pruneState.MarkTried("/books/gone|T|A", false);
 pruneState.MarkTried("/books/Title | Part One|Title | Part One|A", false); // '|' in the folder name too
 pruneState.MarkChaptersChecked(keepFile, "s");
 pruneState.MarkChaptersChecked(goneFile, "s");
-pruneState.MarkSearch("/books/one.m4b", failed: true);
-pruneState.MarkSearch("/books/gone.m4b", failed: true);
-var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, new HashSet<string> { "/books/one.m4b" });
+pruneState.MarkSearch("/books/keep", failed: true);
+pruneState.MarkSearch("/books/gone", failed: true);
+var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/Title | Part One" }, new HashSet<Guid> { keepFile });
 Check("scan state: forgets books and files that are gone", pruned >= 2 && pruneState.TriedRecently("/books/keep|T|A") && !pruneState.TriedRecently("/books/gone|T|A")
     && pruneState.ChaptersChecked(keepFile, "s") && !pruneState.ChaptersChecked(goneFile, "s")
-    && pruneState.SearchFailed("/books/one.m4b") && !pruneState.SearchFailed("/books/gone.m4b"), pruned.ToString());
+    && pruneState.SearchFailed("/books/keep") && !pruneState.SearchFailed("/books/gone"), pruned.ToString());
 Check("scan state: a book with '|' in its folder name is kept", pruneState.TriedRecently("/books/Title | Part One|Title | Part One|A"));
 pruneState.Dispose();
 
@@ -5897,24 +5897,19 @@ using (var downState = new ScanState(PathsAt(Directory.CreateTempSubdirectory().
 // A source that times out isn't waited for by each book: twice in a row, then not for a while. An answer of any kind, an
 // admin's search and the scheduled run each have it asked again.
 {
-    var waits = 0;
     var hangs = true;
-    var hanging = new AnswerHandler(_ =>
-    {
-        waits++;
-        return hangs ? throw new TaskCanceledException("timed out", new TimeoutException()) : (System.Net.HttpStatusCode.NotFound, string.Empty);
-    });
+    var hanging = new StatusHandler(_ => hangs ? throw new TaskCanceledException("timed out", new TimeoutException()) : System.Net.HttpStatusCode.NotFound, string.Empty);
     var hangMeta = MetaWith(hanging);
     async Task<int> WaitsOf(Func<Task> ask, int times = 1)
     {
-        var from = waits;
+        var from = hanging.Calls("openlibrary.org");
         for (var i = 0; i < times; i++)
         {
             ResponseCache.Clear();
             await ask();
         }
 
-        return waits - from;
+        return hanging.Calls("openlibrary.org") - from;
     }
 
     Task Search() => hangMeta.SearchAsync("Ancillary Justice", "Ann Leckie", default);

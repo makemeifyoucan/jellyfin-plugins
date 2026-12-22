@@ -43,12 +43,38 @@ public abstract class SourceBase : IBookMetadataSource
     /// Made for each request, so the timeout and cap set on it are its own (`IHttpClientFactory` makes a new one each
     /// time; Jellyfin sets its own on one the same way: `src/Jellyfin.LiveTv/Listings/XmlTvListingsProvider.cs:104-105`).
     /// </remarks>
-    internal static HttpClient Client(IHttpClientFactory http)
+    private static HttpClient Client(IHttpClientFactory http)
     {
         var client = http.CreateClient(NamedClient.Default);
         client.Timeout = RequestTimeout;
         client.MaxResponseContentBufferSize = MaxAnswerBytes;
         return client;
+    }
+
+    /// <summary>
+    /// Sends one lookup or cover request with <see cref="Client"/>, and reads its answer whole. A host that has just timed
+    /// out twice (<see cref="DownHosts"/>) isn't asked: the request ends at once, as one past the timeout does.
+    /// </summary>
+    internal static async Task<HttpResponseMessage> SendAsync(IHttpClientFactory http, HttpRequestMessage request, CancellationToken ct)
+    {
+        var host = request.RequestUri!.Host; // set by both callers
+        if (DownHosts.Has(host))
+        {
+            throw new TaskCanceledException($"{host} isn't asked: it has just timed out twice", new TimeoutException());
+        }
+
+        using var client = Client(http);
+        try
+        {
+            var response = await client.SendAsync(request, ct).ConfigureAwait(false);
+            DownHosts.Answered(host);
+            return response;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            DownHosts.AddTimeout(host);
+            throw;
+        }
     }
 
     protected SourceBase(IHttpClientFactory http, ILogger logger)
@@ -72,8 +98,7 @@ public abstract class SourceBase : IBookMetadataSource
     /// error isn't kept at all, so a service that was down is asked again.
     /// </summary>
     /// <returns>The answer, or null when the source answered that it has none (<see cref="IsAnswer"/>).</returns>
-    /// <exception cref="SourceUnavailableException">The source couldn't be asked: a timeout (or its host has just timed out
-    /// twice: <see cref="DownHosts"/>), a 429, a 5xx, a broken answer.</exception>
+    /// <exception cref="SourceUnavailableException">The source couldn't be asked: a timeout, a 429, a 5xx, a broken answer.</exception>
     protected async Task<JsonDocument?> GetJsonAsync(string url, CancellationToken ct)
     {
         if (ResponseCache.TryGet(url) is { } cached)
@@ -86,20 +111,13 @@ public abstract class SourceBase : IBookMetadataSource
             return null;
         }
 
-        if (DownHosts.Has(url))
-        {
-            throw new SourceUnavailableException($"{Name} isn't asked for {url}: it has just timed out twice");
-        }
-
         try
         {
             // The User-Agent and Accept are the request's, in place of the client's.
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
             request.Headers.UserAgent.ParseAdd(UserAgent);
             request.Headers.Accept.ParseAdd("application/json");
-            using var client = Client(_http);
-            using var resp = await client.SendAsync(request, ct).ConfigureAwait(false);
-            DownHosts.Answered(url);
+            using var resp = await SendAsync(_http, request, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 if (!IsAnswer(resp.StatusCode))
@@ -123,7 +141,6 @@ public abstract class SourceBase : IBookMetadataSource
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
-            DownHosts.AddTimeout(url);
             throw new SourceUnavailableException($"{Name} timed out for {url}", ex);
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException) // the last: a charset .NET doesn't know
