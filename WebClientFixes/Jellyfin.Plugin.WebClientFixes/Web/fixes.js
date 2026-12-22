@@ -5455,15 +5455,16 @@
     // libraryMenu.js 816-817 scrolls to the top every page whose pageshow doesn't say it was restored: a React page's
     // never does (Page.tsx 49), nor does an older page's built again (jellyfin-web v12.4). The browser puts a place back
     // once, as the page is first drawn, and Home is still empty then.
-    // Here a scroll listener keeps each history entry's place (by its key in the browser's Navigation API: Chromium 102,
-    // Firefox 147, Safari 26.2; without it the fix does nothing), with its address, the window's width and the tab open
-    // on the page. Back or Forward to an entry left more than PLACE_NEAR down, at another address, makes a restore due:
-    // it takes the first pageshow at that address and scrolls there once, as soon as the page can: in the first frame
-    // after it if the page is whole by then, else once the page has stopped changing for PLACE_STILL. It gives up, with
-    // no late jump, at a touch, a click, the wheel or a key, at any navigation, as the page is hidden, or after
-    // PLACE_GIVE_UP. While a restore is due nothing is kept, so a second Back before the page loads loses no place.
-    // The same address as now is a dialog closing or another plugin's screen: nothing to put back. In the TV layout the
-    // focus scrolls the page: left alone, also when it is picked after a place was kept.
+    // Here each history entry's place is kept as it scrolls and as a link leaves it (by its key in the browser's
+    // Navigation API: Chromium 102, Firefox 147, Safari 26.2; without it the fix does nothing), with its address, the
+    // window's width and the tab open on the page. Back or Forward to an entry left more than PLACE_NEAR down, at
+    // another address, makes a restore due: it takes the first pageshow at that address and scrolls there once, as soon
+    // as the page can: in the first frame after it if the page is whole by then, else once the page has stopped changing
+    // for PLACE_STILL. It gives up, with no late jump, at a touch, a click, the wheel or a key, at any navigation, as the
+    // page is hidden, or after PLACE_GIVE_UP. While a restore is due nothing is kept, so a second Back before the page
+    // loads loses no place. The same address as now is a dialog closing or another plugin's screen: nothing to put back.
+    // In the TV layout the focus scrolls the page: left alone, also when it is picked after a place was kept. So is
+    // Lyrics, which goes to the line being sung by itself (lyrics.js 73-77, 118-119).
     // Checking: a page built again, judged once it is still (never in the first frame: a Jellyfin that puts the place
     // back may do so a frame later): there by itself is a clean pass; above its place, though it can be scrolled to it,
     // is the bug. Watching (off): the page is left where it is until that bug is seen.
@@ -5497,8 +5498,9 @@
         return panel ? panel.getAttribute('data-index') : null;
     }
 
+    // At every scroll, and as a link leaves the entry: a tab opened, or a tap that ended a restore, may have moved nothing.
     function keepPlace() {
-        var page = placeDue || layoutIs('tv') ? null : shownPage();
+        var page = placeDue || layoutIs('tv') || routeOf(window.location.hash) === '/lyrics' ? null : shownPage();
         var entry = page && window.navigation.currentEntry;
         if (!entry) {
             return;
@@ -5517,6 +5519,9 @@
     // ---- a restore, from the navigation to its end
 
     function placeNavigate(e) {
+        if (e.navigationType === 'push') {
+            keepPlace();
+        }
         endPlace(); // whatever was due: any navigation is past it
         var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
         if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href && !layoutIs('tv')) {

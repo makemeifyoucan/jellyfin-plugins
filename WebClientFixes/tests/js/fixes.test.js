@@ -7544,9 +7544,27 @@ async function speedChanges(fixes, opts = {}) {
                 p.back(1);
                 p.put('itemDetailPage', 900);
             }], r => r.p.y === 100],
-            ['back-place: every page covered (DogEar\'s screens), scrolled to the top: the place stays', [async p => {
+            ['back-place: given up at a tap on a card: left at the top, so back at the top', [async p => { await p.leave(); await p.home(); p.w.dispatchEvent(new p.w.Event('pointerdown')); await p.open('#/details?id=b', 'itemDetailPage', 900); await p.home(); }], r => r.p.y === 0],
+            ['back-place: a tap on Back before the page loads loses no place', [async p => { await p.leave(); await p.scroll(100); await p.open('#/details?id=b', 'itemDetailPage', 900); p.back(); p.put('itemDetailPage', 800); p.w.dispatchEvent(new p.w.Event('pointerdown')); await p.home(); p.back(1); p.put('itemDetailPage', 900); }], r => r.p.y === 100],
+            ['back-place: another tab opened, the page not moved: that tab\'s place', [async p => {
+                const el = p.page('indexPage', 2000, tabs(0)); p.show(el, false); await p.scroll(694);
+                el.children[0].classList.remove('is-active'); el.children[1].classList.add('is-active');
+                await p.open('#/details?id=a', 'itemDetailPage', 900);
+                await p.home(2000, { html: tabs(1) });
+            }], r => r.p.y === 694],
+            ['back-place: a page opened without leaving Home, not scrolled since: its place', [async p => {
+                p.show(p.page('indexPage', 2000), false); await p.scroll(694); p.push('#/home?tab=1');
+                await p.open('#/details?id=a', 'itemDetailPage', 900);
+                await p.home();
+            }], r => r.p.y === 694],
+            ['back-place: Lyrics, which goes to the line being sung by itself: left alone', [async p => {
+                await p.open('#/lyrics', 'lyricsPage', 2000); await p.scroll(694);
+                await p.open('#/details?id=a', 'itemDetailPage', 900);
+                p.back(); p.put('lyricsPage', 2000); await p.scroll(1000);
+            }], r => r.p.y === 1000 && r.p.heard === r.p.listening],
+            ['back-place: every page covered (DogEar\'s screens), scrolled to the top, then left: the place stays', [async p => {
                 const el = p.page('indexPage', 2000); p.show(el, false); await p.scroll(694);
-                el.classList.add('hide'); p.y = 0; p.w.dispatchEvent(new p.w.Event('scroll')); await sleep(5); el.classList.remove('hide');
+                el.classList.add('hide'); p.y = 0; p.w.dispatchEvent(new p.w.Event('scroll')); await sleep(5);
                 await p.open('#/details?id=a', 'itemDetailPage', 900);
                 await p.home();
             }], r => r.p.y === 694],
