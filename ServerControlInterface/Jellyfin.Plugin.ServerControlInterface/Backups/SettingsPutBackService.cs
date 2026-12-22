@@ -172,7 +172,7 @@ public sealed class SettingsPutBackService
 
     private async Task CheckAsync()
     {
-        if (Plugin.StandsAside || Current() is not { DoneUtc: not null, Checked: false } done || done.Id == _asked || _store.Open(done.Backup) is not { } copy)
+        if (Plugin.StandsAside || Current() is not { DoneUtc: not null, Checked: false } done || done.Id == _asked || !done.Files.Exists(f => f.State == SettingsPutBackFile.Back) || _store.Open(done.Backup) is not { } copy)
         {
             return;
         }

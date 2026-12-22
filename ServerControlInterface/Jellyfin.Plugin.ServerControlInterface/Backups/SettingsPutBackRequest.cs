@@ -22,8 +22,8 @@ public sealed class SettingsPutBackRequest
     public DateTime? DoneUtc { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether it still waits though Jellyfin has stopped since: that stop was cut short (or
-    /// was a crash), or couldn't copy the settings as they were first, or restored Jellyfin's own backup. Worked out as it is read, from the request having outlived a start: what is on disk isn't used.
+    /// Gets or sets a value indicating whether it still waits though Jellyfin has stopped since: that stop was cut short
+    /// (or was a crash), or couldn't do it, which the log tells. Worked out as it is read, from the request having outlived a start: what is on disk isn't used.
     /// </summary>
     public bool Missed { get; set; }
 

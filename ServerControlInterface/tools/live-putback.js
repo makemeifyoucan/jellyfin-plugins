@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
-const { DEVICES, check, finish, apiAs, adminToken, restarted, pageErrors, openBackups, liveMovies, signIn } = require('./live-common.js');
+const { DEVICES, check, finish, apiAs, adminToken, restarted, pageErrors, openBackups, liveMovies, signIn, sleep } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-putback');
 const after = process.argv.includes('--after');
@@ -55,7 +55,7 @@ async function ask(id) {
 async function checkBack(how) {
     const now = await read();
     // Once the plugin has looked whether they are still so: nothing of Jellyfin's own writes over them as it starts.
-    for (let i = 0; i < 40 && !((await report()).PutBack || {}).Checked; i++) { await new Promise(r => setTimeout(r, 250)); }
+    for (let i = 0; i < 40 && !((await report()).PutBack || {}).Checked; i++) { await sleep(250); }
     const { Copies, PutBack } = await report();
     check(`${how}: Jellyfin runs with the settings put back: its own, a plugin's and a library's`, Object.values(now).every(v => v === WAS), JSON.stringify(now));
     check(`${how}: all three reported as back, looked at since the start`, PutBack && PutBack.DoneUtc && PutBack.Checked && PutBack.Files.length === 3 && PutBack.Files.every(f => f.State === 'back'), told(PutBack));

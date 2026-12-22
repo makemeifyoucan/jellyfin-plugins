@@ -45,7 +45,7 @@ public static class SettingsPutBackRules
                     Blocked = g.Key.Blocked,
                     MovesServer = g.Any(f => f.Path == SettingsFiles.ConfigPrefix + "network.xml"),
                     Keeps = added.Contains(g.Key.Part),
-                    OtherFolders = g.Where(f => f.Blocked is null).SelectMany(f => OtherFolders(f.Path, then[f.Path], now)).ToList(),
+                    OtherFolders = g.Key.Blocked is null ? g.SelectMany(f => OtherFolders(f.Path, then[f.Path], now)).ToList() : [],
                     Same = g.Key.Blocked is null && !added.Contains(g.Key.Part) && g.All(f => Same(f.Path, then[f.Path], now))
                 };
                 if (g.Key.Plugin is { } file && Installed(file, copy, now) is { } plugin && Ran(file, copy)?.Version is { } version && version != plugin.Version)
@@ -61,15 +61,14 @@ public static class SettingsPutBackRules
     /// <summary>What is written where a copy's file goes: the file as copied, but with the folders the server uses today (<see cref="FoldersIn"/>).</summary>
     public static byte[] Content(string path, byte[] then, SettingsNow now)
     {
-        var elements = FoldersIn(path);
-        if (elements.Length == 0)
+        if (FoldersIn(path).Length == 0)
         {
             return then;
         }
 
         var options = Load(then);
-        options.Root!.Elements().Where(e => elements.Contains(e.Name.LocalName)).Remove(); // a copy's file is whole XML, which has a root
-        options.Root.Add(IsLibrary(path) ? LibraryFolders(path, now) : Today(path, now).Where(e => elements.Contains(e.Name.LocalName)));
+        Folders(path, options.Root!).Remove(); // a copy's file is whole XML, which has a root
+        options.Root!.Add(FoldersNow(path, now));
         using var stream = new MemoryStream();
         using (var writer = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true, CheckCharacters = false }))
         {
@@ -99,16 +98,23 @@ public static class SettingsPutBackRules
             .Select(f => new XElement("MediaPathInfo", new XElement("Path", new StreamReader(new MemoryStream(f.Value)).ReadToEnd()))));
     }
 
-    // A settings file's elements as they are now; none when it is lost.
-    private static IEnumerable<XElement> Today(string path, SettingsNow now)
-        => now.Files.TryGetValue(path, out var bytes) ? Load(bytes).Root!.Elements() : []; // whole XML, as above
+    private static IEnumerable<XElement> Folders(string path, XElement root) => root.Elements().Where(e => FoldersIn(path).Contains(e.Name.LocalName));
+
+    // The folders a file names, as the server uses them now; none of Jellyfin's own when the file is lost.
+    private static IEnumerable<XElement> FoldersNow(string path, SettingsNow now)
+        => IsLibrary(path) ? [LibraryFolders(path, now)] : now.Files.TryGetValue(path, out var bytes) ? Folders(path, Load(bytes).Root!) : []; // whole XML, as above
 
     // The folders of Jellyfin's own that a copy's file names where the server uses others now.
     private static IEnumerable<string> OtherFolders(string path, byte[] then, SettingsNow now)
-        => IsLibrary(path) ? [] : FoldersIn(path)
-            .Select(name => (Then: Load(then).Root!.Element(name)?.Value, Now: Today(path, now).FirstOrDefault(e => e.Name == name)?.Value))
-            .Where(f => !string.IsNullOrWhiteSpace(f.Then) && f.Then != f.Now)
-            .Select(f => f.Then!); // not null: the line before
+    {
+        if (IsLibrary(path) || FoldersIn(path).Length == 0)
+        {
+            return [];
+        }
+
+        var today = FoldersNow(path, now).ToList();
+        return Folders(path, Load(then).Root!).Where(f => !string.IsNullOrWhiteSpace(f.Value) && f.Value != today.Find(t => t.Name == f.Name)?.Value).Select(f => f.Value);
+    }
 
     /// <summary>Why a file of a copy can't be put back (<see cref="SettingsBackupChoice.Blocked"/>), or null when it can.</summary>
     public static string? Blocked(string path, SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
@@ -146,16 +152,15 @@ public static class SettingsPutBackRules
             return false;
         }
 
-        var elements = FoldersIn(path);
-        return elements.Length == 0 ? bytes.AsSpan().SequenceEqual(then) : XNode.DeepEquals(Without(elements, then), Without(elements, bytes));
+        return bytes.AsSpan().SequenceEqual(then) || (FoldersIn(path).Length > 0 && XNode.DeepEquals(WithoutFolders(path, then), WithoutFolders(path, bytes)));
     }
 
-    // A file without its folders, and without the space between elements: a value that is a space stays one.
-    private static XElement? Without(string[] elements, byte[] bytes)
+    // Also without the space between elements: a value that is a space stays one.
+    private static XElement WithoutFolders(string path, byte[] bytes)
     {
-        var root = Load(bytes).Root;
-        root?.DescendantsAndSelf().Where(e => e.HasElements).SelectMany(e => e.Nodes().OfType<XText>()).Remove();
-        root?.Elements().Where(e => elements.Contains(e.Name.LocalName)).Remove();
+        var root = Load(bytes).Root!; // whole XML, as above
+        root.DescendantsAndSelf().Where(e => e.HasElements).SelectMany(e => e.Nodes().OfType<XText>()).Remove();
+        Folders(path, root).Remove();
         return root;
     }
 

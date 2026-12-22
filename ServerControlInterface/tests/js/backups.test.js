@@ -305,7 +305,7 @@ run(async () => {
         shown.calls.length = 0;
         const again = async more => { shown.list = Object.assign({}, some, { PutBack: more }); doc.querySelector('#SciBackupsPage').dispatchEvent(new w.Event('pageshow')); await wait(10); };
         await again(request({ Missed: true }));
-        check('a stop that didn\'t put it back: said, still waiting', lines().length === 2 && /^Waiting for a restart/.test(lines()[0]) && /couldn't be copied first/.test(lines()[1]) && !doc.querySelector('#sciRestart').classList.contains('hide'), lines().join('\n'));
+        check('a stop that didn\'t put it back: said, still waiting', lines().length === 2 && /^Waiting for a restart/.test(lines()[0]) && /The server's log says why/.test(lines()[1]) && !doc.querySelector('#sciRestart').classList.contains('hide'), lines().join('\n'));
         await again(request({ Missed: true }, ['back'], ['waiting']));
         check('a stop cut short part of the way: what is back already, and what waits', /^Waiting for a restart: DogEar,/.test(lines()[0]) && /stopped since without/.test(lines()[1]) && lines()[2] === 'Back already: General.', lines().join('\n'));
         await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['back', 'aside'], ['back']));

@@ -114,14 +114,9 @@ static class PutBack
         {
             var copy = new SettingsBackupManifest { Files = [new() { Path = path }] };
             var then = Bytes(Naming(element, "/then"));
-            foreach (var (now, stays) in new[] { (Naming(element, "/now"), "/now"), (Backups.System12, null), ("<ServerConf", null) })
+            foreach (var (now, stays) in new (string?, string?)[] { (Naming(element, "/now"), "/now"), (Backups.System12, null), (null, null) }) // null: lost, or not whole
             {
-                var server = new SettingsNow(string.Empty, [], [], new() { [path] = Bytes(now) });
-                if (now == "<ServerConf")
-                {
-                    server.Files.Clear(); // one that isn't whole isn't among those read
-                }
-
+                var server = new SettingsNow(string.Empty, [], [], now is null ? new() : new() { [path] = Bytes(now) });
                 var written = XDocument.Parse(Encoding.UTF8.GetString(SettingsPutBackRules.Content(path, then, server))).Root!;
                 check($"put back: {element} stays as it is now ({stays ?? "none"}), the rest as copied", written.Element(element)?.Value == stays && written.Element("ServerName")?.Value == "Home", written.ToString());
                 var choice = SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]> { [path] = then }, server)[0];
@@ -170,6 +165,8 @@ static class PutBack
 
     private static string Read(string root, string path) => File.ReadAllText(Path.Combine(root, path));
 
+    private static bool GeneralIsBack(string root) => XNode.DeepEquals(XDocument.Parse(Read(root, General)).Root, XDocument.Parse(Backups.System12).Root);
+
     private static string StateOf(string root) => Path.Combine(root, "data", "ServerControlInterface", "put-back.json");
 
     // A folder where the file goes: it can't be moved over.
@@ -193,7 +190,7 @@ static class PutBack
         await server.Stop(() => between = Read(root, General));
         var newest = Backups.Store(root).List()[0];
         check("put back: at the stop, first a copy of the settings as they are, then, once the services have stopped, the files asked for; no other is touched",
-            between!.Contains("Den", StringComparison.Ordinal) && newest.Kind == "putback" && XNode.DeepEquals(XDocument.Parse(Read(root, General)).Root, XDocument.Parse(Backups.System12).Root) && !Read(root, Films).Contains("Enabled", StringComparison.Ordinal) && Read(root, Films).Contains("/media/films", StringComparison.Ordinal) && Read(root, DogEar) == Changed,
+            between!.Contains("Den", StringComparison.Ordinal) && newest.Kind == "putback" && GeneralIsBack(root) && !Read(root, Films).Contains("Enabled", StringComparison.Ordinal) && Read(root, Films).Contains("/media/films", StringComparison.Ordinal) && Read(root, DogEar) == Changed,
             newest.Kind + " " + Read(root, Films) + string.Join("|", server.Lines));
         var next = new Backups.Server(root);
         check("put back: told after the next start", Told(next.PutBack.Current()) == "done: General back, Library Films back" && next.Backups.Report().PutBack is { DoneUtc: not null }, Told(next.PutBack.Current()));
@@ -294,7 +291,7 @@ static class PutBack
         check("put back: not when the settings as they are couldn't be copied first; it waits, and says so", Told(new Backups.Server(root).PutBack.Current()) == "waits missed: General waiting" && Read(root, General).Contains("Den", StringComparison.Ordinal), Told(server.PutBack.Current()));
         server = new Backups.Server(root);
         await server.Stop();
-        check("put back: ...and the next stop does it", Told(server.PutBack.Current()) == "done: General back" && XNode.DeepEquals(XDocument.Parse(Read(root, General)).Root, XDocument.Parse(Backups.System12).Root), Told(server.PutBack.Current()));
+        check("put back: ...and the next stop does it", Told(server.PutBack.Current()) == "done: General back" && GeneralIsBack(root), Told(server.PutBack.Current()));
 
         // A drive that doesn't answer: the copy fails for it, and nothing more is asked of it.
         var stuck = Path.Combine(root, "stuck");
@@ -364,11 +361,7 @@ static class PutBack
         {
             server = new Backups.Server(root);
             await server.Backups.StartAsync(default);
-            for (var i = 0; i < 100 && server.PutBack.Current() is { Checked: false }; i++)
-            {
-                await Task.Delay(20);
-            }
-
+            await TwoCopies.Until(() => server.PutBack.Current() is not { Checked: false });
             return Told(server.PutBack.Current());
         }
 
