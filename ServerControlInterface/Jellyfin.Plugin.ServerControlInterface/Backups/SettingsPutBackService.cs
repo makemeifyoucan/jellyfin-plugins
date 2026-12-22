@@ -127,8 +127,8 @@ public sealed class SettingsPutBackService
     }
 
     /// <summary>
-    /// Once Jellyfin's services have stopped, and the settings as they are have been copied: puts back what waits. What isn't done waits for the next stop. The stop waits for this without a limit: the copy just made has read
-    /// every file this writes over, so their drives answer, and a write left running would come under the next start.
+    /// Once Jellyfin's services have stopped, and the settings as they are have been copied: puts back what waits. What isn't done waits for the next stop. The stop waits for this however long it takes: a write
+    /// left running would come under the next start. The copy just made has found the settings and the copies' drives answering.
     /// </summary>
     public void Stopped()
     {
@@ -160,6 +160,7 @@ public sealed class SettingsPutBackService
             return;
         }
 
+        _logger.LogInformation("Server Control Interface: putting back {Count} settings files from {Backup}", request.Files.Count, request.Backup);
         var now = await NowAsync(CancellationToken.None).ConfigureAwait(false);
         var copy = _store.Open(request.Backup);
         var newest = _store.List().FirstOrDefault() is { } entry ? _store.Read(entry) : null; // the settings as they were: the copy just made, or one the same
@@ -177,23 +178,24 @@ public sealed class SettingsPutBackService
             try
             {
                 var to = SettingsFiles.FileOf(_paths, file.Path);
-                file.SetAside = !kept.Contains(file.Path) && SetAside(to, file.Path);
+                to = File.ResolveLinkTarget(to, true)?.FullName ?? to;
 
-                // Noted before it is written, and not written when that can't be saved: no stop writes a file a second time,
-                // over what was changed since. What came of it is saved with the next.
+                // Noted before anything is written, and nothing is when that can't be saved: no stop writes a file a second
+                // time, over what was changed since. What came of it is saved with the next.
+                file.SetAside = File.Exists(to) && !kept.Contains(file.Path);
                 file.Why = SettingsPutBackFile.CutShort;
                 if (!Save(request))
                 {
                     return;
                 }
 
-                AtomicFile.WriteSettings(to, SettingsPutBackRules.Content(file.Path, copy!.Files[file.Path], now)); // no copy: said above
+                Write(to, SettingsPutBackRules.Content(file.Path, copy!.Files[file.Path], now), file.SetAside); // no copy: said above
                 (file.State, file.Why) = (SettingsPutBackFile.Back, null);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Server Control Interface: couldn't put back {Path}", file.Path);
-                file.Why = SettingsPutBackFile.NotWritten;
+                (file.Why, file.SetAside) = (SettingsPutBackFile.NotWritten, false);
             }
         }
 
@@ -202,27 +204,40 @@ public sealed class SettingsPutBackService
         _logger.LogInformation("Server Control Interface: put back {Back} of {Count} settings files from {Backup}", request.Files.Count(f => f.State == SettingsPutBackFile.Back), request.Files.Count, request.Backup);
     }
 
-    // Keeps what is there now when the copy made first doesn't have it: it left it out (over 5 MB, or not whole), or it was
-    // saved since. Whether there was anything: one that can't be read can't be kept, and is put back all the same.
-    private bool SetAside(string file, string path)
+    // Writes a file, or leaves the old one there. The copy made first can lack the old one: it left it out (over 5 MB, not
+    // whole, not readable), or it was saved since. Then it is set aside, by its name alone: that needs no reading.
+    private static void Write(string to, byte[] bytes, bool setAside)
     {
-        byte[] bytes;
+        if (!setAside)
+        {
+            AtomicFile.WriteSettings(to, bytes);
+            return;
+        }
+
+        var aside = to + ".replaced";
+        File.Move(to, aside, true);
         try
         {
-            bytes = File.ReadAllBytes(file);
+            AtomicFile.WriteSettings(to, bytes);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch
         {
-            if (File.Exists(file))
-            {
-                _logger.LogWarning(ex, "Server Control Interface: {Path} is put back over one that couldn't be read, and so not kept", path);
-            }
-
-            return false;
+            File.Move(aside, to, true);
+            throw;
         }
 
-        AtomicFile.WritePrivate(Path.Combine(_store.Folder, "replaced", path), bytes);
-        return true;
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                // Read by others as before, and by Jellyfin even if it couldn't be.
+                File.SetUnixFileMode(to, File.GetUnixFileMode(aside) | UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A drive that keeps no modes, as AtomicFile has it.
+            }
+        }
     }
 
     private bool Save(SettingsPutBackRequest request)

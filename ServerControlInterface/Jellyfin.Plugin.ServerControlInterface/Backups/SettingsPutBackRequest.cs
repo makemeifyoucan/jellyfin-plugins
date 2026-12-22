@@ -52,7 +52,7 @@ public sealed class SettingsPutBackFile
     /// <summary>Gets or sets what became of it: <see cref="Waiting"/>, <see cref="Back"/> or <see cref="Failed"/>.</summary>
     public string State { get; set; } = Waiting;
 
-    /// <summary>Gets or sets a value indicating whether what was there is kept in the copies' folder, under "replaced": the copy made first doesn't have it.</summary>
+    /// <summary>Gets or sets a value indicating whether what was there is kept beside it, its name ending in ".replaced": the copy made first doesn't have it.</summary>
     public bool SetAside { get; set; }
 
     /// <summary>Gets or sets why it failed: <see cref="NotWritten"/>, <see cref="CutShort"/>, or why it can't be put back any more (<see cref="SettingsBackupChoice.Blocked"/>).</summary>

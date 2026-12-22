@@ -307,7 +307,7 @@ run(async () => {
         await again(request({ Missed: true }, ['back'], ['waiting']));
         check('a stop cut short part of the way: what is back already, and what waits', /^Waiting for a restart: DogEar,/.test(lines()[0]) && /stopped since without/.test(lines()[1]) && lines()[2] === 'Back already: General.', lines().join('\n'));
         await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['back', 'aside'], ['back']));
-        check('what the copy made first doesn\'t have: where it was set aside', lines().length === 2 && lines()[1] === `What was there of General isn't in the copy made first, so it was set aside, in ${FOLDER} under “replaced”.`, lines().join('\n'));
+        check('what the copy made first doesn\'t have: where it was set aside', lines().length === 2 && lines()[1] === 'What was there of General isn\'t in the copy made first, so it was kept beside the new file, with “.replaced” after its name.', lines().join('\n'));
         await again(request());
         // Restart…: the plugin's dialog; without it (turned off, or its script missing), a plain question.
         let dialog = 0, questions = 0;

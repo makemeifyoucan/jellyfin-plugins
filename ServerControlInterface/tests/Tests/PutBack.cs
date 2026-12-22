@@ -331,21 +331,30 @@ static class PutBack
         Backups.Put(root, Films, "<LibraryOptions><Ena");
         await server.PutBack.AskAsync(id, [General, Films, DogEar, "config/logging.json"], null, default);
         await server.Stop(() => Backups.Put(root, General, "<ServerConfiguration>saved as it stopped</ServerConfiguration>"));
-        var aside = Path.Combine(SettingsBackupService.FolderIn(TwoCopies.PathsIn(root)), "replaced");
-        string At(string path) => File.Exists(Path.Combine(aside, path)) ? File.ReadAllText(Path.Combine(aside, path)) : "none";
+        string At(string path) => File.Exists(Path.Combine(root, path + ".replaced")) ? Read(root, path + ".replaced") : "none";
         check("put back: what the copy made first doesn't have is set aside, and told: a file over 5 MB, one cut short, one saved since",
             At(DogEar) == big && At(Films) == "<LibraryOptions><Ena" && At(General).Contains("saved as it stopped", StringComparison.Ordinal) && At("config/logging.json") == "none"
             && string.Join(",", server.PutBack.Current()!.Files.Where(f => f.SetAside).Select(f => f.Part)) == "General,Library Films,DogEar" && Read(root, DogEar) == "<PluginConfiguration/>", Told(server.PutBack.Current()));
 
-        // One nobody can read: the stop's copy leaves it out, and it can't be set aside.
+        // One that can't be read, for now or for good: the stop's copy leaves it out. Its mode here has lost its reader, which
+        // the new file mustn't.
         (server, id) = await ChangedSince(Path.Combine(root, "locked"));
         await server.PutBack.AskAsync(id, [DogEar], null, default);
-        using (new FileStream(Path.Combine(root, "locked", DogEar), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        var locked = Path.Combine(root, "locked", DogEar);
+        if (!OperatingSystem.IsWindows())
         {
-            await server.Stop();
+            File.SetUnixFileMode(locked, UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+            using (new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                await server.Stop();
+            }
+
+            check("put back: a file that can't be read is set aside and put back too, readable by Jellyfin, and by others as before",
+                Told(server.PutBack.Current()) == "done: DogEar back" && server.PutBack.Current()!.Files[0].SetAside && File.ReadAllText(locked + ".replaced") == Changed && File.ReadAllText(locked) == "<PluginConfiguration/>"
+                && File.GetUnixFileMode(locked) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead), Told(server.PutBack.Current()) + string.Join("|", server.Lines));
         }
 
-        check("put back: a file that can't be read is put back all the same", OperatingSystem.IsWindows() || Told(server.PutBack.Current()) == "done: DogEar back", Told(server.PutBack.Current()) + string.Join("|", server.Lines));
+        // One that can't be set aside (a link into /proc) stays as it is.
 
         // What is on disk as a write fails is what a stop killed there leaves. (A link into /proc: read, never written.)
         var killed = Path.Combine(root, "killed");
@@ -357,6 +366,7 @@ static class PutBack
         server.OnLine = line => left ??= line.Contains("couldn't put back", StringComparison.Ordinal) ? server.PutBack.Current() : null;
         await server.Stop();
         check("put back: a stop killed as it writes a file leaves word that the old one was set aside", OperatingSystem.IsWindows() || (Told(left) == "done: DogEar failed cut" && left!.Files[0].SetAside), Told(left) + " " + left?.Files[0].SetAside);
+        check("put back: ...and one that can't be set aside isn't written over", OperatingSystem.IsWindows() || (Told(server.PutBack.Current()) == "done: DogEar failed write" && !server.PutBack.Current()!.Files[0].SetAside), Told(server.PutBack.Current()));
     }
 
     private static async Task Memory(Action<string, bool, string?> check, string root)
@@ -369,24 +379,26 @@ static class PutBack
         await server.Stop();
         check("put back: a library's options are out of Jellyfin's memory", cache.Count == 0 && !Read(root, Films).Contains("Enabled", StringComparison.Ordinal), cache.Count.ToString());
 
-        // Written, and then the next file's note can't be saved: said by the warning that it can't be read.
+        // Written, and then the note of a later file can't be saved (from the moment the one between fails).
         var half = Path.Combine(root, "half");
         (server, id) = await ChangedSince(half);
-        await server.PutBack.AskAsync(id, [Films, DogEar], null, default);
+        const string Off = "plugins/configurations/Jellyfin.Plugin.Off.xml";
+        Backups.Put(half, Off, "<A/>");
+        await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
+        Backups.Put(half, Off, "<B/>");
+        Backups.Put(half, Films, "<LibraryOptions><Other/></LibraryOptions>");
+        await server.PutBack.AskAsync(Backups.Store(half).List()[0].Id, [Films, DogEar, Off], null, default);
+        Unwritable(Path.Combine(half, DogEar));
         cache["/films"] = new MediaBrowser.Model.Configuration.LibraryOptions();
         server.OnLine = line =>
         {
-            if (line.Contains("couldn't be read", StringComparison.Ordinal))
+            if (line.Contains("couldn't put back", StringComparison.Ordinal))
             {
                 Unwritable(StateOf(half));
             }
         };
-        using (new FileStream(Path.Combine(half, DogEar), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-        {
-            await server.Stop();
-        }
-
-        check("put back: ...also when the rest isn't done", cache.Count == 0 && !Read(half, Films).Contains("Enabled", StringComparison.Ordinal) && Read(half, DogEar) == Changed, cache.Count + " " + string.Join("|", server.Lines));
+        await server.Stop();
+        check("put back: ...also when the rest isn't done", cache.Count == 0 && !Read(half, Films).Contains("Other", StringComparison.Ordinal) && Read(half, Off) == "<B/>", cache.Count + " " + string.Join("|", server.Lines));
     }
 
     private static async Task OnePartDamaged(Action<string, bool, string?> check, string root)

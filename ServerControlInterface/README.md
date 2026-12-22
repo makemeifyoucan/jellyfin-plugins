@@ -249,9 +249,8 @@ isn't, with why.
 - When the settings as they are can't be copied first, or the stop is cut short (Docker kills Jellyfin 10 seconds after
   asking it to stop, unless told otherwise), it keeps waiting, says so, and the next stop goes on with it. No file is
   written a second time: one Jellyfin went down over is named, for you to look at.
-- What is there now and isn't in the copy made first (a file over 5 MB, or one that isn't whole) is set aside before it is
-  written over, in the copies' folder under `replaced`; the page says so. (One that can't even be read is replaced as it is.) The next one set aside from the same place
-  replaces it.
+- What is there now and isn't in the copy made first (a file over 5 MB, or one that isn't whole or can't be read) is kept
+  beside the new file, with `.replaced` after its name, and the page says so. The next one kept there replaces it.
 - **By hand**, when Jellyfin doesn't start: stop it, and unzip what you need from a copy into Jellyfin's data folder. A
   copy's folders (`config`, `root/default`, `plugins/configurations`) are named as in a data folder laid out by default;
   Docker's `/config` is one; a server that keeps its configuration elsewhere (a Debian or Ubuntu package in
