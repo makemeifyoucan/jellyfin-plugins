@@ -5061,6 +5061,13 @@ File.WriteAllText(Path.Combine(carDir, "car.chapters.txt"), "00:00:00 One\n00:12
 Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(1));
 await processor.FillChaptersAsync(carBook, default);
 var carCorrected = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+// Corrected again and saved in place, as most editors do: the folder's own time doesn't move.
+var carFolderTime = Directory.GetLastWriteTimeUtc(carDir);
+File.WriteAllText(Path.Combine(carDir, "car.chapters.txt"), "00:00:00 One\n00:14:00 Two, in place\n");
+File.SetLastWriteTimeUtc(Path.Combine(carDir, "car.chapters.txt"), DateTime.UtcNow.AddMinutes(1));
+var carFolderStill = Directory.GetLastWriteTimeUtc(carDir) == carFolderTime;
+await processor.FillChaptersAsync(carBook, default);
+var carInPlace = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
 chapters[carFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Own 1" }, new ChapterInfo { StartPositionTicks = Min(5), Name = "Own 2" } };
 Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(2));
 await processor.FillChaptersAsync(carBook, default);
@@ -5080,6 +5087,7 @@ Directory.Delete(bareDir, true);
 Check("side-car: a folder without one keeps its stamp: a file looked at before isn't looked at again", chapterReads == bareReads, $"{chapterReads - bareReads}");
 Check("side-car: corrected after its import, it is read again; the file's own chapters still win",
     (carFirst, carCorrected, carOwn) == ("One,Two", "One,Two, corrected,Three", "Own 1,Own 2"), $"{carFirst} | {carCorrected} | {carOwn}");
+Check("side-car: corrected and saved in place (its folder's time unmoved), it is read again", carFolderStill && carInPlace == "One,Two, in place", $"{carFolderStill} {carInPlace}");
 
 // A chapter save landing while another is built on the record as it was (another admin's, or a convert's migration moving
 // the chapters to the new files: dogear-chapter-save-races): the later save is refused and writes nothing, so the one

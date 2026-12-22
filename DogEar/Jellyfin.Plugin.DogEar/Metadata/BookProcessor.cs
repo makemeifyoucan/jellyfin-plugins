@@ -142,7 +142,7 @@ public sealed class BookProcessor
 
     public async Task FillChaptersAsync(Book book, CancellationToken ct)
     {
-        // A book's files usually share one folder: read its time once. The daily scan visits every file, so the
+        // A book's files usually share one folder: read its times once. The daily scan visits every file, so the
         // in-memory "already looked" check comes before the database query for embedded chapters.
         var folderTimes = new Dictionary<string, long>(StringComparer.Ordinal);
         book.Representative.TryGetProviderId(ProviderKeys.Audible, out var bookAsin);
@@ -176,7 +176,7 @@ public sealed class BookProcessor
                 continue;
             }
 
-            // Already looked, and neither the file, its folder (a side-car added) nor the ASIN changed since.
+            // Already looked, and neither the file, its folder (a side-car added), a side-car in it nor the ASIN changed since.
             var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin);
             var look = file.Id + "|" + stamp;
             if (_state.ChaptersChecked(file.Id, stamp) || _unasked.TryGet(look, out _))
@@ -291,6 +291,9 @@ public sealed class BookProcessor
     private static string ChapterStamp(BaseItem file, long folderTicks, string? asin) =>
         string.Join(':', folderTicks, file.DateModified.Ticks, file.RunTimeTicks ?? 0, asin ?? string.Empty, Plugin.Config.ReadSidecarChapters, Plugin.Config.UseAudibleChapters);
 
+    // The folder's time, with those of the side-cars in it (every .cue and .txt: ReadSidecar's names): most editors save a
+    // corrected one in place, which leaves the folder's own time as it was. The folder's time alone when it has none, so
+    // the stamps kept from before side-cars counted stand, and those files aren't looked at (nor Audible asked) again.
     private static long FolderTime(Dictionary<string, long> seen, string filePath)
     {
         var dir = Path.GetDirectoryName(filePath) ?? string.Empty;
@@ -299,6 +302,14 @@ public sealed class BookProcessor
             try
             {
                 ticks = dir.Length == 0 ? 0 : Directory.GetLastWriteTimeUtc(dir).Ticks;
+                if (ticks != 0 && Plugin.Config.ReadSidecarChapters)
+                {
+                    foreach (var sidecar in new DirectoryInfo(dir).EnumerateFiles()
+                        .Where(f => f.Extension.ToUpperInvariant() is ".CUE" or ".TXT").OrderBy(f => f.Name, StringComparer.Ordinal))
+                    {
+                        ticks = unchecked((ticks * 31) + sidecar.LastWriteTimeUtc.Ticks);
+                    }
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
