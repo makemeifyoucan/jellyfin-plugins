@@ -1052,14 +1052,14 @@ async function speedChanges(fixes, opts = {}) {
         check('wrapper guard: a function jellyfin-web calls often runs through one link at most (a table of handlers is one)', !crowded.length, crowded.join());
         const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
-        const player = 'player.play:4,player.getDeviceProfile:1';
-        const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:1,playQueueManager.setPlaylist:1';
+        const player = 'player.play:5,player.getDeviceProfile:1';
+        const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:2,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
-            'Storage.setItem:1,Events.trigger:1,playbackManager.play:3,playbackManager.stop:2,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
+            'Storage.setItem:1,Events.trigger:1,playbackManager.play:4,playbackManager.stop:2,playbackManager.playPause:1,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:2,playbackManager.previousTrack:2', pmStreams,
             'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
         const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1'), chrome);
-        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:2,playbackManager.previousTrack:2'), desktop);
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:3,playbackManager.stop:2,playbackManager.playPause:1,playbackManager.seek:1,playbackManager.nextTrack:2,playbackManager.previousTrack:2'), chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:3,playbackManager.stop:2,playbackManager.playPause:1,playbackManager.seek:1,playbackManager.nextTrack:3,playbackManager.previousTrack:3'), desktop);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
@@ -9662,7 +9662,6 @@ async function speedChanges(fixes, opts = {}) {
     });
 
     // ================================================================ early-pause (not reported)
-    // (Grouped with early-tracks until the fix has its catalogue entry: the set-up's order check goes by Fixes.cs.)
     // playbackManager 12.4 where a Pause meets an item on its way, keeping its data for a player on the player itself
     // (streamInfo). pause, unpause and playPause act on the player named, or else the current one, playPause through
     // this.pause and this.unpause. play(items) sets the queue and plays its first item; nextTrack, previousTrack and
@@ -9775,7 +9774,7 @@ async function speedChanges(fixes, opts = {}) {
         return Object.assign(s, { pm, ev, audio, video, book, sent, song, film, fetch, load, user, playing, arrive, count });
     }
     // What the fix leaves as Jellyfin has it, each with the fix on and off.
-    test('early-tracks', async check => {
+    test('early-pause', async check => {
         const both = (name, play, ok, opts) => cases(check, f => earlyPauses(f, opts), play, [[name, [['early-pause']], ok], [name + ' (off)', ['f='], ok]], r => r.pm.starts.join() + ' ' + r.count());
         await Promise.all([
             both('early-pause: no Pause: the item plays, its player never paused, nothing counted', async r => { r.pm.play({ items: [r.song(1)] }); await r.arrive(r.audio); },
@@ -9832,7 +9831,132 @@ async function speedChanges(fixes, opts = {}) {
             }, r => r.answer === 'paused' && r.book.pauses === 2 && r.book.asked === 0 && r.pm.starts[1] === 'song2 playing' && r.count() === 0)
         ]);
     });
-    test('early-tracks', async check => {
+    test('early-pause', async check => {
+        // Rules 3 and 4: a Pause as an item loads, by pause or by Play/Pause, naming no player or, with none current,
+        // the item's own; before the item is fetched or after. The item comes paused, the start reported paused,
+        // counted once, and plays on when Play is pressed. Off: it plays (the bug the fix is for).
+        const first = async (fixes, press, late, item) => {
+            const r = await earlyPauses(fixes);
+            const player = item === 'film' ? r.video : r.audio;
+            r.pm.play({ items: [r[item || 'song'](1)] });
+            if (late) { await r.fetch(); }
+            press(r);
+            await (late ? r.load(player) : r.arrive(player));
+            r.came = r.pm.starts.join() + (player.quiet ? ' quiet' : ' sounding') + ' ' + player.pauses + ' ' + r.count();
+            r.pm.unpause();
+            return Object.assign(r, { player });
+        };
+        const fix = ['early-pause'], paused = 'song1 paused quiet 1 1';
+        const [byPause, byToggle, named, late, film, off] = await Promise.all([first(fix, r => r.pm.pause()), first(fix, r => r.pm.playPause()), first(fix, r => r.pm.pause(r.audio)),
+            first(fix, r => r.pm.pause(), true), first(fix, r => r.pm.pause(), false, 'film'), first('f=', r => r.pm.pause())]);
+        check('early-pause: a Pause as a first song loads: it comes paused, the start reported paused, counted once', byPause.came === paused && /Pause came while it was loading \(htmlaudioplayer\)/.test(appliedDetails(byPause.w, 'early-pause')[0]), byPause.came);
+        check('early-pause: ...by Play/Pause, by a Pause naming the song\'s player, and once the song is fetched: the same', [byToggle, late].every(r => r.came === paused) && named.came === 'song1 paused quiet 2 1',
+            [byToggle, named, late].map(r => r.came).join(' | '));
+        check('early-pause: ...a video: the same', film.came === 'film1 paused quiet 1 1', film.came);
+        check('early-pause: ...Play pressed then: it plays on', [byPause, byToggle, film].every(r => !r.player.quiet && r.count() === 1));
+        check('early-pause: off: the Pause is lost and the song plays (the bug the fix is for)', off.came === 'song1 playing sounding 0 0', off.came);
+    });
+    test('early-pause', async check => {
+        // Rule 1: an ask sets pausedBefore from the player with an item in hand (so the bar's button after Next on a
+        // playing song is a Pause), leaves it when the current player holds none (a second Next, which Jellyfin drops),
+        // and sets it to no with no player current (after a queue's end; after another plugin's player let go).
+        const run = async play => { const r = await earlyPauses(['early-pause']); await play(r); return r; };
+        const [next, button, second, ended, letGo] = await Promise.all([
+            run(async r => { await r.playing([r.song(1), r.song(2)]); r.pm.nextTrack(); r.pm.pause(); await r.arrive(r.audio); }),
+            run(async r => { await r.playing([r.song(1), r.song(2)]); r.pm.nextTrack(); r.pm.playPause(r.audio); await r.arrive(r.audio); }),
+            run(async r => { await r.playing([r.song(1), r.song(2), r.song(3)]); r.pm.nextTrack(); r.pm.nextTrack(); r.pm.playPause(r.audio); await r.arrive(r.audio); }),
+            run(async r => {
+                await r.playing([r.song(1)]);
+                r.pm.pause();
+                r.pm.ends(r.audio);
+                r.pm.play({ items: [r.song(2)] });
+                r.pm.playPause();
+                await r.arrive(r.audio);
+            }),
+            run(async r => {
+                await r.playing([r.song(1)]);
+                r.pm.pause();
+                r.pm.play({ items: [Object.assign(r.song(2), { book: true })] });
+                await r.arrive(r.book);
+                r.pm.play({ items: [r.song(3)] });
+                r.pm._currentPlayer = null; // that plugin lets its player go at the stop for another player's item
+                r.pm.playPause();
+                await r.arrive(r.audio);
+            })
+        ]);
+        check('early-pause: Next on a playing song, then a Pause, or the bar\'s button (it shows Pause): the next song comes paused', [next, button].every(r => r.pm.starts[1] === 'song2 paused' && r.audio.quiet && r.count() === 1),
+            [next, button].map(r => r.pm.starts.join()).join(' | '));
+        check('early-pause: ...a second Next meanwhile, which Jellyfin drops: the button still counts as Pause', second.pm.starts.join() === 'song1 playing,song2 paused' && second.count() === 1, second.pm.starts.join());
+        check('early-pause: no player current (a paused song\'s queue ended; another plugin\'s player let go): Play/Pause for the item picked counts as Pause', ended.pm.starts[1] === 'song2 paused' && letGo.pm.starts[2] === 'song3 paused' &&
+            letGo.book.asked === 0, ended.pm.starts.join() + ' | ' + letGo.pm.starts.join());
+    });
+    test('early-pause', async check => {
+        // Rule 2: a Pause between an item's end and the next one, which Jellyfin's own nextTrack doesn't drop, nor the
+        // second playbackstop when the next item plays in another player.
+        const gap = async (fixes, items) => {
+            const r = await earlyPauses(fixes), [from, to] = items(r).map(i => i.MediaType === 'Video' ? r.video : r.audio);
+            await r.playing(items(r));
+            r.pm.ends(from);
+            r.pm.pause();
+            await r.user();
+            await r.arrive(to);
+            return Object.assign(r, { to });
+        };
+        const songs = r => [r.song(1), r.song(2)], mixed = r => [r.song(1), r.film(2)];
+        const [song, film, off] = await Promise.all([gap(['early-pause'], songs), gap(['early-pause'], mixed), gap('f=', songs)]);
+        check('early-pause: a Pause between a song\'s end and the next song, or the next video: it comes paused, counted once', song.pm.starts[1] === 'song2 paused' && film.pm.starts[1] === 'film2 paused' && [song, film].every(r => r.to.quiet && r.count() === 1),
+            song.pm.starts.join() + ' | ' + film.pm.starts.join());
+        check('early-pause: ...off: the next song plays', off.pm.starts[1] === 'song2 playing' && !off.to.quiet, off.pm.starts.join());
+    });
+    test('early-pause', async check => {
+        // Rule 5: a video's first play that fails pauses nothing and is reported as Jellyfin does; its retry is the
+        // start. Until then the video's button shows Play, so Play/Pause counts as Play. A paused video whose quality
+        // is changed has its item in hand while it reloads: Next then, and the button (it shows Pause) counts as Pause.
+        const failing = async (fixes, press) => {
+            const r = await earlyPauses(fixes);
+            r.pm.play({ items: [r.film(1)] });
+            r.pm.pause();
+            await r.fetch();
+            await r.load(r.video, 'fail');
+            r.atFail = r.pm.starts.join() + ' ' + r.video.pauses + ' ' + r.count();
+            press(r);
+            await wait(110);
+            await r.load(r.video);
+            return r;
+        };
+        const [kept, toggled, off] = await Promise.all([failing(['early-pause'], () => {}), failing(['early-pause'], r => r.pm.playPause(r.video)), failing('f=', () => {})]);
+        check('early-pause: a video\'s first play failing: nothing paused then; the retry comes paused, counted once', kept.atFail === 'film1 paused 0 0' && kept.video.quiet && kept.count() === 1, kept.atFail + ' ' + kept.count());
+        check('early-pause: ...Play/Pause before the retry (the button shows Play): the retry plays', !toggled.video.quiet && toggled.count() === 0);
+        check('early-pause: ...off: the retry plays', !off.video.quiet && off.video.pauses === 0);
+        const reloading = await earlyPauses(['early-pause']);
+        await reloading.playing([reloading.film(1), reloading.film(2)]);
+        reloading.pm.pause(reloading.video);
+        reloading.pm.changeStream(reloading.video);
+        reloading.video.quiet = false; // the element plays the new stream as it loads
+        reloading.pm.nextTrack();
+        reloading.pm.playPause(reloading.video);
+        reloading.video.loads.shift(); // the reload's, which the stop ended
+        await reloading.arrive(reloading.video);
+        check('early-pause: Next as a paused video reloads, then its button (it shows Pause): the next video comes paused', reloading.pm.starts[1] === 'film2 paused' && reloading.count() === 1, reloading.pm.starts.join());
+    });
+    test('early-pause', async check => {
+        // Another plugin's wrappers of the three commands (marked, as DogEar's are), put on before the fix's or after:
+        // each runs, the marks stay on top, the command goes on to Jellyfin with its answer, and the Pause counts.
+        const wrapped = async how => {
+            const r = await earlyPauses(['early-pause'], { wrapped: how });
+            r.pm.play({ items: [r.song(1)] });
+            r.answer = r.pm.pause();
+            await r.arrive(r.audio);
+            return r;
+        };
+        const runs = await Promise.all([wrapped('before'), wrapped('after')]);
+        check('early-pause: another plugin\'s wrappers of pause, unpause and playPause, before the fix\'s or after: both run, its marks on top, Jellyfin\'s answer kept, the song comes paused',
+            runs.every(r => r.sent.join() === 'pause' && r.answer === 'paused' && ['pause', 'unpause', 'playPause'].every(n => r.pm[n].__otherPause === true) && r.pm.starts.join() === 'song1 paused' && r.count() === 1),
+            runs.map(r => r.sent.join() + ' ' + r.pm.starts.join()).join(' | '));
+        check('early-pause: ...each wrapped once by the script', runs.every(r => ['pause', 'unpause', 'playPause'].every(n => (r.pm[n].__wcfWraps || 1) === 1)));
+    });
+
+    test('early-pause', async check => {
         // Beside next-stop, which answers the same plays: a Pause, then a Stop, between a song's end and the next song.
         // The Stop is carried out as with next-stop alone, the next song's play never started, so nothing is paused.
         const runs = await Promise.all(['f=next-stop,early-pause', 'f=next-stop'].map(f => nextStops(f, 'audio')));

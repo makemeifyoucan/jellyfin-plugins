@@ -858,6 +858,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="early-pause">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixEarlyPause"><span>Pause ignored as a song or video starts</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Pause pressed just after picking a song or video, or just after Next, does nothing: the item plays anyway.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin sends Pause to the player that is playing, and a new item's player counts as playing only once the item has started. Until then a Pause reaches nothing, or the item before, already stopped. That goes for the keyboard, a remote control, another device, the Android app's notification and unplugged headphones, and for the Play/Pause button while the next item loads. The fix remembers the Pause and pauses the item as it starts, so a moment of sound or picture can come first. Play, or anything else picked, drops it. Only Jellyfin's own web audio and video players are paused; a SyncPlay group is left alone. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="playing-favorite">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
