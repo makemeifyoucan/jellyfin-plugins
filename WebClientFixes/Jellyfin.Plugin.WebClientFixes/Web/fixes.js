@@ -4432,8 +4432,11 @@
             applied('sidebar-links', 'kept the dashboard\'s menu from repeating or leaving links as its list of plugin pages changed');
         }
         menuPages = pages;
+        var listed = {}; // how often each page came: twice with two copies of its plugin loaded
         return pages.map(function (page) {
-            return copyOf(page, { PluginId: page.PluginId + '/' + page.Name });
+            var id = page.PluginId + '/' + page.Name;
+            listed[id] = (listed[id] || 0) + 1;
+            return copyOf(page, { PluginId: id + '/' + listed[id] });
         });
     }
 

@@ -5939,7 +5939,7 @@ async function speedChanges(fixes, opts = {}) {
     });
     test('sidebar-links', async check => {
         const on = await sidebar(['sidebar-links'], [...ONE, ...FOUR, ...LAST]);
-        check('sidebar-links: each page gets an id of its own, the rest of it kept', on.data().map(p => p.PluginId).join() === 'p1/One,p4/F1,p4/F2,p4/F3,p4/F4,p9/Last' && on.data()[1].DisplayName === 'F1' && on.data()[1].EnableInMainMenu === true, JSON.stringify(on.data()));
+        check('sidebar-links: each page gets an id of its own, the rest of it kept', on.data().map(p => p.PluginId).join() === 'p1/One/1,p4/F1/1,p4/F2/1,p4/F3/1,p4/F4/1,p9/Last/1' && on.data()[1].DisplayName === 'F1' && on.data()[1].EnableInMainMenu === true, JSON.stringify(on.data()));
         check('sidebar-links: the cached answer stays as it came', on.client.getQueryData(MENU_KEY).map(p => p.PluginId).join() === 'p1,p4,p4,p4,p4,p9');
         const details = queryHook(on.client, () => {}), read = () => details.render({ queryKey: ['ConfigurationPages', undefined], queryFn: () => Promise.resolve(FOUR) }).data;
         read();
@@ -5960,6 +5960,13 @@ async function speedChanges(fixes, opts = {}) {
         const single = await sidebar(['sidebar-links'], [...ONE, pluginPage('p2', 'Two'), ...LAST]);
         await single.change([pluginPage('p2', 'Two'), ...LAST]);
         check('sidebar-links: plugins of one page each: right without the fix, so not counted', single.links() === 'Two Last' && !single.count(), single.links());
+    });
+    test('sidebar-links', async check => {
+        // Jellyfin 12.4 loads both copies after an older version is installed over a newer one, and lists each page twice.
+        const twice = await sidebar(['sidebar-links'], [...ONE, ...FOUR, ...FOUR, ...LAST]);
+        check('sidebar-links: two copies of a plugin loaded: an id for each listing of a page', new Set(twice.data().map(p => p.PluginId)).size === 10, twice.data().map(p => p.PluginId).join());
+        await twice.change([...FOUR, ...FOUR, ...LAST]);
+        check('sidebar-links: ...a plugin before them uninstalled: the links as the server lists them', twice.links() === 'F1 F2 F3 F4 F1 F2 F3 F4 Last', twice.links());
     });
     test('sidebar-links', async check => {
         const late = await sidebar(['sidebar-links'], [...ONE, ...FOUR], { late: true });
