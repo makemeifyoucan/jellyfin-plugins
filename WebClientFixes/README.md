@@ -422,8 +422,8 @@ While any fix is on, the server adds one script tag to jellyfin-web's `index.htm
 jellyfin-web's own scripts: `<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>"
 data-c="<being checked>" data-w="<being watched>">` (`data-c` and `data-w` only when there are any). The URL carries
 only the plugin version, so each device keeps one cached copy of the script per version, whatever the switches. The
-build embeds it without its opening comment, whole-line comments, blank lines and indentation (`Strip="true"` in the
-csproj: `tools/strip-scripts.targets`; 169 KB of `fixes.js`'s 405; every other line break stays, so the script runs as
+build embeds it without its opening comment, whole-line comments, blank lines and indentation (as it does every script a plugin
+embeds: `tools/strip-scripts.targets`; 169 KB of `fixes.js`'s 405; every other line break stays, so the script runs as
 written); the server reads and compresses it once, at start-up, and sends it Brotli-compressed
 (about 40 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped (about 48 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed by Jellyfin's own response
 compression as the device's `Accept-Encoding` asks (the plugin takes the header off to read the plain page and puts it
