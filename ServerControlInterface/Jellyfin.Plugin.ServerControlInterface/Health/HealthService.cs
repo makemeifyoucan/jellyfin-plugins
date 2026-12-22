@@ -100,6 +100,7 @@ public sealed class HealthService : IHostedService, IDisposable
     {
         if (!Plugin.StandsAside) // another copy runs (see the remarks on Plugin): it checks
         {
+            _tasks.TaskCompleted += OnTaskCompleted;
             _timer = new Timer(_ => _ = WatchAsync(), null, TimeSpan.FromMinutes(1), AlertsEvery);
         }
 
@@ -108,6 +109,7 @@ public sealed class HealthService : IHostedService, IDisposable
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
+        _tasks.TaskCompleted -= OnTaskCompleted;
         Timers.Stop(_timer);
         return Task.CompletedTask;
     }
@@ -378,6 +380,15 @@ public sealed class HealthService : IHostedService, IDisposable
         _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null) : null;
 
         return report;
+    }
+
+    // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
+    private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e)
+    {
+        lock (_failingSince)
+        {
+            HealthRules.FailedTasks([(e.Task.Id, e.Task.Name, e.Result)], _failingSince);
+        }
     }
 
     // The page's check and the alerts' can run at once: the runs are read under the lock too, so neither goes by older ones.
