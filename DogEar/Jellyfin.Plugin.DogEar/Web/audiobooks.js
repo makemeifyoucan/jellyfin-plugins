@@ -20,9 +20,10 @@
  *              dialogs [menus, confirm, prompt and forms · Escape and the Android back button] ·
  *              cards, rows and lists [cards · rows of cards · lists] · book actions ·
  *              home rows [where the rows go on Jellyfin's home page] · the Favorites tab ·
- *              the book page · a chapter's menu and the chapter editor · the series page · the library page ·
- *              listening stats · the player page [drawing the player · the player's menus] · the now-playing bar ·
- *              up next · edit metadata · identify · combine or convert a book's files · Jellyfin's own detail pages
+ *              the book page · a chapter's menu and the chapter editor · the series page ·
+ *              the library page [drawing its groups, and the page's clicks] · listening stats ·
+ *              the player page [drawing the player · the player's menus] · the now-playing bar · up next · edit metadata ·
+ *              identify · combine or convert a book's files · Jellyfin's own detail pages
  *   start-up   routing · sizes, styles and the stop button from the settings · live updates ·
  *              start-up and boot [the user's settings · boot]
  */
@@ -121,6 +122,12 @@
     function setText(node, text) {
         if (node && node.textContent !== text) {
             node.textContent = text;
+        }
+    }
+
+    function setTitle(node, text) {
+        if (node && node.title !== text) {
+            node.title = text;
         }
     }
 
@@ -4068,9 +4075,10 @@
         return remoteOn() ? !!(remote.last.boostOk || remote.last.boost) : boostSupported();
     }
 
-    // Book here, or another device's book and whether boost is offered there: a change rebuilds the player.
+    // Book here, or another device's book and whether boost is offered there, and Jellyfin's layout (Settings > Display;
+    // a phone's player has markup of its own): a change rebuilds the player.
     function playerMode() {
-        return remoteOn() ? 'remote:' + remote.name + ':' + boostShown() : 'here';
+        return (isMobileLayout() ? 'mobile:' : '') + (remoteOn() ? 'remote:' + remote.name + ':' + boostShown() : 'here');
     }
 
     // ================================================================== UI: built from Jellyfin's own parts
@@ -6050,7 +6058,8 @@
 
     // "More from <series>": the other books of the series as a card row, then the ones not in the library.
     function seriesRow(s, b) {
-        api.get('Books', seriesQuery(b.Series, b.Author)).then(function (books) {
+        // The page is drawn again after each change: of two answers on their way, the newer one stays.
+        newestLoad(s.series = s.series || {}, api.get('Books', seriesQuery(b.Series, b.Author))).then(function (books) {
             var box = s.el.querySelector('.abp-series-row');
             if (!box || s.closed) {
                 return;
@@ -6321,8 +6330,25 @@
         }
     }
 
-    function saveCollapsed(group, list) {
-        store('browser.collapsed.' + group, list.length ? JSON.stringify(list) : null);
+    // The groups shown collapsed: the ones remembered or, while searching (every match shows then), those collapsed since
+    // the search was typed.
+    function searchText(st) {
+        return st.search.trim().toLowerCase();
+    }
+
+    function collapsedNow(st) {
+        var text = searchText(st), shut = st.searchShut;
+        return !text ? collapsedSet(st.group) : shut && shut.text === text && shut.group === st.group ? shut.list : [];
+    }
+
+    // Collapses (or expands) these groups, for later too.
+    function collapse(st, keys, shut) {
+        var change = function (list) {
+            return list.filter(function (x) { return keys.indexOf(x) < 0; }).concat(shut ? keys : []);
+        };
+        st.searchShut = { text: searchText(st), group: st.group, list: change(collapsedNow(st)) };
+        var kept = change(collapsedSet(st.group));
+        store('browser.collapsed.' + st.group, kept.length ? JSON.stringify(kept) : null);
     }
 
     var GROUPS = [
@@ -6466,12 +6492,14 @@
         });
     }
 
+    // ---- drawing its groups, and the page's clicks
+
     function drawBrowser(s) {
         if (s.closed) {
             return; // typing or a menu's answer as the page closed
         }
         var st = s.view, wrap = s.el.querySelector('.abp-groups');
-        var qtext = st.search.trim().toLowerCase();
+        var qtext = searchText(st);
         if (store('browser.group') !== st.group) {
             store('browser.group', st.group); // written when it changes, not on every keystroke
         }
@@ -6521,8 +6549,8 @@
         }
         st.shownKeys = order;
         st.groups = groups;
-        var collapsed = {}; // while searching, every match shows
-        (qtext ? [] : collapsedSet(st.group)).forEach(function (k) { collapsed['g' + k] = true; });
+        var collapsed = {};
+        collapsedNow(st).forEach(function (k) { collapsed['g' + k] = true; });
         wrap.innerHTML = order.map(function (k) {
             var shut = collapsed['g' + k] === true;
             return '<div class="verticalSection abp-group' + (shut ? ' abp-collapsed' : '') + '">' +
@@ -6538,11 +6566,7 @@
     function setGroupOpen(s, btn, open) {
         var st = s.view;
         var key = btn.getAttribute('data-group');
-        var list = collapsedSet(st.group).filter(function (x) { return x !== key; });
-        if (!open) {
-            list.push(key);
-        }
-        saveCollapsed(st.group, list);
+        collapse(st, [key], !open);
         var box = btn.closest('.abp-group');
         box.classList.toggle('abp-collapsed', !open);
         btn.setAttribute('aria-expanded', String(open));
@@ -6593,8 +6617,7 @@
             case 'expand-all':
             case 'collapse-all':
                 // The groups shown (those a filter or a search hides keep their state).
-                saveCollapsed(st.group, collapsedSet(st.group).filter(function (x) { return st.shownKeys.indexOf(x) < 0; })
-                    .concat(act.getAttribute('data-act') === 'collapse-all' ? st.shownKeys : []));
+                collapse(st, st.shownKeys, act.getAttribute('data-act') === 'collapse-all');
                 drawBrowser(s);
                 break;
             case 'stats':
@@ -6751,7 +6774,7 @@
             (boostShown() ? npButton('boost', 'abp-boost', 'Voice boost: evens out quiet narration', icon('graphic_eq')) : '');
         // Playing on another device (Cast to device): its name with the cast icon, as Jellyfin's header shows it.
         var on = remoteOn() ? remote.name || 'another device' : '';
-        var fav = npButton('favorite', 'btnUserRating', L('AddToFavorites', 'Add to favorites'), icon('favorite', 'abp-fav-icon'));
+        var fav = npButton('favorite', 'btnUserRating', favoriteLabel(b.IsFavorite), icon('favorite', 'abp-fav-icon'));
         s.el.innerHTML =
             '<div class="remoteControlContent padded-left padded-right' + (mobile ? '' : ' padded-bottom') + '">' +
                 '<div class="nowPlayingInfoContainer">' +
@@ -6803,9 +6826,7 @@
                     '<div class="playlist itemsContainer vertical-list nowPlayingPlaylist abp-chapter-list' + (mobile ? ' hide' : '') + '"></div>' +
                 '</div>' +
             '</div>';
-        if (mobile) {
-            fillBelowHeader(s.el);
-        }
+        fillBelowHeader(s.el, mobile);
         wireSlider(s);
         s.bookId = b.Id;
         s.mode = playerMode();
@@ -6969,14 +6990,16 @@
         }
         for (var i = 0; i < parts.favs.length; i++) {
             parts.favs[i].classList.toggle('ratingbutton-icon-withrating', !!d.Book.IsFavorite);
+            setTitle(parts.favs[i].closest('button'), favoriteLabel(d.Book.IsFavorite));
         }
         markNowPlaying(parts.list, d, c, pos);
     }
 
-    // The chapter list redraws only when the chapter, progress, pause state or the chapters heard change, or the book's
-    // details were loaded again (d is then another object: a chapter renamed, moved, added or deleted while the book is
-    // paused changes none of the others, and the rows kept the old titles, one off after a delete). c and pos: the
-    // chapter playing and the book position, when the caller has just read them (renderPlayer, each second).
+    // The chapter list redraws only when the chapter, progress, pause state or the chapters heard change, the book
+    // starts or stops playing (the playing row's equalizer), or the book's details were loaded again (d is then another
+    // object: a chapter renamed, moved, added or deleted while the book is paused changes none of the others, and the
+    // rows kept the old titles, one off after a delete). c and pos: the chapter playing and the book position, when the
+    // caller has just read them (renderPlayer, each second).
     function markNowPlaying(list, d, c, pos) {
         if (!list) {
             return;
@@ -6990,7 +7013,7 @@
                 done++;
             }
         }
-        var key = d.Book.Id + ':' + (c ? c.Index : -1) + ':' + ((d.Book.Progress || {}).BookPositionTicks || 0) + ':' + done;
+        var key = d.Book.Id + ':' + (c ? c.Index : -1) + ':' + ((d.Book.Progress || {}).BookPositionTicks || 0) + ':' + done + ':' + playingBook(d.Book.Id);
         if (list.__abpKey === key && list.__abpOf === d) {
             // A pause or resume changes only the playing row's indicator.
             var eq = list.querySelector('.abp-eq');
@@ -7075,7 +7098,9 @@
                 case 'book': return openBook(b.Id);
                 case 'series':
                 case 'author': return openBookLink(id, b);
-                case 'chapter': return addChapterHere();
+                case 'chapter':
+                    // the next book may have started, with a place of its own, while the menu was open
+                    return detailIs(b.Id) ? addChapterHere() : toast('This book is no longer playing');
                 case 'edit': return openEdit(b);
             }
             return null;
@@ -7669,7 +7694,7 @@
                 show(last);
                 var again = box.querySelector('[' + which + '="' + value + '"]'); // the list is drawn anew: keep the keyboard's place
                 if (again) {
-                    again.focus();
+                    again.focus({ preventScroll: true });
                 }
                 return;
             }
@@ -7701,7 +7726,9 @@
                     }
                     api.del('Books/' + book.Id + '/Originals').then(function () {
                         toast('Original files deleted');
-                        api.get('Books/' + book.Id + '/Combine').then(show);
+                        last.OriginalFiles = 0; // gone, whether or not the server answers now
+                        show(last);
+                        ask();
                     }, function (err) { toastWhy(err, 'Could not delete the original files'); });
                 });
             }
@@ -7717,7 +7744,9 @@
     // With "Open audiobooks in the plugin" off, Jellyfin's own pages stay; a book's page gets two more of its round
     // buttons: listen (resume) and chapters. Called on each route and DOM change (and each second, for a page shown
     // again by a class change), so they go in once the page's button bar is there, and again if it is drawn anew.
-    var detailAsk = null; // {id, bar, book}: the page last asked about; book undefined while asking, null when not a book
+    // detailAsk: {id, bar, book, at, stale}: the page last asked about, and when; book undefined while asking, null when
+    // not a book; stale once the listener's progress has changed since (hookLiveUpdates), for "Listen" to become "Resume".
+    var detailAsk = null;
 
     function detailButtons() {
         // With the plugin's pages on, a book's own page is the plugin's; only "Open in Jellyfin" shows Jellyfin's.
@@ -7736,18 +7765,20 @@
         if (!bar) {
             return;
         }
-        var ask = detailAsk;
-        if (ask && ask.id === id && ask.bar === bar) {
+        var ask = detailAsk, same = ask && ask.id === id && ask.bar === bar;
+        if (same && !(ask.stale && elapsed(ask.at) >= LIVE_GAP)) {
             if (ask.book) {
                 addDetailButtons(bar, id, ask.book); // nothing when they are there
             }
             return;
         }
-        bar.querySelectorAll('.abp-detail-btn').forEach(function (n) { n.remove(); });
-        ask = detailAsk = { id: id, bar: bar, book: undefined };
+        if (!same) {
+            bar.querySelectorAll('.abp-detail-btn').forEach(function (n) { n.remove(); });
+        }
+        ask = detailAsk = { id: id, bar: bar, book: same ? ask.book : undefined, at: Date.now() };
         // The book's card carries its progress, which is all the buttons need (no chapter list).
         resolveBook(normId(id)).then(function (book) {
-            ask.book = book || null;
+            ask.book = book || (book === null && ask.book) || null; // no answer: what the buttons show stays
             if (book && detailAsk === ask) {
                 addDetailButtons(bar, id, book);
             }
@@ -7756,10 +7787,15 @@
 
     function addDetailButtons(bar, id, book) {
         var bookId = book && book.Id;
-        if (!bookId || !location.hash.includes(id) || bar.querySelector('.abp-detail-btn[data-for="' + id + '"]')) {
+        if (!bookId || !location.hash.includes(id)) {
             return;
         }
         var label = isStarted(book) ? L('ButtonResume', 'Resume') + ' · ' + leftLabel(book) : 'Listen';
+        var there = bar.querySelector('.abp-detail-primary[data-for="' + id + '"]');
+        if (there) {
+            setTitle(there, label);
+            return;
+        }
         var listen = el(detailButton('listen', 'headphones', label, 'abp-detail-btn abp-detail-primary'));
         var chap = el(detailButton('chapters', 'list', 'Chapters and bookmarks', 'abp-detail-btn'));
         listen.setAttribute('data-for', id);
@@ -7930,7 +7966,12 @@
 
     // Jellyfin's page fills the space under the header; the phone layout's percentages depend on that height. vh first:
     // an engine with no dvh (old TVs; jellyfin-web 12.4 supports Chrome 27 on) ignores the second.
-    function fillBelowHeader(el) {
+    // The other layouts take the height their content has (fill false).
+    function fillBelowHeader(el, fill) {
+        el.style.height = '';
+        if (!fill) {
+            return;
+        }
         var top = Math.max(0, Math.round(el.getBoundingClientRect().top + window.scrollY)) + 'px';
         el.style.height = 'calc(100vh - ' + top + ')';
         el.style.height = 'calc(100dvh - ' + top + ')';
@@ -8038,6 +8079,9 @@
         }
         c.__abpLive = onServerMessage(['UserDataChanged', 'LibraryChanged'], function () {
             detailCache = {};
+            if (detailAsk) {
+                detailAsk.stale = true;
+            }
             shelfStale = shelfStale || Date.now();
             if (!liveTimer) {
                 refreshStaleShelf();
