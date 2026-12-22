@@ -135,7 +135,7 @@ public sealed class RenameTracker : IHostedService
             moved += RepointBookmarks(bookIds, files, keyed);
             moved += MoveByFirstFile(bookIds, files, keyed);
             moved += await MoveOverridesAsync(books, keyed, files).ConfigureAwait(false);
-            await MoveFavoritesAsync(books, bookIds, files, keyed, ct).ConfigureAwait(false); // not counted: nothing in the index changes
+            MoveFavorites(books, bookIds, files, keyed); // not counted: nothing in the index changes
 
             if (moved > 0)
             {
@@ -278,7 +278,7 @@ public sealed class RenameTracker : IHostedService
 
     // Whose favourite a book is follows its first file too, once for each old id (one taken off the new book stays off). It
     // is asked of Jellyfin, whose failure (its database busy) leaves the rest of the pass as it is.
-    private async Task MoveFavoritesAsync(IReadOnlyList<Book> books, HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed, CancellationToken ct)
+    private void MoveFavorites(IReadOnlyList<Book> books, HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
     {
         foreach (var b in books)
         {
@@ -301,7 +301,7 @@ public sealed class RenameTracker : IHostedService
                 _firstFiles.Remove(from);
                 foreach (var user in users.Where(u => _books.IsFavorite(u, from)))
                 {
-                    await WatchSync.PushFavoriteAsync(_users, _userData, _books.LiveItem, _logger, user.Id, files[fileId].Book.Representative, ct).ConfigureAwait(false);
+                    WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, user.Id, files[fileId].Book.Representative);
                 }
             }
 

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Playback;
@@ -51,7 +50,7 @@ public sealed partial class M4bCombiner
                 m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = rp.BookPositionTicks, Finished = rp.IsFinished, LastActivityUtc = rp.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
             }
 
-            if (_books.IsFavoriteAnywhere(user, book, ref indexOnly))
+            if (_books.IsFavoriteToRecord(user, book, ref indexOnly))
             {
                 m.Favorites.Add(user.Id);
             }
@@ -212,6 +211,15 @@ public sealed partial class M4bCombiner
             WatchSync.Push(_users, _userData, _books.LiveItem, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
         }
 
+        // A book that kept its id (several files, each converted) kept its favourites, and one taken off meanwhile stays off.
+        if (book.Id != m.OldBookId)
+        {
+            foreach (var userId in m.Favorites)
+            {
+                WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative);
+            }
+        }
+
         MoveBookmarks(m, book);
 
         var key = book.KeyAt(0);
@@ -241,17 +249,6 @@ public sealed partial class M4bCombiner
         }
 
         _store.Flush();
-
-        // Last, as a failed save is waited for. A book that kept its id (several files, each converted) kept its favourites,
-        // and one taken off meanwhile stays off.
-        if (book.Id != m.OldBookId)
-        {
-            foreach (var userId in m.Favorites)
-            {
-                await WatchSync.PushFavoriteAsync(_users, _userData, _books.LiveItem, _logger, userId, book.Representative, CancellationToken.None).ConfigureAwait(false);
-            }
-        }
-
         _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
     }
 

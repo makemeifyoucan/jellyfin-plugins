@@ -78,13 +78,16 @@ public sealed partial class BookService
     public bool IsFavorite(User user, Guid bookId) => _watch.IsFavorite(user, bookId);
 
     /// <summary>
-    /// <see cref="IsFavorite(User, Book)"/>, or Jellyfin says so: DogEar doesn't hear of a flag Jellyfin gives back to an item
-    /// that returned (<see cref="WatchSync.PushFavoriteAsync"/>). Jellyfin's no doesn't count: it answers a blank for a
-    /// folder once a file in it changed (LibraryManager.cs v12.4 line 2729 drops the folder's user data).
-    /// <paramref name="indexOnly"/> as in <see cref="PlayedMarks"/>.
+    /// <see cref="IsFavorite(User, Book)"/> for a convert's record, asked of Jellyfin too: DogEar doesn't hear of the data
+    /// Jellyfin gives back to an item that returned (<see cref="WatchSync.PushFavorite"/>). A folder's no doesn't count, as
+    /// Jellyfin answers a blank for one once a file in it changed (LibraryManager.cs v12.4 line 2729 drops the folder's
+    /// user data). <paramref name="indexOnly"/> as in <see cref="PlayedMarks"/>.
     /// </summary>
-    public bool IsFavoriteAnywhere(User user, Book book, ref bool indexOnly) =>
-        IsFavorite(user, book) || TryLiveUserData(user, book, book.Representative, ref indexOnly) is { IsFavorite: true };
+    public bool IsFavoriteToRecord(User user, Book book, ref bool indexOnly)
+    {
+        var jellyfins = TryLiveUserData(user, book, book.Representative, ref indexOnly)?.IsFavorite;
+        return jellyfins == true || ((jellyfins is null || book.Representative is Folder) && IsFavorite(user, book));
+    }
 
     /// <inheritdoc cref="WatchState.FavoriteSaved"/>
     public event Action<Guid, Guid, bool>? FavoriteSaved

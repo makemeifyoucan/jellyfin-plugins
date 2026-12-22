@@ -221,9 +221,6 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 // staleCopies: Jellyfin 12.4 reads a user's data from the item object given (item.UserData, UserDataManager.cs v12.4
 // line 372), so a copy read before the data changed (an index's) gives what it had then: blank, here.
 var staleCopies = false;
-Guid? failSave = null; // an item whose user data can't be saved, the next failSaves times (SaveUserData throws)
-var failSaves = 0;
-WatchSync.FavoriteRetry = TimeSpan.Zero;
 var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
 {
     if (m.Name == "GetUserData" && staleCopies && a![1] is BaseItem copy && !ReferenceEquals(RowOf(copy.Id), copy)) { return new UserItemData { Key = copy.Id.ToString() }; }
@@ -231,7 +228,6 @@ var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
     if (m.Name == "SaveUserData" && a!.Length == 5)
     {
         var (u, i, d) = ((User)a[0]!, (BaseItem)a[1]!, (UserItemData)a[2]!);
-        if (i.Id == failSave && failSaves-- > 0) { throw new InvalidOperationException("database is locked"); }
         userData[(u.Id, i.Id)] = d;
         // Jellyfin raises UserDataSaved for every save (UserDataManager.cs 12.4 lines 50-108), once a handler is on.
         if (events.TryGetValue("UserDataSaved", out var saved))
@@ -2632,8 +2628,13 @@ store.Set(user.Id, mcItems[1].Id, TimeSpan.FromSeconds(1).Ticks, false);
 SetFavorite(user, mcRep, true);
 userData[(user.Id, mcRep.Id)] = new UserItemData { Key = mcRep.Id.ToString() };
 var mcIndexOnly = false;
-Check("convert record: a favourite DogEar knows of counts though Jellyfin answers a blank for its folder", svc.IsFavoriteAnywhere(user, mcBook, ref mcIndexOnly));
+Check("convert record: a favourite DogEar knows of counts though Jellyfin answers a blank for its folder", svc.IsFavoriteToRecord(user, mcBook, ref mcIndexOnly));
 SetFavorite(user, mcRep, false);
+// The other way for a file: one that came back to an earlier path has that path's id again, and Jellyfin its newer data.
+SetFavorite(user, mcItems[0], true);
+userData[(user.Id, mcItems[0].Id)] = new UserItemData { Key = mcItems[0].Id.ToString() };
+Check("convert record: a favourite Jellyfin says was taken off a file doesn't count, though DogEar has it", !svc.IsFavoriteToRecord(user, OneFileBook(mcItems[0], mcDir, "Many Parts"), ref mcIndexOnly));
+SetFavorite(user, mcItems[0], false);
 // Jellyfin's flag alone, given back to a file or folder that returned: no UserDataSaved, so DogEar's set doesn't have it.
 userData[(user.Id, mcRep.Id)] = new UserItemData { Key = mcRep.Id.ToString(), IsFavorite = true };
 Check("combine to Opus: starts", await combiner.StartAsync(mcBook, true, AudioFormat.Opus, default) is null);
@@ -2645,10 +2646,9 @@ Check("combine to Opus: one Opus m4b with a chapter per file", mcStatus.State ==
 Check("combine to Opus: originals kept", mcFiles.All(f => File.Exists(Path.Combine(mcDir, M4bCombiner.OriginalsFolder, Path.GetFileName(f)))) && !mcFiles.Any(File.Exists));
 Keep(mcOut);
 var mcNewItem = FileItem(mcOut, 14, "Many Parts");
-(failSave, failSaves) = (mcNewItem.Id, 2); // its place, then its favourite mark, which is tried again
 Check("combine to Opus: position moved to the book position", await combiner.ApplyPendingAsync(new[] { OneFileBook(mcNewItem, mcDir, "Many Parts") }) == 1
     && store.Get(user.Id, mcNewItem.Id)?.P == TimeSpan.FromSeconds(7).Ticks && store.Get(user.Id, mcItems[1].Id) is null);
-Check("combine to Opus: a book Jellyfin has as a favourite (its folder) stays one as a file, also when the first save fails", userData.GetValueOrDefault((user.Id, mcNewItem.Id)) is { IsFavorite: true } && watch.IsFavorite(user, mcNewItem.Id));
+Check("combine to Opus: a book Jellyfin has as a favourite (its folder) stays one as a file", userData.GetValueOrDefault((user.Id, mcNewItem.Id)) is { IsFavorite: true } && watch.IsFavorite(user, mcNewItem.Id));
 
 // ---------- each file converted on its own (to MP3), keeping the book's files; one already MP3 stays as it is
 var mxDir = Path.Combine(cvWork, "Author", "Mixed Parts");
@@ -5780,8 +5780,7 @@ catch (InvalidOperationException ex) { favFailed = "threw " + ex.Message; }
 favUsersFail = false;
 Check("rename: a failed read of the users for the favourites doesn't keep the book's edits from following", overrides.Get(favNewFolder.Path) is { Overview: "Edited." }, favFailed);
 index.GetBooks();
-(failSave, failSaves) = (favNewFolder.Id, 2);
-await favRenames.MigrateAsync(); // the save that fails is tried again, twice
+await favRenames.MigrateAsync();
 Check("rename: a favourite alone carried over doesn't have the index read again", index.IsCurrent);
 Check("rename: a favourite book with nothing else kept for it stays its listener's favourite, in Jellyfin and in DogEar, and nobody else's",
     index.GetBook(favNewFolder.Id) is { } favMoved && svc.IsFavorite(favRenamer, favMoved) && userData.GetValueOrDefault((favRenamer.Id, favNewFolder.Id)) is { IsFavorite: true }
