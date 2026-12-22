@@ -78,8 +78,7 @@ public sealed class BookProcessor
     /// to the normal pipeline (enable the "DogEar" fetcher on the library), but for one whose search there failed because a
     /// source couldn't be asked (<see cref="ScanState.SearchFailed"/>): it is looked up again here until the sources answer,
     /// and only what it lacks is filled in: nothing tells what its tags gave from what was edited, or another provider's.
-    /// Known limit: so a tag's genre and author stay, and no narrator is added beside them, until a refresh in Jellyfin that
-    /// replaces all metadata.
+    /// Known limit: so a tag's genre and author stay until a refresh in Jellyfin that replaces all metadata.
     /// </summary>
     public async Task<bool> FillMetadataAsync(Book book, bool overwrite, CancellationToken ct)
     {

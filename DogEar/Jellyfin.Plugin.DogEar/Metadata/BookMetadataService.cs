@@ -241,9 +241,15 @@ public sealed class BookMetadataService
 
             var locked = ApplyFields(current, c, mode, keepAsin?.Invoke() == true, keepYear?.Invoke() == true);
             var people = BuildPeople(c);
-            // Fill fills only what is missing, people too: those an item has (put right by hand) stay.
-            if ((people.Count > 0 || mode == ApplyMode.Replace) && !locked.Contains(MetadataField.Cast)
-                && (mode != ApplyMode.Fill || _library.GetPeople(current).Count == 0))
+            // Fill fills only what is missing, people too: those an item has (put right by hand) stay. A one-file book has its
+            // tags', which mostly name no narrator: the match's are added.
+            if (mode == ApplyMode.Fill && _library.GetPeople(current) is { Count: > 0 } has)
+            {
+                var narrators = current is Folder || has.Any(p => p.Type == PersonKind.Narrator) ? new() : people.FindAll(p => p.Type == PersonKind.Narrator);
+                people = narrators.Count > 0 ? has.Concat(narrators).ToList() : narrators;
+            }
+
+            if ((people.Count > 0 || mode == ApplyMode.Replace) && !locked.Contains(MetadataField.Cast))
             {
                 await _library.UpdatePeopleAsync(current, people, CancellationToken.None).ConfigureAwait(false);
             }

@@ -3874,6 +3874,21 @@ var fillPeopleKept = string.Join(",", peopleOf[fillPeopleItem.Id].Select(p => p.
 await idMeta.ApplyAsync(fillPeopleItem, wrongPeople, ApplyMode.Overwrite, default);
 var overwritePeople = string.Join(",", peopleOf[fillPeopleItem.Id].Select(p => p.Name));
 keepPeople.Remove(fillPeopleItem.Id);
+// A one-file book's people are its tags', which mostly name no narrator: the match's come beside them (batch 1's review, round 3).
+var tagPeopleItem = new AudioBook { Id = Guid.NewGuid(), Path = "/x/tag-people.m4b", Name = "Some Book" };
+otherRows.Add(tagPeopleItem);
+keepPeople.Add(tagPeopleItem.Id);
+peopleOf[tagPeopleItem.Id] = new List<PersonInfo> { new() { Name = "Tag Author", Type = Jellyfin.Data.Enums.PersonKind.Author } };
+var tagPeople = new List<string>();
+foreach (var narrator in new[] { "First Voice", "Other Voice" })
+{
+    await idMeta.ApplyAsync(tagPeopleItem, new BookCandidate { Source = "Audible", Id = "B0NARRATED", Title = "Some Book", Authors = { "Match Author" }, Narrators = { narrator } }, ApplyMode.Fill, default);
+    tagPeople.Add(string.Join(",", peopleOf[tagPeopleItem.Id].Select(p => p.Name)));
+}
+
+Check("automatic refresh: a one-file book with no narrator gets the match's, beside the people it has; one with a narrator keeps it",
+    tagPeople.TrueForAll(p => p == "Tag Author,First Voice"), string.Join(" | ", tagPeople));
+keepPeople.Remove(tagPeopleItem.Id);
 Check("automatic refresh: Fill leaves the people an item has; Overwrite replaces them", (fillPeopleKept, overwritePeople) == ("Hand Fixed", "Match Author"), $"{fillPeopleKept} | {overwritePeople}");
 
 // "overwrite" on: an automatic run takes the match's text but leaves a cover an admin set
