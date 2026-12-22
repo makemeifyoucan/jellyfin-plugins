@@ -57,7 +57,7 @@ function main(args) {
     }
     const findings = [];
     let checked = 0;
-    for (const project of fs.readdirSync(folder).filter(name => fs.existsSync(path.join(folder, name, `${name}.csproj`)))) {
+    for (const project of fs.readdirSync(folder).filter(name => name.startsWith('Jellyfin.Plugin.'))) {
         const dll = path.posix.join(folder, project, 'bin/Release/net10.0', `${project}.dll`);
         if (!fs.existsSync(dll)) {
             console.error(`${dll} is missing: build first`);
@@ -82,14 +82,9 @@ function main(args) {
     return findings.length ? 1 : 0;
 }
 
-if (require.main === module) {
-    let code;
-    try {
-        code = main(process.argv.slice(2));
-    } catch (e) {
-        console.error(e.stack); // the tool's own failure: nothing was checked
-        code = 2;
-    }
-    process.exit(code);
+try {
+    process.exitCode = main(process.argv.slice(2));
+} catch (e) {
+    console.error(e.stack); // the tool's own failure: nothing was checked
+    process.exitCode = 2;
 }
-module.exports = { wrong };

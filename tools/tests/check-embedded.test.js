@@ -31,9 +31,14 @@ const run = (folder = 'Plug') => {
     return { status: r.status, lines: r.stdout.trim().split('\n').filter(Boolean), err: r.stderr };
 };
 
-check('no folder given: exit 2, the usage', run(null).status === 2 && run(null).err.startsWith('usage: '), run(null));
+// One case that can't be checked: exit 2, and what stderr says.
+function refused(name, folder, says) {
+    const r = run(folder);
+    check(name, r.status === 2 && r.err.includes(says), r);
+}
+refused('no folder given: exit 2, the usage', null, 'usage: node tools/check-embedded.js');
 write(path.join(scratch, 'Other', 'readme.txt'), '');
-check('a folder without a build.yaml: exit 2', run('Other').status === 2 && run('Other').err.includes('no plugin folder Other'), run('Other'));
+refused('a folder without a build.yaml: exit 2', 'Other', 'no plugin folder Other');
 write(path.join(scratch, 'Plug', 'build.yaml'), 'name: "P"\n');
 
 // The DLL: two scripts as the build strips them, one in a folder of its own, beside a style sheet.
@@ -62,8 +67,8 @@ write(path.join(project, 'Jellyfin.Plugin.P.csproj'), `<Project Sdk="Microsoft.N
 const [a, b] = [path.join(project, 'Web', 'a.js'), path.join(project, 'Web', 'sub', 'b.js')];
 write(a, A);
 write(b, B);
-check('a plugin not built: exit 2, naming the DLL', run().status === 2
-    && run().err.includes('Plug/Jellyfin.Plugin.P/bin/Release/net10.0/Jellyfin.Plugin.P.dll is missing: build first'), run());
+refused('a plugin not built: exit 2, naming the DLL', 'Plug',
+    'Plug/Jellyfin.Plugin.P/bin/Release/net10.0/Jellyfin.Plugin.P.dll is missing: build first');
 const built = spawnSync('dotnet', ['build', '-c', 'Release', '-nologo', '-v', 'quiet'], { cwd: project, encoding: 'utf8' });
 check('the throwaway plugin builds', built.status === 0, (built.stdout + built.stderr).slice(-2000));
 
@@ -96,7 +101,7 @@ found('a .js resource that is none of the project\'s scripts: a finding', 1, ['P
 write(a, A);
 
 fs.writeFileSync(path.join(project, 'bin', 'Release', 'net10.0', 'Jellyfin.Plugin.P.dll'), 'not a DLL');
-check('a file that is no DLL: exit 2, tools/resources.cs named', run().status === 2 && run().err.includes("tools/resources.cs can't read"), run());
+refused('a file that is no DLL: exit 2, tools/resources.cs named', 'Plug', "tools/resources.cs can't read");
 
 console.log(`check-embedded: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

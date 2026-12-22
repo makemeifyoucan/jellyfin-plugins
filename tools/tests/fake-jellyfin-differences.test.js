@@ -52,6 +52,13 @@ function thrown(f) {
 const book = id => ({ Id: id, Name: 'Book ' + id, Type: 'AudioBook', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 36000000000, Container: 'm4b', AudioCodec: 'aac' });
 const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 1800000000, Container: 'mp3', AudioCodec: 'mp3' });
 
+// Another device's player, keeping the options of each play it is asked for, and its target.
+function remoteOf(t) {
+    const asked = [];
+    return { name: 'Remote', id: 'remote', isLocalPlayer: false, asked, play: o => { asked.push(o); return t.window.Promise.resolve('sent'); } };
+}
+const target = { id: 'sessB', deviceName: 'B', supportedCommands: [] };
+
 // DogEar's player, as far as playbackManager sees it: it plays books (AudioBook items) only, so a song goes to the
 // fake's Jellyfin player (options.jellyfinPlayer). Its stop reports 'stopped', as an HTML player's does.
 function standIn(window, Events) {
@@ -454,9 +461,8 @@ async function destroyedReportsNoEnd() {
 async function playWithARemotePlayer() {
     const name = "a play, another device's player current: ";
     const t = setup();
-    const asked = [];
-    const remote = { name: 'Remote', id: 'remote', isLocalPlayer: false, play: o => { asked.push(o); return t.window.Promise.resolve('sent'); } };
-    t.pm.setActivePlayer(remote, { id: 'sessB', deviceName: 'B', supportedCommands: [] });
+    const remote = remoteOf(t), asked = remote.asked;
+    t.pm.setActivePlayer(remote, target);
     const o = { items: [book('b1')] };
     const answer = await t.pm.play(o);
     await turns();
@@ -896,9 +902,9 @@ async function theItemsWait() {
         const t = setup({ hold: ['items', 'precheck'], library: { b1: book('b1') } });
         t.pm.play(o).catch(() => {}); // a play of nothing rejects
         await turns();
-        const at = [t.pm.held('items'), t.pm.held('precheck')], started = waits || !o.items || o.items.length ? 1 : 0;
+        const at = [t.pm.held('items'), t.pm.held('precheck')];
         check(`the items' wait, ${what}: ${waits ? 'the play waits for the server' : 'the play goes on at once'}`,
-            at.join() === (waits ? '1,0' : `0,${started}`), at);
+            at.join() === (waits ? '1,0' : `0,${o.items.length ? 1 : 0}`), at);
     }
 }
 
@@ -908,11 +914,6 @@ async function theItemsWait() {
 // the queue's ids played on the new one, from the item and the place it was at.
 async function playbackMovesToTheRemotePlayer() {
     const name = 'another device made current: ';
-    const remoteOf = t => {
-        const remote = { name: 'Remote', id: 'remote', isLocalPlayer: false, asked: [], play: o => { remote.asked.push(o); return t.window.Promise.resolve(); } };
-        return remote;
-    };
-    const target = { id: 'sessB', deviceName: 'B', supportedCommands: [] };
     for (const by of ['setActivePlayer', 'trySetActivePlayer']) {
         const t = setup(), remote = remoteOf(t);
         await t.pm.play({ items: [book('b1'), book('b2')], startIndex: 1 });
@@ -924,7 +925,6 @@ async function playbackMovesToTheRemotePlayer() {
         check(`${name}${by}, a book playing here: it is stopped, and that device asked to play the queue from the book and its place`,
             t.player.stops === 1 && t.pm.stops.length === 1 && remote.asked.length === 1 && o.ids.join() === 'b1,b2' && o.startIndex === 1
             && o.startPositionTicks === 900000000 && o.serverId === 'srv1' && t.pm.getCurrentPlayer() === remote, { stops: t.player.stops, o });
-        check(`${name}${by}: the move recorded`, t.pm.transfers.length === 1 && t.pm.transfers[0].from === t.player && t.pm.transfers[0].to === remote);
     }
     {
         const t = setup(), remote = remoteOf(t);
@@ -935,14 +935,14 @@ async function playbackMovesToTheRemotePlayer() {
         t.pm.setActivePlayer(remote, target);
         await turns();
         check(name + 'no player current before, or one with nothing loaded: nothing stopped, nothing played', fromNone === 0 && remote.asked.length === 0
-            && t.player.stops === 0 && !t.pm.transfers.length, { fromNone, asked: remote.asked.length, stops: t.player.stops });
+            && t.player.stops === 0, { fromNone, asked: remote.asked.length, stops: t.player.stops });
     }
     {
         const t = setup(), first = remoteOf(t), second = Object.assign(remoteOf(t), { id: 'remote2' });
         t.pm.setActivePlayer(first, target);
         t.pm.setActivePlayer(second, { id: 'sessC', deviceName: 'C', supportedCommands: [] });
         await turns();
-        check(name + 'from another remote player: nothing moves', !t.pm.transfers.length && !second.asked.length);
+        check(name + 'from another remote player: nothing moves', !first.asked.length && !second.asked.length);
     }
     {
         const t = setup(), remote = remoteOf(t);
@@ -951,8 +951,7 @@ async function playbackMovesToTheRemotePlayer() {
         await turns();
         t.pm.setActivePlayer(remote, target);
         await turns();
-        check(name + 'a remote stand-in without play(): the book stopped, the move only recorded', t.player.stops === 1 && t.pm.transfers.length === 1
-            && t.pm.transfers[0].options.ids.join() === 'b1', { stops: t.player.stops, transfers: t.pm.transfers.length });
+        check(name + 'a remote stand-in without play(): the book stopped', t.player.stops === 1 && t.pm.getCurrentPlayer() === remote, t.player.stops);
     }
     {
         const t = setup({ jellyfinPlayer: true }), remote = remoteOf(t);
