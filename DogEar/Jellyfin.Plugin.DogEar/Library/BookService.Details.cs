@@ -144,9 +144,9 @@ public sealed partial class BookService
 
         foreach (var next in siblings.Skip(at + 1))
         {
-            if (next.SeriesIndex is not null && book.SeriesIndex is not null && next.SeriesIndex == book.SeriesIndex)
+            if (next.SameNumberAs(book))
             {
-                continue; // another edition of the same number
+                continue;
             }
 
             if (!GetResume(next, user).IsFinished)

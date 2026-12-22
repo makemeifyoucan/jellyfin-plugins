@@ -72,7 +72,8 @@ public sealed partial class BookService
                 }
 
                 var lastFinished = ordered.FindLastIndex(x => x.Resume.IsFinished);
-                var next = ordered.Skip(lastFinished + 1).FirstOrDefault(x => !x.Resume.IsStarted);
+                var heard = ordered[lastFinished].Book;
+                var next = ordered.Skip(lastFinished + 1).FirstOrDefault(x => !x.Resume.IsStarted && !x.Book.SameNumberAs(heard));
                 if (next.Book is null)
                 {
                     continue;

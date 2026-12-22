@@ -5747,6 +5747,23 @@ await monitor.StartAsync(default); // and gives them back
 Check("auto-resume: the device's name can't start log lines", resumeLines.Count == 1 && resumeLines[0].Contains("resumed 'Binti'") && !resumeLines[0].Contains('\n'), string.Join(" | ", resumeLines));
 sessionList.Remove(diagSession);
 
+// ---------- the low findings of the server reviews (dogear-server-review-low, -0-9-8-low, dogear-review-after-r2-low)
+// Next in your series: another copy of the number just finished isn't the next book. Found, it was offered.
+var copyFiles = new[] { ("1 - Empress", "Empress"), ("1 - Empress Unabridged", "Empress Unabridged"), ("2 - Tiger", "Tiger") }
+    .Select((b, n) => { var x = Ab($"{Root}/Nghi Vo/Singing Hills/{b.Item1}/{b.Item2}.m4b", 100, mixed: false, name: b.Item2); x.Size = 93_000_001 + n; return x; }).ToArray();
+allItems.AddRange(copyFiles);
+index.Invalidate();
+svc.MarkFinished(index.FindByAnyId(copyFiles[0].Id)!, user);
+var afterCopy = Home(200, true).ContinueListening.Where(b => b.Series == "Singing Hills").Select(b => b.Title).ToList();
+Check("next in your series: another copy of the number just finished is passed over", afterCopy.SequenceEqual(new[] { "Tiger" }), string.Join(",", afterCopy));
+
+foreach (var made in copyFiles)
+{
+    allItems.Remove(made);
+}
+
+index.Invalidate();
+
 // ---------- two copies of the plugin in one server (TwoCopies.cs)
 // ---------- stored data: a file that is there but can't be read is never written over, and is read again (R4)
 // The intervals, hooks and opener are reached by name: on a version without them nothing is set, and the checks fail on

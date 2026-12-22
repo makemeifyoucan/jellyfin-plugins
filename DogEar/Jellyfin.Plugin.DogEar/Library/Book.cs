@@ -94,6 +94,9 @@ public sealed class Book
     public static IOrderedEnumerable<T> InSeriesOrder<T>(IEnumerable<T> items, Func<T, Book> book) =>
         items.OrderBy(x => book(x).SeriesIndex ?? decimal.MaxValue).ThenBy(x => book(x).Title, NaturalStringComparer.Instance);
 
+    /// <summary>Whether the two books of a series have the same number: another edition or copy, not the next book.</summary>
+    public bool SameNumberAs(Book other) => SeriesIndex is { } number && number == other.SeriesIndex;
+
     public int IndexOf(Guid fileId)
     {
         for (var i = 0; i < Files.Count; i++)
