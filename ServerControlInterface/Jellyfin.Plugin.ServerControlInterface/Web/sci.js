@@ -18,6 +18,7 @@
  *   A page that gets such an answer shows the maintenance screen with the administrator's message, asks every 10
  *   seconds whether it is over (not while the page is hidden), and then returns to where it was. The sign-in page says
  *   so before anyone tries.
+ * - The sidebar: this plugin's pages (its settings apart) beneath Dashboard in the dashboard's own.
  *
  * During a restart the server can't serve anything, so everything here runs in the page from before: the card asks
  * the server's Ping every second, and tells a restarted server from one that never went down by the id each start
@@ -39,6 +40,7 @@
  * - the dialog: the Restart dialog, and its shut-down form.
  *   - what it shows: what is happening on the server, the choices and what each would do, what follows a shutdown.
  *   - opening it, choosing, sending: the keyboard, a held request let go or cancelled, the server's answer.
+ * - the sidebar: this plugin's pages beneath Dashboard, on the dashboard's pages.
  * - start: who is signed in (again on each page and sign-in), picking up a restart in progress, waiting for jellyfin-web.
  */
 (function () {
@@ -1984,6 +1986,64 @@
         updateDialog(d);
     }
 
+    // ---------------------------------------------------------------- the sidebar
+
+    // jellyfin-web lists every plugin's pages under Plugins, whatever section they ask for (12.4's
+    // src/apps/dashboard/components/drawer/sections/PluginDrawerSection.tsx:53-63 reads no MenuSection). These ones are
+    // about the server: copies of their links go beneath Dashboard, and the links themselves are hidden once the copies
+    // are there. The settings page stays under Plugins, and so do all of them in a sidebar laid out another way.
+    var MENU = /^#\/configurationpage\?name=(ServerControl(?:Sessions|Health|Log|Updates))$/;
+    var menuWatch = null;
+
+    function linksIn(section) {
+        return [].slice.call(document.querySelectorAll('ul[aria-labelledby="' + section + '-subheader"] a'));
+    }
+
+    function placeMenu() {
+        if (!onAdminPage()) {
+            menuWatch.disconnect(); // left the dashboard: watched again on the next admin page (prepare)
+            menuWatch = null;
+            return;
+        }
+        var links = linksIn('plugins').filter(function (a) { return MENU.test(a.getAttribute('href')); });
+        var home = linksIn('server').filter(function (a) { return a.getAttribute('href') === '#/dashboard'; })[0];
+        var row = home && closest(home, 'li');
+        if (!links.length || !row) {
+            return; // not drawn yet, or laid out another way
+        }
+        var menu = document.getElementById('sciMenu');
+        if (!menu || menu.children.length !== links.length) {
+            if (menu) {
+                menu.parentNode.removeChild(menu);
+            }
+            menu = document.createElement('li');
+            menu.id = 'sciMenu';
+            menu.style.listStyle = 'none';
+            links.forEach(function (a) {
+                var copy = a.cloneNode(true);
+                copy.style.display = '';
+                copy.style.paddingLeft = '32px'; // as Jellyfin indents Libraries' own pages (ServerDrawerSection.tsx:115)
+                menu.appendChild(copy);
+            });
+            row.parentNode.insertBefore(menu, row.nextSibling);
+        }
+        links.forEach(function (a) { a.style.display = 'none'; });
+        var open = MENU.exec(location.hash.split('&')[0]);
+        [].forEach.call(menu.children, function (copy) {
+            copy.classList.toggle('Mui-selected', !!open && MENU.exec(copy.getAttribute('href'))[1] === open[1]);
+        });
+    }
+
+    // The sidebar is drawn once its list of pages has come, and again when the window crosses a phone's width: watched
+    // on the dashboard's pages, and nowhere else.
+    function watchMenu() {
+        if (!menuWatch && onAdminPage() && window.MutationObserver) {
+            menuWatch = new MutationObserver(placeMenu);
+            menuWatch.observe(document.body, { childList: true, subtree: true });
+            placeMenu();
+        }
+    }
+
     // ---------------------------------------------------------------- start
 
     function resume() {
@@ -2035,6 +2095,7 @@
         var fromAdmin = seenAdmin;
         seenHref = location.href;
         seenAdmin = onAdminPage();
+        watchMenu();
         if (t !== seenToken) {
             // Signed in or out: asked again, nothing left hidden, and nothing kept of the last sign-in's /Status (an
             // administrator's), nor taken from one still on its way: jellyfin-web doesn't reload.

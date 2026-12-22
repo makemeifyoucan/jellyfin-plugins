@@ -2834,6 +2834,59 @@ run(async () => {
         check('start: the plan card on the metadata manager, an admin page too', !!t.card());
         await shut(t);
     }
+    {
+        // The dashboard's sidebar as jellyfin-web 12.4 draws it (ServerDrawerSection.tsx, PluginDrawerSection.tsx).
+        const link = (href, title) => `<a class="MuiListItemButton-root" href="${href}"><span>${title}</span></a>`;
+        const page = n => '#/configurationpage?name=' + n;
+        const PLUGINS = link('#/dashboard/plugins', 'Plugins') + link(page('Server%20Control%20Interface'), 'Server Control Interface') + link(page('ServerControlSessions'), 'Sessions') +
+            link(page('ServerControlHealth'), 'Server health') + link(page('ServerControlLog'), 'Server log') + link(page('ServerControlUpdates'), 'Updates') + link(page('DogEar'), 'DogEar');
+        const draw = (t, plugins, home) => {
+            const d = t.doc.createElement('div');
+            d.className = 'drawer';
+            d.innerHTML = `<ul aria-labelledby="server-subheader">${home || '<li>' + link('#/dashboard', 'Dashboard') + '</li>'}<li>${link('#/dashboard/settings', 'General')}</li></ul><ul aria-labelledby="plugins-subheader">${plugins}</ul>`;
+            t.doc.body.appendChild(d);
+            return d;
+        };
+        const said = d => [...d.querySelectorAll('a')].filter(a => a.style.display !== 'none').map(a => a.textContent).join(',');
+        const selected = d => [...d.querySelectorAll('.Mui-selected')].map(a => a.textContent).join(',');
+        const MOVED = 'Dashboard,Sessions,Server health,Server log,Updates,General,Plugins,Server Control Interface,DogEar';
+
+        const t = await open({ server: makeServer(), hash: '#/dashboard' });
+        let d = draw(t, '');
+        await wait(20);
+        check('sidebar: nothing changed before its list of pages has come', said(d) === 'Dashboard,General');
+        d.querySelectorAll('ul')[1].innerHTML = PLUGINS;
+        await until(() => said(d) === MOVED, 500);
+        check('sidebar: the plugin\'s pages beneath Dashboard, its settings and other plugins\' pages under Plugins', said(d) === MOVED, said(d));
+        check('sidebar: none of them selected on another page', selected(d) === '');
+        t.w.location.hash = '#/configurationpage?name=ServerControlHealth';
+        t.doc.body.appendChild(t.doc.createElement('p')); // the page drawn
+        await until(() => selected(d) === 'Server health', 500);
+        check('sidebar: the page that is open is the one selected', selected(d) === 'Server health', selected(d));
+        for (let i = 0; i < 3; i++) { t.doc.body.appendChild(t.doc.createElement('p')); await wait(5); }
+        check('sidebar: added once', t.doc.querySelectorAll('#sciMenu').length === 1 && said(d) === MOVED, said(d));
+        d.remove();
+        d = draw(t, PLUGINS); // the window across a phone's width: another drawer
+        await until(() => said(d) === MOVED, 500);
+        check('sidebar: drawn again, placed again', said(d) === MOVED && selected(d) === 'Server health', said(d));
+        d.querySelectorAll('ul')[1].innerHTML = PLUGINS.replace(link(page('ServerControlUpdates'), 'Updates'), '');
+        await until(() => !/Updates/.test(said(d)), 500);
+        check('sidebar: follows the list of pages', said(d) === MOVED.replace(',Updates', ''), said(d));
+        d.remove();
+        t.w.location.hash = '#/home';
+        await wait(20);
+        d = draw(t, PLUGINS);
+        await wait(20);
+        check('sidebar: not looked at off the dashboard', !t.doc.querySelector('#sciMenu'));
+        t.w.location.hash = '#/dashboard';
+        await until(() => said(d) === MOVED, 500);
+        check('sidebar: back on the dashboard, placed again', said(d) === MOVED, said(d));
+        d.remove();
+        d = draw(t, PLUGINS, link('#/dashboard', 'Dashboard'));
+        await wait(20);
+        check('sidebar: laid out another way, left as it is', !t.doc.querySelector('#sciMenu') && [...d.querySelectorAll('a')].every(a => a.style.display !== 'none'));
+        await shut(t);
+    }
 
     check('wraps: in every test window, after all it was made to do, nothing changed but the listed shared functions and its own global',
         unexpectedChanges.length === 0, unexpectedChanges.join(' | '));
