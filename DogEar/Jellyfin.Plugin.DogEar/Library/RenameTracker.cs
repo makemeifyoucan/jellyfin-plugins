@@ -283,9 +283,14 @@ public sealed class RenameTracker : IHostedService
     private int MoveFavorites(Guid from, Book to)
     {
         _firstFiles.Remove(from);
-        var whose = _users.GetUsers().Where(u => _books.IsFavorite(u, from)).ToList();
-        whose.ForEach(u => WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, u.Id, to.Representative));
-        return whose.Count;
+        var moved = 0;
+        foreach (var user in _users.GetUsers().Where(u => _books.IsFavorite(u, from)))
+        {
+            WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, user.Id, to.Representative);
+            moved++;
+        }
+
+        return moved;
     }
 
     // For a later pass that finds one of these books gone. Everyone's favourites are read while the books are there.
