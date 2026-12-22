@@ -5864,7 +5864,7 @@ var failedPlay = ((await diagPlayback.Play(cutBook.Id, null, null, sessionId: "s
 Check("a play the device fails: the page is told where the reason is, not the exception's words", failedPlay is { Sent: false, Error: "the server log says why." }, failedPlay?.Error);
 // Control takes a command by its name. Found, a number, or two names joined by a comma, passed too.
 var controls = new List<string>();
-foreach (var command in new[] { "3", "Stop,Pause", " Stop", "nothing", "stop" })
+foreach (var command in new[] { "3", "99", "Stop,Pause", " Stop", "nothing", "stop" })
 {
     try
     {
@@ -5876,7 +5876,7 @@ foreach (var command in new[] { "3", "Stop,Pause", " Stop", "nothing", "stop" })
     }
 }
 
-Check("control: a command by its name alone", controls.SequenceEqual(new[] { "refused", "refused", "refused", "refused", "taken" }), string.Join(",", controls));
+Check("control: a command by its name alone", controls.SequenceEqual(new[] { "refused", "refused", "refused", "refused", "refused", "taken" }), string.Join(",", controls));
 sessionList.Remove(diagSession);
 // Diagnostics: a client names its device itself, so one with a new name each time wrote to the log without end.
 int DiagnosticsFrom(string device)
@@ -5939,6 +5939,19 @@ await givenUp.StartAsync(new CancellationToken(true));
 var givenUpRan = Soon(() => Volatile.Read(ref givenUpPasses) > 0, 500);
 await givenUp.StopAsync(default);
 Check("Recently Added: a start given up runs no pass", !givenUpRan);
+// Nor one stopped during that wait (a Restart in the server's first 20 s): the next server in the process runs its own.
+var startDelay = LibraryIntegration.StartDelay;
+LibraryIntegration.StartDelay = TimeSpan.FromMilliseconds(200);
+var stoppedEarly = new LibraryIntegration(givenUpUsers, index, NullLogger<LibraryIntegration>.Instance);
+await stoppedEarly.StartAsync(default);
+await stoppedEarly.StopAsync(default);
+var stoppedRan = Soon(() => Volatile.Read(ref givenUpPasses) > 0, 500);
+var startedOn = new LibraryIntegration(givenUpUsers, index, NullLogger<LibraryIntegration>.Instance);
+await startedOn.StartAsync(default);
+var startedRan = Soon(() => Volatile.Read(ref givenUpPasses) > 0);
+await startedOn.StopAsync(default);
+LibraryIntegration.StartDelay = startDelay;
+Check("Recently Added: a start stopped during its wait runs no pass; one left to run does", !stoppedRan && startedRan, $"{stoppedRan} {startedRan}");
 
 // The listening log after a rename or a convert: what is only in memory follows the book. Found, a Mark played just
 // before it couldn't be taken back after it, and a part of a second was lost.

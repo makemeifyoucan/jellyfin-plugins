@@ -36,7 +36,7 @@ public sealed class LibraryIntegration : IHostedService
     // stops it (a Restart).
     private readonly object _retryLock = new();
     private Timer? _retry;
-    private bool _stopped;
+    private volatile bool _stopped;
 
     public LibraryIntegration(IUserManager users, BookIndex index, ILogger<LibraryIntegration> logger)
     {
@@ -44,6 +44,9 @@ public sealed class LibraryIntegration : IHostedService
         _index = index;
         _logger = logger;
     }
+
+    /// <summary>Gets or sets how long after a start its pass runs: libraries may not be loaded the instant the server starts (tests shorten it).</summary>
+    public static TimeSpan StartDelay { get; set; } = TimeSpan.FromSeconds(20);
 
     /// <summary>Gets or sets how long after a pass that couldn't read the library list, or save its record, it runs again (tests shorten it).</summary>
     public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(60);
@@ -63,8 +66,7 @@ public sealed class LibraryIntegration : IHostedService
         Plugin.Uninstalling += OnUninstalling;
         Storage.DataHold.Ended += OnHoldEnded;
 
-        // Libraries may not be loaded the instant the server starts; give it a moment.
-        _ = ApplyLoggedAsync(TimeSpan.FromSeconds(20), cancellationToken);
+        _ = ApplyLoggedAsync(StartDelay, cancellationToken);
         return Task.CompletedTask;
     }
 
@@ -247,13 +249,18 @@ public sealed class LibraryIntegration : IHostedService
 
     private void OnHoldEnded() => _ = ApplyLoggedAsync();
 
-    // A pass nothing waits for: its failure is logged here. None once the start it waits after is given up.
+    // A pass nothing waits for: its failure is logged here. None once the start it waits after is given up, or the plugin
+    // stopped meanwhile: a Restart runs the next server in the same process (Jellyfin.Server/Program.cs v12.4 lines
+    // 145-163), where this one's pass would run beside the next one's.
     private async Task ApplyLoggedAsync(TimeSpan delay = default, CancellationToken ct = default)
     {
         try
         {
             await Task.Delay(delay, ct).ConfigureAwait(false);
-            await ApplyAsync().ConfigureAwait(false);
+            if (!_stopped)
+            {
+                await ApplyAsync().ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

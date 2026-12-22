@@ -116,8 +116,8 @@ public sealed class PlaybackController : DogEarControllerBase
             return Unauthorized();
         }
 
-        // By name: TryParse also takes a number, and names joined by commas.
-        if (!Enum.TryParse<PlaystateCommand>(request.Command, true, out var cmd) || !string.Equals(cmd.ToString(), request.Command, StringComparison.OrdinalIgnoreCase))
+        // By name: TryParse also takes any number, and names joined by commas.
+        if (!Enum.GetNames<PlaystateCommand>().Contains(request.Command, StringComparer.OrdinalIgnoreCase) || !Enum.TryParse<PlaystateCommand>(request.Command, true, out var cmd))
         {
             return BadRequest("Unknown command");
         }
