@@ -63,21 +63,22 @@ public sealed class ScanState : IDisposable
     }
 
     /// <summary>
-    /// True when the file was already checked for chapters in this state: the same stamp, an <see cref="Unknown"/> part of
-    /// <paramref name="stamp"/> taken for what it was then.
+    /// True when the file was already checked for chapters in this state: every part of <paramref name="stamp"/> that is
+    /// known is as it was then. An <see cref="Unknown"/> part says nothing, also where the stamp kept has no such part (one
+    /// from 0.10.0.0 or earlier says nothing of side-cars).
     /// </summary>
     public bool ChaptersChecked(Guid fileId, string stamp)
     {
         lock (_lock)
         {
-            return _data.Chapters.TryGetValue(fileId, out var s) && (s == stamp || SameButUnknown(s, stamp));
+            return _data.Chapters.TryGetValue(fileId, out var s) && (s == stamp || SameWhereKnown(s, stamp));
         }
     }
 
-    private static bool SameButUnknown(string checkedStamp, string stamp)
+    private static bool SameWhereKnown(string checkedStamp, string stamp)
     {
         var (then, now) = (checkedStamp.Split(':'), stamp.Split(':'));
-        return then.Length == now.Length && then.Zip(now).All(p => p.Second == Unknown || p.First == p.Second);
+        return then.Length <= now.Length && now.Select((part, i) => part == Unknown || (i < then.Length && part == then[i])).All(same => same);
     }
 
     public void MarkChaptersChecked(Guid fileId, string stamp)

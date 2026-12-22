@@ -5119,7 +5119,10 @@ var carOwn = ChapterNames(carFile.Id);
 chapters.Remove(carFile.Id);
 Directory.Delete(carDir, true);
 // Side-cars that are links or can't be read, each corrected in place with Audible's chapters on and there: a relative link
-// in a book folder that is a link itself; one beside a dead link; one another program holds as the scan comes.
+// in a book folder that is a link itself; one beside a dead link; one another program holds as the scan comes, also on
+// the first scan after an update from 0.10.0.0, whose stamps say nothing of side-cars.
+string EarlierStamp(string dir, AudioBook file, string asin) => string.Join(':', Directory.GetLastWriteTimeUtc(dir).Ticks, file.DateModified.Ticks, file.RunTimeTicks, asin,
+    Jellyfin.Plugin.DogEar.Plugin.Config.ReadSidecarChapters, Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters);
 async Task<string> Corrected(string kind)
 {
     var root = Directory.CreateTempSubdirectory("abp-sidecar-" + kind).FullName;
@@ -5147,7 +5150,12 @@ async Task<string> Corrected(string kind)
     var seen = ChapterNames(file.Id);
     File.WriteAllText(holds, "00:00:00 One\n00:20:00 Two, corrected\n");
     File.SetLastWriteTimeUtc(holds, DateTime.UtcNow.AddMinutes(1));
-    if (kind == "held")
+    if (kind == "updated")
+    {
+        scanState.MarkChaptersChecked(file.Id, EarlierStamp(dir, file, "B0SIDECAR1"));
+    }
+
+    if (kind is "held" or "updated")
     {
         using (new FileStream(holds, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
@@ -5164,10 +5172,11 @@ async Task<string> Corrected(string kind)
     return seen;
 }
 
-var (carRelative, carBeside, carHeld) = (await Corrected("relative"), await Corrected("beside"), await Corrected("held"));
+var (carRelative, carBeside, carHeld, carUpdated) = (await Corrected("relative"), await Corrected("beside"), await Corrected("held"), await Corrected("updated"));
 Check("side-car: a relative link in a linked book folder, corrected in place, is read again", carRelative == "One,Two | One,Two, corrected", carRelative);
 Check("side-car: one corrected in place beside a dead link is read again", carBeside == "One,Two | One,Two, corrected", carBeside);
 Check("side-car: one corrected and held by another program keeps its chapters meanwhile, and is read once let go", carHeld == "One,Two | One,Two | One,Two, corrected", carHeld);
+Check("side-car: one that can't be read on the first scan after an update keeps its chapters, and is read once it can", carUpdated == "One,Two | One,Two | One,Two, corrected", carUpdated);
 
 // A file with no side-car: looked at by an earlier version, it isn't looked at again after an update (each would ask
 // Audible once more), nor when a text file DogEar wouldn't read for it is saved in its folder.
@@ -5175,8 +5184,7 @@ var bareDir = Directory.CreateTempSubdirectory("abp-bare").FullName;
 var bareFile = new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(bareDir, "bare.m4b"), Name = "Bare", RunTimeTicks = Min(60) };
 File.WriteAllText(bareFile.Path, "x");
 File.WriteAllText(Path.Combine(bareDir, "booklist.txt"), "x");
-var bareConfig = Jellyfin.Plugin.DogEar.Plugin.Config;
-scanState.MarkChaptersChecked(bareFile.Id, string.Join(':', Directory.GetLastWriteTimeUtc(bareDir).Ticks, bareFile.DateModified.Ticks, Min(60), string.Empty, bareConfig.ReadSidecarChapters, bareConfig.UseAudibleChapters));
+scanState.MarkChaptersChecked(bareFile.Id, EarlierStamp(bareDir, bareFile, string.Empty));
 var bareReads = chapterReads;
 await processor.FillChaptersAsync(new Book { Key = "bare-test", Id = bareFile.Id, LibraryId = libId, Representative = bareFile, Files = new BaseItem[] { bareFile }, Title = "Bare" }, default);
 Directory.Delete(bareDir, true);
