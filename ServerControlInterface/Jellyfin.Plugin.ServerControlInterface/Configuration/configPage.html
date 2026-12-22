@@ -193,9 +193,9 @@
                     }).join('') + '</tbody></table></div>';
             }
 
-            // A restart whose start came over 15 minutes later (RestartHistory.LongestRestart): not the time it took.
-            var LONG = 900;
-            function long(e) { return e.Kind === 'restart' && e.Seconds > LONG; }
+            // The start came over 15 minutes after the stop (RestartHistory.LongestRestart): that isn't how long a restart
+            // takes.
+            function long(e) { return e.Seconds > 15 * 60; }
 
             function how(e) {
                 switch (e.Kind) {
@@ -257,7 +257,7 @@
                         return [
                             esc(when(e.StoppedUtc || e.ReadyUtc)),
                             duration(e.Seconds) && !long(e) ? esc(duration(e.Seconds)) : '<span class="sciNothing">–</span>',
-                            how(e) + (long(e) ? '<div class="secondaryText">Started again ' + esc(when(e.ReadyUtc)) + ': the server was off or asleep in between, or ran without this plugin.</div>' : ''),
+                            how(e) + (long(e) ? '<div class="secondaryText">Started again ' + esc(when(e.ReadyUtc)) + ': the server may have been off or asleep in between, or run without this plugin.</div>' : ''),
                             e.By ? esc(e.By) : '',
                             failedHere.length ? '<span class="sciError">Failed: ' + esc(failedHere.join(', ')) + '</span>' : (e.Kind === 'first' ? '' : '<span class="sciNothing">All loaded</span>')
                         ];

@@ -16,7 +16,7 @@ public sealed class RestartHistory
 
     /// <summary>
     /// A restart longer than this isn't a restart's own time: the server was off or asleep for a while, or ran without the
-    /// plugin (turned off, or it failed to load), which nothing here tells apart. configPage.html says so (its LONG).
+    /// plugin (turned off, or it failed to load), which nothing here tells apart. configPage.html says so (its long()).
     /// </summary>
     public static readonly TimeSpan LongestRestart = TimeSpan.FromMinutes(15);
 

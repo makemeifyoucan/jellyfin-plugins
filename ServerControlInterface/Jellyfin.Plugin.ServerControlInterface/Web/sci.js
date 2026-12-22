@@ -910,7 +910,9 @@
                         which.seconds = null;
                         which.readyAt = latest.ReadyUtc;
                     }
-                } else if (latest.Seconds != null) {
+                } else if (latest.Seconds != null && latest.Seconds <= 15 * 60) {
+                    // Longer (RestartHistory.LongestRestart), its stop can be an earlier one's, the plugin off since: the
+                    // page's own time stays.
                     which.seconds = latest.Seconds;
                 }
             }
