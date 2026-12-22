@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -177,7 +178,7 @@ public sealed class BookProcessor
             }
 
             // Already looked, and neither the file, its folder (a side-car added), its side-cars nor the ASIN changed since.
-            var stamp = ChapterStamp(file, SidecarTime(FolderTime(folderTimes, file.Path), file.Path, book.Files.Count == 1), bookAsin);
+            var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin) + SidecarTimes(file.Path, book.Files.Count == 1);
             var look = file.Id + "|" + stamp;
             if (_state.ChaptersChecked(file.Id, stamp) || _unasked.TryGet(look, out _))
             {
@@ -311,27 +312,24 @@ public sealed class BookProcessor
         return ticks;
     }
 
-    // The folder's time with those of the file's side-cars: most editors save a corrected one in place, which leaves the
-    // folder's own time as it was. The folder's time alone when it has none, so the stamps kept from before side-cars
-    // counted stand, and those files aren't looked at (nor Audible asked) again.
-    private long SidecarTime(long folderTicks, string audioPath, bool onlyFileInBook)
+    // The times of the file's side-cars, for its stamp: most editors save a corrected one in place, which leaves the
+    // folder's own time as it was. Empty when it has none, so the stamps kept from before side-cars counted stand, and
+    // those files aren't looked at (nor Audible asked) again.
+    private string SidecarTimes(string audioPath, bool onlyFileInBook)
     {
+        var times = string.Empty;
         if (!Plugin.Config.ReadSidecarChapters)
         {
-            return folderTicks;
+            return times;
         }
 
-        var ticks = folderTicks;
         foreach (var path in SidecarPaths(audioPath, onlyFileInBook))
         {
             try
             {
-                if (File.Exists(path))
-                {
-                    // A link's own time doesn't move with its target's.
-                    var changed = File.ResolveLinkTarget(path, returnFinalTarget: true)?.LastWriteTimeUtc ?? File.GetLastWriteTimeUtc(path);
-                    ticks = unchecked((ticks * 31) + changed.Ticks);
-                }
+                // A link's own time doesn't move with its target's.
+                var changed = File.ResolveLinkTarget(path, returnFinalTarget: true)?.LastWriteTimeUtc ?? File.GetLastWriteTimeUtc(path);
+                times += ":" + changed.Ticks.ToString(CultureInfo.InvariantCulture);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -339,7 +337,7 @@ public sealed class BookProcessor
             }
         }
 
-        return ticks;
+        return times;
     }
 
     private async Task<IReadOnlyList<ParsedChapter>> FromAudibleAsync(string asin, long runtimeTicks, CancellationToken ct)
@@ -361,7 +359,7 @@ public sealed class BookProcessor
         return chapters.Select(c => new ParsedChapter(TimeSpan.FromMilliseconds(c.StartMs).Ticks, c.Title)).ToList();
     }
 
-    // Where a file's side-car may be, in the order they are tried.
+    // A file's side-cars, in the order they are tried.
     private IEnumerable<string> SidecarPaths(string audioPath, bool onlyFileInBook)
     {
         var dir = Path.GetDirectoryName(audioPath);
@@ -395,7 +393,7 @@ public sealed class BookProcessor
             }
         }
 
-        return candidates.Distinct();
+        return candidates.Distinct().Where(File.Exists);
     }
 
     private IReadOnlyList<ParsedChapter> ReadSidecar(string audioPath, bool onlyFileInBook)
@@ -404,7 +402,7 @@ public sealed class BookProcessor
         {
             try
             {
-                if (!File.Exists(path) || new FileInfo(path).Length > 1_000_000)
+                if (new FileInfo(path).Length > 1_000_000)
                 {
                     continue;
                 }
