@@ -219,12 +219,9 @@ public sealed class BooksController : DogEarControllerBase
         }
 
         var book = Books.Index.FindListed(itemId);
-        if (book is not null)
+        if (book is not null && Books.CanAccess(book, user, libraryIds))
         {
-            // Hidden from the user: not found, a book of several files too, whose item is a folder like those below.
-            return Books.CanAccess(book, user, libraryIds)
-                ? Ok(new LocateDto { LibraryId = book.LibraryId, BookId = book.Id, Author = book.Author, Series = book.Series })
-                : NotFound();
+            return Ok(new LocateDto { LibraryId = book.LibraryId, BookId = book.Id, Author = book.Author, Series = book.Series });
         }
 
         var item = _library.GetItemById(itemId);
@@ -252,6 +249,11 @@ public sealed class BooksController : DogEarControllerBase
                 // as the visibility check is the expensive part.
                 Book? SeenUnder(string folder) => Books.Index.GetBooks(id).FirstOrDefault(b =>
                     b.FolderPath is not null && PathUtil.IsUnder(b.FolderPath, folder) && Books.CanList(b, user, libraryIds));
+                if (book is not null && SeenUnder(item.Path) is null)
+                {
+                    return NotFound(); // the folder is a book hidden from the user, with none they may see under it
+                }
+
                 var parts = BookPathParser.SplitRelative(root, item.Path);
                 var dto = new LocateDto { LibraryId = id, Author = BookPathParser.CleanName(parts[0]) };
                 if (parts.Count >= 2)

@@ -87,10 +87,26 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             return result;
         }
 
-        // A stored match that couldn't be asked throws, on to Jellyfin: it then keeps what the item has, and tries again at
-        // its next refresh, where an empty answer to "replace all metadata" erases it (MetadataService.cs v12.4 lines
-        // 188-191 and 902-906).
-        var (c, _) = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
+        BookCandidate? c;
+        try
+        {
+            (c, _) = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SourceUnavailableException)
+        {
+            // The search's own copy of the stored match will do when it has a description: Jellyfin's Identify saves the
+            // picked ids before this refresh (ItemLookupController.cs v12.4 line 267), and the book would keep the old
+            // match's details under them. Otherwise it throws, on to Jellyfin, which keeps what the item has and tries again
+            // at its next refresh: an answer without a description erases it on "replace all metadata"
+            // (MetadataService.cs v12.4 lines 188-191 and 902-906).
+            var ranked = await _metadata.SearchAsync(title, author, cancellationToken).ConfigureAwait(false);
+            c = _metadata.StoredAmong(ranked, info.ProviderIds);
+            if (string.IsNullOrWhiteSpace(c?.Description))
+            {
+                throw;
+            }
+        }
+
         if (c is null)
         {
             return result;
@@ -149,7 +165,8 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         {
             // The stored match couldn't be asked. Its own cover, when the search found it, and no other: Jellyfin's automatic
             // refresh saves the first one offered, which would be another edition's. The "search for images" dialog gets the
-            // same: nothing here tells the two apart, not even a cover already there (a refresh that replaces images has one).
+            // same: nothing here tells the two apart. A refresh that replaces metadata and images, whose old cover Jellyfin has
+            // deleted by now (MetadataService.cs v12.4 lines 112-118), leaves the book without one, until its next.
             _logger.LogDebug(ex, "The match of '{Title}' couldn't be asked; no other edition's cover is offered", title);
             best = _metadata.StoredAmong(ranked, ids);
             ranked.Clear();

@@ -4085,6 +4085,23 @@ var ownHttp = new AnswerHandler(u => u.AbsolutePath == "/search.json"
 var ownImages = await CoversOffered(new() { [ProviderKeys.Match] = "OpenLibrary:OL8W" }, ownHttp);
 Check("a stored match that can't be asked, but that the search found: its own cover is offered, and no other", ownImages == "https://covers.openlibrary.org/b/id/88-L.jpg", ownImages);
 
+// Its fields too, when the search has its description: a match just picked in Jellyfin's Identify, whose ids are saved
+// before this refresh, takes the old match's details with it. Without one the refresh would erase the book's: it throws.
+var pickedAudible = new AnswerHandler(u => u.AbsolutePath == "/1.0/catalog/products"
+    ? (System.Net.HttpStatusCode.OK, """{"products":[{"asin":"B0OTHER001","title":"Ancillary Justice","authors":[{"name":"Ann Leckie"}],"publisher_summary":"Another."},{"asin":"B0PICKED01","title":"Ancillary Justice","authors":[{"name":"Ann Leckie"}],"publisher_summary":"The one picked."}]}""")
+    : (System.Net.HttpStatusCode.ServiceUnavailable, string.Empty));
+Task<string> Refreshed(string match, System.Net.Http.HttpMessageHandler audible)
+{
+    ResponseCache.Clear();
+    var info = new SongInfo { Path = lookupInfo.Path, Name = lookupInfo.Name, ProviderIds = new() { [ProviderKeys.Match] = match } };
+    return Asked(() => new AudioBookProvider(MetaWith(ownHttp, audible), index, covers, NullLogger<AudioBookProvider>.Instance).GetMetadata(info, default), r => $"{r.Item?.GetProviderId(ProviderKeys.Match)} {r.Item?.Overview}");
+}
+
+var refreshedPick = await Refreshed("Audible:B0PICKED01", pickedAudible);
+Check("a stored match that can't be asked, but that the search found with its description: the refresh takes it", refreshedPick == "Audible:B0PICKED01 The one picked.", refreshedPick);
+var refreshedThin = await Refreshed("OpenLibrary:OL8W", pickedAudible);
+Check("...found without a description: the refresh is told it couldn't be asked, and keeps what the book has", refreshedThin == "threw SourceUnavailableException", refreshedThin);
+
 // The book's ASIN is another edition's (an earlier match's), and only that one is in the search: no cover is offered.
 var oldAudible = new RouteHandler(new Dictionary<string, string>
 {
@@ -6922,9 +6939,17 @@ index.Invalidate();
 var multiSeen = Code(listBooks.Locate(hiddenMulti.Id));
 FailingVisibility.Hidden.Add(hiddenMulti.Id);
 var multiHidden = (Code(listBooks.GetBook(hiddenMulti.Id)), Code(listBooks.Locate(hiddenMulti.Id)));
+// A book the user may see in a folder under it: the folder is a series to them, by its own name.
+var besideHidden = Ab($"{hiddenMulti.Path}/Seen Title/seen.m4b", 20, mixed: false, name: "Seen Title");
+besideHidden.Size = 88_000_020;
+allItems.Add(besideHidden);
+index.Invalidate();
+var multiAbove = Located(hiddenMulti.Id);
+allItems.Remove(besideHidden);
 FailingVisibility.Hidden.Remove(hiddenMulti.Id);
 folders.Remove(hiddenMulti);
 hiddenParts.ForEach(x => allItems.Remove(x));
+Check("visibility: a hidden book's folder with a book the user may see under it: their series, not a 404", multiAbove is { BookId: null, Series: "Hidden Parts", Author: "Hidden Author" }, $"{multiAbove?.BookId} {multiAbove?.Series}/{multiAbove?.Author}");
 Check("visibility: Locate answers 404 for a hidden book of several files too", multiSeen == 200 && multiHidden == (404, 404), $"{multiSeen} {multiHidden}");
 overrides.Set(hiddenKey, new BookOverride()); // an empty edit is removed
 allItems.Remove(hiddenBook);
