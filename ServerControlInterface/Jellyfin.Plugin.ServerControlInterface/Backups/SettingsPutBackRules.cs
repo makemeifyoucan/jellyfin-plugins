@@ -12,22 +12,11 @@ namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 public static class SettingsPutBackRules
 {
     private const string OptionsFile = "/options.xml";
-    private const string Folders = "PathInfos";
     private const string General = SettingsFiles.ConfigPrefix + "system.xml";
-
-    // The folders Jellyfin makes at each start if they are missing, and doesn't start when it can't (12.4's
-    // BaseConfigurationManager.cs:228-231, ServerConfigurationManager.cs:74-80, Program.cs:199). The dashboard takes only
-    // one that is there, so the same here.
-    private static readonly (string Path, string Element)[] NeededFolders =
-    {
-        (General, "CachePath"),
-        (General, "MetadataPath"),
-        (SettingsFiles.ConfigPrefix + "encoding.xml", "TranscodingTempPath")
-    };
 
     /// <summary>
     /// The parts of a copy, each with why it can't be put back or whether it would change anything. Of a library, only its
-    /// options: its folders are what it has today.
+    /// options.
     /// </summary>
     /// <param name="copy">What the copy says it holds.</param>
     /// <param name="then">What is in it, by path; a file whose checksum isn't the copy's is not there.</param>
@@ -56,6 +45,7 @@ public static class SettingsPutBackRules
                     Blocked = g.Key.Blocked,
                     MovesServer = g.Any(f => f.Path == SettingsFiles.ConfigPrefix + "network.xml"),
                     Keeps = added.Contains(g.Key.Part),
+                    OtherFolders = g.Where(f => f.Blocked is null).SelectMany(f => OtherFolders(f.Path, then[f.Path], now)).ToList(),
                     Same = g.Key.Blocked is null && !added.Contains(g.Key.Part) && g.All(f => Same(f.Path, then[f.Path], now))
                 };
                 if (g.Key.Plugin is { } file && Installed(file, copy, now) is { } plugin && Ran(file, copy)?.Version is { } version && version != plugin.Version)
@@ -68,23 +58,18 @@ public static class SettingsPutBackRules
             .ToList();
     }
 
-    /// <summary>What is written where a copy's file goes: the file as copied, but a library's options with the folders it has today.</summary>
+    /// <summary>What is written where a copy's file goes: the file as copied, but with the folders the server uses today (<see cref="FoldersIn"/>).</summary>
     public static byte[] Content(string path, byte[] then, SettingsNow now)
     {
-        if (!IsLibrary(path))
+        var elements = FoldersIn(path);
+        if (elements.Length == 0)
         {
             return then;
         }
 
-        // Its folders as its .mblink files name them: that is where Jellyfin takes them from (12.4's
-        // LibraryManager.cs:4006-4025 adds the ones missing here), and its options file now may be the one that was lost.
-        var library = path[..(path.LastIndexOf('/') + 1)];
-        var folders = now.Files.Where(f => f.Key.StartsWith(library, StringComparison.Ordinal) && f.Key.EndsWith(".mblink", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(f => f.Key, StringComparer.Ordinal)
-            .Select(f => new XElement("MediaPathInfo", new XElement("Path", new StreamReader(new MemoryStream(f.Value)).ReadToEnd())));
         var options = Load(then);
-        options.Root!.Elements(Folders).Remove(); // a copy's file is whole XML, which has a root
-        options.Root.Add(new XElement(Folders, folders));
+        options.Root!.Elements().Where(e => elements.Contains(e.Name.LocalName)).Remove(); // a copy's file is whole XML, which has a root
+        options.Root.Add(IsLibrary(path) ? LibraryFolders(path, now) : Today(path, now).Where(e => elements.Contains(e.Name.LocalName)));
         using var stream = new MemoryStream();
         using (var writer = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true, CheckCharacters = false }))
         {
@@ -93,6 +78,37 @@ public static class SettingsPutBackRules
 
         return stream.ToArray();
     }
+
+    // The elements of a file that name folders on this server. Of Jellyfin's own, those it makes as it starts, or doesn't
+    // start when it can't, or when one holds another (12.4's BaseConfigurationManager.cs:228-231, ServerConfigurationManager.cs:74-80,
+    // Program.cs:199, BaseApplicationPaths.cs:129-145): the dashboard tries a new one first, a file put back wouldn't be.
+    private static string[] FoldersIn(string path) => path switch
+    {
+        General => ["CachePath", "MetadataPath"],
+        SettingsFiles.ConfigPrefix + "encoding.xml" => ["TranscodingTempPath"],
+        _ => IsLibrary(path) ? ["PathInfos"] : []
+    };
+
+    // As its .mblink files name them: that is where Jellyfin takes them from (12.4's LibraryManager.cs:4006-4025 adds the ones
+    // missing here), and its options file now may be the one that was lost.
+    private static XElement LibraryFolders(string path, SettingsNow now)
+    {
+        var library = path[..(path.LastIndexOf('/') + 1)];
+        return new XElement("PathInfos", now.Files.Where(f => f.Key.StartsWith(library, StringComparison.Ordinal) && f.Key.EndsWith(".mblink", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => f.Key, StringComparer.Ordinal)
+            .Select(f => new XElement("MediaPathInfo", new XElement("Path", new StreamReader(new MemoryStream(f.Value)).ReadToEnd()))));
+    }
+
+    // A settings file's elements as they are now; none when it is lost.
+    private static IEnumerable<XElement> Today(string path, SettingsNow now)
+        => now.Files.TryGetValue(path, out var bytes) ? Load(bytes).Root!.Elements() : []; // whole XML, as above
+
+    // The folders of Jellyfin's own that a copy's file names where the server uses others now.
+    private static IEnumerable<string> OtherFolders(string path, byte[] then, SettingsNow now)
+        => IsLibrary(path) ? [] : FoldersIn(path)
+            .Select(name => (Then: Load(then).Root!.Element(name)?.Value, Now: Today(path, now).FirstOrDefault(e => e.Name == name)?.Value))
+            .Where(f => !string.IsNullOrWhiteSpace(f.Then) && f.Then != f.Now)
+            .Select(f => f.Then!); // not null: the line before
 
     /// <summary>Why a file of a copy can't be put back (<see cref="SettingsBackupChoice.Blocked"/>), or null when it can.</summary>
     public static string? Blocked(string path, SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
@@ -119,36 +135,27 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Damaged;
         }
 
-        if (path == General && Load(bytes).Root?.Element("IsStartupWizardCompleted")?.Value != "true")
-        {
-            return SettingsBackupChoice.BeforeSetup;
-        }
-
-        var missing = NeededFolders.Any(f => f.Path == path && Load(bytes).Root?.Element(f.Element)?.Value is { } folder && !string.IsNullOrWhiteSpace(folder) && !now.CanWriteIn(folder));
-        return missing ? SettingsBackupChoice.NoFolder : null;
+        return path == General && Load(bytes).Root?.Element("IsStartupWizardCompleted")?.Value != "true" ? SettingsBackupChoice.BeforeSetup : null;
     }
 
-    private static bool Same(string path, byte[] then, SettingsNow now)
+    /// <summary>Whether the server has a file as it is in a copy, but for the folders that stay (<see cref="FoldersIn"/>).</summary>
+    public static bool Same(string path, byte[] then, SettingsNow now)
     {
         if (!now.Files.TryGetValue(path, out var bytes))
         {
             return false;
         }
 
-        if (!IsLibrary(path))
-        {
-            return bytes.AsSpan().SequenceEqual(then);
-        }
-
-        return XNode.DeepEquals(Options(then), Options(bytes));
+        var elements = FoldersIn(path);
+        return elements.Length == 0 ? bytes.AsSpan().SequenceEqual(then) : XNode.DeepEquals(Without(elements, then), Without(elements, bytes));
     }
 
-    // A library's options without its folders, and without the space between elements: a value that is a space stays one.
-    private static XElement? Options(byte[] bytes)
+    // A file without its folders, and without the space between elements: a value that is a space stays one.
+    private static XElement? Without(string[] elements, byte[] bytes)
     {
         var root = Load(bytes).Root;
         root?.DescendantsAndSelf().Where(e => e.HasElements).SelectMany(e => e.Nodes().OfType<XText>()).Remove();
-        root?.Elements(Folders).Remove();
+        root?.Elements().Where(e => elements.Contains(e.Name.LocalName)).Remove();
         return root;
     }
 

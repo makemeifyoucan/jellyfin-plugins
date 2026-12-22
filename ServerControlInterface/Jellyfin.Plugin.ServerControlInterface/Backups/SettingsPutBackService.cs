@@ -153,10 +153,60 @@ public sealed class SettingsPutBackService
         }
     }
 
+    /// <summary>
+    /// As Jellyfin has started: looks, once, whether what the last stop put back is still so. That stop wrote it once the
+    /// services had stopped, but Jellyfin disposes them after that: a task cut off then, or a plugin, can still save its
+    /// settings (12.4's ScheduledTaskWorker.cs:540-580). Not waited for: a drive may not answer.
+    /// </summary>
+    public void Started() => _ = Task.Run(async () =>
+    {
+        try
+        {
+            await CheckAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Server Control Interface: couldn't look whether the settings put back are still so");
+        }
+    });
+
+    private async Task CheckAsync()
+    {
+        if (Plugin.StandsAside || Current() is not { DoneUtc: not null, Checked: false } done || done.Id == _asked || _store.Open(done.Backup) is not { } copy)
+        {
+            return;
+        }
+
+        var now = await NowAsync(CancellationToken.None).ConfigureAwait(false);
+        lock (_lock)
+        {
+            if (Current() is not { } request || request.Id != done.Id)
+            {
+                return;
+            }
+
+            foreach (var file in request.Files.Where(f => f.State == SettingsPutBackFile.Back && now.Files.ContainsKey(f.Path) && copy.Files.TryGetValue(f.Path, out var then) && !SettingsPutBackRules.Same(f.Path, then, now)))
+            {
+                (file.State, file.Why) = (SettingsPutBackFile.Failed, SettingsPutBackFile.ChangedAgain);
+                _logger.LogWarning("Server Control Interface: {Path} was put back, but changed again before Jellyfin was up", file.Path);
+            }
+
+            request.Checked = true;
+            Save(request);
+        }
+    }
+
     private async Task PutBackAsync()
     {
         if (Current() is not { DoneUtc: null } request)
         {
+            return;
+        }
+
+        // It would write over them as it starts again (12.4's Program.cs:205-211).
+        if (!string.IsNullOrWhiteSpace(_host.RestoreBackupPath))
+        {
+            _logger.LogWarning("Server Control Interface: Jellyfin restores one of its own backups now, so the settings to put back wait for the next stop");
             return;
         }
 
@@ -254,22 +304,6 @@ public sealed class SettingsPutBackService
             })
             .ToList();
         var (files, _) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
-        return new SettingsNow(_host.ApplicationVersionString, plugins, SettingsFiles.Libraries(_paths).ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal), CanWriteIn);
-    }
-
-    // As Jellyfin tries a folder before it saves it (12.4's BaseConfigurationManager.cs:239-269).
-    private static bool CanWriteIn(string folder)
-    {
-        try
-        {
-            var file = Path.Combine(folder, Guid.NewGuid().ToString());
-            File.WriteAllText(file, string.Empty);
-            File.Delete(file);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            return false;
-        }
+        return new SettingsNow(_host.ApplicationVersionString, plugins, SettingsFiles.Libraries(_paths).ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal));
     }
 }

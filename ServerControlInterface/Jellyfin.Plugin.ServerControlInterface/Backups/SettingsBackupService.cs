@@ -59,11 +59,13 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        _putBack.Started();
+
         // Begun with the stop, and waited for in StopAsync: waiting here would hold back everything else that hears of the
         // stop (Jellyfin's word to its clients, RestartService's note of when it was).
         _lifetime.ApplicationStopping.Register(() => _stopCopy = TryAsync(SettingsBackupManifest.Stop, null));
 
-        // Every service has stopped by then, and the next start hasn't begun, also in Jellyfin's own restart (12.4's
+        // The services have stopped by then, though not been disposed (see SettingsPutBackService.Started), and the next start hasn't begun, also in Jellyfin's own restart (12.4's
         // Program.cs:145-163): what is written here is what it reads. StopAsync has waited for the copy.
         // Not when that failed: the log says why, and the drive may not answer.
         _lifetime.ApplicationStopped.Register(() =>

@@ -2,6 +2,7 @@
 // What of a copy can be put back (SettingsPutBackRules), the request and what a stop does with it (SettingsPutBackService,
 // called by SettingsBackupService as Jellyfin stops), and the endpoints. After Backups.cs, with its data folder and server.
 using System.Text;
+using System.Xml.Linq;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Api;
 using Jellyfin.Plugin.ServerControlInterface.Backups;
@@ -23,12 +24,15 @@ static class PutBack
         {
             Rules(check);
             Libraries(check);
+            Folders(check);
             await AtTheStop(check, Path.Combine(root, "stop"));
             await TurnedOff(check, Path.Combine(root, "off"));
             await Refused(check, Path.Combine(root, "refused"));
             await CutShort(check, Path.Combine(root, "cut"));
             await NotCopied(check, Path.Combine(root, "notcopied"));
             await Failing(check, Path.Combine(root, "failing"));
+            await Restoring(check, Path.Combine(root, "restoring"));
+            await ChangedAgain(check, Path.Combine(root, "changed"));
             await Overtaken(check, Path.Combine(root, "overtaken"));
             await NotSaved(check, Path.Combine(root, "notsaved"));
             await SetAside(check, Path.Combine(root, "aside"));
@@ -82,8 +86,7 @@ static class PutBack
             server,
             [Ran(dogEar, "DogEar", "0.11.0.0", "Jellyfin.Plugin.DogEar.xml"), Ran(off, "Off", "1.0", null), Ran(twin, "DogEar", "7.0", "Twin.xml")],
             ["Films"],
-            files ?? new(then) { [General] = Bytes("<Other/>"), ["config/logging.json"] = Bytes("{ }"), ["config/ScheduledTasks/b.js"] = Bytes("[1]") },
-            folder => folder != "/gone");
+            files ?? new(then) { [General] = Bytes("<Other/>"), ["config/logging.json"] = Bytes("{ }"), ["config/ScheduledTasks/b.js"] = Bytes("[1]") });
         var choices = SettingsPutBackRules.Choices(copy, then, Now("12.4.0"));
         var told = Told(choices);
         check("put back: each part of a copy, changed since (~) or the same as now (=): Jellyfin's settings, task times, a library's options, plugins (one turned off too, each of two with one name); not the database engine's nor an old Jellyfin's conversions, nor what is no longer there, nor a damaged file",
@@ -96,18 +99,37 @@ static class PutBack
             told == "General!version, Transcoding!version, Networking!version, Database engine!never, Logging!version, migrations.xml!never, Scheduled tasks!version, Library Films!version, Library Old!gone, DogEar= 0.10.0.0>0.11.0.0, DogEar=, Gone!gone, Off=", told);
         told = Told(SettingsPutBackRules.Choices(copy, then, Now("12.4.0", new())));
         check("put back: a file the server lost, or can't read, counts as changed", told.Contains("Networking~", StringComparison.Ordinal) && told.Contains("Off~", StringComparison.Ordinal) && told.Contains("Library Films~", StringComparison.Ordinal), told);
-        foreach (var (path, element) in new[] { (General, "CachePath"), (General, "MetadataPath"), ("config/encoding.xml", "TranscodingTempPath") })
-        {
-            string With(string folder) => Told(SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]>(then) { [path] = Bytes(Naming(element, folder)) }, Now("12.4.0")));
-            var name = path == General ? "General" : "Transcoding";
-            check($"put back: not settings whose {element} Jellyfin can't write in now, with which it wouldn't start", With("/gone").Contains(name + "!folder,", StringComparison.Ordinal) && With("/there").Contains(name + "~,", StringComparison.Ordinal) && With(" ").Contains(name + "~,", StringComparison.Ordinal), With("/gone") + " | " + With("/there"));
-        }
-
         foreach (var early in new[] { "<ServerConfiguration/>", Backups.System12.Replace("true", "false", StringComparison.Ordinal) })
         {
             then[General] = Bytes(early);
             told = Told(SettingsPutBackRules.Choices(copy, then, Now("12.4.0")));
             check("put back: not Jellyfin's General settings from before its first setup was finished, which would open it again to anyone", told.StartsWith("General!setup, ", StringComparison.Ordinal), told);
+        }
+    }
+
+    // The folders Jellyfin needs to start (12.4's BaseConfigurationManager.cs:228-231, ServerConfigurationManager.cs:74-80, Program.cs:199).
+    private static void Folders(Action<string, bool, string?> check)
+    {
+        foreach (var (path, element) in new[] { (General, "CachePath"), (General, "MetadataPath"), ("config/encoding.xml", "TranscodingTempPath") })
+        {
+            var copy = new SettingsBackupManifest { Files = [new() { Path = path }] };
+            var then = Bytes(Naming(element, "/then"));
+            foreach (var (now, stays) in new[] { (Naming(element, "/now"), "/now"), (Backups.System12, null), ("<ServerConf", null) })
+            {
+                var server = new SettingsNow(string.Empty, [], [], new() { [path] = Bytes(now) });
+                if (now == "<ServerConf")
+                {
+                    server.Files.Clear(); // one that isn't whole isn't among those read
+                }
+
+                var written = XDocument.Parse(Encoding.UTF8.GetString(SettingsPutBackRules.Content(path, then, server))).Root!;
+                check($"put back: {element} stays as it is now ({stays ?? "none"}), the rest as copied", written.Element(element)?.Value == stays && written.Element("ServerName")?.Value == "Home", written.ToString());
+                var choice = SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]> { [path] = then }, server)[0];
+                check($"put back: ...and the form names the copy's, the rest the same as now unless it is lost ({stays ?? "none"})", string.Join(",", choice.OtherFolders) == "/then" && choice.Same == (server.Files.Count > 0), string.Join(",", choice.OtherFolders) + " " + choice.Same);
+            }
+
+            var same = SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]> { [path] = then }, new SettingsNow(string.Empty, [], [], new() { [path] = then }))[0];
+            check($"put back: {element} the same: nothing to name", same.OtherFolders.Count == 0 && same.Same, string.Join(",", same.OtherFolders));
         }
     }
 
@@ -119,8 +141,7 @@ static class PutBack
             string.Empty,
             [],
             ["Films"],
-            new[] { (Films, options), ("root/default/Films/b.mblink", "/b & c"), ("root/default/Films/a.mblink", "/a"), ("root/default/Films 2/c.mblink", "/c") }.Where(f => f.Item2 is not null).ToDictionary(f => f.Item1, f => Bytes(f.Item2!)),
-            _ => true);
+            new[] { (Films, options), ("root/default/Films/b.mblink", "/b & c"), ("root/default/Films/a.mblink", "/a"), ("root/default/Films 2/c.mblink", "/c") }.Where(f => f.Item2 is not null).ToDictionary(f => f.Item1, f => Bytes(f.Item2!)));
         foreach (var options in new[] { "<LibraryOptions><Enabled>true</Enabled></LibraryOptions>", null })
         {
             var written = Encoding.UTF8.GetString(SettingsPutBackRules.Content(Films, Bytes(Then), Now(options)));
@@ -172,7 +193,7 @@ static class PutBack
         await server.Stop(() => between = Read(root, General));
         var newest = Backups.Store(root).List()[0];
         check("put back: at the stop, first a copy of the settings as they are, then, once the services have stopped, the files asked for; no other is touched",
-            between!.Contains("Den", StringComparison.Ordinal) && newest.Kind == "putback" && Read(root, General) == Backups.System12 && !Read(root, Films).Contains("Enabled", StringComparison.Ordinal) && Read(root, Films).Contains("/media/films", StringComparison.Ordinal) && Read(root, DogEar) == Changed,
+            between!.Contains("Den", StringComparison.Ordinal) && newest.Kind == "putback" && XNode.DeepEquals(XDocument.Parse(Read(root, General)).Root, XDocument.Parse(Backups.System12).Root) && !Read(root, Films).Contains("Enabled", StringComparison.Ordinal) && Read(root, Films).Contains("/media/films", StringComparison.Ordinal) && Read(root, DogEar) == Changed,
             newest.Kind + " " + Read(root, Films) + string.Join("|", server.Lines));
         var next = new Backups.Server(root);
         check("put back: told after the next start", Told(next.PutBack.Current()) == "done: General back, Library Films back" && next.Backups.Report().PutBack is { DoneUtc: not null }, Told(next.PutBack.Current()));
@@ -273,7 +294,7 @@ static class PutBack
         check("put back: not when the settings as they are couldn't be copied first; it waits, and says so", Told(new Backups.Server(root).PutBack.Current()) == "waits missed: General waiting" && Read(root, General).Contains("Den", StringComparison.Ordinal), Told(server.PutBack.Current()));
         server = new Backups.Server(root);
         await server.Stop();
-        check("put back: ...and the next stop does it", Told(server.PutBack.Current()) == "done: General back" && Read(root, General) == Backups.System12, Told(server.PutBack.Current()));
+        check("put back: ...and the next stop does it", Told(server.PutBack.Current()) == "done: General back" && XNode.DeepEquals(XDocument.Parse(Read(root, General)).Root, XDocument.Parse(Backups.System12).Root), Told(server.PutBack.Current()));
 
         // A drive that doesn't answer: the copy fails for it, and nothing more is asked of it.
         var stuck = Path.Combine(root, "stuck");
@@ -317,19 +338,45 @@ static class PutBack
         File.Delete(Backups.Store(root).Find(id)!.File);
         await server.Stop();
         check("put back: the copy gone meanwhile: said", Told(server.PutBack.Current()) == "done: General failed damaged", Told(server.PutBack.Current()));
+    }
 
-        // Jellyfin's cache was on a drive taken out since.
-        var drive = Path.Combine(root, "drive");
-        Directory.CreateDirectory(drive);
-        Backups.Put(root, General, Naming("CachePath", drive));
-        server = new Backups.Server(root);
-        await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
-        Backups.Put(root, General, Backups.System12);
-        var asked = await server.PutBack.AskAsync(Backups.Store(root).List()[0].Id, [General], null, default);
-        var left = Directory.GetFileSystemEntries(drive).Length;
-        Directory.Delete(drive);
+    // Jellyfin restores one of its own backups as it starts again (12.4's Program.cs:205-211), over what a stop puts back.
+    private static async Task Restoring(Action<string, bool, string?> check, string root)
+    {
+        var (server, id) = await ChangedSince(root);
+        server.Restores = "/backup.zip";
+        await server.PutBack.AskAsync(id, [General], null, default);
         await server.Stop();
-        check("put back: a folder General names went meanwhile: not written, and said", asked == SettingsPutBackAnswer.Waits && left == 0 && Told(server.PutBack.Current()) == "done: General failed folder" && Read(root, General) == Backups.System12, asked + " " + Told(server.PutBack.Current()));
+        check("put back: a stop that restores Jellyfin's own backup leaves it waiting, and the log says why", Told(server.PutBack.Current()) == "waits: General waiting" && Read(root, General).Contains("Den", StringComparison.Ordinal) && server.Lines.Exists(l => l.StartsWith("Warning: ", StringComparison.Ordinal) && l.Contains("restores", StringComparison.Ordinal)), Told(server.PutBack.Current()) + string.Join("|", server.Lines));
+        server = new Backups.Server(root);
+        await server.Stop();
+        check("put back: ...and the next stop does it", Told(server.PutBack.Current()) == "done: General back", Told(server.PutBack.Current()));
+    }
+
+    // Once its services have stopped Jellyfin still disposes them: a task that ends then, or a plugin, can save its settings.
+    private static async Task ChangedAgain(Action<string, bool, string?> check, string root)
+    {
+        var (server, id) = await ChangedSince(root);
+        await server.PutBack.AskAsync(id, [General, Films, DogEar], null, default);
+        await server.Stop();
+        Backups.Put(root, DogEar, Changed);
+        async Task<string> Start()
+        {
+            server = new Backups.Server(root);
+            await server.Backups.StartAsync(default);
+            for (var i = 0; i < 100 && server.PutBack.Current() is { Checked: false }; i++)
+            {
+                await Task.Delay(20);
+            }
+
+            return Told(server.PutBack.Current());
+        }
+
+        var told = await Start();
+        check("put back: one written over before Jellyfin is up again is told of, the others are back", told == "done: General back, Library Films back, DogEar failed changed", told);
+        Backups.Put(root, General, Backups.System12.Replace("Home", "Later", StringComparison.Ordinal));
+        told = await Start();
+        check("put back: ...looked at once: what is changed later is an administrator's", told == "done: General back, Library Films back, DogEar failed changed", told);
     }
 
     // Jellyfin's data on a full disk, its configuration on another: the files can be written, but not what became of them.

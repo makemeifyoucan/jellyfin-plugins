@@ -23,9 +23,12 @@ public sealed class SettingsPutBackRequest
 
     /// <summary>
     /// Gets or sets a value indicating whether it still waits though Jellyfin has stopped since: that stop was cut short (or
-    /// was a crash), or couldn't copy the settings as they were first. Worked out as it is read, from the request having outlived a start: what is on disk isn't used.
+    /// was a crash), or couldn't copy the settings as they were first, or restored Jellyfin's own backup. Worked out as it is read, from the request having outlived a start: what is on disk isn't used.
     /// </summary>
     public bool Missed { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the start after it was done has looked whether the files are still as they were put back.</summary>
+    public bool Checked { get; set; }
 
     public List<SettingsPutBackFile> Files { get; set; } = new();
 }
@@ -46,6 +49,9 @@ public sealed class SettingsPutBackFile
     /// <summary>Jellyfin went down as it was being written: it may be back, or not.</summary>
     public const string CutShort = "cut";
 
+    /// <summary>It was put back, and written over before Jellyfin was up again.</summary>
+    public const string ChangedAgain = "changed";
+
     /// <summary>Gets or sets its path in the copy.</summary>
     public string Path { get; set; } = string.Empty;
 
@@ -58,6 +64,6 @@ public sealed class SettingsPutBackFile
     /// <summary>Gets or sets a value indicating whether what was there is kept in the copies' folder, under "replaced": the copy made first doesn't have it.</summary>
     public bool SetAside { get; set; }
 
-    /// <summary>Gets or sets why it failed: <see cref="NotKept"/>, <see cref="NotWritten"/>, <see cref="CutShort"/>, or why it can't be put back any more (<see cref="SettingsBackupChoice.Blocked"/>).</summary>
+    /// <summary>Gets or sets why it failed: <see cref="NotKept"/>, <see cref="NotWritten"/>, <see cref="CutShort"/>, <see cref="ChangedAgain"/>, or why it can't be put back any more (<see cref="SettingsBackupChoice.Blocked"/>).</summary>
     public string? Why { get; set; }
 }

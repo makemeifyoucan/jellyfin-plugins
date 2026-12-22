@@ -460,7 +460,7 @@ static class Backups
             var plugins = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins"
                 ? new[] { Local(OffId, "Off", "1.0.0.0", null, "Lib.dll", "Jellyfin.Plugin.Off.dll") }.Concat(OffUpdated ? [Local(OffId, "Off", "1.1.0.0", null)] : Array.Empty<LocalPlugin>()).Concat(DogEar() is { Length: > 0 } version ? [Local(DogEarId, "DogEar", version, running)] : Array.Empty<LocalPlugin>()).ToArray()
                 : null);
-            var host = Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersionString" ? Jellyfin : null);
+            var host = Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersionString" ? Jellyfin : m.Name == "get_RestoreBackupPath" ? Restores : null);
             stopping.Register(_stopping.Cancel);
             var lifetime = Fake<IHostApplicationLifetime>.Of((m, _) => m.Name == "get_ApplicationStopping" ? _stopping.Token : m.Name == "get_ApplicationStopped" ? _stopped.Token : null);
             PutBack = new SettingsPutBackService(TwoCopies.PathsIn(root), host, plugins, new Lines<SettingsPutBackService>(Lines, l => OnLine?.Invoke(l)));
@@ -476,6 +476,9 @@ static class Backups
         public bool OffUpdated { get; init; }
 
         public string Jellyfin { get; set; } = "12.4.0";
+
+        /// <summary>The backup of Jellyfin's own that the next start restores.</summary>
+        public string? Restores { get; set; }
 
         /// <summary>DogEar's version; empty when it isn't installed.</summary>
         public Func<string> DogEar { get; init; } = () => "0.10.0.0";

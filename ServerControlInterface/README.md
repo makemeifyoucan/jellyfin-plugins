@@ -230,9 +230,9 @@ Jellyfin's own backup (Dashboard › Backups) holds no plugin's settings. So thi
 
 Tick the parts you want in a copy's **Put back…** form. Nothing changes yet: a running Jellyfin holds its settings in
 memory and would write over them. The page says what waits, with **Restart…** and **Cancel**. At Jellyfin's next stop or
-restart the plugin first copies the settings as they are, so putting back can itself be undone; once everything in
-Jellyfin has stopped it writes the files you ticked, and no others. After the start, the page says what is back and what
-isn't, with why.
+restart the plugin first copies the settings as they are, so putting back can itself be undone; once Jellyfin's services
+have stopped it writes the files you ticked, and no others. After the start, the page says what is back and what isn't,
+with why. A task or a plugin that saves its settings even later writes over them: the page says that too.
 
 - **Jellyfin's own settings, its tasks' times and libraries' options** go back only on the Jellyfin version they were
   copied from: an update converts them once, which an older file would undo. **A plugin's settings** go back as long as it is
@@ -242,15 +242,15 @@ isn't, with why.
 - **Networking** can change the server's address or port: make sure you can still reach it.
 - **Never:** the database engine's settings, which must match the database, and General settings from before Jellyfin's
   first setup was finished, which would open the setup again to anyone.
-- **Not while a folder it names is missing:** General settings name Jellyfin's cache and metadata folders and Transcoding
-  its temporary one, if you chose your own. Jellyfin doesn't start when it can't make or use one of them, so such a part
-  goes back only once the folder is there and Jellyfin can write in it.
+- **Not the folders you chose** for Jellyfin's cache and metadata (in General) and for transcoding (in Transcoding): those
+  in use now stay, since Jellyfin may not start with one that has gone. When the copy has others the form names them, to
+  set on the dashboard, which tries a folder first.
 - Nothing is deleted: a setting that had no file when the copy was made (one never changed from Jellyfin's default) stays
   as it is now.
 - One copy at a time: restart or cancel before asking for something from another. The copy something waits for isn't
   cleaned up, and can't be deleted.
 - When the settings as they are can't be copied first, or the stop is cut short (Docker kills Jellyfin 10 seconds after
-  asking it to stop, unless told otherwise), it keeps waiting, says so, and the next stop goes on with it. No file is
+  asking it to stop, unless told otherwise), or Jellyfin is restoring a backup of its own, it keeps waiting, says so, and the next stop goes on with it. No file is
   written a second time: one Jellyfin went down over is named, for you to look at.
 - What is there now and isn't in the copy made first (a file over 5 MB, or one that isn't whole) is set aside before it is
   written over, in the copies' folder under `replaced`, and the page says so. The next one set aside from the same place

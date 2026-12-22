@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Backups;
@@ -8,5 +7,4 @@ namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 /// <param name="Plugins">The plugins installed; one that doesn't run has no <see cref="SettingsBackupPlugin.File"/>.</param>
 /// <param name="Libraries">The libraries' folders, by name.</param>
 /// <param name="Files">The settings files that can be read, by their paths in a copy.</param>
-/// <param name="CanWriteIn">Whether a folder is there and Jellyfin can write in it.</param>
-public sealed record SettingsNow(string ServerVersion, List<SettingsBackupPlugin> Plugins, HashSet<string> Libraries, Dictionary<string, byte[]> Files, Func<string, bool> CanWriteIn);
+public sealed record SettingsNow(string ServerVersion, List<SettingsBackupPlugin> Plugins, HashSet<string> Libraries, Dictionary<string, byte[]> Files);

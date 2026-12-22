@@ -31,7 +31,7 @@ const PARTS = {
     Parts: [
         { Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: null },
         { Name: 'Networking', Files: ['config/network.xml'], Same: true, MovesServer: true, Blocked: null },
-        { Name: 'Transcoding', Files: ['config/encoding.xml'], Same: false, Blocked: 'folder' },
+        { Name: 'Transcoding', Files: ['config/encoding.xml'], Same: true, OtherFolders: ['/old <i>'], Blocked: null },
         { Name: 'Database engine', Files: ['config/database.xml'], Same: false, Blocked: 'never' },
         { Name: 'Library <u>Films', Files: ['root/default/Films/options.xml'], Same: false, Blocked: null },
         { Name: 'Library Old', Files: ['root/default/Old/options.xml'], Same: false, Blocked: 'gone' },
@@ -214,23 +214,23 @@ run(async () => {
         check('Put back…: one at a time', button('putback', 'f').disabled);
         await until(form);
         check('Put back… opens a form under its row, naming the copy, the focus in it, nothing ticked, nothing sent', shown.asked.join() === 'f' && rows()[1].nextSibling.contains(form()) && /^Put back from the copy made .*22.*2026.*when Jellyfin next restarts or stops/.test(form().textContent) &&
-            boxes().length === 6 && boxes().every(b => !b.checked) && doc.activeElement === boxes()[0] && shown.calls.length === 0, form().textContent);
+            boxes().length === 7 && boxes().every(b => !b.checked) && doc.activeElement === boxes()[0] && shown.calls.length === 0, form().textContent);
         const lines = [...form().querySelectorAll('.checkboxContainer')].map(c => c.querySelector('label').textContent + ': ' + c.querySelector('.fieldDescription').textContent);
         check('each part: changed since or the same as now, the network\'s warning, a plugin\'s two versions', lines.join('\n') === [
-            'General: Changed since', 'Networking: Same as now · the server\'s address or port may change', 'Library <u>Films: Changed since', 'DogEar: Changed since · from version 0.10.0.0; 0.11.0.0 is installed now', 'Trakt: Same as now', 'Scheduled tasks: Changed since · what this copy doesn\'t have of it stays as it is now'].join('\n') && !form().querySelector('u'), lines.join('\n'));
+            'General: Changed since', 'Networking: Same as now · the server\'s address or port may change', 'Transcoding: Same as now · the folders in use now stay, not this copy\'s (/old <i>)', 'Library <u>Films: Changed since', 'DogEar: Changed since · from version 0.10.0.0; 0.11.0.0 is installed now', 'Trakt: Same as now', 'Scheduled tasks: Changed since · what this copy doesn\'t have of it stays as it is now'].join('\n') && !form().querySelector('u'), lines.join('\n'));
         check('what can\'t be put back, and why', [...form().querySelectorAll('.secondaryText')].map(p => p.textContent).join('\n') === [
-            'Can\'t be put back: Transcoding (a folder it names isn\'t there now, or Jellyfin can\'t write in it)', 'Can\'t be put back: Database engine (has to match the server\'s database)', 'Can\'t be put back: Library Old, Gone <i> (not on this server now)'].join('\n'), form().textContent);
+            'Can\'t be put back: Database engine (has to match the server\'s database)', 'Can\'t be put back: Library Old, Gone <i> (not on this server now)'].join('\n'), form().textContent);
         form().querySelector('[type="submit"]').click();
         check('nothing ticked: said, nothing sent', /^Tick what to put back/.test(text('sciResult')) && shown.calls.length === 0 && !!form());
         boxes()[0].click();
-        boxes()[3].click();
         boxes()[4].click();
-        boxes()[4].click();
+        boxes()[5].click();
+        boxes()[5].click();
         shown.list = { Folder: FOLDER, Copies: [copy('h', 'hand')].concat(some.Copies) };
-        boxes()[3].focus();
+        boxes()[4].focus();
         doc.querySelector('#sciMake').click();
         await until(() => rows().length === 9);
-        check('the list coming again keeps the form, what is ticked, and the focus', boxes().map(b => +b.checked).join('') === '100100' && doc.activeElement === boxes()[3], boxes().map(b => +b.checked).join(''));
+        check('the list coming again keeps the form, what is ticked, and the focus', boxes().map(b => +b.checked).join('') === '1000100' && doc.activeElement === boxes()[4], boxes().map(b => +b.checked).join(''));
         form().querySelector('[data-keep]').click();
         check('Close: the focus back on Put back…', !form() && doc.activeElement === button('putback', 'f'));
         button('putback', 'f').click();
@@ -239,7 +239,7 @@ run(async () => {
         await wait(5);
         shown.calls.length = 0;
         boxes()[0].click();
-        boxes()[3].click();
+        boxes()[4].click();
         shown.list = Object.assign({}, some, { PutBack: request() });
         form().querySelector('[type="submit"]').click();
         check('Put back: pressed once', [...form().querySelectorAll('button')].every(b => b.disabled));
@@ -312,8 +312,8 @@ run(async () => {
         check('what the copy made first doesn\'t have: where it was set aside', lines().length === 2 && lines()[1] === `What was there of General isn't in the copy made first, so it was set aside, in ${FOLDER} under “replaced”.`, lines().join('\n'));
         await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'keep']));
         check('one not put back because what is there can\'t be kept: said', lines().join() === '!Not put back: General (what is there now couldn\'t be kept first: the server\'s log says why).', lines().join('\n'));
-        await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'folder']));
-        check('one not put back because a folder it names has gone: said', lines().join() === '!Not put back: General (a folder it names isn\'t there now, or Jellyfin can\'t write in it).', lines().join('\n'));
+        await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'changed']));
+        check('one written over after it was put back: said', lines().join() === '!Not put back: General (it was, but was changed again before Jellyfin was up).', lines().join('\n'));
         await again(request());
         // Restart…: the plugin's dialog; without it (turned off, or its script missing), a plain question.
         let dialog = 0, questions = 0;

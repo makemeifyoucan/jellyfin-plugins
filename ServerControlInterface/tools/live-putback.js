@@ -54,9 +54,11 @@ async function ask(id) {
 
 async function checkBack(how) {
     const now = await read();
+    // Once the plugin has looked whether they are still so: nothing of Jellyfin's own writes over them as it starts.
+    for (let i = 0; i < 40 && !((await report()).PutBack || {}).Checked; i++) { await new Promise(r => setTimeout(r, 250)); }
     const { Copies, PutBack } = await report();
     check(`${how}: Jellyfin runs with the settings put back: its own, a plugin's and a library's`, Object.values(now).every(v => v === WAS), JSON.stringify(now));
-    check(`${how}: all three reported as back`, PutBack && PutBack.DoneUtc && PutBack.Files.length === 3 && PutBack.Files.every(f => f.State === 'back'), told(PutBack));
+    check(`${how}: all three reported as back, looked at since the start`, PutBack && PutBack.DoneUtc && PutBack.Checked && PutBack.Files.length === 3 && PutBack.Files.every(f => f.State === 'back'), told(PutBack));
     check(`${how}: a copy of the settings as they were was made first`, Copies[0].Kind === 'putback', Copies[0].Kind);
 }
 

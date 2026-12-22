@@ -159,15 +159,12 @@
 
             // ---------------- Putting back
 
-            var NO_FOLDER = 'a folder it names isn\'t there now, or Jellyfin can\'t write in it';
-
             // Why a part can't be put back, after its name.
             function because(why, parts) {
                 switch (why) {
                     case 'version': return 'this copy is from Jellyfin ' + parts.ServerVersion + ', and ' + parts.ServerVersionNow + ' runs now';
                     case 'never': return 'has to match the server\'s database';
                     case 'gone': return 'not on this server now';
-                    case 'folder': return NO_FOLDER;
                     case 'setup': return 'from before Jellyfin\'s first setup was finished';
                     default: return 'damaged in this copy';
                 }
@@ -176,6 +173,7 @@
             function box(p, i, ticked) {
                 var notes = [p.Same ? 'Same as now' : 'Changed since'];
                 if (p.VersionNow) { notes.push('from version ' + p.Version + '; ' + p.VersionNow + ' is installed now'); }
+                if (list(p.OtherFolders).length) { notes.push('the folders in use now stay, not this copy\'s (' + p.OtherFolders.join(', ') + ')'); }
                 if (p.Keeps) { notes.push('what this copy doesn\'t have of it stays as it is now'); }
                 if (p.MovesServer) { notes.push('the server\'s address or port may change'); }
                 return '<div class="checkboxContainer checkboxContainer-withDescription"><label><input is="emby-checkbox" type="checkbox" data-part="' + i + '"' + (ticked[i] ? ' checked' : '') + '><span>' + esc(p.Name) + '</span></label>' +
@@ -213,7 +211,7 @@
                 var whys = byReason(list(p.Files).filter(function (f) { return f.State === 'failed'; }), 'Why', 'Part'), aside = byReason(list(p.Files), 'SetAside', 'Part');
                 if (waiting) {
                     said.push('<p><span class="sciDot"></span>' + esc('Waiting for a restart: ' + by.waiting + from) + '</p>');
-                    if (p.Missed) { said.push('<p>Jellyfin has stopped since without putting it back: the stop was cut short, or the settings then couldn\'t be copied first (the server\'s log says so). The next stop tries again.</p>'); }
+                    if (p.Missed) { said.push('<p>Jellyfin has stopped since without putting it back: the stop was cut short, the settings then couldn\'t be copied first, or Jellyfin restored a backup of its own (the server\'s log says which). The next stop tries again.</p>'); }
                     if (by.back) { said.push('<p>' + esc('Back already: ' + by.back + '.') + '</p>'); }
                 } else if (by.back) {
                     said.push('<p>' + esc('Put back ' + time(p.DoneUtc) + ': ' + by.back + from) + '</p>');
@@ -232,7 +230,7 @@
                     case 'keep': return 'what is there now couldn\'t be kept first: the server\'s log says why';
                     case 'write': return 'it couldn\'t be written: the server\'s log says why';
                     case 'cut': return 'Jellyfin went down as it was being written: see whether it is back';
-                    case 'folder': return NO_FOLDER;
+                    case 'changed': return 'it was, but was changed again before Jellyfin was up';
                     case 'version': return 'Jellyfin was updated first';
                     case 'gone': return 'no longer on this server';
                     default: return 'the copy is damaged or gone';
