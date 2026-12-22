@@ -13,6 +13,9 @@ Server Control Interface's own parts.
     reload), sessions, health, the log;
   - `node ServerControlInterface/tools/live-restart.js <dir>`: a real restart from the dashboard;
   - `node ServerControlInterface/tools/live-maintenance.js <dir>`: maintenance mode with a real viewer;
+  - `node ServerControlInterface/tools/live-shutdown.js <dir>`: the Shut down button's form, then a real shutdown, which
+    ends the server: so last, then `JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh` starts it
+    again and `node ServerControlInterface/tools/live-shutdown.js <dir> --after` checks the history;
   - sci.js's start-up, when sci.js changed (*Budgets*):
     ```bash
     node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js \
