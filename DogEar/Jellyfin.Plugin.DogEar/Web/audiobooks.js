@@ -4475,7 +4475,7 @@
     // A page reopened by Back/Forward goes back to where it was at its first draw: before, it is too short to scroll.
     function toPlace(s) {
         if (s.place && topScreen() === s) {
-            s.back = { y: s.place };
+            s.back = { y: s.place }; // drawn, it may still go there again (drawLater); at: how far it got
             scrollBack(s);
         }
         s.place = 0;
@@ -4483,7 +4483,7 @@
 
     function scrollBack(s) {
         window.scrollTo(0, s.back.y);
-        s.back.at = window.scrollY; // short of it while the page is shorter
+        s.back.at = window.scrollY; // short of y while the page is shorter
     }
 
     // Draws a part of a page that comes after its first draw: a page put back to where it was goes there again, as the
