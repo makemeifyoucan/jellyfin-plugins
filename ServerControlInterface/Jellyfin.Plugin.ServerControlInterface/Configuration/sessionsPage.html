@@ -12,6 +12,7 @@
         #SciSessionsPage .sciGroup { margin-bottom: 2em; }
         #SciSessionsPage .sciGroup > .sectionTitle { font-weight: 700; margin: 0 0 1em; }
         #SciSessionsPage .sciTiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(9em, 1fr)); gap: 1em; }
+        #SciSessionsPage .sciTiles > p { grid-column: 1 / -1; margin: 0; }
         #SciSessionsPage .sciTileValue { font-size: 1.6em; font-weight: 600; font-variant-numeric: tabular-nums; }
         #SciSessionsPage .sciNothing { opacity: .7; }
         #SciSessionsPage .sciError { color: var(--jf-palette-error-light, #f44336); }
@@ -81,7 +82,8 @@
     <script type="text/javascript">
         (function () {
             var page = document.querySelector('#SciSessionsPage');
-            var data = null;
+            var data = null; // the last answer
+            var failed = false; // whether the latest refresh failed: data is then shown only under an open Stop form
             var timer = null;
             var stopping = null; // the session whose Stop form is open
             var asked = 0, drawn = 0; // refreshes numbered (the timer's, Stop's): an answer is drawn only if no later one has been
@@ -104,6 +106,17 @@
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
             function list(x) { return Array.isArray(x) ? x : []; }
             function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+            function nowhere() { return !document.activeElement || document.activeElement === document.body; }
+            // Disabled while its request is out. A browser takes the focus from a button it disables (a keyboard's, a TV
+            // remote's): the function returned enables it again, and gives it the focus back if nothing has it since.
+            function busy(button) {
+                var had = document.activeElement === button;
+                button.disabled = true;
+                return function () {
+                    button.disabled = false;
+                    if (had && nowhere()) { button.focus({ preventScroll: true }); }
+                };
+            }
             function gb(bytes) {
                 if (bytes == null || !isFinite(bytes)) { return null; }
                 return bytes >= 1073741824 ? (bytes / 1073741824).toFixed(1) + ' GB' : Math.round(bytes / 1048576) + ' MB';
@@ -149,7 +162,7 @@
                 SecondaryAudioNotSupported: 'the device can\'t switch to this audio track',
                 StreamCountExceedsLimit: 'the file has more tracks than the device takes',
                 VideoProfileNotSupported: 'the video\'s profile is beyond the device',
-                VideoRangeTypeNotSupported: 'the device can\'t show this HDR video, so it is tone-mapped',
+                VideoRangeTypeNotSupported: 'the device can\'t show this kind of HDR video',
                 VideoCodecTagNotSupported: 'the device doesn\'t accept the video\'s codec tag',
                 VideoLevelNotSupported: 'the video\'s level is beyond the device',
                 VideoResolutionNotSupported: 'the video\'s resolution is beyond the device',
@@ -164,18 +177,18 @@
                 AudioSampleRateNotSupported: 'the device can\'t play the audio\'s sample rate',
                 AudioBitDepthNotSupported: 'the device can\'t play the audio\'s bit depth',
                 ContainerBitrateExceedsLimit: 'the file\'s bitrate is over the limit',
-                VideoBitrateNotSupported: 'the video\'s bitrate is over the limit',
-                AudioBitrateNotSupported: 'the audio\'s bitrate is over the limit',
+                VideoBitrateNotSupported: 'the video\'s bitrate is beyond the device',
+                AudioBitrateNotSupported: 'the audio\'s bitrate is beyond the device',
                 UnknownVideoStreamInfo: 'Jellyfin doesn\'t know the video\'s details',
                 UnknownAudioStreamInfo: 'Jellyfin doesn\'t know the audio\'s details',
                 DirectPlayError: 'direct play failed on the device'
             };
             function reasonWords(r) { return REASONS[r] || String(r).replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(); }
             function tip(reasons, remote) {
-                if (reasons.some(function (r) { return /Bitrate/.test(r); })) {
+                if (reasons.indexOf('ContainerBitrateExceedsLimit') >= 0) { // the others are the device's own (12.4's StreamBuilder.cs:312, :368)
                     return 'The limit is the app\'s quality setting, or ' + (remote ? 'the user\'s internet streaming limit (Dashboard › Users)' : 'a limit in Dashboard › Users') + '.';
                 }
-                if (reasons.indexOf('SubtitleCodecNotSupported') >= 0) {
+                if (reasons.length === 1 && reasons[0] === 'SubtitleCodecNotSupported') { // the only reason: without it, nothing is converted
                     return 'Text subtitles (SRT), or none, would play without converting.';
                 }
                 if (reasons.some(function (r) { return /^Unknown/.test(r); })) {
@@ -218,8 +231,10 @@
                 return [codec(c), resolution(w, h), extra].filter(Boolean).join(' ');
             }
 
-            // "Video kept (H.264 1080p)", "Audio AC3 5.1 → AAC", or null when nothing is known of that part.
+            // "Video kept (H.264 1080p)", "Audio AC3 5.1 → AAC". With kept null (nothing reported yet), only what the file
+            // has: "Video HEVC". Null when nothing is known of that part.
             function part(name, kept, was, to) {
+                if (kept == null) { return was ? name + ' ' + esc(was) : null; }
                 return kept ? name + ' kept' + (was ? ' (' + esc(was) + ')' : '') :
                     to || was ? name + ' ' + (was ? esc(was) + ' → ' : '') + esc(to || 'converted') : null;
             }
@@ -325,8 +340,6 @@
                 return row ? row.getAttribute('data-stop') || row.getAttribute('data-stopform') : null;
             }
 
-            function nowhere() { return !document.activeElement || document.activeElement === document.body; }
-
             // That session's Stop… given the focus, without scrolling to it (the page may have been scrolled away).
             function focusStop(id) {
                 [].forEach.call(q('sciPlaying').querySelectorAll('[data-stop]'), function (b) {
@@ -342,13 +355,14 @@
             }
 
             function draw() {
-                if (!data) {
-                    stopping = null; // its form goes with the table
-                    lost = focusedSession() || (nowhere() ? lost : null);
-                    put('sciLoad', '');
-                    q('sciLoadNote').textContent = '';
-                    put('sciPlaying', '<p class="sciError">Couldn\'t load the sessions.</p>');
+                if (failed) {
                     put('sciIdle', '');
+                    q('sciLoadNote').textContent = '';
+                    // A form open stays, with what is typed in it: the table goes once it is closed.
+                    put('sciLoad', stopping ? '<p class="sciError">Couldn\'t load the sessions. Those below are from before.</p>' : '');
+                    if (stopping) { return; }
+                    lost = focusedSession() || (nowhere() ? lost : null);
+                    put('sciPlaying', '<p class="sciError">Couldn\'t load the sessions.</p>');
                     return;
                 }
                 drawLoad();
@@ -361,7 +375,8 @@
                 function settle(d) {
                     if (mine < drawn) { return; }
                     drawn = mine;
-                    data = d && typeof d === 'object' ? d : null;
+                    failed = !d || typeof d !== 'object';
+                    if (!failed) { data = d; }
                     draw();
                 }
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Sessions')).then(settle, function () { settle(null); });
@@ -396,9 +411,12 @@
                 }
                 if (e.target.closest('[data-keep]')) {
                     stopping = null;
-                    drawPlaying();
+                    draw();
                 }
             });
+            // A failed request that the server may have done all the same: no answer, or a proxy's that had none.
+            function noAnswer(r) { return !(r && r.status) || r.status > 500; }
+
             q('sciPlaying').addEventListener('submit', function (e) {
                 var form = e.target.closest('[data-stopform]');
                 if (!form) { return; }
@@ -416,8 +434,9 @@
                     return refresh();
                 };
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/' + encodeURIComponent(id) + '/Stop'),
-                    data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(settled, function () {
-                    Dashboard.alert('That device didn\'t stop: it may have stopped already, or it takes no commands.');
+                    data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(settled, function (r) {
+                    Dashboard.alert(noAnswer(r) ? 'The server didn\'t answer, so that device may or may not have stopped. The list shows whether it still plays.'
+                        : 'That device didn\'t stop: it may have stopped already, or it takes no commands.');
                     // Stop playback, pressed, was disabled, and a browser takes the focus from a disabled button: still
                     // nowhere once the table is drawn again, on the page still shown, it goes back to the session's Stop….
                     settled().then(function () {
@@ -432,15 +451,15 @@
                 // Once until it settles: a second press would send it twice.
                 var send = q('sciMessageForm').querySelector('[type="submit"]');
                 if (!text || send.disabled) { return false; }
-                send.disabled = true;
+                var done = busy(send);
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/Message'), data: JSON.stringify({ Text: text }),
                     contentType: 'application/json', dataType: 'json' }).then(function (r) {
                     var sent = r && typeof r.Sent === 'number' ? r.Sent : null;
                     q('sciMessageResult').textContent = sent === null ? 'Sent.' : sent === 0 ? 'Nobody to send it to.' : 'Sent to ' + plural(sent, 'device', 'devices') + '.';
                     if (q('sciMessageText').value.trim() === text) { q('sciMessageText').value = ''; } // not a next one typed meanwhile
-                }, function () {
-                    q('sciMessageResult').textContent = 'The message wasn\'t sent. Try again.';
-                }).then(function () { send.disabled = false; });
+                }, function (r) {
+                    q('sciMessageResult').textContent = noAnswer(r) ? 'The server didn\'t answer, so the message may or may not have been sent.' : 'The message wasn\'t sent. Try again.';
+                }).then(done);
                 return false;
             });
         })();

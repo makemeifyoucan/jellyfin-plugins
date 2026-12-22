@@ -64,7 +64,7 @@ public sealed class SessionsService
     {
         var ffmpegName = string.IsNullOrEmpty(_encoder.EncoderPath) ? "ffmpeg" : Path.GetFileNameWithoutExtension(_encoder.EncoderPath);
         var load = await _load.SampleAsync(ffmpegName).ConfigureAwait(false);
-        var lines = _sessions.Sessions.Where(s => s.IsActive).OrderBy(s => s.NowPlayingItem is null).ThenBy(s => s.UserName).Select(Line).ToList();
+        var lines = SessionMessages.Active(_sessions).OrderBy(s => s.NowPlayingItem is null).ThenBy(s => s.UserName).Select(Line).ToList();
         return new SessionsSnapshot
         {
             Load = load,
@@ -84,7 +84,7 @@ public sealed class SessionsService
     public async Task<int> MessageAsync(string text, IReadOnlyCollection<string>? sessionIds)
     {
         var sent = 0;
-        foreach (var s in _sessions.Sessions.Where(s => s.IsActive && (sessionIds is null || sessionIds.Count == 0 || sessionIds.Contains(s.Id))).ToList())
+        foreach (var s in SessionMessages.Active(_sessions).Where(s => sessionIds is null || sessionIds.Count == 0 || sessionIds.Contains(s.Id)))
         {
             if (await SessionMessages.SendAsync(_sessions, s, "Message from the administrator", text, 20000, _logger).ConfigureAwait(false))
             {
@@ -95,11 +95,11 @@ public sealed class SessionsService
         return sent;
     }
 
-    /// <summary>Stops playback on a session, with a message first when one is given. False when there is no such session playing.</summary>
+    /// <summary>Stops playback on a session, with a message first when one is given. False when there is no such session playing, or it can't be told.</summary>
     public async Task<bool> StopAsync(string sessionId, string? message)
     {
         var session = _sessions.Sessions.FirstOrDefault(s => s.Id == sessionId);
-        if (session?.NowPlayingItem is null)
+        if (session?.NowPlayingItem is null || !SessionMessages.CanReach(session))
         {
             return false;
         }

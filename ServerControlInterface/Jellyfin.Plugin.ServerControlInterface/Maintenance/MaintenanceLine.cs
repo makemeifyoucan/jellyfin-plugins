@@ -21,6 +21,9 @@ public sealed class MaintenanceLine
     /// <summary>Gets or sets the devices still finishing what they played, in words.</summary>
     public List<string> Finishing { get; set; } = new();
 
+    /// <summary>Gets or sets what a restart would undo, in words, when the last change couldn't be saved; or null.</summary>
+    public string? Unsaved { get; set; }
+
     /// <summary>Gets or sets how many requests it refused since this start of the server.</summary>
     public long Refused { get; set; }
 }

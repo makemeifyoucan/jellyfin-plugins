@@ -67,6 +67,16 @@ public sealed class PluginUpdateLine
     /// <summary>Gets or sets the newest version not offered because a newer one is installed (Beside), or null.</summary>
     public string? Held { get; set; }
 
+    /// <summary>
+    /// Gets or sets the newest version not offered because Jellyfin can't install it (then BlockedBy), or null: its
+    /// installer reads the needed Jellyfin of every version a plugin's repositories list, and fails on one it can't read
+    /// (12.4's InstallationManager.cs:269-282).
+    /// </summary>
+    public string? Blocked { get; set; }
+
+    /// <summary>Gets or sets the version whose needed Jellyfin can't be read, or null.</summary>
+    public string? BlockedBy { get; set; }
+
     /// <summary>Gets or sets a value indicating whether it is turned off: an update turns it on again.</summary>
     public bool Disabled { get; set; }
 
@@ -78,7 +88,7 @@ public sealed class PluginUpdateLine
     /// <summary>Gets or sets a value indicating whether Jellyfin is installing a version of it now.</summary>
     public bool Installing { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether Jellyfin's Update Plugins task updates it: allowed to, and listed in a repository.</summary>
+    /// <summary>Gets or sets a value indicating whether Jellyfin's Update Plugins task updates it: allowed to, listed in a repository, and the task not failing on a version it can't read.</summary>
     public bool AutoUpdate { get; set; }
 
     /// <summary>Gets or sets a value indicating whether any repository that answered lists it.</summary>

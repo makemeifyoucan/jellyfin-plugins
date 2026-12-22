@@ -28,6 +28,12 @@ public sealed class RestartPlan
     /// <summary>How long before a restart at a set time viewers are first warned.</summary>
     public static readonly TimeSpan WarnBefore = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// How late a restart still happens. Later than this the server slept, or its clock was set on: the time asked for is
+    /// gone, and viewers weren't warned of a restart now.
+    /// </summary>
+    public static readonly TimeSpan LateFor = TimeSpan.FromMinutes(2);
+
     private readonly List<DateTime> _warnings;
 
     private RestartPlan(PlanMode mode, DateTime createdUtc, DateTime? atUtc, string message, string? by)
@@ -104,7 +110,7 @@ public sealed class RestartPlan
 
         if (nowUtc >= AtUtc)
         {
-            return PlanStep.Restart;
+            return nowUtc - AtUtc > LateFor ? PlanStep.Missed : PlanStep.Restart;
         }
 
         // One warning for all those due: a late check doesn't send two.

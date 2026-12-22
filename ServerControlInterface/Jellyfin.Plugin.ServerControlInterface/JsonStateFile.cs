@@ -31,16 +31,18 @@ public static class JsonStateFile
         }
     }
 
-    /// <summary>Saves the value; a failure is logged as an error, not thrown.</summary>
-    public static void Write<T>(string path, T value, ILogger logger)
+    /// <summary>Saves the value; a failure is logged as an error, not thrown. Whether it was saved.</summary>
+    public static bool Write<T>(string path, T value, ILogger logger)
     {
         try
         {
             AtomicFile.Write(path, JsonSerializer.SerializeToUtf8Bytes(value, Json));
+            return true;
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Server Control Interface: couldn't save {Path}", path);
+            return false;
         }
     }
 }

@@ -24,7 +24,9 @@ const fullStatus = {
         { StoppedUtc: iso(now - 7200000), ReadyUtc: iso(now - 7100000), Seconds: 100, Kind: 'shutdown', FailedPlugins: [] },
         { StoppedUtc: null, ReadyUtc: iso(now - 9000000), Seconds: null, Kind: 'unexpected', FailedPlugins: [] },
         { StoppedUtc: iso(now - 9900000), ReadyUtc: iso(now - 9890000), Seconds: 0.4, Kind: 'restart', FailedPlugins: [] },
-        { ReadyUtc: iso(now - 10000000), Kind: 'first', FailedPlugins: [] }
+        { StoppedUtc: iso(now - 3 * 864e5), ReadyUtc: iso(now - 9950000), Seconds: 249250, Kind: 'restart', By: 'admin', How: 'now', FailedPlugins: [] },
+        { StoppedUtc: iso(now - 5 * 864e5), ReadyUtc: iso(now - 4 * 864e5), Seconds: 86400, Kind: 'shutdown', FailedPlugins: [] },
+        { ReadyUtc: iso(now - 6 * 864e5), Kind: 'first', FailedPlugins: [] }
     ]
 };
 
@@ -115,9 +117,15 @@ run(async () => {
         const history = doc.querySelector('#sciHistory');
         check('history: usual time', /Usually back in 25s/.test(history.textContent), history.textContent.slice(0, 100));
         const rows = [...history.querySelectorAll('tbody tr')];
-        check('history: one row per restart', rows.length === 5);
+        check('history: one row per restart', rows.length === 7);
         check('history: how, in words', /Restart, when nobody was watching/.test(rows[0].textContent) && /Shut down, then started again/.test(rows[1].textContent) &&
-            /Started without stopping cleanly/.test(rows[2].textContent) && /First start with this plugin/.test(rows[4].textContent), rows.map(r => r.textContent).join(' / '));
+            /Started without stopping cleanly/.test(rows[2].textContent) && /^First start with this plugin$/.test(rows[6].cells[2].lastChild.textContent), rows.map(r => r.textContent).join(' / '));
+        // Nothing tells a server that was off from one that ran without the plugin meanwhile (turned off, or it failed to load).
+        check('history: a restart whose start came long after: when that was, and what it can mean, no time taken', /–/.test(rows[4].cells[1].textContent) &&
+            /Restart, now/.test(rows[4].cells[2].textContent) && /Started again .+: the server may have been off or asleep in between, or run without this plugin\./.test(rows[4].cells[2].textContent) &&
+            /admin/.test(rows[4].cells[3].textContent), rows[4].textContent);
+        check('history: ...and after a shutdown', /–/.test(rows[5].cells[1].textContent) && /Shut down, then started again/.test(rows[5].cells[2].textContent) &&
+            /Started again/.test(rows[5].cells[2].textContent), rows[5].textContent);
         check('history: a crash is error text', !!rows[2].querySelector('.sciError'));
         check('history: durations as words with units', /25s/.test(rows[0].textContent) && /1m 40s/.test(rows[1].textContent) && /Under 1s/.test(rows[3].textContent));
         check('history: no duration without a clean stop, faded', rows[2].cells[1].querySelector('.sciNothing') !== null);
@@ -491,6 +499,12 @@ run(async () => {
             errors.length === 0, shown.alerts.join(' | ') + ' / ' + errors.join(' | '));
     }
     {
+        const { doc, shown } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: 502 });
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        check('Restart… without the page script, a proxy answering for a server gone (502): it may be restarting', shown.alerts.length === 1 && /may be restarting/.test(shown.alerts[0]), shown.alerts.join(' | '));
+    }
+    {
         // A restart already under way, or Jellyfin shutting down: the server's 409 is said as that, not as a failure.
         const { doc, shown } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: 409 });
         doc.querySelector('#sciRestart').click();
@@ -604,6 +618,42 @@ run(async () => {
         await wait(20);
         check('Cancel restart failing: says so, spinner gone, the state asked again', shown.alerts.length === 2 && /scheduled restart wasn't cancelled/.test(shown.alerts[1]) &&
             shown.loading === 0 && shown.gets === gets + 2 && errors.length === 0, shown.alerts.join(' | ') + ' / ' + shown.loading);
+    }
+    {
+        // The answers lost, the changes made (a proxy's 504, a connection that dropped): the state asked again shows them, so
+        // nothing says they failed. With no state either, it isn't known.
+        const state = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], Maintenance: { On: true, Message: 'Moving' } };
+        const { w, doc, shown, errors } = await open(state, { withScript: true, ajaxFails: 504 });
+        state.Maintenance.On = false;
+        doc.querySelector('#sciMaintOff').click();
+        await wait(20);
+        const off = /^Off/.test(doc.querySelector('#sciMaint').textContent);
+        state.Plan = null;
+        doc.querySelector('#sciCancel').click();
+        await wait(20);
+        const none = /^None/.test(doc.querySelector('#sciPlan').textContent);
+        state.Maintenance.On = true;
+        doc.querySelector('#sciMaintForm').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        await wait(20);
+        const on = /^On/.test(doc.querySelector('#sciMaint').textContent);
+        check('an answer lost, the change made: Turn off, Cancel restart and Turn on each show it, and none says it failed', off && none && on && shown.alerts.length === 0 && shown.loading === 0 && errors.length === 0,
+            [off, none, on, shown.alerts.join(' | '), shown.loading].join());
+    }
+    {
+        const { w, doc, shown, state } = await open({ History: [], Maintenance: { On: false, Message: '' } }, { ajaxFails: 504 });
+        state.status = new Error('504');
+        doc.querySelector('#sciMaintForm').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        await wait(20);
+        check('Turn on, with no answer and no state either: not said to have failed', shown.alerts.length === 1 && /isn't known whether that was done/.test(shown.alerts[0]), shown.alerts.join(' | '));
+    }
+    {
+        // A change the server couldn't save: said, on and off.
+        const said = [];
+        for (const On of [true, false]) {
+            const { doc } = await open({ History: [], Maintenance: { On, Message: 'M', Unsaved: 'Couldn\'t be <saved>.' } });
+            said.push([...doc.querySelectorAll('#sciMaint .sciError')].map(e => e.textContent).join());
+        }
+        check('maintenance: a change that couldn\'t be saved is said, on and off', said.join('|') === 'Couldn\'t be <saved>.|Couldn\'t be <saved>.', said.join('|'));
     }
     {
         // Cancel restart answered 404: no plan left to cancel (the card or another page cancelled it, or it ran), as wanted.

@@ -27,11 +27,22 @@ public static partial class UpdateRules
     /// Jellyfin.Api/Controllers/PackageController.cs, IsBundledPlugin).
     /// </summary>
     public static List<PluginUpdateLine> Lines(IEnumerable<LocalPlugin> installed, IReadOnlyList<PackageInfo> packages, Version server)
-        => installed.GroupBy(p => p.Id)
+    {
+        var lines = installed.GroupBy(p => p.Id)
             .Where(g => !g.Any(p => p.Instance is { CanUninstall: false }))
             .Select(g => Line(g.ToList(), packages, server))
             .OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        // Jellyfin's Update Plugins task looks for every plugin's update before it installs any (12.4's
+        // PluginUpdateTask.cs:79-80): one it can't read fails the task, and none is updated.
+        if (lines.Any(l => l.AutoUpdate && l.BlockedBy is not null))
+        {
+            lines.ForEach(l => l.AutoUpdate = false);
+        }
+
+        return lines;
+    }
 
     /// <summary>
     /// The newest stable release in the listing of Jellyfin's download server, or null when it has none: a folder for
@@ -98,9 +109,16 @@ public static partial class UpdateRules
             .OrderByDescending(p => p.Version).ToList();
         line.Beside = beside.Select(PluginLine.From).ToList();
 
+        var highest = Whole((beside.FirstOrDefault() ?? kept).Version);
         var newer = listed.Where(v => v.Number > Whole(kept.Version)).ToList();
         var runs = newer.Where(v => RunsOn(v.Version.TargetAbi, server)).ToList();
-        if (runs.Count > 0 && runs[0].Number > Whole((beside.FirstOrDefault() ?? kept).Version))
+        var unreadable = listed.FirstOrDefault(v => Unreadable(v.Version)).Version;
+        if (unreadable is not null)
+        {
+            line.Blocked = newer.FirstOrDefault(v => v.Number > highest && !NeedsNewer(v.Version.TargetAbi, server)).Version?.Version;
+            line.BlockedBy = unreadable.Version;
+        }
+        else if (runs.Count > 0 && runs[0].Number > highest)
         {
             line.Update = Told(runs[0].Package, runs[0].Version);
             line.Update.Repositories = runs.Where(v => v.Number.Equals(runs[0].Number)).Select(v => new RepositoryLine { Name = v.Version.RepositoryName, Url = v.Version.RepositoryUrl })
@@ -112,9 +130,7 @@ public static partial class UpdateRules
             line.Held = runs.FirstOrDefault(v => !beside.Any(p => Whole(p.Version).Equals(v.Number))).Version?.Version;
         }
 
-        // Jellyfin's installer fails on a needed version it can't read (InstallationManager.cs, GetCompatibleVersions):
-        // such a version is neither offered nor said to need a newer Jellyfin.
-        var later = newer.FirstOrDefault(v => Version.TryParse(v.Version.TargetAbi, out var needs) && needs > server);
+        var later = newer.FirstOrDefault(v => NeedsNewer(v.Version.TargetAbi, server));
         if (later.Version is not null && (runs.Count == 0 || later.Number > runs[0].Number))
         {
             line.NeedsServer = Told(later.Package, later.Version);
@@ -122,6 +138,10 @@ public static partial class UpdateRules
 
         return line;
     }
+
+    private static bool Unreadable(VersionInfo version) => !string.IsNullOrEmpty(version.TargetAbi) && !Version.TryParse(version.TargetAbi, out _);
+
+    private static bool NeedsNewer(string? needs, Version server) => Version.TryParse(needs, out var oldest) && oldest > server;
 
     private static bool RunsOn(string? needs, Version server)
         => string.IsNullOrEmpty(needs) || (Version.TryParse(needs, out var oldest) && oldest <= server);

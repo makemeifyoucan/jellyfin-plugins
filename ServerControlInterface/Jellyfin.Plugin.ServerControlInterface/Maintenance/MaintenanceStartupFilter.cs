@@ -122,7 +122,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
 
         var key = TokenKey(request.Headers, request.Query);
         var who = key is null ? null : await WhoAsync(context, key).ConfigureAwait(false);
-        return _maintenance.Passes(who is not null, who?.Privileged == true, who?.DeviceId) ? Answer.Pass : Answer.Refuse;
+        return _maintenance.Passes(who is not null, who?.Privileged == true, who?.DeviceId, who?.UserId ?? Guid.Empty, MaintenanceRules.StreamItem(request.Method, path)) ? Answer.Pass : Answer.Refuse;
     }
 
     private async Task<Who?> WhoAsync(HttpContext context, string key)
@@ -139,7 +139,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
             var info = await context.RequestServices.GetRequiredService<IAuthorizationContext>().GetAuthorizationInfo(context).ConfigureAwait(false);
             if (info.IsAuthenticated)
             {
-                who = new Who(info.IsApiKey || MaintenanceService.IsAdministrator(info.User), info.DeviceId);
+                who = new Who(info.IsApiKey || MaintenanceService.IsAdministrator(info.User), info.DeviceId, info.UserId);
             }
         }
         catch (Exception ex)
@@ -291,5 +291,5 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         RefuseSignIn
     }
 
-    private sealed record Who(bool Privileged, string? DeviceId);
+    private sealed record Who(bool Privileged, string? DeviceId, Guid UserId);
 }
