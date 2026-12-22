@@ -4280,7 +4280,8 @@
     var closedKeys = {};    // pages closed while their history entry stayed behind: never reopened by Back/Forward
     var itemSeq = 0;
     var pageHref = location.href;   // the page the open plugin pages belong to
-    var nativeScroll = 0;
+    var nativeScroll = 0;   // where Jellyfin's page under them was
+    var places = {};        // where a closed page was, by its key: {y, under (nativeScroll then)}, for Back/Forward
     var nativePushState = window.history.pushState;
 
     function newKey(prefix) {
@@ -4418,9 +4419,20 @@
         opts = opts || {};
         var s = { key: opts.key || newKey('p'), kind: kind, arg: arg || null, bound: !!opts.bound };
         s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '" data-abp-key="' + s.key + '"></div>');
-        var top = topScreen();
+        var top = topScreen(), was = opts.replay && places[s.key];
+        s.place = was ? was.y : 0; // gone to once it has drawn (toPlace)
         if (!top) {
-            nativeScroll = window.scrollY || 0;
+            // Reopened, the page under it is Jellyfin's again, built anew or not: back to where it was then.
+            nativeScroll = was ? was.under : window.scrollY || 0;
+        }
+        if (!s.bound && !opts.replay) {
+            // Before the page changes: the browser notes where the entry left was, and goes there itself on Back, after
+            // the pages here have closed. Noted at the top, that undid what dropScreen restores.
+            pushEntry(s);
+        } else if (opts.replay) {
+            // Opened again by Forward (syncHistory): the history has its entry, so closing it goes back there. Without
+            // this a close dropped the page with the entry left behind, and the next Back landed on the same page.
+            s.entry = true;
         }
         if (s.bound && top) {
             // The route's page goes underneath anything opened on top of it.
@@ -4428,7 +4440,7 @@
             screens.unshift(s);
         } else {
             if (top) {
-                top.scroll = window.scrollY || 0;
+                top.scroll = opts.replay ? top.place : window.scrollY || 0;
                 top.el.classList.add('hide');
             }
             screens.push(s);
@@ -4438,15 +4450,16 @@
         if (topScreen() === s) {
             window.scrollTo(0, 0);
         }
-        if (!s.bound && !opts.replay) {
-            pushEntry(s);
-        } else if (opts.replay) {
-            // Opened again by Forward (syncHistory): the history has its entry, so closing it goes back there. Without
-            // this a close dropped the page with the entry left behind, and the next Back landed on the same page.
-            s.entry = true;
-        }
         SCREENS[kind](s);
         return s;
+    }
+
+    // A page reopened by Back/Forward goes back to where it was at its first draw: before, it is too short to scroll.
+    function toPlace(s) {
+        if (s.place && topScreen() === s) {
+            window.scrollTo(0, s.place);
+        }
+        s.place = 0;
     }
 
     function dropScreen(s, restore) {
@@ -4454,6 +4467,7 @@
         if (i < 0) {
             return;
         }
+        places[s.key] = { y: s.place || (topScreen() === s ? window.scrollY : s.scroll) || 0, under: nativeScroll };
         screens.splice(i, 1);
         s.closed = true;
         if (s.onClose) {
@@ -4564,6 +4578,7 @@
             spinner(false);
             if (!s.closed) {
                 draw(s, data);
+                toPlace(s);
             }
         }, function (err) {
             spinner(false);
@@ -6446,6 +6461,7 @@
             st.narrators = !!people; // what is shown has them; withPeople: they are there or asked for
             st.withPeople = st.withPeople || st.narrators;
             drawBrowser(s);
+            toPlace(s);
         }, function (err) {
             if (s.closed) {
                 return;

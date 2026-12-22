@@ -9719,6 +9719,45 @@ run(async () => {
             t.w.close();
         }
     }
+    {
+        // dogear-back-past-screen-page-place: a page of DogEar's and Jellyfin's page under it come back where they were.
+        // jsdom keeps no scroll: scrollTo sets it here, and pushed notes where it was as each entry was left (where the
+        // browser itself goes on Back).
+        const pushed = [];
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const v = d.defaultView, push = v.history.pushState;
+            v.history.pushState = function () { pushed.push(v.scrollY); return push.apply(this, arguments); };
+        } });
+        let y = 0;
+        Object.defineProperty(w, 'scrollY', { configurable: true, get: () => y });
+        w.scrollTo = (x, to) => { y = to; };
+        const back = async () => { w.history.back(); await wait(800); };
+        const shown = () => { const p = [...doc.querySelectorAll('.abp-page:not(.hide)')].pop(); return p ? /abp-(book|series|browser)/.exec(p.className)[1] : ''; };
+        await wait(900);
+        y = 260;
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(300);
+        check('opening a page: the browser\'s note of where the page left was is made before it goes to the top', pushed[pushed.length - 1] === 260 && y === 0, { pushed, y });
+        y = 120;
+        doc.querySelector('.abp-browser [data-book="book1"] .cardImageContainer').click();
+        await wait(300);
+        const book = shown();
+        y = 200;
+        w.history.pushState({ usr: null, key: 'elsewhere' }, '', '#/movies');
+        await wait(300);
+        const closed = shown() === '';
+        y = 35;
+        await back();
+        check('Back to a page of DogEar\'s from elsewhere: opened again where it was', book === 'book' && closed && shown() === 'book' && y === 200, { book, closed, shown: shown(), y });
+        await back();
+        check('...: Back again, the page under it where it was', shown() === 'browser' && y === 120, { shown: shown(), y });
+        await back();
+        check('...: and Back past them, Jellyfin\'s page where it was', shown() === '' && y === 260, { shown: shown(), y });
+        w.history.forward();
+        await wait(800);
+        check('...: Forward, the page opens where it was', shown() === 'browser' && y === 120, { shown: shown(), y });
+        w.close();
+    }
     // The start watch rebuilt (dogear-start-lost-same-file's four gaps): what counts is a stream of the start's file asked
     // for since, and whether anything else was asked of playbackManager since.
     {
