@@ -4080,16 +4080,37 @@ ResponseCache.Clear();
 var ownImages = await Asked(() => new AudioBookProvider(MetaWith(ownHttp), index, covers, NullLogger<AudioBookProvider>.Instance).GetImages(new AudioBook { Id = Guid.NewGuid(), Path = lookupInfo.Path, Name = lookupInfo.Name, ProviderIds = ownIds }, default), r => string.Join(",", r.Select(i => i.Url)));
 Check("a stored match that can't be asked, but that the search found: its own cover is offered, and no other", ownImages == "https://covers.openlibrary.org/b/id/88-L.jpg", ownImages);
 
-// A source the admin took out of the settings holds nothing back when it is down: the book is searched for in the others.
+// The book's ASIN is another edition's (an earlier match's), and only that one is in the search: no cover is offered.
+ownIds[ProviderKeys.Audible] = "B0OLD00001";
+ownIds[ProviderKeys.Match] = "OpenLibrary:OL9W";
+ResponseCache.Clear();
+var oldAudible = new AnswerHandler(u => u.Host == "api.audible.com"
+    ? (System.Net.HttpStatusCode.OK, """{"products":[{"asin":"B0OLD00001","title":"Ancillary Justice","authors":[{"name":"Ann Leckie"}],"product_images":{"500":"https://m.media-amazon.com/images/I/old.jpg"}}]}""")
+    : (System.Net.HttpStatusCode.NotFound, string.Empty));
+var oldImages = await Asked(() => new AudioBookProvider(MetaWith(ownHttp, oldAudible), index, covers, NullLogger<AudioBookProvider>.Instance).GetImages(new AudioBook { Id = Guid.NewGuid(), Path = lookupInfo.Path, Name = lookupInfo.Name, ProviderIds = ownIds }, default), r => string.Join(",", r.Select(i => i.Url)));
+Check("a stored match that can't be asked, and a search that found only the book's older ASIN: no cover is offered", oldImages.Length == 0, oldImages);
+
+// A match in a source the admin took out of the settings is still the book's match: down, the book is left as it is too.
 var sourcesWere = Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources;
 Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources = new[] { "OpenLibrary" };
 var offIds = new Dictionary<string, string> { [ProviderKeys.Match] = "Audible:B0OFF00001", [ProviderKeys.Audible] = "B0OFF00001" };
-ResponseCache.Clear();
-var offAudible = new StatusHandler(_ => System.Net.HttpStatusCode.TooManyRequests, string.Empty);
-var offMatch = await Asked(() => MetaWith(lookupHttp, offAudible).FindBestAsync("Ancillary Justice", "Ann Leckie", offIds, default), r => r.Match?.MatchId ?? "none");
+var offStatus = System.Net.HttpStatusCode.TooManyRequests;
+var offAudible = new StatusHandler(_ => offStatus, string.Empty);
+Task<string> OffMatch()
+{
+    ResponseCache.Clear();
+    return Asked(() => MetaWith(lookupHttp, offAudible).FindBestAsync("Ancillary Justice", "Ann Leckie", offIds, default), r => r.Match?.MatchId ?? "none");
+}
+
+var offDown = await OffMatch();
+Check("a stored match whose source is switched off and down: the book is left as it is", offDown == "threw SourceUnavailableException", offDown);
+// Its source answers that it has no such record: the book is searched for, once the record was asked for.
+offStatus = System.Net.HttpStatusCode.Gone;
+var offCallsBefore = offAudible.Calls("api.audnex.us");
+var offGone = await OffMatch();
 Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources = sourcesWere;
-Check("a stored match whose source is switched off and down: the book is searched for in the sources that are on", offMatch == "OpenLibrary:OL7W", offMatch);
-Check("...asked for once, not again by the ASIN that names the same record", offAudible.Calls("api.audnex.us") == 1, offAudible.Calls("api.audnex.us").ToString());
+Check("...and once its source answers that it has no such record, the book is searched for", offGone == "OpenLibrary:OL7W", offGone);
+Check("...the record asked for once, not again by the ASIN that names it", offAudible.Calls("api.audnex.us") - offCallsBefore == 1, (offAudible.Calls("api.audnex.us") - offCallsBefore).ToString());
 
 // A field that can't be read (half a surrogate pair, which JsonElement.GetString refuses) costs the record that field alone.
 ResponseCache.Clear();

@@ -94,14 +94,14 @@ public sealed class BookMetadataService
     /// <returns>The match, and whether every source asked answered: when not, a later try may find more.</returns>
     /// <exception cref="SourceUnavailableException">
     /// The book's stored match or its ASIN couldn't be asked. A search would put another edition in the place of the one an
-    /// admin chose, so the book is to be left as it is. Not thrown for a source switched off in the settings: such a book
-    /// is asked for there while the source answers, and searched for in the others when it doesn't.
+    /// admin chose, so the book is to be left as it is. So for a source switched off in the settings too: one that stays
+    /// down keeps the book's metadata as it is until an admin picks another match in Identify.
     /// </exception>
     public async Task<(BookCandidate? Match, bool Answered)> FindBestAsync(string title, string? author, IReadOnlyDictionary<string, string>? providerIds, CancellationToken ct, IReadOnlyList<BookCandidate>? ranked = null)
     {
         foreach (var (source, id) in StoredIn(providerIds))
         {
-            if (await AskStoredAsync(source, id, ct).ConfigureAwait(false) is { } stored)
+            if (await source.GetAsync(id, ct).ConfigureAwait(false) is { } stored)
             {
                 return (stored, true);
             }
@@ -139,11 +139,14 @@ public sealed class BookMetadataService
         }
     }
 
-    /// <summary>The search result that is the book's stored match, or its ASIN's; null when the search found neither.</summary>
+    /// <summary>
+    /// The search result that is the book's stored match (its ASIN's record only when it has no match: an earlier match's
+    /// ASIN can stay on a book, naming another edition); null when the search didn't find it.
+    /// </summary>
     public BookCandidate? StoredAmong(IReadOnlyList<BookCandidate> ranked, IReadOnlyDictionary<string, string>? providerIds) =>
-        StoredIn(providerIds)
+        StoredIn(providerIds).Take(1)
             .Select(s => ranked.FirstOrDefault(c => c.Source == s.Source.Name && string.Equals(c.Id, s.Id, StringComparison.OrdinalIgnoreCase)))
-            .FirstOrDefault(c => c is not null);
+            .FirstOrDefault();
 
     // The records a book's ids name: its stored match, then its ASIN unless the match is that same record.
     private IEnumerable<(IBookMetadataSource Source, string Id)> StoredIn(IReadOnlyDictionary<string, string>? providerIds)
@@ -166,20 +169,6 @@ public sealed class BookMetadataService
     {
         var idx = matchId.IndexOf(':', StringComparison.Ordinal);
         return idx > 0 && _sources.TryGetValue(matchId[..idx], out var source) ? (source, matchId[(idx + 1)..]) : null;
-    }
-
-    // A stored record, as FindBestAsync asks for it: null when its source answers that it has none.
-    private async Task<BookCandidate?> AskStoredAsync(IBookMetadataSource source, string id, CancellationToken ct)
-    {
-        try
-        {
-            return await source.GetAsync(id, ct).ConfigureAwait(false);
-        }
-        catch (SourceUnavailableException ex) when (!Enabled.Contains(source))
-        {
-            _logger.LogDebug(ex, "Lookup {Source}:{Id} failed, in a source that is switched off", source.Name, id);
-            return null;
-        }
     }
 
     // A search result's full record, or the result itself without one, and whether its source answered.
