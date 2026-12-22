@@ -5520,8 +5520,10 @@
             !page.parentNode.classList.contains('mainAnimatedPages'));
     }
 
+    // An address's route, without the tab for the dashboard's user page: the one page that stays as its path changes
+    // (users/:userId/:tab, users/edit.tsx 24-26).
     function hashRoute(url) {
-        return routeOf(url.slice(url.indexOf('#')));
+        return routeOf(url.slice(url.indexOf('#'))).replace(/^(\/dashboard\/users\/[^/]+)\/.*/, '$1');
     }
 
     function keepPlace() {

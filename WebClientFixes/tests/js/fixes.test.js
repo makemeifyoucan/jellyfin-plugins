@@ -7590,6 +7590,11 @@ async function speedChanges(fixes, opts = {}) {
                 await p.open('#/details?id=a', 'itemDetailPage', 900);
                 await p.home();
             }], r => r.p.y === 694],
+            ['back-place: a tab of the dashboard\'s user page, which is in the path, the page not left: its place', [async p => {
+                await p.open('#/dashboard/users/u1/profile', 'usersEditPage', 2000); p.push('#/dashboard/users/u1/access'); await p.scroll(694);
+                await p.open('#/dashboard/logs', 'logsPage', 900);
+                p.back(); p.put('usersEditPage', 2000);
+            }], r => r.p.y === 694],
             ['back-place: scrolled after Back with no touch, wheel or key (a screen reader, a fling): left there', [async p => { await p.leave(); await p.home(); await p.scroll(1100); }], r => r.p.y === 1100 && r.p.heard === r.p.listening],
             ['back-place: a list left on its second page, built again on its first: left at the top', [async p => {
                 await p.open('#/list?genreId=g', 'listPage', 2000, paging(true)); await p.scroll(694);
