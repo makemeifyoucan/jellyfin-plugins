@@ -3332,17 +3332,23 @@ await Task.Delay(100);
 stoppedNow += TimeSpan.FromMinutes(2);
 Raise("PlaybackProgress", Prog(againFiles[0], 1, playSessionId: "p"));
 Raise("PlaybackStopped", Stop(againFiles[0], 2, playSessionId: "p"));
+JellyfinSaves(againFiles[0], 1.5);
 Raise("PlaybackProgress", Prog(againFiles[0], 1.5, playSessionId: "p")); // sent before the Stop, handled after it
 Check("stopped play: its report handled after its Stop isn't the place", PlaceOfFirst() == TimeSpan.FromMinutes(2).Ticks, PlaceOfFirst()?.ToString());
+long JellyfinsOfFirst() => userData[(user.Id, againFiles[0].Id)].PlaybackPositionTicks;
+var afterLateReport = JellyfinsOfFirst();
 Started(againFiles[0], phone);
 await Task.Delay(100);
 stoppedNow += TimeSpan.FromMinutes(2);
 Raise("PlaybackProgress", Prog(againFiles[0], 3, on: phone, playSessionId: "q"));
 Raise("PlaybackStopped", Stop(againFiles[0], 3.5, on: phone, playSessionId: "q"));
 stoppedNow += TimeSpan.FromMinutes(8);
+JellyfinSaves(againFiles[0], 1.5);
 Raise("PlaybackStopped", Stop(againFiles[0], 1.5), arrived: false); // Jellyfin's idle Stop: no request
 Check("stopped play: Jellyfin's idle Stop after it doesn't write over the place reached on another device",
     PlaceOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, PlaceOfFirst()?.ToString());
+Check("stopped play: Jellyfin's own place, which the late report and the idle Stop moved, is put back",
+    afterLateReport == TimeSpan.FromMinutes(2).Ticks && JellyfinsOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, $"{afterLateReport} {JellyfinsOfFirst()}");
 
 // Started again there, the device's reports are the place again.
 Started(againFiles[0]);
