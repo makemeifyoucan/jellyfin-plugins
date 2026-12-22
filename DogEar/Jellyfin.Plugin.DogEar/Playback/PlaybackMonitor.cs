@@ -252,7 +252,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 // The play before a "Play from beginning" here, reported before its Stop and handled after the start
                 // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
                 // 830, 961): its place was cleared (dogear-start-over-late-report-of-play-before).
-                _books.PutBackJellyfinCopy(user, e.Item);
+                _books.PutBackJellyfinCopy(user, e.Item, startedOver: true);
                 return;
             }
 
@@ -261,6 +261,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         if (e.Session is { } reporting && LateReport((user.Id, reporting.Id, itemId), pos, e.PlaySessionId))
         {
+            _books.PutBackJellyfinCopy(user, e.Item);
             return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
         }
 
@@ -282,6 +283,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         var finished = ResumeCalculator.AtEnd(pos, runtime);
         if (!finished && _books.JustFinished(user.Id, itemId))
         {
+            _books.PutBackJellyfinCopy(user, e.Item);
             return; // a report from before the book was marked finished
         }
 

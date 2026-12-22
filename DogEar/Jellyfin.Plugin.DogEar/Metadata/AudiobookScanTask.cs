@@ -80,6 +80,7 @@ public sealed class AudiobookScanTask : IScheduledTask, IConfigurableScheduledTa
 
     private async Task RunAsync(IProgress<double> progress, bool overwrite, CancellationToken ct)
     {
+        var began = DateTime.UtcNow;
         _index.Invalidate();
         var books = _index.GetBooks();
         var done = 0;
@@ -106,7 +107,7 @@ public sealed class AudiobookScanTask : IScheduledTask, IConfigurableScheduledTa
         if (books.Count > 0)
         {
             // Every book was visited: forget books and files that are gone.
-            _state.Prune(books.Select(b => b.Key).ToHashSet(StringComparer.Ordinal), books.SelectMany(b => b.Files).Select(f => f.Id).ToHashSet());
+            _state.Prune(books.Select(b => b.Key).ToHashSet(StringComparer.Ordinal), books.SelectMany(b => b.Files).Select(f => f.Id).ToHashSet(), began);
         }
 
         _logger.LogInformation("DogEar: checked {Count} books, matched {Matched}", books.Count, matched);

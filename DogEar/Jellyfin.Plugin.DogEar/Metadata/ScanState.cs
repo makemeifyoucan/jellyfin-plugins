@@ -12,7 +12,8 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// <summary>
 /// Remembers work that found nothing, so scans don't repeat it: books no source could match (retried after
 /// <see cref="RetryAfter"/>, or at once when their title or author changes) and files already checked for chapter
-/// side-cars (checked again when the file, its folder or its side-car changes). Without this every library scan
+/// side-cars (checked again when the file, its folder or its side-car changes). Also the one-file books whose search
+/// failed, which are to be searched for again. Without this every library scan
 /// would search the web again for every unmatched book. Kept in plugins/configurations/Audiobooks/scan-state.json.
 /// </summary>
 public sealed class ScanState : IDisposable
@@ -57,6 +58,39 @@ public sealed class ScanState : IDisposable
             else
             {
                 _data.Tried[bookKey] = DateTime.UtcNow;
+                MarkDirty();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the last search for this one-file book (by its key) found no description because a source couldn't be asked.
+    /// Jellyfin marks such a book refreshed (MetadataService.cs v12.4 line 223) and doesn't ask for it again by itself, so
+    /// <see cref="BookProcessor"/> does.
+    /// </summary>
+    public bool SearchFailed(string bookKey)
+    {
+        lock (_lock)
+        {
+            return _data.SearchFailed.ContainsKey(bookKey);
+        }
+    }
+
+    public void MarkSearchFailed(string bookKey)
+    {
+        lock (_lock)
+        {
+            _data.SearchFailed[bookKey] = DateTime.UtcNow;
+            MarkDirty();
+        }
+    }
+
+    public void ClearSearchFailed(string bookKey)
+    {
+        lock (_lock)
+        {
+            if (_data.SearchFailed.Remove(bookKey))
+            {
                 MarkDirty();
             }
         }
@@ -142,26 +176,16 @@ public sealed class ScanState : IDisposable
 
     /// <summary>
     /// Forgets books and files that are no longer in the library, so the file doesn't grow forever. Run after a full
-    /// pass over the library.
+    /// pass over the library. A search that failed since <paramref name="listedAt"/>, when these books were listed, may be a
+    /// newer book's, and is kept.
     /// </summary>
-    public int Prune(ICollection<string> bookKeys, ICollection<Guid> fileIds)
+    public int Prune(ICollection<string> bookKeys, ICollection<Guid> fileIds, DateTime listedAt)
     {
         lock (_lock)
         {
-            var removed = 0;
-            foreach (var key in _data.Tried.Keys.Where(k => !OfBook(k, bookKeys)).ToList())
-            {
-                removed += _data.Tried.Remove(key) ? 1 : 0;
-            }
-
-            foreach (var byFile in new[] { _data.Chapters, _data.Imported, _data.LikeSidecar })
-            {
-                foreach (var id in byFile.Keys.Where(id => !fileIds.Contains(id)).ToList())
-                {
-                    removed += byFile.Remove(id) ? 1 : 0;
-                }
-            }
-
+            var removed = RemoveWhere(_data.Tried, t => !OfBook(t.Key, bookKeys))
+                + RemoveWhere(_data.SearchFailed, f => f.Value < listedAt && !bookKeys.Contains(f.Key))
+                + new[] { _data.Chapters, _data.Imported, _data.LikeSidecar }.Sum(byFile => RemoveWhere(byFile, f => !fileIds.Contains(f.Key)));
             if (removed > 0)
             {
                 MarkDirty();
@@ -170,6 +194,9 @@ public sealed class ScanState : IDisposable
             return removed;
         }
     }
+
+    private static int RemoveWhere<TKey, TValue>(Dictionary<TKey, TValue> from, Func<KeyValuePair<TKey, TValue>, bool> gone)
+        where TKey : notnull => from.Where(gone).ToList().Count(entry => from.Remove(entry.Key));
 
     // An attempt is "<book key>|<title>|<author>" (BookProcessor), and a folder name can hold '|' itself: any '|' may end
     // the book key.
@@ -200,6 +227,7 @@ public sealed class ScanState : IDisposable
         data.Chapters ??= new();
         data.Imported ??= new();
         data.LikeSidecar ??= new();
+        data.SearchFailed ??= new();
         return data;
     }
 
@@ -214,5 +242,8 @@ public sealed class ScanState : IDisposable
 
         // The chapters likely imported before Imported was kept, in the same form (ChaptersLikeSidecar).
         public Dictionary<Guid, string> LikeSidecar { get; set; } = new();
+
+        // The keys of the books a search failed for, and when (SearchFailed).
+        public Dictionary<string, DateTime> SearchFailed { get; set; } = new();
     }
 }
