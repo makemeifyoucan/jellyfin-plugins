@@ -8930,6 +8930,10 @@ run(async () => {
         await wait(2000);
         check('the series row on a book\'s page: an older answer coming last isn\'t drawn over the newer one', asked === 3 && /Ascension 3/.test(newer) && /Ascension 3/.test(row()),
             { asked, newer, last: row(), favorite: calls.some(c => c.type === 'FAVORITE') });
+        let scrolls = 0;
+        doc.querySelector('.abp-book .abp-series-row .abp-scroller').scrollBy = () => { scrolls++; };
+        doc.querySelector('.abp-book .abp-series-row [data-scroll="1"]').click();
+        check('...: drawn twice (what it last showed, then the answer), its arrow scrolls it once', scrolls === 1, scrolls);
         w.close();
     }
 
@@ -10080,6 +10084,56 @@ run(async () => {
         const kept = rows();
         await wait(2500);
         check('...: drawn again after a change, it shows them until the new answer, here an empty one', kept === 2 && rows() === 0, { kept, rows: rows() });
+        w.close();
+    }
+    {
+        // ... nothing of the last user's: another signs in without a reload, then goes Back to the page.
+        let user = 'user1', hold = false;
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Series/Missing': [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }], __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getCurrentUserId = () => user;
+            api.getJSON = url => (hold && /Series\/Missing/.test(url) ? new Promise(() => {}) : getJSON(url));
+        } });
+        const rows = () => doc.querySelectorAll('.abp-book .abp-missing-row').length;
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(300);
+        doc.querySelector('.abp-browser [data-book="book2"] .cardImageContainer').click();
+        await waitFor(() => rows() === 1, 3000);
+        const had = rows();
+        w.history.pushState({ usr: null, key: 'login' }, '', '#/login');
+        await wait(300);
+        user = 'user2';
+        hold = true;
+        w.history.pushState({ usr: null, key: 'home2' }, '', '#/home?u=2');
+        await wait(1500);
+        w.history.go(-2);
+        await wait(1000);
+        check('Back to a book\'s page after another user signed in: none of its parts as the last user saw them', had === 1 && !!doc.querySelector('.abp-book h1, .abp-book .itemName') && rows() === 0,
+            { had, rows: rows(), page: !!doc.querySelector('.abp-book') });
+        w.close();
+    }
+    {
+        // ... nor an answer for a series the book was taken out of meanwhile.
+        let out = false, answered = 0;
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Series/Missing': [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }] });
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => {
+            if (/Series\/Missing/.test(url)) {
+                return wait(3000).then(() => getJSON(url)).then(a => { answered++; return a; });
+            }
+            return getJSON(url).then(a => (out && /Audiobooks\/Books\/book2(\?|$)/.test(url) ? Object.assign({}, a, { Book: Object.assign({}, a.Book, { Series: null }) }) : a));
+        };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(300);
+        doc.querySelector('.abp-browser [data-book="book2"] .cardImageContainer').click();
+        await wait(500);
+        out = true;
+        doc.querySelector('.abp-book [data-act="favorite"]').click(); // drawn again
+        await waitFor(() => answered > 0, 5000);
+        await wait(100);
+        check('a book taken out of its series while the books missing from it are asked for: not listed on its page', answered === 1 && !doc.querySelector('.abp-book .abp-missing-row'), { answered });
         w.close();
     }
     // The start watch rebuilt (dogear-start-lost-same-file's four gaps): what counts is a stream of the start's file asked

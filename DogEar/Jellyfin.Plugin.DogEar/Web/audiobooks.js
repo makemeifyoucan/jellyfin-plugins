@@ -4222,25 +4222,25 @@
         }); // no Audible match or offline: nothing shown
     }
 
-    // A part of a page (selector) filled by a request of its own. What it last showed (s.later) is drawn at once with the
-    // page: drawn again, or reopened by Back (openScreen), the page is as long as it was, and its place still fits. The
-    // answer is drawn when it differs; of two on their way, the newer one stays.
+    // A part of a page (selector) filled by a request of its own, asked for at each draw of the page. What it last showed
+    // (s.later) is drawn with the page: drawn again, or reopened by Back (openScreen), the page is as long as it was, and
+    // its place still fits. The answer is drawn when it differs, in a new box (draw adds listeners to it), and not once
+    // the page was drawn again: that draw's own answer comes.
     function laterPart(s, path, query, selector, draw) {
-        var key = path + JSON.stringify(query);
+        var key = path + JSON.stringify(query), box = s.el.querySelector(selector), shown = s.later[key];
         var fill = function () {
-            var box = s.el.querySelector(selector);
-            if (box) {
-                draw(box, JSON.parse(s.later[key]));
-            }
+            var fresh = box.cloneNode(false);
+            box.replaceWith(fresh);
+            box = fresh;
+            draw(box, JSON.parse(shown));
         };
-        if (s.later[key]) {
+        if (shown) {
             fill();
         }
-        s.laterLoads[path] = s.laterLoads[path] || {}; // counted apart from the page's own
-        newestLoad(s.laterLoads[path], api.get(path, query)).then(function (answer) {
-            var shown = JSON.stringify(answer || []);
-            if (!s.closed && shown !== s.later[key]) {
-                s.later[key] = shown;
+        api.get(path, query).then(function (answer) {
+            var now = JSON.stringify(answer || []);
+            if (box.isConnected && now !== shown) {
+                shown = s.later[key] = now;
                 fill();
             }
         }, function () {});
@@ -4314,7 +4314,7 @@
     var itemSeq = 0;
     var pageHref = location.href;   // the page the open plugin pages belong to
     var nativeScroll = 0;   // where Jellyfin's page under them was
-    var places = {};        // where a closed page was, by its key: {y, under (nativeScroll then)}, for Back/Forward
+    var places = {};        // where a closed page was, by its key: {y, under (nativeScroll then), later (laterPart)}, for Back/Forward
     var nativePushState = window.history.pushState;
 
     function newKey(prefix) {
@@ -4455,7 +4455,6 @@
         var top = topScreen(), was = opts.replay && places[s.key];
         s.place = was ? was.y : 0; // gone to once it has drawn (toPlace)
         s.later = was ? was.later : {}; // see laterPart
-        s.laterLoads = {};
         if (!top) {
             // Reopened from another address, Jellyfin's page under it is built anew or shown again: back to where it was
             // then. By Forward from that page, it is where it is now.
@@ -8154,6 +8153,8 @@
         detailPending = {};
         locateCache = {};
         shelfBooks = {};
+        places = {};
+        screens.forEach(function (s) { s.later = {}; });
         if (cfg) {
             // Their own settings go too (admin entries, libraries); the rest, the same for all, stays for open pages.
             cfg.IsAdmin = false;
