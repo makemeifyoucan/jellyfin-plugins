@@ -5447,6 +5447,213 @@
         });
     };
 
+    // ================================================================== fix: back-place: jellyfin-android #2157
+    //
+    // Back puts you at the top of Home, and of any page Jellyfin has to build again, however far down you had scrolled.
+    // Home and the libraries are React routes in the modern layout, built again on every visit (asyncRoutes/user.ts 5-14,
+    // 19), and the older pages are kept three at a time (viewContainer.js 245). A page built again starts empty, and
+    // libraryMenu.js 816-817 scrolls to the top every page whose pageshow doesn't say it was restored: a React page's
+    // never does (Page.tsx 49), nor does an older page's built again (jellyfin-web v12.4). The browser puts a place back
+    // once, as the page is first drawn, and Home is still empty then.
+    // Here a scroll listener keeps each history entry's place (by its key in the browser's Navigation API: Chromium 102,
+    // Firefox 147, Safari 26.2; without it the fix does nothing), with its address, the window's width and the tab open
+    // on the page. Back or Forward to an entry left more than PLACE_NEAR down, at another address, makes a restore due:
+    // it takes the first pageshow at that address and scrolls there once, as soon as the page can: in the first frame
+    // after it if the page is whole by then, else once the page has stopped changing for PLACE_STILL. It gives up, with
+    // no late jump, at a touch, a click, the wheel or a key, at any navigation, as the page is hidden, or after
+    // PLACE_GIVE_UP. While a restore is due nothing is kept, so a second Back before the page loads loses no place.
+    // The same address as now is a dialog closing or another plugin's screen: nothing to put back. In the TV layout the
+    // focus scrolls the page: left alone.
+    // Checking: a page built again, judged once it is still (never in the first frame: a Jellyfin that puts the place
+    // back may do so a frame later): there by itself is a clean pass; above its place, though it can be scrolled to it,
+    // is the bug. Watching (off): the page is left where it is until that bug is seen.
+    var PLACE_NEAR = 20, PLACE_STILL = 1000, PLACE_GIVE_UP = 10000, PLACES_KEPT = 50;
+    var PLACE_INPUTS = ['pointerdown', 'wheel', 'keydown'];
+    var places = null; // the entries' places by key, the last scrolled last (a Map: every browser with the API has it)
+    var placeDue = null; // the restore under way
+
+    // ---- the page and its place
+
+    // The page shown: Jellyfin's older pages stay in the document, hidden; of two shown at once, while one takes the
+    // other's place, the later. null for none (DogEar's screens hide them all).
+    function shownPage() {
+        var pages = document.querySelectorAll('.page');
+        for (var i = pages.length - 1; i >= 0; i--) {
+            if (pages[i].getClientRects().length) {
+                return pages[i];
+            }
+        }
+        return null;
+    }
+
+    // The tab open on a page that keeps its tabs side by side (Home, the older library pages): its panel's number, null
+    // for a page without. Not read from the header, whose tabs stay Home's on the modern library pages
+    // (libraryMenu.js 787-791).
+    function openTab(page) {
+        var panel = page.querySelector('.pageTabContent.is-active');
+        return panel ? panel.getAttribute('data-index') : null;
+    }
+
+    function keepPlace() {
+        var page = placeDue || layoutIs('tv') ? null : shownPage();
+        var entry = page && window.navigation.currentEntry;
+        if (!entry) {
+            return;
+        }
+        places.delete(entry.key); // to the end: the first is the one scrolled longest ago
+        places.set(entry.key, { y: window.scrollY, url: entry.url, width: window.innerWidth, tab: openTab(page) });
+        if (places.size > PLACES_KEPT) {
+            places.delete(places.keys().next().value);
+        }
+    }
+
+    function scrollToPlace(y) {
+        window.scrollTo({ left: window.scrollX, top: y, behavior: 'instant' });
+    }
+
+    // ---- a restore, from the navigation to its end
+
+    function placeNavigate(e) {
+        endPlace(); // whatever was due: any navigation is past it
+        var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
+        if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href) {
+            placeDue = { place: place, page: null, restored: false, still: null, observers: [] };
+            placeDue.giveUp = setTimeout(endPlace, PLACE_GIVE_UP);
+            hearPlace('addEventListener');
+        }
+    }
+
+    // What a due restore listens to, all taken away as it ends.
+    function hearPlace(how) {
+        document[how]('pageshow', placePageShown, true);
+        document[how]('visibilitychange', placeHidden);
+        window[how]('resize', placeChanged);
+        PLACE_INPUTS.forEach(function (type) {
+            window[how](type, endPlace, { capture: true, passive: true });
+        });
+    }
+
+    function endPlace() {
+        var due = placeDue;
+        if (due) {
+            placeDue = null;
+            clearTimeout(due.giveUp);
+            clearTimeout(due.still);
+            due.observers.forEach(function (o) { o.disconnect(); });
+            hearPlace('removeEventListener');
+        }
+    }
+
+    function placeHidden() {
+        if (document.hidden) {
+            endPlace();
+        }
+    }
+
+    // The first of Jellyfin's pages shown at the address: watched for changes from here on.
+    function placePageShown(e) {
+        var due = placeDue, page = e.target;
+        if (due.page || window.location.href !== due.place.url || !page.classList || !page.classList.contains('page')) {
+            return;
+        }
+        due.page = page;
+        due.restored = !!(e.detail && e.detail.isRestored);
+        var sizes = new window.ResizeObserver(placeChanged), changes = new window.MutationObserver(placeMutated);
+        sizes.observe(page);
+        changes.observe(page, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+        changes.observe(document.body, { childList: true }); // Jellyfin's spinner, added as it first shows
+        due.observers = [sizes, changes];
+        hearSpinner(changes);
+        placeChanged();
+        window.requestAnimationFrame(function () {
+            if (placeDue === due) {
+                attempt('a page\'s first frame', tryPlace, [due, false]);
+            }
+        });
+    }
+
+    // Jellyfin's spinner showing and hiding, once it has shown a first time (loading.ts); hearing it again changes nothing.
+    function hearSpinner(changes) {
+        var spinner = document.querySelector('.docspinner');
+        if (spinner) {
+            changes.observe(spinner, { attributes: true, attributeFilter: ['class'] });
+        }
+    }
+
+    // Of the classes that change on a page only its own (shown, hidden) and a tab panel's (open, closed) count: its
+    // cards' change as their pictures load.
+    function placeMutated(records, changes) {
+        var due = placeDue;
+        if (due && records.some(function (r) {
+            var on = r.target;
+            return r.type === 'childList' || on === due.page || on.classList.contains('pageTabContent') || on.classList.contains('docspinner');
+        })) {
+            hearSpinner(changes);
+            placeChanged();
+        }
+    }
+
+    // Something changed: the page has to be still from now.
+    function placeChanged() {
+        var due = placeDue;
+        if (due && due.page) {
+            clearTimeout(due.still);
+            due.still = setTimeout(function () {
+                attempt('a page once still', tryPlace, [due, true]);
+            }, PLACE_STILL);
+        }
+    }
+
+    // Shown, as wide as it was, on the tab it was left on, and not loading (Jellyfin's spinner).
+    function placeReady(due) {
+        var place = due.place;
+        return due.page.getClientRects().length > 0 && window.innerWidth === place.width &&
+            (place.tab === null || openTab(due.page) === place.tab) && !document.querySelector('.docspinner.mdlSpinnerActive');
+    }
+
+    // The page's first frame, or the page still: puts the place back if the page is ready for it, and ends the restore.
+    // Whether it can be reached is tried, not worked out: scrolled there and read back, and scrolled back unless it is to
+    // stay, all in one step of the script, so nothing is drawn in between. Still but not ready, or as far down as it goes
+    // already, it waits for the next change.
+    function tryPlace(due, still) {
+        if (!placeReady(due)) {
+            return;
+        }
+        var y = due.place.y, from = window.scrollY, judged = still && !due.restored;
+        if (Math.abs(from - y) <= PLACE_NEAR) {
+            endPlace();
+            if (judged) {
+                evidence('back-place', 'clean', routeOf(window.location.hash) + ': back at its place by itself');
+            }
+            return;
+        }
+        scrollToPlace(y);
+        var to = window.scrollY, reached = Math.abs(to - y) <= PLACE_NEAR;
+        if (!reached && !(still && Math.abs(to - y) < Math.abs(from - y))) {
+            scrollToPlace(from);
+            return;
+        }
+        endPlace();
+        var went = routeOf(window.location.hash) + ': ' + Math.round(from) + ' to ' + Math.round(to) + ' px';
+        if (judged && reached && from < y) {
+            bug('back-place', went);
+        }
+        if (repairing('back-place')) {
+            applied('back-place', went);
+        } else {
+            scrollToPlace(from);
+        }
+    }
+
+    FIXES['back-place'] = function () {
+        if (!window.navigation || !window.navigation.addEventListener) {
+            return;
+        }
+        places = new Map();
+        window.addEventListener('scroll', keepPlace, { passive: true });
+        window.navigation.addEventListener('navigate', placeNavigate);
+    };
+
     // ================================================================== fix: random-sort: jellyfin-web #8892
     //
     // A library sorted by Random reshuffles while you look at it: at every track change, after marking an item played or
