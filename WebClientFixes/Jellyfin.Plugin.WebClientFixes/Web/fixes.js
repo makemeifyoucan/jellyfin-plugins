@@ -4402,7 +4402,7 @@
     // matches links by key once the lists differ, holds one link a key there, and forgets the others without taking them
     // out of the page. Not reported to Jellyfin (no issue found).
     // Here the menu's own reading of the list (its query, ['ConfigurationPages', true]: useConfigurationPages.ts) gives
-    // the pages of such a plugin an id each: a default `select` for that query, which Jellyfin's options leave unset.
+    // each page an id of its own: a default `select` for that query, which Jellyfin's options leave unset.
     // Nothing else reads that query, and the answer and the saved cache stay as they came. Links already shown under a
     // shared key can't be put right, so a menu already up when the cache is found is left as it is until the next load.
     // No checks: a list changing like that shows only that the situation came up, not what Jellyfin would do with it.
@@ -4423,16 +4423,6 @@
         });
     }
 
-    function ownIds(pages) {
-        var count = {};
-        pages.forEach(function (page) {
-            count[page.PluginId] = (count[page.PluginId] || 0) + 1;
-        });
-        return pages.map(function (page) {
-            return count[page.PluginId] > 1 ? copyOf(page, { PluginId: page.PluginId + '/' + page.Name }) : page;
-        });
-    }
-
     function menuList(pages) {
         if (!Array.isArray(pages)) {
             return pages; // dashboard-pages' part
@@ -4442,22 +4432,19 @@
             applied('sidebar-links', 'kept the dashboard\'s menu from repeating or leaving links as its list of plugin pages changed');
         }
         menuPages = pages;
-        return ownIds(pages);
+        return pages.map(function (page) {
+            return copyOf(page, { PluginId: page.PluginId + '/' + page.Name });
+        });
     }
 
     FIXES['sidebar-links'] = function () {
         withQueryClient(function (client) {
-            var shown = client.getQueryCache().findAll({ queryKey: MENU_PAGES }).some(function (q) { return q.getObserversCount() > 0; });
+            var shown = client.getQueryCache().findAll({ queryKey: MENU_PAGES }).some(watched);
             if (shown || typeof client.setQueryDefaults !== 'function') {
                 return;
             }
             client.setQueryDefaults(MENU_PAGES, { select: function (pages) {
-                try {
-                    return menuList(pages);
-                } catch (e) { // thrown on, it would be the query's error
-                    hookFailed('the dashboard\'s menu', e);
-                    return pages;
-                }
+                return attempt('the dashboard\'s menu', menuList, [pages]) || pages; // thrown on, it would be the query's error
             } });
         });
     };

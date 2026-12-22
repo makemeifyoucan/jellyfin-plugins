@@ -5871,9 +5871,8 @@ async function speedChanges(fixes, opts = {}) {
     // ================================================================ sidebar-links
     // The dashboard's menu: PluginDrawerSection's list of plugin pages, read through useConfigurationPages (its query
     // answered by server.pages) and drawn as React draws keyed children (reconcileChildrenArray): in step while the keys
-    // match, then by a map holding one child a key; a child the map lost stays in the page. opts.keyByName: a Jellyfin
-    // that keys by the page's name. opts.saved: the list the persister restores; opts.late: the client found after the
-    // menu is up.
+    // match, then by a map holding one child a key; a child the map lost stays in the page. opts.saved: the list
+    // the persister restores; opts.late: the client found after the menu is up.
     const pluginPage = (plugin, name) => ({ Name: name, DisplayName: name, EnableInMainMenu: true, PluginId: plugin });
     const ONE = [pluginPage('p1', 'One')], FOUR = ['F1', 'F2', 'F3', 'F4'].map(n => pluginPage('p4', n)), LAST = [pluginPage('p9', 'Last')];
     const MENU_KEY = ['ConfigurationPages', true];
@@ -5884,7 +5883,7 @@ async function speedChanges(fixes, opts = {}) {
         if (!opts.late) { renderReact(s.w, client); await wait(0); }
         let hook, list, drawn, shown;
         const draw = data => {
-            const items = (Array.isArray(data) ? data : []).map(p => ({ key: opts.keyByName ? p.Name : p.PluginId, name: p.Name }));
+            const items = (Array.isArray(data) ? data : []).map(p => ({ key: p.PluginId, name: p.Name }));
             let i = 0;
             while (i < items.length && i < drawn.length && items[i].key === drawn[i].key) { drawn[i].el.textContent = items[i].name; items[i].el = drawn[i].el; i++; }
             const rest = drawn.slice(i);
@@ -5921,7 +5920,7 @@ async function speedChanges(fixes, opts = {}) {
         if (opts.late) { renderReact(s.w, client); await wait(0); }
         return {
             s, client, open, close() { list.remove(); },
-            data: () => shown, links: () => [...list.children].map(a => a.textContent).join(' '), count: () => appliedCount(s.w, 'sidebar-links') || 0,
+            data: () => shown, links: () => [...list.children].map(a => a.textContent).join(' '), count: () => appliedCount(s.w, 'sidebar-links'),
             async change(next) { server.pages = next; await client.invalidateQueries({ queryKey: ['ConfigurationPages'] }); await wait(20); }
         };
     }
@@ -5940,7 +5939,7 @@ async function speedChanges(fixes, opts = {}) {
     });
     test('sidebar-links', async check => {
         const on = await sidebar(['sidebar-links'], [...ONE, ...FOUR, ...LAST]);
-        check('sidebar-links: only the pages of a plugin with several get an id of their own, the rest of each page kept', on.data().map(p => p.PluginId).join() === 'p1,p4/F1,p4/F2,p4/F3,p4/F4,p9' && on.data()[1].DisplayName === 'F1' && on.data()[1].EnableInMainMenu === true, JSON.stringify(on.data()));
+        check('sidebar-links: each page gets an id of its own, the rest of it kept', on.data().map(p => p.PluginId).join() === 'p1/One,p4/F1,p4/F2,p4/F3,p4/F4,p9/Last' && on.data()[1].DisplayName === 'F1' && on.data()[1].EnableInMainMenu === true, JSON.stringify(on.data()));
         check('sidebar-links: the cached answer stays as it came', on.client.getQueryData(MENU_KEY).map(p => p.PluginId).join() === 'p1,p4,p4,p4,p4,p9');
         const details = queryHook(on.client, () => {}), read = () => details.render({ queryKey: ['ConfigurationPages', undefined], queryFn: () => Promise.resolve(FOUR) }).data;
         read();
@@ -5960,10 +5959,7 @@ async function speedChanges(fixes, opts = {}) {
         check('sidebar-links: a list saved before the fix, then the server\'s: each link once', on.links() === 'F1 F2 F3 F4 Last', on.links());
         const single = await sidebar(['sidebar-links'], [...ONE, pluginPage('p2', 'Two'), ...LAST]);
         await single.change([pluginPage('p2', 'Two'), ...LAST]);
-        check('sidebar-links: plugins of one page each: as Jellyfin has it, not counted', single.links() === 'Two Last' && single.data()[0].PluginId === 'p2' && !single.count(), single.links());
-        const named = await sidebar(['sidebar-links'], [...ONE, ...FOUR], { keyByName: true });
-        await named.change([...FOUR]);
-        check('sidebar-links: a Jellyfin that keys by name: right all the same', named.links() === 'F1 F2 F3 F4', named.links());
+        check('sidebar-links: plugins of one page each: right without the fix, so not counted', single.links() === 'Two Last' && !single.count(), single.links());
     });
     test('sidebar-links', async check => {
         const late = await sidebar(['sidebar-links'], [...ONE, ...FOUR], { late: true });

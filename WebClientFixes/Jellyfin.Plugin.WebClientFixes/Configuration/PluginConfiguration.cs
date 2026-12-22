@@ -39,7 +39,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a plugin page list that isn't a list reads as an empty one, and a saved one is dropped, so the dashboard doesn't crash with "r.map is not a function" (jellyfin-web #8190).</summary>
     public bool FixDashboardPages { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether each page of a plugin with several pages in the dashboard's menu gets an id of its own there, so its links don't repeat or stay when a plugin is uninstalled or installed.</summary>
+    /// <summary>Gets or sets a value indicating whether each plugin page in the dashboard's menu gets an id of its own there, so the links of a plugin with several pages don't repeat or stay when a plugin is uninstalled or installed.</summary>
     public bool FixSidebarLinks { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether the end of a video in the Android app's own player is announced to the page, so the home screen refreshes (jellyfin-android #822).</summary>
