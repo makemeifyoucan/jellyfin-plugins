@@ -57,6 +57,7 @@ public sealed class HealthService : IHostedService, IDisposable
     private readonly MaintenanceService _maintenance;
     private readonly ILogger<HealthService> _logger;
     private readonly object _storageLock = new();
+    private readonly Dictionary<string, DateTime> _failingSince = new(); // by task id (HealthRules.FailedTasks); its own lock
     private Task<List<FolderLine>>? _storage;
     private volatile List<AlertLine>? _alerts; // none until the first check: a device takes a list as complete
     private int _watching; // 1 while the alerts' check runs
@@ -245,7 +246,7 @@ public sealed class HealthService : IHostedService, IDisposable
     {
         foreach (var t in r.FailedTasks)
         {
-            yield return new Finding { Level = Level.Warning, Area = "Tasks", Key = $"task:{t.Name}:{t.EndUtc.Ticks}", Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." };
+            yield return new Finding { Level = Level.Warning, Area = "Tasks", Key = $"task:{t.Name}:{t.FailingSinceUtc.Ticks}", Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." };
         }
 
         if (string.IsNullOrEmpty(r.FfmpegPath))
@@ -321,10 +322,7 @@ public sealed class HealthService : IHostedService, IDisposable
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
             MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
             MaintenanceUnsaved = maintenance.Unsaved,
-            FailedTasks = _tasks.ScheduledTasks
-                .Where(t => t.LastExecutionResult?.Status == TaskCompletionStatus.Failed)
-                .Select(t => new TaskFailure { Name = t.Name, EndUtc = t.LastExecutionResult.EndTimeUtc, Error = t.LastExecutionResult.ErrorMessage })
-                .OrderByDescending(t => t.EndUtc).ToList()
+            FailedTasks = FailedTasks()
         };
 
         // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer.
@@ -380,6 +378,15 @@ public sealed class HealthService : IHostedService, IDisposable
         _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null) : null;
 
         return report;
+    }
+
+    // The page's check and the alerts' can run at once: the runs are read under the lock too, so neither goes by older ones.
+    private List<TaskFailure> FailedTasks()
+    {
+        lock (_failingSince)
+        {
+            return HealthRules.FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, (TaskResult?)t.LastExecutionResult)), _failingSince);
+        }
     }
 
     private string? HardwareAcceleration()

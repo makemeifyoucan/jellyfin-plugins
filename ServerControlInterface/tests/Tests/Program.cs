@@ -10,6 +10,7 @@ using Microsoft.Extensions.Primitives;
 using Jellyfin.Plugin.ServerControlInterface.Sessions;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Session;
+using MediaBrowser.Model.Tasks;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Web;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -540,7 +541,8 @@ Check("findings: a pending restart isn't said twice when a plugin explains it", 
 Check("findings: pending restart alone", HealthService.Findings(fine, Array.Empty<(string, string, PluginStatus)>(), true).Single().Text.StartsWith("Jellyfin needs a restart", StringComparison.Ordinal));
 Check("findings: tasks, crashes, fatal errors", found.Any(f => f.Text.Contains("Scan Media Library", StringComparison.Ordinal)) && found.Any(f => f.Text.StartsWith("Jellyfin started 2 times", StringComparison.Ordinal)) && found.Any(f => f.Text.Contains("3 fatal errors", StringComparison.Ordinal)));
 // The health alerts tell a device about a finding once, by its key: the same finding keeps its key from one check to
-// the next, and a new one (a disk gone from low to full, another failure of a task, another unclean start) gets a new one.
+// the next, and a new one (a disk gone from low to full, a task failing again after it succeeded, another unclean start)
+// gets a new one.
 // A restart waiting, maintenance mode and the log have none: the card says the first two, and the log isn't read then.
 string KeyOf(List<Finding> fs, string start) => fs.FirstOrDefault(f => f.Text.StartsWith(start, StringComparison.Ordinal))?.Key ?? "none";
 Check("alerts: a key for each finding that alerts, none for a plugin waiting for a restart or the log",
@@ -553,12 +555,32 @@ HealthReport Disk(long free, Level level) => new() { FfmpegPath = "/ffmpeg", Dis
 string DiskKey(long free, Level level) => KeyAlone(Disk(free, level))!;
 Check("alerts: a disk's key stays as its free space changes, and changes with its level",
     DiskKey(G, Level.Error) == DiskKey(G / 2, Level.Error) && DiskKey(G, Level.Error) != DiskKey(4 * G, Level.Warning), DiskKey(G, Level.Error) + " " + DiskKey(4 * G, Level.Warning));
-string TaskKey(DateTime end) => KeyAlone(new HealthReport { FfmpegPath = "/ffmpeg", FailedTasks = { new TaskFailure { Name = "Scan", EndUtc = end } } })!;
 string UncleanKey(int count, DateTime last) => KeyAlone(new HealthReport { FfmpegPath = "/ffmpeg", UncleanStarts = count, LastUncleanStartUtc = last })!;
 string PluginKey(string version) => KeyAlone(fine, ("Broken", version, PluginStatus.Malfunctioned))!;
-Check("alerts: another failure of a task, another unclean start or another version failing to load is told again",
-    TaskKey(t0) != TaskKey(t0.AddDays(1)) && TaskKey(t0) == TaskKey(t0) && UncleanKey(2, t0) == UncleanKey(1, t0) && UncleanKey(2, t0) != UncleanKey(3, t0.AddHours(1))
-    && PluginKey("1.0") != PluginKey("1.1"), $"{TaskKey(t0)} {UncleanKey(2, t0)} {PluginKey("1.0")}");
+Check("alerts: another unclean start or another version failing to load is told again",
+    UncleanKey(2, t0) == UncleanKey(1, t0) && UncleanKey(2, t0) != UncleanKey(3, t0.AddHours(1))
+    && PluginKey("1.0") != PluginKey("1.1"), $"{UncleanKey(2, t0)} {PluginKey("1.0")}");
+// A task's runs, an hour apart, a check after each: its alert's key after each run, "-" for no alert.
+string[] TaskKeys(params TaskCompletionStatus[] runs)
+{
+    var failingSince = new Dictionary<string, DateTime>();
+    return runs.Select((status, i) =>
+    {
+        var last = new TaskResult { Status = status, EndTimeUtc = t0.AddHours(i) };
+        var report = new HealthReport { FfmpegPath = "/ffmpeg", FailedTasks = HealthRules.FailedTasks([("id1", "Scan", last), ("id2", "Never run", null)], failingSince) };
+        return HealthService.Findings(report, [], false).SingleOrDefault()?.Key ?? "-";
+    }).ToArray();
+}
+
+const TaskCompletionStatus Failed = TaskCompletionStatus.Failed, Completed = TaskCompletionStatus.Completed;
+Check("alerts: a task that keeps failing is told once", TaskKeys(Failed, Failed, Failed).Distinct().Count() == 1, string.Join(" ", TaskKeys(Failed, Failed, Failed)));
+Check("alerts: a task that fails again after it succeeded is told again",
+    TaskKeys(Failed, Completed, Failed) is [var firstFailure, "-", var laterFailure] && firstFailure != laterFailure, string.Join(" ", TaskKeys(Failed, Completed, Failed)));
+Check("alerts: a run cancelled or cut short between two failures doesn't make the second a new alert",
+    TaskKeys(Failed, TaskCompletionStatus.Cancelled, TaskCompletionStatus.Aborted, Failed) is [var before, "-", "-", var after] && before == after && before != "-");
+var twoFailed = HealthRules.FailedTasks([("a", "Same name", new TaskResult { Status = Failed, EndTimeUtc = t0 }), ("b", "Same name", new TaskResult { Status = Failed, EndTimeUtc = t0.AddHours(1), ErrorMessage = "why" })], []);
+Check("tasks: the latest failure first, with its error; two of one name are told apart",
+    twoFailed.Select(t => t.EndUtc).SequenceEqual([t0.AddHours(1), t0]) && twoFailed.Select(t => t.FailingSinceUtc).SequenceEqual([t0.AddHours(1), t0]) && twoFailed[0].Error == "why");
 // A part a check couldn't reach keeps the last check's alerts, marked as from an earlier check, so the card still
 // tells them.
 var lastAlerts = new List<AlertLine>
