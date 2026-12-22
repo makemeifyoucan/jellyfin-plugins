@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
@@ -94,7 +95,19 @@ public sealed class EditController : DogEarControllerBase
             return BadRequest("Enter an http(s) image address");
         }
 
-        await Books.SaveCoverFromUrlAsync(book!, uri.ToString(), ct).ConfigureAwait(false);
+        try
+        {
+            await Books.SaveCoverFromUrlAsync(book!, uri.ToString(), ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            return BadRequest("No image could be read from that address: " + ex.Message);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return BadRequest("That address didn't answer in time"); // the download's own timeout (CoverDownloader)
+        }
+
         return Saved();
     }
 

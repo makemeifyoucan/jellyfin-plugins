@@ -27,6 +27,9 @@ public sealed record OutChapter(string Title, long StartMs, long EndMs);
 /// </summary>
 public static class FfTools
 {
+    // How much of a tool's errors is kept, at least, when it writes more (RunAsync).
+    private const int KeptErrors = 16_000;
+
     public static async Task<ProbeInfo?> ProbeAsync(string ffprobe, string file, CancellationToken ct)
     {
         var (code, stdout, _) = await RunAsync(
@@ -166,9 +169,14 @@ public static class FfTools
         };
         p.ErrorDataReceived += (_, e) =>
         {
-            if (e.Data is not null && stderr.Length < 16_000)
+            // The last of it is kept: a failure's reason is what the tool writes last, after any warnings.
+            if (e.Data is not null)
             {
                 stderr.AppendLine(e.Data);
+                if (stderr.Length > 2 * KeptErrors)
+                {
+                    stderr.Remove(0, stderr.Length - KeptErrors);
+                }
             }
         };
         p.Start();
@@ -194,11 +202,14 @@ public static class FfTools
         return (p.ExitCode, stdout.ToString(), stderr.ToString());
     }
 
-    /// <summary>A name that is safe as a file name on any of Jellyfin's platforms.</summary>
+    /// <summary>
+    /// A name that is safe as a file name on any of Jellyfin's platforms: at most 150 characters, and 200 bytes as UTF-8,
+    /// as Linux takes 255 bytes a name (a title in Chinese has three a character), the job's suffix and extension included.
+    /// </summary>
     public static string SafeFileName(string name)
     {
         var bad = Path.GetInvalidFileNameChars().Concat(new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*' }).ToHashSet();
         var clean = new string(name.Select(c => bad.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
-        return clean.Length == 0 ? "Audiobook" : clean.Length > 150 ? clean[..150] : clean;
+        return clean.Length == 0 ? "Audiobook" : Library.TextCut.Utf8(Library.TextCut.Chars(clean, 150), 200);
     }
 }

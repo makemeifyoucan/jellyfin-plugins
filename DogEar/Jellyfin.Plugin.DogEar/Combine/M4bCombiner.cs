@@ -220,6 +220,10 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         return s;
     }
 
+    /// <summary>
+    /// The originals kept aside for the book. Where they can't all be listed (being deleted just now, or a folder Jellyfin
+    /// may not read), what was listed, and at least one: they still count as kept, so no change starts beside them.
+    /// </summary>
     public static (int Files, long Bytes) Originals(Book book)
     {
         var dir = OriginalsDir(book);
@@ -228,8 +232,21 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return (0, 0);
         }
 
-        var files = new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories).Where(f => f.Name != ".ignore").ToList();
-        return (files.Count, files.Sum(f => f.Length));
+        var (files, bytes) = (0, 0L);
+        try
+        {
+            foreach (var f in new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories).Where(f => f.Name != ".ignore"))
+            {
+                files++;
+                bytes += f.Length;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Directory.Exists(dir) ? (Math.Max(1, files), bytes) : (0, 0);
+        }
+
+        return (files, bytes);
     }
 
     /// <summary>The codecs of the book's files as ffprobe names them (aac, mp3, opus, …), each once, in the book's order.</summary>

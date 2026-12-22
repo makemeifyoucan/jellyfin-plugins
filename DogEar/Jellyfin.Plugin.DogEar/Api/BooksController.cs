@@ -286,8 +286,9 @@ public sealed class BooksController : DogEarControllerBase
             return refused;
         }
 
-        Books.SetPosition(book!, user!, request.BookPositionTicks);
-        return NoContent();
+        return Books.SetPosition(book!, user!, request.BookPositionTicks)
+            ? NoContent()
+            : Conflict("Jellyfin hasn't read how long this book's files are yet: try again after a library scan.");
     }
 
     /// <summary>
@@ -367,7 +368,8 @@ public sealed class BooksController : DogEarControllerBase
         }
 
         var fi = Math.Clamp(request.FileIndex, 0, book!.Files.Count - 1);
-        var bm = Books.Store.AddBookmark(user!.Id, book.Id, fi, request.PositionTicks, request.Note, book.KeyAt(fi));
+        var at = book.Files[fi].RunTimeTicks is > 0 and var length ? Math.Min(request.PositionTicks, length) : request.PositionTicks;
+        var bm = Books.Store.AddBookmark(user!.Id, book.Id, fi, at, request.Note, book.KeyAt(fi));
         if (bm is null)
         {
             return Conflict("This book already has " + Playback.ProgressStore.MaxBookmarksPerBook + " bookmarks.");
