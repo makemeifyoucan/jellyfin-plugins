@@ -217,6 +217,7 @@ Jellyfin's own backup (Dashboard › Backups) holds no plugin's settings. So thi
   words (*Transcoding*, *Library Films*, a plugin's name), with the plugins that were updated, new or gone.
 - **Download** saves a copy as a zip, in a browser (Jellyfin's apps can't). It can hold passwords and API keys that Jellyfin or a plugin keeps in its settings:
   put it somewhere safe. **Delete…** asks first.
+- **Put back…** lists the parts of a copy, each *Same as now* or *Changed since*, with none ticked. See below.
 - **Kept:** the last 10 automatic copies, and the last one of each month for the 12 latest months that have any. Those
   you make stay until you delete them. A month goes by the server's clock: a copy made while it was wrong can take the
   place of another month's. They are in Jellyfin's data folder (`data/ServerControlInterface/settings-backups`; the page names it), where only
@@ -224,6 +225,33 @@ Jellyfin's own backup (Dashboard › Backups) holds no plugin's settings. So thi
   download one, or include that folder in the server's own backups.
 - A copy that can't be made holds nothing up: an install waits for it for 10 seconds at most, a stop for 5. The server's
   log says why, one made by hand says so on the page after a minute at most, and when the daily one fails, Server health reports the failed task.
+
+### Putting settings back
+
+Tick the parts you want in a copy's **Put back…** form. Nothing changes yet: a running Jellyfin holds its settings in
+memory and would write over them. The page says what waits, with **Restart…** and **Cancel**. At Jellyfin's next stop or
+restart the plugin first copies the settings as they are, so putting back can itself be undone; once everything in
+Jellyfin has stopped it writes the files you ticked, and no others. After the start, the page says what is back and what
+isn't, with why.
+
+- **Jellyfin's own settings, its tasks' times and libraries' options** go back only on the Jellyfin version they were
+  copied from: an update converts them once, which an older file would undo. **A plugin's settings** go back as long as it is
+  installed; when its version differs, the form names both.
+- **A library** gets its options back, not its folders: it keeps those it has today. A library deleted since isn't made
+  again.
+- **Networking** can change the server's address or port: make sure you can still reach it.
+- **Never:** the database engine's settings, which must match the database, and General settings from before Jellyfin's
+  first setup was finished, which would open the setup again to anyone.
+- Nothing is deleted: a setting that had no file when the copy was made (one never changed from Jellyfin's default) stays
+  as it is now.
+- One copy at a time: restart or cancel before asking for something from another. The copy something waits for isn't
+  cleaned up, and can't be deleted.
+- When the settings as they are can't be copied first, or the stop is cut short (Docker kills Jellyfin 10 seconds after
+  asking it to stop, unless told otherwise), it keeps waiting, says so, and the next stop goes on with it.
+- **By hand**, when Jellyfin doesn't start: stop it, and unzip what you need from a copy into Jellyfin's data folder. A
+  copy's folders (`config`, `root/default`, `plugins/configurations`) are named as in a data folder laid out by default;
+  Docker's `/config` is one; a server that keeps its configuration elsewhere (a Debian or Ubuntu package in
+  `/etc/jellyfin`) takes the `config` folder's files there. Leave `config/database.xml` out.
 
 ## Server log
 
@@ -305,6 +333,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   (`settings-backup.json`). A file Jellyfin is writing as it is read is read again; an automatic copy is compared with the
   newest by those checksums and versions. The copies aren't kept beside the plugins' settings because Jellyfin 12.4 can
   delete that whole folder as it starts, when the path of its data folder has an underscore (`jellyfin #17699`).
+- What waits to be put back is in `data/ServerControlInterface/put-back.json`, saved again after each file. The files are
+  written when the host says every service has stopped, before Jellyfin's own restart starts it again in the same
+  process. That restart keeps each library's options in memory (12.4's `CollectionFolder.cs:35`), so the plugin clears them.
 - The side panel: Jellyfin 12.4 lists every plugin's pages under Plugins, whatever section they ask for. The page script
   puts copies of these five links beneath Dashboard and hides the ones under Plugins, on the dashboard's pages only.
 - The page half is one script added to jellyfin-web's `index.html` as it is served (nothing on disk changes). It
@@ -355,7 +386,10 @@ node ServerControlInterface/tools/maintenance.js \
     node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android
 node ServerControlInterface/tools/live-shutdown.js out
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
-node ServerControlInterface/tools/live-shutdown.js out --after'
+node ServerControlInterface/tools/live-shutdown.js out --after
+node ServerControlInterface/tools/live-putback.js out
+JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
+node ServerControlInterface/tools/live-putback.js out --after'
 ```
 
 From the repository root. `live-server.sh` starts a server only inside the build lock (the repository's `CLAUDE.md`
@@ -371,7 +405,7 @@ when maintenance mode is already on). 0.3.1.0's medians in the cloud container, 
 on first visits in four runs of five (12.1 ms in the fifth, the container's noise) and 1.6-2.1 ms on reloads; with
 maintenance mode on, 6.4-13.5 ms and 3.0-4.2 ms (five runs).
 
-The six live checks share `tools/live-common.js`: the server's address and password, their FAIL lines, the API as
+The seven live checks share `tools/live-common.js`: the server's address and password, their FAIL lines, the API as
 a device of their own, the shared films, and signing in through the web client.
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
@@ -380,7 +414,7 @@ after it, and saves screenshots.
 
 `live-shutdown.js` uses the dashboard's Shut down button. On a phone, the form opens instead of Jellyfin's confirm,
 Cancel leaves the server up, and Restart instead restarts it from the Restart dialog. On a desktop, Shut down stops
-the server and the card says so. That ends the server, so it runs last; once `live-server.sh` has started it again,
+the server and the card says so. That ends the server; once `live-server.sh` has started it again,
 `--after` checks that Recent restarts' newest row is that shutdown, asked by admin. The cloud container isn't a
 container to the plugin, so only `tests/js` checks the form's container words.
 
@@ -397,6 +431,11 @@ With Home Load Probe installed already (the final check before a release, with e
 `live-backups.js` changes a setting and runs the daily task, installs an older Home Load Probe (from the same manifest)
 and restarts, and checks the copy each makes; then, on the page, Back up now, Download (each file compared with the
 server's) and Delete. It puts the settings back; its copies stay.
+
+`live-putback.js` copies the settings, changes one of Jellyfin's, one of TMDb's and one of a library's, and puts the
+three back from the page, with its Restart… button. Then it changes them again and asks again: `live-server.sh` stops the
+server with SIGTERM, as `docker stop` does, and `--after` checks them once it has started it. Both times it reads them
+through Jellyfin's own API. The settings end as they were.
 
 `live-pages.js` gives the server something to show: a second "device" (with a live connection, as a real app has) that
 says it plays Delta, one of the shared films, and a library of its own whose folder is then removed. On a desktop and a
