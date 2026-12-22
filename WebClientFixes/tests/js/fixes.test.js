@@ -3977,10 +3977,50 @@ async function speedChanges(fixes, opts = {}) {
     });
     // Whose word a check's result is: the server takes it as the word of who is signed in as it is sent, and jellyfin-web
     // signs out and in without loading the page again (utils/dashboard.js logout).
-    const asUser = s => user => {
-        s.w.ApiClient.getCurrentUserId = () => user;
-        s.w.ApiClient.accessToken = () => user;
+    // A sign-in is announced as jellyfin-web's connection manager announces it ('localusersignedin', with the user).
+    const asUser = s => {
+        s.w.Events = s.w.Events || jellyfinEvents();
+        return user => {
+            s.w.ApiClient.getCurrentUserId = () => user;
+            s.w.ApiClient.accessToken = () => user;
+            if (user) { s.w.Events.trigger({}, 'localusersignedin', [{ Id: user }]); }
+        };
     };
+    test('pause-key', async check => {
+        // Whose a clean pass after a sign-out is doesn't hang on what the script happened to look at meanwhile: a user
+        // who signed in and out with nothing checked is still the one who signed out.
+        const s = await pauseSetup('f=&c=pause-key', { fixed: true }), signIn = asUser(s);
+        signIn('admin');
+        s.press(19, '');
+        await wait(1000);
+        signIn(null);
+        signIn('kid');
+        signIn(null);
+        await wait(3600000);
+        s.press(19, '');
+        await wait(1000);
+        signIn('admin');
+        await wait(61000);
+        const asAdmin = checksOf(s);
+        signIn('kid');
+        await wait(61000);
+        check('said: a clean pass after the sign-out of a user nothing was checked for: theirs, not the user\'s before them', asAdmin === 'pause-key:clean' && checksOf(s) === asAdmin + ',' + asAdmin, asAdmin + ' ' + checksOf(s));
+    });
+    test('pause-key', async check => {
+        const s = await pauseSetup('f=&c=pause-key', { fixed: true });
+        s.w.ApiClient.getCurrentUserId = () => 'kid';
+        s.press(19, '');
+        await wait(1000);
+        s.w.ApiClient.getCurrentUserId = () => null;
+        s.w.ApiClient.accessToken = () => null;
+        await wait(3600000);
+        s.press(19, '');
+        await wait(1000);
+        s.w.ApiClient.getCurrentUserId = () => 'kid';
+        s.w.ApiClient.accessToken = () => 'kid';
+        await wait(61000);
+        check('said: after a sign-out with no sign-in announced on the page: nobody\'s word, not told', checksOf(s) === 'pause-key:clean', checksOf(s));
+    });
     test('pause-key', async check => {
         const s = await pauseSetup('f=&c=pause-key', { fixed: true }), signIn = asUser(s);
         for (const user of ['kid', 'kid', 'admin', 'kid']) {
@@ -10369,7 +10409,8 @@ async function speedChanges(fixes, opts = {}) {
         // The refusal comes once the sign-out is done: it is the word of the user who signed out, sent when they sign
         // back in, though nothing else of theirs was told on the page.
         const n = await signInAgain('f=&c=server-name', REFUSALS['left failed']), api = n.w.ApiClient;
-        const user = id => { api.getCurrentUserId = () => id; api.accessToken = () => id; };
+        n.w.Events = jellyfinEvents();
+        const user = id => { api.getCurrentUserId = () => id; api.accessToken = () => id; if (id) { n.w.Events.trigger({}, 'localusersignedin', [{ Id: id }]); } };
         user('kid');
         await n.signIn('t1');
         n.tick(1000);

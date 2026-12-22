@@ -617,22 +617,31 @@
         return String(id || '').replace(/-/g, '').toLowerCase();
     }
 
-    var lastUser = ''; // the last user signedInUser found (pageUser)
-
     // The id of the user signed in on this page, as ApiClient has it; '' for nobody.
     function signedInUser() {
-        var api = window.ApiClient, user = '';
+        var api = window.ApiClient;
         try {
-            user = String((api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId()) || '');
-        } catch (e) { /* nobody */ }
-        lastUser = user || lastUser;
-        return user;
+            return String((api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId()) || '');
+        } catch (e) {
+            return '';
+        }
     }
 
     // Whose page it is: the user signed in on it, or once they have signed out, still them until the next one signs in
-    // (server-name's refusals come just after a sign-out). '' before anyone has signed in.
+    // (server-name's refusals come just after a sign-out). '' before anyone has signed in. The last one is the user of
+    // jellyfin-web's last 'localusersignedin' (connectionManager.js onLocalUserSignIn: every sign-in, a saved one's at
+    // page load too), heard only while a fix is being checked (noteSignIns).
+    var lastSignedIn = '';
+
     function pageUser() {
-        return signedInUser() || lastUser;
+        return signedInUser() || lastSignedIn;
+    }
+
+    function noteSignIns() {
+        onTrigger('localusersignedin', function (obj, args, dispatch) {
+            lastSignedIn = String((args && args[0] && args[0].Id) || '');
+            return dispatch();
+        });
     }
 
     // One of the signed-in user's settings as jellyfin-web's userSettings keeps it: in localStorage as '<user id><suffix>',
@@ -7460,9 +7469,6 @@
         var cache = client.getQueryCache();
         onCacheEvent(client, function (event) {
             var action = event.type === 'updated' ? event.action : null, query = event.query;
-            if (action && action.type === 'success') {
-                signedInUser(); // noted: a refusal after they sign out is their word (pageUser)
-            }
             if (!action || action.type !== 'error' || !query || !unauthorized(action.error)) {
                 return;
             }
@@ -8096,6 +8102,9 @@
             }
         }
     });
+    if (Object.keys(mode).some(checking)) {
+        noteSignIns();
+    }
     callEach(AFTER_START, [], 'the work after the start');
     document.addEventListener('visibilitychange', reportOnHide);
     if (startedAt !== null) {
