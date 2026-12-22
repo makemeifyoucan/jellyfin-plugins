@@ -26,7 +26,8 @@ public sealed class WatchState : IDisposable
     private readonly ILogger<WatchState> _logger;
     private readonly ConcurrentDictionary<(Guid User, Guid Item), Entry> _latest = new();
 
-    // Per user, the ids of everything they marked a favourite: one query the first time, then kept by the event.
+    // Per user, the ids of everything they marked a favourite: a query at the first look, then kept by the event and by
+    // RenameTracker's read at each change in the library (ReadFavorites).
     private readonly ConcurrentDictionary<Guid, HashSet<Guid>> _favorites = new();
 
     // Loads of favourites and the saves seen meanwhile take turns: per user, each load under way notes the changes saved
@@ -82,10 +83,11 @@ public sealed class WatchState : IDisposable
     }
 
     /// <summary>
-    /// Reads the user's favourites now, if they weren't yet. The set keeps an item that goes later (a book renamed),
-    /// which a read made after that leaves out.
+    /// Reads the user's favourites, and adds those read to the ones known: Jellyfin gives an item that returns to the
+    /// library its favourite back without raising UserDataSaved. One known stays though the read leaves it out: its item
+    /// is gone (a book renamed, which RenameTracker asks for).
     /// </summary>
-    public void ReadFavorites(User user) => _ = Favorites(user);
+    public void ReadFavorites(User user) => _ = LoadFavorites(user);
 
     /// <summary>Raised with the user, the item and whether it is a favourite, at each save of the user's data for a book's file or folder.</summary>
     public event Action<Guid, Guid, bool>? FavoriteSaved;
@@ -149,7 +151,16 @@ public sealed class WatchState : IDisposable
                 Mark(loaded, item, on);
             }
 
-            return _favorites.GetOrAdd(user.Id, loaded); // of two loads at once, the first stored is kept
+            var known = _favorites.GetOrAdd(user.Id, loaded);
+            if (known != loaded)
+            {
+                lock (known)
+                {
+                    known.UnionWith(loaded);
+                }
+            }
+
+            return known;
         }
     }
 
