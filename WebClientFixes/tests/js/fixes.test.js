@@ -7400,7 +7400,6 @@ async function speedChanges(fixes, opts = {}) {
         return p;
     }
     const paging = later => `<div class="paging"><button class="btnPreviousPage"${later ? '' : ' disabled'}></button></div>`;
-    const r5 = {};
     const spinning = p => { const s = p.doc.createElement('div'); s.className = 'docspinner mdlSpinnerActive'; return p.doc.body.appendChild(s); };
     const tabs = open => [0, 1].map(i => `<div class="pageTabContent${i === open ? ' is-active' : ''}" data-index="${i}"></div>`).join('');
 
@@ -7605,8 +7604,8 @@ async function speedChanges(fixes, opts = {}) {
             ['back-place: a section put in, that grows by itself later: put back', [async p => {
                 await p.leave(); const el = await p.home(1200); await sleep(100);
                 const s = el.appendChild(p.doc.createElement('div')); await sleep(700); el.__h = 2000; p.sizes.filter(o => o.el === s).forEach(o => o.fn()); await sleep(600);
-                r5.early = p.y;
-            }], r => r5.early === 0 && r.p.y === 694],
+                p.early = p.y;
+            }], r => r.p.early === 0 && r.p.y === 694],
             ['back-place: every page covered (DogEar\'s screens), scrolled to the top, then left: the place stays', [async p => {
                 const el = p.page('indexPage', 2000); p.show(el, false); await p.scroll(694);
                 el.classList.add('hide'); p.y = 0; p.w.dispatchEvent(new p.w.Event('scroll')); await sleep(5);

@@ -5541,6 +5541,20 @@
         window.scrollTo({ top: y, behavior: 'instant' });
     }
 
+    // How near its place the page can be scrolled: tried, not worked out, and scrolled back, all in one step of the
+    // script, so nothing is drawn in between.
+    function placeReach(y) {
+        var from = window.scrollY;
+        scrollToPlace(y);
+        var to = window.scrollY;
+        scrollToPlace(from);
+        return to;
+    }
+
+    function nearPlace(a, b) {
+        return Math.abs(a - b) <= PLACE_NEAR;
+    }
+
     // ---- a restore, from the navigation to its end
 
     function placeNavigate(e) {
@@ -5551,7 +5565,10 @@
         var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
         if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href &&
             hashRoute(to.url) !== '/lyrics' && !layoutIs('tv')) {
-            placeDue = { place: place, page: null, restored: false, first: null, judged: false, still: null, sizes: null, changes: null };
+            placeDue = {
+                place: place, page: null, first: null, judged: false, still: null,
+                sizes: new window.ResizeObserver(placeChanged), changes: new window.MutationObserver(placeMutated)
+            };
             placeDue.giveUp = setTimeout(endPlace, PLACE_GIVE_UP);
             hearPlace('addEventListener');
         }
@@ -5572,10 +5589,8 @@
             placeDue = null;
             clearTimeout(due.giveUp);
             clearTimeout(due.still);
-            if (due.page) {
-                due.sizes.disconnect();
-                due.changes.disconnect();
-            }
+            due.sizes.disconnect();
+            due.changes.disconnect();
             hearPlace('removeEventListener');
         }
     }
@@ -5597,16 +5612,13 @@
             return;
         }
         due.page = page;
-        due.restored = !!(e.detail && e.detail.isRestored);
-        due.sizes = new window.ResizeObserver(placeChanged);
-        due.changes = new window.MutationObserver(placeMutated);
         due.changes.observe(page, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
         due.changes.observe(document.body, { childList: true }); // Jellyfin's spinner, added as it first shows
         hearParts(due);
         placeChanged();
         window.requestAnimationFrame(function () {
             if (placeDue === due) {
-                attempt('a page\'s first frame', placeDrawn, [due]);
+                attempt('a page\'s first frame', placeDrawn, [due, !!(e.detail && e.detail.isRestored)]);
             }
         });
     }
@@ -5657,39 +5669,32 @@
 
     // The page's first frame: where it is by then, and whether its place could be reached already. Then it isn't judged,
     // whatever keeps it waiting: the browser alone may have put it back.
-    function placeDrawn(due) {
-        var y = due.place.y;
+    function placeDrawn(due, restored) {
         due.first = window.scrollY;
-        scrollToPlace(y);
-        due.judged = !due.restored && Math.abs(window.scrollY - y) > PLACE_NEAR;
-        scrollToPlace(due.first);
+        due.judged = !restored && !nearPlace(placeReach(due.place.y), due.place.y);
         tryPlace(due, false);
     }
 
     // The page's first frame, or the page still: puts the place back if the page is ready for it, and ends the restore.
-    // Whether it can be reached is tried, not worked out: scrolled there and read back, and scrolled back unless it is to
-    // stay, all in one step of the script, so nothing is drawn in between. Still but not ready, or as far down as it goes
-    // already, it waits for the next change.
+    // Still but not ready, or as far down as it goes already, it waits for the next change.
     function tryPlace(due, still) {
         if (!placeReady(due)) {
             return;
         }
         var y = due.place.y, from = window.scrollY, judged = still && due.judged;
-        if (Math.abs(from - y) <= PLACE_NEAR) {
+        if (nearPlace(from, y)) {
             endPlace();
             if (judged) {
                 evidence('back-place', 'clean', routeOf(window.location.hash) + ': back at its place by itself');
             }
             return;
         }
-        if (from > PLACE_NEAR && due.first !== null && Math.abs(from - due.first) > PLACE_NEAR) {
+        if (from > PLACE_NEAR && due.first !== null && !nearPlace(from, due.first)) {
             endPlace(); // scrolled since, with nothing in PLACE_INPUTS: a screen reader, a fling
             return;
         }
-        scrollToPlace(y);
-        var to = window.scrollY, reached = Math.abs(to - y) <= PLACE_NEAR;
+        var to = placeReach(y), reached = nearPlace(to, y);
         if (!reached && !(still && Math.abs(to - y) < Math.abs(from - y))) {
-            scrollToPlace(from);
             return;
         }
         endPlace();
@@ -5698,9 +5703,8 @@
             bug('back-place', went);
         }
         if (repairing('back-place')) {
+            scrollToPlace(y);
             applied('back-place', went);
-        } else {
-            scrollToPlace(from);
         }
     }
 
