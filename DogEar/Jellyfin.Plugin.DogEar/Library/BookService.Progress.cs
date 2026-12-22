@@ -235,9 +235,7 @@ public sealed partial class BookService
     /// (a sentinel of ResumeCalculator's) dating nothing. Saved as a progress: a toggle to unplayed would make WatchState
     /// drop a record set since. The record is read last, after Jellyfin's copy, so a Mark played or unplayed, or a place
     /// set, while that copy is read isn't written over. Known limit: one landing between the record's read and the save
-    /// (no I/O there) is, until the next save. A failure (Jellyfin's database busy) is logged and ends here: an exception
-    /// would leave the other listeners' share of the event undone, and fail a report's request (SessionManager.cs v12.4
-    /// line 961).
+    /// (no I/O there) is, until the next save.
     /// </summary>
     public void PutBackJellyfinCopy(User user, BaseItem file)
     {
@@ -257,6 +255,8 @@ public sealed partial class BookService
         }
         catch (Exception ex)
         {
+            // Jellyfin's database busy: thrown on, it would leave the other listeners' share of the event undone, and fail
+            // a report's request (SessionManager.cs v12.4 line 961).
             _logger.LogWarning(ex, "DogEar couldn't put back Jellyfin's place in {Item}", file.Id);
         }
     }

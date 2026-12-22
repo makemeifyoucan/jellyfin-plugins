@@ -88,16 +88,15 @@ public sealed partial class PlaybackMonitor
             if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
                 && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(e.PlaySessionId))
             {
-                // The play before a "Play from beginning" here, stopped late: its place was cleared. With that play's id
-                // not known, this may be the new play's own Stop, after a stream change no report told of: Jellyfin's copy
-                // is left then, as it may be the listener's place. Known limit: if it was the play before's, its place is
-                // back where the plugin has no record of the file.
+                // With the play before's id not known, this may be the new play's own Stop, after a stream change no report
+                // told of: Jellyfin's copy, maybe the listener's place, is left. Known limit: if it was the play before's,
+                // its place is back where the plugin has no record of the file.
                 if (startOver.Before is not null)
                 {
                     _books.PutBackJellyfinCopy(user, e.Item);
                 }
 
-                continue;
+                continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
             }
 
             var prior = _store.Get(user.Id, e.Item.Id);
@@ -237,8 +236,8 @@ public sealed partial class PlaybackMonitor
     // PlayIds.Before, never the start's own: null when not seen), and the ids the new play has carried
     // (its start's, its reports'): a stream change, as at a seek in a transcode, takes a new one (playbackmanager.js v12.4
     // line 1672, MediaInfoHelper.cs v12.4 line 132). A late Stop always carries one (PlaystateController.cs v12.4 lines
-    // 252-255). A Stop is the play before's when it carries Before, or, with Before not known, an id the new play never
-    // carried (kept only then). Used under _lateStop.
+    // 252-255). A Stop is the play before's when it carries Before, and may be, with Before not known, when it carries an
+    // id the new play never did (kept only then). Used under _lateStop.
     private sealed class StartOver
     {
         private readonly HashSet<string> _new = new(StringComparer.Ordinal);
