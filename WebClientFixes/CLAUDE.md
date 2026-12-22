@@ -70,8 +70,9 @@ joining a chain, in the recorded list raises that budget: only on purpose, and s
   page's clock and timers: a test that sets the page's `Date.now` sets the cache's too, and a failed fetch is retried
   twice, a second and then two apart, as jellyfin-web's client does. Where the retries aren't the point, give the
   query `retry: false`.
-- DogEar's live check (`DogEar/tools/live-player.js`) needs Long Book, Live Book and Multi Book in the live server's
-  library: `./tools/live-media.py --sets books` makes them (root README *Checking the plugins in a real Jellyfin*).
+- DogEar's live check (`DogEar/tools/live-player.js`) needs Long Book, Live Book, Multi Book and Test Album in the live
+  server's libraries: `./tools/live-media.py --sets books,music` makes them (root README *Checking the plugins in a real
+  Jellyfin*).
 
 ## Agents
 
