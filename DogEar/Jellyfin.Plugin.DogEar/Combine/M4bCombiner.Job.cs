@@ -92,7 +92,14 @@ public sealed partial class M4bCombiner
             throw new InvalidOperationException(unreadable);
         }
 
-        var outputs = Plan(book, oneFile, format, found.Select(p => p!).ToList()); // CannotRead refused any null
+        var probes = found.Select(p => p!).ToList(); // CannotRead refused any null
+        var kinds = probes.Select(JoinKind).Distinct(StringComparer.Ordinal).ToList();
+        if (oneFile && kinds.Count > 1)
+        {
+            throw new InvalidOperationException("The book's files aren't all in one format (" + string.Join(", ", kinds) + "): DogEar can't join them into one file yet.");
+        }
+
+        var outputs = Plan(book, oneFile, format, probes);
         if (outputs.Count == 0)
         {
             throw new InvalidOperationException(AlreadyIn(book, format));
@@ -104,6 +111,22 @@ public sealed partial class M4bCombiner
         }
 
         return outputs;
+    }
+
+    // What a file must share with the others to be joined with them, in words. ffmpeg's concat demuxer, which joins them,
+    // decodes every file with the first one's decoder and header (libavformat concatdec.c, copy_stream_props): files that
+    // differ in what that header holds would lose audio or play garbled, at their full length.
+    private static string JoinKind(ProbeInfo p)
+    {
+        if (p.Codec == "mp3")
+        {
+            return p.Codec; // each frame carries its own header
+        }
+
+        var extra = p.Codebooks.Length > 0 ? $" encoder settings {p.Codebooks}"
+            : p.Bits > 0 ? $" {p.Bits} bit"
+            : string.Empty;
+        return $"{p.Codec} {p.Profile}".TrimEnd() + $" {p.SampleRate} Hz {p.Channels} ch{extra}";
     }
 
     // Each new file in turn, the job's percent following the whole book's length.
@@ -240,7 +263,7 @@ public sealed partial class M4bCombiner
         Output NewOutput(IReadOnlyList<int> inputs, string final, string partial, Dictionary<string, string?> tags)
         {
             var first = probes[inputs[0]];
-            var copy = inputs.All(i => probes[i].Codec == format.Codec && probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
+            var copy = inputs.All(i => probes[i].Codec == format.Codec && probes[i].Profile == first.Profile && probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
             var channels = Math.Clamp(inputs.Max(i => probes[i].Channels), 1, 2);
             return new Output(
                 inputs,

@@ -173,7 +173,9 @@ public sealed class BookMetadataService
     /// keep the match's people without the rest of it. <paramref name="keepCover"/>: whether the book has a cover an
     /// admin chose (uploaded or from a URL), which automatic runs leave alone; asked before the download and again when
     /// the match is written. <paramref name="keepAsin"/>: whether an admin edited the book, so automatic runs leave its
-    /// ASIN as the edit set it; asked when the match is written. <paramref name="coverCt"/>: the cover download's
+    /// ASIN as the edit set it; asked when the match is written. <paramref name="keepYear"/>: whether an admin's edit
+    /// set the year (or emptied it), which automatic runs leave as it is (Jellyfin has no lock for the year:
+    /// MediaBrowser.Model/Entities/MetadataField.cs v12.4); asked when the match is written. <paramref name="coverCt"/>: the cover download's
     /// token, when it isn't <paramref name="ct"/> (Identify, whose writes go on whole): cut off by it, the download
     /// stops and the match is saved without the cover. <paramref name="stillWanted"/>: whether the match is still to be
     /// written, asked first in the write on the item as Jellyfin has it then; when it isn't, nothing is written.
@@ -181,7 +183,7 @@ public sealed class BookMetadataService
     /// cover was.
     /// </summary>
     /// <returns>Whether the match's cover was saved.</returns>
-    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, Func<bool>? keepCover = null, Func<bool>? keepAsin = null, CancellationToken? coverCt = null, Func<BaseItem, bool>? stillWanted = null, Action<BaseItem, bool>? saved = null)
+    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, Func<bool>? keepCover = null, Func<bool>? keepAsin = null, CancellationToken? coverCt = null, Func<bool>? keepYear = null, Func<BaseItem, bool>? stillWanted = null, Action<BaseItem, bool>? saved = null)
     {
         bool CoverWanted(BaseItem i) => (mode != ApplyMode.Fill || !i.HasImage(ImageType.Primary, 0)) && keepCover?.Invoke() != true;
         var cover = !string.IsNullOrEmpty(c.CoverUrl) && CoverWanted(item) ? await DownloadCoverAsync(item.Name, c.CoverUrl, ct, coverCt).ConfigureAwait(false) : null;
@@ -192,9 +194,11 @@ public sealed class BookMetadataService
                 return false;
             }
 
-            var locked = ApplyFields(current, c, mode, keepAsin?.Invoke() == true);
+            var locked = ApplyFields(current, c, mode, keepAsin?.Invoke() == true, keepYear?.Invoke() == true);
             var people = BuildPeople(c);
-            if ((people.Count > 0 || mode == ApplyMode.Replace) && !locked.Contains(MetadataField.Cast))
+            // Fill fills only what is missing, people too: those an item has (put right by hand) stay.
+            if ((people.Count > 0 || mode == ApplyMode.Replace) && !locked.Contains(MetadataField.Cast)
+                && (mode != ApplyMode.Fill || _library.GetPeople(current).Count == 0))
             {
                 await _library.UpdatePeopleAsync(current, people, CancellationToken.None).ConfigureAwait(false);
             }
@@ -208,7 +212,7 @@ public sealed class BookMetadataService
     }
 
     // The match's fields and ids, onto the item in memory. Returns the fields that stay locked.
-    private static HashSet<MetadataField> ApplyFields(BaseItem item, BookCandidate c, ApplyMode mode, bool keepAsin)
+    private static HashSet<MetadataField> ApplyFields(BaseItem item, BookCandidate c, ApplyMode mode, bool keepAsin, bool keepYear)
     {
         var replace = mode == ApplyMode.Replace;
         var overwrite = mode != ApplyMode.Fill;
@@ -240,12 +244,14 @@ public sealed class BookMetadataService
             item.Studios = Take(studios, item.Studios) ?? Array.Empty<string>();
         }
 
-        if (overwrite || item.ProductionYear is null)
+        // An edited year (or one an edit emptied) wins over automatic runs, as an edited ASIN does.
+        var yearKept = keepYear && !replace;
+        if (!yearKept && (overwrite || item.ProductionYear is null))
         {
             item.ProductionYear = Take(c.Year, item.ProductionYear);
         }
 
-        if (overwrite || item.PremiereDate is null)
+        if (!yearKept && (overwrite || item.PremiereDate is null))
         {
             item.PremiereDate = Take(c.ReleaseDate, item.PremiereDate);
         }

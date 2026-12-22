@@ -1778,16 +1778,16 @@ run(async () => {
         await t.pm.stop();
         await turns();
         check('started: interrupted by a stop before it played', starts.slice(5).join() === 'q1 interrupted', starts);
-        const asked = [];
-        t.hub.started = info => { starts.push(info.itemId + ' ' + info.outcome); asked.push(info.asked); };
-        const before = t.w.Date.now();
+        const of = [];
+        t.hub.started = info => { starts.push(info.itemId + ' ' + info.outcome); of.push(info.start); };
+        const before = t.hub.starts();
         t.pm.play({ items: [P] }); // its metadata not in yet
         await turns();
         t.clock(5);
         await t.pm.play({ items: [A] }); // replaced before it played: jellyfin-web stops it first
         await turns();
-        check('started: each told with when its play() was asked (a replaced one with its own, older time)', starts.slice(6).join() === 'p1 interrupted,a1 started'
-            && asked[0] === before && asked[1] === before + 5, { starts: starts.slice(6), asked, before });
+        check('started: each told with its start\'s number (a replaced one with its own, older one)', starts.slice(6).join() === 'p1 interrupted,a1 started'
+            && of[0] === before + 1 && of[1] === before + 2, { starts: starts.slice(6), of, before });
         done(t, 'started');
     }
     {
@@ -3298,6 +3298,36 @@ run(async () => {
         check('stop during the stream change: the new stream isn\'t played', t.pm.streamInfos.length === 2 && el.getAttribute('src') === null && t.hub.item() === null);
         check('stop during the stream change: nothing reported after the stop', progressAfter(t, n).length === 0 && t.pm.reports.length === n, t.pm.reports.slice(n));
         done(t, 'stop during change');
+    }
+    {
+        // Whole-plugin review before 0.10.0.0: the old stream ends while jellyfin-web changes it, and no new stream comes
+        // (its stopActiveEncodings never answers, or rejects: playbackmanager.js 12.4 lines 1788-1791 leave
+        // isChangingStream set). Once a seek would be late, the file's end is heard. Found, the book stayed at the
+        // file's end for good.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode', hold: ['stopEncoding'] } });
+        await t.pm.play({ items: [A], startPositionTicks: 29 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 30);
+        t.pm.seek(28 * MIN);
+        for (let i = 0; i < 500 && !t.player.isChangingStream; i++) {
+            await new Promise(r => setTimeout(r, 0));
+        }
+        const changing = t.player.isChangingStream === true && t.pm.held('stopEncoding') === 1;
+        t.media.finish(el, 60);
+        await turns();
+        const skipped = t.rec.ended.length === 0 && logged(t, 'end during a stream change').length === 1;
+        t.clock(16000);
+        await turns();
+        check('end during a stream change that never comes: heard once a seek would be late', changing && skipped && t.rec.ended.length === 1
+            && reportsOf(t, 'stopped', 'a1').length === 1 && t.player.isChangingStream === false,
+        { changing, skipped, ended: t.rec.ended.length, stopped: reportsOf(t, 'stopped', 'a1').length, flag: t.player.isChangingStream });
+        t.pm.release('stopEncoding');
+        await turns(40);
+        check('end during a stream change that never comes: the late stream isn\'t played', el.getAttribute('src') === null && t.hub.item() === null);
+        done(t, 'end during a change that never comes');
     }
     {
         const A = book('a1', 30);

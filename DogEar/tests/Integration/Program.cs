@@ -143,6 +143,7 @@ CancellationTokenSource? abortRequest = null;
 var itemSaves = new List<Guid>();
 var peopleSaves = new List<Guid>();
 var peopleOf = new Dictionary<Guid, List<PersonInfo>>(); // the people last saved for each item
+var keepPeople = new HashSet<Guid>(); // items whose people GetPeople reads back from peopleOf (else none)
 (Guid Item, TaskCompletionSource Reached, TaskCompletionSource Gate)? peopleHeld = null;
 Task SavePeople(BaseItem item, CancellationToken ct, IEnumerable<PersonInfo>? people = null)
 {
@@ -188,10 +189,20 @@ bool BlockThen(int ms)
     Thread.Sleep(ms);
     return true;
 }
+var listReads = 0; // GetVirtualFolders calls that read, counted where a test resets it
+Action? onListRead = null; // runs once, during the next list read that works
+List<VirtualFolderInfo> ListRead()
+{
+    listReads++;
+    var during = onListRead;
+    onListRead = null;
+    during?.Invoke();
+    return new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } };
+}
 var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
     "GetVirtualFolders" when failVirtualFolders && ++failedListReads > 0 && BlockThen(listFailAfterMs) => throw new IOException("a library's options file can't be read"),
-    "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
+    "GetVirtualFolders" => ListRead(),
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => ItemList(q),
     "FindByPath" => FindByPath((string)a![0]!),
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && ItemReadHook(g) => null,
@@ -199,14 +210,19 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
     "GetItemById" when a!.Length == 1 && a[0] is Guid g => allItems.Concat(folders).Concat(new BaseItem[] { collection }).FirstOrDefault(i => i.Id == g),
     "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => RowOf(g) is { } row ? Stored.Read(row) : null,
     "GetUserRootFolder" => userRoot,
+    "GetPeople" when a!.Length == 1 && a[0] is BaseItem withPeople && keepPeople.Contains(withPeople.Id) => peopleOf[withPeople.Id].ToList(),
     "GetPeople" when a!.Length == 1 => new List<PersonInfo>(),
     "GetItemIds" => ItemIds(),
     "UpdatePeopleAsync" when a!.Length == 3 => SavePeople((BaseItem)a[0]!, (CancellationToken)a[2]!, a[1] as IEnumerable<PersonInfo>),
     "UpdateItemAsync" when a!.Length == 4 => SaveItem((BaseItem)a[0]!, (CancellationToken)a[3]!),
     _ => Common(m, a)
 });
+// staleCopies: Jellyfin 12.4 reads a user's data from the item object given (item.UserData, UserDataManager.cs v12.4
+// line 372), so a copy read before the data changed (an index's) gives what it had then: blank, here.
+var staleCopies = false;
 var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
 {
+    if (m.Name == "GetUserData" && staleCopies && a![1] is BaseItem copy && !ReferenceEquals(RowOf(copy.Id), copy)) { return new UserItemData { Key = copy.Id.ToString() }; }
     if (m.Name == "GetUserData") { var u = (User)a![0]!; var i = (BaseItem)a[1]!; return userData.TryGetValue((u.Id, i.Id), out var d) ? d : userData[(u.Id, i.Id)] = new UserItemData { Key = i.Id.ToString() }; }
     if (m.Name == "SaveUserData" && a!.Length == 5) { userData[(((User)a[0]!).Id, ((BaseItem)a[1]!).Id)] = (UserItemData)a[2]!; return null; }
     return Common(m, a);
@@ -1460,7 +1476,11 @@ allItems.RemoveAll(i => ch.Contains(i));
 allItems.AddRange(moved);
 folders.Remove(mistFolder); folders.Add(newFolder);
 index.Invalidate();
+index.GetBook(newFolder.Id); // the index built before the listener's favourite below: its copies carry the blank state
+userData[(user.Id, moved[1].Id)] = new UserItemData { Key = moved[1].Id.ToString(), IsFavorite = true };
+staleCopies = true;
 var movedCount = await renames.MigrateAsync();
+staleCopies = false;
 var renamed = index.GetBook(newFolder.Id)!;
 Check("rename: entries moved", movedCount >= 4, movedCount.ToString());
 rp = svc.GetResume(renamed, user);
@@ -1473,6 +1493,9 @@ Check("rename: edits re-applied", newFolder.Overview == "Edited description." &&
 Check("rename: override follows path", overrides.Get(NewDir)?.Overview == "Edited description." && overrides.Get(mistFolder.Path) is null);
 Check("rename: cover re-applied", savedImages.Count(x => x.Contains("Stream")) >= 2 && File.Exists(overrides.Get(NewDir)?.CoverFile ?? ""), string.Join(",", savedImages));
 Check("rename: jellyfin watched state copied", userData.TryGetValue((user.Id, moved[0].Id), out var ud0) && ud0.Played && userData[(user.Id, moved[1].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(15).Ticks);
+// Whole-plugin review before 0.10.0.0: the place goes onto the new file as Jellyfin has it now, so a favourite set on it
+// meanwhile stays. Found, it was saved from the index's copy, and the favourite was lost.
+Check("rename: a favourite set on the new file meanwhile stays", userData[(user.Id, moved[1].Id)] is { IsFavorite: true, PlaybackPositionTicks: > 0 }, $"{userData[(user.Id, moved[1].Id)].IsFavorite}");
 Check("rename: second pass is a no-op", await renames.MigrateAsync() == 0);
 
 // ---------- covers: an empty upload changes nothing; Identify deletes the kept copy it replaces
@@ -1874,6 +1897,16 @@ ResponseCache.Clear();
 var boxed = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(boxHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
 Check("series: a box set keeps its own place beside book 1", boxed.Select(e => e.NumberKey).SequenceEqual(new[] { "1", "1-3" }) && boxed[0].Asin == "B0BOXBOOK1",
     string.Join(",", boxed.Select(e => e.NumberKey + "=" + e.Asin)));
+// The books' own lookup (?asins=) failing (a timeout, a 5xx): no listing, not every book as released and titled "Book N"
+// (the news check would take a book not out yet for back catalogue, and the listing would be kept 12 hours).
+var noBatchHttp = new RouteHandler(new Dictionary<string, string>
+{
+    ["/1.0/catalog/products/B0BOXBOOK1"] = """{"product":{"asin":"B0BOXBOOK1","series":[{"asin":"B0BOXSERIE","sequence":"1","title":"Boxed"}]}}""",
+    ["/1.0/catalog/products/B0BOXSERIE"] = """{"product":{"relationships":[{"asin":"B0BOXBOOK1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"2"}]}}""",
+});
+ResponseCache.Clear();
+var unlisted = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(noBatchHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+Check("series: the books' lookup failing gives no listing, not books taken for released", unlisted.Count == 0, string.Join(",", unlisted.Select(e => e.Title)));
 index.GetBooks().First(b => b.Title == "The Final Empire").Representative.SetProviderId("Audible", "B002V0QCYU");
 var missingLookup = new SeriesLookup(seriesSrc, svc, NullLogger<SeriesLookup>.Instance);
 var seriesBook = index.GetBooks().FirstOrDefault(b => b.Representative.GetProviderId("Audible") == "B002V0QCYU");
@@ -1952,6 +1985,58 @@ var libMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportF
 var usersAll = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a));
 var combiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
 Check("combine: refuses single files", M4bCombiner.CannotCombine(index.GetBooks().First(b => b.Files.Count == 1)) is not null && M4bCombiner.CannotCombine(combBook) is null);
+// Files the concat demuxer can't join (release review before 0.10.0.0, final round): an AAC file then an mp3 (it decodes
+// every file with the first one's decoder: the mp3's audio is lost), or AAC files of two profiles (one header for both):
+// refused, nothing changed, not joined with part of the audio lost or garbled.
+// Also AAC files of one profile and two sample rates and channel counts: in an m4a they are in that header too. And FLAC
+// files of two bit depths (the decoder refuses the second's frames) or Vorbis files of two qualities (their codebooks are
+// in the header: the second plays as near silence, at its full length).
+foreach (var (kind, dirName, ext, first, second) in new[]
+{
+    ("an AAC file then an mp3", "Mixed Codecs", ".m4a", new[] { "-c:a", "aac" }, new[] { "-c:a", "libmp3lame", "-b:a", "64k" }),
+    ("AAC files of two profiles", "Mixed Profiles", ".m4a", new[] { "-c:a", "aac" }, new[] { "-c:a", "aac", "-profile:a", "aac_main" }),
+    ("AAC files of two sample rates and channel counts", "Mixed Rates", ".m4a", new[] { "-c:a", "aac" }, new[] { "-c:a", "aac", "-ar", "22050", "-ac", "2" }),
+    ("FLAC files of two bit depths", "Mixed Depths", ".flac", new[] { "-c:a", "flac", "-sample_fmt", "s16" }, new[] { "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24" }),
+    ("Vorbis files of two qualities", "Mixed Qualities", ".ogg", new[] { "-c:a", "libvorbis", "-q:a", "0" }, new[] { "-c:a", "libvorbis", "-q:a", "9" }),
+    ("Vorbis files of two qualities in Matroska (no bit rate told)", "Mixed Matroska", ".mka", new[] { "-c:a", "libvorbis", "-q:a", "0" }, new[] { "-c:a", "libvorbis", "-q:a", "9" }),
+})
+{
+    var mixDir = Path.Combine(work, "Author", dirName);
+    Directory.CreateDirectory(mixDir);
+    var mixFiles = new[] { Path.Combine(mixDir, "01 One" + ext), Path.Combine(mixDir, "02 Two" + (second[1] == "libmp3lame" ? ".mp3" : ext)) };
+    var mixArgs = new[] { first, second };
+    for (var i = 0; i < 2; i++)
+    {
+        var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-ac", "1" }.Concat(mixArgs[i]).Append(mixFiles[i]).ToArray(), null, default);
+        if (code != 0) { Console.WriteLine(err); }
+    }
+
+    var mixItems = mixFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(3).Ticks, IsInMixedFolder = true }).ToList();
+    var mixRep = new Folder { Id = Guid.NewGuid(), Path = mixDir, Name = "Mixed" };
+    var mixBook = new Book { Key = mixDir, Id = mixRep.Id, LibraryId = libId, Representative = mixRep, Files = mixItems, Title = "Mixed", FolderTitle = "Mixed", Author = "Author", FolderPath = mixDir, DateAdded = DateTime.UtcNow, Keys = mixItems.Select(_ => (FileKey?)null).ToList() };
+    var mixRefused = await combiner.StartAsync(mixBook, true, AudioFormat.Aac, default);
+    for (var w = 0; mixRefused is null && w < 120 && combiner.Status(mixBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
+    var mixStatus = combiner.Status(mixBook.Id);
+    // Its message gives no advice that can't work (converting file by file leaves AAC files as they are).
+    Check($"combine: {kind}: refused, nothing changed", (mixRefused is not null || mixStatus.State == "failed") && mixFiles.All(File.Exists) && !File.Exists(Path.Combine(mixDir, "Mixed.m4b"))
+        && !(mixRefused ?? mixStatus.Message ?? string.Empty).Contains("file by file", StringComparison.Ordinal),
+        mixRefused ?? mixStatus.State + " " + mixStatus.Message);
+}
+
+// Vorbis files of one format whose headers name no bit rate (ffmpeg's own encoder), only the whole files' averages
+// differing (a tone, then noise): joined, not refused for those (release review before 0.10.0.0, round 8).
+var plainDir = Path.Combine(work, "Author", "Plain Vorbis");
+Directory.CreateDirectory(plainDir);
+var plainFiles = new[] { Path.Combine(plainDir, "01 One.ogg"), Path.Combine(plainDir, "02 Two.ogg") };
+await Make(plainFiles[0], "sine=frequency=440:duration=3", "-ac", "2", "-strict", "-2", "-c:a", "vorbis");
+await Make(plainFiles[1], "anoisesrc=duration=3:sample_rate=44100", "-ac", "2", "-strict", "-2", "-c:a", "vorbis");
+var plainItems = plainFiles.Select(f => FileItem(f, 3)).ToList();
+var plainRep = new Folder { Id = Guid.NewGuid(), Path = plainDir, Name = "Plain" };
+var plainBook = new Book { Key = plainDir, Id = plainRep.Id, LibraryId = libId, Representative = plainRep, Files = plainItems, Title = "Plain", FolderTitle = "Plain", Author = "Author", FolderPath = plainDir, DateAdded = DateTime.UtcNow, Keys = plainItems.Select(_ => (FileKey?)null).ToList() };
+var plainRefused = await combiner.StartAsync(plainBook, true, AudioFormat.Aac, default);
+var plainStatus = await Done(plainBook.Id);
+Check("combine: Vorbis files whose headers name no bit rate: joined", plainRefused is null && plainStatus.State == "done", plainRefused ?? plainStatus.State + " " + plainStatus.Message);
+
 Check("combine: starts", await combiner.StartAsync(combBook, true, AudioFormat.Aac, default) is null);
 for (var w = 0; w < 120 && combiner.Status(combBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
 var cs = combiner.Status(combBook.Id);
@@ -1973,7 +2058,14 @@ var newBook = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Repr
 store.AddBookmark(user.Id, combBook.Id, 1, TimeSpan.FromSeconds(1).Ticks, "in the window");
 var windowListener = Guid.NewGuid();
 store.AddBookmark(windowListener, combBook.Id, 0, TimeSpan.FromSeconds(2).Ticks, "another listener");
-Check("combine: migration applied once", await combiner.ApplyPendingAsync(new[] { newBook }) == 1 && await combiner.ApplyPendingAsync(new[] { newBook }) == 0);
+// Jellyfin's database busy as the migration reads the new file's live item to copy the place to Jellyfin: only that
+// copy fails (WatchSync's own try); every other part of the migration still moves (the checks below).
+failRead = newItem.Id;
+int applied;
+try { applied = await combiner.ApplyPendingAsync(new[] { newBook }); }
+catch (InvalidOperationException) { applied = -1; }
+failRead = null;
+Check("combine: migration applied once, the new file's live item failing to read meanwhile", applied == 1 && await combiner.ApplyPendingAsync(new[] { newBook }) == 0, applied.ToString());
 Check("combine: position moved to the book position", bookPosBefore > 0 && store.Get(user.Id, newItem.Id)?.P == bookPosBefore && store.Get(user.Id, combItems[1].Id) is null, store.Get(user.Id, newItem.Id)?.P.ToString());
 var movedBm = store.GetBookmarks(user.Id, newItem.Id);
 Check("combine: speed and voice boost moved", svc.ToDetail(newBook, user).Settings is { Speed: 1.3, Boost: true } && store.GetSettings(user.Id, combBook.Id).Book.Speed is null);
@@ -3187,7 +3279,59 @@ var keptAt = PlayKeptAt();
 await Task.Delay(50);
 Raise("PlaybackProgress", Prog(againFiles[0], 1, playSessionId: "k"));
 Check("stopped play: a report keeps its play (12 h from the last report)", PlayKeptAt() > keptAt, $"{keptAt:O} {PlayKeptAt():O}");
+
+// Whole-plugin review before 0.10.0.0: a report and its Stop handled at the same moment (Jellyfin raises each event on
+// a task of its own, EventHelper.cs v12.4 line 24). The Stop is raised on another thread while the report is between
+// its late-report check and its write (its listening count reads the clock there): it waits for the report, whose
+// place it then writes over. Found, the Stop went in between and the report wrote its older place over the Stop's.
+Started(againFiles[0], playId: "r");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 1, playSessionId: "r"));
+stoppedNow += TimeSpan.FromMinutes(1);
+var raceReport = Environment.CurrentManagedThreadId;
+var raceStop = 0;
+Task? raceStopped = null;
+PlaybackMonitor.ListeningClock = () =>
+{
+    if (Environment.CurrentManagedThreadId == raceReport && Interlocked.Exchange(ref raceStop, 1) == 0)
+    {
+        raceStopped = Task.Run(() => Raise("PlaybackStopped", Stop(againFiles[0], 2, playSessionId: "r")));
+        raceStopped.Wait(300); // the Stop ends here, or waits for the report
+    }
+
+    return stoppedNow;
+};
+Raise("PlaybackProgress", Prog(againFiles[0], 1.5, playSessionId: "r")); // sent before the Stop
+await raceStopped!;
+PlaybackMonitor.ListeningClock = () => stoppedNow;
+Check("stopped play: a report handled at the same moment as its Stop doesn't write over the Stop's place",
+    PlaceOfFirst() == TimeSpan.FromMinutes(2).Ticks, PlaceOfFirst()?.ToString());
 PlaybackMonitor.ListeningClock = stoppedClock;
+
+// ---------- a Stop in a file shorter than the 30 s a Stop near a file's end counts as its end (release review before
+// 0.10.0.0, final round): only near its own end, not anywhere in it
+var shortPath = $"{Root}/Ted Chiang/Exhalation";
+var shortParts = new[] { Ab($"{shortPath}/01 Dedication.mp3", 0, name: "Dedication"), Ab($"{shortPath}/02 The Merchant.mp3", 30, name: "The Merchant"), Ab($"{shortPath}/03 Afterword.mp3", 0, name: "Afterword") };
+shortParts[0].RunTimeTicks = TimeSpan.FromSeconds(20).Ticks;
+shortParts[2].RunTimeTicks = TimeSpan.FromSeconds(200).Ticks; // a 3:00 VBR file Jellyfin measured 20 s too long
+shortParts[0].Size = 330_001; shortParts[1].Size = 30_000_002; shortParts[2].Size = 3_000_003;
+folders.Add(new Folder { Id = Guid.NewGuid(), Path = shortPath, Name = "Exhalation" });
+allItems.AddRange(shortParts);
+index.Invalidate();
+Raise("PlaybackStopped", StopOf(shortParts[0], 2, null));
+await Task.Delay(20);
+var shortAt = store.Get(user.Id, shortParts[0].Id);
+Check("a Stop 2 s into a 20 s file: not finished, its place kept there", shortAt is { F: false } && shortAt.P == TimeSpan.FromSeconds(2).Ticks, $"{shortAt?.F} {shortAt?.P}");
+Raise("PlaybackStopped", StopOf(shortParts[0], 12, null));
+await Task.Delay(20);
+Check("...a Stop 12 s into it, in its second half: not finished, its place kept there", store.Get(user.Id, shortParts[0].Id) is { F: false } later && later.P == TimeSpan.FromSeconds(12).Ticks, store.Get(user.Id, shortParts[0].Id)?.F.ToString());
+Raise("PlaybackStopped", StopOf(shortParts[0], 19, null));
+await Task.Delay(20);
+Check("...a Stop 1 s short of its end: finished", store.Get(user.Id, shortParts[0].Id) is { F: true }, store.Get(user.Id, shortParts[0].Id)?.F.ToString());
+Raise("PlaybackStopped", StopOf(shortParts[2], 175, null));
+await Task.Delay(20);
+Check("...a 3:20 file (VBR, measured long) stopped 25 s short of its length: still its end, finished (the 30 s a Stop allows)", store.Get(user.Id, shortParts[2].Id) is { F: true }, store.Get(user.Id, shortParts[2].Id)?.F.ToString());
 
 // ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
 var soloPath = $"{Root}/Ursula K. Le Guin/The Dispossessed";
@@ -3482,6 +3626,20 @@ await idMeta.ApplyAsync(clearedItem, new BookCandidate { Source = "Audible", Id 
 Check("automatic refresh: an edited or emptied ASIN stays, title locked or not", asinItem.GetProviderId("Audible") == "B0EDITED01" && clearedItem.GetProviderId("Audible") is null,
     asinItem.GetProviderId("Audible") + " " + clearedItem.GetProviderId("Audible"));
 
+// Whole-plugin review before 0.10.0.0: an automatic run in Fill mode leaves the people an item has (put right by hand,
+// Cast not locked); Overwrite still replaces them. Found, Fill replaced them whenever the match had any.
+var fillPeopleItem = new Folder { Id = Guid.NewGuid(), Path = "/x/fill-people", Name = "Some Book" };
+otherRows.Add(fillPeopleItem);
+keepPeople.Add(fillPeopleItem.Id);
+await SavePeople(fillPeopleItem, default, new[] { new PersonInfo { Name = "Hand Fixed", Type = PersonKind.Author } });
+var wrongPeople = new BookCandidate { Source = "OpenLibrary", Id = "OL42W", Title = "Some Book", Authors = { "Match Author" } };
+await idMeta.ApplyAsync(fillPeopleItem, wrongPeople, ApplyMode.Fill, default);
+var fillPeopleKept = string.Join(",", peopleOf[fillPeopleItem.Id].Select(p => p.Name));
+await idMeta.ApplyAsync(fillPeopleItem, wrongPeople, ApplyMode.Overwrite, default);
+var overwritePeople = string.Join(",", peopleOf[fillPeopleItem.Id].Select(p => p.Name));
+keepPeople.Remove(fillPeopleItem.Id);
+Check("automatic refresh: Fill leaves the people an item has; Overwrite replaces them", (fillPeopleKept, overwritePeople) == ("Hand Fixed", "Match Author"), $"{fillPeopleKept} | {overwritePeople}");
+
 // "overwrite" on: an automatic run takes the match's text but leaves a cover an admin set
 var coverHttp = new RouteHandler(new Dictionary<string, string>
 {
@@ -3496,6 +3654,24 @@ savedImages.Clear();
 var overwriteRequests = imageHosts.Requested.Count;
 await coverProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
 Check("overwrite: the match's description applied, the admin's cover kept", againFolder.Overview == "Breq was a ship." && !imageHosts.Requested.Skip(overwriteRequests).Any(u => u.Contains("covers.openlibrary.org")), string.Join(",", imageHosts.Requested.Skip(overwriteRequests)));
+
+// Whole-plugin review before 0.10.0.0: an edited year stays through an automatic run, Overwrite too (Jellyfin has no
+// lock for the year: MetadataField.cs v12.4). Found, the match's year replaced it on Jellyfin's item.
+var yearHttp = new RouteHandler(new Dictionary<string, string>
+{
+    ["/search.json"] = """{"docs":[{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie"],"first_publish_year":2019}]}""",
+    ["/works/OL7W.json"] = """{"title":"Ancillary Justice","description":"Breq was a ship.","first_publish_date":"2019"}""",
+});
+ResponseCache.Clear();
+var yearKept = overrides.Get(relisten.Key);
+overrides.Set(relisten.Key, new BookOverride { HasItemEdits = true, Year = 1965 });
+againFolder.ProductionYear = 1965;
+index.Invalidate(); // the index's item carries the match the scan above saved
+await new BookProcessor(MetaWith(yearHttp), overrides, chapterMgr, scanState, NullLogger<BookProcessor>.Instance).FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
+var yearAfter = againFolder.ProductionYear;
+overrides.Set(relisten.Key, yearKept ?? new BookOverride());
+ResponseCache.Clear();
+Check("overwrite: an edited year stays", yearAfter == 1965, yearAfter?.ToString());
 
 // Identify picking a result without a cover: the uploaded cover is still the book's, so its kept copy stays
 var keptCover = Path.Combine(overrides.CoverDirectory, "kept-test.png");
@@ -4530,6 +4706,39 @@ Check("chapter editor: Jellyfin failing to save still keeps the edit", svc.EditC
     && Chs(edBook).Contains("Part Two, saved later", StringComparison.Ordinal) && chapters[edFile.Id][1].Name == "Part Two", Chs(edBook));
 await processor.FillChaptersAsync(edBook, default);
 Check("chapter editor: ...and the next scan saves it into Jellyfin", chapters[edFile.Id][1].Name == "Part Two, saved later", chapters[edFile.Id][1].Name);
+// Whole-plugin review before 0.10.0.0: a chapter save landing while a scan puts the edited chapters back (raised on
+// another thread as the scan reads Jellyfin's chapters) waits for it, and Jellyfin keeps the new save. Found, the scan
+// wrote the chapters it had read before the save over it.
+var scanSaveList = svc.GetChapters(edBook, out _).Select(c => Ce(c.FileIndex, c.StartTicks / (double)Min(1), c.Title == "Part Two, saved later" ? "Part Two, during a scan" : c.Title)).ToList();
+Task<string?>? scanEdit = null;
+onChapterRead = () => { scanEdit = Task.Run(() => svc.EditChapters(edBook, scanSaveList)); scanEdit.Wait(300); };
+await processor.FillChaptersAsync(edBook, default);
+var scanEditError = await scanEdit!;
+Check("chapter editor: a save during a scan's put-back is what Jellyfin keeps", scanEditError is null && chapters[edFile.Id][1].Name == "Part Two, during a scan",
+    $"{scanEditError} {chapters[edFile.Id][1].Name}");
+
+// Whole-plugin review before 0.10.0.0: a side-car corrected after DogEar imported its chapters (its folder changed) is
+// read again; Jellyfin's own chapters still win. Found, the imported chapters counted as the file's own, and the
+// corrected side-car was never read.
+var carDir = Directory.CreateTempSubdirectory("abp-sidecar").FullName;
+var carFile = new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(carDir, "car.m4b"), Name = "Car", RunTimeTicks = Min(60) };
+var carBook = new Book { Key = "sidecar-test", Id = carFile.Id, LibraryId = libId, Representative = carFile, Files = new BaseItem[] { carFile }, Title = "Car" };
+File.WriteAllText(Path.Combine(carDir, "car.chapters.txt"), "00:00:00 One\n00:10:00 Two\n");
+await processor.FillChaptersAsync(carBook, default);
+var carFirst = string.Join(",", chapters.TryGetValue(carFile.Id, out var carRead) ? carRead.Select(c => c.Name) : Array.Empty<string>());
+File.WriteAllText(Path.Combine(carDir, "car.chapters.txt"), "00:00:00 One\n00:12:00 Two, corrected\n00:30:00 Three\n");
+Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(1));
+await processor.FillChaptersAsync(carBook, default);
+var carCorrected = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+chapters[carFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Own 1" }, new ChapterInfo { StartPositionTicks = Min(5), Name = "Own 2" } };
+Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(2));
+await processor.FillChaptersAsync(carBook, default);
+var carOwn = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+chapters.Remove(carFile.Id);
+Directory.Delete(carDir, true);
+Check("side-car: corrected after its import, it is read again; the file's own chapters still win",
+    (carFirst, carCorrected, carOwn) == ("One,Two", "One,Two, corrected,Three", "Own 1,Own 2"), $"{carFirst} | {carCorrected} | {carOwn}");
+
 // A chapter save landing while another is built on the record as it was (another admin's, or a convert's migration moving
 // the chapters to the new files: dogear-chapter-save-races): the later save is refused and writes nothing, so the one
 // that landed is kept, in the record and in Jellyfin. It used to be replaced by the later list whole.
@@ -4660,6 +4869,39 @@ var numberRenamed = index.FindByAnyId(numberFile.Id)!;
 Check("edit: a number edited in the folder's series follows a rename of the series folder",
     (numberRenamed.Series, numberRenamed.SeriesIndex, numberKept.Series) == ("Renamed Num Series", 3.5m, null), $"{numberRenamed.Series} {numberRenamed.SeriesIndex} {numberKept.Series}");
 allItems.Remove(numberFile);
+index.Invalidate();
+
+// Whole-plugin review before 0.10.0.0: an author folder named "Last, First" is one author, also on Jellyfin's item after
+// an edit that didn't change it; an author typed with commas is several. Found, the folder's name was split in two.
+var commaFile = Ab($"{Root}/Weir, Andy/Project Hail Mary/Project Hail Mary.m4b", 30, mixed: false, name: "Project Hail Mary");
+allItems.Add(commaFile);
+index.Invalidate();
+var commaBook = index.FindByAnyId(commaFile.Id)!;
+string AuthorsOf(BaseItem item) => string.Join("|", peopleOf.GetValueOrDefault(item.Id, new()).Where(p => p.Type == Jellyfin.Data.Enums.PersonKind.Author).Select(p => p.Name));
+await svc.EditAsync(commaBook, new EditRequest { Title = commaBook.Title, Author = commaBook.Author, Overview = "Only this changed" }, default);
+var commaKept = AuthorsOf(commaFile);
+await svc.EditAsync(index.FindByAnyId(commaFile.Id)!, new EditRequest { Title = commaBook.Title, Author = "Douglas Preston, Lincoln Child" }, default);
+var commaTyped = AuthorsOf(commaFile);
+allItems.Remove(commaFile);
+index.Invalidate();
+Check("edit: a \"Last, First\" author folder stays one author; an author typed with commas is several",
+    (commaKept, commaTyped) == ("Weir, Andy", "Douglas Preston|Lincoln Child"), $"{commaKept} / {commaTyped}");
+
+// Whole-plugin review before 0.10.0.0: a number the folders give, emptied by an edit, stays empty, in the folder's
+// series and in a series of the edit's own. Found, the folder's number came back at the next build.
+var unnumberedFile = Ab($"{Root}/Num Author/Num Series/3 - Unnumbered/Unnumbered.m4b", 30, mixed: false, name: "Unnumbered");
+allItems.Add(unnumberedFile);
+index.Invalidate();
+var unnumberedBook = index.FindByAnyId(unnumberedFile.Id)!;
+var unnumberedBefore = unnumberedBook.SeriesIndex;
+await svc.EditAsync(unnumberedBook, new EditRequest { Title = unnumberedBook.Title, Author = unnumberedBook.Author, Series = unnumberedBook.Series, SeriesIndex = null }, default);
+var unnumberedShows = index.FindByAnyId(unnumberedFile.Id)!;
+await svc.EditAsync(unnumberedShows, new EditRequest { Title = unnumberedBook.Title, Author = unnumberedBook.Author, Series = "Own Series", SeriesIndex = null }, default);
+var unnumberedOwn = index.FindByAnyId(unnumberedFile.Id)!;
+Check("edit: a number the folders give, emptied, stays empty (in the folder's series and in one of the edit's own)",
+    (unnumberedBefore, unnumberedShows.Series, unnumberedShows.SeriesIndex, unnumberedOwn.Series, unnumberedOwn.SeriesIndex) == (3m, "Num Series", null, "Own Series", null),
+    $"{unnumberedBefore} {unnumberedShows.Series} {unnumberedShows.SeriesIndex} {unnumberedOwn.Series} {unnumberedOwn.SeriesIndex}");
+allItems.Remove(unnumberedFile);
 index.Invalidate();
 
 // A series from the item's metadata (no series folder) that the edit clears stays cleared after a refresh brings it back
@@ -4994,7 +5236,7 @@ List<BaseItem> SlowItems(InternalItemsQuery q) => q.ParentId != libId ? new List
 var slowLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
     "GetVirtualFolders" when failVirtualFolders => throw new IOException("a library's options file can't be read"),
-    "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
+    "GetVirtualFolders" => ListRead(),
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => SlowItems(q),
     "FindByPath" => slowBooks.Select(b => b.Folder).FirstOrDefault(f => f.Path == (string)a![0]!),
     "GetItemById" when a!.Length == 1 && a[0] is Guid g => slowBooks.SelectMany(b => b.Parts.Cast<BaseItem>().Prepend(b.Folder)).FirstOrDefault(i => i.Id == g),
@@ -5125,8 +5367,14 @@ var diagPlayback = new PlaybackController(svc, users, new Lines<PlaybackControll
         }
     }
 };
-diagPlayback.Diagnostics(new DiagnosticsRequest { Reason = "r", UserAgent = "ua", Events = new[] { "e1" } });
-Check("diagnostics: the device's name, client and version can't start log lines", logLines.Count == 1 && logLines[0].Split('\n').Length == 3, string.Join(" | ", logLines));
+const string Entry = "[2026-12-09 12:00:00.000 +00:00] [ERR] forged";
+diagPlayback.Diagnostics(new DiagnosticsRequest { Reason = "r", UserAgent = Entry, Events = new[] { Entry, "e2" } });
+Check("diagnostics: the device's name, client and version can't start log lines", logLines.Count == 1 && logLines[0].Split('\n').Length == 4, string.Join(" | ", logLines));
+// Whole-plugin review before 0.10.0.0: the user agent's and each event's own lines start with a mark, so none can read
+// as an entry of the server's own. Found, each began with the device's text.
+Check("diagnostics: the user agent and the events can't start log lines", logLines.Count == 1 && logLines[0].Split('\n').Skip(1).All(l => l.StartsWith("  | ", StringComparison.Ordinal)), string.Join(" | ", logLines));
+Check("log text: format characters past U+FFFF (tag characters, a surrogate pair) blanked too, both halves", LogText.Clean("a\U000E0041b", 100) == "a  b", LogText.Clean("a\U000E0041b", 100));
+Check("log text: Unicode's format characters blanked too (a right-to-left override can't turn a line's text round)", LogText.Clean("ok \u202Erorre\u2066x\u200B", 100) == "ok  rorre x ", LogText.Clean("ok \u202Erorre\u2066x\u200B", 100));
 Check("log text: Unicode's line and paragraph separators blanked too, and NEL", LogText.Clean("Pixel\u2028[ERR] a\u2029b\u0085c", 100) == "Pixel [ERR] a b c",
     LogText.Clean("Pixel\u2028[ERR] a\u2029b\u0085c", 100)!.Replace("\u2028", "<LS>").Replace("\u2029", "<PS>"));
 await diagPlayback.Play(cutBook.Id, null, null, sessionId: "s-diag");
@@ -6405,6 +6653,16 @@ index.Invalidate();
 Check("library list: a failed read after an Invalidate keeps the books listed, takes no exclusion out, and the player's settings answer 503",
     listedBefore > 0 && listedDuring == listedBefore && listUserConfig.LatestItemsExcludes.Contains(libId) && listRecordSaved is null && Code(listClientDuring) == 503,
     $"{listedBefore} {listedDuring} {string.Join(",", listUserConfig.LatestItemsExcludes)} {listRecordSaved?.Length} {Code(listClientDuring)}");
+
+// Whole-plugin review before 0.10.0.0: a settings save (Invalidate) while the list is being read: the list read from
+// the settings before it isn't kept for the next minute. Found, it was, and the next read used it.
+var racyIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+onListRead = racyIndex.Invalidate;
+racyIndex.IsManagedPath($"{Root}/Someone/Book/b.m4b");
+listReads = 0;
+racyIndex.IsManagedPath($"{Root}/Someone/Book/b.m4b");
+racyIndex.Dispose();
+Check("library list: one read across an Invalidate isn't kept: the next read reads it again", listReads == 1, listReads.ToString());
 
 // The user's libraries can't be read: a book, a book list and a series' missing books answer 503, not 404 or empty.
 var listBook = index.GetBooks().First(b => svc.CanAccess(b, user) && !string.IsNullOrEmpty(b.Series));

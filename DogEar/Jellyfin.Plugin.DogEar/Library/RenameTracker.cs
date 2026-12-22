@@ -181,7 +181,7 @@ public sealed class RenameTracker : IHostedService
     /// Jellyfin's own watched state for the old item is gone too; give the new item the same state so native
     /// screens and other apps agree. Only fills in a blank state, never overwrites newer listening.
     /// </summary>
-    private void PushToJellyfin(Guid userId, BaseItem file, TrackedPosition pos) => WatchSync.Push(_users, _userData, _logger, userId, file, pos);
+    private void PushToJellyfin(Guid userId, BaseItem file, TrackedPosition pos) => WatchSync.Push(_users, _userData, _books.LiveItem, _logger, userId, file, pos);
 
     private int MoveBookmarks(HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
     {

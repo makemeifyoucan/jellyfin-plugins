@@ -44,11 +44,12 @@
         hub.item = hub.element = hub.position = function () { return null; };
         hub.fileLength = function () { return 0; };
         hub.rate = function () { return 1; };
-        hub.seek = hub.setRate = hub.setGain = hub.watch = function () {};
+        hub.seek = hub.setRate = hub.setGain = hub.watch = hub.picked = function () {};
         hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = function () { return false; };
         hub.contextState = function () { return 'none'; };
-        hub.lastStop = hub.plays = function () { return 0; };
-        hub.playIds = function () { return []; };
+        hub.lastStop = hub.picks = hub.starts = function () { return 0; };
+        hub.picksSince = function () { return []; };
+        hub.stoppedFor = function () { return ''; };
     }
 
     function jellyfin(part) {
@@ -574,6 +575,10 @@
         }
     }
 
+    function repeatOf(pm) {
+        return pm && typeof pm.getRepeatMode === 'function' ? pm.getRepeatMode() : '';
+    }
+
     var MEDIA_ERRORS = { 1: 'aborted', 2: 'network', 3: 'decode', 4: 'source not supported' };
 
     // The player's audio element. Its events are caught at the document (media events don't bubble, but capture sees
@@ -831,11 +836,11 @@
     // Whether a start playBook asked for is still on its way: while the server works out where it starts (20 s at
     // most), then until its first file plays, as long as player.js says the change is under way (changing). A start in
     // the file playing (a bookmark, a place in it) is on its way for as long as the change is: the old stream plays on
-    // meanwhile, until Jellyfin has the server's answer for the new one. A Stop since (Jellyfin's too: player.js tells)
-    // has ended it.
+    // meanwhile, until Jellyfin has the server's answer for the new one. Anything else asked for since has ended it
+    // (overtakenBy).
     function planPending() {
         var p = state.planned;
-        if (!p.over && hub.lastStop() <= p.at
+        if (!p.over && !overtakenBy(p)
             && (p.file ? (p.same || playingId() !== p.file) && changing() : notYet(p.at + PLAN_MS))) {
             return true;
         }
@@ -870,6 +875,7 @@
             p.over = true;
             p.dropped = performance.now();
             p.droppedAt = Date.now();
+            p.watch = null; // nor sent again (startTimedOut): over what follows the book, with no Stop at its end
         }
     }
 
@@ -889,18 +895,41 @@
         }
     }
 
-    // Whether playbackManager was asked for a play naming the start's file beside the start's own, since DogEar sent
-    // it (hub.plays and hub.playIds, against the count before it: the plan's sent, startLocally). The start's own play
-    // is the first counted after that: as it is asked, or later in a SyncPlay group (its request runs jellyfin-web's
-    // play once the group's queue comes back: syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js
-    // line 233, at 12.4). A play of something else doesn't count: the dropped start may still land after it.
+    // What was asked of playbackManager since the start's own play was about to be (planned.sent): how many naming the
+    // start's file (ofFile), how many the listener surely asked for since (since), and whether the first naming the file is
+    // among those (own: 1 or 0). The first naming it is the start's own play: as it is asked, or later in a SyncPlay group
+    // (its request runs jellyfin-web's play once the group's queue comes back: syncPlay/ui/players/NoActivePlayer.js lines
+    // 46 and 64, core/QueueCore.js line 233, at 12.4).
+    function picksOver(p) {
+        var picks = hub.picksSince(p.sent || 0); // none counted before the page's first start
+        var ofFile = function (pick) {
+            return !!pick.ids && pick.ids.some(function (id) { return normId(id) === p.file; });
+        };
+        // Those the listener surely asked for since: not a play or move that came in a SyncPlay group (see picked in
+        // player.js: it may be an earlier start's), a Stop always.
+        var since = picks.filter(function (pick) { return !pick.ids || !pick.group; });
+        return { ofFile: picks.filter(ofFile).length, since: since.length, own: since.some(ofFile) ? 1 : 0 };
+    }
+
+    // Whether another play naming the start's file was asked since its own. A play of something else doesn't count: the
+    // dropped start may still land after it.
     function playedSince(p) {
-        for (var n = (p.sent || 0) + 2; n <= hub.plays(); n++) {
-            if (hub.playIds(n).map(normId).indexOf(p.file) >= 0) {
-                return true;
-            }
-        }
-        return false;
+        return picksOver(p).ofFile > 1;
+    }
+
+    // Whether the listener asked for anything since the start (a Stop, a play, a pick in Jellyfin's queue, or, once the
+    // server has answered, a Next or Previous that goes somewhere: hookPlayer), Jellyfin's own controls and pages
+    // included: the start is over then, neither played nor sent again. Limit: in a SyncPlay group only a Stop ends it.
+    function overtakenBy(p) {
+        var picks = picksOver(p);
+        return picks.since > picks.own;
+    }
+
+    // The start's own play is about to be asked (or the server asked where it starts): what is asked from now on counts.
+    function countPicks(p) {
+        hub.watch(); // from the page's first start on
+        p.sent = hub.picks();
+        p.starts = hub.starts();
     }
 
     // Whether jellyfin-web is changing items, as player.js tells (hub.changing: from playbackManager.play until it
@@ -1457,6 +1486,7 @@
             return;
         }
         state.endHandledFor = d.Book.Id;
+        var asked = Date.now(), planned = state.planned;
         dropPlan(d.Book.Id); // a start into the book on its way (a Next just before this one) mustn't play it again
         // Nor the next book while another book's start is on its way: it would replace that start.
         var next = queued || otherStart() ? null : autoNext(d);
@@ -1471,7 +1501,9 @@
                 endAgain(d);
             }
         }).then(function () {
-            if (next) {
+            // Not after a Stop (Jellyfin's bar, the notification) or another start asked for meanwhile: the next book
+            // would undo it.
+            if (next && hub.lastStop() <= asked && state.planned === planned) {
                 // otherStart. Told only when its start was sent (playBook): a failed one has told why.
                 return playBook(next.Id, { auto: true }).then(function (sent) { return sent && toast('Now playing: ' + next.Title); });
             }
@@ -1495,7 +1527,7 @@
     // repeat one plays the file again), or null. Read only at the moments it matters (upNextFree, creditsEnd).
     function queuedAfterBook() {
         var pm = localPlayer();
-        var repeat = pm && typeof pm.getRepeatMode === 'function' ? pm.getRepeatMode() : '';
+        var repeat = repeatOf(pm);
         return queueOf(pm).then(function (q) {
             if (!q || repeat === 'RepeatOne') {
                 return null;
@@ -1839,10 +1871,10 @@
         hub.wake('play pressed');
         var pressedAt = Date.now();
         // Overtaken before the server has answered: by a newer start, by DogEar's Stop or the book's end (dropPlan), or
-        // by a Stop from Jellyfin's own controls or a remote (player.js tells when playbackManager was last asked to
-        // stop).
+        // by anything asked of Jellyfin meanwhile (overtakenBy).
+        countPicks(planned);
         var overtaken = function () {
-            return state.planned !== planned || planned.dropped || hub.lastStop() > pressedAt;
+            return state.planned !== planned || planned.dropped || overtakenBy(planned);
         };
         diag('play', { book: bookId, local: !!pm, q: q, online: navigator.onLine, connection: connectionOpen() });
         var send = function () { return api.post('Books/' + bookId + '/Play', q, undefined, true); };
@@ -1904,10 +1936,16 @@
                 return viaServer(start.send).catch(function () {});
             }
         });
-        return start.detail.then(function (d) {
+        // Details that failed to load: the book's own already loaded stand in (a start within it), else none.
+        return start.detail.then(null, function () {
+            return state.detail && normId(state.detail.Book.Id) === planned.book ? state.detail : null;
+        }).then(function (d) {
             if (overtaken() || planned.failed) {
                 return false; // a newer start was asked for meanwhile (the place and the sleep timer are its own), a Stop,
                 // or the start's play failed (what plays is still the last book's: look shows it again)
+            }
+            if (!d) {
+                return true; // sent all the same: the book is shown once it plays (look)
             }
             // A speed picked since this start was asked (setRate, with no file yet), or whose save the server hadn't
             // answered by then, may not be in these details: it stays.
@@ -1946,10 +1984,9 @@
         var files = (plan.ItemIds || []).map(normId);
         var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
         // Its new queue resets the repeat mode too (`playqueuemanager.js:42` at 12.4, setPlaylist): read now, put back below.
-        var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode(), setBefore = repeatSet;
+        var repeat = repeatOf(pm), setBefore = repeatSet;
         try {
-            hub.watch(); // from the page's first start on
-            planned.sent = hub.plays(); // the plays asked before this one, for stopDropped
+            countPicks(planned);
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
             var played = Promise.resolve(r).then(function () { return true; }, function (e) {
                 playFailed(e);
@@ -2115,9 +2152,9 @@
     // ---- watching the start until it plays: sent again once, or reported
 
     // A start playBook asked for is watched (its record's watch, state.planned.watch) from its plan until the player
-    // has told how it went (onStarted), a minute at most: {plan, retry, ids (the book's files), file (the one it starts
-    // in), at, until, loaded, told, started}. One the listener stopped or paused meanwhile isn't watched, nor one a newer
-    // start replaced (the newer start has a record of its own).
+    // has told how it went (onStarted), a minute at most: {plan, retry, file (the one it starts in),
+    // until, loaded, told, started}. One the listener stopped, paused or left for something else meanwhile
+    // (overtakenBy) isn't watched, nor one a newer start replaced (the newer start has a record of its own).
     var START_MS = 8000, START_WATCH_MS = 60000;
     var addedTold = false; // the player's reason for adding itself (hub.added) has been reported
 
@@ -2146,21 +2183,16 @@
             diag('DogEar added its player', hub.added);
             sendDiagnostics('DogEar added its player: ' + hub.added);
         }
-        var w = state.planned.watch = { plan: plan, retry: retry, ids: plan.ItemIds.map(normId), file: normId(plan.ItemIds[plan.StartIndex || 0]), at: Date.now(), until: Date.now() + START_WATCH_MS, loaded: false, told: false, started: false };
+        var w = state.planned.watch = { plan: plan, retry: retry, file: normId(plan.ItemIds[plan.StartIndex || 0]), until: Date.now() + START_WATCH_MS, loaded: false, told: false, started: false };
         setTimeout(function () { startTimedOut(w); }, START_MS);
-    }
-
-    function playingOneOf(ids) {
-        var id = playingId();
-        return !!id && (ids || []).some(function (x) { return normId(x) === id; });
     }
 
     function startTimedOut(w) {
         if (state.planned.watch !== w || w.told) {
             return;
         }
-        if (hub.lastStop() > w.at) {
-            state.planned.watch = null; // stopped since (Jellyfin's Stop too: the player keeps the start from playing after it)
+        if (overtakenBy(state.planned)) {
+            state.planned.watch = null; // stopped, or something else picked since: not sent over it
             return;
         }
         if (!playingHere()) {
@@ -2170,7 +2202,10 @@
             state.planned.watch = null;
             return;
         }
-        if (playingOneOf(w.ids)) {
+        // Only a stream of the start's own file asked for since is it arriving: not the old play (of the same file, of the
+        // file it moves from, or of the next, played on into). A start that played on past its own file has been told as
+        // it began to play (w.told).
+        if (playingId() === w.file && hub.starts() > state.planned.starts) {
             if (!w.loaded) {
                 w.loaded = true; // there, its start not settled yet: the player tells how it goes
                 setTimeout(function () { startTimedOut(w); }, START_MS);
@@ -2184,9 +2219,9 @@
             state.planned.watch = null; // there, then gone before it started: stopped, not sent again
             return;
         }
-        var underWay = hub.changing() - Date.now();
+        var underWay = hub.changing() - Date.now(); // until jellyfin-web gives up at the latest
         if (underWay > 0) {
-            setTimeout(function () { startTimedOut(w); }, underWay); // until jellyfin-web gives up at the latest
+            setTimeout(function () { startTimedOut(w); }, underWay);
             return;
         }
         diag('not started', { ms: Date.now() - w.plan.pressedAt, retry: w.retry.tried });
@@ -2211,7 +2246,7 @@
     // change of the file still playing while this start waits for the server.
     function onStarted(info) {
         var w = state.planned.watch, id = info && normId(info.itemId);
-        if (!w || id !== w.file || !(info.asked >= w.at) || Date.now() > w.until) {
+        if (!w || id !== w.file || !(info.start > state.planned.starts) || Date.now() > w.until) {
             return;
         }
         var ms = Date.now() - w.plan.pressedAt;
@@ -3056,6 +3091,14 @@
             pm[name] = function () {
                 prevPress = false;
                 var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
+                var pass = function () {
+                    // While the server answers a start of DogEar's, a Next or Previous doesn't overtake it: the start plays.
+                    var answering = planPending() && !state.planned.file;
+                    if (!answering) {
+                        tellMove(pm, args[0], function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; }, next && normId(hub.stoppedFor()));
+                    }
+                    return orig.apply(pm, args);
+                };
                 if (audioEl() || remoteOn() || planPending()) {
                     if (chapterNavActive()) {
                         return move();
@@ -3070,14 +3113,38 @@
                         }
                         var at = currentChapter().Index, to = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
                         return inQueueOrder(pm, next, to).then(function (ours) {
-                            return !ours ? orig.apply(pm, args) : next ? nextChapter() : goChapter(to);
+                            return !ours ? pass() : next ? nextChapter() : goChapter(to);
                         });
                     }
                 }
-                return orig.apply(pm, args);
+                return pass();
             };
         });
         hookQueuePick(pm);
+    }
+
+    // A move in Jellyfin's queue passed on to jellyfin-web is told to the player as a pick (hub.picked) when it goes to an
+    // item (to: the queue's entry it goes to, or none, as jellyfin-web decides: `playbackmanager.js` 12.4 lines 3097, 3216,
+    // 3241), here and not on a device controlled from here. stoppedFor: for a Next, the item the change past its stop goes
+    // to (hub.stoppedFor): a Next to it is jellyfin-web's own, going on at an item's end.
+    function tellMove(pm, player, to, stoppedFor) {
+        if (!state.planned.at || !isHere(player || currentPlayer(pm))) {
+            return; // no start of DogEar's to overtake, or another device's move
+        }
+        queueOf(pm).then(function (q) {
+            var entry = q && to(q);
+            // With a queue that can't be read, a move is taken to go somewhere, and a Next with a change past its stop to
+            // be jellyfin-web's own.
+            if (q ? entry && normId(entry.Id) !== stoppedFor : !stoppedFor) {
+                hub.picked(entry ? [entry.Id] : []);
+            }
+        });
+    }
+
+    // The queue's entry jellyfin-web's Next goes to (playqueuemanager.js 12.4 lines 236-270, getNextItemInfo).
+    function nextInQueue(q, repeat) {
+        var at = repeat === 'RepeatOne' ? q.at : q.at + 1;
+        return q.list[repeat === 'RepeatAll' && at >= q.list.length ? 0 : at];
     }
 
     // A file of the paused book picked in Now Playing's queue (`playbackmanager.js` setCurrentPlaylistItem, 12.4 line
@@ -3102,15 +3169,20 @@
         };
         pm.setCurrentPlaylistItem = function (playlistItemId, player) {
             var args = arguments;
-            if (!ours(player)) {
+            var picked = function (q) { return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0]; };
+            var pass = function () {
+                tellMove(pm, player, picked);
                 return orig.apply(pm, args);
+            };
+            if (!ours(player)) {
+                return pass();
             }
             return queueOf(pm).then(function (q) {
-                var entry = q && q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0];
+                var entry = q && picked(q);
                 // ours read again once the queue is in: another plugin's getPlaylist may take its time
                 var file = q && q.at >= 0 && entry && ours(player) ? fileIndexOf(normId(entry.Id)) : -1;
                 if (file < 0) {
-                    return orig.apply(pm, args);
+                    return pass();
                 }
                 seekBook(fileStart(file));
             });
@@ -4267,6 +4339,7 @@
                     top.onShow();
                 }
                 window.scrollTo(0, top.scroll || 0);
+                remeasure(top.el);
             }
         } else {
             document.documentElement.classList.remove('abp-cover');
@@ -4274,6 +4347,15 @@
                 window.scrollTo(0, nativeScroll);
             }
         }
+    }
+
+    // A page shown again: what was measured while it was hidden (a row's arrows, drawn or resized then; the overview's
+    // Show more) read no layout, and is measured now.
+    function remeasure(el) {
+        el.querySelectorAll('.abp-scrollbuttons').forEach(function (box) {
+            measureIfUnmeasured(box.parentNode);
+        });
+        checkOverview(el);
     }
 
     // Opens a page, or brings up the open one of the same kind and argument.
@@ -4705,7 +4787,18 @@
         return !!document.querySelector('.dialogContainer:not(.abp-ui)');
     }
 
+    // Escape in a field typed in leaves the field: closing would lose the typing (a second Escape closes).
+    function typedIn(t) {
+        return !!t && t.tagName !== 'SELECT' && !t.isContentEditable && spaceTypes(t) && t.value !== t.defaultValue && !!t.closest('.abp-ui');
+    }
+
     document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && typedIn(e.target)) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.target.blur();
+            return;
+        }
         if (e.key === 'Escape' && closeTop()) {
             e.preventDefault(); // Jellyfin's TV layout would go back as well
             e.stopPropagation();
@@ -5351,13 +5444,20 @@
         }
         Object.keys(shelves).forEach(function (key) {
             var shelf = shelves[key];
-            if (shelf && shelf.__abpUnmeasured && shelf.isConnected && isShown(shelf)) {
-                updateScrollButtons(shelf);
-                // After it: a row that shows by its classes and still has no width (hidden some other way, by a
-                // theme's CSS say) would mark itself again there, and be read at each DOM change and each second.
-                shelf.__abpUnmeasured = false;
+            if (shelf && shelf.isConnected && isShown(shelf)) {
+                measureIfUnmeasured(shelf);
             }
         });
+    }
+
+    // A row drawn or resized while it didn't show (updateScrollButtons marked it), measured now. The mark is cleared
+    // after: a row that shows by its classes and still has no width (hidden some other way, by a theme's CSS say)
+    // would mark itself again there, and be read at each DOM change and each second.
+    function measureIfUnmeasured(section) {
+        if (section.__abpUnmeasured) {
+            updateScrollButtons(section);
+            section.__abpUnmeasured = false;
+        }
     }
 
     // A new book of a series the user is listening to, not in the library (Audible's cover and title, its place in the
@@ -6516,8 +6616,7 @@
                 '</div>' +
             '</div>';
         if (mobile) {
-            // Jellyfin's page fills the space under the header; the layout's percentages depend on that height.
-            s.el.style.height = 'calc(100dvh - ' + Math.max(0, Math.round(s.el.getBoundingClientRect().top + window.scrollY)) + 'px)';
+            fillBelowHeader(s.el);
         }
         wireSlider(s);
         s.bookId = b.Id;
@@ -6721,7 +6820,7 @@
         list.innerHTML = chapterRowsHtml(d);
         var again = at != null && list.querySelector('[data-chapter="' + at + '"]');
         if (again) {
-            again.focus();
+            again.focus({ preventScroll: true }); // the list stays where the listener scrolled it
         }
     }
 
@@ -7084,7 +7183,7 @@
             '<div class="abp-edit-cover">' +
                 '<div class="abp-edit-image">' + coverInner(imageUrl(book, 300)) + '</div>' +
                 '<div class="abp-edit-cover-fields">' +
-                    '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/jpeg,image/png,image/gif,image/webp" hidden></label>' +
+                    '<label class="raised emby-button abp-upload focusable" tabindex="0">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/jpeg,image/png,image/gif,image/webp" hidden></label>' +
                     inputField('coverUrl', 'Cover image URL', '', ' type="url" placeholder="https://"', 'Or upload one. Leave empty to keep the current cover.') +
                     '<div class="fieldDescription abp-cover-note"></div>' +
                 '</div>' +
@@ -7114,13 +7213,23 @@
             form.addEventListener('submit', function (ev) {
                 ev.preventDefault();
                 var list = function (v) { return v.split(',').map(function (x) { return x.trim(); }).filter(Boolean); };
-                var num = function (v) { var n = parseFloat(v); return isNaN(n) ? null : n; };
+                // A number as typed ("2,5" too), empty for none; anything else is refused, not saved as part of it or none.
+                var number = function (name, whole) {
+                    var v = f(name).value.trim().replace(',', '.');
+                    return !v ? null : (whole ? /^\d+$/ : /^\d+(\.\d+)?$/).test(v) ? Number(v) : NaN;
+                };
+                var seriesIndex = number('SeriesIndex'), year = number('Year', true);
+                if (isNaN(seriesIndex) || isNaN(year)) {
+                    toast(isNaN(seriesIndex) ? 'The book number must be a number, like 2 or 2.5' : 'The year must be a number, like 2019');
+                    f(isNaN(seriesIndex) ? 'SeriesIndex' : 'Year').focus();
+                    return;
+                }
                 var body = {
                     Title: f('Title').value.trim() || null,
                     Author: f('Author').value.trim() || null,
                     Series: f('Series').value.trim(),
-                    SeriesIndex: num(f('SeriesIndex').value),
-                    Year: f('Year').value.trim() ? parseInt(f('Year').value, 10) || null : null,
+                    SeriesIndex: seriesIndex,
+                    Year: year || null,
                     Publisher: f('Publisher').value.trim() || null,
                     Narrators: list(f('Narrators').value),
                     Genres: list(f('Genres').value),
@@ -7204,7 +7313,8 @@
                     return;
                 }
                 results.innerHTML = '<h2 class="sectionTitle">Results</h2><div class="itemsContainer vertical-list">' + list.map(function (r, i) {
-                    return '<div class="listItem listItem-border abp-result" data-result="' + i + '">' +
+                    // Buttons, as Jellyfin's own list rows: a TV remote reaches only what can take focus (focusManager.js:47-54 at 12.4).
+                    return '<button type="button" class="listItem listItem-button listItem-border abp-result" data-result="' + i + '">' +
                         '<div class="listItemImage listItemImage-large">' + (r.CoverUrl ? '<img class="abp-img" alt="" loading="lazy" src="' + esc(r.CoverUrl) + '">' : '') + '</div>' +
                         '<div class="listItemBody three-line">' +
                             '<div class="listItemBodyText">' + esc(r.Title) + (r.Subtitle ? ': ' + esc(r.Subtitle) : '') + '</div>' +
@@ -7212,7 +7322,7 @@
                                 (r.Narrators.length ? ' · narrated by ' + esc(r.Narrators.join(', ')) : '') + '</div>' +
                             '<div class="listItemBodyText secondary">' + esc(r.Source) + (r.Series ? ' · ' + esc(r.Series) + (r.SeriesIndex != null ? ' #' + esc(r.SeriesIndex) : '') : '') +
                                 (r.DurationMinutes ? ' · ' + human(r.DurationMinutes * 60 * TICKS) : '') + ' · match ' + Math.round(r.Score * 100) + '%</div>' +
-                        '</div></div>';
+                        '</div></button>';
                 }).join('') + '</div>';
             }, function () {
                 if (mine === searches) {
@@ -7486,6 +7596,10 @@
     }
 
     function routeItemId(hash) {
+        // Jellyfin's Search names the library it was opened from (parentId: SearchButton.tsx 14-27 at 12.4): its own page.
+        if (/^#\/search\b/.test(hash)) {
+            return null;
+        }
         var details = /^#\/details\?(?:.*&)?id=([0-9a-fA-F-]{32,36})/i.exec(hash);
         if (details) {
             return normId(details[1]);
@@ -7626,6 +7740,14 @@
         root.classList.toggle('abp-text-scaled', Math.abs(text - 1) > 0.01);
     }
 
+    // Jellyfin's page fills the space under the header; the phone layout's percentages depend on that height. vh first:
+    // an engine with no dvh (old TVs; jellyfin-web 12.4 supports Chrome 27 on) ignores the second.
+    function fillBelowHeader(el) {
+        var top = Math.max(0, Math.round(el.getBoundingClientRect().top + window.scrollY)) + 'px';
+        el.style.height = 'calc(100vh - ' + top + ')';
+        el.style.height = 'calc(100dvh - ' + top + ')';
+    }
+
     function addStyle(id, css) {
         if (document.getElementById(id)) {
             return;
@@ -7636,10 +7758,27 @@
         document.head.appendChild(s);
     }
 
-    // Jellyfin's own Continue Listening row lists individual chapter files; ours replaces it.
+    // Jellyfin's own Continue Listening row lists individual chapter files; ours replaces it. Its section has no class
+    // of its own (homesections.js at 12.4 names sections by their place), only its row's data-monitor
+    // (sections/resume.ts:18): an engine with no :has() (old TVs, Chrome before 105) hides it by script (hideNativeRows).
+    var NATIVE_ROWS = '.itemsContainer[data-monitor="audioplayback,markplayed"]', rowsByScript = false;
     function nativeRowsCss() {
         if (cfg.HideNativeContinueListening) {
-            addStyle('abp-native-rows-css', '.homeSectionsContainer > .verticalSection:has(.itemsContainer[data-monitor="audioplayback,markplayed"]){display:none !important}');
+            addStyle('abp-native-rows-css', '.homeSectionsContainer > .verticalSection:has(' + NATIVE_ROWS + '){display:none !important}');
+            rowsByScript = !(window.CSS && CSS.supports && CSS.supports('selector(:has(a))'));
+        }
+    }
+
+    function hideNativeRows() {
+        if (!rowsByScript || !isHome()) {
+            return;
+        }
+        var rows = document.querySelectorAll('.homeSectionsContainer > .verticalSection ' + NATIVE_ROWS);
+        for (var i = 0; i < rows.length; i++) {
+            var section = rows[i].closest('.verticalSection');
+            if (section && section.style.display !== 'none') {
+                section.style.setProperty('display', 'none', 'important');
+            }
         }
     }
 
@@ -7960,7 +8099,9 @@
         // A remote's OK (Enter) on a focused chapter or bookmark row presses it, as it does a button.
         document.addEventListener('keydown', function (e) {
             var t = e.target;
-            if ((e.key === 'Enter' || e.keyCode === 13) && t && t.classList && t.classList.contains('abp-row') && t.classList.contains('focusable')) {
+            // And on Upload cover (a label: its file input can't take focus, focusManager.js:51 at 12.4).
+            if ((e.key === 'Enter' || e.keyCode === 13) && t && t.classList && t.classList.contains('focusable')
+                && (t.classList.contains('abp-row') || t.classList.contains('abp-upload'))) {
                 e.preventDefault();
                 t.click();
             }
@@ -8007,6 +8148,7 @@
         if (safely('home rows', shelfMisplaced)) {
             safely('home rows', placeShelf);
         }
+        safely('home rows', hideNativeRows);
         if (cfg) {
             safely('favorites', watchFavorites);
             safely('book buttons', detailButtons);
