@@ -1,0 +1,163 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Xml;
+using MediaBrowser.Common.Configuration;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Backups;
+
+/// <summary>
+/// The files a copy of the settings takes: Jellyfin's settings and its tasks' times, each library's folders and options,
+/// and each plugin's settings file. Named by where they are: "config/", "root/default/" and "plugins/configurations/",
+/// as in a data folder laid out as Jellyfin does by default, wherever this server keeps them.
+/// </summary>
+/// <remarks>
+/// Not taken: the plugins' own folders beside their settings files (their data, of any size), and the database.
+/// </remarks>
+public static class SettingsFiles
+{
+    /// <summary>A larger file isn't settings (a plugin keeping data in its settings file): it is left out, and named.</summary>
+    public const long MaxSize = 5 * 1024 * 1024;
+
+    public const string ConfigPrefix = "config/";
+    public const string TasksPrefix = "config/ScheduledTasks/";
+    public const string LibrariesPrefix = "root/default/";
+    public const string PluginsPrefix = "plugins/configurations/";
+
+    /// <summary>A file being written as it is read is read again after this.</summary>
+    private static readonly TimeSpan Again = TimeSpan.FromMilliseconds(200);
+
+    private static readonly JsonDocumentOptions Json = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+
+    /// <summary>Every settings file with what is in it, by path, and those left out.</summary>
+    public static async Task<(List<(string Path, byte[] Bytes)> Files, List<SettingsBackupLeftOut> LeftOut)> ReadAsync(IApplicationPaths paths, CancellationToken cancellationToken)
+    {
+        var files = new List<(string Path, byte[] Bytes)>();
+        var leftOut = new List<SettingsBackupLeftOut>();
+        foreach (var (name, file) in Find(paths).OrderBy(f => f.Name, StringComparer.Ordinal))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (bytes, why) = await ReadOneAsync(file, cancellationToken).ConfigureAwait(false);
+            if (bytes is not null)
+            {
+                files.Add((name, bytes));
+            }
+            else if (why is not null)
+            {
+                leftOut.Add(new SettingsBackupLeftOut { Path = name, Why = why });
+            }
+        }
+
+        return (files, leftOut);
+    }
+
+    /// <summary>
+    /// The settings files, each with its name in a copy. A folder that can't be listed is thrown: a copy without it would
+    /// look whole.
+    /// </summary>
+    private static IEnumerable<(string Name, string File)> Find(IApplicationPaths paths)
+    {
+        var config = paths.ConfigurationDirectoryPath;
+        foreach (var file in FilesIn(config, ".xml", ".json"))
+        {
+            yield return (ConfigPrefix + Path.GetFileName(file), file);
+        }
+
+        // Each task's triggers, JSON in a file named <task id>.js (12.4's ScheduledTaskWorker.cs:403-425).
+        foreach (var file in FilesIn(Path.Combine(config, "ScheduledTasks"), ".js"))
+        {
+            yield return (TasksPrefix + Path.GetFileName(file), file);
+        }
+
+        // A library is a folder: its options, a .mblink file for each of its media folders and an empty file naming its
+        // type (12.4's ServerApplicationPaths.cs:34-35, LibraryManager.AddVirtualFolder).
+        var libraries = Path.Combine(paths.ProgramDataPath, "root", "default");
+        foreach (var library in Directory.Exists(libraries) ? Directory.GetDirectories(libraries) : Array.Empty<string>())
+        {
+            foreach (var file in FilesIn(library, ".xml", ".mblink", ".collection"))
+            {
+                yield return (LibrariesPrefix + Path.GetFileName(library) + "/" + Path.GetFileName(file), file);
+            }
+        }
+
+        foreach (var file in FilesIn(paths.PluginConfigurationsPath, ".xml"))
+        {
+            yield return (PluginsPrefix + Path.GetFileName(file), file);
+        }
+    }
+
+    private static IEnumerable<string> FilesIn(string folder, params string[] extensions)
+        => Directory.Exists(folder)
+            ? Directory.GetFiles(folder).Where(f => extensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
+            : Array.Empty<string>();
+
+    /// <summary>What is in a file, or why it is left out; neither when it has gone (a library deleted meanwhile).</summary>
+    private static async Task<(byte[]? Bytes, string? Why)> ReadOneAsync(string file, CancellationToken cancellationToken)
+    {
+        for (var last = false; ; last = true)
+        {
+            try
+            {
+                if (new FileInfo(file).Length > MaxSize)
+                {
+                    return (null, SettingsBackupLeftOut.Large);
+                }
+
+                var bytes = await File.ReadAllBytesAsync(file, cancellationToken).ConfigureAwait(false);
+                if (IsWhole(Path.GetExtension(file), bytes))
+                {
+                    return (bytes, null);
+                }
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return (null, null);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // tried once more
+            }
+
+            if (last)
+            {
+                return (null, SettingsBackupLeftOut.Unreadable);
+            }
+
+            // Jellyfin and most plugins write a settings file in place: it is cut short while they do.
+            await Task.Delay(Again, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Whether a file is whole: XML or JSON to its end, by its extension; any other is as it is. Pure, for tests.</summary>
+    public static bool IsWhole(string extension, byte[] bytes)
+    {
+        try
+        {
+            if (string.Equals(extension, ".xml", StringComparison.OrdinalIgnoreCase))
+            {
+                // Without the character check: a control character saved in a setting is a reference XML 1.0 doesn't allow,
+                // and the file is whole all the same (Plugin.LoadSettings reads its own so).
+                using var reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings { CheckCharacters = false, DtdProcessing = DtdProcessing.Ignore, XmlResolver = null });
+                while (reader.Read())
+                {
+                }
+            }
+            else if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase) || string.Equals(extension, ".js", StringComparison.OrdinalIgnoreCase))
+            {
+                // A file saved by an editor can start with a byte order mark, which the parser refuses.
+                var start = bytes.AsSpan().StartsWith("\uFEFF"u8) ? 3 : 0;
+                using var json = JsonDocument.Parse(bytes.AsMemory(start), Json);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is XmlException or JsonException)
+        {
+            return false;
+        }
+    }
+}

@@ -11,6 +11,7 @@ using System.Net;
 using System.Reflection;
 using System.Runtime.Loader;
 using Jellyfin.Plugin.ServerControlInterface;
+using Jellyfin.Plugin.ServerControlInterface.Backups;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
 using Jellyfin.Plugin.ServerControlInterface.Web;
 using MediaBrowser.Common.Configuration;
@@ -187,11 +188,14 @@ static class TwoCopies
         await both.DisposeAsync();
         check("copies: the acting copy's restart service ran (this start in the history, the stop noted)",
             File.Exists(Path.Combine(history, "history.json")) && File.Exists(Path.Combine(history, "stopping.json")), string.Join(",", Directory.Exists(history) ? Directory.GetFiles(history).Select(Path.GetFileName) : Array.Empty<string?>()));
+        var settingsCopies = SettingsBackupService.FolderIn(PathsIn(copiesDir));
+        check("copies: the acting copy's settings backup ran (one copy, as the server stopped)", Directory.Exists(settingsCopies) && Directory.GetFiles(settingsCopies).Length == 1, Files(copiesDir));
 
         // The copy that stands aside alone in a server (its own folders), with maintenance mode on in its file: nothing it
         // does shows, and it writes nothing.
         var asideDir = NewDir();
         StateFile(asideDir, "maintenance.json", "{\"on\":true,\"message\":\"Back soon\",\"mode\":\"now\",\"by\":\"admin\"}");
+        SettingsIn(asideDir); // for the settings backup to copy, did it act
         var before = Files(asideDir);
         var (aside, asideBase) = await Host(Web(), PathsIn(asideDir), manager, [copyB]);
         check("copies: standing aside, the page goes out as Jellyfin's", await http.GetStringAsync(asideBase + "/web/index.html") == Page, null);
@@ -201,7 +205,7 @@ static class TwoCopies
         check("copies: standing aside, its maintenance gate lets requests by", asideGate.StatusCode == HttpStatusCode.NotFound && !asideGate.Headers.Contains("X-Sci-Maintenance"), asideGate.StatusCode.ToString());
         await aside.StopAsync(); // a copy standing aside starts no timer: nothing to wait for
         await aside.DisposeAsync();
-        check("copies: standing aside, its services write nothing (no history, no stop noted, maintenance as it was)", Files(asideDir) == before, Files(asideDir));
+        check("copies: standing aside, its services write nothing (no history, no stop noted, no settings copied, maintenance as it was)", Files(asideDir) == before, Files(asideDir));
 
         // A copy that couldn't tell at start (Jellyfin hadn't given the running copy its instance yet) starts its timers, and
         // stands aside from their first tick once it can tell: no history, no stop noted.
@@ -211,12 +215,14 @@ static class TwoCopies
         var managerD = Manager(() => runningD);
         var linesD = new List<string>();
         var pluginD = NewPlugin(copyD, PathsIn(lateDir), new JellyfinXmlSerializer(), managerD, linesD);
+        SettingsIn(lateDir);
+        var lateBefore = Files(lateDir);
         var (late, _) = await Host(Web(), PathsIn(lateDir), managerD, [copyD]);
         runningD = pluginA; // another copy, known from now on
         await Task.Delay(1300); // past the restart service's first tick
         await late.StopAsync();
         await late.DisposeAsync();
-        check("copies: a copy that learns only after starting that it stands aside writes nothing from then on", Files(lateDir).Length == 0, Files(lateDir));
+        check("copies: a copy that learns only after starting that it stands aside writes nothing from then on", Files(lateDir) == lateBefore, Files(lateDir));
         check("copies: a copy missing from Jellyfin's plugin list names its assembly's version",
             linesD.Count(l => l.Contains("stands aside", StringComparison.Ordinal)) == 1 && linesD.Any(l => l.StartsWith("Warning: Server Control Interface " + pluginD.Version + " stands aside", StringComparison.Ordinal)),
             string.Join(" | ", linesD));
@@ -395,6 +401,9 @@ static class TwoCopies
 
     internal static IApplicationPaths PathsIn(string root) => Fake<IApplicationPaths>.Of((m, _) => m.Name switch
     {
+        "get_ProgramDataPath" => root,
+        "get_DataPath" => Path.Combine(root, "data"),
+        "get_ConfigurationDirectoryPath" => Path.Combine(root, "config"),
         "get_PluginsPath" => Path.Combine(root, "plugins"),
         "get_PluginConfigurationsPath" => Path.Combine(root, "plugins", "configurations"),
         "get_LogDirectoryPath" => Path.Combine(root, "log"),

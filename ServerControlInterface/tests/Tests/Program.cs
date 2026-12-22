@@ -807,6 +807,7 @@ Directory.Delete(atomicDir, true);
 
 await Services.Run(Check);
 await Updates.Run(Check);
+await Backups.Run(Check);
 await IndexPage.Run(Check);
 await MaintenanceGate.Run(Check);
 await TwoCopies.Run(Check);
