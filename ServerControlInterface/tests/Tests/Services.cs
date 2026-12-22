@@ -296,6 +296,12 @@ static class Services
         var overlapped = await Health(askingPaths, NoPlugins, waitsForLog).CheckAsync();
         check("health: the log is read while the storage check runs (a slow drive adds nothing to the log's wait)", logSawStorage && storageSawLog && !overlapped.StorageTimedOut, $"the log saw the storage check begin: {logSawStorage}, the storage check saw the log: {storageSawLog}");
 
+        // A plugin just updated: Jellyfin marks it in memory only, its manifest saying it is active.
+        var updated = new LocalPlugin("/plugins/New_2.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "New", Version = "2.0.0.0", Status = PluginStatus.Active }) { RestartRequired = true };
+        var withUpdate = await Health(TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { updated } : null), NoStorage).CheckAsync(false);
+        check("health: a plugin updated since Jellyfin started waits for a restart",
+            withUpdate.Findings.Any(f => f.Area == "Plugins" && f.Text.StartsWith("New 2.0.0.0 waits for a restart", StringComparison.Ordinal)), string.Join(" | ", withUpdate.Findings.Select(f => f.Text)));
+
         // A day's log rolled over at 100 MB: the errors in its newest part, and in the part before (right after the roll,
         // the errors written just before it).
         var logs = Path.Combine(root, "log");
