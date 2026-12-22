@@ -5067,6 +5067,17 @@ await processor.FillChaptersAsync(carBook, default);
 var carOwn = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
 chapters.Remove(carFile.Id);
 Directory.Delete(carDir, true);
+// A folder with no side-car: a file looked at by an earlier version isn't looked at again after an update (each would ask
+// Audible once more).
+var bareDir = Directory.CreateTempSubdirectory("abp-bare").FullName;
+var bareFile = new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(bareDir, "bare.m4b"), Name = "Bare", RunTimeTicks = Min(60) };
+File.WriteAllText(bareFile.Path, "x");
+var bareConfig = Jellyfin.Plugin.DogEar.Plugin.Config;
+scanState.MarkChaptersChecked(bareFile.Id, string.Join(':', Directory.GetLastWriteTimeUtc(bareDir).Ticks, bareFile.DateModified.Ticks, Min(60), string.Empty, bareConfig.ReadSidecarChapters, bareConfig.UseAudibleChapters));
+var bareReads = chapterReads;
+await processor.FillChaptersAsync(new Book { Key = "bare-test", Id = bareFile.Id, LibraryId = libId, Representative = bareFile, Files = new BaseItem[] { bareFile }, Title = "Bare" }, default);
+Directory.Delete(bareDir, true);
+Check("side-car: a folder without one keeps its stamp: a file looked at before isn't looked at again", chapterReads == bareReads, $"{chapterReads - bareReads}");
 Check("side-car: corrected after its import, it is read again; the file's own chapters still win",
     (carFirst, carCorrected, carOwn) == ("One,Two", "One,Two, corrected,Three", "Own 1,Own 2"), $"{carFirst} | {carCorrected} | {carOwn}");
 
