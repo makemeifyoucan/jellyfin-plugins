@@ -5961,6 +5961,25 @@ index.Invalidate();
 await favRenames.MigrateAsync();
 Check("rename: a favourite carried over once, then taken off, stays off", !watch.IsFavorite(favRenamer, favNewFolder.Id) && userData[(favRenamer.Id, favNewFolder.Id)] is { IsFavorite: false });
 
+// A book back in the library: Jellyfin gives it its favourite back without UserDataSaved, and the next pass reads it. One
+// taken off as that read runs stays off, and one whose book is gone, which the read leaves out, stays known.
+var (favBackFolder, favBackFiles) = FavFolder("Lake of Souls, Back");
+folders.Add(favBackFolder);
+allItems.AddRange(favBackFiles);
+index.Invalidate();
+var favGoneId = Guid.NewGuid();
+SetFavorite(favRenamer, new Folder { Id = favGoneId }, true);
+SetFavorite(favRenamer, favNewFolder, true);
+favoriteIds.AddRange([favBackFolder.Id, favNewFolder.Id]);
+whileItemIds = () => SetFavorite(favRenamer, favNewFolder, false);
+WatchState.FavoritesRetry = TimeSpan.Zero;
+await favRenames.MigrateAsync();
+WatchState.FavoritesRetry = favRetry;
+Check("favourites: a book that came back as one, given back by Jellyfin without an event, shows after the pass", watch.IsFavorite(favRenamer, favBackFolder.Id));
+Check("favourites: one taken off as the pass reads them stays off, and a gone book's stays known",
+    !watch.IsFavorite(favRenamer, favNewFolder.Id) && watch.IsFavorite(favRenamer, favGoneId));
+favoriteIds.Clear();
+
 // ---------- a device's name, client and version in the log: control characters blanked, so they can't start lines that
 // look like the server's own (Jellyfin URL-decodes them from the client's Authorization header)
 const string Forged = "\n[2026-12-09 12:00:00.000 +00:00] [ERR] forged";
