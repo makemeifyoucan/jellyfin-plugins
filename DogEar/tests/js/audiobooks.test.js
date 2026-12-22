@@ -13090,6 +13090,112 @@ run(async () => {
         t.w.close();
     }
     {
+        // ... a skip back of a few seconds too
+        const t = await credBook(28 * 60 - 5);
+        intercept(t, /\/Finished/, go => wait(3000).then(go));
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        await seekTo(t.w, t.a, 28 * 60 - 10);
+        const heard = t.a.volume;
+        await wait(5000);
+        check('a skip back of 10 s then: heard, and no next book over it', heard === 1 && playingItem(t) === CRED && !nextStarted(t.calls), Object.assign({ heard }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // ... or once the next book's play is on its way in Jellyfin: the book plays on from there
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __play: (plan, q) => (q.bookPositionTicks != null ? byPlace(credits)(Object.assign(plan, { ItemIds: [CRED] }), q) : plan) }));
+        t.a = await addAudio(t.w, CRED, 28 * 60 - 5);
+        await wait(300);
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => (/\/book6$/.test(new URL(url).pathname) ? wait(6000).then(() => getJSON(url)) : getJSON(url));
+        await openQueue(t.w);
+        t.pm.hold('precheck');
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        await wait(700);
+        const asked = nextStarted(t.calls);
+        t.doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await wait(500);
+        t.pm.unhold('precheck');
+        while (t.pm.held('precheck')) {
+            t.pm.release('precheck'); // the next book's play, then the chapter's
+        }
+        await wait(6000);
+        const el = t.hub.element();
+        check('a chapter picked once the next book\'s play is sent: it plays, and stays', asked === 1 && playingItem(t) === CRED && !!el && !el.paused, Object.assign({ asked }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // ... not a seek asked before the Next that ended the book, landing after it
+        const t = await credBook(20 * 60);
+        await openQueue(t.w);
+        intercept(t, /\/Finished/, slowly);
+        t.pm.seek(21 * 60 * TICKS);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(4000);
+        check('a seek, then Next into the skipped end credits before it lands: the next book plays', playingItem(t) === A1, atEnd(t));
+        t.w.close();
+    }
+    for (const how of ['Pause', 'sleep timer']) {
+        // ... a Pause holds for the next book: it waits, paused
+        const t = await credBook(28 * 60 - 5);
+        await openQueue(t.w);
+        intercept(t, /\/Finished/, go => wait(3000).then(go));
+        if (how !== 'Pause') {
+            await setSleep(t.doc, '5');
+            await wait(5 * 60000 - 1500);
+        }
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        await wait(how === 'Pause' ? 200 : 1500);
+        if (how === 'Pause') {
+            t.pm.pause();
+        }
+        await wait(5000);
+        const el = t.hub.element();
+        check(`a ${how} while the server is asked for the next book: that book waits, paused`, playingItem(t) === A1 && !!el && el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // ... the credits playing out meanwhile: the sleep timer goes on into the next book
+        const t = await credBook(28 * 60 - 5);
+        await openQueue(t.w);
+        await setSleep(t.doc, '30');
+        intercept(t, /\/Finished/, go => wait(3000).then(go));
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        await playToEnd(t.w, t.a, 30 * 60);
+        await wait(5000);
+        await openQueue(t.w);
+        check('the credits end before the server has answered: the next book plays, with the sleep timer', playingItem(t) === A1 && /^29:/.test(sleepLabelOf(t)), { item: playingItem(t), label: sleepLabelOf(t) });
+        t.w.close();
+    }
+    {
+        // ... the next book refused once: asked for again at the end of the credits, the sleep timer kept
+        const t = await credBook(28 * 60 - 5);
+        let asks = 0;
+        await openQueue(t.w);
+        await setSleep(t.doc, '30');
+        intercept(t, /book6\/Play/, go => (asks++ ? go() : REFUSED()));
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        await wait(3000);
+        const once = asks;
+        await playToEnd(t.w, t.a, 30 * 60);
+        await wait(1500);
+        await openQueue(t.w);
+        check('the next book refused once: the credits play, and it is asked for again at their end', once === 1 && playingItem(t) === A1 && /^29:/.test(sleepLabelOf(t)), { once, asks, item: playingItem(t), label: sleepLabelOf(t) });
+        t.w.close();
+    }
+    {
+        // ... Previous then, in a book Jellyfin's own page started (a file a chapter): that file plays, heard
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, SPLIT_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, SPLIT, { HasEmbeddedChapters: false }) }));
+        await t.pm.play({ items: SPLIT_IDS.map(t.itemFor), startIndex: 1, startPositionTicks: (5 * 60 - 5) * TICKS });
+        await wait(300);
+        intercept(t, /\/Finished/, slowly);
+        await seekTo(t.w, t.hub.element(), 5 * 60 - 0.4);
+        t.pm.previousTrack();
+        await wait(3500);
+        const el = t.hub.element();
+        check('Previous while the server is asked for the next book: that file plays, heard, and no next book', playingItem(t) === SPLIT_IDS[0] && !!el && el.volume === 1, Object.assign({ volume: el && el.volume }, atEnd(t)));
+        t.w.close();
+    }
+    {
         // ... Next then (the lock screen, a headset) does nothing: the credits' own file doesn't play, the next book does
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, SPLIT_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, SPLIT, { HasEmbeddedChapters: false }) }));
         await t.pm.play({ items: SPLIT_IDS.map(t.itemFor), startIndex: 1, startPositionTicks: (5 * 60 - 5) * TICKS });

@@ -77,9 +77,10 @@
         pickedBook: null,      // {id, file, pos}: the stopped book whose place was picked since its stop, and its place before
                                // (stoppedHere, dropPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
-        goingOn: null,         // {book, picks, planned, plan, silent, stopped}: the book that ended here (its details), what had
+        goingOn: null,         // {book, picks, planned, plan, silent, stopped, seeking}: the book that ended here (its details), what had
                                // been asked for by then (hub.picks, planned), the next book's start (its record) once asked
-                               // for, and whether the book plays on meanwhile, unheard, or has stopped (bookEnded, onStopped)
+                               // for, whether the book plays on meanwhile, unheard, or has stopped (bookEnded, onStopped),
+                               // and whether a seek asked for before is still to land (seeking: backFromEnd)
         creditsRest: null,     // {book, at}: the book seen at rest, paused, at its skipped end credits, since when (look): over at a Stop (onStopped)
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
@@ -766,27 +767,40 @@
         return state.goingOn === g && hub.picks() === g.picks && state.planned === g.planned;
     }
 
+    // Whether the next book still comes: not asked for yet (nextStands), or its start neither replaced nor overtaken.
+    function nextComing(g) {
+        return g.plan ? state.planned === g.plan && !overtakenBy(g.plan) : nextStands(g);
+    }
+
     // The next book asked for at a book's end (bookEnded: state.goingOn), as look sees how that went: nothing until its start
     // is over (waiting for the server, on its way, or to be sent again: watchStart). Then the sound is back, and when that
     // book doesn't play (refused, failed, or something else asked for since) after one that had stopped, the sleep timer
-    // kept for it (onStopped) goes, as at any other end. One still at its end credits plays them, as if they weren't
-    // skipped.
+    // kept for it (onStopped) goes, as at any other end. A book still playing plays on, its end credits too, as if picked
+    // (creditsAllowed), and ends again at its end: the next book is asked for again there.
     function settleNext(a) {
         var g = state.goingOn, p = g && g.plan;
         if (!g || (!p && nextStands(g))) {
             return;
         }
-        var stands = !!p && state.planned === p && !overtakenBy(p), came = stands && !!a && playingId() === p.file;
+        var stands = !!p && nextComing(g), came = stands && !!a && playingId() === p.file;
         if (stands && !came && (planPending() || (p.watch && !p.watch.told))) {
             return;
         }
         state.goingOn = null;
         endFade();
-        if (!came && g.stopped) {
-            endAgain(g.book);
+        if (came) {
+            return;
+        }
+        if (g.stopped) {
             clearSleep();
             render();
+        } else if (a && detailIs(g.book.Book.Id) && fileIndexOf(playingId()) >= 0) {
+            var credits = skippedCreditsStart(state.detail);
+            if (atSkippedCredits(credits)) {
+                state.creditsAllowed = { book: g.book.Book.Id, index: chapters().filter(function (c) { return c.BookStartTicks < credits; }).length };
+            }
         }
+        endAgain(g.book);
     }
 
     // A different book (or a file of no book DogEar knows) started (look): the last book's speed and voice boost stay
@@ -1308,14 +1322,24 @@
     }
 
     // A move back into the book while its skipped end credits play unheard (bookEnded): it plays on from there, heard, and
-    // the next book doesn't start over it.
+    // the next book doesn't start over it. Not a seek asked for before the book ended (then a Next into its credits). Once
+    // the next book's play was sent, which jellyfin-web can't take back, the move is a start of its own (startMove).
     function backFromEnd() {
-        var d = state.detail;
-        if (creditsUnheard() && state.goingOn.book.Book.Id === d.Book.Id && bookPos() < endMoments(d).reset) {
+        var d = state.detail, g = state.goingOn;
+        if (!creditsUnheard() || g.book.Book.Id !== d.Book.Id) {
+            return;
+        }
+        if (g.seeking) {
+            g.seeking = false;
+        } else if (bookPos() < endMoments(d).finish) {
             state.goingOn = null;
-            dropPlan();
             endFade();
             endAgain(d);
+            if (g.plan && g.plan.file) {
+                startMove({ bookPositionTicks: bookPos() }, true);
+            } else {
+                dropPlan();
+            }
         }
     }
 
@@ -1384,6 +1408,7 @@
         // before that chapter does), it is only marked finished: the listener wants no next book.
         var goesOn = (bookOver() || waited)
             && bookEnded(queued || state.endedBook !== d.Book.Id || (sleep && sleep.mode === 'chapter'));
+        goesOn = goesOn || (!!state.goingOn && nextComing(state.goingOn)); // its credits played out unheard meanwhile
         state.endedBook = null;
         state.itemId = null;
         seekLandedInPlan = false; // a jump to test once a start plays: none will, here
@@ -1556,7 +1581,7 @@
         // Nor the next book while another book's start is on its way: it would replace that start.
         var next = markOnly || otherStart() ? null : autoNext(d);
         hideUpNext();
-        var going = state.goingOn = next && { book: d, picks: hub.picks(), planned: state.planned, plan: null, silent: false, stopped: false };
+        var going = state.goingOn = next && { book: d, picks: hub.picks(), planned: state.planned, plan: null, silent: false, stopped: false, seeking: hub.seeking() };
         if (!markOnly && state.playing && audioEl() && !planPending()) {
             if (next) {
                 // The credits play on unheard until it starts (the server answers twice first). Not paused: that would pass
@@ -1578,8 +1603,11 @@
             if (!going || !nextStands(going)) {
                 return false; // auto, below: see otherStart
             }
-            var sent = playBook(next.Id, { auto: true });
+            var kept = pauseKept(), sent = playBook(next.Id, { auto: true });
             going.plan = state.planned;
+            if (kept) {
+                state.planned.pause = { held: false }; // paused meanwhile (the listener, the sleep timer): that book waits
+            }
             return sent;
         }).then(function (sent) {
             if (sent) {
@@ -3224,8 +3252,8 @@
     // 3241), here and not on a device controlled from here. stoppedFor: for a Next, the item the change past its stop goes
     // to (hub.stoppedFor): a Next to it is jellyfin-web's own, going on at an item's end.
     function tellMove(pm, player, to, stoppedFor) {
-        if (!state.planned.at || !isHere(player || currentPlayer(pm))) {
-            return; // no start of DogEar's to overtake, or another device's move
+        if (!(state.planned.at || state.goingOn) || !isHere(player || currentPlayer(pm))) {
+            return; // no start of DogEar's to overtake, on its way or to come (bookEnded), or another device's move
         }
         queueOf(pm).then(function (q) {
             var entry = q && to(q);
