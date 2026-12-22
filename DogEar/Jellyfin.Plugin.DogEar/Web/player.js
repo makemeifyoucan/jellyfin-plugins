@@ -1158,12 +1158,10 @@
             });
         }
 
-        // The context fell asleep, or runs again (its 'statechange'); or a spent pair of wakes has had its rest (watchSleep).
+        // The context fell asleep, or runs again (its 'statechange').
         function fellAsleep() {
-            var since = Date.now() - lastWake;
-            if (!elementPlays() || since >= wakeRest) {
-                var fought = wakeTook && sleepWakes >= WAKES_WHILE_PLAYING && since < 2 * wakeRest;
-                freshWakes(fought ? Math.min(60000, wakeRest * 2) : WAKE_REST_MS);
+            if (!elementPlays() || Date.now() - lastWake >= wakeRest) {
+                freshWakes(WAKE_REST_MS);
             }
             watchSleep();
         }
@@ -1174,7 +1172,7 @@
         // wake. After those the next tap tries; and where one of them took (the system took the context again: a call, a
         // notification's sound), so does a fresh pair once the last wake has had its rest (wakeRest), as the page hears
         // nothing when the system is done with it: 10 s, then 20 s, 40 s and each minute, so a long call isn't fought over;
-        // from 10 s again once it has run on well past its rest.
+        // from 10 s again once it is taken only after such a rest.
         function watchSleep() {
             clearTimeout(sleepTimer);
             sleepTimer = null;
@@ -1196,7 +1194,10 @@
                 startAsleep = null;
                 wakeAtTap();
                 if (wakeTook) {
-                    sleepTimer = setTimeout(fellAsleep, lastWake + wakeRest - Date.now());
+                    sleepTimer = setTimeout(function () {
+                        freshWakes(Math.min(60000, wakeRest * 2));
+                        watchSleep();
+                    }, lastWake + wakeRest - Date.now());
                 }
                 return;
             }

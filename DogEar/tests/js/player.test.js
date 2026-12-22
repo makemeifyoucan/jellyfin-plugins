@@ -2145,6 +2145,33 @@ run(async () => {
         done(t, 'sleep taken again');
     }
     {
+        // A long call, the phone's timers 12 s late: the rests grow all the same.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.hub.boost(true, true);
+        t.clock(60000);
+        const ctx = t.audio.contexts[0], now = t.w.Date.now;
+        let late = 0;
+        t.w.Date.now = () => now.call(t.w.Date) + late;
+        await takenAgain(t, ctx, 3, 4000); // both wakes spent, the last one 8 s ago
+        late = 12000;
+        t.clock(6000);
+        await turns();
+        const woken = ctx.state;
+        await takenAgain(t, ctx, 2, 4000);
+        t.audio.sleep(ctx);
+        t.clock(11000);
+        await turns();
+        const resting = ctx.state;
+        t.clock(9000);
+        await turns();
+        check('sleep: taken again and again, its timers late: the second rest is 20 s', woken === 'running' && resting === 'suspended' && ctx.state === 'running', { woken, resting, now: ctx.state });
+        t.w.Date.now = now;
+        done(t, 'sleep taken again late');
+    }
+    {
         // The boost turned on in a context the browser won't run: no unhandled rejection.
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A } });
