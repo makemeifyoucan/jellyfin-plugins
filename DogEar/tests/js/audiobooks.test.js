@@ -12814,6 +12814,20 @@ run(async () => {
         t.w.close();
     }
     {
+        // A file before the last chapter with no length yet doesn't matter to where the book ends.
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, multi, { Book: Object.assign({}, multi.Book, { DurationTicks: 10 * MIN }),
+            Files: multi.Files.map((f, i) => Object.assign({}, f, i ? { BookStartTicks: (i - 1) * 5 * MIN } : { RuntimeTicks: 0 })),
+            Chapters: multi.Chapters.map((c, i) => Object.assign({}, c, i ? { BookStartTicks: (i - 1) * 5 * MIN } : { DurationTicks: 0 })) }) });
+        await addAudio(t.w, B1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-mark="2"]').click(); // Part 3
+        await wait(1000);
+        check('listened up to the last chapter, an earlier file with no length yet: the whole book, stopped', posted(t.calls, 'Audiobooks/Books/book2/Finished').length === 1
+            && !t.hub.item(), { item: playingItem(t) });
+        t.w.close();
+    }
+    {
         const t = await setup('#/home');
         await addAudio(t.w, A1, 2 * 60);
         await wait(1300);
@@ -12968,20 +12982,20 @@ run(async () => {
         const t = await credBook(28 * 60 - 5);
         intercept(t, /\/(Finished|Play)\b/, slowly);
         await seekTo(t.w, t.a, 28 * 60 - 0.3);
-        const quiet = t.a.paused;
+        const quiet = t.a.volume === 0 && !t.a.paused;
         await wait(5000);
         const el = t.hub.element();
-        check('skipped end credits with a next book: paused while the server is asked', quiet, { quiet });
-        check('...and the next book then plays', playingItem(t) === A1 && !!el && !el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
+        check('skipped end credits with a next book: they play unheard while the server is asked', quiet, { volume: t.a.volume, paused: t.a.paused });
+        check('...and the next book then plays, heard', playingItem(t) === A1 && !!el && !el.paused && el.volume === 1, Object.assign({ paused: el && el.paused }, atEnd(t)));
         t.w.close();
     }
     {
-        // ... and when the server's answer comes at once, before any look at the pause: not taken as the listener's
+        // ... and when the server's answer comes at once
         const t = await credBook(28 * 60 - 5);
         await seekTo(t.w, t.a, 28 * 60 - 0.3);
         await wait(1500);
         const el = t.hub.element();
-        check('...the next book also plays when the server answers at once', playingItem(t) === A1 && !!el && !el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
+        check('...the next book also plays when the server answers at once', playingItem(t) === A1 && !!el && !el.paused && el.volume === 1, Object.assign({ paused: el && el.paused, volume: el && el.volume }, atEnd(t)));
         t.w.close();
     }
     {
@@ -13045,19 +13059,19 @@ run(async () => {
         t.w.close();
     }
     {
-        // ... a chapter picked while the server is asked for the next book plays: the pause is the book's end's own
+        // ... a chapter picked while the server is asked for the next book plays, heard, and keeps the sleep timer
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, SPLIT_ROUTES, { __play: atChapter(SPLIT) }));
         const a = await addAudio(t.w, SPLIT_IDS[1], 5 * 60 - 5);
         await wait(300);
         await openQueue(t.w);
+        await setSleep(t.doc, '30');
         intercept(t, /\/Finished/, go => wait(3000).then(go));
         await seekTo(t.w, a, 5 * 60 - 0.4);
-        const quiet = a.paused;
         t.doc.querySelector('.abp-player [data-chapter="0"]').click();
         await wait(5000);
         const el = t.hub.element();
-        check('a chapter picked while the server is asked for the next book: it plays, not paused, and no next book', quiet && playingItem(t) === SPLIT_IDS[0]
-            && !!el && !el.paused && !nextStarted(t.calls), Object.assign({ quiet, paused: el && el.paused }, atEnd(t)));
+        check('a chapter picked while the server is asked for the next book: it plays, heard, its sleep timer kept, and no next book', playingItem(t) === SPLIT_IDS[0]
+            && !!el && !el.paused && el.volume === 1 && !nextStarted(t.calls) && /^29:/.test(sleepLabelOf(t)), Object.assign({ label: sleepLabelOf(t), volume: el && el.volume, paused: el && el.paused }, atEnd(t)));
         t.w.close();
     }
     {
@@ -13076,14 +13090,25 @@ run(async () => {
         t.w.close();
     }
     {
-        // ... Play then, and the next book refused: the book ends again at once, rather than play its credits out
-        const t = await credBook(28 * 60 - 5);
-        intercept(t, /book6\/Play/, () => slowly(REFUSED));
-        await seekTo(t.w, t.a, 28 * 60 - 0.3);
-        await wait(500);
-        t.pm.unpause();
-        await wait(6000);
-        check('Play while the next book is asked for, and it is refused: the book ends again, and stops', finished(t.calls) === 2 && !t.hub.item(), atEnd(t));
+        // ... that file's own end meanwhile, in a book DogEar started: jellyfin-web goes on to the credits' file, unheard, and
+        // the next book still comes
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, SPLIT, { HasEmbeddedChapters: false }) },
+            Object.assign({}, SPLIT_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, SPLIT, { HasEmbeddedChapters: false }) }),
+            { __play: (plan, q) => (q.chapterIndex != null ? atChapter(SPLIT)(plan, q) : plan) }));
+        await addAudio(t.w, SPLIT_IDS[0], 60);
+        await wait(300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-chapter="1"]').click();
+        await wait(1000);
+        const a = t.hub.element();
+        intercept(t, /\/Finished/, go => wait(3000).then(go));
+        await seekTo(t.w, a, 5 * 60 - 0.4);
+        const from = playingItem(t);
+        await playToEnd(t.w, a, 5 * 60);
+        const el = t.hub.element(), during = { item: playingItem(t), volume: el && el.volume };
+        await wait(5000);
+        check('the last file before the credits ends meanwhile: the credits\' file isn\'t heard, and the next book plays', from === SPLIT_IDS[1] && !during.volume
+            && playingItem(t) === A1 && t.hub.element().volume === 1, Object.assign({ from, during }, atEnd(t)));
         t.w.close();
     }
     {
@@ -13135,7 +13160,7 @@ run(async () => {
         t.w.close();
     }
     {
-        // ... the listener's Pause (after a Play) while the next book's start is on its way holds for a chapter picked
+        // ... the listener's Pause while the next book's start is on its way holds for a chapter picked
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, SPLIT_ROUTES, { __play: atChapter(SPLIT) }));
         const a = await addAudio(t.w, SPLIT_IDS[1], 5 * 60 - 5);
         await wait(300);
@@ -13143,10 +13168,7 @@ run(async () => {
         intercept(t, /book6\/Play/, slowly);
         await seekTo(t.w, a, 5 * 60 - 0.4);
         await wait(300);
-        const button = t.doc.querySelector('.abp-player [data-act="play"]');
-        button.click(); // Play, as the book that ended shows
-        await wait(100);
-        button.click();
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
         await wait(100);
         t.doc.querySelector('.abp-player [data-chapter="0"]').click();
         await wait(3000);
@@ -13154,22 +13176,41 @@ run(async () => {
         check('a Pause while the next book starts, then a chapter picked: it stays paused', playingItem(t) === SPLIT_IDS[0] && !!el && el.paused, { item: playingItem(t), paused: el && el.paused });
         t.w.close();
     }
-    for (const refused of ['Play', 'Play and Finished']) {
-        // the next book refused: the book that ended doesn't stay paused in the player (its reports reopened it), unless
-        // it isn't marked finished: then it ends again at Play
-        const t = await credBook(28 * 60 - 5), ajax = t.w.ApiClient.ajax;
-        intercept(t, refused === 'Play' ? /book6\/Play/ : /book6\/Play|\/Finished/, REFUSED);
+    for (const refused of [/book6\/Play/, /book6\/Play|\/Finished/]) {
+        // the next book refused: the credits are heard, as if they weren't skipped, and the book ends with them
+        const t = await credBook(28 * 60 - 5);
+        intercept(t, refused, REFUSED);
         await seekTo(t.w, t.a, 28 * 60 - 0.3);
         await wait(2000);
-        if (refused === 'Play') {
-            check('the next book refused at skipped end credits: the finished book stops', !t.hub.item() && finished(t.calls) === 1, atEnd(t));
-        } else {
-            t.w.ApiClient.ajax = ajax;
-            const held = !!t.hub.item() && t.a.paused;
-            t.pm.unpause();
-            await wait(2000);
-            check('...refused, and not marked finished: it stays, and Play ends it again', held && playingItem(t) === A1, Object.assign({ held }, atEnd(t)));
-        }
+        const on = playingItem(t) === CRED && !t.a.paused && t.a.volume === 1;
+        await playToEnd(t.w, t.a, 30 * 60);
+        await wait(1000);
+        check(`the next book refused at skipped end credits (${refused.source}): they are heard, and the book stops at its end`, on && !t.hub.item(), Object.assign({ on }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // ... a Stop then, and the book played again: heard
+        const t = await credBook(28 * 60 - 5);
+        intercept(t, /\/Finished/, go => wait(8000).then(go));
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        t.pm.stop();
+        await wait(300);
+        const a = await addAudio(t.w, CRED, 60);
+        await wait(500);
+        check('a Stop while the credits play unheard, then the book again: heard', playingItem(t) === CRED && a.volume === 1, { item: playingItem(t), volume: a.volume });
+        t.w.close();
+    }
+    {
+        // ... a timer kept for the next book doesn't pass to another one started instead
+        const t = await credBook(30 * 60 - 20, { SkipCredits: false });
+        await openQueue(t.w);
+        await setSleep(t.doc, '30');
+        intercept(t, /\/Finished/, go => wait(5000).then(go));
+        await playToEnd(t.w, t.a, 30 * 60);
+        await addAudio(t.w, B1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        check('a timer kept for the next book, and another book started instead: no timer', playingItem(t) === B1 && sleepLabelOf(t) === '', { item: playingItem(t), label: sleepLabelOf(t) });
         t.w.close();
     }
     {
