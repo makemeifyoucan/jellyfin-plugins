@@ -160,8 +160,11 @@ public sealed class RestartService : IHostedService, IDisposable
                 if (_stopping)
                 {
                     // Jellyfin stopping meanwhile another way: a Restart now would undo a shutdown, and a Shutdown a
-                    // restart (each sets ShouldRestart, read once the host has stopped: SystemManager.cs:131-138,
-                    // Program.cs:267).
+                    // restart (each sets ShouldRestart, read once the host has stopped: SystemManager.cs v12.4:131-139,
+                    // Program.cs:267). Only a stop already under way is seen: Jellyfin's own Restart or Shutdown sets
+                    // ShouldRestart and stops the host 100 ms after it is called, so one called up to 100 ms before
+                    // this check isn't: whichever of the two sets ShouldRestart last decides, and the history names this
+                    // asker (the plan's accepted window, sci-shutdown-dialog).
                     return;
                 }
 
