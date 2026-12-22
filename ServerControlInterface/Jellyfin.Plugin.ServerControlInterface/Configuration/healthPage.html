@@ -199,7 +199,7 @@
                     ? table(['Task', 'Failed', 'Error'], tasks.map(function (t) {
                         return [esc(t.Name), esc(when(t.EndUtc)), t.Error ? '<span class="sciError">' + esc(t.Error) + '</span>' : ''];
                     })) + '<div class="fieldDescription">Dashboard › Scheduled Tasks runs them again.</div>'
-                    : '<p class="sciNothing">' + (report.Starting ? 'Not checked: Jellyfin was still starting.' : 'None failed the last time they ran.') + '</p>';
+                    : '<p class="sciNothing">None failed the last time they ran.</p>';
             }
 
             function drawLog() {
@@ -226,8 +226,7 @@
                 var rows = [
                     ['Version', esc(report.ServerVersion || '')],
                     ['Running for', esc(since(report.StartedUtc)) + (report.StartedUtc ? ' <span class="secondaryText">since ' + esc(when(report.StartedUtc)) + '</span>' : '')],
-                    ['ffmpeg', report.FfmpegPath ? esc(report.FfmpegVersion || 'found') + ' <span class="secondaryText sciPath">' + esc(report.FfmpegPath) + '</span>'
-                        : report.Starting ? '<span class="sciNothing">Not checked: Jellyfin was still starting</span>' : '<span class="sciError">Not found</span>'],
+                    ['ffmpeg', report.FfmpegPath ? esc(report.FfmpegVersion || 'found') + ' <span class="secondaryText sciPath">' + esc(report.FfmpegPath) + '</span>' : '<span class="sciError">Not found</span>'],
                     ['Hardware acceleration', esc(hwWords || '')],
                     ['Crashes in 30 days', report.UncleanStarts ? marked(1, esc(String(report.UncleanStarts))) : '<span class="sciNothing">None</span>']
                 ];

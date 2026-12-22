@@ -151,8 +151,7 @@ worst first, each with what to do about it; then the detail:
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 
-Opened while Jellyfin is still starting, it says that the tasks and ffmpeg weren't checked, rather than that they are
-fine or missing. Opened while Jellyfin is changing its plugins, it says the same of them.
+Opened while Jellyfin is changing its plugins, it says that they weren't checked, rather than that they are fine.
 
 **Health alerts.** While Jellyfin runs, the server also checks the quick parts every 5 minutes, from a minute after it
 starts (on a start that takes longer, from the next check): the disks, the library folders, the plugins that failed to

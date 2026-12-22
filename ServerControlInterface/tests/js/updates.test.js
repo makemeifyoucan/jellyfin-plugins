@@ -272,7 +272,9 @@ run(async () => {
         // another update, it goes, and the focus is on Update….
         const other = copy(some);
         other.Plugins.find(p => p.Id === 'b2').Update.Version = '1.3.0.0';
-        const { doc, shown, update, close } = await open(some, some, other);
+        const taken = copy(other);
+        taken.Plugins.find(p => p.Id === 'b2').Installing = true;
+        const { doc, shown, update, close } = await open(some, some, other, taken);
         const button = doc.querySelector('#sciCheck');
         shown.hold = true;
         button.focus();
@@ -288,6 +290,14 @@ run(async () => {
         shown.held();
         await wait(10);
         check('checked again with a form open: another update: it goes, the focus on Update…', !doc.querySelector('[data-updateform]') && doc.activeElement === update('b2'), doc.activeElement.outerHTML.slice(0, 100));
+        // Jellyfin installing it since (another administrator, its own task): a second install would run beside the first.
+        update('b2').click();
+        doc.querySelector('[type="submit"]').focus();
+        button.click();
+        shown.held();
+        await wait(10);
+        check('checked again with a form open: Jellyfin installs it meanwhile: the form goes, the focus not lost', !doc.querySelector('[data-updateform]') && update('b2').disabled &&
+            doc.activeElement === doc.querySelector('#sciResult'), doc.activeElement.outerHTML.slice(0, 100));
         doc.activeElement.blur();
         button.focus();
         button.click();

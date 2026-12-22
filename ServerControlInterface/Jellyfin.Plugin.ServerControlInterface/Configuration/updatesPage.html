@@ -266,16 +266,18 @@
                 drawPlugins();
             }
 
-            // The new report drawn. A form open stays, with the focus in it, when that update is still what the plugin has.
-            // Otherwise it closes, and the focus goes to that plugin's Update…, if it has one.
+            // The new report drawn. A form open stays, with the focus in it, when that update is still what the plugin has
+            // and Jellyfin isn't installing one. Otherwise it closes, and the focus goes to that plugin's Update…, or above
+            // the list when it can't be pressed.
             function redraw(r) {
                 var was = opened && plugin(opened), on = document.activeElement && document.activeElement.closest('[data-updateform] button');
                 report = r;
                 var now = was && plugin(was.Id);
-                if (!now || JSON.stringify(now.Update) !== JSON.stringify(was.Update)) { opened = null; }
+                if (!now || now.Installing || JSON.stringify(now.Update) !== JSON.stringify(was.Update)) { opened = null; }
                 draw();
-                var next = was && on && q('sciPlugins').querySelector(!opened ? '[data-update="' + was.Id + '"]' : on.hasAttribute('data-keep') ? '[data-keep]' : '[type="submit"]');
-                if (next) { next.focus({ preventScroll: true }); }
+                if (!was || !on) { return; }
+                var next = q('sciPlugins').querySelector(!opened ? '[data-update="' + was.Id + '"]' : on.hasAttribute('data-keep') ? '[data-keep]' : '[type="submit"]');
+                (next && !next.disabled ? next : q('sciResult')).focus({ preventScroll: true });
             }
 
             function check() {

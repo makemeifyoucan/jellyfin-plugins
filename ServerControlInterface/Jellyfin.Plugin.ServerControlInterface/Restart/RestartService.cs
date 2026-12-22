@@ -9,6 +9,7 @@ using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -338,11 +339,7 @@ public sealed class RestartService : IHostedService, IDisposable
     {
         ReadyUtc = DateTime.UtcNow;
         var stop = History.TakeStopping();
-        // A restart's stop from long before this start isn't taken for this start's: most likely the plugin was turned off
-        // by that restart, and Jellyfin ran without it since (one the computer slept through is told so too). A shutdown can
-        // be as old: the server was off.
-        var older = stop is { Kind: "restart" } && StartedUtc - stop.AtUtc > RestartHistory.LongestRestart;
-        if (older || (stop is null && !History.Existed))
+        if (stop is { PluginOff: true } || (stop is null && !History.Existed))
         {
             // The plugin's first start on this server, or since it was turned on again: nothing of its own to compare with.
             History.Add(new RestartEntry { StartedUtc = StartedUtc, ReadyUtc = ReadyUtc.Value, Kind = "first" });
@@ -400,6 +397,10 @@ public sealed class RestartService : IHostedService, IDisposable
 
             record.AtUtc = DateTime.UtcNow;
             record.Kind = _host.ShouldRestart ? "restart" : "shutdown";
+            // Jellyfin marks it at once, and stops running it at this stop (12.4's PluginManager.cs:340-350, :564-574). An
+            // update leaves another copy on.
+            var copies = Plugin.Installed(_plugins)?.Where(p => p.Id == Plugin.PluginGuid).ToList();
+            record.PluginOff = copies is { Count: > 0 } && copies.TrueForAll(p => p.Manifest.Status is PluginStatus.Disabled or PluginStatus.Deleted);
             History.WriteStopping(record);
         }
         catch (Exception ex)

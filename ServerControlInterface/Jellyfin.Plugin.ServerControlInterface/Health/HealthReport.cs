@@ -37,9 +37,6 @@ public sealed class HealthReport
     /// <summary>Gets or sets when the newest log entry read was written, or null when none was.</summary>
     public DateTime? LogNewestUtc { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether Jellyfin was still starting: its tasks and ffmpeg weren't there to check.</summary>
-    public bool Starting { get; set; }
-
     public string? FfmpegPath { get; set; }
 
     public string? FfmpegVersion { get; set; }

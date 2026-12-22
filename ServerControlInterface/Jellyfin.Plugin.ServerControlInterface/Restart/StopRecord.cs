@@ -15,4 +15,10 @@ public sealed class StopRecord
 
     /// <summary>Gets or sets how it was asked for: "now", "idle", "countdown", "at", or null.</summary>
     public string? How { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the plugin had been turned off or removed: Jellyfin then runs without it
+    /// after this stop, and a start that has it again isn't this stop's.
+    /// </summary>
+    public bool PluginOff { get; set; }
 }

@@ -133,7 +133,8 @@ public sealed class HealthService : IHostedService, IDisposable
 
         // Jellyfin starts its hosted services, this one's timer among them, before it adds its scheduled tasks and finds
         // ffmpeg (Jellyfin.Server/Program.cs:235 and 253, ApplicationHost.cs:424-438): a check before then would say
-        // ffmpeg is missing and leave the tasks out.
+        // ffmpeg is missing and leave the tasks out. (The page can't ask before then: Jellyfin answers 503 itself, 12.4's
+        // ServerStartupMessageMiddleware.cs:38-46.)
         if (!_host.CoreStartupHasCompleted || Interlocked.Exchange(ref _watching, 1) == 1)
         {
             return;
@@ -247,11 +248,7 @@ public sealed class HealthService : IHostedService, IDisposable
             yield return new Finding { Level = Level.Warning, Area = "Tasks", Key = $"task:{t.Name}:{t.EndUtc.Ticks}", Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." };
         }
 
-        if (r.Starting)
-        {
-            yield return new Finding { Level = Level.Warning, Area = "Restarts", Text = "Jellyfin is still starting: its tasks and ffmpeg weren't checked. Check again in a moment." };
-        }
-        else if (string.IsNullOrEmpty(r.FfmpegPath))
+        if (string.IsNullOrEmpty(r.FfmpegPath))
         {
             yield return new Finding { Level = Level.Error, Area = "Transcoding", Key = "ffmpeg", Text = "ffmpeg wasn't found: videos that need converting won't play, and no thumbnails are made." };
         }
@@ -315,7 +312,6 @@ public sealed class HealthService : IHostedService, IDisposable
         var report = new HealthReport
         {
             CheckedUtc = now,
-            Starting = !_host.CoreStartupHasCompleted, // see WatchAsync
             FfmpegPath = _encoder.EncoderPath,
             FfmpegVersion = _encoder.EncoderVersion?.ToString(),
             HardwareAcceleration = HardwareAcceleration(),
@@ -381,14 +377,7 @@ public sealed class HealthService : IHostedService, IDisposable
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
         // With the alerts off, nothing is kept to send at once when they are turned on again. Turned off and on within
         // one tick (WatchAsync clears them too), the last check's are still sent until the next.
-        if (!Plugin.Config.HealthAlerts)
-        {
-            _alerts = null;
-        }
-        else if (!report.Starting)
-        {
-            _alerts = Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null);
-        }
+        _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null) : null;
 
         return report;
     }

@@ -336,13 +336,6 @@ static class Services
         var overlapped = await Health(askingPaths, NoPlugins, waitsForLog).CheckAsync();
         check("health: the log is read while the storage check runs (a slow drive adds nothing to the log's wait)", logSawStorage && storageSawLog && !overlapped.StorageTimedOut, $"the log saw the storage check begin: {logSawStorage}, the storage check saw the log: {storageSawLog}");
 
-        // Asked while Jellyfin starts: its tasks and ffmpeg aren't there yet, which is no finding, and no alert.
-        var early = Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage, started: false);
-        var earlyFound = (await early.CheckAsync(false)).Findings;
-        check("health: a look while Jellyfin starts says so, not that ffmpeg wasn't found, and sets no alert",
-            earlyFound.Any(f => f.Text.StartsWith("Jellyfin is still starting", StringComparison.Ordinal)) && earlyFound.All(f => f.Area != "Transcoding") && early.Alerts is null,
-            string.Join(" | ", earlyFound.Select(f => f.Text)) + $" / alerts: {early.Alerts?.Count.ToString(CultureInfo.InvariantCulture) ?? "none"}");
-
         // A plugin just updated: Jellyfin marks it in memory only, its manifest saying it is active.
         var updated = new LocalPlugin("/plugins/New_2.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "New", Version = "2.0.0.0", Status = PluginStatus.Active }) { RestartRequired = true };
         var withUpdate = await Health(TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { updated } : null), NoStorage).CheckAsync(false);
@@ -909,12 +902,31 @@ static class Services
         var noted = string.Join(",", starting.History.Entries.Select(e => e.Kind));
         check("restart: two checks at once as the server becomes ready note the start once, a restart", noted == "restart", noted);
 
-        // Turned off by a restart three days ago, on again now: that stop isn't this start's.
-        var back = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
-        back.History.WriteStopping(new StopRecord { AtUtc = DateTime.UtcNow.AddDays(-3), Kind = "restart", By = "admin", How = "now" });
-        Private(back, "OnTick")();
-        var last = back.History.Entries[^1];
-        check("restart: a restart's stop left from days before (the plugin was off since) isn't taken for this start's", last is { Kind: "first", StoppedUtc: null, By: null }, $"{last.Kind} {last.StoppedUtc} by {last.By}");
+        // What the next start says of a stop with the plugin's copies left as they are here, then a long time later.
+        RestartEntry After(params (string Version, PluginStatus Status)[] copies)
+        {
+            var paths = TwoCopies.PathsIn(root);
+            var ours = copies.Select(c => new LocalPlugin("/plugins/SCI_" + c.Version, true, new PluginManifest { Id = Plugin.PluginGuid, Name = "SCI", Version = c.Version, Status = c.Status })).ToList();
+            Private(Restart(paths, Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? ours : null), true), "OnStopping")();
+            var next = Restart(paths, NoPlugins, true);
+            var stop = next.History.TakeStopping()!;
+            stop.AtUtc = DateTime.UtcNow.AddDays(-3);
+            next.History.WriteStopping(stop);
+            Private(next, "OnTick")();
+            return next.History.Entries[^1];
+        }
+
+        var off = After(("1.0.0.0", PluginStatus.Disabled));
+        check("restart: the stop that turned the plugin off, or removed it, isn't taken for the start that has it again",
+            off is { Kind: "first", StoppedUtc: null } && After(("2.0.0.0", PluginStatus.Disabled), ("1.0.0.0", PluginStatus.Deleted)) is { Kind: "first", StoppedUtc: null }, $"{off.Kind} {off.StoppedUtc}");
+        var slow = After(("1.0.0.0", PluginStatus.Active));
+        check("restart: a stop with the plugin on is this start's, however long ago (the computer slept, a backup was restored); an update too",
+            slow is { Kind: "shutdown", StoppedUtc: not null } && After(("1.0.0.0", PluginStatus.Superseded), ("2.0.0.0", PluginStatus.Active)) is { Kind: "shutdown", StoppedUtc: not null }, $"{slow.Kind} {slow.StoppedUtc}");
+        var asked = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
+        asked.History.WriteStopping(new StopRecord { AtUtc = DateTime.UtcNow.AddHours(-1), Kind = "restart", By = "admin", How = "now" });
+        Private(asked, "OnTick")();
+        var last = asked.History.Entries[^1];
+        check("restart: one that took an hour is still a restart, with who asked", last is { Kind: "restart", StoppedUtc: not null, By: "admin", How: "now" }, $"{last.Kind} {last.StoppedUtc} by {last.By}");
     }
 
     // Maintenance mode past its end time, then turned on again with no end time, while its check runs over and over: right

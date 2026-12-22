@@ -188,14 +188,6 @@ run(async () => {
         close();
     }
     {
-        // Jellyfin still starting: its tasks and ffmpeg weren't there to check, which isn't "none failed" or "not found".
-        const { doc, close } = await open(Object.assign({}, fine, { Starting: true, FfmpegPath: null, FfmpegVersion: null, Findings: [{ Level: 1, Text: 'Jellyfin is still starting.' }] }));
-        const tasks = doc.querySelector('#sciTasks').textContent, server = doc.querySelector('#sciServer');
-        check('still starting: the tasks and ffmpeg not checked, rather than none failed and not found', /^Not checked/.test(tasks) && /ffmpegNot checked/.test(server.textContent) &&
-            !server.querySelector('.sciError'), tasks + ' / ' + server.textContent);
-        close();
-    }
-    {
         // A browser takes the focus from a button as it is disabled: back on Check again once it is, unless it went elsewhere.
         const { doc, shown, close } = await open(fine);
         const button = doc.querySelector('#sciCheck');
