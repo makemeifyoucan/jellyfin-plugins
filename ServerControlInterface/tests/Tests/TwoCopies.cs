@@ -609,7 +609,12 @@ sealed class Lines<T> : ILogger<T>
 {
     private readonly List<string> _lines;
 
+    private readonly Action<string>? _seen;
+
     public Lines(List<string> lines) => _lines = lines;
+
+    public Lines(List<string> lines, Action<string> seen)
+        : this(lines) => _seen = seen;
 
     public IDisposable? BeginScope<TState>(TState state)
         where TState : notnull => null;
@@ -622,5 +627,7 @@ sealed class Lines<T> : ILogger<T>
         {
             _lines.Add(logLevel + ": " + formatter(state, exception));
         }
+
+        _seen?.Invoke(formatter(state, exception));
     }
 }

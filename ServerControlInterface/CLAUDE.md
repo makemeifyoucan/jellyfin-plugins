@@ -5,8 +5,8 @@ The repository's `CLAUDE.md` applies in full. This file adds Server Control Inte
 ## Checking it
 
 - Live checks, with the plugin alone: this plugin's README *Build* has the whole run as one command, under the lock, in
-  the right order. `ServerControlInterface/tools/live-shutdown.js` ends the server, so it goes last, and its `--after`
-  part needs the server started again. Both `tools/live-start.js` runs, the second through
+  the right order. `ServerControlInterface/tools/live-shutdown.js` ends the server, so its `--after` part needs the
+  server started again; `live-putback.js`'s does too, as what it asked for is done at the stop. Both `tools/live-start.js` runs, the second through
   `ServerControlInterface/tools/maintenance.js` (maintenance mode on while it runs), are due when sci.js changed.
 - `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed, and
   takes the lock itself.
@@ -25,7 +25,8 @@ old commit lacks or has older (for the C# suite: `tests/js/same-code.js`, `tools
   (an answer the API sends, or a file the plugin stores), which share a file named after the shape's root, so the whole
   shape reads in one place: `Health/HealthReport.cs`, `Restart/ServerSnapshot.cs`, `Sessions/SessionsSnapshot.cs`,
   `Logs/LogPage.cs`, `Updates/UpdatesReport.cs`, `Maintenance/MaintenanceState.cs`,
-  `Backups/SettingsBackupManifest.cs`, `Backups/SettingsBackupsReport.cs`. A type that two shapes hold
+  `Backups/SettingsBackupManifest.cs`, `Backups/SettingsBackupsReport.cs`, `Backups/SettingsBackupChoices.cs`,
+  `Backups/SettingsPutBackRequest.cs`. A type that two shapes hold
   (`MaintenanceLine`, in the server's snapshot and in maintenance mode's answer) has a file of its own.
 - `Web/sci.js` opens with a map of its sections and the dialog's sub-sections: keep it in step with the headers.
 - The browser functions sci.js wraps are in its *wraps* section, each wrapped once, and the other sections add

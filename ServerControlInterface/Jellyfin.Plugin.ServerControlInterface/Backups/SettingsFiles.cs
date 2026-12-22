@@ -28,6 +28,12 @@ public static class SettingsFiles
     public const string LibrariesPrefix = "root/default/";
     public const string PluginsPrefix = "plugins/configurations/";
 
+    /// <summary>
+    /// How a settings file's XML is read. Without the character check: a control character saved in a setting is a reference
+    /// XML 1.0 doesn't allow, and the file is whole all the same (Plugin.LoadSettings reads its own so).
+    /// </summary>
+    public static readonly XmlReaderSettings Xml = new() { CheckCharacters = false, DtdProcessing = DtdProcessing.Ignore, XmlResolver = null };
+
     /// <summary>A file being written as it is read is read again after this.</summary>
     private static readonly TimeSpan Again = TimeSpan.FromMilliseconds(200);
 
@@ -76,38 +82,45 @@ public static class SettingsFiles
     }
 
     /// <summary>
+    /// Where the settings files are: each folder with its files' prefix in a copy, how many names follow it, and their
+    /// extensions. One within another comes first.
+    /// </summary>
+    private static (string Prefix, string Folder, int Depth, string[] Extensions)[] Places(IServerApplicationPaths paths) =>
+    [
+        // Each task's triggers, JSON in a file named <task id>.js (12.4's ScheduledTaskWorker.cs:403-425).
+        (TasksPrefix, Path.Combine(paths.ConfigurationDirectoryPath, "ScheduledTasks"), 1, [".js"]),
+        (ConfigPrefix, paths.ConfigurationDirectoryPath, 1, [".xml", ".json"]),
+
+        // A library is a folder: its options, a .mblink file for each of its media folders and an empty file naming its
+        // type (12.4's LibraryManager.AddVirtualFolder).
+        (LibrariesPrefix, paths.DefaultUserViewsPath, 2, [".xml", ".mblink", ".collection"]),
+        (PluginsPrefix, paths.PluginConfigurationsPath, 1, [".xml"])
+    ];
+
+    /// <summary>
     /// The settings files, each with its name in a copy. A folder that can't be listed is thrown: a copy without it would
     /// look whole.
     /// </summary>
     private static IEnumerable<(string Name, string File)> Find(IServerApplicationPaths paths)
+        => Places(paths).SelectMany(place => place.Depth == 1
+            ? FilesIn(place.Folder, place.Extensions).Select(f => (place.Prefix + Path.GetFileName(f), f))
+            : Libraries(paths).SelectMany(l => FilesIn(Path.Combine(place.Folder, l), place.Extensions).Select(f => (place.Prefix + l + "/" + Path.GetFileName(f), f))));
+
+    /// <summary>The libraries, by their folders' names.</summary>
+    public static IEnumerable<string> Libraries(IServerApplicationPaths paths)
+        => Directory.Exists(paths.DefaultUserViewsPath) ? Directory.GetDirectories(paths.DefaultUserViewsPath).Select(d => Path.GetFileName(d)) : Array.Empty<string>();
+
+    /// <summary>Where a copy's file goes on this server. Throws for a name no copy gives a file.</summary>
+    public static string FileOf(IServerApplicationPaths paths, string name)
     {
-        var config = paths.ConfigurationDirectoryPath;
-        foreach (var file in FilesIn(config, ".xml", ".json"))
+        var place = Array.Find(Places(paths), p => name.StartsWith(p.Prefix, StringComparison.Ordinal));
+        var rest = place.Prefix is null ? Array.Empty<string>() : name[place.Prefix.Length..].Split('/');
+        if (place.Prefix is null || rest.Length != place.Depth || rest.Any(r => r is "" or "." or ".." || Path.GetFileName(r) != r))
         {
-            yield return (ConfigPrefix + Path.GetFileName(file), file);
+            throw new ArgumentException("Not a settings file: " + name, nameof(name));
         }
 
-        // Each task's triggers, JSON in a file named <task id>.js (12.4's ScheduledTaskWorker.cs:403-425).
-        foreach (var file in FilesIn(Path.Combine(config, "ScheduledTasks"), ".js"))
-        {
-            yield return (TasksPrefix + Path.GetFileName(file), file);
-        }
-
-        // A library is a folder: its options, a .mblink file for each of its media folders and an empty file naming its
-        // type (12.4's LibraryManager.AddVirtualFolder).
-        var libraries = paths.DefaultUserViewsPath;
-        foreach (var library in Directory.Exists(libraries) ? Directory.GetDirectories(libraries) : Array.Empty<string>())
-        {
-            foreach (var file in FilesIn(library, ".xml", ".mblink", ".collection"))
-            {
-                yield return (LibrariesPrefix + Path.GetFileName(library) + "/" + Path.GetFileName(file), file);
-            }
-        }
-
-        foreach (var file in FilesIn(paths.PluginConfigurationsPath, ".xml"))
-        {
-            yield return (PluginsPrefix + Path.GetFileName(file), file);
-        }
+        return Path.Combine(rest.Prepend(place.Folder).ToArray());
     }
 
     private static IEnumerable<string> FilesIn(string folder, params string[] extensions)
@@ -148,9 +161,7 @@ public static class SettingsFiles
         {
             if (string.Equals(extension, ".xml", StringComparison.OrdinalIgnoreCase))
             {
-                // Without the character check: a control character saved in a setting is a reference XML 1.0 doesn't allow,
-                // and the file is whole all the same (Plugin.LoadSettings reads its own so).
-                using var reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings { CheckCharacters = false, DtdProcessing = DtdProcessing.Ignore, XmlResolver = null });
+                using var reader = XmlReader.Create(new MemoryStream(bytes), Xml);
                 while (reader.Read())
                 {
                 }
@@ -161,7 +172,6 @@ public static class SettingsFiles
                 var start = bytes.AsSpan().StartsWith("\uFEFF"u8) ? 3 : 0;
                 using var json = JsonDocument.Parse(bytes.AsMemory(start), Json);
             }
-
             else if (string.Equals(extension, ".mblink", StringComparison.OrdinalIgnoreCase))
             {
                 return bytes.Length > 0; // the path of a library's folder, made empty and then written
