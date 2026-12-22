@@ -16,8 +16,12 @@ public sealed record ParsedChapter(long StartTicks, string Title);
 /// </summary>
 public static partial class ChapterFileParser
 {
+    // Digits that are parsed are [0-9], with a length limit, never \d: .NET's \d takes any Unicode digit, which
+    // long.Parse and int.Parse with InvariantCulture refuse, and an unbounded run overflows them. A line that would throw
+    // isn't a chapter.
+
     // INDEX 01 mm:ss:ff  (75 frames per second)
-    [GeneratedRegex(@"^\s*INDEX\s+01\s+(?<m>\d+):(?<s>\d{1,2}):(?<f>\d{1,2})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*INDEX\s+01\s+(?<m>[0-9]{1,6}):(?<s>[0-9]{1,2}):(?<f>[0-9]{1,2})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CueIndexRegex();
 
     [GeneratedRegex(@"^\s*TITLE\s+""?(?<t>.*?)""?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -30,13 +34,13 @@ public static partial class ChapterFileParser
     private static partial Regex CueFileRegex();
 
     // 00:00:00.000 Title | 0:00:00 Title | CHAPTER01=00:00:00.000 + CHAPTER01NAME=Title (OGM style)
-    [GeneratedRegex(@"^\s*(?:(?<h>\d{1,3}):)?(?<m>\d{1,2}):(?<s>\d{1,2})(?:[.,](?<ms>\d{1,3}))?\s*[-–—:]?\s*(?<t>.*)$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*(?:(?<h>[0-9]{1,3}):)?(?<m>[0-9]{1,2}):(?<s>[0-9]{1,2})(?:[.,](?<ms>[0-9]{1,3}))?\s*[-–—:]?\s*(?<t>.*)$", RegexOptions.CultureInvariant)]
     private static partial Regex TimestampLineRegex();
 
-    [GeneratedRegex(@"^\s*CHAPTER(?<n>\d+)\s*=\s*(?<h>\d+):(?<m>\d{2}):(?<s>\d{2})(?:[.,](?<ms>\d{1,3}))?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*CHAPTER(?<n>[0-9]{1,6})\s*=\s*(?<h>[0-9]{1,3}):(?<m>[0-9]{2}):(?<s>[0-9]{2})(?:[.,](?<ms>[0-9]{1,3}))?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OgmTimeRegex();
 
-    [GeneratedRegex(@"^\s*CHAPTER(?<n>\d+)NAME\s*=\s*(?<t>.*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*CHAPTER(?<n>[0-9]{1,6})NAME\s*=\s*(?<t>.*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OgmNameRegex();
 
     /// <summary>

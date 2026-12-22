@@ -54,7 +54,7 @@ DogEar turns a Jellyfin **Books** library into a proper audiobook player.
   - Chapters, tags and the cover are kept. Files already in the format are copied, not re-encoded.
   - The bitrates suit speech and never go above the source's: Opus 48 kbps mono or 64 kbps stereo at 48 kHz, MP3 64 or 96 kbps (constant), AAC up to 96 or 128 kbps.
   - The originals stay in a hidden folder until you delete them from the same screen. A book can be changed again once they're deleted.
-  - Everyone's progress, bookmarks, speed and voice boost move to the new files, and so do edited chapters. A file left as it was, already in the format, keeps its edited chapters too.
+  - Everyone's progress, bookmarks, favourites, speed and voice boost move to the new files, and so do edited chapters. A file left as it was, already in the format, keeps its edited chapters too.
   - If the server's ffmpeg has no encoder for the format, the screen says so and nothing changes.
 - **Edit everything (admins):** title, author, series and book number, year, narrators, genres, publisher, ASIN, description and cover (upload a JPEG, PNG, GIF or WebP image, or give a URL). Title, author and series override the folder names. Edited fields are locked, so metadata refreshes keep them.
 - **Watch state.** Mark finished or unplayed, start over, or mark **listened up to here** on any chapter, without playing anything.
@@ -118,7 +118,7 @@ If Jellyfin runs as its own user, give that user the new folder (`chown -R`).
 ## Set up
 
 1. **Library:** open Dashboard › Libraries › (your audiobook library). Its content type must be **Books**. Under the **AudioBook** metadata and image fetchers, tick **DogEar** and move it to the top. Save, then scan.
-2. **Plugin settings** (Dashboard side panel › **DogEar**): pick the Books libraries to use. Set the skip lengths, rewind on resume, the home rows and the metadata sources and region.
+2. **Plugin settings** (Dashboard side panel › **DogEar**): pick the Books libraries to use. Set the skip lengths, rewind on resume, the home rows and the metadata sources and region. A book keeps its match when you switch that match's source off: while the source can't be reached, the book gets no new details or covers, until you pick another match in Identify.
 3. **Recommended:** turn on **Real-time monitoring** in the library's settings. DogEar's settings page shows whether it's on for each audiobook library. It works reliably on a local disk, including Docker bind mounts, and for files copied onto the server over NFS or Samba.
 4. **Optional but recommended:** in Dashboard › Playback › Resume, lower **Minimum audiobook resume** to 1. Jellyfin's own resume (which other apps use) then keeps short listens too.
 5. **Optional:** DogEar hides Jellyfin's own *Continue Listening* row by default, since DogEar's row replaces it (Jellyfin's lists chapter files). If you turn off **Hide Jellyfin's own "Continue Listening" row** in DogEar's settings, each user can hide that row in Settings › Home instead, to avoid a duplicate.
@@ -211,7 +211,7 @@ and uninstalls only the copy that runs.
 - Edits (chapter edits included) and cover copies: `overrides.json` and `covers/` in the same folder.
 - Listening history: `listening.json` in the same folder, per user. It holds the seconds listened per hour and book (kept 400 days), and when books were finished (kept), with how much of a finished book was heard since. It follows renames like progress does.
 - New in your series: `new-in-series.json` in the same folder. For each series someone has started, it holds the places Audible listed and the books found new.
-- `scan-state.json` in the same folder: books no source could match, and files already checked for chapters, so scans don't repeat the work. An unmatched book is searched again after 7 days, at once when you change its title or author, and whenever you run the scheduled task with "overwrite" on. Each run of the scheduled task drops books and files no longer in the library. Delete the file to forget all of it.
+- `scan-state.json` in the same folder: books no source could match, and files already checked for chapters, so scans don't repeat the work. An unmatched book is searched again after 7 days (at the scheduled task's next run, within a day, or after a restart, when a source couldn't be reached), at once when you change its title or author, and whenever you run the scheduled task with "overwrite" on. Each run of the scheduled task drops books and files no longer in the library. Delete the file to forget all of it.
 - `combine-pending.json` in the same folder: progress, bookmarks, favourites and chapter edits waiting to move to a newly combined or converted book, until Jellyfin adds all its new files. That usually takes a few seconds; entries expire after 30 days.
 - The original files of a combined or converted book: `<book folder>/.audiobooks-originals/`, keeping their subfolders. An empty `.ignore` file there makes Jellyfin skip the folder.
 - The library page's folded groups: the browser's local storage.
