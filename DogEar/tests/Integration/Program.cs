@@ -2063,7 +2063,7 @@ if (!OperatingSystem.IsWindows())
     var fake = Path.Combine(fakeDir, "ffmpeg");
     var mode = Path.Combine(fakeDir, "mode");
     // Decodes as ffmpeg does; as the encoder it takes a little, writes a little, then fails or waits.
-    File.WriteAllText(fake, $"""
+    var breakScript = $"""
         #!/bin/sh
         case "$*" in *pipe:0*) ;; *) exec ffmpeg "$@" ;; esac
         for out; do :; done
@@ -2071,7 +2071,8 @@ if (!OperatingSystem.IsWindows())
         if [ "$(cat '{mode}')" = fail ]; then echo 'No space left on device' >&2; exit 1; fi
         echo $$ > '{mode}'
         exec sleep 60
-        """);
+        """;
+    File.WriteAllText(fake, breakScript);
     File.SetUnixFileMode(fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     var fakeEncoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? fake : m.Name == "get_ProbePath" ? "ffprobe" : m.Name == "SupportsEncoder" ? true : Common(m, a));
     using var breakCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, fakeEncoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
@@ -2080,6 +2081,18 @@ if (!OperatingSystem.IsWindows())
     await breakCombiner.StartAsync(breakBook, true, AudioFormat.Aac, default);
     var breakStatus = await Done(breakBook.Id, breakCombiner);
     Check("combine: mixed, the encoder fails part way: its own reason, nothing left", breakStatus is { State: "failed", Message: "ffmpeg failed: No space left on device" } && Untouched(), breakStatus.State + " " + breakStatus.Message);
+    // jellyfin-ffmpeg 7's last progress line, for a file with a cover, is the cover's own time: the percentage stays up.
+    File.WriteAllText(fake, """
+        #!/bin/sh
+        ffmpeg "$@" || exit
+        case "$*" in *-progress*) echo out_time_us=5900000; sleep 0.3; echo out_time_us=40000; sleep 0.3 ;; esac
+        """);
+    var (percentBook, _) = await MixedBook("Mixed percent", new[] { (".m4a", aac), (".mp3", mp3Tone) });
+    await breakCombiner.StartAsync(percentBook, true, AudioFormat.Aac, default);
+    var (percents, percentStatus) = (new List<double>(), breakCombiner.Status(percentBook.Id));
+    for (var w = 0; w < 3000 && percentStatus.State is "queued" or "running" or "verifying"; w++) { percents.Add(percentStatus.Percent); await Task.Delay(10); }
+    Check("combine: the percentage doesn't fall back at the end", percentStatus.State == "done" && percents.Max() > 50 && percents.SequenceEqual(percents.Order()), $"{percentStatus.State} {string.Join(" ", percents.Distinct())}");
+    File.WriteAllText(fake, breakScript);
     File.WriteAllText(mode, "wait");
     await breakCombiner.StartAsync(breakBook, true, AudioFormat.Aac, default);
     var encoderPid = "wait";

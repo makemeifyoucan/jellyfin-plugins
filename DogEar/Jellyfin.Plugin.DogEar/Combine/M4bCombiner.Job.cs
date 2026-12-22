@@ -142,9 +142,10 @@ public sealed partial class M4bCombiner
             var done = before;
             await EncodeAsync(book, o, format, cover, work, seconds =>
             {
+                // Never back: jellyfin-ffmpeg 7's last time, for a file with a cover, is the cover's own (0.04 s).
                 if (total > 0)
                 {
-                    status.Percent = Math.Clamp(Math.Round((done + seconds) / total * 100, 1), 0, 99.9);
+                    status.Percent = Math.Clamp(Math.Round((done + seconds) / total * 100, 1), status.Percent, 99.9);
                 }
             }, ct).ConfigureAwait(false);
             before += o.Seconds;
