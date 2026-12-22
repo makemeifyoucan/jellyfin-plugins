@@ -1799,6 +1799,11 @@ siClock.Now += TimeSpan.FromMinutes(1);
 signIns.Note(AppSession("SM-X200", "10.1.0.2"));
 var tabletSignIn = signIns.Find("10.1.0.2", null);
 Check("0.18.1 app-script-cache sign-ins: behind one address, the device the user agent names; none named, the address itself (one device, whichever it is); another address has none", signIns.Find("10.1.0.2", "Pixel 8") is { Device: "Pixel 8", DeviceId: "Pixel 8-id" } && tabletSignIn is { Device: "an Android device", DeviceId: "android@10.1.0.2", Client: "Jellyfin for Android" } && signIns.Find("10.1.0.2", "Pixel 6")?.DeviceId == "android@10.1.0.2" && signIns.Find("10.1.0.3", "Pixel 8") is null, tabletSignIn?.ToString());
+// Whose word a clean pass from an address is: its one user's, however many phones; nobody's once another user's phone is there.
+var oneUsers = signIns.Find("10.1.0.2", "Pixel 8")?.UserId == signedUser && tabletSignIn?.UserId == signedUser;
+signIns.Note(AppSession("Pixel 8", "10.1.0.4"));
+signIns.Note(AppSession("Pixel 8 of another", "10.1.0.4", by: Guid.NewGuid()));
+Check("said: app-script-cache sign-ins: an address's one user, for each phone there; with another user's phone there, nobody, even for a phone the user agent names", oneUsers && signIns.Find("10.1.0.4", "Pixel 8") is { Device: "Pixel 8", UserId: null } && signIns.Find("10.1.0.4", null) is { UserId: null });
 siClock.Now += AndroidSignIns.Recent - TimeSpan.FromSeconds(30);
 var olderGone = signIns.Find("10.1.0.2", "Pixel 8")?.Device;
 siClock.Now += TimeSpan.FromMinutes(1);
@@ -1877,8 +1882,9 @@ var scSignIns = new AndroidSignIns(scSessionManager, scClock);
 await scSignIns.StartAsync(CancellationToken.None);
 void AppSignIn(string device, string address = "127.0.0.1", bool activity = false, Guid? by = null) => (activity ? scSessionActivity : scSessionStarted)?.Invoke(scSessionManager, new SessionEventArgs { SessionInfo = AppSession(device, address, by: by) });
 var scAdmin = new JfUser("admin", "Provider", "Reset");
+var scListener = new JfUser("listener", "Provider", "Reset"); // signedUser's
 scAdmin.SetPermission(PermissionKind.IsAdministrator, true);
-var scUsers = Fake<IUserManager>.Of((m, a) => m.Name == "GetUserById" && a![0] is Guid id && id == scAdmin.Id ? scAdmin : null);
+var scUsers = Fake<IUserManager>.Of((m, a) => m.Name == "GetUserById" && a![0] is Guid id ? id == scAdmin.Id ? scAdmin : id == signedUser ? scListener : null : null);
 var scServed = new List<string>(); // what reached Jellyfin's own handling, method and URL
 var scArrived = new List<string>(); // and as what: its X-Forwarded-For, then the address it came from
 var (scApp, scBase) = await TestHost(
@@ -2015,6 +2021,9 @@ using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = f
     await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "K", StringComparison.Ordinal));
     var scNobody = S(scRetire, "app-script-cache");
     Check("said: app-script-cache: five clean passes from one user's phones, and one from nobody in particular: still checking", scOneUser is { Mode: FixMode.Checking, Clean: 5 } && scNobody is { Mode: FixMode.Checking, Clean: 5 }, $"{scOneUser.Mode} {scOneUser.Clean} {scNobody.Mode} {scNobody.Clean}");
+    AppSignIn("Pixel 13", "203.0.113.9", by: Guid.NewGuid());
+    await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 13", StringComparison.Ordinal), forwardedFor: "203.0.113.9");
+    Check("said: app-script-cache: a deleted user's phone is nobody's word", S(scRetire, "app-script-cache") is { Mode: FixMode.Checking, Clean: 5 });
     AppSignIn("Pixel 12", "203.0.113.8", by: scAdmin.Id);
     await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 12", StringComparison.Ordinal), forwardedFor: "203.0.113.8");
     var scWatched = S(scRetire, "app-script-cache").Mode == FixMode.Watching && scRetire.Modes(cfg).Watch.Contains("app-script-cache");

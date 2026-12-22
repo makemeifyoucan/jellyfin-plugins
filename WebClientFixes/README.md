@@ -111,11 +111,11 @@ Any signed-in user can post a report by hand, and name any device in the request
 that Jellyfin handled a bug (a clean pass, `fixed`) turn a fix off only when one of the check's came from an
 administrator, or when they came from two different users. Jellyfin takes both the role and the user from the sign-in's
 token (`CustomAuthenticationHandler.cs` 53-64 at v12.4), so a request can't fake them. The bug counts from anyone. With
-reports from one other user alone, the fix's *State* says what is still needed, and the check ends after 30 days with the
-fix on. What the server sees by itself needs nobody to agree, but `app-script-cache`'s clean passes are the word of the user
-signed in at the request's address, since anyone can write that request. This isn't proof against someone with two
-accounts, against one user adding made-up reports to another's real one, or, for `app-script-cache`, against someone
-sharing a network address with another user's phone.
+reports from one other user alone, the fix's *State* says what is still needed, and the check ends after 30 days with
+the fix on. What the server sees by itself needs nobody to agree, but `app-script-cache`'s clean passes are the word of
+the user signed in at the request's address, since anyone can write that request. This isn't proof against someone with
+two accounts, against one user adding made-up reports to another's real one, or, for `app-script-cache`, against someone
+sending requests from another user's network address.
 
 Changes reach a device at its next page load, like a change of switches.
 
@@ -566,12 +566,12 @@ per device (every start of the app steps in), and it records its checks itself. 
 from an address the Android app was signed in from lately, for that sign-in's device and app (`Web/AndroidSignIns.cs`:
 Jellyfin's session events, a session starting and its activity, with its user and the address Jellyfin gave it; kept in
 memory, 7 days, 500 address and device pairs at most); of several devices signed in there, the one the user agent's
-model names, else the address as one "Android device" (an app signs in with the phone's name, often not its model),
-whose clean passes aren't taken when the devices there are several users'. A bug counts from anywhere, for no device.
-The request's own address is worked out as Jellyfin's forwarded headers will give it further on (its options, on a copy
-of the request), so behind a reverse proxy Jellyfin knows it is the client's; with an `X-Forwarded-For` left over (a
-proxy Jellyfin doesn't know, whose address every request through it would share) there is none. After a server restart,
-an app's start counts from its next start (the app signs in just after the script request).
+model names, else the address as one "Android device" (an app signs in with the phone's name, often not its model), but
+no clean pass is taken from an address several users' apps are signed in from. A bug counts from anywhere, for no
+device. The request's own address is worked out as Jellyfin's forwarded headers will give it further on (its options, on
+a copy of the request), so behind a reverse proxy Jellyfin knows it is the client's; with an `X-Forwarded-For` left over
+(a proxy Jellyfin doesn't know, whose address every request through it would share) there is none. After a server
+restart, an app's start counts from its next start (the app signs in just after the script request).
 
 `sessions-hardware` works there alone too (`Web/SessionsHardware.cs`, an MVC action filter, not a startup filter; no
 section in `fixes.js`), which an MVC convention puts on Jellyfin's `SessionController.GetSessions` (`GET /Sessions`)

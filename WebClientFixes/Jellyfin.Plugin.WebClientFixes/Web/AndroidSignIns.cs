@@ -39,7 +39,7 @@ public sealed class AndroidSignIns : IHostedService
         _time = time ?? TimeProvider.System;
     }
 
-    /// <summary>The Android app's sign-in on <paramref name="DeviceId"/> from an address, seen there last at <paramref name="Seen"/> (UTC); <paramref name="UserId"/> is whose it is, null when it stands for several users' devices.</summary>
+    /// <summary>The Android app's sign-in on <paramref name="DeviceId"/> from an address, seen there last at <paramref name="Seen"/> (UTC); <paramref name="UserId"/> is the one user signed in from there, null when there are several (<see cref="Find"/>).</summary>
     public sealed record SignIn(string DeviceId, string Device, string Client, DateTime Seen, Guid? UserId);
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -97,7 +97,8 @@ public sealed class AndroidSignIns : IHostedService
     /// The Android app's sign-in from <paramref name="address"/> within <see cref="Recent"/>, null when none. Of several
     /// devices there (behind one router), the one named <paramref name="model"/> (its user agent's); none named, the
     /// address itself as "an Android device", so one device's starts don't count as several devices' (an app signs in
-    /// with the phone's name, which is often not its model).
+    /// with the phone's name, which is often not its model). Its user is the address's one user: with several there, a
+    /// script request could be anyone's, whatever device its user agent names.
     /// </summary>
     public SignIn? Find(string address, string? model)
     {
@@ -108,17 +109,15 @@ public sealed class AndroidSignIns : IHostedService
             here = _kept.Where(p => p.Key.Address == address && p.Value.Seen >= since).Select(p => p.Value).ToList();
         }
 
-        if (here.Where(s => s.Device == model).MaxBy(s => s.Seen) is { } named)
+        if (here.Count == 0)
         {
-            return named;
+            return null;
         }
 
-        return here.Count switch
-        {
-            0 => null,
-            1 => here[0],
-            _ => new SignIn("android@" + address, "an Android device", here[0].Client, here.Max(s => s.Seen), here.All(s => s.UserId == here[0].UserId) ? here[0].UserId : null)
-        };
+        var user = here.All(s => s.UserId == here[0].UserId) ? here[0].UserId : null;
+        var device = here.Where(s => s.Device == model).MaxBy(s => s.Seen)
+            ?? (here.Count == 1 ? here[0] : new SignIn("android@" + address, "an Android device", here[0].Client, here.Max(s => s.Seen), user));
+        return device with { UserId = user };
     }
 
     private void OnSession(object? sender, SessionEventArgs e) => Note(e.SessionInfo);
