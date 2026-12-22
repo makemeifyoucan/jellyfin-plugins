@@ -1,26 +1,21 @@
 # Web Client Fixes: notes for Claude sessions
 
-The repository's `CLAUDE.md` applies in full; its *Changing a plugin's code* says how every plugin's code is changed
-(one kind of change per commit, a fix's steps, proving a reorganization, organization, when to do what). This file adds
-Web Client Fixes' own parts.
+The repository's `CLAUDE.md` applies in full. This file adds Web Client Fixes' own parts.
 
 ## A fix's parts
 
-- **Its parts:** an entry in `Fixes.cs` (id, name, log wording, switch, how it's checked, what one look settles,
-  `OnServer` for a fix made on the server alone, `CleanOnServer` for one whose clean passes the server records), its
-  switch in `PluginConfiguration`, a section in `Web/fixes.js` in the settings page's order ending with
-  `FIXES['<id>']`, a row in README's table and a bullet under *Checking*, and tests in `tests/js/fixes.test.js` for the
-  fix, check and watch modes.
+- **Its parts:** README *Adding a fix for a new Jellyfin bug*, steps 2 to 4 (`Fixes.cs`, the switch, the section in
+  `Web/fixes.js`, the tests for the fix, check and watch modes), plus a row in README's table and a bullet under
+  *Checking*.
 - **Its check** says "clean" only when the situation came up and Jellyfin handled it, and "bug" only when the bug
   happened; when it can't tell, it says nothing. A check that would mistake a Jellyfin fix for the bug is retired by
   hand (`FixedIn`).
-- **Its wrappers** of a method go through `chainMethod` (or `beforeMethod`, `afterMethod` and `onPlay`, which use it),
-  so a method is wrapped once however many fixes step into it; a few older wrappers of a method only one fix steps into
-  go straight through `keepMarks`, and move onto `chainMethod` when a second fix steps in. A few shared functions
-  (`Events.trigger`, `fetch`, the query client's `invalidateQueries`) have one wrapper with a table of the fixes that
-  want each call instead (`onTrigger`, `wrapFetch`, `onInvalidate`), which stay as they are; `onXhrOpen` keeps such a
-  table on one `beforeMethod` wrap of `XMLHttpRequest`'s `open()`. Every wrapper goes through `keepMarks`, which keeps
-  another plugin's marks on the function it wraps and counts Web Client Fixes' own wraps for the wrapper guard (below).
+- **Its wrappers** all go through `keepMarks`, which keeps another plugin's marks on the function it wraps and counts
+  Web Client Fixes' own wraps for the wrapper guard (below). A function is wrapped once however many fixes step into it:
+  - a method through `chainMethod` (or `beforeMethod`, `afterMethod` and `onPlay`, which use it). A few older wrappers
+    of a method only one fix steps into use `keepMarks` alone: move one onto `chainMethod` when a second fix steps in;
+  - `Events.trigger`, `fetch`, the query client's `invalidateQueries` and `XMLHttpRequest`'s `open()` through the table
+    each has of the fixes that want its calls (`onTrigger`, `wrapFetch`, `onInvalidate`, `onXhrOpen`).
 - **Tests on the old code:** save the old script with `git show
   HEAD:WebClientFixes/Jellyfin.Plugin.WebClientFixes/Web/fixes.js > <scratch>/old.js`, then run
   `WCF_SCRIPT=<scratch>/old.js node WebClientFixes/tests/js/fixes.test.js`. Each new test should fail there; the same
@@ -36,22 +31,19 @@ Brotli), to the nearest KB: the server tests print it on every build.
 
 ## Web Client Fixes' code
 
-- `Web/fixes.js` is one script on purpose: each device makes one cached request, and the build strips its comments.
-  Its header gives the layout: set-up; shared helpers; one section per fix in the settings page's order, each ending
-  with `FIXES['<id>']`; the start. Keep the header in step with the sections (README points to it rather than listing
-  them). `tests/js/fixes.test.js` has a section per fix in the same order, which a set-up check holds it to, and the
-  fixtures two sections use in its shared helpers.
+- `Web/fixes.js` is one script on purpose: each device makes one cached request. Keep its header, which gives the
+  layout, in step with the sections (README points to it rather than listing them). `tests/js/fixes.test.js` has a
+  section per fix in the same order, which a set-up check holds it to, and the fixtures two sections use in its shared
+  helpers.
 - `Fixes.cs` lists every fix once; the switches, the server log, the settings page and retirement read it.
 - C#: `Retirement/` holds the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection and
   the fixes' parts on the server.
 
 ## The guards
 
-These are the root `CLAUDE.md`'s *Scripts every device loads* budgets for `fixes.js`: its size (the server tests: 60 KB
-with Brotli), its start-up time (the shared `tools/live-start.js` with `WebClientFixes/tools/live-start-init.js`, in a
-real Jellyfin) and its wraps, each function once and the fixes in each chain counted (the browser tests); its README's
-*Build and test* has the details. When one fails, make the change cheaper first. A new wrap, or a fix joining a chain,
-in the recorded list raises that budget: only on purpose, and say why in the commit.
+The root's *Scripts every device loads* budgets for `fixes.js`: its size, its start-up time and its wraps. README *Build
+and test* has the numbers and what each checks. When one fails, make the change cheaper first. A new wrap, or a fix
+joining a chain, in the recorded list raises that budget: only on purpose, and say why in the commit.
 
 ## When to do what
 
