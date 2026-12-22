@@ -78,16 +78,17 @@ public static class FfTools
                 : audio.Num("duration") is > 0 and var own ? own : format.Num("duration"));
     }
 
-    /// <summary>The bytes of a file's sound, read through: its tags and covers left out, those in the middle too.</summary>
-    public static async Task<long> SoundBytesAsync(string ffprobe, string file, CancellationToken ct)
+    /// <summary>The bytes of a file's sound, read through: its tags and covers left out, an mp3's in the middle too.</summary>
+    public static async Task<long> SoundBytesAsync(string ffprobe, string file, string codec, CancellationToken ct)
     {
-        // The mp3 parser gives a tag in the middle (files joined end to end) as one packet; no real one is this big.
-        const long MostInPacket = 8192;
+        // Tags in the middle of an mp3 (files joined end to end) come as packets too, most of them bigger than any frame
+        // of an mp3 (320 kbps at 32 kHz, with its padding).
+        var most = codec == "mp3" ? 1441 : long.MaxValue;
         var bytes = 0L;
         await RunAsync(
             ffprobe,
             new[] { "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=size", "-of", "csv=p=0", file },
-            line => bytes += long.TryParse(line.Trim(','), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n <= MostInPacket ? n : 0,
+            line => bytes += long.TryParse(line.Trim(','), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n <= most ? n : 0,
             ct).ConfigureAwait(false);
         return bytes;
     }

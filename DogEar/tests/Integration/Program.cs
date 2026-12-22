@@ -2127,7 +2127,8 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
     var joined = await Changed("Mixed with plain mp3s joined end to end", new[] { (".mp3", plainMp3), aac32 }, 30, async f =>
     {
         var tag = new byte[300_000]; // the second's tags: "ID3", version 2.3, and the size of the rest, 7 bits a byte
-        "ID3\u0003"u8.CopyTo(tag);
+        new Random(5).NextBytes(tag); // as a PNG cover is
+        "ID3\u0003\0\0"u8.CopyTo(tag);
         for (var (i, left) = (9, tag.Length - 10); i > 5; i--, left >>= 7) { tag[i] = (byte)(left & 127); }
         var bytes = await File.ReadAllBytesAsync(f);
         await File.WriteAllBytesAsync(f, bytes.Concat(tag).Concat(bytes).ToArray());
@@ -2153,7 +2154,17 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
     Check("combine: mixed, an mp3 that turns stereo part way keeps its right side", rightSide.Length is > 5.8 and < 6.3, $"{turns.State} {turns.Said} {turns.Made} {rightSide}");
 
     var left = await Changed("Mixed with one channel named left", new[] { (".flac", new[] { "-af", "pan=FL|FL=c0" }), (".m4a", new[] { "-ac", "2", "-c:a", "aac" }) }, 3, _ => Task.CompletedTask);
-    Check("combine: mixed, one channel named left is on both sides", (await Tones(left.Out, 1, channel: 1))[0].Length is > 2.8 and < 3.3, $"{left.State} {left.Said} {left.Made}");
+    var leftOnRight = (await Tones(left.Out, 1, channel: 1))[0];
+    Check("combine: mixed, one channel named left is on both sides, as loud", leftOnRight.Length is > 2.8 and < 3.3 && leftOnRight.Level is > 0.11 and < 0.14, $"{left.State} {left.Said} {left.Made} {leftOnRight}");
+
+    // Written to a pipe, a .wav states no length. Jellyfin's ffmpeg reads its sound in big packets.
+    var piped = await Changed("Mixed with a wav from a pipe", new[] { (".wav", new[] { "-ac", "2" }), aac32 }, 10, async f =>
+    {
+        using var wav = new MemoryStream();
+        await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-i", f, "-c", "copy", "-f", "wav", "pipe:1" }, null, default, read: (from, token) => from.CopyToAsync(wav, token));
+        await File.WriteAllBytesAsync(f, wav.ToArray());
+    });
+    Check("combine: mixed, a wav that states no length has its own bit rate", piped.State == "done" && piped.Made is { BitRate: > 90_000 }, $"{piped.State} {piped.Said} {piped.Made}");
 
     var film = await Changed("Mixed with a longer picture track", new[] { (".m4a", new[] { "-c:a", "aac" }), (".mp3", mp3Tone) }, 3, f =>
         Remade(f, new[] { "-f", "lavfi", "-i", "color=size=16x16:rate=5:duration=8" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "mpeg4"));
