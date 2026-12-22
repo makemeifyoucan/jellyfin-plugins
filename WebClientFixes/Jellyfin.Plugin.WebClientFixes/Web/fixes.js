@@ -5463,7 +5463,7 @@
     // no late jump, at a touch, a click, the wheel or a key, at any navigation, as the page is hidden, or after
     // PLACE_GIVE_UP. While a restore is due nothing is kept, so a second Back before the page loads loses no place.
     // The same address as now is a dialog closing or another plugin's screen: nothing to put back. In the TV layout the
-    // focus scrolls the page: left alone.
+    // focus scrolls the page: left alone, also when it is picked after a place was kept.
     // Checking: a page built again, judged once it is still (never in the first frame: a Jellyfin that puts the place
     // back may do so a frame later): there by itself is a clean pass; above its place, though it can be scrolled to it,
     // is the bug. Watching (off): the page is left where it is until that bug is seen.
@@ -5519,7 +5519,7 @@
     function placeNavigate(e) {
         endPlace(); // whatever was due: any navigation is past it
         var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
-        if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href) {
+        if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href && !layoutIs('tv')) {
             placeDue = { place: place, page: null, restored: false, still: null, observers: [] };
             placeDue.giveUp = setTimeout(endPlace, PLACE_GIVE_UP);
             hearPlace('addEventListener');

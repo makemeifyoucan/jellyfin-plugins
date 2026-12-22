@@ -7525,6 +7525,7 @@ async function speedChanges(fixes, opts = {}) {
             ['back-place: left 20 px down: not worth it', [async p => { await p.leave(20); await p.home(); }], r => r.p.y === 0 && r.p.heard === r.p.listening],
             ['back-place: left 21 px down: put back', [async p => { await p.leave(21); await p.home(); }], r => r.p.y === 21],
             ['back-place: the TV layout: left alone', [async p => { await p.leave(); await p.home(); }, { tv: true }], r => r.p.y === 0 && r.p.heard === r.p.listening],
+            ['back-place: the TV layout picked after a place was kept: left alone', [async p => { await p.leave(); p.doc.documentElement.className = 'layout-tv'; await p.home(); }], r => r.p.y === 0 && r.p.heard === r.p.listening],
             ['back-place: a browser without the Navigation API: nothing', [async p => { await p.leave(); await p.home(); }, { noApi: true }], r => r.p.y === 0 && !r.p.w.__webClientFixes.failed.length],
             ['back-place: Home opened anew (a push): at its top', [async p => { await p.leave(); await p.open('#/home', 'indexPage', 2000); }], r => r.p.y === 0],
             ['back-place: a dialog closed (Back at the same address): left where it is', [async p => { const el = p.page('indexPage', 2000); p.show(el, false); await p.scroll(694); p.push('#/home'); await p.scroll(100); p.back(); }], r => r.p.y === 100 && r.p.heard === r.p.listening],
