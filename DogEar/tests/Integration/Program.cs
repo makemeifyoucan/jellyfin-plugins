@@ -5210,8 +5210,11 @@ async Task<string> Corrected(string kind)
     var seen = ChapterNames(file.Id);
     if (kind == "removed")
     {
-        File.Delete(holds);
+        // Looked at once more before that, as something else changed in the folder.
         Directory.SetLastWriteTimeUtc(dir, DateTime.UtcNow.AddMinutes(1));
+        await carProc.FillChaptersAsync(book, default);
+        File.Delete(holds);
+        Directory.SetLastWriteTimeUtc(dir, DateTime.UtcNow.AddMinutes(2));
     }
     else
     {

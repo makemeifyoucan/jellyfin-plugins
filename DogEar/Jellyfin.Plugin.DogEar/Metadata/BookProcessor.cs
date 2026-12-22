@@ -245,13 +245,14 @@ public sealed class BookProcessor
         }
 
         var fromSidecar = parsed.Count > 1;
+        var infos = ToInfos(parsed, file);
         var stored = _chapters.GetChapters(file.Id);
-        if (!Replaceable(file, stored, fromSidecar))
+        if (stored.Count > 1 && ScanState.SameChapters(stored, infos))
         {
-            // Imports are on record only since 0.10.0.0. Chapters an earlier version saw beside a side-car that equals
-            // them are likely its import, so a correction of the side-car is read. They may also be the file's own
-            // markers, so nothing else replaces them.
-            if (readByEarlier && ScanState.SameChapters(stored, ToInfos(parsed, file)))
+            // Nothing to save. Imports are on record only since 0.10.0.0: chapters an earlier version saw beside a
+            // side-car that equals them are likely its import, so a correction of the side-car is read. They may also be
+            // the file's own markers, so nothing else replaces them (dogear-earlier-imports-limits).
+            if (readByEarlier)
             {
                 _state.MarkChaptersLikeSidecar(file.Id, stored);
             }
@@ -259,12 +260,16 @@ public sealed class BookProcessor
             return;
         }
 
-        if (!fromSidecar && Plugin.Config.UseAudibleChapters && book.Files.Count == 1 && !string.IsNullOrWhiteSpace(bookAsin))
+        if (!Replaceable(file, stored, fromSidecar))
         {
-            parsed = await FromAudibleAsync(bookAsin, file.RunTimeTicks ?? 0, ct).ConfigureAwait(false);
+            return;
         }
 
-        var infos = ToInfos(parsed, file);
+        if (!fromSidecar && Plugin.Config.UseAudibleChapters && book.Files.Count == 1 && !string.IsNullOrWhiteSpace(bookAsin))
+        {
+            infos = ToInfos(await FromAudibleAsync(bookAsin, file.RunTimeTicks ?? 0, ct).ConfigureAwait(false), file);
+        }
+
         if (infos.Count < 2)
         {
             return;
