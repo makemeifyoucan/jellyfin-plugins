@@ -11932,8 +11932,9 @@ run(async () => {
         const waits = t.a.paused && !finished(t.calls);
         t.pm.nextTrack();
         await wait(3000);
-        check('paused, Jellyfin\'s Next into skipped end credits, then Next again: the book ends there, finished once, the next book started',
-            waits && finished(t.calls) === 1 && nextStarted(t.calls) === 1, { waits, finished: finished(t.calls), next: nextStarted(t.calls), t: t.a.currentTime });
+        const el = t.hub.element();
+        check('paused, Jellyfin\'s Next into skipped end credits, then Next again: the book ends there, finished once, the next book plays',
+            waits && finished(t.calls) === 1 && nextStarted(t.calls) === 1 && !!el && !el.paused, { waits, finished: finished(t.calls), next: nextStarted(t.calls), paused: el && el.paused });
         t.w.close();
     }
 
@@ -11953,8 +11954,9 @@ run(async () => {
         const waits = playingItem(t) === SPLIT_IDS[2] && t.hub.element().paused && !finished(t.calls);
         t.pm.nextTrack();
         await wait(3000);
-        check('chapters as files, paused, Jellyfin\'s Next into skipped end credits, then Next again: the book ends there, finished once, the next book started',
-            waits && finished(t.calls) === 1 && nextStarted(t.calls) === 1, { waits, finished: finished(t.calls), next: nextStarted(t.calls), item: playingItem(t) });
+        const el = t.hub.element();
+        check('chapters as files, paused, Jellyfin\'s Next into skipped end credits, then Next again: the book ends there, finished once, the next book plays',
+            waits && finished(t.calls) === 1 && nextStarted(t.calls) === 1 && !!el && !el.paused, { waits, paused: el && el.paused, finished: finished(t.calls), next: nextStarted(t.calls), item: playingItem(t) });
         t.w.close();
     }
     {
@@ -13150,6 +13152,82 @@ run(async () => {
         await wait(5000);
         const el = t.hub.element();
         check(`a ${how} while the server is asked for the next book: that book waits, paused`, playingItem(t) === A1 && !!el && el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // ... not one made before the book ended (found: Start now, in Up next, loaded the next book paused)
+        const t = await credBook(28 * 60 - 6);
+        await openQueue(t.w);
+        await wait(500);
+        t.pm.pause();
+        await wait(500);
+        t.doc.querySelector('.abp-upnext [data-act="now"]').click();
+        await wait(3000);
+        const el = t.hub.element();
+        check('paused during Up next, then Start now: the next book plays', playingItem(t) === A1 && !!el && !el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
+        t.w.close();
+    }
+    for (const asked of [false, true]) {
+        // ... a Pause then, and a Play after it, the lock screen's or a headset's: the next book plays (found, once its
+        // start was asked for: the Pause was made again)
+        const t = await credBook(28 * 60 - 5);
+        await openQueue(t.w);
+        intercept(t, /\/Finished/, slowly);
+        intercept(t, /book6\/Play/, slowly);
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        t.pm.pause();
+        await wait(asked ? 1800 : 500);
+        t.pm.unpause();
+        await wait(6000);
+        const el = t.hub.element();
+        check(`a Pause, then Play ${asked ? 'once' : 'before'} the next book's start is asked for: that book plays`, playingItem(t) === A1 && !!el && !el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // The same for a chapter in another file, picked on a paused book
+        const t = await setup('#/home', Object.assign({}, SPLIT_ROUTES, { __play: atChapter(SPLIT) }));
+        await addAudio(t.w, SPLIT_IDS[0], 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.pm.pause();
+        await wait(500);
+        intercept(t, /book5\/Play/, slowly);
+        t.doc.querySelector('.abp-player [data-chapter="1"]').click();
+        await wait(300);
+        t.pm.unpause();
+        await wait(5000);
+        const el = t.hub.element();
+        check('a paused book, a chapter in another file picked, then Play before its start is answered: it plays', playingItem(t) === SPLIT_IDS[1] && !!el && !el.paused, { item: playingItem(t), paused: el && el.paused });
+        t.w.close();
+    }
+    {
+        // ... a longer Pause then: the player goes back a little on Play (smart rewind), which is no move back into the book
+        const t = await credBook(28 * 60 - 5);
+        await openQueue(t.w);
+        intercept(t, /\/Finished/, go => wait(15000).then(go));
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        t.pm.pause();
+        await wait(12000);
+        t.pm.unpause();
+        await wait(500);
+        const heard = t.a.volume;
+        await wait(5000);
+        check('12 s of Pause then, and Play: the credits stay unheard, and the next book plays', heard === 0 && playingItem(t) === A1, Object.assign({ heard }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // ... nor is a skip forward after Start now, short of the book's end
+        const t = await credBook(30 * 60 - 8, PLAY_CREDITS);
+        await openQueue(t.w);
+        await wait(500);
+        intercept(t, /\/Finished/, slowly);
+        t.doc.querySelector('.abp-upnext [data-act="now"]').click();
+        await wait(200);
+        t.doc.querySelector('.abp-player [data-act="fwd"]').click();
+        await wait(400);
+        const heard = t.a.volume;
+        await wait(3000);
+        check('Start now, then a skip forward: the book stays unheard, and the next book plays', heard === 0 && playingItem(t) === A1, Object.assign({ heard }, atEnd(t)));
         t.w.close();
     }
     {

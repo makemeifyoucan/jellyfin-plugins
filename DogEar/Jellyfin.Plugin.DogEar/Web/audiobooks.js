@@ -78,10 +78,11 @@
         pickedBook: null,      // {id, file, pos}: the stopped book whose place was picked since its stop, and its place before
                                // (stoppedHere, dropPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
-        goingOn: null,         // {book, picks, planned, plan, silent, stopped, seeking}: the book that ended here (its details), what had
-                               // been asked for by then (hub.picks, planned), the next book's start (its record) once asked
-                               // for, whether the book plays on meanwhile, unheard, or has stopped (bookEnded, onStopped),
-                               // and whether a seek asked for before is still to land (seeking: backFromEnd)
+        goingOn: null,         // {book, picks, planned, plan, silent, stopped, paused, seeking}: the book that ended here (its
+                               // details), what had been asked for by then (hub.picks, planned), the next book's start (its
+                               // record) once asked for, whether the book plays on meanwhile, unheard, has stopped (bookEnded,
+                               // onStopped) or was paused since, and whether a seek asked for before is still to land
+                               // (seeking: backFromEnd)
         creditsRest: null,     // {book, at}: the book seen at rest, paused, at its skipped end credits, since when (look): over at a Stop (onStopped)
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
@@ -339,9 +340,9 @@
     }
 
     // The Pause a move takes along (startMove): one kept for the start on its way, or the book's own while no start is
-    // on its way (state.paused is then the old file's, and a start asked for since plays).
+    // on its way (state.paused is then the old file's, and a start asked for since plays). held: see keepPause.
     function pauseKept() {
-        return state.planned.pause || (state.playing && state.paused && !planPending() && { held: true });
+        return state.planned.pause || (state.playing && state.paused && !planPending() && { held: !!audioEl() });
     }
 
     // ------------------------------------------------------------------ book data
@@ -515,7 +516,8 @@
     // made it (ready), its playback events are hooked.
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
-            return cfg && state.detail && fileIndexOf(playingId()) >= 0 ? rewindSeconds(awayMs) : 0;
+            // none in unheard end credits: it isn't a move back into the book (backFromEnd)
+            return cfg && state.detail && fileIndexOf(playingId()) >= 0 && !creditsUnheard() ? rewindSeconds(awayMs) : 0;
         };
         hub.rateChosen = onRateChosen;
         hub.ended = onFileEnded;
@@ -1308,7 +1310,7 @@
     // that never plays (refused, failed) leaves the first one's stream to play, where the jump still counts.
     var seekLandedInPlan = false;
 
-    function onSeeked() {
+    function onSeeked(seek) {
         state.creditsRest = null; // a move landed: look says where the book rests now
         if (!remoteOn() && fileIndexOf(playingId()) >= 0) {
             if (planPending()) {
@@ -1316,27 +1318,28 @@
             } else {
                 sleepJumped();
             }
-            backFromEnd();
+            backFromEnd(seek);
         }
         tickSoon();
     }
 
-    // A move back into the book while its skipped end credits play unheard (bookEnded): it plays on from there, heard, and
-    // the next book doesn't start over it. Not a seek asked for before the book ended (then a Next into its credits). Once
-    // the next book's play was sent, which jellyfin-web can't take back, the move is a start of its own (startMove).
-    function backFromEnd() {
+    // A move back into the book (seek: from where, to where) while its skipped end credits play unheard (bookEnded): it
+    // plays on from there, heard, and the next book doesn't start over it. Not a seek asked for before the book ended (then
+    // a Next into its credits). Once the next book's play was sent, which jellyfin-web can't take back, the move is a start
+    // of its own (startMove).
+    function backFromEnd(seek) {
         var d = state.detail, g = state.goingOn;
         if (!creditsUnheard() || g.book.Book.Id !== d.Book.Id) {
             return;
         }
         if (g.seeking) {
             g.seeking = false;
-        } else if (bookPos() < endMoments(d).finish) {
+        } else if (seek.to < seek.from && bookPos() < endMoments(d).finish) {
             state.goingOn = null;
             endFade();
             endAgain(d);
             if (g.plan && g.plan.file) {
-                startMove({ bookPositionTicks: bookPos() }, true);
+                startMove({ bookPositionTicks: bookPos() });
             } else {
                 dropPlan();
             }
@@ -1568,10 +1571,10 @@
     // The book is over (played to the end, at the start of skipped end credits, or "Start now" in Up next): mark it
     // finished, then start the next book of the series if there is one. If it still plays (at the end credits, not at
     // its stop: onStopped), with no next book, playback stops there, unless a start of another book is on its way (it
-    // replaces the book, and a Stop would stop it too). markOnly: the
-    // book is only marked finished, as the listener stopped it, or Jellyfin's queue goes on to an item that isn't one of its
-    // files (queuedAfter), at its stop or at its skipped end credits (creditsEnd), which plays instead. (The server doesn't
-    // let Jellyfin's stop report that follows reopen it, see BookService.JustFinished.)
+    // replaces the book, and a Stop would stop it too). markOnly: the book is only marked finished, as the listener
+    // stopped it, or Jellyfin's queue goes on to an item that isn't one of its files (queuedAfter), at its stop or at its
+    // skipped end credits (creditsEnd), which plays instead. (The server doesn't let Jellyfin's stop report that follows
+    // reopen it, see BookService.JustFinished.)
     function bookEnded(markOnly) {
         var d = state.detail;
         if (!d || endHandled(d)) {
@@ -1582,7 +1585,7 @@
         // Nor the next book while another book's start is on its way: it would replace that start.
         var next = markOnly || otherStart() ? null : autoNext(d);
         hideUpNext();
-        var going = state.goingOn = next && { book: d, picks: hub.picks(), planned: state.planned, plan: null, silent: false, stopped: false, seeking: hub.seeking() };
+        var going = state.goingOn = next && { book: d, picks: hub.picks(), planned: state.planned, plan: null, silent: false, stopped: false, paused: false, seeking: hub.seeking() };
         if (!markOnly && state.playing && audioEl() && !planPending()) {
             if (next) {
                 // The credits play on unheard until it starts (the server answers twice first). Not paused: that would pass
@@ -1604,7 +1607,9 @@
             if (!going || !nextStands(going)) {
                 return false; // auto, below: see otherStart
             }
-            var sent = playKeepingPause(next.Id, { auto: true }); // paused meanwhile (the listener, the sleep timer), it waits
+            // Paused since the book's end (the listener, the sleep timer), the next one waits, paused; paused before it
+            // (then Start now, or Next), it plays.
+            var sent = (going.paused ? playKeepingPause : playBook)(next.Id, { auto: true });
             going.plan = state.planned;
             return sent;
         }).then(function (sent) {
@@ -2414,7 +2419,7 @@
             // book's: its start there stays paused (startMove), and the book ends at Play, as in the file playing.
             creditsEnd(state.detail);
         } else {
-            startMove({ bookPositionTicks: targetBookTicks }, inFile);
+            startMove({ bookPositionTicks: targetBookTicks });
         }
     }
 
@@ -2453,23 +2458,22 @@
 
     // A seek or a chapter that starts the book again (seekBook, goChapter). A paused book stays paused, in the file or
     // into another (Will's rule, 14 Dec): the Pause kept for a start on its way, or the book's own, holds for this one,
-    // its stream paused as it comes (holdPause, pauseAsTapped). inFile: in the file a start on its way goes to, whose
-    // stream the player may already hold paused. A stopped book's move plays (state.playing is false). None is made
-    // while another book's start is on its way (otherStart): Next, Previous, a chapter, a skip or a seek out of the
-    // file playing is dropped, from DogEar's controls, Jellyfin's or the device that controls this one. Not one into
-    // skipped end credits, which starts nothing: it ends the book as ever (creditsEnd marks it finished, and the
-    // other book plays: bookEnded).
-    function startMove(opts, inFile) {
+    // its stream paused as it comes (holdPause, pauseAsTapped), unless Play is pressed meanwhile. A stopped book's move
+    // plays (state.playing is false). None is made while another book's start is on its way (otherStart): Next, Previous,
+    // a chapter, a skip or a seek out of the file playing is dropped, from DogEar's controls, Jellyfin's or the device
+    // that controls this one. Not one into skipped end credits, which starts nothing: it ends the book as ever
+    // (creditsEnd marks it finished, and the other book plays: bookEnded).
+    function startMove(opts) {
         if (otherStart()) {
             return; // it would replace that start, and the other book never play (dogear-next-during-other-start-replaces-it)
         }
-        playKeepingPause(state.detail.Book.Id, opts, inFile);
+        playKeepingPause(state.detail.Book.Id, opts);
     }
 
-    function playKeepingPause(bookId, opts, inFile) {
+    function playKeepingPause(bookId, opts) {
         var kept = pauseKept(), was = state.planned, sent = playBook(bookId, opts);
         if (kept && state.planned !== was) {
-            state.planned.pause = { held: !!inFile && kept.held };
+            state.planned.pause = { held: kept.held };
         }
         return sent;
     }
@@ -2579,6 +2583,13 @@
         }
     }
 
+    // A Pause in the wait for the next book (bookEnded) is the next book's too.
+    onPlayer('pause', function () {
+        if (state.goingOn) {
+            state.goingOn.paused = true;
+        }
+    });
+
     // A new stream is told by the element emptying first, not by its URL (a start in the file playing can load the
     // same one).
     onPlayer('emptied', function () {
@@ -2618,7 +2629,7 @@
             seekInFile(c.StartTicks);
             retargetSleep();
         } else {
-            startMove({ chapterIndex: index }, inFile && planPlaced());
+            startMove({ chapterIndex: index });
         }
     }
 
