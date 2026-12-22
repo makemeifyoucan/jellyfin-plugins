@@ -4064,12 +4064,14 @@ async Task<string> Asked<T>(Func<Task<T>> ask, Func<T, string> say)
 {
     try { return say(await ask()); } catch (Exception ex) { return "threw " + ex.GetType().Name; }
 }
+AudioBookProvider ProviderWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null) =>
+    new(MetaWith(openLibrary, audible), index, covers, NullLogger<AudioBookProvider>.Instance);
 // The covers the provider offers the book, by address.
 Task<string> CoversOffered(Dictionary<string, string> ids, System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null)
 {
     ResponseCache.Clear();
     var item = new AudioBook { Id = Guid.NewGuid(), Path = againFolder.Path + "/01 Part 1.mp3", Name = "Ancillary Justice", ProviderIds = ids };
-    return Asked(() => new AudioBookProvider(MetaWith(openLibrary, audible), index, covers, NullLogger<AudioBookProvider>.Instance).GetImages(item, default), r => string.Join(",", r.Select(i => i.Url)));
+    return Asked(() => ProviderWith(openLibrary, audible).GetImages(item, default), r => string.Join(",", r.Select(i => i.Url)));
 }
 
 var lookupIds = new Dictionary<string, string> { [ProviderKeys.Match] = "OpenLibrary:OL42W" };
@@ -4090,16 +4092,16 @@ Check("a stored match that can't be asked, but that the search found: its own co
 var pickedAudible = new AnswerHandler(u => u.AbsolutePath == "/1.0/catalog/products"
     ? (System.Net.HttpStatusCode.OK, """{"products":[{"asin":"B0OTHER001","title":"Ancillary Justice","authors":[{"name":"Ann Leckie"}],"publisher_summary":"Another."},{"asin":"B0PICKED01","title":"Ancillary Justice","authors":[{"name":"Ann Leckie"}],"publisher_summary":"The one picked."}]}""")
     : (System.Net.HttpStatusCode.ServiceUnavailable, string.Empty));
-Task<string> Refreshed(string match, System.Net.Http.HttpMessageHandler audible)
+Task<string> Refreshed(string match)
 {
     ResponseCache.Clear();
     var info = new SongInfo { Path = lookupInfo.Path, Name = lookupInfo.Name, ProviderIds = new() { [ProviderKeys.Match] = match } };
-    return Asked(() => new AudioBookProvider(MetaWith(ownHttp, audible), index, covers, NullLogger<AudioBookProvider>.Instance).GetMetadata(info, default), r => $"{r.Item?.GetProviderId(ProviderKeys.Match)} {r.Item?.Overview}");
+    return Asked(() => ProviderWith(ownHttp, pickedAudible).GetMetadata(info, default), r => $"{r.Item?.GetProviderId(ProviderKeys.Match)} {r.Item?.Overview}");
 }
 
-var refreshedPick = await Refreshed("Audible:B0PICKED01", pickedAudible);
+var refreshedPick = await Refreshed("Audible:B0PICKED01");
 Check("a stored match that can't be asked, but that the search found with its description: the refresh takes it", refreshedPick == "Audible:B0PICKED01 The one picked.", refreshedPick);
-var refreshedThin = await Refreshed("OpenLibrary:OL8W", pickedAudible);
+var refreshedThin = await Refreshed("OpenLibrary:OL8W");
 Check("...found without a description: the refresh is told it couldn't be asked, and keeps what the book has", refreshedThin == "threw SourceUnavailableException", refreshedThin);
 
 // The book's ASIN is another edition's (an earlier match's), and only that one is in the search: no cover is offered.
