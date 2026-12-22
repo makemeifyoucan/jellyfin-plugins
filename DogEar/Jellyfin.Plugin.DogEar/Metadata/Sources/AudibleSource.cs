@@ -28,7 +28,7 @@ public sealed partial class AudibleSource : SourceBase
 
     private static string CatalogUrl => $"https://api.audible.{Regions.AudibleDomain}/1.0/catalog/products";
 
-    [GeneratedRegex(@"^(B0[0-9A-Z]{8}|\d{9}[\dX])$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(B0[0-9A-Z]{8}|[0-9]{9}[0-9X])$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     public static partial Regex AsinRegex();
 
     [GeneratedRegex(@"\.\d+|\d+(?:\.\d+)?", RegexOptions.CultureInvariant)]
