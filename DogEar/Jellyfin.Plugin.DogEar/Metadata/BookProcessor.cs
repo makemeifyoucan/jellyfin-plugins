@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -176,8 +177,8 @@ public sealed class BookProcessor
                 continue;
             }
 
-            // Already looked, and neither the file, its folder (a side-car added) nor the ASIN changed since.
-            var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin);
+            // Already looked, and neither the file, its folder (a side-car added), its side-cars nor the ASIN changed since.
+            var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin) + SidecarTimes(file.Path, book.Files.Count == 1);
             var look = file.Id + "|" + stamp;
             if (_state.ChaptersChecked(file.Id, stamp) || _unasked.TryGet(look, out _))
             {
@@ -311,6 +312,38 @@ public sealed class BookProcessor
         return ticks;
     }
 
+    // The times of the file's side-cars, for its stamp, each after a ':'. Most editors save a corrected one in place, which
+    // leaves the folder's own time as it was. Empty when it has none, so the stamps kept from before side-cars counted
+    // stand, and those files aren't looked at (nor Audible asked) again.
+    // Each is opened for its time, as reading it would: that follows links, and one that can't be read now (a link to a
+    // mount that is down, a file being saved) is Unknown.
+    private string SidecarTimes(string audioPath, bool onlyFileInBook)
+    {
+        var times = string.Empty;
+        if (!Plugin.Config.ReadSidecarChapters)
+        {
+            return times;
+        }
+
+        foreach (var path in SidecarPaths(audioPath, onlyFileInBook))
+        {
+            var time = ScanState.Unknown;
+            try
+            {
+                using var file = File.OpenHandle(path);
+                time = File.GetLastWriteTimeUtc(file).Ticks.ToString(CultureInfo.InvariantCulture);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogDebug(ex, "Could not open {Path}", path);
+            }
+
+            times += ":" + time;
+        }
+
+        return times;
+    }
+
     private async Task<IReadOnlyList<ParsedChapter>> FromAudibleAsync(string asin, long runtimeTicks, CancellationToken ct)
     {
         var chapters = await _metadata.Audible.GetChaptersAsync(asin, ct).ConfigureAwait(false);
@@ -330,12 +363,13 @@ public sealed class BookProcessor
         return chapters.Select(c => new ParsedChapter(TimeSpan.FromMilliseconds(c.StartMs).Ticks, c.Title)).ToList();
     }
 
-    private IReadOnlyList<ParsedChapter> ReadSidecar(string audioPath, bool onlyFileInBook)
+    // A file's side-cars, in the order they are tried.
+    private IEnumerable<string> SidecarPaths(string audioPath, bool onlyFileInBook)
     {
         var dir = Path.GetDirectoryName(audioPath);
         if (dir is null || !Directory.Exists(dir))
         {
-            return Array.Empty<ParsedChapter>();
+            return Array.Empty<string>();
         }
 
         var stem = Path.GetFileNameWithoutExtension(audioPath);
@@ -363,11 +397,16 @@ public sealed class BookProcessor
             }
         }
 
-        foreach (var path in candidates.Distinct())
+        return candidates.Distinct().Where(File.Exists);
+    }
+
+    private IReadOnlyList<ParsedChapter> ReadSidecar(string audioPath, bool onlyFileInBook)
+    {
+        foreach (var path in SidecarPaths(audioPath, onlyFileInBook))
         {
             try
             {
-                if (!File.Exists(path) || new FileInfo(path).Length > 1_000_000)
+                if (new FileInfo(path).Length > 1_000_000)
                 {
                     continue;
                 }

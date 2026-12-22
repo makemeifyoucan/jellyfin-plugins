@@ -12,12 +12,15 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// <summary>
 /// Remembers work that found nothing, so scans don't repeat it: books no source could match (retried after
 /// <see cref="RetryAfter"/>, or at once when their title or author changes) and files already checked for chapter
-/// side-cars (checked again when the file or its folder changes). Without this every library scan would search the
-/// web again for every unmatched book. Kept in plugins/configurations/Audiobooks/scan-state.json.
+/// side-cars (checked again when the file, its folder or its side-car changes). Without this every library scan
+/// would search the web again for every unmatched book. Kept in plugins/configurations/Audiobooks/scan-state.json.
 /// </summary>
 public sealed class ScanState : IDisposable
 {
     public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromDays(7);
+
+    /// <summary>The part of a chapter stamp (its parts are separated by ':') that can't be told now.</summary>
+    public const string Unknown = "?";
 
     private readonly object _lock = new();
     private readonly Storage.BatchedSave _save;
@@ -59,13 +62,23 @@ public sealed class ScanState : IDisposable
         }
     }
 
-    /// <summary>True when the file was already checked for chapters in this state (same stamp).</summary>
+    /// <summary>
+    /// True when the file was already checked for chapters in this state: every part of <paramref name="stamp"/> that is
+    /// known is as it was then. An <see cref="Unknown"/> part says nothing, also where the stamp kept has no such part (one
+    /// from 0.10.0.0 or earlier says nothing of side-cars).
+    /// </summary>
     public bool ChaptersChecked(Guid fileId, string stamp)
     {
         lock (_lock)
         {
-            return _data.Chapters.TryGetValue(fileId, out var s) && s == stamp;
+            return _data.Chapters.TryGetValue(fileId, out var s) && (s == stamp || SameWhereKnown(s, stamp));
         }
+    }
+
+    private static bool SameWhereKnown(string checkedStamp, string stamp)
+    {
+        var (then, now) = (checkedStamp.Split(':'), stamp.Split(':'));
+        return then.Length <= now.Length && now.Select((part, i) => part == Unknown || (i < then.Length && part == then[i])).All(same => same);
     }
 
     public void MarkChaptersChecked(Guid fileId, string stamp)
