@@ -11,6 +11,7 @@ using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Events.Updates;
 using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Tasks;
 using MediaBrowser.Model.Updates;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -26,7 +27,7 @@ static class Backups
         var root = Directory.CreateTempSubdirectory("sci-backups-").FullName;
         try
         {
-            var stuck = StuckDrive(Path.Combine(root, "stuck")); // waits out both limits
+            var stuck = StuckDrive(Path.Combine(root, "stuck")); // waits out the limits
             Whole(check);
             await WhatGoesIn(check, Path.Combine(root, "files"));
             await CutShort(check, Path.Combine(root, "cut"));
@@ -36,9 +37,17 @@ static class Backups
             await Listed(check, Path.Combine(root, "listed"));
             await Failing(check, Path.Combine(root, "failing"));
             await Endpoints(check, Path.Combine(root, "api"));
-            var (install, stop, lines) = await stuck;
+            await LostAndReplaced(check, Path.Combine(root, "lost"));
+            await ClockAhead(check, Path.Combine(root, "clock"));
+            var trigger = new SettingsBackupTask(Service(root, out _)).GetDefaultTriggers().Single();
+            // An interval counts from each start of Jellyfin (12.4's IntervalTrigger.cs:51): a day of it never passes on a
+            // server restarted every night.
+            check("backup: the daily task has a time of day, so a restart doesn't put it off", trigger.Type == TaskTriggerInfoType.DailyTrigger && trigger.TimeOfDayTicks == TimeSpan.FromHours(4).Ticks, trigger.Type.ToString());
+            await LateCopies(check, Path.Combine(root, "late"));
+            var (install, stop, asked, lines) = await stuck;
             check("backup: a settings file on a drive that doesn't answer holds a plugin install and a stop up for their limits (10 s and 5 s; here 0.6 and 0.3), no longer",
                 (install is null or (>= 0.55 and < 5)) && (stop is null or (>= 0.25 and < 5)) && Service(root, out _) is { InstallWait.TotalSeconds: 10, StopWait.TotalSeconds: 5 }, $"install {install:0.0} s, stop {stop:0.0} s {lines}");
+            check("backup: one asked for by hand, and the daily one after it, fail there (after a minute; here 0.3 s) rather than wait for good", asked is null or "TimeoutException,TimeoutException", asked);
         }
         finally
         {
@@ -179,7 +188,7 @@ static class Backups
     private static void Kept(Action<string, bool, string?> check)
     {
         var now = new DateTime(2026, 12, 22, 12, 0, 0, DateTimeKind.Utc);
-        SettingsBackupStore.Entry At(DateTime at, string kind = "daily") => new(at.ToString("yyyy-MM-dd"), "x", at, kind);
+        SettingsBackupStore.Entry At(DateTime at, string kind = "daily") => new(at.ToString("yyyy-MM-dd"), "x", at.Year * 1000 + at.DayOfYear, at, kind);
         // A copy every day for 500 days, and one by hand on the oldest of them.
         var copies = Enumerable.Range(0, 500).Select(d => At(now.AddDays(-d), d % 3 == 0 ? "stop" : "daily")).Append(At(now.AddDays(-499), "hand")).ToList();
         var kept = copies.Except(SettingsBackupStore.Expired(copies, now)).ToList();
@@ -202,7 +211,7 @@ static class Backups
         await service.MakeAsync(SettingsBackupManifest.Hand, null, "Admin", default);
         await service.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
         var folder = SettingsBackupService.FolderIn(TwoCopies.PathsIn(root));
-        File.WriteAllText(Path.Combine(folder, "settings-20990101-000000-000-stop.zip"), "damaged");
+        File.WriteAllText(Path.Combine(folder, "settings-000099-20261223-000000-stop.zip"), "damaged");
         File.WriteAllText(Path.Combine(folder, "settings-mine.zip"), "not one of ours");
         var copies = service.Report().Copies;
         check("backup: the copies, newest first, each with what changed since the one before; the oldest has none to compare with",
@@ -260,22 +269,16 @@ static class Backups
         check("backup: a server whose settings aren't found fails rather than make an empty copy", nothing is not null && !Directory.Exists(empty), nothing);
     }
 
-    // A named pipe nobody writes to opens never, as a file on a share that has gone.
-    private static async Task<(double? Install, double? Stop, string Lines)> StuckDrive(string root)
+    private static async Task<(double? Install, double? Stop, string? Asked, string Lines)> StuckDrive(string root)
     {
         if (OperatingSystem.IsWindows())
         {
-            return (null, null, "no named pipe in a folder on Windows");
+            return (null, null, null, "no named pipe in a folder on Windows");
         }
 
         async Task<(double Seconds, List<string> Lines)> Timed(string folder, Func<SettingsBackupService, CancellationTokenSource, Task> act)
         {
-            DataFolder(folder);
-            using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", Path.Combine(folder, "config", "stuck.xml")))
-            {
-                await mkfifo.WaitForExitAsync();
-            }
-
+            await DataFolderWithPipe(folder);
             var stopping = new CancellationTokenSource();
             var service = Service(folder, out var lines, null, stopping.Token);
             service.InstallWait = TimeSpan.FromSeconds(0.6);
@@ -292,8 +295,85 @@ static class Backups
             await stopping.CancelAsync();
             await service.StopAsync(default);
         });
-        await Task.WhenAll(install, stop);
-        return ((await install).Seconds, (await stop).Seconds, string.Join(" | ", (await install).Lines.Concat((await stop).Lines)));
+        var asked = new List<string>();
+        await Task.WhenAll(install, stop, Timed(Path.Combine(root, "asked"), async (service, _) =>
+        {
+            service.AskedWait = TimeSpan.FromSeconds(0.3);
+            foreach (var kind in new[] { SettingsBackupManifest.Hand, SettingsBackupManifest.Daily })
+            {
+                var copy = service.MakeAsync(kind, null, null, default);
+                await Task.WhenAny(copy, Task.Delay(5000));
+                asked.Add(copy.Exception?.InnerException?.GetType().Name ?? copy.Status.ToString());
+            }
+        }));
+        return ((await install).Seconds, (await stop).Seconds, string.Join(",", asked), string.Join(" | ", (await install).Lines.Concat((await stop).Lines)));
+    }
+
+    // A plugin's settings file cut short is left out of a copy; Jellyfin then starts the plugin with the defaults, which
+    // replace the file. The copy after that has to say so: it is what the copies are for.
+    private static async Task LostAndReplaced(Action<string, bool, string?> check, string root)
+    {
+        DataFolder(root);
+        var service = Service(root, out _);
+        async Task Now(string settings)
+        {
+            Put(root, "plugins/configurations/Jellyfin.Plugin.DogEar.xml", settings);
+            await service.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
+        }
+
+        await Now("<PluginConfiguration><Mine/></PluginConfiguration>");
+        await Now("<PluginConfiguration><Mi");
+        await Now("<PluginConfiguration/>");
+        await Now("<PluginConfiguration><Mi");
+        await Now("<PluginConfiguration/>");
+        var changed = string.Join(" / ", service.Report().Copies.Select(c => c.Changed is null ? "-" : string.Join(",", c.Changed)));
+        check("backup: a file left out of the copies between is compared with the last copy that has it: a plugin's settings replaced by the defaults show", changed == " /  / DogEar /  / -", changed);
+        await Now("<PluginConfiguration><Mi");
+        foreach (var old in service.Report().Copies.Skip(1))
+        {
+            service.Delete(old.Id);
+        }
+
+        await Now("<PluginConfiguration/>");
+        check("backup: ...and with no copy that has it, one that has it again tells it", service.Report().Copies[0].Changed is ["DogEar"], null);
+    }
+
+    // The clock set years ahead for one copy (a board without a battery, before it asks the time), then right.
+    private static async Task ClockAhead(Action<string, bool, string?> check, string root)
+    {
+        DataFolder(root);
+        var service = Service(root, out _);
+        await service.MakeAsync(SettingsBackupManifest.Daily, null, null, default);
+        var ahead = Newest(root);
+        ahead.CreatedUtc = DateTime.UtcNow.AddYears(4);
+        Store(root).Write(ahead, []);
+        await service.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
+        var copies = service.Report().Copies;
+        check("backup: made after one the clock had put years ahead: its own time, and still the newest",
+            copies.Count == 3 && copies[0].Kind == "hand" && (DateTime.UtcNow - copies[0].CreatedUtc).Duration() < TimeSpan.FromMinutes(1) && copies[1].CreatedUtc > DateTime.UtcNow.AddYears(3), string.Join(" ", copies.Select(c => c.Id)));
+    }
+
+    // The drive answers once the limit has passed and the install has gone on: a copy made then would hold the settings
+    // as they are after it.
+    private static async Task LateCopies(Action<string, bool, string?> check, string root)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var made = await Task.WhenAll(Enumerable.Range(0, 5).Select(async i =>
+        {
+            var folder = Path.Combine(root, i.ToString());
+            await DataFolderWithPipe(folder);
+            var service = Service(folder, out _);
+            service.InstallWait = TimeSpan.FromMilliseconds(20);
+            await service.OnEvent(Installing("DogEar", "0.10.1.0"));
+            File.WriteAllText(Path.Combine(folder, "config", "stuck.xml"), "<A/>");
+            await Task.Delay(500);
+            return Store(folder).List().Count;
+        }));
+        check("backup: a copy that missed its limit isn't made afterwards", made.Sum() == 0, string.Join(",", made));
     }
 
     private static async Task Endpoints(Action<string, bool, string?> check, string root)
@@ -328,6 +408,14 @@ static class Backups
         Put(root, "root/default/Films/Films.mblink", "/media/films");
         Put(root, "root/default/Films/movies.collection", string.Empty);
         Put(root, "plugins/configurations/Jellyfin.Plugin.DogEar.xml", "<PluginConfiguration/>");
+    }
+
+    // With a settings file that is a named pipe: nobody writes to it, so it opens never, as a file on a share that has gone.
+    private static async Task DataFolderWithPipe(string root)
+    {
+        DataFolder(root);
+        using var mkfifo = System.Diagnostics.Process.Start("mkfifo", Path.Combine(root, "config", "stuck.xml"));
+        await mkfifo.WaitForExitAsync();
     }
 
     private static void Put(string root, string path, string text)

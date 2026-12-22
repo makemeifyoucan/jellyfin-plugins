@@ -122,7 +122,7 @@
                 var parts = list(c.Changed), versions = list(c.Versions), html;
                 if (!c.ServerVersion) { return '<p class="sciError">Damaged: it can\'t be read</p>'; }
                 html = !c.Changed ? quiet('No earlier copy to compare with')
-                    : (parts.length ? '<p>' + esc(parts.join(', ')) + '</p>' : versions.length ? '' : quiet('Nothing')) +
+                    : (parts.length ? '<p>' + esc(parts.join(', ')) + '</p>' : versions.length || list(c.LeftOut).length ? '' : quiet('Nothing')) +
                         versions.map(function (v) { return second(version(v)); }).join('');
                 return html + list(c.LeftOut).map(function (l) {
                     return '<p><span class="sciDot"></span>' + esc('Without ' + l.Path.split('/').pop() + (l.Why === 'large' ? ': over 5 MB' : ': it couldn\'t be read')) + '</p>';
@@ -184,14 +184,22 @@
                 var mine = ++asked, done = busy(q('sciMake'));
                 say('Copying the settings…');
                 ApiClient.ajax({ type: 'POST', url: url(), dataType: 'json' }).then(function (r) {
-                    show(mine, r);
-                    say('Copied. The new copy is at the top.');
+                    // Asked for again meanwhile (a copy deleted): that answer may be from before this copy.
+                    return mine === asked ? show(mine, r) : load();
+                }).then(function () {
+                    if (report) { say('Copied. The new copy is at the top.'); }
                 }, function (e) {
                     say(e && e.status === 500 ? 'The settings weren\'t copied. The server\'s log says why.' : 'No answer from the server. Open this page again to see whether it made the copy.', true);
                 }).then(done);
             });
 
             function download(id, button) {
+                // Jellyfin's apps show the page in a web view: Android's ignores the link below without a word (2.7.3's web view
+                // has no DownloadListener).
+                if (window.NativeShell) {
+                    say('A copy can\'t be saved from a Jellyfin app. Open this page in a browser to download it.', true);
+                    return;
+                }
                 var done = busy(button);
                 say('');
                 // Through the page's own request: a plain link has no sign-in with it.

@@ -56,12 +56,12 @@ public static class SettingsParts
     }
 
     /// <summary>
-    /// The parts whose files differ in the later copy: changed, added or gone. A file either copy left out isn't told of:
-    /// what was in it isn't known.
+    /// The parts whose files differ in the later copy: changed, added or gone. A file it left out isn't told of: what was in
+    /// it isn't known.
     /// </summary>
     public static List<string> Changed(SettingsBackupManifest earlier, SettingsBackupManifest later)
     {
-        var unknown = earlier.LeftOut.Concat(later.LeftOut).Select(l => l.Path).ToHashSet(StringComparer.Ordinal);
+        var unknown = later.LeftOut.Select(l => l.Path).ToHashSet(StringComparer.Ordinal);
         var before = earlier.Files.ToDictionary(f => f.Path, f => f.Sha256, StringComparer.Ordinal);
         var after = later.Files.ToDictionary(f => f.Path, f => f.Sha256, StringComparer.Ordinal);
         var plugins = (later.Plugins ?? new()).Concat(earlier.Plugins ?? new()).ToList();
@@ -72,6 +72,18 @@ public static class SettingsParts
             .Select(p => p.Name)
             .Distinct()
             .ToList();
+    }
+
+    /// <summary>What the copy after <paramref name="copy"/> is compared with: that copy, with each file it left out as the ones before it last had it.</summary>
+    public static SettingsBackupManifest Known(SettingsBackupManifest? before, SettingsBackupManifest copy)
+    {
+        var leftOut = copy.LeftOut.Select(l => l.Path).ToHashSet(StringComparer.Ordinal);
+        return new SettingsBackupManifest
+        {
+            ServerVersion = copy.ServerVersion,
+            Plugins = copy.Plugins ?? before?.Plugins,
+            Files = copy.Files.Concat((before?.Files ?? new()).Where(f => leftOut.Contains(f.Path))).ToList()
+        };
     }
 
     /// <summary>What ran in another version in the later copy, was new in it, or had gone: Jellyfin first, then plugins by name.</summary>

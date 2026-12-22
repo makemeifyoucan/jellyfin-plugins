@@ -45,6 +45,9 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     /// <summary>Gets or sets how long a plugin install waits for its copy. Set by tests alone.</summary>
     public TimeSpan InstallWait { get; set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>Gets or sets how long a copy asked for by hand, or the daily one, can take: then it fails, and says so. Set by tests alone.</summary>
+    public TimeSpan AskedWait { get; set; } = TimeSpan.FromMinutes(1);
+
     /// <summary>
     /// Where the copies are. Not beside the plugin's other files: Jellyfin 12.4 can delete plugins/configurations as it
     /// starts (it takes it for an old version of a plugin when the data folder's path has an underscore: jellyfin #17699).
@@ -55,7 +58,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     {
         // Begun with the stop, and waited for in StopAsync: waiting here would hold back everything else that hears of the
         // stop (Jellyfin's word to its clients, RestartService's note of when it was).
-        _lifetime.ApplicationStopping.Register(() => _stopCopy = TryAsync(SettingsBackupManifest.Stop, null, StopWait));
+        _lifetime.ApplicationStopping.Register(() => _stopCopy = TryAsync(SettingsBackupManifest.Stop, null));
         return Task.CompletedTask;
     }
 
@@ -68,12 +71,12 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     /// (12.4's InstallationManager.cs:322).
     /// </summary>
     public Task OnEvent(PluginInstallingEventArgs eventArgs)
-        => TryAsync(SettingsBackupManifest.Install, eventArgs.Argument.Name + " " + eventArgs.Argument.Version, InstallWait);
+        => TryAsync(SettingsBackupManifest.Install, eventArgs.Argument.Name + " " + eventArgs.Argument.Version);
 
     /// <summary>
     /// Copies the settings now. Returns whether it made a copy: an automatic one that would hold the same as the newest
     /// isn't made, and none is where another copy of the plugin runs (see the remarks on <see cref="Plugin"/>): that one
-    /// makes them. Throws when it can't.
+    /// makes them. Throws when it can't, or not in time.
     /// </summary>
     /// <param name="kind">Why (<see cref="SettingsBackupManifest.Kind"/>).</param>
     /// <param name="what">What is about to be installed, or null.</param>
@@ -86,6 +89,26 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
             return false;
         }
 
+        var wait = kind switch
+        {
+            SettingsBackupManifest.Install => InstallWait,
+            SettingsBackupManifest.Stop => StopWait,
+            _ => AskedWait
+        };
+        using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
+        {
+            // On a thread of its own, which a file on a drive that doesn't answer can hold for good.
+            return await Task.Run(() => CopyAsync(kind, what, by, giveUp.Token), CancellationToken.None).WaitAsync(wait, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            giveUp.Cancel(); // late, it isn't made: it would hold the settings as they are after what it was made before
+        }
+    }
+
+    private async Task<bool> CopyAsync(string kind, string? what, string? by, CancellationToken cancellationToken)
+    {
         await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -95,12 +118,9 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
                 throw new InvalidOperationException("No settings file was found in " + _paths.ConfigurationDirectoryPath);
             }
 
-            var newest = _store.List().FirstOrDefault();
-            var now = DateTime.UtcNow;
             var manifest = new SettingsBackupManifest
             {
-                // After the newest, should the clock have gone back: the copies' order is the order they were made in.
-                CreatedUtc = newest is not null && newest.CreatedUtc >= now ? newest.CreatedUtc.AddMilliseconds(1) : now,
+                CreatedUtc = DateTime.UtcNow,
                 Kind = kind,
                 What = what,
                 By = by,
@@ -109,14 +129,15 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
                 Files = SettingsBackupStore.Describe(files),
                 LeftOut = leftOut
             };
-            if (kind != SettingsBackupManifest.Hand && newest is not null && _store.Read(newest) is { } last && SettingsParts.Same(last, manifest))
+            if (kind != SettingsBackupManifest.Hand && _store.List().FirstOrDefault() is { } newest && _store.Read(newest) is { } last && SettingsParts.Same(last, manifest))
             {
                 return false;
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             var made = _store.Write(manifest, files);
             _logger.LogInformation("Server Control Interface: copied the settings ({Count} files) to {File}", files.Count, made.File);
-            _store.Prune(now);
+            _store.Prune(manifest.CreatedUtc);
             return true;
         }
         finally
@@ -125,7 +146,10 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
         }
     }
 
-    /// <summary>The copies, each with what changed since the one before it that can be read.</summary>
+    /// <summary>
+    /// The copies, each with what changed since the one before it that can be read. A file that one left out is compared
+    /// with the last copy that has it: a plugin whose file was cut short has its defaults in the next.
+    /// </summary>
     public SettingsBackupsReport Report()
     {
         var report = new SettingsBackupsReport { Folder = _store.Folder };
@@ -145,7 +169,11 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
                     line.Versions = SettingsParts.Versions(before, manifest);
                 }
 
-                before = manifest;
+                before = SettingsParts.Known(before, manifest);
+            }
+            else if (!File.Exists(entry.File))
+            {
+                continue; // deleted meanwhile, not damaged
             }
 
             report.Copies.Add(line);
@@ -170,14 +198,12 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
         return true;
     }
 
-    // The copy, for at most this long: what waits for it goes on, and a failure is only logged.
-    private async Task TryAsync(string kind, string? what, TimeSpan wait)
+    // For what must go on without it: a failure is only logged.
+    private async Task TryAsync(string kind, string? what)
     {
         try
         {
-            using var giveUp = new CancellationTokenSource(wait);
-            // Two limits: the token ends a copy between files, and WaitAsync leaves one stuck in a drive that doesn't answer.
-            await Task.Run(() => MakeAsync(kind, what, null, giveUp.Token), CancellationToken.None).WaitAsync(wait).ConfigureAwait(false);
+            await MakeAsync(kind, what, null, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

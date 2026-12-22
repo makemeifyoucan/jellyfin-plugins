@@ -205,8 +205,8 @@ whose settings file it can't read (cut off by a full disk, say) starts with the 
 Jellyfin's own backup (Dashboard › Backups) holds no plugin's settings. So this plugin keeps copies of them.
 
 - **When:** before a plugin is installed or updated, whoever asked for it (Jellyfin's own page and its *Update Plugins*
-  task too); as Jellyfin stops or restarts; once a day (the scheduled task *Copy the server's settings*, whose time you can
-  change in Dashboard › Scheduled Tasks); and when you press **Back up now**. The first three make no copy when nothing
+  task too); as Jellyfin stops or restarts; once a day at 4 in the morning (the scheduled task *Copy the server's settings*, whose
+  time you can change in Dashboard › Scheduled Tasks); and when you press **Back up now**. The first three make no copy when nothing
   changed since the last one.
 - **What is in one:** Jellyfin's settings (the `.xml` and `.json` files of its `config` folder), its scheduled tasks'
   times, each library's folders and options, and each plugin's settings file. **Not in one:** the database (users, their
@@ -215,14 +215,14 @@ Jellyfin's own backup (Dashboard › Backups) holds no plugin's settings. So thi
   left out, and named.
 - **The list** says when each copy was made and why, which Jellyfin ran, and what changed since the one before it, in
   words (*Transcoding*, *Library Films*, a plugin's name), with the plugins that were updated, new or gone.
-- **Download** saves a copy as a zip. It can hold passwords and API keys that Jellyfin or a plugin keeps in its settings:
+- **Download** saves a copy as a zip, in a browser (Jellyfin's apps can't). It can hold passwords and API keys that Jellyfin or a plugin keeps in its settings:
   put it somewhere safe. **Delete…** asks first.
 - **Kept:** the last 10 automatic copies and the newest of each month for a year. Those you make stay until you delete
   them. They are in Jellyfin's data folder (`data/ServerControlInterface/settings-backups`; the page names it), where only
   the account Jellyfin runs as can read them. That is the same disk as the settings: for a copy that survives the disk,
   download one, or include that folder in the server's own backups.
 - A copy that can't be made holds nothing up: an install waits for it for 10 seconds at most, a stop for 5. The server's
-  log says why, and when the daily one fails, Server health reports the failed task.
+  log says why, one made by hand says so on the page after a minute at most, and when the daily one fails, Server health reports the failed task.
 
 ## Server log
 

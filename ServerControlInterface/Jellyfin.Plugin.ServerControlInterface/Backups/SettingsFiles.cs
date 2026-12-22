@@ -120,12 +120,16 @@ public static class SettingsFiles
     {
         try
         {
-            if (new FileInfo(file).Length > MaxSize)
+            // Shared with a writer: Windows would refuse a save that came while this reads the file, and the setting be lost.
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, true);
+            if (stream.Length > MaxSize)
             {
                 return (null, SettingsBackupLeftOut.Large);
             }
 
-            var bytes = await File.ReadAllBytesAsync(file, cancellationToken).ConfigureAwait(false);
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+            var bytes = buffer.ToArray();
             return IsWhole(Path.GetExtension(file), bytes) ? (bytes, null) : (null, SettingsBackupLeftOut.Unreadable);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)

@@ -17,9 +17,9 @@ const some = {
         copy('g', 'hand', { By: 'Admin <b>', CreatedUtc: '2026-12-23T12:30:00Z' }),
         copy('f', 'install', { What: 'DogEar <i> 0.10.1.0', Changed: ['Transcoding', 'Library <u>Films', 'Intro Skipper'] }),
         copy('e', 'stop', { Changed: ['General'], Versions: [{ Name: 'Jellyfin', From: '12.4.0', To: '12.5.0' }, { Name: 'Trakt', From: null, To: '2.0' }, { Name: 'Gone', From: '1.0', To: null }] }),
-        copy('d', 'daily', { Versions: [{ Name: 'Trakt', From: '1.0', To: '2.0' }],
+        copy('d', 'daily', {
             LeftOut: [{ Path: 'plugins/configurations/Big.xml', Why: 'large' }, { Path: 'config/network.xml', Why: 'unreadable' }] }),
-        copy('c', 'hand'),
+        copy('c', 'hand', { Versions: [{ Name: 'Trakt', From: '1.0', To: '2.0' }] }),
         copy('b', 'stop', { ServerVersion: null, Changed: null }),
         copy('a', 'daily', { Changed: null })
     ]
@@ -67,7 +67,8 @@ run(async () => {
         check('why: by whom, before which install, a stop, daily, by hand', rows().map(r => cell(r, 1)).join() === 'By Admin <b>,Before installing DogEar <i> 0.10.1.0,Jellyfin stopped,Daily,By hand,Jellyfin stopped,Daily', rows().map(r => cell(r, 1)).join());
         check('what changed: the parts, as text', lines[1].endsWith('12.4.0 | Transcoding, Library <u>Films, Intro Skipper') && !doc.querySelector('#sciCopies u, #sciCopies i, #sciCopies td b'), lines[1]);
         check('what changed: versions, updated, new and gone', lines[2].endsWith('General / Jellyfin 12.5.0, was 12.4.0 / Trakt 2.0 is new / Gone is gone'), lines[2]);
-        check('versions alone don\'t read as nothing changed; the files it is without, and why', lines[3].endsWith('| Trakt 2.0, was 1.0 / Without Big.xml: over 5 MB / Without network.xml: it couldn\'t be read'), lines[3]);
+        check('the files it is without, and why, not "Nothing"', lines[3].endsWith('| Without Big.xml: over 5 MB / Without network.xml: it couldn\'t be read'), lines[3]);
+        check('versions alone don\'t read as nothing changed', lines[4].endsWith('| Trakt 2.0, was 1.0'), lines[4]);
         check('nothing changed, none to compare with, and a damaged copy', /\| Nothing$/.test(lines[0]) && /No earlier copy to compare with$/.test(lines[6]) && /\|  \| Damaged: it can't be read$/.test(lines[5]), [lines[0], lines[5], lines[6]].join('\n'));
         check('every copy can be downloaded and deleted', rows().every(r => /^Download \/ Delete…$/.test([...r.cells[4].querySelectorAll('button')].map(b => b.textContent).join(' / '))));
         check('it says a copy can hold passwords, how long copies are kept, and where they are', !doc.querySelector('#sciAbout').classList.contains('hide') && /passwords and API keys/.test(text('sciAbout')) && /last 10 automatic/.test(text('sciAbout')) && text('sciFolder') === FOLDER);
@@ -75,7 +76,7 @@ run(async () => {
         close();
     }
     {
-        const { doc, shown, rows, text, errors, close } = await open({ Folder: FOLDER, Copies: [] });
+        const { w, doc, shown, rows, text, errors, close } = await open({ Folder: FOLDER, Copies: [] });
         check('no copy yet: said, with the button', /^None yet\..*Back up now/.test(text('sciCopies')) && text('sciCount') === 'Copies');
         const make = doc.querySelector('#sciMake');
         shown.list = { Folder: FOLDER, Copies: [some.Copies[6]] };
@@ -97,11 +98,22 @@ run(async () => {
             await until(() => !make.disabled);
             check('Back up now refused (' + status + '): said in error text, the list as it was', words.test(text('sciResult')) && doc.querySelector('#sciResult').className === 'sciError' && rows().length === 1, text('sciResult'));
         }
+        // Asked for again while it is out (a copy deleted, the page opened again): that list may be from before the new copy.
+        shown.refuse = null;
+        shown.hold = true;
+        make.click();
+        await wait(5);
+        doc.querySelector('#SciBackupsPage').dispatchEvent(new w.Event('pageshow'));
+        await wait(5);
+        shown.list = { Folder: FOLDER, Copies: [some.Copies[0], some.Copies[6]] };
+        shown.release();
+        await until(() => !make.disabled);
+        check('Back up now, the list asked for again meanwhile: the new copy is in it once it is said to be', rows().length === 2 && /^Copied\./.test(text('sciResult')), rows().length + ' ' + text('sciResult'));
         check('Back up now: no errors', errors.length === 0, errors.join(' | '));
         close();
     }
     {
-        const { doc, shown, button, text, rows, errors, close } = await open(some);
+        const { w, doc, shown, button, text, rows, errors, close } = await open(some);
         button('download', 'e').click();
         check('Download: disabled while it comes', button('download', 'e').disabled);
         await until(() => shown.saved.length);
@@ -117,6 +129,11 @@ run(async () => {
         button('download', 'e').click();
         await until(() => rows().length === 6);
         check('Download of a copy gone meanwhile: said, and the list read again', text('sciResult') === 'That copy is gone.' && !button('download', 'e'));
+        shown.calls.length = shown.saved.length = 0;
+        w.NativeShell = {}; // Jellyfin's apps
+        button('download', 'd').click();
+        await wait(5);
+        check('Download in one of Jellyfin\'s apps, which can\'t save it: said, nothing fetched', /Open this page in a browser/.test(text('sciResult')) && !shown.calls.length && !shown.saved.length, text('sciResult'));
         check('Download: no errors', errors.length === 0, errors.join(' | '));
         close();
     }

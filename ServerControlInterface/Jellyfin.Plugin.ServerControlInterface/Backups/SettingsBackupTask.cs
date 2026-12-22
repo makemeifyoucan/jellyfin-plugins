@@ -36,7 +36,9 @@ public sealed class SettingsBackupTask : IScheduledTask, IConfigurableScheduledT
 
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
     {
-        return new[] { new TaskTriggerInfo { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromDays(1).Ticks } };
+        // Not an interval: Jellyfin counts it again from each start (12.4's IntervalTrigger.cs:51), so on a server restarted
+        // every night a day of it never passes.
+        return new[] { new TaskTriggerInfo { Type = TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks = TimeSpan.FromHours(4).Ticks } };
     }
 
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)

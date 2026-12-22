@@ -54,15 +54,15 @@ async function serverChecks(there) {
     let status = await runTask();
     let list = await copies();
     check('the daily task: a copy, as Transcoding changed', status === 'Completed' && list[0].Kind === 'daily' && list[0].Changed.join() === 'Transcoding', status + ' ' + told(list[0]));
-    const was = list.length;
+    const was = list[0].Id; // not their number: an old one goes as a new one comes
     status = await runTask();
-    check('the daily task again, nothing changed: no copy', status === 'Completed' && (await copies()).length === was, status);
+    check('the daily task again, nothing changed: no copy', status === 'Completed' && (await copies())[0].Id === was, status);
 
     if (!there) {
         await change('encoding', s => { s.EncodingThreadCount = 2; });
         const { version } = await installOlderProbe(api, token);
         list = await copies();
-        check('before a plugin is installed, whoever asks: a copy that names it', list.length === was + 1 && list[0].Kind === 'install' && list[0].What === `${PROBE} ${version}` && list[0].Changed.join() === 'Transcoding', told(list[0]));
+        check('before a plugin is installed, whoever asks: a copy that names it', list[0].Id !== was && list[0].Kind === 'install' && list[0].What === `${PROBE} ${version}` && list[0].Changed.join() === 'Transcoding', told(list[0]));
     }
 
     await change('', s => { s.QuickConnectAvailable = !s.QuickConnectAvailable; });
