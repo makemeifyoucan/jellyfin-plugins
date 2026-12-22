@@ -160,7 +160,7 @@ public sealed class BookMetadataService
     }
 
     // The match's record; null when its source answers that it has none. Throws SourceUnavailableException when it couldn't
-    // be asked, an answer that can't be read included.
+    // be asked.
     private async Task<BookCandidate?> AskMatchAsync(string matchId, CancellationToken ct)
     {
         var idx = matchId.IndexOf(':', StringComparison.Ordinal);
@@ -169,14 +169,7 @@ public sealed class BookMetadataService
             return null;
         }
 
-        try
-        {
-            return await source.GetAsync(matchId[(idx + 1)..], ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not (OperationCanceledException or SourceUnavailableException))
-        {
-            throw new SourceUnavailableException($"{matchId}'s record couldn't be read", ex);
-        }
+        return await source.GetAsync(matchId[(idx + 1)..], ct).ConfigureAwait(false);
     }
 
     // A search result's full record, or the result itself without one, and whether its source answered.

@@ -27,10 +27,10 @@ public sealed class BookProcessor
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     // Work a source couldn't be asked for: a book's attempt, a file's chapters (its id and stamp). That says nothing of the
-    // book, so it isn't kept in ScanState, but it is left alone until DogEar's next daily run, or a restart: a source that is
-    // down or out of quota for days isn't asked for every book on each of Jellyfin's library scans, every 12 hours
-    // (RefreshMediaLibraryTask.cs v12.4 line 52).
-    private readonly Storage.ExpiringCache<string, bool> _unasked = new(TimeSpan.FromHours(20), 10_000, StringComparer.Ordinal);
+    // book, so it isn't kept in ScanState, but it is left alone until the scheduled task's next run (AskFailedAgain), a day
+    // at most, or a restart: a source that is down or out of quota for days isn't asked for every book on each of Jellyfin's
+    // library scans, every 12 hours (RefreshMediaLibraryTask.cs v12.4 line 52).
+    private readonly Storage.ExpiringCache<string, bool> _unasked = new(TimeSpan.FromDays(1), 10_000, StringComparer.Ordinal);
 
     public BookProcessor(BookMetadataService metadata, BookOverrides overrides, IChapterManager chapters, ScanState state, ILogger<BookProcessor> logger)
     {
@@ -40,6 +40,9 @@ public sealed class BookProcessor
         _state = state;
         _logger = logger;
     }
+
+    /// <summary>Asks again, from here on, for what a source couldn't be asked for before.</summary>
+    public void AskFailedAgain() => _unasked.Clear();
 
     /// <summary>
     /// Processes one book. Returns true when metadata was matched and applied.

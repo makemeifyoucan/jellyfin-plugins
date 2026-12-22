@@ -36,8 +36,8 @@ public sealed class BookLocation
 /// </summary>
 public static partial class BookPathParser
 {
-    // Digits that are parsed are [0-9], never \d: .NET's \d takes any Unicode digit (full-width, Arabic-Indic), which int.Parse and
-    // decimal.Parse with InvariantCulture refuse, and one folder's name threw out the whole book index.
+    // Digits that are parsed are [0-9], never \d: .NET's \d takes any Unicode digit (full-width, Arabic-Indic), which
+    // int.Parse and decimal.Parse with InvariantCulture refuse, and one folder's name threw out the whole book index.
 
     // "Disc 1", "CD 02", "Disk1" sub-folders fold into the book above them.
     [GeneratedRegex(@"^(cd|dis[ck])[\s._-]*\d+\b.*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

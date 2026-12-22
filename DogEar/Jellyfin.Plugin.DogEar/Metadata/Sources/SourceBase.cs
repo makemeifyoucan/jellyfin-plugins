@@ -118,7 +118,7 @@ public abstract class SourceBase : IBookMetadataSource
         {
             throw new SourceUnavailableException($"{Name} timed out for {url}", ex);
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException) // the last: a charset .NET doesn't know
         {
             throw new SourceUnavailableException($"{Name} request failed for {url}", ex);
         }

@@ -16,8 +16,9 @@ public sealed record ParsedChapter(long StartTicks, string Title);
 /// </summary>
 public static partial class ChapterFileParser
 {
-    // Digits that are parsed are [0-9], with a length limit, never \d: .NET's \d takes any Unicode digit, which long.Parse and int.Parse
-    // with InvariantCulture refuse, and an unbounded run overflows them. A line that would throw isn't a chapter.
+    // Digits that are parsed are [0-9], with a length limit, never \d: .NET's \d takes any Unicode digit, which
+    // long.Parse and int.Parse with InvariantCulture refuse, and an unbounded run overflows them. A line that would throw
+    // isn't a chapter.
 
     // INDEX 01 mm:ss:ff  (75 frames per second)
     [GeneratedRegex(@"^\s*INDEX\s+01\s+(?<m>[0-9]{1,6}):(?<s>[0-9]{1,2}):(?<f>[0-9]{1,2})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

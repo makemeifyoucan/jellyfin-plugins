@@ -4085,15 +4085,20 @@ var sourcesWere = Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources;
 Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources = new[] { "OpenLibrary" };
 var offIds = new Dictionary<string, string> { [ProviderKeys.Match] = "Audible:B0OFF00001", [ProviderKeys.Audible] = "B0OFF00001" };
 ResponseCache.Clear();
-var offMatch = await Asked(() => MetaWith(lookupHttp, new StatusHandler(_ => System.Net.HttpStatusCode.TooManyRequests, string.Empty)).FindBestAsync("Ancillary Justice", "Ann Leckie", offIds, default), r => r.Match?.MatchId ?? "none");
+var offAudible = new StatusHandler(_ => System.Net.HttpStatusCode.TooManyRequests, string.Empty);
+var offMatch = await Asked(() => MetaWith(lookupHttp, offAudible).FindBestAsync("Ancillary Justice", "Ann Leckie", offIds, default), r => r.Match?.MatchId ?? "none");
 Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources = sourcesWere;
 Check("a stored match whose source is switched off and down: the book is searched for in the sources that are on", offMatch == "OpenLibrary:OL7W", offMatch);
 
-// A record that can't be read (half a surrogate pair, which JsonElement.GetString refuses) is one that couldn't be asked.
+// A field that can't be read (half a surrogate pair, which JsonElement.GetString refuses) costs the record that field alone.
 ResponseCache.Clear();
 var brokenHttp = new AnswerHandler(u => (System.Net.HttpStatusCode.OK, u.AbsolutePath == "/search.json" ? """{"docs":[]}""" : """{"title":"Ancillary Justice","description":"\ud83d"}"""));
-var brokenMatch = await Asked(() => MetaWith(brokenHttp).FindBestAsync("Ancillary Justice", "Ann Leckie", lookupIds, default), r => r.Match?.MatchId ?? "none");
-Check("a stored match whose record can't be read: as one that couldn't be asked", brokenMatch == "threw SourceUnavailableException", brokenMatch);
+var brokenMatch = await Asked(() => MetaWith(brokenHttp).FindBestAsync("Ancillary Justice", "Ann Leckie", lookupIds, default), r => $"{r.Match?.MatchId} '{r.Match?.Title}' '{r.Match?.Description}'");
+Check("a stored match with a field that can't be read: matched, without that field", brokenMatch == "OpenLibrary:OL42W 'Ancillary Justice' ''", brokenMatch);
+// The same in one result of a search: the others are still offered.
+var brokenSearch = await Asked(() => MetaWith(new AnswerHandler(_ => (System.Net.HttpStatusCode.OK, """{"docs":[{"key":"/works/OL9W","title":"\ud83d"},{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie","\ud83d"]}]}"""))).SearchAsync("Ancillary Justice", "Ann Leckie", default),
+    r => string.Join(",", r.Select(c => c.MatchId + " " + string.Join("+", c.Authors))));
+Check("a search with a result that can't be read: the others are offered", brokenSearch == "OpenLibrary:OL7W Ann Leckie", brokenSearch);
 
 ResponseCache.Clear();
 recordDown = false;
@@ -4125,11 +4130,6 @@ async Task<(int Once, int Twice, int Restarted)> Searches(System.Net.HttpStatusC
 
 var (searchFailed, searchEmpty) = (await Searches(System.Net.HttpStatusCode.TooManyRequests), await Searches(System.Net.HttpStatusCode.NotFound));
 Check("a search that failed is held back for a while, not stored as one that found nothing", searchFailed == (1, 1, 2) && searchEmpty == (1, 1, 1), $"{searchFailed} {searchEmpty}");
-
-// Longer than the 12 hours between Jellyfin's library scans (RefreshMediaLibraryTask.cs v12.4 line 52), so that a source down
-// for days isn't asked for every unmatched book on each; over by DogEar's next daily run.
-var heldFor = ((Jellyfin.Plugin.DogEar.Storage.ExpiringCache<string, bool>)typeof(BookProcessor).GetField("_unasked", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(processor)!).Lifetime;
-Check("a search that failed is held back past the next library scan, and not past the next daily run", heldFor > TimeSpan.FromHours(12) && heldFor < TimeSpan.FromHours(24), heldFor.ToString());
 
 // Audible's chapters: a failed read isn't stored as "checked"; it is asked again after a while (or a restart). "Not
 // found" is an answer, and is stored.
@@ -5405,6 +5405,28 @@ var slowScanDir = Directory.CreateTempSubdirectory().FullName;
 var slowState = new ScanState(Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? slowScanDir : Common(m, a)), NullLogger<ScanState>.Instance);
 var slowIndex = new BookIndex(slowLibrary, overrides, NullLogger<BookIndex>.Instance);
 var slowScan = new AudiobookScanTask(slowIndex, new BookProcessor(MetaWith(slowOpenLibrary), overrides, chapterMgr, slowState, NullLogger<BookProcessor>.Instance), slowState, NullLogger<AudiobookScanTask>.Instance);
+
+// A source that is down: the books it couldn't be asked for are left alone by the scans that follow Jellyfin's library
+// scans, and asked for again by the scheduled run, whenever that is.
+var downSearch = new StatusHandler(u => u.AbsolutePath == "/search.json" ? System.Net.HttpStatusCode.TooManyRequests : System.Net.HttpStatusCode.NotFound, string.Empty);
+using (var downState = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance))
+{
+    var downScan = new AudiobookScanTask(slowIndex, new BookProcessor(MetaWith(downSearch), overrides, chapterMgr, downState, NullLogger<BookProcessor>.Instance), downState, NullLogger<AudiobookScanTask>.Instance);
+    var afterScanWas = Jellyfin.Plugin.DogEar.Plugin.Config.FetchMetadataAfterScan;
+    Jellyfin.Plugin.DogEar.Plugin.Config.FetchMetadataAfterScan = true;
+    var downCalls = new List<int>();
+    foreach (var run in new Func<IProgress<double>, CancellationToken, Task>[] { downScan.Run, downScan.Run, downScan.ExecuteAsync, downScan.Run })
+    {
+        ResponseCache.Clear();
+        await run(new Progress<double>(), default);
+        downCalls.Add(downSearch.Calls("openlibrary.org"));
+    }
+
+    Jellyfin.Plugin.DogEar.Plugin.Config.FetchMetadataAfterScan = afterScanWas;
+    var perScan = slowBooks.Count;
+    Check("a source that is down: not asked again by the next library scan's run, asked again by the scheduled one", downCalls.SequenceEqual(new[] { perScan, perScan, 2 * perScan, 2 * perScan }), string.Join(" ", downCalls));
+}
+
 var slowScanBefore = slowBooks.Select(b => SavesOf(b.Folder.Id)).ToList();
 var slowScanWaits = imageHosts.TimedOut.Count;
 ResponseCache.Clear();

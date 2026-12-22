@@ -49,7 +49,7 @@ public sealed class OpenLibrarySource : SourceBase
         string? description = null;
         if (r.TryGetProperty("description", out var d))
         {
-            description = d.ValueKind == JsonValueKind.String ? d.GetString() : d.Str("value");
+            description = d.Text() ?? d.Str("value");
         }
 
         var cover = r.Arr("covers").Select(c => c.ValueKind == JsonValueKind.Number && c.TryGetInt64(out var v) ? v : 0).FirstOrDefault(v => v > 0);
