@@ -131,9 +131,8 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
             QuietAgain();
         }
 
-        var books = found.DistinctBy(b => b.Id).ToList();
         var processed = new List<string>();
-        foreach (var book in books)
+        foreach (var book in found.DistinctBy(b => b.Id))
         {
             try
             {

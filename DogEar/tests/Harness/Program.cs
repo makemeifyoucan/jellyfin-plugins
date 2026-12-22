@@ -623,11 +623,12 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     bool VariesOnce(HttpResponseMessage resp) => resp.Headers.Vary.Count(v => v.Equals("Accept-Encoding", StringComparison.OrdinalIgnoreCase)) == 1;
     string CacheOf(HttpResponseMessage resp) => resp.Headers.TryGetValues("Cache-Control", out var values) ? string.Join(", ", values) : string.Empty;
 
+    var thisVersion = "?v=" + Jellyfin.Plugin.DogEar.Plugin.AssemblyVersion; // as the page asks for them
     var sent = new Dictionary<string, (int Plain, int Brotli, int Gzip)>(); // each file's size, and as DogEar sends it
     foreach (var (name, type) in new[] { ("player.js", "application/javascript"), ("audiobooks.js", "application/javascript"), ("audiobooks.css", "text/css"), ("jellyfin-fallback.css", "text/css") })
     {
         var asSent = AsSent(name);
-        var path = $"/Audiobooks/Client/{name}?v={Jellyfin.Plugin.DogEar.Plugin.AssemblyVersion}";
+        var path = $"/Audiobooks/Client/{name}{thisVersion}";
         var asBrotli = await Served(path, "gzip, deflate, br, zstd");
         var asGzip = await Served(path, "gzip, deflate");
         var asIs = await Served(path, null);
@@ -678,7 +679,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     var jellyfinsOwnHttps = await Served("/web/main.js", "gzip, deflate, br", https: true);
     var apiAnswer = await Served("/Own/answer.js", "gzip, deflate, br");
     var apiAnswerHttps = await Served("/Own/answer.js", "gzip, deflate, br", https: true);
-    var overHttps = await Served($"/Audiobooks/Client/audiobooks.js?v={Jellyfin.Plugin.DogEar.Plugin.AssemblyVersion}", "gzip, deflate, br", https: true);
+    var overHttps = await Served($"/Audiobooks/Client/audiobooks.js{thisVersion}", "gzip, deflate, br", https: true);
     Check("over HTTPS Jellyfin's compression sends an API answer whole (its web files it compresses: StaticFileOptions' default), and DogEar's scripts still go out with Brotli",
         Coding(apiAnswer.Resp) == "br" && Coding(apiAnswerHttps.Resp) == string.Empty && apiAnswerHttps.Raw.SequenceEqual(player)
         && Coding(jellyfinsOwn.Resp) == "br" && Coding(jellyfinsOwnHttps.Resp) == "br"
@@ -686,7 +687,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
         $"an API answer [{Coding(apiAnswer.Resp)}] then over HTTPS [{Coding(apiAnswerHttps.Resp)}]; a web file [{Coding(jellyfinsOwn.Resp)}] then [{Coding(jellyfinsOwnHttps.Resp)}]; DogEar's over HTTPS [{Coding(overHttps.Resp)}] {overHttps.Raw.Length} B");
     Check("DogEar's Brotli of the player is at least a fifth smaller than Jellyfin's of the same bytes",
         sent["player.js"].Brotli * 5 < jellyfinsOwn.Raw.Length * 4, $"{sent["player.js"].Brotli} B vs Jellyfin's {jellyfinsOwn.Raw.Length} B");
-    var head = await Served($"/Audiobooks/Client/player.js?v={Jellyfin.Plugin.DogEar.Plugin.AssemblyVersion}", "br", method: HttpMethod.Head);
+    var head = await Served($"/Audiobooks/Client/player.js{thisVersion}", "br", method: HttpMethod.Head);
     Check("HEAD as before: the routes take GET only", head.Resp.StatusCode == HttpStatusCode.MethodNotAllowed && head.Raw.Length == 0, $"{(int)head.Resp.StatusCode} {head.Raw.Length} B");
 
     // The size budget (root CLAUDE.md, "Scripts every device loads"): every device downloads both scripts once a

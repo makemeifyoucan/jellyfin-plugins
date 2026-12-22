@@ -129,7 +129,8 @@ public sealed class ClientController : DogEarControllerBase
         // The page always asks for these with ?v=<plugin version>, so this version's copy never changes. Another version
         // (a page still open from before an update) gets today's file too, kept an hour: kept for good, a device would
         // run it as that version's once the plugin is put back to it.
-        Response.Headers.CacheControl = Plugin.AssemblyVersion is { } version && Request.Query["v"] == version ? "public, max-age=31536000, immutable" : "public, max-age=3600";
+        var thisVersion = Plugin.AssemblyVersion is { } version && Request.Query["v"] == version;
+        Response.Headers.CacheControl = thisVersion ? "public, max-age=31536000, immutable" : "public, max-age=3600";
         Response.Headers.Append(HeaderNames.Vary, HeaderNames.AcceptEncoding);
         var acceptEncoding = Request.Headers.AcceptEncoding.ToString();
         contentType += "; charset=utf-8";

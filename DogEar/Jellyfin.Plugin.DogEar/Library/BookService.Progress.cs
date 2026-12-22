@@ -186,7 +186,7 @@ public sealed partial class BookService
         {
             var f = book.Files[i];
             var rt = f.RunTimeTicks ?? 0;
-            if (bookPositionTicks >= acc + rt && (rt > 0 || bookPositionTicks > acc || bookPositionTicks == total))
+            if (bookPositionTicks >= acc + rt && (bookPositionTicks > acc || bookPositionTicks == total))
             {
                 _store.Set(user.Id, f.Id, rt, true, book.KeyAt(i));
                 SaveWatched(user, f, true, 0, now.AddSeconds(-(book.Files.Count - i)), UserDataSaveReason.TogglePlayed);

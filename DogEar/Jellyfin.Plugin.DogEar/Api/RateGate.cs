@@ -33,7 +33,7 @@ public sealed class RateGate
                 _last.Remove(old);
             }
 
-            return !_last.ContainsKey((user, device)) && _last.Keys.Count(k => k.User == user) < DevicesPerUser && _last.TryAdd((user, device), nowUtc);
+            return _last.Keys.Count(k => k.User == user) < DevicesPerUser && _last.TryAdd((user, device), nowUtc);
         }
     }
 }

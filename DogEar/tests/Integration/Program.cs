@@ -5762,7 +5762,13 @@ Check("next in your series: another copy of the number just finished is passed o
 // unlistened, so the book resumed in it or never counted as finished.
 AudioBook[] Unmeasured(string title, params long?[] minutes)
 {
-    var parts = minutes.Select((m, n) => { var x = Ab($"{Root}/Nghi Vo/{title}/0{n + 1} Part.mp3", m ?? 0, name: $"{title} {n + 1}"); x.Size = 93_100_001 + n + (title.Length * 1000); x.RunTimeTicks = m is null ? null : x.RunTimeTicks; return x; }).ToArray();
+    var parts = minutes.Select((m, n) =>
+    {
+        var x = Ab($"{Root}/Nghi Vo/{title}/0{n + 1} Part.mp3", m ?? 0, name: $"{title} {n + 1}");
+        x.Size = 93_100_001 + n + (title.Length * 1000);
+        x.RunTimeTicks = m is null ? null : x.RunTimeTicks;
+        return x;
+    }).ToArray();
     folders.Add(new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Nghi Vo/{title}", Name = title });
     allItems.AddRange(parts);
     index.Invalidate();
@@ -5843,18 +5849,8 @@ Check("edit whose request ended as it waited for another write: nothing saved, n
 
 // A cover from an address that gives no image, or doesn't answer in time: refused with a reason the page shows. Found,
 // the exception went on to Jellyfin, which answers 500 with no reason.
-async Task<string> FromUrl(string url)
-{
-    try
-    {
-        return await abandonEdits.ImageFromUrl(cutBook.Id, new ImageUrlRequest { Url = url }, default) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult { Value: string why } ? why : "no reason";
-    }
-    catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException)
-    {
-        return "threw " + ex.GetType().Name;
-    }
-}
-
+Task<string> FromUrl(string url) => Asked(() => abandonEdits.ImageFromUrl(cutBook.Id, new ImageUrlRequest { Url = url }, default),
+    r => r is Microsoft.AspNetCore.Mvc.BadRequestObjectResult { Value: string why } ? why : "no reason");
 var hugeWhy = await FromUrl($"https://{ImageHosts.Huge}/c.jpg");
 imageHosts.Hanging = "slow.example.org";
 var slowWhy = await FromUrl("https://slow.example.org/c.jpg");
@@ -5883,13 +5879,13 @@ foreach (var command in new[] { "3", "Stop,Pause", " Stop", "nothing", "stop" })
 Check("control: a command by its name alone", controls.SequenceEqual(new[] { "refused", "refused", "refused", "refused", "taken" }), string.Join(",", controls));
 sessionList.Remove(diagSession);
 // Diagnostics: a client names its device itself, so one with a new name each time wrote to the log without end.
-int? DiagnosticsFrom(string device)
+int DiagnosticsFrom(string device)
 {
     diagPlayback.ControllerContext.HttpContext.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[]
     {
         new System.Security.Claims.Claim("Jellyfin-UserId", user.Id.ToString("N")), new System.Security.Claims.Claim("Jellyfin-DeviceId", device)
     }, "test"));
-    return (diagPlayback.Diagnostics(new DiagnosticsRequest { Reason = "r" }) as Microsoft.AspNetCore.Mvc.StatusCodeResult)?.StatusCode;
+    return Code(diagPlayback.Diagnostics(new DiagnosticsRequest { Reason = "r" }));
 }
 
 var diagAnswers = Enumerable.Range(1, 12).Select(n => DiagnosticsFrom("named-" + n)).ToList();
@@ -6004,19 +6000,9 @@ using (var cutNews = new CancellationTokenSource())
     ResponseCache.Clear();
     var cutLookup = new SeriesLookup(new AudibleSource(Http(cutAudible), NullLogger<AudibleSource>.Instance), svc, NullLogger<SeriesLookup>.Instance);
     var cutCheck = new NewInSeries(cutLookup, svc, everyone, PathsAt(cutNewsDir), NullLogger<NewInSeries>.Instance);
-    string cutEnd;
-    try
-    {
-        await cutCheck.CheckAsync(cutNews.Token);
-        cutEnd = "ran";
-    }
-    catch (OperationCanceledException)
-    {
-        cutEnd = "cut off";
-    }
-
-    var cutFileJson = Path.Combine(cutNewsDir, "Audiobooks", "new-in-series.json");
-    Check("new in series: cut off at the second series, the first is kept", cutEnd == "cut off" && File.Exists(cutFileJson) && File.ReadAllText(cutFileJson).Contains("\"Released\":[\"1\"]", StringComparison.Ordinal),
+    var cutEnd = await Asked(() => cutCheck.CheckAsync(cutNews.Token), _ => "ran");
+    var cutFileJson = DataFile(cutNewsDir, "new-in-series.json");
+    Check("new in series: cut off at the second series, the first is kept", cutEnd is "threw OperationCanceledException" or "threw TaskCanceledException" && File.Exists(cutFileJson) && File.ReadAllText(cutFileJson).Contains("\"Released\":[\"1\"]", StringComparison.Ordinal),
         $"{cutEnd} {string.Join(",", cutSeries)} {(File.Exists(cutFileJson) ? File.ReadAllText(cutFileJson) : "no file")}");
     Release(cutCheck);
 }
@@ -6031,17 +6017,8 @@ var deepKept = Directory.CreateDirectory(Path.Combine(deepDir, M4bCombiner.Origi
 File.WriteAllBytes(Path.Combine(deepKept, "one.mp3"), new byte[10]);
 var deepLevel = Directory.CreateDirectory(Path.Combine(deepKept, new string('d', 200))).FullName;
 File.CreateSymbolicLink(Path.Combine(deepLevel, "up"), deepKept); // each time round, 204 characters more
-var deepBook = new Book { Key = deepDir, Id = Guid.NewGuid(), LibraryId = libId, Representative = emptiedFile, Files = new BaseItem[] { emptiedFile }, Title = "Deep", FolderPath = deepDir };
-string deepFound;
-try
-{
-    deepFound = M4bCombiner.Originals(deepBook).Files > 0 ? "kept" : "none";
-}
-catch (IOException ex)
-{
-    deepFound = "threw " + ex.GetType().Name;
-}
-
+var deepBook = BookOf(deepDir, new[] { Path.Combine(deepDir, "Deep.m4b") });
+var deepFound = await Asked(() => Task.FromResult(M4bCombiner.Originals(deepBook)), o => o.Files > 0 ? "kept" : "none");
 File.Delete(Path.Combine(deepLevel, "up"));
 Check("originals that can't all be listed: they still count as kept", deepFound == "kept" && M4bCombiner.Originals(deepBook) == (1, 10), deepFound);
 Directory.Delete(deepDir, true);
@@ -6051,7 +6028,7 @@ foreach (var made in copyFiles.Concat(noLength).Concat(firstUnmeasured).Concat(l
     allItems.Remove(made);
 }
 
-folders.RemoveAll(f => f.Path.StartsWith($"{Root}/Nghi Vo/", StringComparison.Ordinal) && f.Name is "The Chosen" or "Siren Queen" or "City in Glass");
+folders.RemoveAll(f => f.Path.StartsWith($"{Root}/Nghi Vo/", StringComparison.Ordinal));
 index.Invalidate();
 
 // ---------- two copies of the plugin in one server (TwoCopies.cs)
