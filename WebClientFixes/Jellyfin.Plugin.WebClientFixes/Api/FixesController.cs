@@ -30,7 +30,7 @@ public sealed class FixesController : ControllerBase
 
     /// <summary>
     /// The device-side script. Asked for with ?v=&lt;version&gt;, so a copy never changes (the fixes it runs come in the
-    /// script tag's data attributes, not the URL). Embedded as the build strips it (marked Strip="true":
+    /// script tag's data attributes, not the URL). Embedded as the build strips it (every script a plugin embeds:
     /// tools/strip-scripts.targets), read once and compressed once (at start-up: <see cref="PrepareScript"/>); sent
     /// Brotli-compressed where the device takes br, else gzipped where it takes gzip.
     /// </summary>
