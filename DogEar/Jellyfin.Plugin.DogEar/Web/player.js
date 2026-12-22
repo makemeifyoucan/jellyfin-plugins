@@ -1394,10 +1394,11 @@
         // What was asked of playbackManager, in order (hub.picks counts it, hub.picksSince lists it, the last 20 kept): each
         // Stop of what plays, each play, and each move in Jellyfin's queue that goes to an item (DogEar's hooks tell those:
         // hub.picked). DogEar's own start is overtaken once anything but its own play was asked since. ids: the items it
-        // goes to, as asked (a folder's id, not its files'); null for a Stop.
+        // goes to, as asked (a folder's id, not its files'); null for a Stop. group: it came in a SyncPlay group, where
+        // playbackManager's own play runs once the group's queue comes back, so it may be one asked long before.
         function picked(ids) {
             picksMade++;
-            picks.push(ids);
+            picks.push({ ids: ids, group: !!(watchedPm && watchedPm.syncPlayEnabled) });
             if (picks.length > 20) {
                 picks.shift();
             }
@@ -2236,14 +2237,14 @@
         // Until when jellyfin-web may still be changing items (see "changes of item"), 0 when it isn't.
         hub.changing = changeUnderWay;
 
-        // When playbackManager was last asked to stop what plays (Date.now's ms), 0 if not since this player's first
-        // play: a start of DogEar's own that the server answers after it is overtaken too.
+        // When playbackManager was last asked to stop what plays (Date.now's ms), 0 if not since it is watched: for DogEar's
+        // waits at a book's end (a start of its own goes by hub.picks).
         hub.lastStop = function () {
             return lastStop;
         };
 
-        // How many picks playbackManager was asked for since it is watched, and those after the nth, each the ids of its
-        // items, null for a Stop (see picked). hub.picked: DogEar's hooks tell a move in Jellyfin's queue that they pass on.
+        // How many picks playbackManager was asked for since it is watched, and those after the nth, each
+        // { ids, group } (see picked). hub.picked: DogEar's hooks tell a move in Jellyfin's queue that they pass on.
         hub.picks = function () {
             return picksMade;
         };

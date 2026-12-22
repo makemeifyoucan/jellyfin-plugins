@@ -895,16 +895,20 @@
         }
     }
 
-    // What was asked of playbackManager since the start's own play was about to be (planned.sent): how many picks (all), how
-    // many of them Stops (stops), and how many naming the start's file (ofFile). The first naming it is the start's own
-    // play: as it is asked, or later in a SyncPlay group (its request runs jellyfin-web's play once the group's queue
-    // comes back: syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js line 233, at 12.4).
+    // What was asked of playbackManager since the start's own play was about to be (planned.sent): how many naming the
+    // start's file (ofFile), how many the listener surely asked for since (since), and whether the first naming the file is
+    // among those (own: 1 or 0). The first naming it is the start's own play: as it is asked, or later in a SyncPlay group
+    // (its request runs jellyfin-web's play once the group's queue comes back: syncPlay/ui/players/NoActivePlayer.js lines
+    // 46 and 64, core/QueueCore.js line 233, at 12.4).
     function picksOver(p) {
         var picks = hub.picksSince(p.sent || 0); // none counted before the page's first start
-        var ofFile = picks.filter(function (ids) {
-            return ids && ids.some(function (id) { return normId(id) === p.file; });
-        });
-        return { all: picks.length, stops: picks.filter(function (ids) { return !ids; }).length, ofFile: ofFile.length };
+        var ofFile = function (pick) {
+            return !!pick.ids && pick.ids.some(function (id) { return normId(id) === p.file; });
+        };
+        // Those the listener surely asked for since: not a play or move that came in a SyncPlay group (see picked in
+        // player.js: it may be an earlier start's), a Stop always.
+        var since = picks.filter(function (pick) { return !pick.ids || !pick.group; });
+        return { ofFile: picks.filter(ofFile).length, since: since.length, own: since.some(ofFile) ? 1 : 0 };
     }
 
     // Whether another play naming the start's file was asked since its own. A play of something else doesn't count: the
@@ -915,12 +919,10 @@
 
     // Whether the listener asked for anything since the start (a Stop, a play, a pick in Jellyfin's queue, or, once the
     // server has answered, a Next or Previous that goes somewhere: hookPlayer), Jellyfin's own controls and pages
-    // included: the start is over then, neither played nor sent again. For a start asked in a SyncPlay group only a Stop
-    // counts: a play is counted there once the group's queue comes back (picksOver), so one counted since may be an
-    // earlier start's. Limit: something else picked in the group doesn't end such a start.
+    // included: the start is over then, neither played nor sent again. Limit: in a SyncPlay group only a Stop ends it.
     function overtakenBy(p) {
         var picks = picksOver(p);
-        return p.group ? picks.stops > 0 : picks.all > Math.min(picks.ofFile, 1);
+        return picks.since > picks.own;
     }
 
     // The start's own play is about to be asked (or the server asked where it starts): what is asked from now on counts.
@@ -928,7 +930,6 @@
         hub.watch(); // from the page's first start on
         p.sent = hub.picks();
         p.starts = hub.starts();
-        p.group = !!(localPlayer() || {}).syncPlayEnabled;
     }
 
     // Whether jellyfin-web is changing items, as player.js tells (hub.changing: from playbackManager.play until it

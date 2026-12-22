@@ -9950,6 +9950,26 @@ run(async () => {
         w.close();
     }
     {
+        // Round 3: a book started in a SyncPlay group whose play never comes back, the group left, then a song picked: the
+        // book isn't sent again over it.
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true } });
+        await wait(900);
+        const plays = recordPlays(t.pm);
+        t.pm.syncPlayEnabled = true;
+        t.pm.hold('items');
+        await playFromLibrary(t.doc, 'book1');
+        await waitFor(() => t.pm.held('items') === 1, 3000);
+        t.pm.unhold('items');
+        await wait(500);
+        t.pm.syncPlayEnabled = false;
+        await t.pm.play({ items: [t.itemFor(SONG)] });
+        await wait(40000);
+        const song = (t.pm.currentItem(t.pm.jellyfinPlayer) || {}).Id;
+        check('start watch: a book started in a SyncPlay group and lost, the group left, a song picked: it plays on, the book isn\'t sent again',
+            plays.length === 2 && song === SONG, { plays: plays.length, song });
+        t.w.close();
+    }
+    {
         // A start back into the end of the file before, played out into the file it came from within the 8 s: the
         // player told how it went as it began to play, so it isn't sent again.
         const { w, doc, hub, pm } = await setup('#/home');
