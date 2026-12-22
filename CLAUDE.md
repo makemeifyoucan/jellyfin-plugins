@@ -316,8 +316,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 
 Every settings page, and anything a plugin shows in jellyfin-web, follows README *Settings pages* and the user's design
 system (https://claude.ai/artifact/9LLEitRcwWuhbUuxMfvJcE; read its `project/README.md`). Read both before you build or
-change any of it. Give each page a jsdom test in `tests/js/page.test.js`. When the design lacks something, tell the user
-and add it to both.
+change any of it. Give each settings page a jsdom test in `tests/js/page.test.js`. When the design lacks something, tell
+the user and add it to both.
 
 ## The bug ledger
 
