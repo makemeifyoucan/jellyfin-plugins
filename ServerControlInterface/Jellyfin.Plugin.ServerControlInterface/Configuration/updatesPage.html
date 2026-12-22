@@ -29,6 +29,7 @@
         #SciUpdatesPage .sciTable p { margin: 0 0 .2em; }
         #SciUpdatesPage .sciPath { overflow-wrap: anywhere; }
         #SciUpdatesPage .sciLabel { display: none; }
+        #SciUpdatesPage form { font-weight: normal; }
         #SciUpdatesPage .sciChanges { white-space: pre-line; overflow-wrap: anywhere; }
         #SciUpdatesPage .sciTable details { margin: .3em 0; }
         #SciUpdatesPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; margin-top: .6em; }
@@ -70,7 +71,7 @@
 
             <div class="sciGroup">
                 <h3 class="sectionTitle">Jellyfin</h3>
-                <div id="sciJellyfin"></div>
+                <div id="sciJellyfin" class="sciFacts"></div>
             </div>
 
             <div class="sciGroup">
@@ -99,7 +100,7 @@
             function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
             function when(iso, options) {
                 var d = new Date(iso);
-                return !iso || isNaN(d) || d.getFullYear() < 2000 ? '' : d.toLocaleString([], options);
+                return isNaN(d) || d.getFullYear() < 2000 ? '' : d.toLocaleString([], options);
             }
             function day(iso) { return when(iso, { year: 'numeric', month: 'short', day: 'numeric' }); }
             function quiet(text) { return '<p class="sciNothing">' + esc(text) + '</p>'; }
@@ -147,8 +148,7 @@
                 var help = !server || !server.Newer ? '' : '<div class="fieldDescription">Jellyfin is updated the way it was installed, not from here: with Docker, pull the new ' +
                     'image and create the container again. Back up the server\'s data first.' +
                     (server.Major ? ' This is a new major version: plugins may need new versions for it, so check that yours have them.' : '') + '</div>';
-                q('sciJellyfin').innerHTML = table(['', ''], [['Running', esc(report.ServerVersion)], ['Newest', newest]])
-                    .replace('class="sciTable"', 'class="sciTable sciFacts"') + help;
+                q('sciJellyfin').innerHTML = table(['', ''], [['Running', esc(report.ServerVersion)], ['Newest', newest]]) + help;
             }
 
             // ---------------- The plugins
@@ -290,9 +290,8 @@
                 var id = open ? open.getAttribute('data-update') : opened;
                 opened = open ? id : null;
                 drawPlugins();
-                [].forEach.call(q('sciPlugins').querySelectorAll(open ? '[type="submit"]' : '[data-update]'), function (b) {
-                    if (open || b.getAttribute('data-update') === id) { b.focus(); }
-                });
+                var next = q('sciPlugins').querySelector(open ? '[type="submit"]' : '[data-update="' + id + '"]');
+                if (next) { next.focus(); }
             });
             q('sciPlugins').addEventListener('submit', function (e) {
                 var p = plugin(opened);

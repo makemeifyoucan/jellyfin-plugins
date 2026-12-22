@@ -1992,29 +1992,35 @@
     // src/apps/dashboard/components/drawer/sections/PluginDrawerSection.tsx:53-63 reads no MenuSection). These ones are
     // about the server: copies of their links go beneath Dashboard, and the links themselves are hidden once the copies
     // are there. The settings page stays under Plugins, and so do all of them in a sidebar laid out another way.
-    var MENU = /^#\/configurationpage\?name=(ServerControl(?:Sessions|Health|Log|Updates))$/;
+    var MENU = /^#\/configurationpage\?name=ServerControl\w+$/; // Plugin.cs, GetPages
     var menuWatch = null;
 
+    // The admin pages with a sidebar: not the metadata manager (12.4's src/apps/dashboard/AppLayout.tsx:33-34).
+    function hasMenu() {
+        return onAdminPage() && !/^#!?\/metadata/i.test(location.hash);
+    }
+
     function linksIn(section) {
-        return [].slice.call(document.querySelectorAll('ul[aria-labelledby="' + section + '-subheader"] a'));
+        var list = closest(document.getElementById(section + '-subheader'), 'ul');
+        return list ? [].slice.call(list.querySelectorAll('a')) : [];
     }
 
     function placeMenu() {
-        if (!onAdminPage()) {
+        if (!hasMenu()) {
             menuWatch.disconnect(); // left the dashboard: watched again on the next admin page (prepare)
             menuWatch = null;
             return;
         }
         var links = linksIn('plugins').filter(function (a) { return MENU.test(a.getAttribute('href')); });
-        var home = linksIn('server').filter(function (a) { return a.getAttribute('href') === '#/dashboard'; })[0];
+        var home = links.length && linksIn('server').filter(function (a) { return a.getAttribute('href') === '#/dashboard'; })[0];
         var row = home && closest(home, 'li');
-        if (!links.length || !row) {
+        if (!row) {
             return; // not drawn yet, or laid out another way
         }
         var menu = document.getElementById('sciMenu');
         if (!menu || menu.children.length !== links.length) {
             if (menu) {
-                menu.parentNode.removeChild(menu);
+                menu.remove();
             }
             menu = document.createElement('li');
             menu.id = 'sciMenu';
@@ -2028,16 +2034,16 @@
             row.parentNode.insertBefore(menu, row.nextSibling);
         }
         links.forEach(function (a) { a.style.display = 'none'; });
-        var open = MENU.exec(location.hash.split('&')[0]);
+        var open = location.hash.split('&')[0];
         [].forEach.call(menu.children, function (copy) {
-            copy.classList.toggle('Mui-selected', !!open && MENU.exec(copy.getAttribute('href'))[1] === open[1]);
+            copy.classList.toggle('Mui-selected', copy.getAttribute('href') === open);
         });
     }
 
     // The sidebar is drawn once its list of pages has come, and again when the window crosses a phone's width: watched
     // on the dashboard's pages, and nowhere else.
     function watchMenu() {
-        if (!menuWatch && onAdminPage() && window.MutationObserver) {
+        if (!menuWatch && hasMenu() && window.MutationObserver) {
             menuWatch = new MutationObserver(placeMenu);
             menuWatch.observe(document.body, { childList: true, subtree: true });
             placeMenu();

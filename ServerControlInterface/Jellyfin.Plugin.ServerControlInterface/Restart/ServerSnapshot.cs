@@ -80,6 +80,9 @@ public sealed class PluginLine
     /// <summary>Whether Jellyfin waits for a restart to load or unload the plugin, or to remove it.</summary>
     public static bool IsWaiting(PluginStatus status) => status is PluginStatus.Restart or PluginStatus.Deleted;
 
+    /// <summary>The same of an installed plugin, whose manifest alone doesn't say (<see cref="StatusOf"/>).</summary>
+    public static bool IsWaiting(LocalPlugin plugin) => IsWaiting(StatusOf(plugin));
+
     /// <summary>Whether the plugin failed to load, or isn't made for this Jellyfin version.</summary>
     public static bool IsFailed(PluginStatus status) => status is PluginStatus.Malfunctioned or PluginStatus.NotSupported;
 

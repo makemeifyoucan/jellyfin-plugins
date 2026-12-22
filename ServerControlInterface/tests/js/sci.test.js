@@ -2840,10 +2840,11 @@ run(async () => {
         const page = n => '#/configurationpage?name=' + n;
         const PLUGINS = link('#/dashboard/plugins', 'Plugins') + link(page('Server%20Control%20Interface'), 'Server Control Interface') + link(page('ServerControlSessions'), 'Sessions') +
             link(page('ServerControlHealth'), 'Server health') + link(page('ServerControlLog'), 'Server log') + link(page('ServerControlUpdates'), 'Updates') + link(page('DogEar'), 'DogEar');
+        const HEAD = '<div id="plugins-subheader">Plugins</div>';
         const draw = (t, plugins, home) => {
             const d = t.doc.createElement('div');
             d.className = 'drawer';
-            d.innerHTML = `<ul aria-labelledby="server-subheader">${home || '<li>' + link('#/dashboard', 'Dashboard') + '</li>'}<li>${link('#/dashboard/settings', 'General')}</li></ul><ul aria-labelledby="plugins-subheader">${plugins}</ul>`;
+            d.innerHTML = `<ul aria-labelledby="server-subheader"><div id="server-subheader">Server</div>${home || '<li>' + link('#/dashboard', 'Dashboard') + '</li>'}<li>${link('#/dashboard/settings', 'General')}</li></ul><ul aria-labelledby="plugins-subheader"><div id="plugins-subheader">Plugins</div>${plugins}</ul>`;
             t.doc.body.appendChild(d);
             return d;
         };
@@ -2855,7 +2856,7 @@ run(async () => {
         let d = draw(t, '');
         await wait(20);
         check('sidebar: nothing changed before its list of pages has come', said(d) === 'Dashboard,General');
-        d.querySelectorAll('ul')[1].innerHTML = PLUGINS;
+        d.querySelectorAll('ul')[1].innerHTML = HEAD + PLUGINS;
         await until(() => said(d) === MOVED, 500);
         check('sidebar: the plugin\'s pages beneath Dashboard, its settings and other plugins\' pages under Plugins', said(d) === MOVED, said(d));
         check('sidebar: none of them selected on another page', selected(d) === '');
@@ -2869,7 +2870,7 @@ run(async () => {
         d = draw(t, PLUGINS); // the window across a phone's width: another drawer
         await until(() => said(d) === MOVED, 500);
         check('sidebar: drawn again, placed again', said(d) === MOVED && selected(d) === 'Server health', said(d));
-        d.querySelectorAll('ul')[1].innerHTML = PLUGINS.replace(link(page('ServerControlUpdates'), 'Updates'), '');
+        d.querySelectorAll('ul')[1].innerHTML = HEAD + PLUGINS.replace(link(page('ServerControlUpdates'), 'Updates'), '');
         await until(() => !/Updates/.test(said(d)), 500);
         check('sidebar: follows the list of pages', said(d) === MOVED.replace(',Updates', ''), said(d));
         d.remove();

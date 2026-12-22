@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Jellyfin.Plugin.ServerControlInterface.Health;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Plugins;
@@ -62,7 +63,6 @@ public static partial class UpdateRules
         // The copy the next start keeps: not one replaced by an update, nor one removed while another stays.
         var kept = copies.OrderBy(p => p.Manifest.Status switch { PluginStatus.Superseded => 2, PluginStatus.Deleted => 1, _ => 0 })
             .ThenByDescending(p => p.Version).First();
-        var status = PluginLine.StatusOf(kept);
         var line = new PluginUpdateLine
         {
             Id = kept.Id,
@@ -70,8 +70,8 @@ public static partial class UpdateRules
             Version = kept.Version.ToString(),
             Running = copies.FirstOrDefault(p => p.Instance is not null)?.Version.ToString(),
             Disabled = kept.Manifest.Status == PluginStatus.Disabled,
-            Waiting = PluginLine.IsWaiting(status),
-            Removed = status == PluginStatus.Deleted,
+            Waiting = PluginLine.IsWaiting(kept),
+            Removed = kept.Manifest.Status == PluginStatus.Deleted,
             AutoUpdate = kept.Manifest.AutoUpdate
         };
 
@@ -90,7 +90,7 @@ public static partial class UpdateRules
         if (runs.Count > 0)
         {
             line.Update = Told(runs[0].Package, runs[0].Version);
-            line.Notes = runs.DistinctBy(v => v.Number).Take(MaxNotes).Select(v => Told(v.Package, v.Version)).ToList();
+            line.Notes = runs.DistinctBy(v => v.Number).Take(MaxNotes).Select(v => Changes(v.Version)).ToList();
         }
 
         // Jellyfin's installer fails on a needed version it can't read (InstallationManager.cs, GetCompatibleVersions):
@@ -109,17 +109,21 @@ public static partial class UpdateRules
 
     private static PluginVersionLine Told(PackageInfo package, VersionInfo version)
     {
-        var changes = version.Changelog?.Trim();
         return new PluginVersionLine
         {
             Version = version.Version,
             Package = package.Name,
             ReleasedUtc = Date(version.Timestamp),
             Needs = string.IsNullOrEmpty(version.TargetAbi) ? null : version.TargetAbi,
-            Changes = string.IsNullOrEmpty(changes) ? null : changes.Length > MaxChanges ? changes[..MaxChanges] + "…" : changes,
             Repository = version.RepositoryName,
             RepositoryUrl = version.RepositoryUrl
         };
+    }
+
+    private static VersionNotes Changes(VersionInfo version)
+    {
+        var text = version.Changelog?.Trim();
+        return new VersionNotes { Version = version.Version, Changes = string.IsNullOrEmpty(text) ? null : HealthRules.Cut(text, MaxChanges) };
     }
 
     // 12.4 as 12.4.0.0: .NET takes a version with fewer numbers for an older one.

@@ -81,7 +81,7 @@ public sealed class PluginUpdateLine
     public PluginVersionLine? NeedsServer { get; set; }
 
     /// <summary>Gets or sets what each version up to the update changed, the newest first.</summary>
-    public List<PluginVersionLine> Notes { get; set; } = new();
+    public List<VersionNotes> Notes { get; set; } = new();
 }
 
 /// <summary>A version of a plugin, as a repository lists it.</summary>
@@ -97,9 +97,15 @@ public sealed class PluginVersionLine
     /// <summary>Gets or sets the oldest Jellyfin it runs on.</summary>
     public string? Needs { get; set; }
 
-    public string? Changes { get; set; }
-
     public string Repository { get; set; } = string.Empty;
 
     public string RepositoryUrl { get; set; } = string.Empty;
+}
+
+/// <summary>What one version changed, as its repository tells it.</summary>
+public sealed class VersionNotes
+{
+    public string Version { get; set; } = string.Empty;
+
+    public string? Changes { get; set; }
 }

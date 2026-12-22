@@ -24,8 +24,8 @@ const FAILED = /unexpected null reference/i; // jellyfin-web's own Scroller, lea
 
 // What the sidebar shows, section by section, and which of it is selected.
 function sidebar() {
-    const shown = s => [...document.querySelectorAll(`ul[aria-labelledby="${s}-subheader"] a`)].filter(a => a.offsetParent).map(a => a.querySelector('.MuiListItemText-root').textContent);
-    return { server: shown('server'), plugins: shown('plugins'), selected: [...document.querySelectorAll('.MuiDrawer-root a.Mui-selected')].filter(a => a.offsetParent).map(a => a.querySelector('.MuiListItemText-root').textContent) };
+    const shown = links => [...document.querySelectorAll(links)].filter(a => a.offsetParent).map(a => a.querySelector('.MuiListItemText-root').textContent);
+    return { server: shown('ul[aria-labelledby="server-subheader"] a'), plugins: shown('ul[aria-labelledby="plugins-subheader"] a'), selected: shown('.MuiDrawer-root a.Mui-selected') };
 }
 
 async function placed(page) {
