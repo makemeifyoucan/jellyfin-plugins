@@ -85,7 +85,9 @@
  * options.remotePlayers, as autocast.js and the cast menu give it) and its target ({id, deviceName, supportedCommands});
  * getPlayerInfo gives them back as
  * jellyfin-web does; play with one current is its own play() (a rejection without one, or with enableRemotePlayers
- * false). Only those, getCurrentPlayer, currentItem (the player given: with none it throws),
+ * false). A change to one from a local player with something loaded moves the playback there (remotecontrolautoplay.js):
+ * the local player stopped, the queue played on the other device from the same item and place (transferPlayback;
+ * records: transfers). Only those, getCurrentPlayer, currentItem (the player given: with none it throws),
  * isPlaying (the player given, or else the current one, for a null given too), paused, pause, unpause and playPause
  * (the player given, or the current one when the argument is left out: a null given reaches none; playPause asks the
  * player's own playPause first), setPlaybackRate and getPlaybackRate (the same), seekRelative (the player given, or else the current one: one
@@ -215,7 +217,8 @@
  * (above), remotePlayers (other devices' players, by name, for trySetActivePlayer and setActivePlayer).
  * Records: reports ({kind: start|progress|stopped, event, via, ItemId, PositionTicks, IsPaused, PlayMethod, ...}),
  * stops (playbackstop infos), stopCalls (calls to its stop: Jellyfin's Stop), failedPlays (plays whose promise chain
- * failed inside playInternal, swallowed: {itemId, error}), streamInfos (every one given to
+ * failed inside playInternal, swallowed: {itemId, error}), transfers (playback moved to another device's player:
+ * {from, to, options}, the options of the play there), streamInfos (every one given to
  * player.play), changes (changeStream with params or a new stream: {ticks, params, streamInfo}), nativeSeeks, errors
  * ({type, retried, ticks}), messages (error messages shown), playbackInfos (server answers), profiles, percentSeeks and
  * msSeeks (calls to seekPercent and seekMs: the now-playing bar's slider, the media session's seekto, the Android app's
@@ -782,7 +785,8 @@ function makePlaybackManager(window, player, options) {
     let sessions = 0;
     const pm = {
         player: null, reports: [], stops: [], stopCalls: 0, streamInfos: [], changes: [], nativeSeeks: [], errors: [], messages: [],
-        playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1, videoPlays: [], jellyfinPlays: [], failedPlays: []
+        playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1, videoPlays: [], jellyfinPlays: [], failedPlays: [],
+        transfers: []
     };
     let playlistItems = 0;
     let repeatMode = 'RepeatNone';
@@ -849,7 +853,34 @@ function makePlaybackManager(window, player, options) {
         // nor to the target it held already (a local player's target is given as null here)
         if ((p || previous) && !(target && target === previousTarget)) {
             Events.trigger(pm, 'playerchange', [p, targetInfo, previous]);
+            if (previous && previous.isLocalPlayer && p && !p.isLocalPlayer) {
+                transferPlayback(previous, p);
+            }
         }
+    }
+    // remotecontrolautoplay.js, which 12.4 loads wherever another device can be controlled (index.jsx 185-188): on a
+    // 'playerchange' from a local player to another device's, what the local one plays goes on there: its queue read,
+    // it stopped, then a play of the queue's ids from its item and place (5-29), which is the new player's play().
+    // Nothing loaded: nothing. Only for the player attached and Jellyfin's own, whose place isn't modelled: 0. Records:
+    // transfers; a remote stand-in without play() is only recorded (12.4's all have one, and the play would reject with
+    // nobody to hear it).
+    function transferPlayback(from, to) {
+        const state = from === player ? pm.getPlayerState(from) : { NowPlayingItem: from === own && own.streamInfo && own.streamInfo.item };
+        const item = state.NowPlayingItem;
+        if (!item) {
+            return;
+        }
+        pm.getPlaylist(from).then(playlist => {
+            const ids = playlist.map(i => i.Id);
+            pm.stop(from).then(() => {
+                const startPositionTicks = (state.PlayState || {}).PositionTicks || 0;
+                const o = { ids, serverId: item.ServerId, startPositionTicks, startIndex: ids.indexOf(item.Id) || 0 };
+                pm.transfers.push({ from, to, options: o });
+                if (to.play) {
+                    pm.play(o, to);
+                }
+            });
+        });
     }
     // removeCurrentPlayer (playbackmanager.js 945-951): a player that stops with nothing next is no longer current only
     // if it is the current one (by id), or none is: another player's stop leaves the current one in place.
