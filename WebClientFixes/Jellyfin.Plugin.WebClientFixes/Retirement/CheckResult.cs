@@ -9,7 +9,7 @@ public static class CheckResult
     /// <summary>The bug happened.</summary>
     public const string Bug = "bug";
 
-    /// <summary>One look settled it: Jellyfin handles the bug by itself, so a fix one look settles (it has a <see cref="FixInfo.Waiting"/>) retires at once.</summary>
+    /// <summary>One look settled it: Jellyfin handles the bug by itself, so a fix one look settles (it has a <see cref="FixInfo.Waiting"/>) retires without a watch, once enough people's devices say so (<see cref="FixState.Agreed"/>).</summary>
     public const string Fixed = "fixed";
 
     /// <summary>

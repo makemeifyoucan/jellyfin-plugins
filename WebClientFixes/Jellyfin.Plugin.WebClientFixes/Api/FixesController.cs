@@ -186,6 +186,7 @@ public sealed class FixesController : ControllerBase
     };
 
     /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule; not for a fix made on the server alone, nor a clean pass the server records itself: a 400).</summary>
+    /// <remarks>A clean pass or a fixed that needs someone else to agree is taken all the same (a 204): the device has nothing to send again.</remarks>
     [HttpPost("Checked")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult Checked([FromBody] CheckedReport report)
@@ -195,7 +196,8 @@ public sealed class FixesController : ControllerBase
             return BadRequest();
         }
 
-        var ok = _retirement.Record(fix, result, User.FindFirstValue(Claims.DeviceId), User.FindFirstValue(Claims.Device), report.Detail);
+        var by = new Reporter(User.FindFirstValue(Claims.UserId), User.IsInRole(Claims.Administrator));
+        var ok = _retirement.Report(fix, result, User.FindFirstValue(Claims.DeviceId), User.FindFirstValue(Claims.Device), report.Detail, by);
         return ok ? NoContent() : BadRequest();
     }
 
@@ -232,6 +234,7 @@ public sealed class FixesController : ControllerBase
                     Clean = s.Clean,
                     CleanDays = s.CleanDays.Count,
                     CleanDevices = s.LastCleanByDevice.Count,
+                    NeedsAgreement = s.NeedsAgreement,
                     Reason = s.Reason
                 }
                 : f;
@@ -242,6 +245,8 @@ public sealed class FixesController : ControllerBase
 /// <summary>Jellyfin's own claim names (Jellyfin.Api's InternalClaimTypes, which plugins don't reference).</summary>
 internal static class Claims
 {
+    /// <summary>The role Jellyfin gives an administrator's sign-in, and an API key's (its UserRoles.Administrator).</summary>
+    public const string Administrator = "Administrator";
     public const string UserId = "Jellyfin-UserId";
     public const string DeviceId = "Jellyfin-DeviceId";
     public const string Device = "Jellyfin-Device";
