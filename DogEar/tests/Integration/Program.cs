@@ -5757,11 +5757,50 @@ svc.MarkFinished(index.FindByAnyId(copyFiles[0].Id)!, user);
 var afterCopy = Home(200, true).ContinueListening.Where(b => b.Series == "Singing Hills").Select(b => b.Title).ToList();
 Check("next in your series: another copy of the number just finished is passed over", afterCopy.SequenceEqual(new[] { "Tiger" }), string.Join(",", afterCopy));
 
-foreach (var made in copyFiles)
+// "Listened up to here" where Jellyfin hasn't measured the files yet. Found: with none measured the place came to 0,
+// which cleared the listener's place and answered 204; a file with no length before the place, or at the end, stayed
+// unlistened, so the book resumed in it or never counted as finished.
+AudioBook[] Unmeasured(string title, params long?[] minutes)
+{
+    var parts = minutes.Select((m, n) => { var x = Ab($"{Root}/Nghi Vo/{title}/0{n + 1} Part.mp3", m ?? 0, name: $"{title} {n + 1}"); x.Size = 93_100_001 + n + (title.Length * 1000); x.RunTimeTicks = m is null ? null : x.RunTimeTicks; return x; }).ToArray();
+    folders.Add(new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Nghi Vo/{title}", Name = title });
+    allItems.AddRange(parts);
+    index.Invalidate();
+    return parts;
+}
+
+var noLength = Unmeasured("The Chosen", null, null);
+var noLengthBook = index.FindByAnyId(noLength[0].Id)!;
+store.Set(user.Id, noLength[1].Id, Min(7), false, noLengthBook.KeyAt(1));
+var noLengthSet = controller.SetPosition(noLengthBook.Id, new PositionRequest { BookPositionTicks = Min(30) });
+Check("\"listened up to\" in a book with no file measured: refused with a reason, the place kept",
+    noLengthSet is Microsoft.AspNetCore.Mvc.ConflictObjectResult { Value: string } && store.Get(user.Id, noLength[1].Id)?.P == Min(7), $"{noLengthSet} {store.Get(user.Id, noLength[1].Id)?.P}");
+var firstUnmeasured = Unmeasured("Siren Queen", null, 100);
+var firstUnmeasuredBook = index.FindByAnyId(firstUnmeasured[0].Id)!;
+svc.SetPosition(firstUnmeasuredBook, user, Min(50));
+Check("\"listened up to\" past a file that isn't measured: that file is listened, the place in the next one",
+    store.Get(user.Id, firstUnmeasured[0].Id) is { F: true } && ResumeOf(firstUnmeasuredBook) is { FileIndex: 1, PositionTicks: var pastUnmeasured } && pastUnmeasured == Min(50),
+    $"{store.Get(user.Id, firstUnmeasured[0].Id)?.F} {ResumeOf(firstUnmeasuredBook).FileIndex} {ResumeOf(firstUnmeasuredBook).PositionTicks / Min(1)}");
+var lastUnmeasured = Unmeasured("City in Glass", 100, null);
+var lastUnmeasuredBook = index.FindByAnyId(lastUnmeasured[0].Id)!;
+svc.SetPosition(lastUnmeasuredBook, user, Min(100));
+Check("\"listened up to\" the end of a book whose last file isn't measured: finished", ResumeOf(lastUnmeasuredBook).IsFinished);
+svc.ResetProgress(lastUnmeasuredBook, user);
+svc.SetPosition(lastUnmeasuredBook, user, 0);
+Check("\"listened up to\" the start of a book: nothing listened", !ResumeOf(lastUnmeasuredBook).IsStarted && store.Get(user.Id, lastUnmeasured[1].Id) is null);
+
+// A bookmark past its file's end. Found, it was kept there, and playing from it asked for a place the file doesn't have.
+controller.AddBookmark(lastUnmeasuredBook.Id, new BookmarkRequest { FileIndex = 0, PositionTicks = Min(600), Note = new string('a', 499) + "😀" });
+controller.AddBookmark(lastUnmeasuredBook.Id, new BookmarkRequest { FileIndex = 1, PositionTicks = Min(5) });
+var cappedMarks = store.GetBookmarks(user.Id, lastUnmeasuredBook.Id);
+Check("bookmark past its file's end: at the end; in a file not measured, as asked",
+    cappedMarks.Select(b => (b.FileIndex, b.PositionTicks)).Order().SequenceEqual(new[] { (0, Min(100)), (1, Min(5)) }), string.Join(",", cappedMarks.Select(b => (b.FileIndex, b.PositionTicks / Min(1)))));
+foreach (var made in copyFiles.Concat(noLength).Concat(firstUnmeasured).Concat(lastUnmeasured))
 {
     allItems.Remove(made);
 }
 
+folders.RemoveAll(f => f.Path.StartsWith($"{Root}/Nghi Vo/", StringComparison.Ordinal) && f.Name is "The Chosen" or "Siren Queen" or "City in Glass");
 index.Invalidate();
 
 // ---------- two copies of the plugin in one server (TwoCopies.cs)
