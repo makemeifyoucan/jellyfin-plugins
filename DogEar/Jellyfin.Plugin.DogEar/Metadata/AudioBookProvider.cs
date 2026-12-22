@@ -27,13 +27,15 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     private readonly BookMetadataService _metadata;
     private readonly BookIndex _index;
     private readonly CoverDownloader _covers;
+    private readonly ScanState _state;
     private readonly ILogger<AudioBookProvider> _logger;
 
-    public AudioBookProvider(BookMetadataService metadata, BookIndex index, CoverDownloader covers, ILogger<AudioBookProvider> logger)
+    public AudioBookProvider(BookMetadataService metadata, BookIndex index, CoverDownloader covers, ScanState state, ILogger<AudioBookProvider> logger)
     {
         _metadata = metadata;
         _index = index;
         _covers = covers;
+        _state = state;
         _logger = logger;
     }
 
@@ -48,6 +50,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             return Array.Empty<RemoteSearchResult>();
         }
 
+        DownHosts.AskAgain(); // an admin waits for this one
         var (title, author) = Describe(searchInfo);
         var ranked = await _metadata.SearchAsync(title, author, cancellationToken).ConfigureAwait(false);
         return ranked.Take(20).Select(c =>
@@ -92,7 +95,16 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         // 188-191 and 902-906). So would a thinner one, such as the search's own copy of the match, erase what it lacks.
         // Limit: a match just picked in Jellyfin's Identify, whose ids are saved before this refresh, keeps the old match's
         // details until the next "replace all metadata" (dogear-identify-outage-old-details).
-        var (c, _) = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
+        var (c, answered) = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
+
+        // Nothing found, or a match without its description, with a source that couldn't be asked: Jellyfin takes the book
+        // as looked up all the same, so BookProcessor asks again. Not thrown, which would have Jellyfin log an error and
+        // ask for every unmatched book at each of its scans while a source is down.
+        if (!string.IsNullOrEmpty(info.Path))
+        {
+            _state.MarkSearch(info.Path, failed: !answered && string.IsNullOrWhiteSpace(c?.Description));
+        }
+
         if (c is null)
         {
             return result;

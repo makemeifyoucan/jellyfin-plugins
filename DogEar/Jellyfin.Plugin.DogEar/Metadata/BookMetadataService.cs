@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
@@ -223,13 +224,14 @@ public sealed class BookMetadataService
     /// stops and the match is saved without the cover. <paramref name="stillWanted"/>: whether the match is still to be
     /// written, asked first in the write on the item as Jellyfin has it then; when it isn't, nothing is written.
     /// <paramref name="saved"/>: run once the item is saved, in the same write, with the item saved and whether the
-    /// cover was.
+    /// cover was. <paramref name="coverUnasked"/>: run when the cover's host couldn't be asked for it, so a later try may
+    /// get it (<see cref="DownloadCoverAsync"/>).
     /// </summary>
     /// <returns>Whether the match's cover was saved.</returns>
-    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, Func<bool>? keepCover = null, Func<bool>? keepAsin = null, CancellationToken? coverCt = null, Func<bool>? keepYear = null, Func<BaseItem, bool>? stillWanted = null, Action<BaseItem, bool>? saved = null)
+    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, Func<bool>? keepCover = null, Func<bool>? keepAsin = null, CancellationToken? coverCt = null, Func<bool>? keepYear = null, Func<BaseItem, bool>? stillWanted = null, Action<BaseItem, bool>? saved = null, Action? coverUnasked = null)
     {
         bool CoverWanted(BaseItem i) => (mode != ApplyMode.Fill || !i.HasImage(ImageType.Primary, 0)) && keepCover?.Invoke() != true;
-        var cover = !string.IsNullOrEmpty(c.CoverUrl) && CoverWanted(item) ? await DownloadCoverAsync(item.Name, c.CoverUrl, ct, coverCt).ConfigureAwait(false) : null;
+        var cover = !string.IsNullOrEmpty(c.CoverUrl) && CoverWanted(item) ? await DownloadCoverAsync(item.Name, c.CoverUrl, ct, coverCt, coverUnasked).ConfigureAwait(false) : null;
         return await ItemWrites.RunAsync(_library, item, async current =>
         {
             if (stillWanted?.Invoke(current) == false)
@@ -317,13 +319,23 @@ public sealed class BookMetadataService
     }
 
     // The match's cover, downloaded before the match is written; null when there is none to write. A download that
-    // fails is no cover: the match is saved without it.
-    private async Task<(byte[] Image, string MimeType)?> DownloadCoverAsync(string name, string url, CancellationToken ct, CancellationToken? coverCt)
+    // fails is no cover: the match is saved without it. unasked is run when the host gave no answer about the image: a
+    // timeout, a refusal that may pass, a connection that failed.
+    private async Task<(byte[] Image, string MimeType)?> DownloadCoverAsync(string name, string url, CancellationToken ct, CancellationToken? coverCt, Action? unasked)
     {
+        if (DownHosts.Has(url))
+        {
+            _logger.LogDebug("The cover for {Name} isn't asked for: its host has just timed out twice", name);
+            unasked?.Invoke();
+            return null;
+        }
+
         var downloadCt = coverCt ?? ct;
         try
         {
-            return await _covers.DownloadAsync(url, downloadCt).ConfigureAwait(false);
+            var cover = await _covers.DownloadAsync(url, downloadCt).ConfigureAwait(false);
+            DownHosts.Answered(url);
+            return cover;
         }
         catch (OperationCanceledException) when (downloadCt.IsCancellationRequested && !ct.IsCancellationRequested)
         {
@@ -337,6 +349,20 @@ public sealed class BookMetadataService
             // not cancelled: the match is saved without the cover rather than not at all, or ending the scheduled scan
             // there.
             _logger.LogWarning(ex, "Could not download cover for {Name}", name);
+            if (ex is OperationCanceledException)
+            {
+                DownHosts.AddTimeout(url);
+            }
+            else if (ex is HttpRequestException { StatusCode: not null })
+            {
+                DownHosts.Answered(url);
+            }
+
+            if (ex is OperationCanceledException or HttpRequestException { StatusCode: null }
+                || (ex is HttpRequestException { StatusCode: { } status } && !SourceBase.IsAnswer(status)))
+            {
+                unasked?.Invoke();
+            }
         }
 
         return null;

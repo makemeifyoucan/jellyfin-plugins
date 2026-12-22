@@ -1974,9 +1974,12 @@ pruneState.MarkTried("/books/gone|T|A", false);
 pruneState.MarkTried("/books/Title | Part One|Title | Part One|A", false); // '|' in the folder name too
 pruneState.MarkChaptersChecked(keepFile, "s");
 pruneState.MarkChaptersChecked(goneFile, "s");
-var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/Title | Part One" }, new HashSet<Guid> { keepFile });
+pruneState.MarkSearch("/books/one.m4b", failed: true);
+pruneState.MarkSearch("/books/gone.m4b", failed: true);
+var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, new HashSet<string> { "/books/one.m4b" });
 Check("scan state: forgets books and files that are gone", pruned >= 2 && pruneState.TriedRecently("/books/keep|T|A") && !pruneState.TriedRecently("/books/gone|T|A")
-    && pruneState.ChaptersChecked(keepFile, "s") && !pruneState.ChaptersChecked(goneFile, "s"), pruned.ToString());
+    && pruneState.ChaptersChecked(keepFile, "s") && !pruneState.ChaptersChecked(goneFile, "s")
+    && pruneState.SearchFailed("/books/one.m4b") && !pruneState.SearchFailed("/books/gone.m4b"), pruned.ToString());
 Check("scan state: a book with '|' in its folder name is kept", pruneState.TriedRecently("/books/Title | Part One|Title | Part One|A"));
 pruneState.Dispose();
 
@@ -4259,13 +4262,13 @@ Check("a stored match that can't be asked: the book keeps it, not the best of a 
     againFolder.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL42W" && againFolder.Overview == "Identified by hand.", $"{againFolder.GetProviderId(ProviderKeys.Match)} {againFolder.Overview}");
 // The same for a one-file book, through Jellyfin's refresh: the provider throws, as Jellyfin then keeps what the book
 // has, where an empty answer to "replace all metadata" erases it (MetadataService.cs v12.4 lines 902-906).
-var lookupProvider = new AudioBookProvider(lookupMeta, index, covers, NullLogger<AudioBookProvider>.Instance);
+var lookupProvider = new AudioBookProvider(lookupMeta, index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
 async Task<string> Asked<T>(Func<Task<T>> ask, Func<T, string> say)
 {
     try { return say(await ask()); } catch (Exception ex) { return "threw " + ex.GetType().Name; }
 }
 AudioBookProvider ProviderWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null) =>
-    new(MetaWith(openLibrary, audible), index, covers, NullLogger<AudioBookProvider>.Instance);
+    new(MetaWith(openLibrary, audible), index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
 // The covers the provider offers the book, by address.
 Task<string> CoversOffered(Dictionary<string, string> ids, System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null)
 {
@@ -4368,6 +4371,72 @@ async Task<(int Once, int Twice, int Restarted)> Searches(System.Net.HttpStatusC
 
 var (searchFailed, searchEmpty) = (await Searches(System.Net.HttpStatusCode.TooManyRequests), await Searches(System.Net.HttpStatusCode.NotFound));
 Check("a search that failed is held back for a while, not stored as one that found nothing", searchFailed == (1, 1, 2) && searchEmpty == (1, 1, 1), $"{searchFailed} {searchEmpty}");
+
+// The same for a new one-file book, which Jellyfin's refresh asks the provider for once, whatever came of it
+// (MetadataService.cs v12.4 line 223): the scans ask again, held back the same way, until the source answers.
+var newOne = Ab($"{Root}/Ann Leckie/Provenance/Provenance.m4b", 500, mixed: false, name: "Provenance");
+newOne.Size = 88_000_009;
+allItems.Add(newOne);
+index.Invalidate();
+async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked = false)
+{
+    var stateDir = PathsAt(Directory.CreateTempSubdirectory().FullName);
+    var state = new ScanState(stateDir, NullLogger<ScanState>.Instance);
+    var search = duringRefresh;
+    var asked = 0;
+    var http = new AnswerHandler(u =>
+    {
+        asked += u.AbsolutePath == "/search.json" ? 1 : 0;
+        return u.AbsolutePath switch
+        {
+            "/search.json" => (search, search == System.Net.HttpStatusCode.OK ? """{"docs":[{"key":"/works/OL11W","title":"Provenance","author_name":["Ann Leckie"],"cover_i":111}]}""" : string.Empty),
+            "/works/OL11W.json" => (System.Net.HttpStatusCode.OK, """{"title":"Provenance","description":"Ingray frees a thief.","covers":[111]}"""),
+            _ => (System.Net.HttpStatusCode.NotFound, string.Empty)
+        };
+    });
+    var service = MetaWith(http);
+    newOne.ProviderIds = new Dictionary<string, string>();
+    newOne.Overview = null;
+    newOne.ImageInfos = Array.Empty<ItemImageInfo>();
+    newOne.IsLocked = false;
+    ResponseCache.Clear();
+    var refreshed = await new AudioBookProvider(service, index, covers, state, NullLogger<AudioBookProvider>.Instance)
+        .GetMetadata(new SongInfo { Path = newOne.Path, Name = newOne.Name, ProviderIds = new() }, default);
+    state.Dispose(); // saved, and read again: a restart between the refresh and the scans
+    using var restarted = new ScanState(stateDir, NullLogger<ScanState>.Instance);
+    var processor = new BookProcessor(service, overrides, chapterMgr, restarted, NullLogger<BookProcessor>.Instance);
+    newOne.IsLocked = locked;
+    index.Invalidate();
+    var steps = new List<string> { refreshed.HasMetadata ? "found" : "empty" };
+    foreach (var step in new[] { "scan", "scan", "back", "daily", "daily" })
+    {
+        ResponseCache.Clear();
+        if (step == "back")
+        {
+            search = System.Net.HttpStatusCode.OK;
+        }
+        else if (step == "daily")
+        {
+            processor.AskFailedAgain();
+        }
+
+        await processor.FillMetadataAsync(index.GetBook(newOne.Id)!, false, default);
+        steps.Add($"{asked}{(newOne.Overview is null ? string.Empty : "+")}");
+    }
+
+    newOne.IsLocked = false;
+    return string.Join(' ', steps);
+}
+
+var newDown = await NewOne(System.Net.HttpStatusCode.TooManyRequests);
+Check("a new one-file book whose search failed: searched for again by the scans, held back between daily runs, and filled in once the source answers",
+    newDown == "empty 2 2 2 4+ 4+" && newOne.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL11W" && newOne.HasImage(ImageType.Primary, 0), newDown);
+var newUnknown = await NewOne(System.Net.HttpStatusCode.NotFound);
+Check("...one every source answered for isn't searched for again", newUnknown == "empty 1 1 1 1 1", newUnknown);
+var newLocked = await NewOne(System.Net.HttpStatusCode.TooManyRequests, locked: true);
+Check("...nor one locked in Jellyfin since", newLocked == "empty 1 1 1 1 1", newLocked);
+allItems.Remove(newOne);
+index.Invalidate();
 
 // Audible's chapters: a failed read isn't stored as "checked"; it is asked again after a while (or a restart). "Not
 // found" is an answer, and is stored.
@@ -5819,6 +5888,86 @@ using (var downState = new ScanState(PathsAt(Directory.CreateTempSubdirectory().
     Check("a source that is down: not asked again by the next library scan's run, asked again by the scheduled one", downCalls.SequenceEqual(new[] { perScan, perScan, 2 * perScan, 2 * perScan }), string.Join(" ", downCalls));
 }
 
+// A source that times out isn't waited for by each book: twice in a row, then not for a while. An answer of any kind, an
+// admin's search and the scheduled run each have it asked again.
+{
+    var waits = 0;
+    var hangs = true;
+    var hanging = new AnswerHandler(_ =>
+    {
+        waits++;
+        return hangs ? throw new TaskCanceledException("timed out", new TimeoutException()) : (System.Net.HttpStatusCode.NotFound, string.Empty);
+    });
+    var hangMeta = MetaWith(hanging);
+    async Task<int> WaitsOf(Func<Task> ask, int times = 1)
+    {
+        var from = waits;
+        for (var i = 0; i < times; i++)
+        {
+            ResponseCache.Clear();
+            await ask();
+        }
+
+        return waits - from;
+    }
+
+    Task Search() => hangMeta.SearchAsync("Ancillary Justice", "Ann Leckie", default);
+    DownHosts.AskAgain();
+    var perScan = await WaitsOf(Search, 6);
+    using var hangState = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance);
+    var hangProc = new BookProcessor(hangMeta, overrides, chapterMgr, hangState, NullLogger<BookProcessor>.Instance);
+    hangProc.AskFailedAgain();
+    var scheduled = await WaitsOf(Search, 3);
+    var hangEdits = new EditController(svc, users, hangMeta) { ControllerContext = controller.ControllerContext };
+    var byAdmin = await WaitsOf(() => hangEdits.SearchMetadata(cutBook.Id, null, null, default));
+    DownHosts.AskAgain();
+    var slowOnce = await WaitsOf(Search);
+    hangs = false;
+    await Search();
+    hangs = true;
+    var afterAnswer = await WaitsOf(Search, 3);
+    Check("a source that times out: asked twice, then not for a while, but again by the scheduled run, for an admin's search and once it has answered",
+        (perScan, scheduled, byAdmin, slowOnce, afterAnswer) == (2, 2, 1, 1, 2), $"{perScan} {scheduled} {byAdmin} {slowOnce} {afterAnswer}");
+    DownHosts.AskAgain();
+}
+
+// A match whose cover's host doesn't answer is complete once the cover comes: asked for again with the books a source
+// couldn't be asked for, not after ScanState's 7 days. One the host answers it hasn't got waits those.
+async Task<string> CoverAgain(bool hangs)
+{
+    using var state = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance);
+    var folder = slowBooks[0].Folder;
+    var (ids, overview, images) = (folder.ProviderIds, folder.Overview, folder.ImageInfos);
+    (folder.ProviderIds, folder.Overview, folder.ImageInfos) = (new Dictionary<string, string>(), null, Array.Empty<ItemImageInfo>());
+    slowIndex.Invalidate();
+    var book = slowIndex.GetBooks().First(b => b.Representative.Id == folder.Id);
+    var processor = new BookProcessor(MetaWith(slowOpenLibrary), overrides, chapterMgr, state, NullLogger<BookProcessor>.Instance);
+    imageHosts.Hanging = hangs ? "covers.openlibrary.org" : null;
+    imageHosts.Missing = hangs ? null : "covers.openlibrary.org";
+    var from = imageHosts.Requested.Count;
+    var steps = new List<string>();
+    foreach (var daily in new[] { false, false, true })
+    {
+        ResponseCache.Clear();
+        if (daily)
+        {
+            processor.AskFailedAgain();
+            (imageHosts.Hanging, imageHosts.Missing) = (null, null);
+        }
+
+        await processor.FillMetadataAsync(book, false, default);
+        steps.Add($"{imageHosts.Requested.Count - from}{(folder.HasImage(ImageType.Primary, 0) ? "+" : string.Empty)}");
+    }
+
+    (folder.ProviderIds, folder.Overview, folder.ImageInfos) = (ids, overview, images);
+    imageHosts.Hanging = "covers.openlibrary.org";
+    DownHosts.AskAgain();
+    return string.Join(' ', steps);
+}
+
+var (coverHung, coverMissing) = (await CoverAgain(hangs: true), await CoverAgain(hangs: false));
+Check("a match whose cover couldn't be asked for: held back from the next scan, and got by the daily run; one that isn't there waits the 7 days",
+    coverHung == "1 1 2+" && coverMissing == "1 1 1", $"{coverHung} | {coverMissing}");
 var slowScanBefore = slowBooks.Select(b => SavesOf(b.Folder.Id)).ToList();
 var slowScanWaits = imageHosts.TimedOut.Count;
 ResponseCache.Clear();
@@ -5873,7 +6022,7 @@ Check("Identify and a rename with a cover host that doesn't answer: given up at 
     identifyWaits.Count == 1 && renameWaits.Count == 1 && identifyWaits.Concat(renameWaits).All(s => s == pluginTimeout.TotalSeconds), $"{string.Join(",", identifyWaits)} | {string.Join(",", renameWaits)}");
 // Jellyfin's own image refresh of a single-file book downloads the covers the provider offers through it: made as
 // Jellyfin makes providers, from its services (ActivatorUtilities)
-var refreshServices = new ServiceCollection().AddSingleton(imageHttp).AddSingleton(covers).AddSingleton(MetaWith(coverHttp)).AddSingleton(index).BuildServiceProvider();
+var refreshServices = new ServiceCollection().AddSingleton(imageHttp).AddSingleton(covers).AddSingleton(scanState).AddSingleton(MetaWith(coverHttp)).AddSingleton(index).BuildServiceProvider();
 var refresh = (IRemoteImageProvider)ActivatorUtilities.CreateInstance(refreshServices, typeof(AudioBookProvider), NullLogger<AudioBookProvider>.Instance);
 using (var refreshAnswer = await refresh.GetImageResponse("https://example.org/refresh.jpg", default))
 {
@@ -6691,7 +6840,7 @@ allItems.Add(heldNewItem);
 index.Invalidate();
 Raise("ItemAdded", new ItemChangeEventArgs { Item = heldNewItem });
 var flushedWhileUnread = await holdWatcher.FlushAsync();
-var provider = new AudioBookProvider(holdMeta, index, covers, NullLogger<AudioBookProvider>.Instance);
+var provider = new AudioBookProvider(holdMeta, index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
 var providerMeta = await provider.GetMetadata(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
 var providerFound = await provider.GetSearchResults(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
 var providerImages = await provider.GetImages(phm, default);
@@ -7792,7 +7941,7 @@ var neverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 var neverIntegration = new LibraryIntegration(neverUsers, neverIndex, NullLogger<LibraryIntegration>.Instance);
 failVirtualFolders = true;
 var neverLookups = holdCounter.Count;
-var neverProvider = new AudioBookProvider(holdMeta, neverIndex, covers, NullLogger<AudioBookProvider>.Instance);
+var neverProvider = new AudioBookProvider(holdMeta, neverIndex, covers, scanState, NullLogger<AudioBookProvider>.Instance);
 var neverMeta = await neverProvider.GetMetadata(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
 var neverManaged = neverIndex.IsManagedPath($"{Root}/Someone/New Book/new.m4b");
 var neverBook = neverBooks.GetBook(phm.Id);
@@ -8194,6 +8343,7 @@ public sealed class ImageHosts
     public List<string> Clients { get; } = new(); // the name of each request's client, as the factory was asked for it
     public List<(string Url, double Seconds)> TimedOut { get; } = new();
     public string? Hanging { get; set; }
+    public string? Missing { get; set; } // answers 404
     public TaskCompletionSource? Gate { get; set; }
     public TaskCompletionSource Waiting { get; private set; } = new();
     public TaskCompletionSource Hold()
@@ -8233,6 +8383,11 @@ public sealed class ImageHosts
                 // What HttpClient throws past its Timeout (HttpClient.HandleFailure): thrown here, by the handler, it reaches
                 // the caller as it is, as HttpClient passes on a cancellation it didn't cause.
                 throw new TaskCanceledException($"The request was canceled due to the configured HttpClient.Timeout of {timeout.TotalSeconds} seconds elapsing.", new TimeoutException());
+            }
+
+            if (request.RequestUri.Host == hosts.Missing)
+            {
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
             }
 
             if (hosts.Gate is { } gate)

@@ -12,7 +12,8 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// <summary>
 /// Remembers work that found nothing, so scans don't repeat it: books no source could match (retried after
 /// <see cref="RetryAfter"/>, or at once when their title or author changes) and files already checked for chapter
-/// side-cars (checked again when the file, its folder or its side-car changes). Without this every library scan
+/// side-cars (checked again when the file, its folder or its side-car changes). Also the one-file books whose search
+/// failed, which are to be searched for again. Without this every library scan
 /// would search the web again for every unmatched book. Kept in plugins/configurations/Audiobooks/scan-state.json.
 /// </summary>
 public sealed class ScanState : IDisposable
@@ -57,6 +58,30 @@ public sealed class ScanState : IDisposable
             else
             {
                 _data.Tried[bookKey] = DateTime.UtcNow;
+                MarkDirty();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the last search for the one-file book at this path found no description because a source couldn't be asked.
+    /// Jellyfin marks such a book refreshed (MetadataService.cs v12.4 line 223) and doesn't ask for it again by itself, so
+    /// <see cref="BookProcessor"/> does.
+    /// </summary>
+    public bool SearchFailed(string? path)
+    {
+        lock (_lock)
+        {
+            return path is not null && _data.SearchFailed.Contains(path);
+        }
+    }
+
+    public void MarkSearch(string path, bool failed)
+    {
+        lock (_lock)
+        {
+            if (failed ? _data.SearchFailed.Add(path) : _data.SearchFailed.Remove(path))
+            {
                 MarkDirty();
             }
         }
@@ -144,11 +169,11 @@ public sealed class ScanState : IDisposable
     /// Forgets books and files that are no longer in the library, so the file doesn't grow forever. Run after a full
     /// pass over the library.
     /// </summary>
-    public int Prune(ICollection<string> bookKeys, ICollection<Guid> fileIds)
+    public int Prune(ICollection<string> bookKeys, ICollection<Guid> fileIds, ICollection<string> oneFilePaths)
     {
         lock (_lock)
         {
-            var removed = 0;
+            var removed = _data.SearchFailed.RemoveWhere(path => !oneFilePaths.Contains(path));
             foreach (var key in _data.Tried.Keys.Where(k => !OfBook(k, bookKeys)).ToList())
             {
                 removed += _data.Tried.Remove(key) ? 1 : 0;
@@ -200,6 +225,7 @@ public sealed class ScanState : IDisposable
         data.Chapters ??= new();
         data.Imported ??= new();
         data.LikeSidecar ??= new();
+        data.SearchFailed = new HashSet<string>(data.SearchFailed ?? new(), StringComparer.Ordinal);
         return data;
     }
 
@@ -214,5 +240,8 @@ public sealed class ScanState : IDisposable
 
         // The chapters likely imported before Imported was kept, in the same form (ChaptersLikeSidecar).
         public Dictionary<Guid, string> LikeSidecar { get; set; } = new();
+
+        // The paths of the files a search failed for (SearchFailed).
+        public HashSet<string> SearchFailed { get; set; } = new(StringComparer.Ordinal);
     }
 }

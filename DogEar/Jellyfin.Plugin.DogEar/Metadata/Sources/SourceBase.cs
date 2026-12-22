@@ -72,7 +72,8 @@ public abstract class SourceBase : IBookMetadataSource
     /// error isn't kept at all, so a service that was down is asked again.
     /// </summary>
     /// <returns>The answer, or null when the source answered that it has none (<see cref="IsAnswer"/>).</returns>
-    /// <exception cref="SourceUnavailableException">The source couldn't be asked: a timeout, a 429, a 5xx, a broken answer.</exception>
+    /// <exception cref="SourceUnavailableException">The source couldn't be asked: a timeout (or its host has just timed out
+    /// twice: <see cref="DownHosts"/>), a 429, a 5xx, a broken answer.</exception>
     protected async Task<JsonDocument?> GetJsonAsync(string url, CancellationToken ct)
     {
         if (ResponseCache.TryGet(url) is { } cached)
@@ -85,6 +86,11 @@ public abstract class SourceBase : IBookMetadataSource
             return null;
         }
 
+        if (DownHosts.Has(url))
+        {
+            throw new SourceUnavailableException($"{Name} isn't asked for {url}: it has just timed out twice");
+        }
+
         try
         {
             // The User-Agent and Accept are the request's, in place of the client's.
@@ -93,6 +99,7 @@ public abstract class SourceBase : IBookMetadataSource
             request.Headers.Accept.ParseAdd("application/json");
             using var client = Client(_http);
             using var resp = await client.SendAsync(request, ct).ConfigureAwait(false);
+            DownHosts.Answered(url);
             if (!resp.IsSuccessStatusCode)
             {
                 if (!IsAnswer(resp.StatusCode))
@@ -116,6 +123,7 @@ public abstract class SourceBase : IBookMetadataSource
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
+            DownHosts.AddTimeout(url);
             throw new SourceUnavailableException($"{Name} timed out for {url}", ex);
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException) // the last: a charset .NET doesn't know
@@ -126,7 +134,7 @@ public abstract class SourceBase : IBookMetadataSource
 
     // Whether a refusal says there is no such record, now or later: "not found", or an id the source doesn't take
     // (Audnexus and iTunes answer those 400). Any other (a 403 or 429 for too many requests, a 5xx) may pass.
-    private static bool IsAnswer(HttpStatusCode status) => status is HttpStatusCode.NotFound or HttpStatusCode.Gone or HttpStatusCode.BadRequest;
+    internal static bool IsAnswer(HttpStatusCode status) => status is HttpStatusCode.NotFound or HttpStatusCode.Gone or HttpStatusCode.BadRequest;
 
     protected static string Q(string s) => Uri.EscapeDataString(s);
 }

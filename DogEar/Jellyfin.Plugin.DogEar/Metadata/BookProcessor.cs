@@ -43,7 +43,11 @@ public sealed class BookProcessor
     }
 
     /// <summary>Asks again, from here on, for what a source couldn't be asked for before.</summary>
-    public void AskFailedAgain() => _unasked.Clear();
+    public void AskFailedAgain()
+    {
+        _unasked.Clear();
+        DownHosts.AskAgain();
+    }
 
     /// <summary>
     /// Processes one book. Returns true when metadata was matched and applied.
@@ -71,21 +75,33 @@ public sealed class BookProcessor
 
     /// <summary>
     /// Multi-file books are plain folders, which Jellyfin's AudioBook providers never see. Single-file books are left
-    /// to the normal pipeline (enable the "DogEar" fetcher on the library).
+    /// to the normal pipeline (enable the "DogEar" fetcher on the library), but for one whose search there failed because a
+    /// source couldn't be asked (<see cref="ScanState.SearchFailed"/>): it is looked up again here until the sources answer,
+    /// and only what it lacks is filled in.
     /// </summary>
     public async Task<bool> FillMetadataAsync(Book book, bool overwrite, CancellationToken ct)
     {
-        if (book.Representative is not Folder folder)
+        var item = book.Representative;
+        if (item is not Folder)
         {
-            return false;
+            // A book locked in Jellyfin since is left alone, as Jellyfin's own refresh leaves it.
+            if (!_state.SearchFailed(item.Path) || LockedFile(item))
+            {
+                return false;
+            }
+
+            overwrite = false;
         }
+
+        static bool LockedFile(BaseItem i) => i is not Folder && i.IsLocked;
 
         // Decided on the index's item, which most books pass without a read of Jellyfin's; the match is written on the
         // item as Jellyfin has it then (ApplyAsync), where this is asked again, and that item tells whether it is
         // complete now.
-        static bool Complete(BaseItem f) => f.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(f.Overview) && f.HasImage(ImageType.Primary, 0);
-        if (!overwrite && Complete(folder))
+        static bool Complete(BaseItem i) => i.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(i.Overview) && i.HasImage(ImageType.Primary, 0);
+        if (!overwrite && Complete(item))
         {
+            _state.MarkSearch(item.Path, failed: false);
             return false;
         }
 
@@ -96,12 +112,12 @@ public sealed class BookProcessor
             return false;
         }
 
-        var complete = Complete(folder);
+        var complete = Complete(item);
         BookCandidate? c;
         bool answered;
         try
         {
-            (c, answered) = await _metadata.FindBestAsync(book.Title, book.Author, folder.ProviderIds, ct).ConfigureAwait(false);
+            (c, answered) = await _metadata.FindBestAsync(book.Title, book.Author, item.ProviderIds, ct).ConfigureAwait(false);
         }
         catch (SourceUnavailableException ex)
         {
@@ -117,21 +133,24 @@ public sealed class BookProcessor
             // download counts (the edit endpoints don't wait for the gate). So is whether the match is still wanted: it
             // was chosen from the book's match as the lookup began, so not when an Identify has chosen another since,
             // nor, in Fill mode, once the book is complete.
-            var lookedUp = folder.GetProviderId(ProviderKeys.Match);
-            await _metadata.ApplyAsync(folder, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct,
+            var lookedUp = item.GetProviderId(ProviderKeys.Match);
+            await _metadata.ApplyAsync(item, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct,
                 keepCover: () => _overrides.Get(book.Key) is { HasOwnCover: true }, keepAsin: () => _overrides.Get(book.Key) is { HasItemEdits: true },
                 keepYear: () => _overrides.Get(book.Key) is { Year: not null },
                 stillWanted: current =>
                 {
                     complete = Complete(current);
-                    return current.GetProviderId(ProviderKeys.Match) == lookedUp && (overwrite || !complete);
+                    return current.GetProviderId(ProviderKeys.Match) == lookedUp && (overwrite || !complete) && !LockedFile(current);
                 },
-                saved: (item, _) => complete = Complete(item)).ConfigureAwait(false);
+                saved: (current, _) => complete = Complete(current),
+                // The rest of the match is in, but the book isn't done: its cover is asked for again with the unasked ones.
+                coverUnasked: () => answered = false).ConfigureAwait(false);
         }
 
         if (answered || complete)
         {
             _state.MarkTried(attempt, complete);
+            _state.MarkSearch(item.Path, failed: false);
         }
         else
         {

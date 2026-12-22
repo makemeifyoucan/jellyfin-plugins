@@ -122,6 +122,7 @@ public sealed class EditController : DogEarControllerBase
             return refused;
         }
 
+        DownHosts.AskAgain(); // an admin waits for this one
         var results = await _metadata.SearchAsync(
             string.IsNullOrWhiteSpace(title) ? book!.Title : title,
             string.IsNullOrWhiteSpace(author) ? book!.Author : author,
@@ -155,6 +156,7 @@ public sealed class EditController : DogEarControllerBase
             return refused;
         }
 
+        DownHosts.AskAgain();
         var c = await _metadata.GetByMatchIdAsync(request.Source + ":" + request.Id, ct).ConfigureAwait(false);
         if (c is null)
         {
