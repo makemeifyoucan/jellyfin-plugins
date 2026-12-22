@@ -128,6 +128,9 @@ public sealed class TaskFailure
 
     public DateTime EndUtc { get; set; }
 
+    /// <summary>Gets or sets when the first of its failures in a row ended (<see cref="HealthRules.FailedTasks"/>).</summary>
+    public DateTime FailingSinceUtc { get; set; }
+
     public string? Error { get; set; }
 }
 

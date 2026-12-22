@@ -516,6 +516,46 @@ static class Services
             failedReport.StorageError?.Contains("libraries changing", StringComparison.Ordinal) == true && failing.Alerts is { } told
             && told.Any(a => a.Key == "storage:failed") && told.Any(a => a.Key.StartsWith("plugin:Broken", StringComparison.Ordinal)),
             string.Join(" | ", (failing.Alerts ?? new()).Select(a => a.Key)) + " / " + failedReport.StorageError);
+        // A task's runs are followed as they end, so one that succeeds and fails again between two checks is told again.
+        TaskResult? lastRun = null;
+        var scan = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name switch { "get_Id" => "scan", "get_Name" => "Scan", "get_LastExecutionResult" => lastRun, _ => null });
+        EventHandler<TaskCompletionEventArgs>? completed = null;
+        var following = Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage, tasks: Fake<ITaskManager>.Of((m, args) =>
+        {
+            switch (m.Name)
+            {
+                case "get_ScheduledTasks": return new[] { scan };
+                case "add_TaskCompleted": completed += (EventHandler<TaskCompletionEventArgs>)args![0]!; break;
+                case "remove_TaskCompleted": completed -= (EventHandler<TaskCompletionEventArgs>)args![0]!; break;
+            }
+
+            return null;
+        }));
+        void Run(TaskCompletionStatus status)
+        {
+            lastRun = new TaskResult { Status = status, EndTimeUtc = (lastRun?.EndTimeUtc ?? now).AddMinutes(1) };
+            completed?.Invoke(null, new TaskCompletionEventArgs(scan, lastRun));
+        }
+
+        async Task<string?> TaskAlertAsync()
+        {
+            await following.CheckAsync(false);
+            return following.Alerts?.SingleOrDefault(a => a.Key.StartsWith("task:", StringComparison.Ordinal))?.Key;
+        }
+
+        await following.StartAsync(CancellationToken.None);
+        Run(TaskCompletionStatus.Failed);
+        var firstAlert = await TaskAlertAsync();
+        Run(TaskCompletionStatus.Failed);
+        var goingOn = await TaskAlertAsync();
+        Run(TaskCompletionStatus.Completed);
+        Run(TaskCompletionStatus.Failed);
+        var afterSuccess = await TaskAlertAsync();
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        check("alerts: a task that succeeds and fails again between two checks is told again, one that goes on failing isn't",
+            firstAlert is not null && goingOn == firstAlert && afterSuccess is not null && afterSuccess != firstAlert, $"{firstAlert} {goingOn} {afterSuccess}");
+        check("alerts: the tasks' runs aren't followed once Jellyfin stops", completed is null, null);
         // The storage asked for once a check: counted, whether the check every few minutes ran shows.
         var storageLooks = 0;
         var countingStorage = Fake<ISystemManager>.Of((m, _) =>
@@ -1198,11 +1238,11 @@ static class Services
         NullLogger<RestartService>.Instance);
 
     // Jellyfin started (core startup completed) unless said otherwise.
-    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null) => new(
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null) => new(
         system,
         Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
         plugins,
-        Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
+        tasks ?? Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
         Fake<IMediaEncoder>.Of((_, _) => null),
         Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new EncodingOptions() : null),
         paths,

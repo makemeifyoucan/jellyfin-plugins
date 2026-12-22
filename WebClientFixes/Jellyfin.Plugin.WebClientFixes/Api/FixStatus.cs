@@ -22,6 +22,9 @@ public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? Las
     /// <summary>Gets the devices the clean passes of the current check came from.</summary>
     public int CleanDevices { get; init; }
 
+    /// <summary>Gets a value indicating whether the current check's reports still need an administrator's, or a second user's.</summary>
+    public bool NeedsAgreement { get; init; }
+
     /// <summary>Gets the clean passes, days and devices a check needs to turn the fix off.</summary>
     public int CleanNeeded { get; init; } = FixRetirement.CleanNeeded;
 
