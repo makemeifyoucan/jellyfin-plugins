@@ -68,6 +68,14 @@ public sealed partial class PlaybackMonitor
             return false;
         }
 
+        // A client's failed start (Failed; without it, a Stop with no position counts as a completion: SessionManager.cs
+        // v12.4 lines 1176-1199): no place to record. Recorded at the place before, it would be a new listen of a finished
+        // book.
+        if (e.PlaybackPositionTicks is null && !e.PlayedToCompletion)
+        {
+            return false;
+        }
+
         var ticks = e.PlaybackPositionTicks ?? 0;
         var runtime = e.Item.RunTimeTicks ?? 0;
         Book? book = null;

@@ -2934,6 +2934,12 @@ Check("listening again: on to part 3", svc.GetResume(relisten, user) is { IsFini
 await Task.Delay(20);
 Raise("PlaybackStopped", Stop(againFiles[2], 30, completed: true));
 Check("listening again: the last part's end finishes the book again", svc.GetResume(relisten, user).IsFinished);
+// A client reporting a failed start (Failed: no position, not a completion; SessionManager.cs v12.4 lines 1176-1181) has no
+// place to record: the finished book stays finished (dogear-failed-stop-reopens-book).
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(againFiles[1], null));
+rp = svc.GetResume(relisten, user);
+Check("a failed start's Stop, with no position, leaves a finished book finished", rp.IsFinished && !Home(50, true).ContinueListening.Any(b => b.Id == relisten.Id), $"{rp.IsFinished} {rp.FileIndex} {rp.PositionTicks}");
 
 // a book finished on one listen and picked up again in the middle (a chapter of part 2): from there on
 svc.MarkFinished(relisten, user);
