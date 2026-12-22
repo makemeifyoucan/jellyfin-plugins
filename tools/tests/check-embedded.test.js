@@ -51,6 +51,9 @@ write(path.join(project, 'Program.cs'), 'System.Console.WriteLine();\n');
 write(path.join(project, 'res', 'a.txt'), A_STRIPPED);
 write(path.join(project, 'res', 'b.txt'), B_STRIPPED);
 write(path.join(project, 'res', 'c.txt'), '/* a style sheet */\n  p { color: red; }\n');
+// One under its own path, so MSBuild names it: a folder's name made an identifier (my-lib is my_lib, 3rd is _3rd). It
+// holds nothing to strip.
+write(path.join(project, 'Web', 'my-lib', '3rd', '1-e.js'), 'var e;');
 write(path.join(project, 'Jellyfin.Plugin.P.csproj'), `<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -60,6 +63,7 @@ write(path.join(project, 'Jellyfin.Plugin.P.csproj'), `<Project Sdk="Microsoft.N
   <ItemGroup>
     <EmbeddedResource Include="res/a.txt" LogicalName="Jellyfin.Plugin.P.Web.a.js" />
     <EmbeddedResource Include="res/b.txt" LogicalName="Jellyfin.Plugin.P.Web.sub.b.js" />
+    <EmbeddedResource Include="Web/my-lib/3rd/1-e.js" />
     <EmbeddedResource Include="res/c.txt" LogicalName="Jellyfin.Plugin.P.Web.c.css" />
   </ItemGroup>
 </Project>
@@ -77,8 +81,8 @@ function found(name, status, expected) {
     const r = run();
     check(name, r.status === status && JSON.stringify(r.lines) === JSON.stringify(expected), r);
 }
-found('each script held stripped, one in a folder and one with a byte order mark: exit 0; the style sheet left alone', 0,
-    ['embedded: 2 scripts, stripped as tools/strip.js leaves them']);
+found('each script held stripped, one with a byte order mark, two in folders: exit 0; the style sheet left alone', 0,
+    ['embedded: 3 scripts, stripped as tools/strip.js leaves them']);
 
 write(a, A.replace('var a', 'var x'));
 found('a script edited since the build: a finding', 1, ['Plug/Jellyfin.Plugin.P/Web/a.js: the DLL holds 34 bytes that aren\'t the 34 '

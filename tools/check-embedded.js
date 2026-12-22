@@ -8,8 +8,7 @@
 // own tests' to check, against the resource.
 //
 // For each Jellyfin.Plugin.*/ in the folder, its Release DLL's .js resources against the scripts tools/check-served.js
-// checks (scripts() in tools/strip.js), paired by manifest name: the project's folder and the script's path in it, with
-// dots for slashes, as MSBuild names a resource with no LogicalName.
+// checks (scripts() in tools/strip.js), paired by manifest name (manifestName(), below).
 // - Every script is a resource, holding strip() of it byte for byte (a byte order mark left out first, as the build does).
 // - Every .js resource is one of those scripts.
 // It prints each finding as <file>: <what>, and a line for the plugin.
@@ -19,6 +18,18 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { strip, withoutBom, scripts } = require('./strip');
+
+// The name MSBuild gives a script's resource (CreateCSharpManifestResourceName), from its path in the plugin's folder:
+// the project's name, then its path with dots for slashes, each folder's name made an identifier (the file's own stays
+// as it is). A project that sets another name (LogicalName, or a RootNamespace other than its folder's name) isn't
+// known here, and its script is a finding.
+function manifestName(script) {
+    const [project, ...folders] = script.split('/');
+    const file = folders.pop();
+    const identifier = part => part.replace(/[^\p{L}\p{Nd}\p{Pc}\p{M}]/gu, '_').replace(/^[\p{Nd}\p{M}]/u, '_$&');
+    const folder = name => name.split('.').map(identifier).join('.').replace(/^_$/, '__');
+    return [project, ...folders.map(folder), file].join('.');
+}
 
 // The DLL's .js resources: name → bytes.
 function resources(dll) {
@@ -65,7 +76,7 @@ function main(args) {
         }
         const held = resources(dll);
         for (const script of scripts(folder).filter(file => file.startsWith(`${project}/`))) {
-            const name = script.replace(/\//g, '.');
+            const name = manifestName(script);
             const what = wrong(held.get(name), name, fs.readFileSync(path.join(folder, script)));
             if (what) {
                 findings.push(`${path.posix.join(folder, script)}: ${what}`);
