@@ -3063,7 +3063,6 @@ foreach (var (label, report) in new[] { ("never seen", (string?)null), ("reporte
     if (report is not null) { Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: report)); }
     svc.AwaitStartOver(relisten, user, "dev1");
     Started(againFiles[0], playId: "new-play");
-    JellyfinSaves(againFiles[1], 10);
     Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-unseen"));
     Check($"start over: the play before {label}: its late Stop isn't the place", !svc.GetResume(relisten, user).IsStarted,
         $"{svc.GetResume(relisten, user).FileIndex}");
@@ -3175,16 +3174,21 @@ Check("start over: a Mark unplayed while Jellyfin's copy is put back isn't undon
     $"{afterMark.PlaybackPositionTicks} {afterMark.LastPlayedDate}");
 
 // The play before's id not known (none seen for 12 h, or DogEar restarted): the new play's Stop with an id not reported yet
-// (a seek in a transcode, stopped before the new stream's first report) can't be told from the play before's late one, so
-// it is skipped, but Jellyfin's copy, maybe the listener's real place, stays and is the place.
-ResetLateStop();
-svc.AwaitStartOver(relisten, user, "dev1");
-Started(againFiles[0], playId: "new-unknown-before");
-JellyfinSaves(againFiles[0], 20);
-Raise("PlaybackStopped", StopOf(againFiles[0], 20 * 60, "new-unknown-unreported"));
-Check("start over: a Stop that may be the new play's own, the play before's id not known, leaves Jellyfin's copy",
-    userData[(user.Id, againFiles[0].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(20).Ticks && svc.GetResume(relisten, user).IsStarted,
-    $"{userData[(user.Id, againFiles[0].Id)].PlaybackPositionTicks} {svc.GetResume(relisten, user).IsStarted}");
+// can't be told from the play before's late one, so it is skipped, but Jellyfin's copy, maybe the listener's real place,
+// stays and is the place. In the file that started over: a seek in a transcode, stopped before the new stream's first
+// report. In another file: a chapter picked there, stopped as the file loads, which reports a Stop with no start
+// (playbackmanager.js 12.4 lines 2768-2770, 3571).
+foreach (var (label, file) in new[] { ("the file that started over", againFiles[0]), ("another file, never started", againFiles[1]) })
+{
+    ResetLateStop();
+    svc.AwaitStartOver(relisten, user, "dev1");
+    Started(againFiles[0], playId: "new-unknown-before");
+    JellyfinSaves(file, 20);
+    Raise("PlaybackStopped", StopOf(file, 20 * 60, "new-unknown-unreported"));
+    Check($"start over: a Stop that may be the new play's own, the play before's id not known, leaves Jellyfin's copy ({label})",
+        userData[(user.Id, file.Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(20).Ticks && svc.GetResume(relisten, user).IsStarted,
+        $"{userData[(user.Id, file.Id)].PlaybackPositionTicks} {svc.GetResume(relisten, user).IsStarted}");
+}
 
 // Jellyfin's database busy as its copy is put back: the report or Stop is handled to its end all the same (a report's
 // exception would fail the client's request: SessionManager.cs 12.4 line 961).

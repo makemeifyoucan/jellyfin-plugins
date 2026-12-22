@@ -88,9 +88,11 @@ public sealed partial class PlaybackMonitor
             if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
                 && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(e.PlaySessionId))
             {
-                // Unless it may be the new play's own: Jellyfin's copy, maybe the listener's place, is left then. Known
-                // limit: if it was the play before's, its place is back where the plugin has no record of the file.
-                if (startOver.SurelyPlayBefore(e.Item.Id))
+                // With the play before's id not known, this may be the new play's own Stop: after a stream change no report
+                // told of, or in another file stopped as it loads, which reports no start (playbackmanager.js v12.4 lines
+                // 2768-2770, 3571). Nothing tells the two apart, so Jellyfin's copy, maybe the listener's place, is left.
+                // Known limit: if it was the play before's, its place is back where the plugin has no record of the file.
+                if (startOver.Before is not null)
                 {
                     _books.PutBackJellyfinCopy(user, e.Item);
                 }
@@ -241,11 +243,8 @@ public sealed partial class PlaybackMonitor
     {
         private readonly HashSet<string> _new = new(StringComparer.Ordinal);
 
-        private readonly Guid _file;
-
-        public StartOver(Guid file, string? before, string? start)
+        public StartOver(string? before, string? start)
         {
-            _file = file;
             Before = before;
             Carried(start);
         }
@@ -274,11 +273,6 @@ public sealed partial class PlaybackMonitor
             Carried(id);
             return false;
         }
-
-        // Whether a Stop of the play before (OfPlayBefore) is surely that play's: Before known, or in another file than the
-        // one that started over, as any later start of the book drops the StartOver. With neither, it may be the new play's
-        // own, after a stream change no report told of.
-        public bool SurelyPlayBefore(Guid file) => Before is not null || file != _file;
 
         public bool OfPlayBefore(string? id) => Before is not null ? id == Before : !string.IsNullOrEmpty(id) && !_new.Contains(id);
     }

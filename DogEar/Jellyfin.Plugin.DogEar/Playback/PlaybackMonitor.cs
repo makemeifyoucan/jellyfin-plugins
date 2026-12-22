@@ -183,7 +183,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 var before = _playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids.Before(e.PlaySessionId) : null;
                 if (_books.StartedPlaying(book, u, e.Session.DeviceId))
                 {
-                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(item.Id, before, e.PlaySessionId));
+                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(before, e.PlaySessionId));
                 }
 
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
