@@ -20,9 +20,9 @@ In Jellyfin, open **Dashboard › Plugins › Manage Repositories** and add a re
 https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json
 ```
 
-Then install the plugins you want on Jellyfin's **Plugins** page (under *Available*) and restart Jellyfin. Jellyfin's
-scheduled task *Update Plugins* then installs newer versions by itself, unless you remove its schedule; each plugin's own
-page there lists its versions under *Revision History*.
+Then install the plugins you want on Jellyfin's **Plugins** page (under *Available*) and restart Jellyfin. They don't
+update by themselves (Jellyfin's *Update Plugins* task skips them): install a newer version from the plugin's own page
+there, under *Revision History*, or from Server Control Interface's *Updates* page, then restart Jellyfin.
 
 To install by hand instead, download a plugin's zip from the Releases page (each plugin version is its own release,
 for example *DogEar 0.5.0.0*), unzip it into a new folder in Jellyfin's
