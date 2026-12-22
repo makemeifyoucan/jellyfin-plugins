@@ -5,5 +5,8 @@ public enum PlanStep
 {
     Wait,
     Warn,
-    Restart
+    Restart,
+
+    /// <summary>Its time passed while the server couldn't check: no restart.</summary>
+    Missed
 }

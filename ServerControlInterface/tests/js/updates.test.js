@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { pageChecks, wait, until } = require('./pages');
+const { pageChecks, wait, until, loseFocus } = require('./pages');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/updatesPage.html'), 'utf8');
 const { check, run, pageWindow, start } = pageChecks();
@@ -251,6 +251,60 @@ run(async () => {
         shown.release();
         await wait(20);
         check('a restart already under way is said', /already restarting/.test(shown.alerts[0]));
+        shown.post = null;
+        doc.querySelector('#sciRestart').click();
+        shown.release();
+        await wait(20);
+        check('a restart whose answer is lost: it may be restarting', /may be restarting/.test(shown.alerts[1]), shown.alerts[1]);
+        close();
+    }
+    {
+        // A newer version Jellyfin's installer can't install: named, with why, not "up to date".
+        const { doc, row, text, close } = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha <b>', { Blocked: '1.3.0.0', BlockedBy: '1.2.0.0' }), plugin('b2', 'Beta')] }));
+        check('a version that can\'t be installed: said by its plugin, no Update…', /1\.3\.0\.0Jellyfin can't install it/.test(row('Alpha <b>').textContent) && !/Up to date/.test(row('Alpha <b>').textContent) &&
+            !doc.querySelector('[data-update]') && /Up to date/.test(row('Beta').textContent), row('Alpha <b>').textContent);
+        check('a version that can\'t be installed: the verdict, and why', text('sciVerdict') === '1 newer version found, but Jellyfin can\'t install it' &&
+            /Alpha <b> 1\.3\.0\.0 can't be installed: .*which Jellyfin 1\.2\.0\.0 needs/.test(text('sciFindings')) && !doc.querySelector('#sciFindings b'), text('sciVerdict') + ' / ' + text('sciFindings'));
+        close();
+    }
+    {
+        // A form opened while a check is out stays when its answer offers the same update, with the focus in it; with
+        // another update, it goes, and the focus is on Update….
+        const other = copy(some);
+        other.Plugins.find(p => p.Id === 'b2').Update.Version = '1.3.0.0';
+        const taken = copy(other);
+        taken.Plugins.find(p => p.Id === 'b2').Installing = true;
+        const { doc, shown, update, close } = await open(some, some, other, taken);
+        const button = doc.querySelector('#sciCheck');
+        shown.hold = true;
+        button.focus();
+        button.click();
+        loseFocus(doc);
+        update('b2').click();
+        doc.querySelector('[data-keep]').focus();
+        shown.held();
+        await wait(10);
+        check('checked again with a form open: the same update: it stays, the focus in it', !!doc.querySelector('[data-updateform="b2"]') && doc.activeElement === doc.querySelector('[data-keep]'),
+            doc.activeElement.outerHTML.slice(0, 100));
+        button.click();
+        shown.held();
+        await wait(10);
+        check('checked again with a form open: another update: it goes, the focus on Update…', !doc.querySelector('[data-updateform]') && doc.activeElement === update('b2'), doc.activeElement.outerHTML.slice(0, 100));
+        // Jellyfin installing it since (another administrator, its own task): a second install would run beside the first.
+        update('b2').click();
+        doc.querySelector('[type="submit"]').focus();
+        button.click();
+        shown.held();
+        await wait(10);
+        check('checked again with a form open: Jellyfin installs it meanwhile: the form goes, the focus not lost', !doc.querySelector('[data-updateform]') && update('b2').disabled &&
+            doc.activeElement === doc.querySelector('#sciResult'), doc.activeElement.outerHTML.slice(0, 100));
+        doc.activeElement.blur();
+        button.focus();
+        button.click();
+        loseFocus(doc);
+        shown.held();
+        await wait(10);
+        check('Check again: the focus back on it', doc.activeElement === button && !button.disabled, doc.activeElement.outerHTML.slice(0, 100));
         close();
     }
 });

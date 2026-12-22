@@ -99,6 +99,17 @@
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
             function list(x) { return Array.isArray(x) ? x : []; }
             function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+            function nowhere() { return !document.activeElement || document.activeElement === document.body; }
+            // Disabled while its request is out. A browser takes the focus from a button it disables (a keyboard's, a TV
+            // remote's): the function returned enables it again, and gives it the focus back if nothing has it since.
+            function busy(button) {
+                var had = document.activeElement === button;
+                button.disabled = true;
+                return function () {
+                    button.disabled = false;
+                    if (had && nowhere()) { button.focus({ preventScroll: true }); }
+                };
+            }
             function when(iso, options) {
                 var d = new Date(iso);
                 return isNaN(d) || d.getFullYear() < 2000 ? '' : d.toLocaleString([], options);
@@ -139,9 +150,15 @@
                 if (unlisted && !unread.length) {
                     findings.push(dot(plural(unlisted, 'plugin is', 'plugins are') + ' in none of your repositories, so ' + (unlisted === 1 ? 'its' : 'their') + ' updates can\'t be seen here.'));
                 }
-                if (!report.Repositories) { findings.push(dot('No plugin repository is turned on, so there is nowhere to look for plugin updates. Dashboard › Plugins › Repositories has them.')); }
+                var blocked = list(report.Plugins).filter(function (p) { return p.Blocked; });
+                blocked.forEach(function (p) {
+                    findings.push(dot(esc(p.Name + ' ' + p.Blocked + ' can\'t be installed: its repository doesn\'t say properly which Jellyfin ' + p.BlockedBy + ' needs, ' +
+                        'and Jellyfin then installs no version of it. Only who makes the plugin can put that right.')));
+                });
+                if (!report.Repositories) { findings.push(dot('No plugin repository is turned on, so there is nowhere to look for plugin updates. Dashboard › Plugins › Manage Repositories has them.')); }
                 if (!report.Plugins) { findings.push(dot('Jellyfin was changing its plugins as they were read. Check again.')); }
                 q('sciVerdict').textContent = updates ? plural(updates, 'update', 'updates') + ' available'
+                    : blocked.length ? plural(blocked.length, 'newer version', 'newer versions') + ' found, but Jellyfin can\'t install ' + (blocked.length === 1 ? 'it' : 'them')
                     : findings.length ? 'No updates found, but not everything could be checked'
                     : list(report.Plugins).some(function (p) { return list(p.Beside).length; }) ? 'No updates found' : 'Everything is up to date';
                 q('sciFindings').innerHTML = findings.map(function (f) { return '<li>' + f + '</li>'; }).join('');
@@ -172,6 +189,8 @@
                         }).join('') + '</details>';
                 } else if (!p.Listed) {
                     html = quiet(list(report.Unread).length ? 'Not found in the repositories that could be read' : 'In none of your repositories');
+                } else if (p.Blocked) {
+                    html = '<p>' + dot(esc(p.Blocked)) + '</p>' + second('Jellyfin can\'t install it: see above.');
                 } else if (!later) {
                     html = quiet(list(p.Beside).length ? 'Nothing newer than ' + p.Beside[0].Version : 'Up to date');
                 }
@@ -247,9 +266,22 @@
                 drawPlugins();
             }
 
+            // The new report drawn. A form open stays, with the focus in it, while its update is still the one offered and
+            // Jellyfin isn't installing that plugin. Otherwise it closes, and the focus goes to that plugin's Update…, or to
+            // the line above the list when there is none or it is disabled.
+            function redraw(r) {
+                var was = opened && plugin(opened), on = document.activeElement && document.activeElement.closest('[data-updateform] button');
+                report = r;
+                var now = was && plugin(was.Id);
+                if (!now || now.Installing || JSON.stringify(now.Update) !== JSON.stringify(was.Update)) { opened = null; }
+                draw();
+                if (!on) { return; }
+                var next = q('sciPlugins').querySelector(!opened ? '[data-update="' + was.Id + '"]' : on.hasAttribute('data-keep') ? '[data-keep]' : '[type="submit"]');
+                (next && !next.disabled ? next : q('sciResult')).focus({ preventScroll: true });
+            }
+
             function check() {
-                var mine = ++checking;
-                q('sciCheck').disabled = true;
+                var mine = ++checking, done = busy(q('sciCheck'));
                 q('sciVerdict').textContent = 'Checking…';
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Updates')).then(function (r) {
                     return r && typeof r === 'object' ? r : null;
@@ -257,10 +289,8 @@
                     return null;
                 }).then(function (r) {
                     if (mine !== checking) { return; }
-                    report = r;
-                    opened = null;
-                    q('sciCheck').disabled = !!installing; // left and shown again while one installs
-                    draw();
+                    redraw(r);
+                    if (!installing) { done(); } // not when left and shown again while one installs
                     if (installed) { settled(installed); }
                 });
             }
@@ -335,8 +365,9 @@
                     ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now' }), contentType: 'application/json' }).then(function () {
                         say('Restarting now.');
                     }, function (r) {
-                        // 409: a restart already under way, or Jellyfin shutting down.
-                        Dashboard.alert(r && r.status === 409 ? 'Jellyfin is already restarting or shutting down.' : 'Jellyfin didn\'t restart. Try again.');
+                        // 409: a restart already under way, or Jellyfin shutting down. No status, or a proxy's: no answer came, perhaps as it went.
+                        Dashboard.alert(!(r && r.status) || r.status > 500 ? 'The server didn\'t answer: it may be restarting. If it isn\'t, try again.'
+                            : r.status === 409 ? 'Jellyfin is already restarting or shutting down.' : 'Jellyfin didn\'t restart. Try again.');
                     });
                 }
             });

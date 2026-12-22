@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Jellyfin.Plugin.ServerControlInterface.Logs;
@@ -34,7 +33,7 @@ public sealed class LogController : ControllerBase
     public ActionResult<LogFileLine[]> Files()
     {
         Response.Headers.CacheControl = "no-store";
-        return LogReader.Ordered(LogFiles(_ => true)).ToArray();
+        return LogReader.Ordered(LogReader.Files(_paths.LogDirectoryPath, _ => true)).ToArray();
     }
 
     /// <summary>
@@ -73,7 +72,7 @@ public sealed class LogController : ControllerBase
             var page = LogReader.Read(stream, name, LogReader.MinLevel(level), q, before, after, Math.Clamp(limit ?? 200, 1, MaxLimit));
             if (after is not null)
             {
-                page.Newest = string.IsNullOrEmpty(file) ? name : NewestServerLog();
+                page.Newest = string.IsNullOrEmpty(file) ? name : NewestServerLog(name);
             }
 
             return page;
@@ -90,20 +89,6 @@ public sealed class LogController : ControllerBase
     /// are sorted out first: only the server's few logs have their size and write time read, not every conversion's
     /// (FFmpeg) log as <see cref="Files"/> does.
     /// </summary>
-    private string? NewestServerLog() => LogReader.Newest(LogFiles(name => LogReader.KindOf(name) == "server"));
-
-    /// <summary>
-    /// The log files whose names pass <paramref name="keep"/>, each one's size and write time read only then: from
-    /// names, as DirectoryInfo.EnumerateFiles reads every file's as it lists it. A file gone since it was listed (Jellyfin's
-    /// cleanup of old logs) is left out, rather than failing the listing.
-    /// </summary>
-    private IEnumerable<LogFileLine> LogFiles(Func<string, bool> keep)
-    {
-        var dir = _paths.LogDirectoryPath;
-        return Directory.Exists(dir)
-            ? Directory.EnumerateFiles(dir).Select(f => Path.GetFileName(f)).Where(n => LogReader.SafeName(n) && keep(n))
-                .Select(n => new FileInfo(Path.Combine(dir, n))).Where(f => f.Exists) // one read: Exists, Length and the time
-                .Select(f => LogReader.FileLine(f.Name, f.Length, f.LastWriteTimeUtc))
-            : Array.Empty<LogFileLine>();
-    }
+    private string? NewestServerLog(string? followed = null)
+        => LogReader.Newest(LogReader.Files(_paths.LogDirectoryPath, name => LogReader.KindOf(name) == "server"), followed);
 }
