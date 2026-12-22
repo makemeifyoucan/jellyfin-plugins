@@ -191,7 +191,7 @@
                     return second(o.Version + ' is installed too, ' + (BESIDE[o.Status] || 'but turned off') + '.');
                 }).join('') +
                     (p.Waiting && !p.Removed ? '<p>' + dot('Waiting for a restart') + '</p>' : '') +
-                    (p.Running && p.Running !== p.Version ? second(p.Running + ' runs until the next restart.') : '');
+                    (p.Running && p.Running !== p.Version ? second(p.Running + ' runs now.') : '');
             }
 
             function actionCell(p) {

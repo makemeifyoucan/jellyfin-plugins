@@ -82,7 +82,7 @@ run(async () => {
         check('a plugin turned off says so', /Turned off/.test(row('Delta').cells[1].textContent));
         check('up to date, in no repository, and a version for a newer Jellyfin', /Up to date/.test(row('Alpha').textContent) && /In none of your repositories/.test(row('Epsilon').textContent) &&
             /4\.0\.0\.0 needs Jellyfin 13\.0\.0\.0 or later/.test(row('Zeta').textContent) && !/Up to date/.test(row('Zeta').textContent));
-        check('waiting for a restart: with the version that runs until then', /Waiting for a restart1\.0\.0\.0 runs until the next restart/.test(row('Gamma').textContent), row('Gamma').textContent);
+        check('waiting for a restart: with the version that runs now', /Waiting for a restart1\.0\.0\.0 runs now\./.test(row('Gamma').textContent), row('Gamma').textContent);
         check('removed: at the next restart, nothing to install', /Removed at the next restart/.test(row('Eta').textContent) && !row('Eta').querySelector('button'));
         check('how many wait, with Restart…', text('sciWaitingText') === '2 plugins wait for a restart.' && !doc.querySelector('#sciWaiting').classList.contains('hide'));
         check('Jellyfin: up to date, with its release notes, no word on updating', /12\.4\.0/.test(text('sciJellyfin')) && doc.querySelector('#sciJellyfin a').getAttribute('href') === newest.NotesUrl && !/Docker/.test(text('sciJellyfin')));
@@ -193,8 +193,8 @@ run(async () => {
         beside.close();
         const back = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha', { Waiting: true, Running: '2.0.0.0', Beside: [{ Name: 'Alpha', Version: '2.0.0.0', Status: 'Superseded' }] }),
             plugin('b2', 'Both', { Version: '2.0.0.0', Running: '1.0.0.0' })] }));
-        check('an older version installed over a newer one: Jellyfin goes back to the newer', /2\.0\.0\.0 is installed too, and Jellyfin goes back to it within two restarts\./.test(back.row('Alpha').cells[1].textContent), back.row('Alpha').textContent);
-        check('the older copy that runs for one start beside the newer is said to', /2\.0\.0\.01\.0\.0\.0 runs until the next restart\./.test(back.row('Both').cells[1].textContent), back.row('Both').textContent);
+        check('an older version installed over a newer one: Jellyfin goes back to the newer', /2\.0\.0\.0 is installed too, and Jellyfin goes back to it within two restarts\.Waiting for a restart2\.0\.0\.0 runs now\.$/.test(back.row('Alpha').cells[1].textContent), back.row('Alpha').textContent);
+        check('the older copy that runs for one start beside the newer is said to', /2\.0\.0\.01\.0\.0\.0 runs now\./.test(back.row('Both').cells[1].textContent), back.row('Both').textContent);
         back.close();
         const none = await open(Object.assign({}, base, { Plugins: [] }));
         check('no plugins', none.text('sciPlugins') === 'No plugins installed.');

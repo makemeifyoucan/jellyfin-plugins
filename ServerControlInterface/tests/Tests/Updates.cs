@@ -115,6 +115,8 @@ static class Updates
             Beside(PluginStatus.Disabled).Update is null && Beside(PluginStatus.Malfunctioned).Update is null && Beside(PluginStatus.NotSupported).Update is null, null);
         check("updates: an older version installed over a newer one: the newer one, which Jellyfin goes back to, is told and not offered",
             Look(Copy(id, "3.0.0.0", PluginStatus.Superseded, runs: true), Copy(id, "1.0.0.0", waiting: true)) is [{ Version: "1.0.0.0", Running: "3.0.0.0", Update: null, Beside: [{ Version: "3.0.0.0", Status: "Superseded" }] }], null);
+        check("updates: nor does one that is on but made for a newer Jellyfin, which this one never loads",
+            Look(Copy(id, "4.0.0.0", supported: false), Copy(id, "2.0.0.0", runs: true)) is [{ Version: "2.0.0.0", Update.Version: "3.0.0.0", Beside.Count: 0 }], null);
         check("updates: and one being removed isn't told, nor holds anything back", Beside(PluginStatus.Deleted) is { Update.Version: "3.0.0.0", Beside.Count: 0 }, null);
         PackageInfo[] three = [Package(id, "A", V("4.0.0.0"), V("3.0.0.0", changes: "Breaks."), V("2.0.0.0"))];
         PluginUpdateLine Between(PluginStatus status, params PackageInfo[] listed) => UpdateRules.Lines([Copy(id, "3.0.0.0", status), Copy(id, "1.0.0.0", runs: true)], listed, Server).Single();
@@ -131,6 +133,7 @@ static class Updates
         check("updates: whether Jellyfin updates it by itself: its task passes over a copy turned off or removed, not one replaced",
             Look(Copy(id, "1.0.0.0")) is [{ AutoUpdate: true }] && Look(Copy(id, "1.0.0.0", PluginStatus.Disabled)) is [{ AutoUpdate: false }]
             && Look(Copy(id, "2.0.0.0", PluginStatus.Disabled), Copy(id, "1.0.0.0", PluginStatus.Superseded)) is [{ Disabled: true, AutoUpdate: true }], null);
+        check("updates: not one no repository lists", UpdateRules.Lines([Copy(id, "1.0.0.0")], [], Server) is [{ Listed: false, AutoUpdate: false }], null);
     }
 
     private static void ServerRules(Action<string, bool, string?> check)
@@ -198,8 +201,8 @@ static class Updates
         installs,
         NullLogger<UpdatesService>.Instance);
 
-    private static LocalPlugin Copy(Guid id, string version, PluginStatus status = PluginStatus.Active, bool waiting = false, bool runs = false, bool bundled = false) =>
-        new("/plugins/P_" + version, true, new PluginManifest { Id = id, Name = "P", Version = version, Status = status, AutoUpdate = true })
+    private static LocalPlugin Copy(Guid id, string version, PluginStatus status = PluginStatus.Active, bool waiting = false, bool runs = false, bool bundled = false, bool supported = true) =>
+        new("/plugins/P_" + version, supported, new PluginManifest { Id = id, Name = "P", Version = version, Status = status, AutoUpdate = true })
         {
             RestartRequired = waiting,
             Instance = runs ? Fake<IPlugin>.Of((m, _) => m.Name == "get_CanUninstall" ? !bundled : null) : null

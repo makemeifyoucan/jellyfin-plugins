@@ -73,16 +73,17 @@ public static partial class UpdateRules
             Running = copies.FirstOrDefault(p => p.Instance is not null)?.Version.ToString(),
             Disabled = kept.Manifest.Status == PluginStatus.Disabled,
             Waiting = PluginLine.IsWaiting(kept),
-            Removed = kept.Manifest.Status == PluginStatus.Deleted,
-            // Its task looks at every copy but those turned off or being removed, one replaced included (12.4's
-            // InstallationManager.cs:501-520).
-            AutoUpdate = copies.Any(p => p.Manifest.AutoUpdate && p.Manifest.Status is not (PluginStatus.Disabled or PluginStatus.Deleted))
+            Removed = kept.Manifest.Status == PluginStatus.Deleted
         };
 
         var listed = packages.Where(p => p.Id == kept.Id)
             .SelectMany(p => p.Versions.Select(v => (Package: p, Version: v, Number: Whole(v.VersionNumber))))
             .OrderByDescending(v => v.Number).ToList();
         line.Listed = listed.Count > 0;
+
+        // Its task looks at every copy but those turned off or being removed, one replaced included, for a version the
+        // repositories list (12.4's InstallationManager.cs:501-520).
+        line.AutoUpdate = line.Listed && copies.Any(p => p.Manifest.AutoUpdate && p.Manifest.Status is not (PluginStatus.Disabled or PluginStatus.Deleted));
         if (line.Removed)
         {
             return line;
@@ -91,8 +92,9 @@ public static partial class UpdateRules
         // Newer versions already here: turned off, failed, or replaced by this older one, which Jellyfin turns on again at the
         // next start, deleting this one at the start after. Nothing up to an installed version is offered, only told: what
         // would run, or be deleted, depends on what Jellyfin makes of the newer copy (12.4's PluginManager.cs:679-695 and
-        // 815-863, and InstallationManager.cs:197, which can mark a failed one as good).
-        var beside = copies.Where(p => p.Version > kept.Version && p.Manifest.Status != PluginStatus.Deleted)
+        // 815-863, and InstallationManager.cs:197, which can mark a failed one as good). One that is on but not the one kept is
+        // made for a newer Jellyfin: it never loads here, and stands in nothing's way.
+        var beside = copies.Where(p => p.Version > kept.Version && p.Manifest.Status is < PluginStatus.Active and not PluginStatus.Deleted)
             .OrderByDescending(p => p.Version).ToList();
         line.Beside = beside.Select(PluginLine.From).ToList();
 
