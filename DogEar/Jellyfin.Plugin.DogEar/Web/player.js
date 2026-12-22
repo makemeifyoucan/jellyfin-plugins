@@ -1014,7 +1014,7 @@
             route(false);
             applyVolume();
             if (typeof ctx.addEventListener === 'function') {
-                ctx.addEventListener('statechange', fellAsleep); // Android putting it to sleep says so
+                ctx.addEventListener('statechange', sleepChanged); // Android putting it to sleep says so
             }
             log('sound path built', { state: ctx.state });
         }
@@ -1160,7 +1160,7 @@
 
         // The context's 'statechange': it fell asleep, or runs. A phone asleep hears it late, when it may be asleep again:
         // after a wake, the event itself says that the wake took.
-        function fellAsleep() {
+        function sleepChanged() {
             wakeTook = wakeTook || sleepWakes > 0;
             if (asleep() && ranFrom && Date.now() - ranFrom >= wakeRest) {
                 freshWakes(WAKE_REST_MS);
@@ -1169,7 +1169,7 @@
             watchSleep();
         }
 
-        // The element plays into a sleeping context: its context fell asleep (fellAsleep), or the element started or went
+        // The element plays into a sleeping context: its context fell asleep (sleepChanged), or the element started or went
         // on in one ('play': the element's clock may not move then, nor its play() settle). Woken, then again 3 s on while
         // it stays asleep (Android can say yes and leave it asleep), twice in all, and never sooner than 3 s after the last
         // wake. After those the next tap tries; and where one of them took (a call or another app's sound then took the

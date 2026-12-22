@@ -2085,6 +2085,16 @@ run(async () => {
         check('sleep: hub.wake() wakes it (DogEar\'s Play, while the tap counts)', t.hub.wake('play pressed') === true && ctx.state === 'running');
         done(t, 'sleep');
     }
+    // A book playing through its sound path for a minute.
+    const playingRouted = async () => {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.hub.boost(true, true);
+        t.clock(60000);
+        return { t, ctx: t.audio.contexts[0] };
+    };
     // The sound path's context taken by the system, `times` times, one each `ms`.
     const takenAgain = async (t, ctx, times, ms) => {
         for (let i = 0; i < times; i++) {
@@ -2094,15 +2104,22 @@ run(async () => {
             await turns();
         }
     };
+    // Woken by a fresh pair's first wake, and taken again: the rest after that pair is 20 s.
+    const nextRestIs20s = async (t, ctx, name) => {
+        const woken = ctx.state;
+        await takenAgain(t, ctx, 2, 4000);
+        t.audio.sleep(ctx);
+        t.clock(11000);
+        await turns();
+        const resting = ctx.state;
+        t.clock(9000);
+        await turns();
+        check(name, woken === 'running' && resting === 'suspended' && ctx.state === 'running', { woken, resting, now: ctx.state });
+    };
     {
         // A context that wakes each time and is taken again (another app holds the audio).
-        const A = book('a1', 30);
-        const t = await setup({ items: { a1: A } });
-        await t.pm.play({ items: [A] });
-        await turns();
-        t.hub.boost(true, true);
-        t.clock(60000);
-        const ctx = t.audio.contexts[0], r0 = t.audio.resumes;
+        const { t, ctx } = await playingRouted();
+        const r0 = t.audio.resumes;
         await takenAgain(t, ctx, 8, 3000);
         check('sleep: a context taken again after each wake: two wakes, then a fresh pair 10 s after the last', t.audio.resumes === r0 + 4, t.audio.resumes - r0);
         await takenAgain(t, ctx, 32, 3000);
@@ -2121,13 +2138,7 @@ run(async () => {
     }
     {
         // Three short sounds of another app, 4 s apart, the phone locked: woken after the third too.
-        const A = book('a1', 30);
-        const t = await setup({ items: { a1: A } });
-        await t.pm.play({ items: [A] });
-        await turns();
-        t.hub.boost(true, true);
-        t.clock(60000);
-        const ctx = t.audio.contexts[0];
+        const { t, ctx } = await playingRouted();
         await takenAgain(t, ctx, 3, 4000);
         const third = ctx.state;
         click(t.w); // the next tap wakes it before then
@@ -2146,40 +2157,21 @@ run(async () => {
     }
     {
         // A long call, the phone's timers 12 s late: the rests grow all the same.
-        const A = book('a1', 30);
-        const t = await setup({ items: { a1: A } });
-        await t.pm.play({ items: [A] });
-        await turns();
-        t.hub.boost(true, true);
-        t.clock(60000);
-        const ctx = t.audio.contexts[0], now = t.w.Date.now;
+        const { t, ctx } = await playingRouted();
+        const now = t.w.Date.now;
         let late = 0;
         t.w.Date.now = () => now.call(t.w.Date) + late;
         await takenAgain(t, ctx, 3, 4000); // both wakes spent, the last one 8 s ago
         late = 12000;
         t.clock(6000);
         await turns();
-        const woken = ctx.state;
-        await takenAgain(t, ctx, 2, 4000);
-        t.audio.sleep(ctx);
-        t.clock(11000);
-        await turns();
-        const resting = ctx.state;
-        t.clock(9000);
-        await turns();
-        check('sleep: taken again and again, its timers late: the second rest is 20 s', woken === 'running' && resting === 'suspended' && ctx.state === 'running', { woken, resting, now: ctx.state });
+        await nextRestIs20s(t, ctx, 'sleep: taken again and again, its timers late: the second rest is 20 s');
         t.w.Date.now = now;
         done(t, 'sleep taken again late');
     }
     {
         // A long call: a tap late in a rest, which Android refuses, begins the rest again.
-        const A = book('a1', 30);
-        const t = await setup({ items: { a1: A } });
-        await t.pm.play({ items: [A] });
-        await turns();
-        t.hub.boost(true, true);
-        t.clock(60000);
-        const ctx = t.audio.contexts[0];
+        const { t, ctx } = await playingRouted();
         await takenAgain(t, ctx, 3, 4000); // both wakes spent, the last one 8 s ago
         t.audio.resumeRefused = true;
         click(t.w);
@@ -2197,37 +2189,26 @@ run(async () => {
     {
         // A long call, the phone asleep: its word that the last wake took, and that the call took the sound path again,
         // comes 12 s later. The next rest is longer all the same.
-        const A = book('a1', 30);
-        const t = await setup({ items: { a1: A } });
-        await t.pm.play({ items: [A] });
-        await turns();
-        t.hub.boost(true, true);
-        t.clock(60000);
-        const ctx = t.audio.contexts[0], now = t.w.Date.now;
+        const { t, ctx } = await playingRouted();
+        const now = t.w.Date.now;
         let late = 0;
         t.w.Date.now = () => now.call(t.w.Date) + late;
         await takenAgain(t, ctx, 1, 4000);
         const heard = ctx.listeners;
+        const tell = () => heard.forEach(fn => fn.call(ctx, { type: 'statechange' }));
         ctx.listeners = [];
         t.audio.sleep(ctx);
-        heard.forEach(fn => fn.call(ctx, { type: 'statechange' })); // the second wake, unheard
+        tell(); // the second wake, unheard
         await turns();
         t.audio.sleep(ctx);
         ctx.listeners = heard;
         late = 12000;
-        heard.concat(heard).forEach(fn => fn.call(ctx, { type: 'statechange' }));
+        tell();
+        tell();
         await turns();
         t.clock(1);
         await turns();
-        const woken = ctx.state;
-        await takenAgain(t, ctx, 2, 4000);
-        t.audio.sleep(ctx);
-        t.clock(11000);
-        await turns();
-        const resting = ctx.state;
-        t.clock(9000);
-        await turns();
-        check('sleep: taken again, the word of it late: the next rest is 20 s', woken === 'running' && resting === 'suspended' && ctx.state === 'running', { woken, resting, now: ctx.state });
+        await nextRestIs20s(t, ctx, 'sleep: taken again, the word of it late: the next rest is 20 s');
         t.w.Date.now = now;
         done(t, 'sleep word late');
     }
