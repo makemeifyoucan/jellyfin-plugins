@@ -108,8 +108,8 @@ Below the settings, **Scheduled restart** shows the waiting restart and the plug
 whom, and whether every plugin loaded. Starts without a clean stop (a crash or a power cut) are marked. When
 Jellyfin started again over 15 minutes after it stopped, the row says when it started instead of how long it took: the
 server may have been off or asleep in between, or run without the plugin (turned off, or it failed to load), and the
-plugin can't tell which. The history is kept in `plugins/configurations/ServerControlInterface/history.json` (the last
-30).
+plugin can't tell which. Under 15 minutes it is told as the restart's own time, whichever it was. The history is kept
+in `plugins/configurations/ServerControlInterface/history.json` (the last 30).
 
 ## Sessions
 

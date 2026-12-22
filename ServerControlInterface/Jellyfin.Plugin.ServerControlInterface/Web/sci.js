@@ -904,15 +904,14 @@
         return (which.without ? Promise.reject(new Error('no plugin')) : whenSignedIn().then(loadStatus)).then(function (s) {
             var latest = s.History && s.History[0];
             if (latest && latest.Kind !== 'first') {
-                if (Date.parse(latest.ReadyUtc) <= which.startedAt - 60000) {
-                    // It restarted before this page lost it (a computer asleep meanwhile): the time since isn't the restart's.
-                    if (which.kind === 'lost') {
-                        which.seconds = null;
-                        which.readyAt = latest.ReadyUtc;
-                    }
-                } else if (latest.Seconds != null && latest.Seconds <= 15 * 60) {
-                    // Longer (RestartHistory.LongestRestart), its stop can be an earlier one's, the plugin off since: the
-                    // page's own time stays.
+                var before = Date.parse(latest.ReadyUtc) <= which.startedAt - 60000;
+                if (before ? which.kind === 'lost' : latest.Seconds > 15 * 60) {
+                    // When, not how long. It restarted before this page lost it (a computer asleep meanwhile); or its stop
+                    // was over 15 minutes before (RestartHistory.LongestRestart): maybe an earlier one's, the plugin off
+                    // since, and maybe this page noticed late, so neither time is sure.
+                    which.seconds = null;
+                    which.readyAt = latest.ReadyUtc;
+                } else if (!before && latest.Seconds != null) {
                     which.seconds = latest.Seconds;
                 }
             }
@@ -1344,7 +1343,7 @@
             html += '<p>' + (mon.kind === 'shutdown' ? 'Started again ' : 'Restarted in ') +
                 (mon.kind === 'shutdown' ? esc(duration(mon.seconds)) + ' after stopping.' : esc(duration(mon.seconds)) + '.') + '</p>';
         } else if (mon.readyAt) {
-            html += '<p>It restarted at ' + esc(dayTime(new Date(mon.readyAt))) + '.</p>';
+            html += '<p>It started again at ' + esc(dayTime(new Date(mon.readyAt))) + '.</p>';
         }
         if (mon.without) {
             html += '<p class="sciError">Server Control Interface didn\'t load after the restart.</p><p class="sciMuted">Dashboard › Plugins shows why.</p>';

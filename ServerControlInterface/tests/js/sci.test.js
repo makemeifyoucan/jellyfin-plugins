@@ -1070,7 +1070,7 @@ run(async () => {
     }
     {
         // The plugin off since an earlier restart, then on again: the stop the server has is that one's, over 15 minutes
-        // before, not this restart's: the page's own time is told.
+        // before, not this restart's: when it started again is told, not how long it took.
         const t = await open();
         const ws = new t.w.WebSocket('ws://srv/socket');
         t.server.history = [{ Seconds: 3720, Kind: 'restart', ReadyUtc: new Date().toISOString() }];
@@ -1079,8 +1079,8 @@ run(async () => {
         await until(() => /offline/.test(t.card().querySelector('b').textContent));
         t.server.boot = 'boot-2';
         t.server.state = 'up';
-        await until(() => /Restarted/.test(t.card().textContent), 1000);
-        check('back: a stop from long before isn\'t taken for this restart\'s', /Restarted in (under a|1) second/i.test(t.card().textContent), t.card().textContent);
+        await until(() => /Every plugin loaded/.test(t.card().textContent), 1000);
+        check('back: a stop from long before isn\'t taken for this restart\'s', /It started again at \d/.test(t.card().textContent) && !/Restarted in/.test(t.card().textContent), t.card().textContent);
         await shut(t);
     }
     {
@@ -1234,7 +1234,20 @@ run(async () => {
         t.server.state = 'up';
         await until(() => t.card() && /Every plugin loaded/.test(t.card().textContent));
         const time = ready.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-        check('lost: a restart slept through: when it was, not the seconds since the page lost it', t.card().textContent.includes('It restarted at ' + time) && !/Restarted in/.test(t.card().textContent), t.card().textContent);
+        check('lost: a restart slept through: when it was, not the seconds since the page lost it', t.card().textContent.includes('It started again at ' + time) && !/Restarted in/.test(t.card().textContent), t.card().textContent);
+        await shut(t);
+    }
+    {
+        // ...or was off for hours, and started again just after this computer woke: not the seconds since then either.
+        const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
+        t.server.state = 'down';
+        new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost/.test(t.card().textContent));
+        t.server.history = [{ Seconds: 7240, Kind: 'restart', ReadyUtc: new Date().toISOString() }];
+        t.server.boot = 'boot-2';
+        t.server.state = 'up';
+        await until(() => t.card() && /Every plugin loaded/.test(t.card().textContent));
+        check('lost: a server off for hours, back just after: when it was, not the seconds since the page lost it', /It started again at \d/.test(t.card().textContent) && !/Restarted in/.test(t.card().textContent), t.card().textContent);
         await shut(t);
     }
     {
