@@ -1,5 +1,6 @@
 // The Settings backups page (backupsPage.html) in a simulated jellyfin-web dashboard (jsdom): the list in words, an empty
-// one, Back up now, a download, a delete with its form, and the server refusing or not answering.
+// one, Back up now, a download, a delete with its form, putting back (its form, what waits, what came of it), and the
+// server refusing or not answering.
 // Run: node backups.test.js (jsdom from the repository's node_modules)
 'use strict';
 const fs = require('fs');
@@ -25,17 +26,43 @@ const some = {
     ]
 };
 const without = (report, id) => ({ Folder: report.Folder, Copies: report.Copies.filter(c => c.Id !== id) });
+const PARTS = {
+    ServerVersion: '12.4.0', ServerVersionNow: '12.4.0',
+    Parts: [
+        { Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: null },
+        { Name: 'Networking', Files: ['config/network.xml'], Same: true, MovesServer: true, Blocked: null },
+        { Name: 'Transcoding', Files: ['config/encoding.xml'], Same: true, OtherFolders: ['/old <i>'], Blocked: null },
+        { Name: 'Database engine', Files: ['config/database.xml'], Same: false, Blocked: 'never' },
+        { Name: 'Library <u>Films', Files: ['root/default/Films/options.xml'], Same: false, Blocked: null },
+        { Name: 'Library Old', Files: ['root/default/Old/options.xml'], Same: false, Blocked: 'gone' },
+        { Name: 'DogEar', Files: ['plugins/configurations/DogEar.xml'], Same: false, Blocked: null, Version: '0.10.0.0', VersionNow: '0.11.0.0' },
+        { Name: 'Gone <i>', Files: ['plugins/configurations/Gone.xml'], Same: false, Blocked: 'gone' },
+        { Name: 'Trakt', Files: ['plugins/configurations/Trakt.xml'], Same: true, Blocked: null },
+        { Name: 'Scheduled tasks', Files: ['config/ScheduledTasks/a.js'], Same: false, Keeps: true, Blocked: null }
+    ]
+};
+// What waits, or came of it: each file's state and why, or two waiting.
+const request = (more, ...states) => Object.assign({
+    Id: 'r1', Backup: 'f', CopyUtc: '2026-12-22T12:30:00Z', DoneUtc: null, Missed: false,
+    Files: (states.length ? states : [['waiting'], ['waiting']]).map(([State, Why], i) => ({ Path: 'p' + i, Part: ['General', 'DogEar', 'Old <b>', 'Film'][i], State, Why: Why || null, SetAside: Why === 'aside' }))
+}, more);
 const clone = x => JSON.parse(JSON.stringify(x));
 
 async function open(first) {
     const w = pageWindow(html, 'ServerControlBackups');
     // shown.list: what the server's list is (an Error: no answer). shown.refuse: the status the next ajax fails with (0: no
     // answer). shown.hold: its answers wait for shown.release().
-    const shown = { list: first, loading: 0, gets: 0, calls: [], refuse: null, hold: false, saved: [], freed: 0 };
+    const shown = { list: first, loading: 0, gets: 0, calls: [], asked: [], parts: null, sent: null, refuse: null, hold: false, saved: [], freed: 0 };
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
     w.ApiClient = {
         getUrl: p => 'http://srv/' + p,
         getJSON: async url => {
+            const parts = /Backups\/(\w+)\/Parts$/.exec(url);
+            if (parts) {
+                shown.asked.push(parts[1]);
+                if (typeof shown.parts === 'number') { throw { status: shown.parts }; }
+                return clone(shown.parts);
+            }
             if (url !== 'http://srv/ServerControlInterface/Backups') { throw new Error('asked ' + url); }
             shown.gets++;
             if (shown.list instanceof Error) { throw shown.list; }
@@ -43,6 +70,7 @@ async function open(first) {
         },
         ajax: async o => {
             shown.calls.push(o.type + ' ' + o.url.replace('http://srv/ServerControlInterface/', '') + (o.dataType ? ' ' + o.dataType : ''));
+            shown.sent = o.data || null;
             if (shown.hold) { await new Promise(r => { shown.release = r; }); }
             if (shown.refuse !== null) { throw shown.refuse ? { status: shown.refuse } : new TypeError('Failed to fetch'); }
             return o.type === 'POST' ? clone(shown.list) : { status: 200, blob: async () => new w.Blob(['PK']) };
@@ -70,7 +98,7 @@ run(async () => {
         check('the files it is without, and why, not "Nothing"', lines[3].endsWith('| Without Big.xml: over 5 MB / Without network.xml: it couldn\'t be read'), lines[3]);
         check('versions alone don\'t read as nothing changed', lines[4].endsWith('| Trakt 2.0, was 1.0'), lines[4]);
         check('nothing changed, none to compare with, and a damaged copy', /\| Nothing$/.test(lines[0]) && /No earlier copy to compare with$/.test(lines[6]) && /\|  \| Damaged: it can't be read$/.test(lines[5]), [lines[0], lines[5], lines[6]].join('\n'));
-        check('every copy can be downloaded and deleted', rows().every(r => /^Download \/ Delete…$/.test([...r.cells[4].querySelectorAll('button')].map(b => b.textContent).join(' / '))));
+        check('every copy can be put back, downloaded and deleted; a damaged one not put back', rows().every((r, i) => [...r.cells[4].querySelectorAll('button')].map(b => b.textContent).join(' / ') === (i === 5 ? '' : 'Put back… / ') + 'Download / Delete…'));
         check('it says a copy can hold passwords, how long copies are kept, and where they are', !doc.querySelector('#sciAbout').classList.contains('hide') && /passwords and API keys/.test(text('sciAbout')) && /last 10 automatic/.test(text('sciAbout')) && text('sciFolder') === FOLDER);
         check('asked once, no errors, spinner gone', shown.gets === 1 && shown.loading === 0 && errors.length === 0, errors.join(' | '));
         close();
@@ -158,6 +186,12 @@ run(async () => {
         await until(() => /wasn't deleted/.test(text('sciResult')));
         await wait(10);
         check('Delete refused: said, the copy still there', doc.querySelector('#sciResult').className === 'sciError' && !!button('delete', 'f') && !form());
+        shown.refuse = 409;
+        button('delete', 'f').click();
+        form().querySelector('[type="submit"]').click();
+        await until(() => /something waits to be put back from it/.test(text('sciResult')));
+        await wait(10);
+        check('Delete of the copy something waits for: said, still there', doc.querySelector('#sciResult').className === 'sciError' && !!button('delete', 'f'));
         for (const [status, id] of [[null, 'f'], [404, 'd']]) {
             shown.refuse = status;
             shown.calls.length = 0;
@@ -168,6 +202,136 @@ run(async () => {
             check('Delete copy' + (status ? ', gone already' : '') + ': that one, said, the focus on what is said', shown.calls.join() === 'DELETE Backups/' + id && /^Deleted the copy made /.test(text('sciResult')) && doc.activeElement === doc.querySelector('#sciResult'), shown.calls.join() + ' ' + text('sciResult'));
         }
         check('Delete: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        const { doc, shown, button, text, rows, errors, close } = await open(some);
+        const form = () => doc.querySelector('[data-putbackform]');
+        const boxes = () => [...form().querySelectorAll('input[type=checkbox]')];
+        shown.parts = PARTS;
+        button('putback', 'f').focus();
+        button('putback', 'f').click();
+        check('Put back…: one at a time', button('putback', 'f').disabled);
+        await until(form);
+        check('Put back… opens a form under its row, naming the copy, the focus in it, nothing ticked, nothing sent', shown.asked.join() === 'f' && rows()[1].nextSibling.contains(form()) && /^Put back from the copy made .*22.*2026.*when Jellyfin next restarts or stops/.test(form().textContent) &&
+            boxes().length === 7 && boxes().every(b => !b.checked) && doc.activeElement === boxes()[0] && shown.calls.length === 0, form().textContent);
+        const lines = [...form().querySelectorAll('.checkboxContainer')].map(c => c.querySelector('label').textContent + ': ' + c.querySelector('.fieldDescription').textContent);
+        check('each part: changed since or the same as now, the network\'s warning, a plugin\'s two versions', lines.join('\n') === [
+            'General: Changed since', 'Networking: Same as now · the server\'s address or port may change', 'Transcoding: Same as now · the folders in use now stay, not this copy\'s (/old <i>)', 'Library <u>Films: Changed since', 'DogEar: Changed since · from version 0.10.0.0; 0.11.0.0 is installed now', 'Trakt: Same as now', 'Scheduled tasks: Changed since · what this copy doesn\'t have of it stays as it is now'].join('\n') && !form().querySelector('u'), lines.join('\n'));
+        check('what can\'t be put back, and why', [...form().querySelectorAll('.secondaryText')].map(p => p.textContent).join('\n') === [
+            'Can\'t be put back: Database engine (has to match the server\'s database)', 'Can\'t be put back: Library Old, Gone <i> (not on this server now)'].join('\n'), form().textContent);
+        form().querySelector('[type="submit"]').click();
+        check('nothing ticked: said, nothing sent', /^Tick what to put back/.test(text('sciResult')) && shown.calls.length === 0 && !!form());
+        boxes()[0].click();
+        boxes()[4].click();
+        boxes()[5].click();
+        boxes()[5].click();
+        shown.list = { Folder: FOLDER, Copies: [copy('h', 'hand')].concat(some.Copies) };
+        boxes()[4].focus();
+        doc.querySelector('#sciMake').click();
+        await until(() => rows().length === 9);
+        check('the list coming again keeps the form, what is ticked, and the focus', boxes().map(b => +b.checked).join('') === '1000100' && doc.activeElement === boxes()[4], boxes().map(b => +b.checked).join(''));
+        form().querySelector('[data-keep]').click();
+        check('Close: the focus back on Put back…', !form() && doc.activeElement === button('putback', 'f'));
+        button('putback', 'f').click();
+        await until(form);
+        check('opened again: nothing ticked', boxes().every(b => !b.checked));
+        await wait(5);
+        shown.calls.length = 0;
+        boxes()[0].click();
+        boxes()[4].click();
+        shown.list = Object.assign({}, some, { PutBack: request() });
+        form().querySelector('[type="submit"]').click();
+        check('Put back: pressed once', [...form().querySelectorAll('button')].every(b => b.disabled));
+        await until(() => !form());
+        await wait(5);
+        const waiting = doc.querySelector('#sciWaiting');
+        check('Put back: the files of the parts ticked, and said that nothing has changed yet', shown.calls.join() === 'POST Backups/f/PutBack json' && shown.sent === '["config/system.xml","plugins/configurations/DogEar.xml"]' && /^Nothing has changed yet/.test(text('sciResult')) && doc.activeElement === doc.querySelector('#sciResult'), shown.calls.join() + shown.sent);
+        check('what waits is named, with its copy, Restart… and Cancel', !waiting.classList.contains('hide') && /^Waiting for a restart: General, DogEar, from the copy made .*22.*2026.*\.$/.test(text('sciWaitingText')) && !doc.querySelector('#sciRestart').classList.contains('hide') && text('sciForget').trim() === 'Cancel', text('sciWaitingText'));
+        button('putback', 'e').click();
+        await wait(5);
+        check('Put back… while something waits: said, no form', /waits to be put back already/.test(text('sciResult')) && !form() && shown.asked.length === 2);
+        shown.calls.length = 0;
+        shown.refuse = 500;
+        doc.querySelector('#sciForget').click();
+        await until(() => /didn't take that/.test(text('sciResult')));
+        check('Cancel refused: said, still waiting', !waiting.classList.contains('hide'));
+        shown.refuse = null;
+        shown.list = some;
+        await wait(5);
+        doc.querySelector('#sciForget').click();
+        await until(() => waiting.classList.contains('hide'));
+        await wait(5);
+        check('Cancel: gone, and said', shown.calls.join() === 'DELETE Backups/PutBack/r1?done=false,DELETE Backups/PutBack/r1?done=false' && /^Cancelled/.test(text('sciResult')), shown.calls.join());
+        for (const [status, words] of [[409, /waits to be put back already/], [404, /gone, or damaged/], [400, /changed meanwhile/], [500, /Try again/], [0, /Try again/]]) {
+            button('putback', 'f').click();
+            await until(form);
+            boxes()[0].click();
+            shown.refuse = status;
+            form().querySelector('[type="submit"]').click();
+            await until(() => !form() && words.test(text('sciResult')));
+            check('Put back refused (' + status + '): said, nothing waits', doc.querySelector('#sciResult').className === 'sciError' && waiting.classList.contains('hide'));
+            shown.refuse = null;
+            await wait(5);
+        }
+        for (const [status, words] of [[404, /gone, or damaged/], [500, /Couldn't read the copy/]]) {
+            shown.parts = status;
+            button('putback', 'f').click();
+            await until(() => words.test(text('sciResult')));
+            check('Put back… of a copy the server can\'t read (' + status + '): said, no form', !form() && doc.querySelector('#sciResult').className === 'sciError');
+            await wait(5);
+        }
+        shown.parts = Object.assign({}, PARTS, { ServerVersionNow: '12.5.0', Parts: [{ Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: 'version' }, { Name: 'Branding', Files: ['config/branding.xml'], Same: false, Blocked: 'version' }] });
+        button('putback', 'f').click();
+        await until(form);
+        check('a copy of which nothing can be put back: said, why, no button to', /^Nothing in the copy made .* can be put back\./.test(form().textContent) && /General, Branding \(this copy is from Jellyfin 12\.4\.0, and 12\.5\.0 runs now\)/.test(form().textContent) && !form().querySelector('[type="submit"]') && doc.activeElement.textContent === 'Close', form().textContent);
+        check('Put back: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // After a stop: done, done in part, missed.
+        const { w, doc, shown, text, errors, close } = await open(Object.assign({}, some, { PutBack: request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['back'], ['failed', 'write'], ['failed', 'gone'], ['back']) }));
+        const lines = () => [...doc.querySelectorAll('#sciWaitingText p')].map(p => (p.className === 'sciError' ? '!' : '') + p.textContent);
+        check('after the restart: what was put back, when and from which copy, and what wasn\'t, with why', lines().length === 3 && /^Put back .*23.*2026.*: General, Film, from the copy made .*22.*2026.*\.$/.test(lines()[0]) &&
+            lines()[1] === '!Not put back: DogEar (it couldn\'t be written: the server\'s log says why).' && lines()[2] === '!Not put back: Old <b> (no longer on this server).' && !doc.querySelector('#sciWaitingText b'), lines().join('\n'));
+        check('...nothing to restart for, and it can be dismissed', doc.querySelector('#sciRestart').classList.contains('hide') && text('sciForget').trim() === 'Dismiss');
+        shown.refuse = 409; // another administrator asked for something meanwhile
+        shown.list = Object.assign({}, some, { PutBack: request() });
+        doc.querySelector('#sciForget').click();
+        await until(() => /^Waiting for a restart/.test(text('sciWaitingText')));
+        await wait(5);
+        check('Dismiss on a page that is out of date: which request it showed is sent, and what is there now is shown', shown.calls.join() === 'DELETE Backups/PutBack/r1?done=true' && /had changed on the server/.test(text('sciResult')) && text('sciForget').trim() === 'Cancel', shown.calls.join() + text('sciResult'));
+        shown.refuse = null;
+        shown.calls.length = 0;
+        const again = async more => { shown.list = Object.assign({}, some, { PutBack: more }); doc.querySelector('#SciBackupsPage').dispatchEvent(new w.Event('pageshow')); await wait(10); };
+        await again(request({ Missed: true }));
+        check('a stop that didn\'t put it back: said, still waiting', lines().length === 2 && /^Waiting for a restart/.test(lines()[0]) && /The server's log says why/.test(lines()[1]) && !doc.querySelector('#sciRestart').classList.contains('hide'), lines().join('\n'));
+        await again(request({ Missed: true }, ['back'], ['waiting']));
+        check('a stop cut short part of the way: what is back already, and what waits', /^Waiting for a restart: DogEar,/.test(lines()[0]) && /stopped since without/.test(lines()[1]) && lines()[2] === 'Back already: General.', lines().join('\n'));
+        await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['back', 'aside'], ['back']));
+        check('what the copy made first doesn\'t have: where it was set aside', lines().length === 2 && lines()[1] === `What was there of General isn't in the copy made first, so it was set aside, in ${FOLDER} under “replaced”.`, lines().join('\n'));
+        await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'keep']));
+        check('one not put back because what is there can\'t be kept: said', lines().join() === '!Not put back: General (what is there now couldn\'t be kept first: the server\'s log says why).', lines().join('\n'));
+        await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'changed']));
+        check('one written over after it was put back: said', lines().join() === '!Not put back: General (it was, but was changed again before Jellyfin was up).', lines().join('\n'));
+        await again(request());
+        // Restart…: the plugin's dialog; without it (turned off, or its script missing), a plain question.
+        let dialog = 0, questions = 0;
+        w.ServerControlInterface = { openRestartDialog: () => { dialog++; } };
+        w.confirm = () => { questions++; return true; };
+        doc.querySelector('#sciRestart').click();
+        check('Restart…: the plugin\'s dialog', dialog === 1 && questions === 0 && shown.calls.length === 0);
+        w.ServerControlInterface = { openRestartDialog: () => false };
+        doc.querySelector('#sciRestart').click();
+        await until(() => text('sciResult') === 'Restarting now.');
+        check('Restart… with the dialog turned off: asked plainly, then sent', questions === 1 && shown.calls.join() === 'POST Restart' && shown.sent === '{"Mode":"now"}', shown.calls.join());
+        for (const [status, words] of [[409, /already restarting/], [0, /may be restarting/], [502, /may be restarting/], [500, /didn't restart/]]) {
+            shown.refuse = status;
+            doc.querySelector('#sciRestart').click();
+            await until(() => words.test(text('sciResult')));
+            check('Restart… refused (' + status + '): said', doc.querySelector('#sciResult').className === 'sciError');
+        }
+        check('after a stop: no errors', errors.length === 0, errors.join(' | '));
         close();
     }
     {

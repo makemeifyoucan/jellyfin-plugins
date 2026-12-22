@@ -3,6 +3,8 @@ using Jellyfin.Plugin.WebClientFixes.Retirement;
 using Jellyfin.Plugin.WebClientFixes.Web;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Events;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
@@ -31,5 +33,10 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         // library-add-scan: one instance (it notes the libraries added during a scan until it ends), on AddVirtualFolder alone.
         serviceCollection.AddSingleton<LibraryAddScanFilter>();
         serviceCollection.Configure<MvcOptions>(LibraryAddScanFilter.Register);
+        // late-stop: one instance (it holds each sign-in's order), on ReportPlaybackStart and ReportPlaybackStopped
+        // alone, and its check, which Jellyfin calls while it handles a stop.
+        serviceCollection.AddSingleton<LateStopFilter>();
+        serviceCollection.Configure<MvcOptions>(LateStopFilter.Register);
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackStopEventArgs>, LateStopCheck>();
     }
 }
