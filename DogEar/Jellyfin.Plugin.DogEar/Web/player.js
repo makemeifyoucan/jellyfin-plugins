@@ -128,7 +128,7 @@
     // handler(obj, args) returns true when it has called the event's listeners itself; otherwise the call goes on to
     // the trigger found. The wrapper is never taken off: with another on top of it (Web Client Fixes'), putting back
     // the trigger found does nothing. So an Events object gets one: an object wrapped here is known, and a trigger with
-    // the mark (__dogearStop, which Web Client Fixes' wrappers keep) has it in its chain, reached another way.
+    // the mark (__dogearStop, which Web Client Fixes' wrappers keep) has it in its chain, reached through another object.
     var triggerJobs = Object.create(null); // event type → handler
     var triggersWrapped = []; // the Events objects whose trigger this script has wrapped
 
@@ -390,7 +390,7 @@
                 : !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (retryPlayed < 2000 ? 2 : 5));
             if (!full && retryPlayed >= 10000) {
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
-                failCutShort(item.Id, at);
+                failCutShort();
                 return;
             }
             cutShort = null;
@@ -401,8 +401,8 @@
         }
 
         // An error, which jellyfin-web answers with a new stream from here (or stops, reporting here).
-        function failCutShort(id, ms) {
-            cutShort = { id: id, ms: ms, at: Date.now() };
+        function failCutShort() {
+            cutShort = { id: (opts.item || {}).Id, ms: fileMs(), at: Date.now() };
             fire('error', [{ type: 'NETWORK_ERROR' }]);
         }
 
@@ -557,7 +557,7 @@
         function seeking(ms, own) {
             var s = seekOnItsWay();
             seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: Date.now(), element: !!own, n: ++seeksMade };
-            pausedAt = 0;
+            pausedAt = 0; // here too: a new stream fires no 'seeking'
         }
 
         // Where the player is, in ms (null when nothing plays): where a seek on its way for a new stream goes, otherwise
@@ -888,13 +888,13 @@
 
         // At a stream's end: whether a new one comes, for a seek (waitsForSeek; late too, until its timer has run: a
         // hidden page's come late), a change of stream or one cut short (ended). Its retry late: asked for again here.
-        function awaitsStream() {
+        function awaitOrRetryStream() {
             var s = seekTo;
             if (self.isChangingStream || (s && !s.element && (seekOnItsWay() || s.held === opts))) {
                 return true;
             }
             if (cutShort && Date.now() - cutShort.at >= SEEK_LANDS_MS) {
-                failCutShort(cutShort.id, cutShort.ms);
+                failCutShort();
             }
             return !!cutShort;
         }
@@ -905,7 +905,7 @@
             if (!el || !opts) {
                 return;
             }
-            if (el.ended && awaitsStream()) {
+            if (el.ended && awaitOrRetryStream()) {
                 log('play before the new stream'); // play would replay the old one from its start
                 return;
             }

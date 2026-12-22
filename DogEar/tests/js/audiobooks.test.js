@@ -9267,7 +9267,7 @@ run(async () => {
     // ---------------- a chapter the book no longer has (edited on another device since the page opened): told, and the page
     // shows the book's chapters as they are now
     {
-        const { w, doc, calls } = await setup('#/home', { __play: (plan, q) => (q.chapterIndex ? Object.assign(plan, { ItemIds: [], Error: 'the book\'s chapters have changed.' }) : plan) });
+        const { w, doc, calls } = await setup('#/home', { __play: (plan, q) => (q.chapterIndex ? Object.assign(plan, { ItemIds: [], Error: 'chapters-changed' }) : plan) });
         await wait(900);
         doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
         await wait(150);
@@ -9276,7 +9276,7 @@ run(async () => {
         doc.querySelector('.abp-book [data-chapter="2"]').click();
         await wait(300);
         const toasts = [...doc.querySelectorAll('.abp-toast')].map(t => t.textContent);
-        check('a chapter the book no longer has: told why', toasts.includes('Could not start playback: the book\'s chapters have changed.'), toasts);
+        check('a chapter the book no longer has: told why', toasts.includes('The book\'s chapters have changed. Please pick one again.'), toasts);
         check('a chapter the book no longer has: the page loads the book again', asks() - before >= 2, asks() - before);
         w.close();
     }

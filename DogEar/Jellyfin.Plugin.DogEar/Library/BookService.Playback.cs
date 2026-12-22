@@ -46,7 +46,7 @@ public sealed partial class BookService
             else
             {
                 // An open page names a chapter of the list it loaded, which can have been edited since.
-                plan.Error = "the book's chapters have changed.";
+                plan.Error = "chapters-changed";
             }
 
             return plan;
