@@ -178,20 +178,20 @@
                 if (p.Held) {
                     html += second(p.Held + ' isn\'t offered: a newer version, ' + p.Beside[0].Version + ', is installed.');
                 }
-                // The task looks only for something newer than the copy that runs: it may install a version held back here too
-                // (12.4's InstallationManager.cs:501-520).
-                if ((update || p.Held) && p.AutoUpdate && !p.Disabled) {
+                // Whatever is said above: the task may install a version held back or failed here too.
+                if (p.AutoUpdate) {
                     html += second('Jellyfin\'s Update Plugins task updates this plugin by itself.');
                 }
                 return html + (later ? second(later.Version + ' needs Jellyfin ' + later.Needs + ' or later.') : '');
             }
 
-            var BESIDE = { Malfunctioned: 'failed to load', NotSupported: 'isn\'t made for this Jellyfin' };
+            var BESIDE = { Malfunctioned: 'but failed to load', NotSupported: 'but isn\'t made for this Jellyfin', Superseded: 'and Jellyfin goes back to it within two restarts' };
             function installedCell(p) {
                 return esc(p.Version) + (p.Disabled ? second('Turned off') : '') + list(p.Beside).map(function (o) {
-                    return second(o.Version + ' is installed too, but ' + (BESIDE[o.Status] || 'turned off') + '.');
+                    return second(o.Version + ' is installed too, ' + (BESIDE[o.Status] || 'but turned off') + '.');
                 }).join('') +
-                    (p.Waiting && !p.Removed ? '<p>' + dot('Waiting for a restart') + '</p>' + (p.Running && p.Running !== p.Version ? second(p.Running + ' runs until then.') : '') : '');
+                    (p.Waiting && !p.Removed ? '<p>' + dot('Waiting for a restart') + '</p>' : '') +
+                    (p.Running && p.Running !== p.Version ? second(p.Running + ' runs until the next restart.') : '');
             }
 
             function actionCell(p) {

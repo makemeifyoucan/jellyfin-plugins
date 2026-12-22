@@ -112,7 +112,10 @@ static class Updates
         // the copy that runs with it.
         PluginUpdateLine Beside(PluginStatus status) => Look(Copy(id, "3.0.0.0", status), Copy(id, "1.0.0.0", runs: true)).Single();
         check("updates: a newer version already installed, turned off or failed, isn't offered as an update",
-            Beside(PluginStatus.Disabled).Update is null && Beside(PluginStatus.Malfunctioned).Update is null && Beside(PluginStatus.NotSupported).Update is null && Beside(PluginStatus.Superseded).Update is not null, null);
+            Beside(PluginStatus.Disabled).Update is null && Beside(PluginStatus.Malfunctioned).Update is null && Beside(PluginStatus.NotSupported).Update is null, null);
+        check("updates: an older version installed over a newer one: the newer one, which Jellyfin goes back to, is told and not offered",
+            Look(Copy(id, "3.0.0.0", PluginStatus.Superseded, runs: true), Copy(id, "1.0.0.0", waiting: true)) is [{ Version: "1.0.0.0", Running: "3.0.0.0", Update: null, Beside: [{ Version: "3.0.0.0", Status: "Superseded" }] }], null);
+        check("updates: and one being removed isn't told, nor holds anything back", Beside(PluginStatus.Deleted) is { Update.Version: "3.0.0.0", Beside.Count: 0 }, null);
         PackageInfo[] three = [Package(id, "A", V("4.0.0.0"), V("3.0.0.0", changes: "Breaks."), V("2.0.0.0"))];
         PluginUpdateLine Between(PluginStatus status, params PackageInfo[] listed) => UpdateRules.Lines([Copy(id, "3.0.0.0", status), Copy(id, "1.0.0.0", runs: true)], listed, Server).Single();
         PackageInfo[] middle = [Package(id, "A", V("3.0.0.0"), V("2.0.0.0"))];
@@ -125,7 +128,9 @@ static class Updates
         check("updates: a plugin turned off is offered its update, and said to be off", Look(Copy(id, "1.0.0.0", PluginStatus.Disabled)) is [{ Disabled: true, Waiting: false, Running: null, Update.Version: "3.0.0.0" }], null);
         check("updates: a removed plugin is offered none", Look(Copy(id, "1.0.0.0", PluginStatus.Deleted, runs: true)) is [{ Removed: true, Waiting: true, Update: null }], null);
         check("updates: Jellyfin's bundled plugins are left out", Look(Copy(id, "1.0.0.0", runs: true, bundled: true)).Length == 0, null);
-        check("updates: whether Jellyfin updates it by itself", Look(Copy(id, "1.0.0.0")) is [{ AutoUpdate: true }], null);
+        check("updates: whether Jellyfin updates it by itself: its task passes over a copy turned off or removed, not one replaced",
+            Look(Copy(id, "1.0.0.0")) is [{ AutoUpdate: true }] && Look(Copy(id, "1.0.0.0", PluginStatus.Disabled)) is [{ AutoUpdate: false }]
+            && Look(Copy(id, "2.0.0.0", PluginStatus.Disabled), Copy(id, "1.0.0.0", PluginStatus.Superseded)) is [{ Disabled: true, AutoUpdate: true }], null);
     }
 
     private static void ServerRules(Action<string, bool, string?> check)

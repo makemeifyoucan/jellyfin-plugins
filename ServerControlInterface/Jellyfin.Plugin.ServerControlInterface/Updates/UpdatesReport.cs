@@ -61,7 +61,7 @@ public sealed class PluginUpdateLine
     /// <summary>Gets or sets the version that runs now, or null when none does.</summary>
     public string? Running { get; set; }
 
-    /// <summary>Gets or sets newer versions installed too that Jellyfin doesn't run: turned off (Disabled), Malfunctioned or NotSupported; the newest first.</summary>
+    /// <summary>Gets or sets newer versions installed too: turned off (Disabled), Malfunctioned, NotSupported, or replaced by this one (Superseded); the newest first.</summary>
     public List<PluginLine> Beside { get; set; } = new();
 
     /// <summary>Gets or sets the newest version not offered because a newer one is installed (Beside), or null.</summary>
@@ -78,7 +78,7 @@ public sealed class PluginUpdateLine
     /// <summary>Gets or sets a value indicating whether Jellyfin is installing a version of it now.</summary>
     public bool Installing { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether Jellyfin's Update Plugins task installs its updates.</summary>
+    /// <summary>Gets or sets a value indicating whether Jellyfin's Update Plugins task updates it.</summary>
     public bool AutoUpdate { get; set; }
 
     /// <summary>Gets or sets a value indicating whether any repository that answered lists it.</summary>

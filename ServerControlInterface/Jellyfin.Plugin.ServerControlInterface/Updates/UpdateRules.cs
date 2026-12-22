@@ -60,8 +60,9 @@ public static partial class UpdateRules
 
     private static PluginUpdateLine Line(List<LocalPlugin> copies, IReadOnlyList<PackageInfo> packages, Version server)
     {
-        // The copy the next start runs: Jellyfin loads the newest that is on and can load, even beside a newer one that is
-        // turned off or failed (12.4's PluginManager.cs:815-834). With none, the newest that isn't removed or replaced.
+        // The copy the next start runs, or the older one just installed over a newer: Jellyfin loads the newest that is on
+        // and can load, even beside a newer one that is turned off or failed (12.4's PluginManager.cs:815-834). With none,
+        // the newest that isn't removed or replaced.
         var kept = copies.OrderBy(p => p.IsEnabledAndSupported ? 0 : p.Manifest.Status switch { PluginStatus.Superseded => 3, PluginStatus.Deleted => 2, _ => 1 })
             .ThenByDescending(p => p.Version).First();
         var line = new PluginUpdateLine
@@ -73,7 +74,9 @@ public static partial class UpdateRules
             Disabled = kept.Manifest.Status == PluginStatus.Disabled,
             Waiting = PluginLine.IsWaiting(kept),
             Removed = kept.Manifest.Status == PluginStatus.Deleted,
-            AutoUpdate = kept.Manifest.AutoUpdate
+            // Its task looks at every copy but those turned off or being removed, one replaced included (12.4's
+            // InstallationManager.cs:501-520).
+            AutoUpdate = copies.Any(p => p.Manifest.AutoUpdate && p.Manifest.Status is not (PluginStatus.Disabled or PluginStatus.Deleted))
         };
 
         var listed = packages.Where(p => p.Id == kept.Id)
@@ -85,10 +88,11 @@ public static partial class UpdateRules
             return line;
         }
 
-        // Newer versions already here, turned off or failed. No version older than an installed one is offered: whether it
+        // Newer versions already here: turned off, failed, or replaced by this older one (Jellyfin turns that one on again at
+        // the next start, and at the one after deletes this one: PluginManager.cs:679-695 and 815-863). No version older than an installed one is offered: whether it
         // would run, or cost the copy that does, depends on what Jellyfin makes of the newer one at the next start (12.4's
         // PluginManager.cs:815-863, and InstallationManager.cs:197, which can mark a failed one as good). It is told instead.
-        var beside = copies.Where(p => p.Version > kept.Version && (p.Manifest.Status == PluginStatus.Disabled || PluginLine.IsFailed(p.Manifest.Status)))
+        var beside = copies.Where(p => p.Version > kept.Version && p.Manifest.Status != PluginStatus.Deleted)
             .OrderByDescending(p => p.Version).ToList();
         line.Beside = beside.Select(PluginLine.From).ToList();
 

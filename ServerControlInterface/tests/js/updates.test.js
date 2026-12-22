@@ -16,10 +16,10 @@ const newest = { Version: '12.4', ReleasedUtc: '2026-10-26T21:22:00Z', NotesUrl:
 const base = { CheckedUtc: '2026-12-22T08:00:00Z', ServerVersion: '12.4.0', NewestServer: newest, Plugins: [plugin('a1', 'Alpha')], Repositories: 1, Unread: [] };
 const some = Object.assign({}, base, {
     Plugins: [
-        plugin('a1', 'Alpha'),
+        plugin('a1', 'Alpha', { AutoUpdate: true }),
         plugin('b2', 'Beta <b>', { Update: version('1.2.0.0'), Notes: [version('1.2.0.0', { Changes: '<img src=x> new' }), version('1.1.0.0', { Changes: null })] }),
         plugin('c3', 'Gamma', { Version: '2.0.0.0', Waiting: true }),
-        plugin('d4', 'Delta', { Disabled: true, Running: null, AutoUpdate: true, Update: version('3.0.0.0', { Repositories: [{ Name: 'Stable', Url: 'https://repo.jellyfin.org/files/plugin/manifest.json' }] }), Notes: [version('3.0.0.0')] }),
+        plugin('d4', 'Delta', { Disabled: true, Running: null, Update: version('3.0.0.0', { Repositories: [{ Name: 'Stable', Url: 'https://repo.jellyfin.org/files/plugin/manifest.json' }] }), Notes: [version('3.0.0.0')] }),
         plugin('e5', 'Epsilon', { Listed: false }),
         plugin('f6', 'Zeta', { NeedsServer: version('4.0.0.0', { Needs: '13.0.0.0' }) }),
         plugin('g7', 'Eta', { Removed: true, Waiting: true }),
@@ -78,11 +78,11 @@ run(async () => {
         check('an update: its version, repository and day', /1\.2\.0\.0/.test(beta.cells[2].textContent) && /From Mine, .*2026/.test(beta.cells[2].textContent) && !!beta.cells[2].querySelector('.sciDot'), beta.cells[2].textContent);
         check('an update: each version\'s changes under What\'s new, as text', /What's new1\.2\.0\.0<img src=x> new1\.1\.0\.0It doesn't say\./.test(beta.cells[2].textContent) && !doc.querySelector('img'), beta.cells[2].textContent);
         check('a plugin\'s name opens Jellyfin\'s page for it', beta.querySelector('a').getAttribute('href') === '#/dashboard/plugins/b2?name=Beta%20%3Cb%3E');
-        check('an update Jellyfin installs by itself says so, not for a plugin turned off (the task skips it)', /updates this plugin by itself/.test(row('Theta').textContent) && !/updates this plugin by itself/.test(row('Delta').textContent));
+        check('a plugin Jellyfin updates by itself says so, with an update or without', /updates this plugin by itself/.test(row('Theta').textContent) && /Up to date.*updates this plugin by itself/.test(row('Alpha').textContent) && !/updates this plugin by itself/.test(row('Delta').textContent));
         check('a plugin turned off says so', /Turned off/.test(row('Delta').cells[1].textContent));
         check('up to date, in no repository, and a version for a newer Jellyfin', /Up to date/.test(row('Alpha').textContent) && /In none of your repositories/.test(row('Epsilon').textContent) &&
             /4\.0\.0\.0 needs Jellyfin 13\.0\.0\.0 or later/.test(row('Zeta').textContent) && !/Up to date/.test(row('Zeta').textContent));
-        check('waiting for a restart: with the version that runs until then', /Waiting for a restart1\.0\.0\.0 runs until then/.test(row('Gamma').textContent), row('Gamma').textContent);
+        check('waiting for a restart: with the version that runs until then', /Waiting for a restart1\.0\.0\.0 runs until the next restart/.test(row('Gamma').textContent), row('Gamma').textContent);
         check('removed: at the next restart, nothing to install', /Removed at the next restart/.test(row('Eta').textContent) && !row('Eta').querySelector('button'));
         check('how many wait, with Restart…', text('sciWaitingText') === '2 plugins wait for a restart.' && !doc.querySelector('#sciWaiting').classList.contains('hide'));
         check('Jellyfin: up to date, with its release notes, no word on updating', /12\.4\.0/.test(text('sciJellyfin')) && doc.querySelector('#sciJellyfin a').getAttribute('href') === newest.NotesUrl && !/Docker/.test(text('sciJellyfin')));
@@ -191,6 +191,11 @@ run(async () => {
         check('newer versions installed beside the one that runs: failed, or turned off, and not said to be up to date', /3\.0\.0\.0 is installed too, but failed to load\..*2\.0\.0\.0 is installed too, but turned off\./.test(cells[1].textContent) &&
             /Nothing newer than 3\.0\.0\.0\s*2\.5\.0\.0 isn't offered: a newer version, 3\.0\.0\.0, is installed\.\s*Jellyfin's Update Plugins task updates this plugin by itself\.$/.test(cells[2].textContent) && beside.text('sciVerdict') === 'No updates found', beside.row('Alpha').textContent + beside.text('sciVerdict'));
         beside.close();
+        const back = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha', { Waiting: true, Running: '2.0.0.0', Beside: [{ Name: 'Alpha', Version: '2.0.0.0', Status: 'Superseded' }] }),
+            plugin('b2', 'Both', { Version: '2.0.0.0', Running: '1.0.0.0' })] }));
+        check('an older version installed over a newer one: Jellyfin goes back to the newer', /2\.0\.0\.0 is installed too, and Jellyfin goes back to it within two restarts\./.test(back.row('Alpha').cells[1].textContent), back.row('Alpha').textContent);
+        check('the older copy that runs for one start beside the newer is said to', /2\.0\.0\.01\.0\.0\.0 runs until the next restart\./.test(back.row('Both').cells[1].textContent), back.row('Both').textContent);
+        back.close();
         const none = await open(Object.assign({}, base, { Plugins: [] }));
         check('no plugins', none.text('sciPlugins') === 'No plugins installed.');
         none.close();
