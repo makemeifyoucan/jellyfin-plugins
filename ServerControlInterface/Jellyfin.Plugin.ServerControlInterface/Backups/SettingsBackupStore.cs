@@ -115,16 +115,14 @@ public sealed class SettingsBackupStore
     }
 
     /// <summary>
-    /// The copies no longer kept: automatic ones, but for the newest <see cref="KeepNewest"/> and the newest of each month
-    /// up to <see cref="KeepMonths"/> months back. One made by hand is kept until deleted. Pure, for tests.
+    /// The copies no longer kept: automatic ones, but for the newest <see cref="KeepNewest"/> and the one dated last in each
+    /// month up to <see cref="KeepMonths"/> months back. One made by hand is kept until deleted. Pure, for tests.
     /// </summary>
     public static List<Entry> Expired(IEnumerable<Entry> copies, DateTime nowUtc)
     {
         var automatic = copies.Where(c => c.Kind != SettingsBackupManifest.Hand).OrderByDescending(c => c.Number).ToList();
         static int Month(DateTime at) => (at.Year * 12) + at.Month;
-        // The last of each stretch of copies made in one month: one a wrong clock dates in another month ends a stretch, and
-        // takes no other's place.
-        var monthly = automatic.Where((c, i) => (i == 0 || Month(automatic[i - 1].CreatedUtc) != Month(c.CreatedUtc)) && Month(nowUtc) - Month(c.CreatedUtc) <= KeepMonths);
+        var monthly = automatic.Where(c => Month(nowUtc) - Month(c.CreatedUtc) is >= 0 and <= KeepMonths).OrderByDescending(c => c.CreatedUtc).DistinctBy(c => Month(c.CreatedUtc));
         return automatic.Skip(KeepNewest).Except(monthly).ToList();
     }
 
