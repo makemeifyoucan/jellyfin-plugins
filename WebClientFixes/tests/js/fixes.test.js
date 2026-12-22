@@ -7373,11 +7373,11 @@ async function speedChanges(fixes, opts = {}) {
         };
         p.replace = () => send('replace', { destination: { url: entries[at].url, key: '' } });
         p.back = (by = -1) => { send('traverse', { destination: entries[at + by] }); at += by; go(); };
-        p.show = (el, isRestored) => { el.dispatchEvent(new w.CustomEvent('pageshow', { bubbles: true, detail: { isRestored } })); if (!isRestored) { w.scrollTo(0, 0); } return el; };
+        p.show = (el, isRestored) => { el.dispatchEvent(new w.CustomEvent('pageshow', { bubbles: true, detail: { isRestored } })); if (!isRestored) { w.scrollTo(0, 0); } };
         // Another page in place of the one shown, which goes; put shows it too.
         p.swap = el => doc.querySelectorAll('.page').forEach(o => { if (o !== el) { o.remove(); } });
-        p.put = (id, h) => { const el = p.page(id, h); p.swap(el); p.show(el); };
-        p.open = async (hash, id, h) => { p.push(hash); p.put(id, h); await sleep(5); };
+        p.put = (id, h, html) => { const el = p.page(id, h, html); p.swap(el); p.show(el); };
+        p.open = async (hash, id, h, html) => { p.push(hash); p.put(id, h, html); await sleep(5); };
         // Home left at y, an item opened; then Back, Home built again: empty, then whole after 200 ms (or at once).
         p.leave = async (y = 694, html) => { const el = p.page('indexPage', 2000, html); p.show(el, false); await p.scroll(y); await p.open('#/details?id=a', 'itemDetailPage', 900); };
         p.home = async (h = 2000, o = {}) => {
@@ -7563,12 +7563,12 @@ async function speedChanges(fixes, opts = {}) {
                 await p.home();
             }], r => r.p.y === 694],
             ['back-place: Lyrics with times, which go to the line being sung by themselves: left alone', [async p => {
-                p.push('#/lyrics'); p.swap(p.show(p.page('lyricPage', 2000, '<div class="lyricsLine dynamicLyric"></div>'))); await p.scroll(694);
+                await p.open('#/lyrics', 'lyricPage', 2000, '<div class="lyricsLine dynamicLyric"></div>'); await p.scroll(694);
                 await p.open('#/details?id=a', 'itemDetailPage', 900);
                 p.back(); p.put('lyricPage', 2000); await p.scroll(1000);
             }], r => r.p.y === 1000 && r.p.heard === r.p.listening],
             ['back-place: Lyrics without times: put back', [async p => {
-                p.push('#/lyrics'); p.swap(p.show(p.page('lyricPage', 2000, '<div class="lyricsLine"></div>'))); await p.scroll(694);
+                await p.open('#/lyrics', 'lyricPage', 2000, '<div class="lyricsLine"></div>'); await p.scroll(694);
                 await p.open('#/details?id=a', 'itemDetailPage', 900);
                 p.back(); p.put('lyricPage', 2000);
             }], r => r.p.y === 694],
