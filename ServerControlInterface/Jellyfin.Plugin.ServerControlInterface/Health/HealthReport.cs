@@ -31,13 +31,10 @@ public sealed class HealthReport
 
     public List<LogGroup> LogErrors { get; set; } = new();
 
-    /// <summary>Gets or sets the fatal entries in the log's last 24 hours, all of them: LogErrors holds only the latest groups.</summary>
+    /// <summary>Gets or sets the fatal entries read of the log's last 24 hours, counted before LogErrors is cut to the latest groups.</summary>
     public int LogFatal { get; set; }
 
-    /// <summary>
-    /// Gets or sets when the newest log entry read was written, or null when none was: the one thing said of how much was
-    /// read, as a log can end, go on elsewhere or change its format without a trace.
-    /// </summary>
+    /// <summary>Gets or sets when the newest log entry read was written, or null when none was.</summary>
     public DateTime? LogNewestUtc { get; set; }
 
     public string? FfmpegPath { get; set; }

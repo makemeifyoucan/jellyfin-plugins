@@ -136,7 +136,7 @@ run(async () => {
         close();
     }
     {
-        // A folder whose free space the system doesn't give; no entry found in the log, or only its end read.
+        // A folder whose free space the system doesn't give; no entry read from the log, then one, with and without errors.
         const some = Object.assign({}, fine, { Disks: [], Unmeasured: [{ Label: 'Shows', Path: '/media/shows' }], LogNewestUtc: null });
         const { doc, errors, close } = await open([some, fine, sick]);
         const text = id => doc.querySelector(id).textContent;

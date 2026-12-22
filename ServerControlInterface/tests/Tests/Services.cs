@@ -384,7 +384,6 @@ static class Services
         var renamed = await WithLog("log-renamed", "jellyfin.log", Error(now.AddMinutes(-3), "ERR", "Under its own name"));
         check("health: a log under another name is read", Newest(renamed) == "3" && renamed.LogErrors.Count == 1, Newest(renamed));
         // The format changed during the day, in the same file: lines that aren't entries, or only look like one, come last.
-        await WithLog("log-changed", $"log_{yesterday}.log", Error(now.AddHours(-20), "INF", "Text"));
         var changed = await WithLog("log-changed", $"log_{day}.log", Error(now.AddMinutes(-60), "ERR", "The last text") + "   at Some.Stack()\n[2001:db8::1] - no entry - [x] [y]\n" + Json +
             Error(now.AddMinutes(-9), "Information", "Longer level"));
         check("health: a log that goes on in another format: the newest entry is the last in Jellyfin's", Newest(changed) == "60" && changed.LogErrors.Count == 1, Newest(changed));
@@ -439,7 +438,7 @@ static class Services
 
         var noisyReport = await WithLog("noisy", $"log_{day}.log", noisy.ToString());
         check("health: a fatal error older than the errors the page lists is still said, and an error logged as fatal too counts once",
-            noisyReport.LogErrors.Count == 50 && noisyReport.Findings.Any(f => f.Area == "Log" && f.Text == "The log has a fatal error in the last 24 hours."),
+            noisyReport.LogErrors.Count == 50 && noisyReport.Findings.Any(f => f.Area == "Log" && f.Text == "Found a fatal error in the log's last 24 hours."),
             $"{noisyReport.LogErrors.Count} groups; " + string.Join(" | ", noisyReport.Findings.Where(f => f.Area == "Log").Select(f => f.Text)));
 
         // Jellyfin makes the image cache when it first resizes an image, and deletes it once it is empty: not missing

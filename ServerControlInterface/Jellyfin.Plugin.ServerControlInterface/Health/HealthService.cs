@@ -277,7 +277,7 @@ public sealed class HealthService : IHostedService, IDisposable
         var fatal = r.LogFatal;
         if (fatal > 0)
         {
-            yield return new Finding { Level = Level.Error, Area = "Log", Text = fatal == 1 ? "The log has a fatal error in the last 24 hours." : $"The log has {fatal} fatal errors in the last 24 hours." };
+            yield return new Finding { Level = Level.Error, Area = "Log", Text = fatal == 1 ? "Found a fatal error in the log's last 24 hours." : $"Found {fatal} fatal errors in the log's last 24 hours." };
         }
     }
 
@@ -296,7 +296,7 @@ public sealed class HealthService : IHostedService, IDisposable
             .OrderByDescending(a => a.Problem).ToList();
     }
 
-    /// <summary>Checks the server; the log only with <paramref name="readLog"/> (it reads up to a few tens of MB).</summary>
+    /// <summary>Checks the server; the log only with <paramref name="readLog"/> (it reads up to 16 MB).</summary>
     public async Task<HealthReport> CheckAsync(bool readLog = true)
     {
         var now = DateTime.UtcNow;
@@ -502,7 +502,7 @@ public sealed class HealthService : IHostedService, IDisposable
                     break;
                 }
 
-                if (line.StartsWith('[') && LogReader.TimeOf(line) is { } at && (read.NewestUtc is not { } newest || at > newest))
+                if (LogReader.TimeOf(line) is { } at && !(read.NewestUtc >= at))
                 {
                     read.NewestUtc = at;
                 }
