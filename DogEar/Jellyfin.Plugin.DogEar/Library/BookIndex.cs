@@ -38,8 +38,11 @@ public sealed partial class BookIndex : IDisposable
     // When the list was last read and failed, in UTC ticks (0: the last read worked, or Invalidate came since). Reads
     // inside ListReadAgainAfter of it answer as that read did: a library scan raises thousands of events, each asking
     // IsManagedPath (dogear-library-list-failure-cached). Logged at the first failure only, until a read works.
-    private long _listFailedTicks;
-    private long _invalidations; // counts Invalidate: a read that fails after one began before it leaves no window
+    private long _listFailedTicks; // under _listLock
+    // Invalidate, and a read keeping what it read (the list, or its failure), one at a time: a read keeps it only when no
+    // Invalidate came since it began (new settings saved meanwhile: what it read may be from the settings before).
+    private readonly object _listLock = new();
+    private long _invalidations; // counts Invalidate (under _listLock)
 
     /// <summary>
     /// Raised (on a worker thread) after the index has been rebuilt from the library.
@@ -208,9 +211,13 @@ public sealed partial class BookIndex : IDisposable
     /// </summary>
     public void Invalidate()
     {
-        _libraries = null;
-        Interlocked.Increment(ref _invalidations);
-        Interlocked.Exchange(ref _listFailedTicks, 0);
+        lock (_listLock)
+        {
+            _invalidations++;
+            _listFailedTicks = 0;
+            _libraries = null;
+        }
+
         _forceRebuild = true;
         Interlocked.Increment(ref _changes);
     }
@@ -259,13 +266,18 @@ public sealed partial class BookIndex : IDisposable
             return libs;
         }
 
-        var failed = Interlocked.Read(ref _listFailedTicks);
+        long failed, invalidations;
+        lock (_listLock)
+        {
+            failed = _listFailedTicks;
+            invalidations = _invalidations;
+        }
+
         if (failed != 0 && DateTime.UtcNow.Ticks - failed < ListReadAgainAfter.Ticks)
         {
             return libs;
         }
 
-        var invalidations = Interlocked.Read(ref _invalidations);
         var wanted = Plugin.Config.LibraryIds ?? Array.Empty<Guid>();
         var list = new List<(Guid, string, string[])>();
         try
@@ -283,9 +295,12 @@ public sealed partial class BookIndex : IDisposable
         }
         catch (Exception ex)
         {
-            if (Interlocked.Read(ref _invalidations) == invalidations)
+            lock (_listLock)
             {
-                Interlocked.Exchange(ref _listFailedTicks, DateTime.UtcNow.Ticks);
+                if (_invalidations == invalidations)
+                {
+                    _listFailedTicks = DateTime.UtcNow.Ticks;
+                }
             }
 
             if (failed == 0)
@@ -297,8 +312,16 @@ public sealed partial class BookIndex : IDisposable
         }
 
         libs = new Libraries(list);
-        _libraries = libs;
-        Interlocked.Exchange(ref _listFailedTicks, 0);
+        // A list read across an Invalidate answers this read, and isn't kept (_listLock).
+        lock (_listLock)
+        {
+            if (_invalidations == invalidations)
+            {
+                _libraries = libs;
+                _listFailedTicks = 0;
+            }
+        }
+
         return libs;
     }
 

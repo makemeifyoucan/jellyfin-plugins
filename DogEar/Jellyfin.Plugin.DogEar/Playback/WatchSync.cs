@@ -10,13 +10,17 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// <summary>
 /// Copies a tracked position into Jellyfin's own watched state for an item that replaced another (a renamed or
 /// combined file), so native screens and other apps agree. Only fills in a blank state, never overwrites newer listening.
+/// The user's data is read and saved on the library's live item (live: BookService.LiveItem), read inside the copy's own
+/// try: the index's copy would read and save back the user's data as it was when the index was built, losing a favourite
+/// or a place set since, and a failed read (Jellyfin's database busy) is the copy's failure, not its caller's.
 /// </summary>
 public static class WatchSync
 {
-    public static void Push(IUserManager users, IUserDataManager userData, ILogger logger, Guid userId, BaseItem file, TrackedPosition pos)
+    public static void Push(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem file, TrackedPosition pos)
     {
         try
         {
+            file = live(file);
             var user = users.GetUserById(userId);
             var ud = user is null ? null : userData.GetUserData(user, file);
             if (user is null || ud is null || ud.Played || ud.PlaybackPositionTicks > 0)
@@ -56,10 +60,11 @@ public static class WatchSync
     /// Copies a played mark to an item that replaced a played one (a file converted). Only onto a blank state, as
     /// <see cref="Push"/>: a file with a place in it keeps the place, and one marked already keeps its own mark.
     /// </summary>
-    public static void PushPlayed(IUserManager users, IUserDataManager userData, ILogger logger, Guid userId, BaseItem file, int playCount, DateTime? lastPlayedUtc)
+    public static void PushPlayed(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem file, int playCount, DateTime? lastPlayedUtc)
     {
         try
         {
+            file = live(file);
             var user = users.GetUserById(userId);
             var ud = user is null ? null : userData.GetUserData(user, file);
             if (user is null || ud is null || ud.Played || ud.PlaybackPositionTicks > 0)

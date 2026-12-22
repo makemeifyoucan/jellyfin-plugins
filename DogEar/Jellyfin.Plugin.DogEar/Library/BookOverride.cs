@@ -11,12 +11,16 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 public sealed class BookOverride
 {
+    /// <summary>The <see cref="SeriesIndex"/> of an edit that emptied the number the folders give.</summary>
+    public const decimal NoNumber = -1m;
+
     public string? Title { get; set; }
 
     public string? Author { get; set; }
 
     public string? Series { get; set; }
 
+    /// <summary>Gets or sets the book's number in its series from an edit: <see cref="NoNumber"/> when the edit emptied one the folders give.</summary>
     public decimal? SeriesIndex { get; set; }
 
     /// <summary>Gets or sets the year from an edit: 0 when the edit emptied it, over the year Jellyfin has.</summary>

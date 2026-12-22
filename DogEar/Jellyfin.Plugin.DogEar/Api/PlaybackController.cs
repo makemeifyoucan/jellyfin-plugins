@@ -17,6 +17,9 @@ namespace Jellyfin.Plugin.DogEar.Api;
 /// </summary>
 public sealed class PlaybackController : DogEarControllerBase
 {
+    // What Diagnostics keeps, 150 events of 300 characters, at 6 bytes a character at most in JSON (a \uXXXX escape).
+    private const int DiagnosticsBodyLimit = 150 * 300 * 6 + 30_000;
+
     private static readonly RateGate DiagnosticsGate = new(TimeSpan.FromMinutes(1));
     private readonly ILogger<PlaybackController> _logger;
 
@@ -136,9 +139,13 @@ public sealed class PlaybackController : DogEarControllerBase
     /// <summary>
     /// A device's recent playback events, written to Jellyfin's log so intermittent problems can be traced.
     /// Sent by the player when a book fails to start or the audio element reports an error. At most one report per
-    /// device a minute, each line on its own (control characters in the text are blanked, so it can't forge log lines).
+    /// device a minute. The user agent and each event go on lines of their own that start with a mark, and their control
+    /// characters are blanked, so the device's text can't start a line that reads as the server's own. The body is capped
+    /// near what is kept (150 events of 300 characters), as Jellyfin caps a client's log (ClientLogController.cs v12.4
+    /// line 50), so a device can't make the server read megabytes to throw them away.
     /// </summary>
     [HttpPost("Diagnostics")]
+    [RequestSizeLimit(DiagnosticsBodyLimit)]
     public ActionResult Diagnostics([FromBody] DiagnosticsRequest request)
     {
         var user = CurrentUser();
@@ -154,9 +161,9 @@ public sealed class PlaybackController : DogEarControllerBase
         }
 
         var session = Books.FindSession(user.Id, deviceId);
-        var events = string.Join('\n', (request.Events ?? Array.Empty<string>()).OfType<string>().TakeLast(150).Select(e => LogText.Clean(e, 300)));
+        var events = string.Concat((request.Events ?? Array.Empty<string>()).OfType<string>().TakeLast(150).Select(e => "\n  | " + LogText.Clean(e, 300)));
         _logger.LogWarning(
-            "DogEar diagnostics from {Device} ({Client} {Version}, user {User}): {Reason}\n{Agent}\n{Events}",
+            "DogEar diagnostics from {Device} ({Client} {Version}, user {User}): {Reason}\n  | {Agent}{Events}",
             LogText.Clean(session?.DeviceName ?? "unknown device", 100),
             LogText.Clean(session?.Client, 100),
             LogText.Clean(session?.ApplicationVersion, 100),

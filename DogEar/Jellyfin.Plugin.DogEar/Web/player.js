@@ -31,7 +31,7 @@
  * outside it.
  *   the player          (its state first) where it is in the file · the element · smart rewind ·
  *                       a file's end, a stop, an error · how a start went · speed and volume · where a seek lands ·
- *                       what jellyfin-web asks of a player · the voice boost's sound path
+ *                       what jellyfin-web asks of a player, and its controls · the voice boost's sound path
  *   Jellyfin's bugs     the sound path's sleep (Android) · the Android app's audio output ·
  *                       a book started without a tap · a leftover player after a video · changes of item ·
  *                       a start elsewhere as a file loads · a stop between two items ·
@@ -111,11 +111,15 @@
     hub.contextState = function () {
         return 'none';
     };
-    hub.lastStop = hub.plays = function () {
+    hub.lastStop = hub.picks = hub.starts = function () {
         return 0;
     };
-    hub.playIds = function () {
+    hub.picksSince = function () {
         return [];
+    };
+    hub.picked = noop;
+    hub.stoppedFor = function () {
+        return '';
     };
     hub.boostAvailable = boostAvailable;
 
@@ -368,6 +372,7 @@
             }
             if (self.isChangingStream) {
                 log('end during a stream change'); // the new stream follows (see "a stop during a stream change")
+                endAfterChange();
                 return;
             }
             if (waitsForSeek('end', function () {
@@ -394,6 +399,19 @@
             var endMs = full && rt > 0 ? rt : at;
             tellDogEar('ended', { itemId: item.Id, full: full, ticks: endMs * TICKS_PER_MS });
             stopped(endMs);
+        }
+
+        // An end skipped for a stream change is heard once a seek would be late, should no new stream have come: one
+        // refused here as stale, or none (jellyfin-web's stopActiveEncodings failing leaves isChangingStream set:
+        // playbackmanager.js 12.4 lines 1788-1791). A new stream replaces opts.
+        function endAfterChange() {
+            var held = opts;
+            setTimeout(function () {
+                if (opts === held && el.ended) {
+                    self.isChangingStream = false;
+                    ended();
+                }
+            }, SEEK_LANDS_MS);
         }
 
         // jellyfin-web reads currentTime() for the stop report in its 'stopped' handler, and again when it starts the
@@ -457,12 +475,13 @@
         // 'refused' (it waits for a tap, see "a book started without a tap"), 'interrupted' (paused, stopped or replaced
         // first) or 'failed' (jellyfin-web tries a transcode or gives up). And 'asleep', whether or not its play() has
         // settled, when it started into a sound path Android kept asleep through every wake (see "the sound path's
-        // sleep"): silent, stuck. With when its play() was called (asked), so DogEar can tell an older stream's from its
+        // sleep"): silent, stuck. With the start its stream belongs to (its number), so DogEar can tell an older one's from its
         // own start's (jellyfin-web stops the old stream as it changes items, which interrupts a start still pending).
-        var playAskedAt = 0, startAskedAt = 0; // the latest play()'s, and start's (not a stream change)
+        var startAskedAt = 0; // the latest start's (its play(), not a stream change)
+        var startsAsked = 0; // how many starts (hub.starts): the latest's number
 
-        function tellStart(streamInfo, outcome, asked) {
-            tellDogEar('started', { itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome, asked: asked });
+        function tellStart(streamInfo, outcome, start) {
+            tellDogEar('started', { itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome, start: start });
         }
 
         // ---- speed and volume
@@ -662,6 +681,7 @@
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
             supersede(seeksMade, true);
             startAskedAt = Date.now();
+            startsAsked++;
             heldOver = false;
             afterOther = !!leftBehind(watchedPm);
         }
@@ -691,7 +711,7 @@
             pausedAt = streamChange(streamInfo) && startPaused ? pausedAt : 0; // kept paused: its break goes on
             errorsLive = false;
             streamStarting(streamInfo);
-            var asked = playAskedAt = Date.now();
+            var start = startsAsked;
             if (cutShort && (!streamInfo.item || cutShort.id !== streamInfo.item.Id)) {
                 cutShort = null;
             }
@@ -737,7 +757,7 @@
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
                 started();
-                return emptied(streamInfo) ? (tellStart(streamInfo, 'interrupted', asked), unanswered(streamInfo)) : tellStart(streamInfo, 'started', asked);
+                return emptied(streamInfo) ? (tellStart(streamInfo, 'interrupted', start), unanswered(streamInfo)) : tellStart(streamInfo, 'started', start);
             }, function (e) {
                 var name = ((e && e.name) || '').toLowerCase();
                 if (name === 'notallowederror' || name === 'aborterror') {
@@ -745,7 +765,7 @@
                     if (name === 'notallowederror' && opts === streamInfo) {
                         startAtTap(streamInfo);
                     }
-                    tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted', asked);
+                    tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted', start);
                     if (name === 'aborterror' && emptied(streamInfo)) {
                         return unanswered(streamInfo); // a Stop overtook it as it loaded ("a stop between two items")
                     }
@@ -754,7 +774,7 @@
                 if (opts === streamInfo) {
                     failStart = null;
                 }
-                tellStart(streamInfo, 'failed', asked);
+                tellStart(streamInfo, 'failed', start);
                 throw e;
             });
         };
@@ -1132,7 +1152,7 @@
             if (sleepWakes >= WAKES_WHILE_PLAYING) {
                 log('sound path still asleep', { state: graph.ctx.state });
                 if (startAsleep && startAsleep === opts) {
-                    tellStart(startAsleep, 'asleep', playAskedAt);
+                    tellStart(startAsleep, 'asleep', startsAsked);
                 }
                 startAsleep = null;
                 return;
@@ -1351,7 +1371,8 @@
         // empty then, is between two items, not stopped), and so do a Stop between two items and the look for a leftover
         // player before each play.
         var PLAY_SETTLES = 15000;
-        var watchedPm = null, playsUnderWay = [], changeAt = 0, playsAsked = 0, playsNamed = [];
+        var watchedPm = null, playsUnderWay = [], changeAt = 0;
+        var picks = [], picksMade = 0; // see picked
 
         // Until when a change of item is under way at the latest (Date.now's ms), 0 when none is.
         function changeUnderWay() {
@@ -1370,15 +1391,25 @@
             return changeAt > 0;
         }
 
-        // A play asked of playbackManager (o: its options): under way from now, counted (hub.plays), and the items it
-        // names kept for the last 20 (hub.playIds).
-        function playUnderWay(at, o) {
-            playsAsked++;
-            playsNamed.push((o && (o.ids || (o.items || []).map(function (i) { return i && i.Id; }))) || []);
-            if (playsNamed.length > 20) {
-                playsNamed.shift();
+        // What was asked of playbackManager, in order (hub.picks counts it, hub.picksSince lists it, the last 20 kept): each
+        // Stop of what plays, each play, and each move in Jellyfin's queue that goes to an item (DogEar's hooks tell those:
+        // hub.picked). DogEar's own start is overtaken once anything but its own play was asked since. ids: the items it
+        // goes to, as asked (a folder's id, not its files'); null for a Stop. group: it came in a SyncPlay group, where
+        // playbackManager's own play runs once the group's queue comes back, so it may be one asked long before.
+        function picked(ids) {
+            picksMade++;
+            picks.push({ ids: ids, group: !!(watchedPm && watchedPm.syncPlayEnabled) });
+            if (picks.length > 20) {
+                picks.shift();
             }
-            playsUnderWay.push(at);
+        }
+
+        // A play asked (o: its options), save a theme song Jellyfin starts for the page shown: nobody picked it
+        // (themeMediaPlayer.js 12.4 lines 41-46, the only play with enableRemotePlayers false).
+        function playPicked(o) {
+            if (!o || o.enableRemotePlayers !== false) {
+                picked((o && (o.ids || (o.items || []).map(function (i) { return i && i.Id; }))) || []);
+            }
         }
 
         // Hooked at DogEar's first start in the page (hub.watch), or at this player's first play, the earliest it can be
@@ -1400,7 +1431,8 @@
                     letGo(pm, 'before play');
                 }
                 var at = Date.now(), m = noteStart(arguments[0], beginMove()), result;
-                playUnderWay(at, arguments[0]);
+                playsUnderWay.push(at);
+                playPicked(arguments[0]);
                 stopEnded.forEach(function (s) { s.old = true; }); // see endedFor
                 pauseNext = false;
                 var settled = m.settle = function () { // m.settle: see gaveWayFor
@@ -1574,12 +1606,15 @@
             }
             log('another player plays as the file comes: not played', { item: streamInfo.item && streamInfo.item.Id });
             gaveWayFor(streamInfo, Date.now());
-            tellStart(streamInfo, 'interrupted', Date.now()); // untold, DogEar would send its own start again
+            tellStart(streamInfo, 'interrupted', ++startsAsked); // untold, DogEar would send its own start again
             return true;
         }
 
         // What a report of playbackManager's does first (see watchPlaybackManager).
-        var firstOn = { playbackcancelled: cancelledAfterLetGo, playbackstart: giveWay };
+        var firstOn = {
+            playbackcancelled: cancelledAfterLetGo,
+            playbackstart: giveWay
+        };
 
         // ---- a stop between two items
 
@@ -1646,6 +1681,7 @@
         function endChange() {
             var m = moveUnderWay();
             lastStop = Date.now();
+            picked(null);
             pauseNext = false;
             if (!changeUnderWay() && !m) {
                 return false;
@@ -2201,22 +2237,32 @@
         // Until when jellyfin-web may still be changing items (see "changes of item"), 0 when it isn't.
         hub.changing = changeUnderWay;
 
-        // When playbackManager was last asked to stop what plays (Date.now's ms), 0 if not since this player's first
-        // play: a start of DogEar's own that the server answers after it is overtaken too.
+        // When playbackManager was last asked to stop what plays (Date.now's ms), 0 if not since it is watched: for DogEar's
+        // waits at a book's end (a start of its own goes by hub.picks).
         hub.lastStop = function () {
             return lastStop;
         };
 
-        // How many plays playbackManager was asked for since this player's first play: a play asked after a start of
-        // DogEar's own may be the one that lands in its place.
-        hub.plays = function () {
-            return playsAsked;
+        // How many picks playbackManager was asked for since it is watched, and those after the nth, each
+        // { ids, group } (see picked). hub.picked: DogEar's hooks tell a move in Jellyfin's queue that they pass on.
+        hub.picks = function () {
+            return picksMade;
+        };
+        hub.picksSince = function (n) {
+            return n < picksMade ? picks.slice(-(picksMade - n)) : [];
+        };
+        hub.picked = picked;
+
+        // The id of the item the change of item past its stop goes to, '' with none: jellyfin-web's own nextTrack, going on
+        // at an item's end, goes to that item (onPlaybackStopped, 12.4 lines 3578 and 3599).
+        hub.stoppedFor = function () {
+            return changePastStop() && named && named.Id || '';
         };
 
-        // The ids of the items the nth of those plays named (ids or items, as asked: a folder's id, not its files'), none
-        // for one older than the last 20.
-        hub.playIds = function (n) {
-            return playsNamed[playsNamed.length - 1 - (playsAsked - n)] || [];
+        // How many starts were asked of the player (its play()), changes of the stream playing aside: a count, which a clock
+        // set back doesn't move.
+        hub.starts = function () {
+            return startsAsked;
         };
 
         // DogEar's own start is about to ask playbackManager for its play: watched from now, so that the page's first

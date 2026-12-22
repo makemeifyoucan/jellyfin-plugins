@@ -1,0 +1,234 @@
+using System;
+using System.Collections.Generic;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using Book = Jellyfin.Plugin.DogEar.Library.Book;
+using User = Jellyfin.Database.Implementations.Entities.User;
+
+namespace Jellyfin.Plugin.DogEar.Playback;
+
+// Stops: whether one ends its file, and those that come late, after the next start or a report of the play they end.
+public sealed partial class PlaybackMonitor
+{
+    // The book's next file started right after a stop Jellyfin called complete: the queue moved on, so that file ended
+    // (short of the length Jellyfin measured for it). With no such stop yet, the start is kept for one that comes late
+    // (_starts, NextStarted). A start of a file itself drops a start of its next file kept that way: back in it, its
+    // complete stop is a place again.
+    private void FinishPrevious(Book book, User user, string sessionId, Guid startedId)
+    {
+        var at = book.IndexOf(startedId);
+        TakeNextStart(book, user, sessionId, at);
+        if (at <= 0)
+        {
+            return;
+        }
+
+        var previous = book.Files[at - 1];
+        if (!_completeStops.TryTake((user.Id, sessionId, previous.Id)))
+        {
+            _starts.Set((user.Id, sessionId, startedId), true);
+            return;
+        }
+
+        _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true);
+    }
+
+    // Whether the book's file after itemId started for the user in this session in the last LateStopWindow (_starts).
+    private bool NextStarted(Book book, User user, string? sessionId, Guid itemId) =>
+        sessionId is not null && TakeNextStart(book, user, sessionId, book.IndexOf(itemId));
+
+    // Takes the start of the book's file after the one at index `at` kept in _starts for this session.
+    private bool TakeNextStart(Book book, User user, string sessionId, int at) =>
+        at >= 0 && at + 1 < book.Files.Count && _starts.TryTake((user.Id, sessionId, book.Files[at + 1].Id));
+
+    private void OnPlaybackStopped(object? sender, PlaybackStopEventArgs e)
+    {
+        bool wrote;
+        lock (_lateStop)
+        {
+            wrote = Stopped(e);
+        }
+
+        if (wrote)
+        {
+            _store.Flush();
+        }
+    }
+
+    // Handles a Stop under _lateStop; false when it isn't a book's, and nothing was written.
+    private bool Stopped(PlaybackStopEventArgs e)
+    {
+        // File 1's late Stop after its jump landed (_landed) is the jump's, whatever jump the session has armed since:
+        // not the place. A stop leaves the session's jump in _jumps: the stop's request, counted as it arrived
+        // (DeviceTurns), kills it at its check, and Covers keeps file 1's Stop at its start from being the place, as
+        // Jellyfin's idle check reports one for a client that sent no report for 5 minutes (SessionManager.cs 12.4
+        // CheckForIdlePlayback, lines 639-662), with no start when the listener plays again.
+        if (e.Item is not AudioBook || e.Users is null)
+        {
+            return false;
+        }
+
+        var ticks = e.PlaybackPositionTicks ?? 0;
+        var runtime = e.Item.RunTimeTicks ?? 0;
+        Book? book = null;
+        var jumpPending = (e.Session is { } stopped && _landed.TryGet(stopped.Id, out var landed) && Covers(landed, e.Item.Id, ticks))
+            || (JumpOf(e.Session) is { } jump && Covers(jump, e.Item.Id, ticks));
+        foreach (var user in e.Users)
+        {
+            if (e.PlaybackPositionTicks is long stoppedAt)
+            {
+                if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, e.PlaySessionId))
+                {
+                    continue; // Jellyfin's idle Stop after a late report (_plays)
+                }
+
+                CountListening(e, user, ref book, stoppedAt, paused: true, stopped: true);
+            }
+
+            if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
+                && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(e.PlaySessionId))
+            {
+                continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
+            }
+
+            var prior = _store.Get(user.Id, e.Item.Id);
+            var pos = e.PlaybackPositionTicks ?? prior?.P ?? 0;
+
+            // For an audiobook, Jellyfin's PlayedToCompletion means "stopped in its last MaxAudiobookResume minutes" (5 by
+            // default), not "at the end": trusted only for a stop that reports no position, or in the book's last file
+            // close to its end. Another file whose length Jellyfin measured too long (VBR) ends short of it; when the
+            // book's next file starts right after, it counts as finished then (OnPlaybackStart).
+            var finished = e.PlaybackPositionTicks is null
+                ? e.PlayedToCompletion
+                : runtime > 0 && (pos >= runtime - Math.Min(StopAtEndTicks, runtime / 5) || (e.PlayedToCompletion && pos >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id)));
+            if (!finished && _books.JustFinished(user.Id, e.Item.Id))
+            {
+                continue; // the stop that follows the player's finish (at skipped end credits, or Start now in Up next)
+            }
+
+            if (!finished && e.PlayedToCompletion)
+            {
+                book ??= _books.Index.FindByAnyId(e.Item.Id);
+                finished = book is not null && NextStarted(book, user, e.Session?.Id, e.Item.Id);
+                if (!finished && e.Session is { } completed)
+                {
+                    _completeStops.Set((user.Id, completed.Id, e.Item.Id), true);
+                }
+            }
+
+            if (!finished && jumpPending)
+            {
+                continue; // file 1 stopped at its start while its jump is on its way or held (Jellyfin's idle Stop)
+            }
+
+            if (!finished && pos < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > pos)
+            {
+                // Stopped almost immediately after a resume: keep the earlier position.
+                continue;
+            }
+
+            SetProgress(user, e.Item.Id, ref book, finished ? runtime : pos, finished);
+        }
+
+        return true;
+    }
+
+    // Whether a report is its stopped play's, sent before its Stop and handled after it: of the Stop's play session id
+    // ("": none), at or short of where it stopped, within LateStopWindow of the Stop. Any other report is the play going
+    // on: it clears the play's Stop. Known limits: a report later than that window counts, and so does one with the id
+    // the play had before a stream change just before its Stop (a transcode's seek, playbackmanager.js v12.4 line
+    // 1672): it can't be told from the new play's report after the late Stop of the play before (NoteStop).
+    private bool LateReport((Guid User, string Session, Guid Item) key, long ticks, string? playId)
+    {
+        var id = playId ?? string.Empty;
+        lock (_lateStop)
+        {
+            if (!_plays.TryGet(key, out var play))
+            {
+                return false;
+            }
+
+            if (play.Stopped is { } stop && id == stop.PlayId && ticks <= stop.Ticks && ListeningClock() - stop.At < LateStopWindow)
+            {
+                return true;
+            }
+
+            _plays.Set(key, play with { CarriedId = play.CarriedId || id.Length > 0, Stopped = null }); // and keeps it 12 h on
+
+            return false;
+        }
+    }
+
+    // Notes a client's Stop of a play whose start came (_plays). Jellyfin's idle Stop carries no play session id
+    // (SessionManager.cs v12.4 lines 655-662) and comes at the last report's place (SessionInfo.cs line 392): a Stop with
+    // no id at or short of a standing client Stop (no report of the play since but late ones) is its idle Stop after a
+    // late report (false: not to count); one of a play that carried an id is never noted, as no report sent before it
+    // comes after it, 5 minutes on. Nor is a Stop within LateStopWindow of the start: it may be the late Stop of the
+    // play before (transcoded). Known limit: a late Stop of the play before past that window, from a client keeping one
+    // play session id for both plays, is noted; for a client that sends no play session id, Jellyfin's idle Stop can't be
+    // told from its own, so it is noted, and the play going on within LateStopWindow at or short of it isn't the place.
+    private bool NoteStop((Guid User, string Session, Guid Item) key, long ticks, string? playId)
+    {
+        if (!_plays.TryGet(key, out var play))
+        {
+            return true;
+        }
+
+        var id = playId ?? string.Empty;
+        if (id.Length == 0)
+        {
+            if (play.Stopped is { } stop && ticks <= stop.Ticks)
+            {
+                return false;
+            }
+
+            if (play.CarriedId)
+            {
+                return true;
+            }
+        }
+
+        var now = ListeningClock();
+        if (now - play.StartedAt >= LateStopWindow)
+        {
+            _plays.Set(key, play with { Stopped = new Stop(ticks, now, id) });
+        }
+
+        return true;
+    }
+
+    private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
+
+    private readonly record struct Play(DateTime StartedAt, bool CarriedId, Stop? Stopped);
+
+    private readonly record struct Stop(long Ticks, DateTime At, string PlayId);
+
+    // A "Play from beginning" carried out: the play session id the device's play before it last carried (Before: null
+    // when not seen, or when it is the new play's own, a client keeping one id), and the ids the new play has carried
+    // (its start's, its reports'): a stream change, as at a seek in a transcode, takes a new one (playbackmanager.js v12.4
+    // line 1672, MediaInfoHelper.cs v12.4 line 132). A late Stop always carries one (PlaystateController.cs v12.4 lines
+    // 252-255). A Stop is the play before's when it carries Before, or, with Before not known, an id the new play never
+    // carried (kept only then). Used under _lateStop.
+    private sealed class StartOver
+    {
+        private readonly HashSet<string> _new = new(StringComparer.Ordinal);
+
+        public StartOver(string? before, string? start)
+        {
+            Before = before == start ? null : before;
+            Carried(start);
+        }
+
+        public string? Before { get; }
+
+        public void Carried(string? id)
+        {
+            if (Before is null && !string.IsNullOrEmpty(id))
+            {
+                _new.Add(id);
+            }
+        }
+
+        public bool OfPlayBefore(string? id) => Before is not null ? id == Before : !string.IsNullOrEmpty(id) && !_new.Contains(id);
+    }
+}
