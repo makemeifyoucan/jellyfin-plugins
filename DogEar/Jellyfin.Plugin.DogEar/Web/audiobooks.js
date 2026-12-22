@@ -4472,29 +4472,27 @@
         return s;
     }
 
-    // A page reopened by Back/Forward goes back to where it was at its first draw: before, it is too short to scroll.
+    // A page reopened by Back/Forward goes back to where it was at its first draw (before, it is too short to scroll),
+    // and again as each part that comes later is drawn (drawLater), which moves what is below it. The listener's first
+    // touch, click, key or wheel ends that: the page is theirs from then on.
     function toPlace(s) {
         if (s.place && topScreen() === s) {
-            s.back = { y: s.place }; // drawn, it may still go there again (drawLater); at: how far it got
-            scrollBack(s);
+            s.back = s.place;
+            window.scrollTo(0, s.back);
+            var inputs = ['pointerdown', 'touchstart', 'wheel', 'keydown'];
+            var used = function () {
+                s.back = 0;
+                inputs.forEach(function (type) { document.removeEventListener(type, used, true); });
+            };
+            inputs.forEach(function (type) { document.addEventListener(type, used, { capture: true, passive: true }); });
         }
         s.place = 0;
     }
 
-    function scrollBack(s) {
-        window.scrollTo(0, s.back.y);
-        s.back.at = window.scrollY; // short of y while the page is shorter
-    }
-
-    // Draws a part of a page that comes after its first draw: a page put back to where it was goes there again, as the
-    // part moves what is below it, unless it was scrolled meanwhile.
     function drawLater(s, draw) {
-        var still = s.back && topScreen() === s && window.scrollY === s.back.at;
         draw();
-        if (still) {
-            scrollBack(s);
-        } else {
-            s.back = null;
+        if (s.back && topScreen() === s) {
+            window.scrollTo(0, s.back);
         }
     }
 

@@ -10047,7 +10047,8 @@ run(async () => {
         check('...: Jellyfin\'s page scrolled on, then Forward and Back: where it was last', shown() === '' && y === 900, { shown: shown(), y });
         w.close();
     }
-    for (const scrolled of [false, true]) {
+    for (const [then, event, moved, ends] of [['there once they are drawn', null, 0, 700], ['moved by the page itself (a long overview\'s Show more), there all the same', null, 330, 700],
+        ['scrolled by the listener meanwhile, it stays', 'wheel', 100, 100], ['tapped meanwhile, it stays', 'pointerdown', 0, 300]]) {
         // The same, near the bottom of a book's page whose later parts (the books missing from its series) come after its
         // first draw: until then the page is too short to go there.
         const { w, doc } = await setup('#/home', { 'Audiobooks/Series/Missing': [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }] });
@@ -10068,12 +10069,12 @@ run(async () => {
         w.history.back();
         await wait(800);
         const first = y;
-        if (scrolled) {
-            y = 100;
+        if (event) {
+            doc.querySelector('.abp-book').dispatchEvent(new w.Event(event, { bubbles: true }));
         }
+        y = moved || y;
         await waitFor(() => bottom() === 900, 5000);
-        check('Back to a book\'s page near its bottom, its later parts still to come: ' + (scrolled ? 'scrolled meanwhile, it stays' : 'there once they are drawn'),
-            first === 300 && y === (scrolled ? 100 : 700), { first, y });
+        check('Back to a book\'s page near its bottom, its later parts still to come: ' + then, first === 300 && y === ends, { first, y });
         w.close();
     }
     // The start watch rebuilt (dogear-start-lost-same-file's four gaps): what counts is a stream of the start's file asked
