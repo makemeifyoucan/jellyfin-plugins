@@ -1155,6 +1155,15 @@ run(async () => {
         await shut(t);
     }
     {
+        // The plugins waiting for a restart include ones turned off, which don't load: not said to be installed or updated.
+        const server = makeServer();
+        server.state = 'down';
+        const t = await open({ server, session: { kind: 'restart', startedAt: Date.now() - 70000, phase: 'offline', oldBoot: 'boot-1', wentDown: true, typical: 20, waiting: ['Off 1.0.0.0'] } });
+        await until(() => t.card());
+        check('a slow restart: names the plugins changed for it', /A plugin changed for this restart is the usual cause:Off 1\.0\.0\.0/.test(t.card().textContent), t.card().textContent);
+        await shut(t);
+    }
+    {
         // A dropped connection says nothing of how long a restart takes, early or late: nothing says one is under way.
         const said = [];
         for (const ago of [5000, 70000]) {
@@ -2873,6 +2882,9 @@ run(async () => {
         d.querySelectorAll('ul')[1].innerHTML = HEAD + PLUGINS.replace(link(page('ServerControlUpdates'), 'Updates'), '');
         await until(() => !/Updates/.test(said(d)), 500);
         check('sidebar: follows the list of pages', said(d) === MOVED.replace(',Updates', ''), said(d));
+        d.querySelectorAll('ul')[1].innerHTML = HEAD + link('#/dashboard/plugins', 'Plugins');
+        await wait(20);
+        check('sidebar: the plugin uninstalled, its pages go from beneath Dashboard too', said(d) === 'Dashboard,General,Plugins', said(d));
         d.remove();
         t.w.location.hash = '#/home';
         await wait(20);

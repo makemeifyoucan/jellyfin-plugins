@@ -93,6 +93,7 @@
             var checking = 0; // the latest check: an older one still out (the page shown again meanwhile) isn't drawn
             var opened = null; // the plugin whose Update form is open
             var installing = null; // the plugin Jellyfin is installing an update for: one at a time
+            var installed = null; // an install just over, until the next check says how it went
 
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -126,6 +127,7 @@
 
             function drawVerdict() {
                 var server = report.NewestServer, unread = list(report.Unread), findings = [];
+                var unlisted = report.Repositories ? list(report.Plugins).filter(function (p) { return !p.Listed && !p.Removed; }).length : 0;
                 var updates = list(report.Plugins).filter(function (p) { return p.Update; }).length + (server && server.Newer ? 1 : 0);
                 if (server && server.Newer) { findings.push(dot(esc('Jellyfin ' + server.Version + ' is out: this server runs ' + report.ServerVersion + '.'))); }
                 if (!server) { findings.push(dot('Jellyfin\'s newest version couldn\'t be read from repo.jellyfin.org.')); }
@@ -133,10 +135,13 @@
                     findings.push(dot(esc('The plugin repository "' + (r.Name || r.Url) + '" couldn\'t be read, or lists no plugins. The server\'s log says which.') +
                         ' <span class="secondaryText sciPath">' + esc(r.Url) + '</span>'));
                 });
+                if (unlisted && !unread.length) {
+                    findings.push(dot(plural(unlisted, 'plugin is', 'plugins are') + ' in none of your repositories, so ' + (unlisted === 1 ? 'its' : 'their') + ' updates can\'t be seen here.'));
+                }
                 if (!report.Repositories) { findings.push(dot('No plugin repository is turned on, so there is nowhere to look for plugin updates. Dashboard › Plugins › Repositories has them.')); }
                 if (!report.Plugins) { findings.push(dot('Jellyfin was changing its plugins as they were read. Check again.')); }
                 q('sciVerdict').textContent = updates ? plural(updates, 'update', 'updates') + ' available'
-                    : !server || unread.length || !report.Repositories || !report.Plugins ? 'No updates found, but not everything could be checked' : 'Everything is up to date';
+                    : !server || unread.length || unlisted || !report.Repositories || !report.Plugins ? 'No updates found, but not everything could be checked' : 'Everything is up to date';
                 q('sciFindings').innerHTML = findings.map(function (f) { return '<li>' + f + '</li>'; }).join('');
                 q('sciChecked').textContent = 'Checked ' + when(report.CheckedUtc, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + '.';
             }
@@ -240,6 +245,7 @@
                     opened = null;
                     q('sciCheck').disabled = !!installing; // left and shown again while one installs
                     draw();
+                    if (installed) { settled(installed); }
                 });
             }
 
@@ -253,9 +259,10 @@
             // Jellyfin's answer isn't enough: it says 204 for a package it couldn't install too (12.4's
             // Emby.Server.Implementations/Updates/InstallationManager.cs, PerformPackageInstallation: one that isn't a
             // zip is only logged), and a proxy may give up on a long download. What is installed afterwards is.
-            function settled(id, name, version, status) {
-                var p = plugin(id), title = name + ' ' + version;
-                if (p && p.Version === version) {
+            function settled(done) {
+                var p = plugin(done.id), title = done.name + ' ' + done.version, status = done.status;
+                installed = null;
+                if (p && p.Version === done.version) {
                     say(title + ' is installed. It takes effect at Jellyfin\'s next restart.');
                 } else if (!report || !report.Plugins) {
                     say('Couldn\'t see whether ' + title + ' was installed. Check again.', true);
@@ -281,7 +288,8 @@
                     return e && e.status;
                 }).then(function (status) {
                     installing = null;
-                    return check().then(function () { settled(p.Id, p.Name, u.Version, status); });
+                    installed = { id: p.Id, name: p.Name, version: u.Version, status: status };
+                    check();
                 });
             }
 
@@ -316,7 +324,7 @@
             });
 
             page.addEventListener('pageshow', function () {
-                if (!installing) { say(''); }
+                if (!installing && !installed) { say(''); }
                 Dashboard.showLoadingMsg();
                 check().then(function () { Dashboard.hideLoadingMsg(); });
             });

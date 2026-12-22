@@ -152,6 +152,22 @@ run(async () => {
         await wait(20);
         check('and settled once it is done', !/^Installing/.test(page.text('sciResult')) && !page.doc.querySelector('#sciCheck').disabled);
         page.close();
+        // Shown again while the look after an install is still out: that look is dropped, and the newer one says how it went.
+        const late = await open(some, some, after('b2', '1.2.0.0'));
+        late.update('b2').click();
+        late.doc.querySelector('[data-updateform] [type="submit"]').click();
+        late.shown.hold = true;
+        late.shown.release();
+        await until(() => late.shown.gets.length === 2);
+        const dropped = late.shown.held;
+        late.doc.querySelector('#SciUpdatesPage').dispatchEvent(new late.w.Event('pageshow'));
+        dropped();
+        await wait(20);
+        check('shown again before the look after an install is in: nothing said of the old state', !/wasn't/.test(late.text('sciResult')), late.text('sciResult'));
+        late.shown.held();
+        await wait(20);
+        check('and the newer look says it is installed', / is installed\./.test(late.text('sciResult')), late.text('sciResult'));
+        late.close();
     }
     {
         const report = Object.assign({}, base, { NewestServer: Object.assign({}, newest, { Version: '13.0', Newer: true, Major: true }), Unread: [{ Name: 'Gone', Url: 'https://gone/m.json' }], Plugins: [plugin('e5', 'Epsilon', { Listed: false })] });
@@ -167,6 +183,9 @@ run(async () => {
         const off = await open(Object.assign({}, base, { Repositories: 0, Plugins: [plugin('e5', 'Epsilon', { Listed: false })] }));
         check('no repository turned on: said, not said to be up to date', /No plugin repository is turned on/.test(off.text('sciFindings')) && !/up to date/.test(off.text('sciVerdict')), off.text('sciVerdict'));
         off.close();
+        const apart = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha'), plugin('e5', 'Epsilon', { Listed: false }), plugin('g7', 'Eta', { Listed: false, Removed: true, Waiting: true })] }));
+        check('a plugin in none of the repositories: said, and not everything is up to date', apart.text('sciVerdict') === 'No updates found, but not everything could be checked' && apart.text('sciFindings') === '1 plugin is in none of your repositories, so its updates can\'t be seen here.', apart.text('sciVerdict') + apart.text('sciFindings'));
+        apart.close();
         const none = await open(Object.assign({}, base, { Plugins: [] }));
         check('no plugins', none.text('sciPlugins') === 'No plugins installed.');
         none.close();

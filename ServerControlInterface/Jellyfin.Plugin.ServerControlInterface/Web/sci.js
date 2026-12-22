@@ -1171,7 +1171,7 @@
             if (mon.kind === 'restart' && elapsed >= slowAfter()) {
                 html += '<p><b>Taking longer than usual' + (mon.typical ? ' (usually ' + esc(duration(mon.typical)) + ')' : '') + '.</b></p>';
                 if (mon.waiting && mon.waiting.length) {
-                    html += '<p>A plugin installed or updated for this restart is the usual cause:</p><ul>' +
+                    html += '<p>A plugin changed for this restart is the usual cause:</p><ul>' +
                         mon.waiting.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>';
                 }
                 html += '<p class="sciMuted">The server\'s log says what it is doing' +
@@ -2014,10 +2014,13 @@
         var links = linksIn('plugins').filter(function (a) { return MENU.test(a.getAttribute('href')); });
         var home = links.length && linksIn('server').filter(function (a) { return a.getAttribute('href') === '#/dashboard'; })[0];
         var row = home && closest(home, 'li');
-        if (!row) {
-            return; // not drawn yet, or laid out another way
-        }
         var menu = document.getElementById('sciMenu');
+        if (!row) { // not drawn yet, laid out another way, or this plugin just uninstalled
+            if (menu) {
+                menu.remove();
+            }
+            return;
+        }
         if (!menu || menu.children.length !== links.length) {
             if (menu) {
                 menu.remove();

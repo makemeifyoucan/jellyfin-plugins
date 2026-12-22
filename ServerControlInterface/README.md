@@ -79,7 +79,7 @@ While Jellyfin is down:
   page shows, and the card picks up where it was once the dashboard is back. Leaving isn't held once a shut-down
   server has stopped, for a lost connection, or once Jellyfin has been down for 5 minutes: it may never come back.
 - **Taking longer than usual?** After three times the usual restart (at least a minute), the card says so. It names
-  any plugin installed or updated for this restart, the usual cause, and points to the server's log.
+  any plugin installed, updated, removed, or turned on or off for this restart, the usual cause, and points to the server's log.
 - **Shut down instead of restarting:** the card says Jellyfin has stopped. In a container it adds that Docker or
   Podman may start it again, and keeps watching. With Docker's `unless-stopped` or `always` policy that is what
   happens: Jellyfin's Shut down button stops it, and Docker starts it again.
