@@ -1,5 +1,5 @@
 'use strict';
-// What the plugin's live tools share (live-pages.js, live-restart.js, live-maintenance.js, maintenance.js): the server
+// What the plugin's live tools share (live-pages.js, live-updates.js, live-restart.js, live-maintenance.js, maintenance.js): the server
 // tools/live-server.sh started, its checks' output, its API as a device of its own, the shared live media's movies,
 // and signing in through the real web client.
 const fs = require('fs');
