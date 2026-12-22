@@ -219,9 +219,12 @@ public sealed class BooksController : DogEarControllerBase
         }
 
         var book = Books.Index.FindListed(itemId);
-        if (book is not null && Books.CanAccess(book, user, libraryIds))
+        if (book is not null)
         {
-            return Ok(new LocateDto { LibraryId = book.LibraryId, BookId = book.Id, Author = book.Author, Series = book.Series });
+            // Hidden from the user: not found, a book of several files too, whose item is a folder like those below.
+            return Books.CanAccess(book, user, libraryIds)
+                ? Ok(new LocateDto { LibraryId = book.LibraryId, BookId = book.Id, Author = book.Author, Series = book.Series })
+                : NotFound();
         }
 
         var item = _library.GetItemById(itemId);

@@ -115,6 +115,9 @@ var wideYear = Tried(() => BookPathParser.Parse(R, $"{R}/Author/A Book (２０�
 Check("a year in full-width digits doesn't throw, and isn't a year", wideYear is { Year: null }, $"{wideYear?.Title} {wideYear?.Year}");
 var wideLead = Tried(() => BookPathParser.Parse(R, $"{R}/Author/２０２０ - A Book/x.m4b"));
 Check("a full-width year leading a title doesn't throw", wideLead is { Year: null }, $"{wideLead?.Title} {wideLead?.Year}");
+// A number only matched, never parsed, may be of any digits: a disc folder folds into its book, a cue's track is one.
+var wideDisc = Tried(() => BookPathParser.Parse(R, $"{R}/Author/Book/CD１/01.mp3"));
+Check("a disc folder numbered in full-width digits folds into its book", wideDisc is { Title: "Book", Series: null }, $"{wideDisc?.Title} {wideDisc?.Series}");
 Check("an ASIN of Unicode digits that aren't ASCII isn't an ASIN", !AudibleSource.AsinRegex().IsMatch("١٢٣٤٥٦٧٨٩X") && AudibleSource.AsinRegex().IsMatch("123456789X"));
 
 // ---------------- Natural sort + file ordering
@@ -209,6 +212,8 @@ Eq("ogm name", "Middle", oc[1].Title);
 // The same for side-car chapter files, and a number too long for a long or an int: no throw, the line isn't a chapter.
 var wideCue = Tried(() => ChapterFileParser.ParseCue("FILE \"b.m4b\" MP4\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 ０５:００:００\n  TRACK 03 AUDIO\n    INDEX 01 10:00:00\n"));
 Eq("a cue index in full-width digits is left out", 2, wideCue?.Count ?? -1);
+var wideTrack = Tried(() => ChapterFileParser.ParseCue("FILE \"b.m4b\" MP4\n  TRACK ０１ AUDIO\n    INDEX 01 00:00:00\n  TRACK ０２ AUDIO\n    INDEX 01 05:00:00\n"));
+Eq("a cue track numbered in full-width digits keeps its index", 2, wideTrack?.Count ?? -1);
 var longCue = Tried(() => ChapterFileParser.ParseCue("FILE \"b.m4b\" MP4\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 99999999999999999999:00:00\n  TRACK 03 AUDIO\n    INDEX 01 10:00:00\n"));
 Eq("a cue index too long for a number is left out", 2, longCue?.Count ?? -1);
 var wideTxt = Tried(() => ChapterFileParser.ParseText("00:00:00 Intro\n٠٠:٠٥:٠٠ Arabic-Indic\n00:10:00 Two\n"));

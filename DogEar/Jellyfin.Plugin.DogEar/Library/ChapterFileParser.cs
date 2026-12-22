@@ -16,7 +16,7 @@ public sealed record ParsedChapter(long StartTicks, string Title);
 /// </summary>
 public static partial class ChapterFileParser
 {
-    // Digits are [0-9], with a length limit, never \d: .NET's \d takes any Unicode digit, which long.Parse and int.Parse
+    // Digits that are parsed are [0-9], with a length limit, never \d: .NET's \d takes any Unicode digit, which long.Parse and int.Parse
     // with InvariantCulture refuse, and an unbounded run overflows them. A line that would throw isn't a chapter.
 
     // INDEX 01 mm:ss:ff  (75 frames per second)
@@ -26,7 +26,7 @@ public static partial class ChapterFileParser
     [GeneratedRegex(@"^\s*TITLE\s+""?(?<t>.*?)""?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CueTitleRegex();
 
-    [GeneratedRegex(@"^\s*TRACK\s+[0-9]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*TRACK\s+\d+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CueTrackRegex();
 
     [GeneratedRegex(@"^\s*FILE\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

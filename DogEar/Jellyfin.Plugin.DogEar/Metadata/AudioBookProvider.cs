@@ -138,11 +138,22 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         var (title, author) = Describe(item.Path, item.Name, null);
         var ids = item.ProviderIds ?? new Dictionary<string, string>();
 
-        // One search serves both the best match and the alternatives. A stored match that couldn't be asked throws, and
-        // Jellyfin takes that for no images (ProviderManager.cs v12.4 lines 371-375): its automatic refresh would save the
-        // first alternative, another edition's cover.
+        // One search serves both the best match and the alternatives.
         var ranked = await _metadata.SearchAsync(title, author, cancellationToken).ConfigureAwait(false);
-        var (best, _) = await _metadata.FindBestAsync(title, author, ids, cancellationToken, ranked).ConfigureAwait(false);
+        BookCandidate? best;
+        try
+        {
+            (best, _) = await _metadata.FindBestAsync(title, author, ids, cancellationToken, ranked).ConfigureAwait(false);
+        }
+        catch (SourceUnavailableException ex)
+        {
+            // The stored match couldn't be asked. Its own cover, when the search found it, and no other: Jellyfin's automatic
+            // refresh saves the first one offered, which would be another edition's.
+            _logger.LogDebug(ex, "The match of '{Title}' couldn't be asked; no other edition's cover is offered", title);
+            best = ranked.FirstOrDefault(c => c.MatchId == ids.GetValueOrDefault(ProviderKeys.Match) || (c.Asin is not null && c.Asin == ids.GetValueOrDefault(ProviderKeys.Audible)));
+            ranked = new List<BookCandidate>();
+        }
+
         if (best?.CoverUrl is { } url)
         {
             list.Add(new RemoteImageInfo { ProviderName = Name, Url = url, Type = ImageType.Primary });

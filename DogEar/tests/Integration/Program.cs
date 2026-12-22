@@ -4070,7 +4070,32 @@ var lookupAnswer = await Asked(() => lookupProvider.GetMetadata(lookupInfo, defa
 var lookupImageItem = new AudioBook { Id = Guid.NewGuid(), Path = lookupInfo.Path, Name = lookupInfo.Name, ProviderIds = lookupIds };
 var lookupImages = await Asked(() => lookupProvider.GetImages(lookupImageItem, default), r => string.Join(",", r.Select(i => i.Url)));
 Check("a stored match that can't be asked: Jellyfin's refresh is told so, and offered no other edition's fields or cover",
-    lookupAnswer.StartsWith("threw", StringComparison.Ordinal) && lookupImages.StartsWith("threw", StringComparison.Ordinal), $"{lookupAnswer} | {lookupImages}");
+    lookupAnswer.StartsWith("threw", StringComparison.Ordinal) && lookupImages.Length == 0, $"{lookupAnswer} | {lookupImages}");
+// The search found the match itself: its cover is the book's own, and is offered (alone).
+var ownIds = new Dictionary<string, string> { [ProviderKeys.Match] = "OpenLibrary:OL8W" };
+var ownHttp = new AnswerHandler(u => u.AbsolutePath == "/search.json"
+    ? (System.Net.HttpStatusCode.OK, """{"docs":[{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":77},{"key":"/works/OL8W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":88}]}""")
+    : (System.Net.HttpStatusCode.ServiceUnavailable, string.Empty));
+ResponseCache.Clear();
+var ownImages = await Asked(() => new AudioBookProvider(MetaWith(ownHttp), index, covers, NullLogger<AudioBookProvider>.Instance).GetImages(new AudioBook { Id = Guid.NewGuid(), Path = lookupInfo.Path, Name = lookupInfo.Name, ProviderIds = ownIds }, default), r => string.Join(",", r.Select(i => i.Url)));
+Check("a stored match that can't be asked, but that the search found: its own cover is offered, and no other", ownImages == "https://covers.openlibrary.org/b/id/88-L.jpg", ownImages);
+
+// A source the admin took out of the settings holds nothing back when it is down: the book is searched for in the others.
+var sourcesWere = Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources;
+Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources = new[] { "OpenLibrary" };
+var offIds = new Dictionary<string, string> { [ProviderKeys.Match] = "Audible:B0OFF00001", [ProviderKeys.Audible] = "B0OFF00001" };
+ResponseCache.Clear();
+var offMatch = await Asked(() => MetaWith(lookupHttp, new StatusHandler(_ => System.Net.HttpStatusCode.TooManyRequests, string.Empty)).FindBestAsync("Ancillary Justice", "Ann Leckie", offIds, default), r => r.Match?.MatchId ?? "none");
+Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources = sourcesWere;
+Check("a stored match whose source is switched off and down: the book is searched for in the sources that are on", offMatch == "OpenLibrary:OL7W", offMatch);
+
+// A record that can't be read (half a surrogate pair, which JsonElement.GetString refuses) is one that couldn't be asked.
+ResponseCache.Clear();
+var brokenHttp = new AnswerHandler(u => (System.Net.HttpStatusCode.OK, u.AbsolutePath == "/search.json" ? """{"docs":[]}""" : """{"title":"Ancillary Justice","description":"\ud83d"}"""));
+var brokenMatch = await Asked(() => MetaWith(brokenHttp).FindBestAsync("Ancillary Justice", "Ann Leckie", lookupIds, default), r => r.Match?.MatchId ?? "none");
+Check("a stored match whose record can't be read: as one that couldn't be asked", brokenMatch == "threw SourceUnavailableException", brokenMatch);
+
+ResponseCache.Clear();
 recordDown = false;
 await lookupProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
 Check("...and once it answers, the book gets its own match's record", againFolder.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL42W" && againFolder.Overview == "The right edition.", $"{againFolder.GetProviderId(ProviderKeys.Match)} {againFolder.Overview}");
@@ -4100,6 +4125,11 @@ async Task<(int Once, int Twice, int Restarted)> Searches(System.Net.HttpStatusC
 
 var (searchFailed, searchEmpty) = (await Searches(System.Net.HttpStatusCode.TooManyRequests), await Searches(System.Net.HttpStatusCode.NotFound));
 Check("a search that failed is held back for a while, not stored as one that found nothing", searchFailed == (1, 1, 2) && searchEmpty == (1, 1, 1), $"{searchFailed} {searchEmpty}");
+
+// Longer than the 12 hours between Jellyfin's library scans (RefreshMediaLibraryTask.cs v12.4 line 52), so that a source down
+// for days isn't asked for every unmatched book on each; over by DogEar's next daily run.
+var heldFor = ((Jellyfin.Plugin.DogEar.Storage.ExpiringCache<string, bool>)typeof(BookProcessor).GetField("_unasked", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(processor)!).Lifetime;
+Check("a search that failed is held back past the next library scan, and not past the next daily run", heldFor > TimeSpan.FromHours(12) && heldFor < TimeSpan.FromHours(24), heldFor.ToString());
 
 // Audible's chapters: a failed read isn't stored as "checked"; it is asked again after a while (or a restart). "Not
 // found" is an answer, and is stored.
@@ -6834,6 +6864,19 @@ var hiddenBookCode = Code(listBooks.Locate(hiddenBook.Id));
 var hiddenSeriesDto = Located(hiddenSeries.Id);
 var hiddenAuthorDto = Located(hiddenAuthor.Id);
 FailingVisibility.Hidden.Remove(hiddenBook.Id);
+// A hidden book of several files is a folder itself: 404 too, not the names of its path.
+var hiddenMulti = new HidableFolder { Id = Guid.NewGuid(), Path = $"{Root}/Hidden Author/Hidden Parts", Name = "Hidden Parts" };
+var hiddenParts = Enumerable.Range(1, 2).Select(n => { var x = Ab($"{hiddenMulti.Path}/0{n}.mp3", 20, name: "Part " + n); x.Size = 88_000_010 + n; return x; }).ToList();
+folders.Add(hiddenMulti);
+allItems.AddRange(hiddenParts);
+index.Invalidate();
+var multiSeen = Code(listBooks.Locate(hiddenMulti.Id));
+FailingVisibility.Hidden.Add(hiddenMulti.Id);
+var multiHidden = (Code(listBooks.GetBook(hiddenMulti.Id)), Code(listBooks.Locate(hiddenMulti.Id)));
+FailingVisibility.Hidden.Remove(hiddenMulti.Id);
+folders.Remove(hiddenMulti);
+hiddenParts.ForEach(x => allItems.Remove(x));
+Check("visibility: Locate answers 404 for a hidden book of several files too", multiSeen == 200 && multiHidden == (404, 404), $"{multiSeen} {multiHidden}");
 overrides.Set(hiddenKey, new BookOverride()); // an empty edit is removed
 allItems.Remove(hiddenBook);
 folders.Remove(hiddenSeries);
@@ -7406,4 +7449,10 @@ public class FailingVisibility : AudioBook
 
     public override bool IsVisible(User user, bool skipAllowedTagsCheck = false) =>
         Failing.Contains(Id) ? throw new InvalidOperationException("test: the visibility check fails") : !Hidden.Contains(Id) && base.IsVisible(user, skipAllowedTagsCheck);
+}
+
+// A folder hidden by the same list, as a hidden book of several files is.
+public class HidableFolder : Folder
+{
+    public override bool IsVisible(User user, bool skipAllowedTagsCheck = false) => !FailingVisibility.Hidden.Contains(Id) && base.IsVisible(user, skipAllowedTagsCheck);
 }
