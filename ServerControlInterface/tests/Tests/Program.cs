@@ -64,34 +64,14 @@ if (served is null)
 var stripped = Encoding.UTF8.GetString(served.Plain);
 Check("script: served at under two thirds of its size, stripped", stripped.Length < source.Length * 2 / 3, $"{stripped.Length} of {source.Length} chars");
 Check("script: its Brotli and gzip decode to it", IndexPage.Unbrotli(served.Brotli) == stripped && IndexPage.Gunzip(served.Gzip) == stripped);
-// Devices get node tools/strip.js's output on Web/sci.js, byte for byte (the plain copy, which the check above holds
-// the compressed ones to).
-byte[]? toolStripped = null;
-var stripFailed = "no repository holding the suite";
-if (repo is not null && sourceFile is not null)
+// The plain copy (which the check above holds the compressed ones to) is the DLL's resource, byte for byte.
+// tools/check-embedded.js, which build.sh runs before this suite, holds that resource to tools/strip.js's output.
+using (var embedded = typeof(PageScript).Assembly.GetManifestResourceStream("Jellyfin.Plugin.ServerControlInterface.Web.sci.js")!) // PageScript read it: served isn't null
+using (var resource = new MemoryStream())
 {
-    string? stripRun = null;
-    try
-    {
-        stripRun = Directory.CreateTempSubdirectory("sci-strip-").FullName;
-        var toolOut = Path.Combine(stripRun, "sci.stripped.js");
-        var (exit, _, errors) = RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = toolOut });
-        stripFailed = exit is null ? $"tools/strip.js: {errors}" : $"tools/strip.js: exit {exit}, {errors}";
-        toolStripped = exit == 0 ? File.ReadAllBytes(toolOut) : null;
-    }
-    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-    {
-        stripFailed = "tools/strip.js's files didn't write or read: " + ex.Message;
-    }
-    finally
-    {
-        DeleteTemp(stripRun);
-    }
+    embedded.CopyTo(resource);
+    Check("script: sci.js is sent as the DLL holds it, byte for byte", served.Plain.AsSpan().SequenceEqual(resource.ToArray()), $"{served.Plain.Length} bytes sent, {resource.Length} in the DLL");
 }
-
-Check("script: sci.js is sent as tools/strip.js leaves it, byte for byte", toolStripped is not null && served.Plain.AsSpan().SequenceEqual(toolStripped),
-    toolStripped is null ? stripFailed
-    : $"{served.Plain.Length} bytes sent, {toolStripped.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin ServerControlInterface builds it)");
 
 // Deletes a temp folder, if one was made; one left behind fails no check.
 static void DeleteTemp(string? dir)
@@ -124,16 +104,11 @@ string? RepoRoot()
     return up?.FullName;
 }
 
-// node with these arguments and environment: its exit code (null when it didn't run, or it or a process it started kept
-// its output open past a minute), what it printed on stdout, and on stderr, or why.
-(int? Exit, string Output, string Errors) RunNode(string[] args, Dictionary<string, string>? env = null)
+// node with these arguments: its exit code (null when it didn't run, or it or a process it started kept its output open
+// past a minute), what it printed on stdout, and on stderr, or why.
+(int? Exit, string Output, string Errors) RunNode(string[] args)
 {
     var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-    foreach (var (name, value) in env ?? [])
-    {
-        start.Environment[name] = value;
-    }
-
     try
     {
         using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
