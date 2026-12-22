@@ -18,6 +18,7 @@ const { BASE, SERVER, DEVICES, check, finish, signIn, sleep } = require('./live-
 
 const out = path.resolve(process.argv[2] || 'live-shutdown');
 const after = process.argv.includes('--after');
+const up = () => fetch(SERVER + '/System/Info/Public').then(r => r.ok, () => false);
 
 // The dashboard with the plugin's script ready, signed in as the administrator, and its Shut down button.
 async function dashboard(page) {
@@ -54,8 +55,7 @@ async function phone(browser, options) {
     check('phone: Cancel has the focus', await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('data-act') === 'cancel'));
     await dialog.locator('[data-act="cancel"]').click();
     await sleep(1500);
-    const up = await fetch(SERVER + '/System/Info/Public').then(r => r.ok, () => false);
-    check('phone: Cancel closes it, and the server stays up', await page.locator('.sciDialog').count() === 0 && up);
+    check('phone: Cancel closes it, and the server stays up', await page.locator('.sciDialog').count() === 0 && await up());
 
     dialog = await openForm(page, 'phone', button);
     await dialog.locator('[data-act="restart"]').click();
@@ -87,7 +87,7 @@ async function desktop(browser, options) {
     await context.close();
     let gone = false;
     for (let i = 0; i < 30 && !gone; i++) {
-        gone = !(await fetch(SERVER + '/System/Info/Public').then(r => r.ok, () => false));
+        gone = !(await up());
         await sleep(1000);
     }
     check('desktop: the server is gone', gone);

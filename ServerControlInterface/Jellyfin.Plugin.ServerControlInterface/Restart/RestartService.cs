@@ -35,8 +35,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private Timer? _timer;
     private DateTime _lastPlanCheck;
     private RestartPlan? _plan;
-    private StopRecord? _asked;
-    private bool _askedSent; // _asked's call made: until then a stop is someone else's (sci-restart-skip-asked)
+    private StopRecord? _asked; // set once its call is made: until then a stop is someone else's (sci-restart-skip-asked)
     private RestartEntry? _unnoted;
     private bool _restarting;
     private bool _stopping;
@@ -115,40 +114,30 @@ public sealed class RestartService : IHostedService, IDisposable
     /// Restarts the server in a moment (after the answer to the request that asked has gone out); false, restarting
     /// nothing more, once Jellyfin restarts or stops.
     /// </summary>
-    public bool RestartSoon(string? by, string how)
-    {
-        lock (_lock)
-        {
-            if (!TakeRestart(by, how))
-            {
-                return false;
-            }
-        }
-
-        BeginRestart(by, how);
-        return true;
-    }
+    public bool RestartSoon(string? by, string how) => StopSoon(by, how, shutdown: false);
 
     /// <summary>
     /// Shuts the server down in a moment (after the answer to the request that asked has gone out); false, stopping
     /// nothing, once Jellyfin restarts or stops.
     /// </summary>
-    public bool ShutdownSoon(string? by)
+    public bool ShutdownSoon(string? by) => StopSoon(by, "now", shutdown: true);
+
+    private bool StopSoon(string? by, string how, bool shutdown)
     {
         lock (_lock)
         {
-            if (!TakeRestart(by, "now"))
+            if (!TakeRestart())
             {
                 return false;
             }
         }
 
-        BeginRestart(by, "now", shutdown: true);
+        BeginRestart(by, how, shutdown);
         return true;
     }
 
     // Under the lock: the first to ask restarts (or shuts down), and the plan is done with.
-    private bool TakeRestart(string? by, string how)
+    private bool TakeRestart()
     {
         if (_restarting)
         {
@@ -156,8 +145,6 @@ public sealed class RestartService : IHostedService, IDisposable
         }
 
         _restarting = true;
-        _asked = new StopRecord { Kind = "restart", By = by, How = how };
-        _askedSent = false;
         _plan = null;
         return true;
     }
@@ -178,7 +165,7 @@ public sealed class RestartService : IHostedService, IDisposable
                     return;
                 }
 
-                _askedSent = true;
+                _asked = new StopRecord { By = by, How = how }; // its Kind is written as it stops
             }
 
             if (shutdown)
@@ -314,7 +301,7 @@ public sealed class RestartService : IHostedService, IDisposable
                 }
 
                 step = plan.Next(now, anyonePlaying, taskRunning);
-                if (step == PlanStep.Restart && !TakeRestart(plan.By, how))
+                if (step == PlanStep.Restart && !TakeRestart())
                 {
                     return;
                 }
@@ -393,7 +380,7 @@ public sealed class RestartService : IHostedService, IDisposable
                 _plan = null;
                 // The asker's only once its call is made: a stop that comes first (Jellyfin's own, within the 500 ms
                 // before it) is written as nobody's here.
-                record = _askedSent && _asked is not null ? _asked : new StopRecord();
+                record = _asked ?? new StopRecord();
             }
 
             record.AtUtc = DateTime.UtcNow;

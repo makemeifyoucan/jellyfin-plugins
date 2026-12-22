@@ -499,7 +499,7 @@
                     },
                     cancel: function (what) {
                         var e;
-                        var words = (what || 'Restart') + ' cancelled';
+                        var words = what + ' cancelled';
                         try {
                             e = new DOMException(words, 'AbortError');
                         } catch (x) {
@@ -1756,10 +1756,7 @@
 
             updateDialog(d);
             // The Restart dialog's choice; the shut-down form has none: Cancel, the safe one.
-            var first = root.querySelector('.sciOption[tabindex="0"]') || d.part.cancel;
-            if (first) {
-                first.focus();
-            }
+            (root.querySelector('.sciOption[tabindex="0"]') || d.part.cancel).focus();
             fillDialog(d);
         } catch (e) {
             // Half open, it would turn away every later request: closed (focus back where it was), and the caller lets
@@ -1900,20 +1897,29 @@
         updateDialog(d);
     }
 
+    // A held request of Jellyfin's own (a restart now, or a shutdown) goes as it was, its asker unnamed as for its own
+    // button; otherwise the plugin's endpoint, which notes who asked.
     function sendDialog(d) {
-        if (d.kind === 'shutdown') {
-            return sendShutdown(d);
-        }
-        if (!d.mode || d.busy) {
+        var shutdown = d.kind === 'shutdown';
+        if (!(d.mode || shutdown) || d.busy) {
             return;
         }
         keepNotifyChoice(d);
         d.busy = true;
         updateDialog(d);
-        if (d.mode === 'now' && d.held) {
-            // A request of Jellyfin's own, held: let it go, so its caller sees it succeed.
+        if (d.held && (shutdown || d.mode === 'now')) {
+            // Let it go, so its caller sees it succeed.
             closeDialog(false);
             d.held.proceed();
+            return;
+        }
+        if (shutdown) {
+            api('ServerControlInterface/Shutdown', { method: 'POST' }).then(json).then(function () {
+                if (dialog === d) {
+                    closeDialog(false);
+                }
+                follow('shutdown');
+            }, sendFailed(d, 'Shut down'));
             return;
         }
         var body = { Mode: d.mode, Message: d.part.message.value };
@@ -1940,45 +1946,20 @@
                 }
                 loadStatus().catch(function () { renderPlan(); });
             }
-        }, function (e) {
+        }, sendFailed(d, 'Restart'));
+    }
+
+    // The endpoint's refusal, in the dialog; verb: what Jellyfin's own button does instead.
+    function sendFailed(d, verb) {
+        return function (e) {
             var gone = e && e.status === 404;
             if (gone) {
                 OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
             }
             dialogFail(d, gone
-                ? 'Server Control Interface isn\'t loaded on the server. Restart from Jellyfin\'s own button instead.'
+                ? 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.'
                 : 'The server didn\'t accept it (' + ((e && e.message) || 'no answer') + '). Nothing was changed.');
-        });
-    }
-
-    // Jellyfin's own request, held, goes as it was (its asker unnamed, as for its own restart); otherwise the plugin's
-    // endpoint, which notes who asked.
-    function sendShutdown(d) {
-        if (d.busy) {
-            return;
-        }
-        keepNotifyChoice(d);
-        d.busy = true;
-        updateDialog(d);
-        if (d.held) {
-            closeDialog(false);
-            d.held.proceed();
-            return;
-        }
-        api('ServerControlInterface/Shutdown', { method: 'POST' }).then(json).then(function () {
-            if (dialog === d) {
-                closeDialog(false);
-            }
-            follow('shutdown');
-        }, function (e) {
-            var gone = e && e.status === 404;
-            if (gone) {
-                OPT.replace = false;
-            }
-            dialogFail(d, gone
-                ? 'Server Control Interface isn\'t loaded on the server. Shut down from Jellyfin\'s own button instead.'
-                : 'The server didn\'t accept it (' + ((e && e.message) || 'no answer') + '). Nothing was changed.');
-        });
+        };
     }
 
     function keepNotifyChoice(d) {

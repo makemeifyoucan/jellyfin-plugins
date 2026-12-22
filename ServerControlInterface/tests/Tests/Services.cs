@@ -943,17 +943,8 @@ static class Services
     // Jellyfin's system manager, counting its restarts.
     private static (ISystemManager System, Func<int> Restarts) CountingRestarts()
     {
-        var restarts = 0;
-        var system = Fake<ISystemManager>.Of((m, _) =>
-        {
-            if (m.Name == nameof(ISystemManager.Restart))
-            {
-                Interlocked.Increment(ref restarts);
-            }
-
-            return null;
-        });
-        return (system, () => Volatile.Read(ref restarts));
+        var (system, calls) = CountingStops();
+        return (system, () => calls().Split(',', StringSplitOptions.RemoveEmptyEntries).Count(c => c == nameof(ISystemManager.Restart)));
     }
 
     // Jellyfin's session manager with one viewer playing, and the messages sent to it (at once: see PlanTickChecks).
