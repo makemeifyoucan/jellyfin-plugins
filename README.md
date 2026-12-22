@@ -8,7 +8,7 @@ app, which loads the same web client.
 | [DogEar](DogEar/README.md) | Turns a Books library into an audiobook player: progress per book, chapters, a player with speed, sleep timer and bookmarks, home rows, and metadata from Audible, iTunes, Open Library and Google Books without accounts or API keys. Called Audiobooks before it was published. |
 | [Web Client Fixes](WebClientFixes/README.md) | Works around bugs in Jellyfin's web client until Jellyfin fixes them, for all media. Each fix has its own switch. DogEar recommends it. |
 | [Home Load Probe](HomeLoadProbe/README.md) | Times how long the home screen takes to load on each device, to compare with and without other plugins. Off until you switch it on. |
-| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. *Sessions* shows who plays what and how (converting and why), the server's load, and stops playback or messages everyone; *Server health* reports low disks, missing library folders, failed plugins and tasks, crashes and errors in the log; *Server log* searches, filters and follows the log, each error with its exception. *Maintenance mode* lets only administrators in while you work, and shows everyone else your message. |
+| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. *Sessions* shows who plays what and how (converting and why), the server's load, and stops playback or messages everyone; *Server health* reports low disks, missing library folders, failed plugins and tasks, crashes and errors in the log; *Server log* searches, filters and follows the log, each error with its exception; *Updates* lists newer versions of Jellyfin and of each plugin, with what changed, and installs a plugin's when you say so. *Maintenance mode* lets only administrators in while you work, and shows everyone else your message. |
 
 The versions below 1.0 are new to the public: please report what goes wrong.
 
@@ -29,11 +29,17 @@ plugin's README has the details.
 
 ## What the plugins send where
 
-- Nothing leaves your server except DogEar's metadata lookups: a book's title, author or ASIN goes to the metadata
-  sources you leave switched on in its settings (Audible and Audnexus, iTunes, Open Library, Google Books).
+- Your server contacts others for two plugins only:
+  - DogEar's metadata lookups: a book's title, author or ASIN goes to the metadata sources you leave switched on in its
+    settings (Audible and Audnexus, iTunes, Open Library, Google Books).
+  - Server Control Interface's *Updates* page, when an administrator opens it or presses **Check again**, never by
+    itself: the server reads each plugin repository switched on in Jellyfin (as Jellyfin's own Catalog does) and the list
+    of Jellyfin's stable releases on `repo.jellyfin.org`. The requests name Jellyfin and its version, and say
+    nothing about your plugins, users or media. **Update…** has Jellyfin download that plugin from its repository.
 - Devices report to your own server only: playback diagnostics (DogEar), which fix stepped in (Web Client Fixes), and
   load times while the probe is on (Home Load Probe).
-- Server Control Interface sends nothing anywhere. Its restart warnings and messages go to your own viewers' screens, and Server health reads the server's own log files where they are.
+- Server Control Interface's restart warnings and messages go to your own viewers' screens, and Server health reads the
+  server's own log files where they are.
 
 ## Build
 
@@ -274,10 +280,12 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   with `<summary class="button-link focusable">Details</summary>`). States are words: a warning-coloured dot sits
   beside the words for something in progress or needing attention, and a failure is error-light text.
 - **Pages of their own.** A plugin's tools that aren't settings (Server Control Interface's *Sessions*, *Server
-  health* and *Server log*) are pages of their own in the dashboard's side panel, in its Server section (`EnableInMainMenu`,
-  `MenuSection = "server"`, a Material icon), each with an intro saying what it shows. A page that shows live state
-  says how often it updates and only asks the server while it is open and the tab is in front; a page that checks
-  something slow asks once when opened and has a **Check again** button beside its heading.
+  health*, *Server log* and *Updates*) are pages of their own in the dashboard's side panel (`EnableInMainMenu` and a
+  Material icon, `MenuIcon`), each with an intro saying what it shows. Jellyfin 12.4 lists every such page under Plugins,
+  whatever `MenuSection` says (jellyfin-web v12.4, `PluginDrawerSection.tsx:53-63`); Server Control Interface's own script
+  puts its four beneath Dashboard instead. A page that shows live state says how often it updates and only asks the
+  server while it is open and the tab is in front; a page that checks something slow asks once when opened and has a
+  **Check again** button beside its heading.
 - **A findings list:** a check's results as sentences, worst first, each saying what is wrong, where, and what to do
   about it ("SCI Gone: /media/gone isn't there. Is the drive or share mounted?"). Problems are error-light text, things
   to look at have the warning dot. The heading above counts them in words ("2 problems and 1 thing to look at"), or
