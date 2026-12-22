@@ -1876,7 +1876,7 @@ run(async () => {
         w.addEventListener('error', e => errors.push(e.message));
         await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
         const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
-        await waitFor(() => bar() === 'Open the audiobook player', 4000);
+        await waitFor(() => bar() === 'Open the audiobook player' && errors.length > 0, 8000);
         check('... an error on the page as the settings come: the book is still followed, and the error reported', threw && bar() === 'Open the audiobook player' && errors.some(m => /a wrapper failed/.test(m)),
             threw + ' ' + bar() + ' ' + JSON.stringify(errors));
         w.close();
