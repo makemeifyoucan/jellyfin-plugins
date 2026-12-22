@@ -5167,7 +5167,15 @@
         }, function () { toast('Could not update favorites'); });
     }
 
+    // The book playing here goes there itself (seekBook, which keeps a Pause): jellyfin-web reports the playing file's
+    // place every 10 s, paused or not (`playbackmanager.js` 12.4 lines 3348-3352), so a place only posted was undone by the
+    // next report. Not while another book's start is on its way: this one is on its way out (startMove).
     function markListened(b, c) {
+        if (playingBook(b.Id) && !otherStart()) {
+            seekBook(chapterEnd(c));
+            toast('Listened up to ' + c.Title);
+            return;
+        }
         api.post('Books/' + b.Id + '/Position', null, { BookPositionTicks: chapterEnd(c) }).then(function () {
             toast('Listened up to ' + c.Title);
             bookChanged(b.Id);

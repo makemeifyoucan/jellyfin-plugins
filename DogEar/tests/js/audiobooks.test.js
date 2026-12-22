@@ -6719,7 +6719,7 @@ run(async () => {
     }
     {
         // The player's copy of the playing book: Favorite, then another device takes it out of the favourites (its
-        // UserDataChanged), then Listened up to here, answering first
+        // UserDataChanged), then a bookmark added, answering first
         const subs = [];
         const { w, doc, routes } = await setup('#/home', { __api: () => ({ subscribe: (types, fn) => subs.push({ types, fn }) }) });
         const book = routes['Audiobooks/Books/book1'] = JSON.parse(JSON.stringify(single));
@@ -6738,7 +6738,9 @@ run(async () => {
         book.Book.IsFavorite = false;
         subs.forEach(sub => sub.types.includes('UserDataChanged') && sub.fn({}, { MessageType: 'UserDataChanged' }));
         await wait(100);
-        doc.querySelector('.abp-player [data-mark="0"]').click();
+        doc.querySelector('.abp-player [data-act="bookmark"]').click();
+        await wait(20);
+        doc.querySelector('.abp-prompt form').dispatchEvent(new w.Event('submit', { cancelable: true })); // a second change
         await wait(2000);
         check('...the player\'s copy: the first refresh\'s answer, coming last, doesn\'t draw over the second\'s', delays.length === 0 && !fav(), { delays: delays.length, fav: fav() });
         w.close();
@@ -6762,7 +6764,9 @@ run(async () => {
         const fav = () => !!doc.querySelector('.abp-player .abp-fav-icon.ratingbutton-icon-withrating');
         doc.querySelector('.abp-player [data-act="favorite"]').click();
         await wait(300);
-        doc.querySelector('.abp-player [data-mark="0"]').click();
+        doc.querySelector('.abp-player [data-act="bookmark"]').click();
+        await wait(20);
+        doc.querySelector('.abp-prompt form').dispatchEvent(new w.Event('submit', { cancelable: true })); // a second change
         await wait(2000);
         check('...the second refresh failing: the player shows the first one\'s answer', !answers.length && fav(), { answers: answers.length, fav: fav() });
         w.close();
@@ -12738,6 +12742,60 @@ run(async () => {
         const late = playerTitle(t) || '';
         check('a slow look-up of a file, a file of the book shown, then the slow file again: book 2 not taken as playing meanwhile; book 1 once its answer comes, at its speed',
             !/The Final Empire/.test(early) && /Project Hail Mary/.test(late) && a.playbackRate === 1.5, { early, late, rate: a.playbackRate });
+        t.w.close();
+    }
+
+    // ================================================================ Wave 3: the player's and the pages' known bugs
+    const toastsOf = t => (t.doc.querySelector('.abp-toasts') || {}).textContent || '';
+
+    // ---------------- "Mark listened up to here" on the book playing here moves the player there, whose place Jellyfin
+    // reports every 10 s, paused or not (dogear-mark-listened-playing-undone): the place posted was undone by the next
+    // report, and the ticks never moved
+    for (const paused of [false, true]) {
+        const t = await setup('#/home');
+        const a = await addAudio(t.w, A1, 2 * 60, { paused });
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-mark="1"]').click(); // chapter 2, from chapter 1
+        await wait(500);
+        const how = paused ? 'paused' : 'playing', marks = doneMarks(t.doc.querySelectorAll('.abp-player [data-chapter]'));
+        check(`listened up to here, the book ${how}: the player goes to the next chapter's start and stays ${how}`,
+            Math.round(a.currentTime) === 20 * 60 && a.paused === paused, { at: a.currentTime, paused: a.paused });
+        check('...the chapters up to there are ticked, it says so, and no place is posted under the player', marks === 'xx-'
+            && /Listened up to Chapter 2/.test(toastsOf(t)) && !posted(t.calls, 'Audiobooks/Books/book1/Position').length, { marks, toasts: toastsOf(t) });
+        t.w.close();
+    }
+    {
+        // From the book's own page, in a book of several files: the next file, from its start.
+        const t = await setup('#/home');
+        await addAudio(t.w, B1, 60);
+        await wait(1300);
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        t.doc.querySelector('.abp-browser [data-book="book2"] .cardText-first').click();
+        await wait(300);
+        const plays = posted(t.calls, 'Audiobooks/Books/book2/Play').length;
+        t.doc.querySelector('.abp-book [data-mark="1"]').click(); // Part 2
+        await wait(800);
+        const sent = posted(t.calls, 'Audiobooks/Books/book2/Play').slice(plays);
+        check('listened up to here on the playing book\'s page, into another file: the book starts there', sent.length === 1
+            && +sent[0].query.bookPositionTicks === 10 * MIN && !posted(t.calls, 'Audiobooks/Books/book2/Position').length, sent);
+        t.w.close();
+    }
+    {
+        // Not while another book's start is on its way (it would be dropped, or replace it), nor for a book that doesn't
+        // play here: the place is posted, as ever.
+        const t = await setup('#/home', { __play: plan => wait(600).then(() => plan) });
+        await addAudio(t.w, A1, 2 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        const mark = t.doc.querySelector('.abp-player [data-mark="1"]');
+        t.doc.querySelector('.abp-shelf [data-book="book2"] [data-card-act="play"]').click();
+        await wait(100);
+        mark.click();
+        await wait(1500);
+        check('listened up to here while another book\'s start is on its way: posted, and that book plays', posted(t.calls, 'Audiobooks/Books/book1/Position').length === 1
+            && t.hub.item() && t.hub.item().Id === B1, t.hub.item() && t.hub.item().Id);
         t.w.close();
     }
 
