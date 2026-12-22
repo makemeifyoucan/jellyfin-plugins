@@ -2086,6 +2086,65 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
     Check($"combine: mixed, a file whose length ffprobe guesses {kind}: the place and the bookmark at the same moment", guessMoved == 1 && Math.Abs(guessPlace - 40 ?? 9) < 0.1 && Math.Abs(guessMark - 35 ?? 9) < 0.1, $"{guessMoved} {guessPlace} {guessMark}");
 }
 
+// Files that look damaged or are, or whose bit rate is easily misread, beside an .m4a at 32 kbps. An mp3 with no Xing
+// header states no length, but at a constant bit rate its bytes tell it.
+{
+    var plainMp3 = new[] { "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k", "-write_xing", "0" };
+    async Task<(string? Refused, CombineStatusDto Status, ProbeInfo? Made, string Out, bool Untouched)> Beside(string title, string[] args, int seconds, Func<string, Task> change, string ext = ".mp3", string channels = "1")
+    {
+        var (book, files) = await MixedBook(title, new[] { (ext, args), (ext == ".m4a" ? ".mp3" : ".m4a", ext == ".m4a" ? mp3Tone : new[] { "-ac", channels, "-c:a", "aac", "-b:a", "32k" }) }, seconds);
+        await change(files[0]);
+        var refused = await combiner.StartAsync(book, true, AudioFormat.Aac, default);
+        var status = await Done(book.Id);
+        var made = Path.Combine(book.FolderPath!, title + ".m4b");
+        return (refused, status, File.Exists(made) ? await FfTools.ProbeAsync("ffprobe", made, default) : null, made, Untouched(book, files));
+    }
+
+    var hole = await Beside("Mixed with a plain mp3 with a hole", plainMp3, 30, f =>
+    {
+        var bytes = File.ReadAllBytes(f);
+        Array.Clear(bytes, bytes.Length / 3, bytes.Length / 4);
+        File.WriteAllBytes(f, bytes);
+        return Task.CompletedTask;
+    });
+    Check("combine: mixed, a hole in an mp3 that states no length: stopped, the file named, nothing changed", hole.Refused is null && hole.Status.State == "failed" && hole.Status.Message!.StartsWith("01 One.mp3 plays only ", StringComparison.Ordinal) && hole.Untouched, hole.Refused + hole.Status.Message);
+
+    var covered = await Beside("Mixed with a cover in a plain mp3", new[] { "-ac", "1", "-c:a", "libmp3lame", "-b:a", "32k", "-write_xing", "0" }, 30, async f =>
+    {
+        var (cover, with) = (Path.Combine(work, "big.bmp"), Path.Combine(work, "covered.mp3"));
+        await Make(cover, "color=size=640x480", "-frames:v", "1");
+        await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-i", f, "-i", cover, "-map", "0", "-map", "1", "-c", "copy", "-write_xing", "0", with }, null, default);
+        File.Move(with, f, true);
+    });
+    Check("combine: mixed, the cover in an mp3 that states no length isn't in its bit rate", covered.Status.State == "done" && covered.Made is { BitRate: < 45_000 } && new FileInfo(covered.Out).Length < 400_000, $"{covered.Refused} {covered.Status.State} {covered.Status.Message} {covered.Made}");
+
+    var linked = await Beside("Mixed with a link to a plain mp3", plainMp3, 30, f =>
+    {
+        var target = Path.Combine(work, "linked.mp3");
+        File.Move(f, target, true);
+        File.CreateSymbolicLink(f, target);
+        return Task.CompletedTask;
+    });
+    Check("combine: mixed, a link to an mp3 that states no length has that file's bit rate", linked.Status.State == "done" && linked.Made is { BitRate: > 50_000 }, $"{linked.Refused} {linked.Status.State} {linked.Status.Message} {linked.Made}");
+
+    var turns = await Beside("Mixed with an mp3 that turns stereo", plainMp3, 3, async f =>
+    {
+        var right = Path.Combine(work, "right.mp3");
+        await Make(right, $"sine=frequency={ToneHz(0)}:duration=3", "-af", "pan=stereo|c1=c0", "-c:a", "libmp3lame", "-b:a", "64k", "-write_xing", "0");
+        await File.WriteAllBytesAsync(f, (await File.ReadAllBytesAsync(f)).Concat(await File.ReadAllBytesAsync(right)).ToArray());
+    }, channels: "2");
+    var rightSide = turns.Made is null ? new() : await Tones(turns.Out, 1, channel: 1);
+    Check("combine: mixed, an mp3 that turns stereo part way keeps its right side", rightSide.Count == 1 && rightSide[0].Length is > 5.8 and < 6.3, $"{turns.Refused} {turns.Status.State} {turns.Status.Message} {turns.Made} {string.Join(" ", rightSide)}");
+
+    var film = await Beside("Mixed with a longer picture track", new[] { "-c:a", "aac" }, 3, async f =>
+    {
+        var with = Path.Combine(work, "film.m4a");
+        await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-i", f, "-f", "lavfi", "-i", "color=size=16x16:rate=5:duration=8", "-map", "0", "-map", "1", "-c:a", "copy", "-c:v", "mpeg4", with }, null, default);
+        File.Move(with, f, true);
+    }, ".m4a");
+    Check("combine: mixed, a picture track longer than the sound isn't sound cut short", film.Refused is null && film.Status.State == "done" && film.Made is not null && Math.Abs(film.Made.DurationSeconds - 6) < 0.2, $"{film.Refused} {film.Status.State} {film.Status.Message} {film.Made}");
+}
+
 // 15 s missing from the middle of a file of an hour (its 3 s over and over): too much to leave out unsaid (0.5%
 // of an hour, 18 s, was let by).
 {
@@ -2644,13 +2703,13 @@ async Task<(Book Book, string[] Files)> MixedBook(string title, (string Ext, str
     return (new Book { Key = dir, Id = rep.Id, LibraryId = libId, Representative = rep, Files = items, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = items.Select(_ => (FileKey?)null).ToList() }, paths);
 }
 
-// Where each of MixedBook's tones is in a file's first channel: its start, its length and its level (0.125 as made), in
+// Where each of MixedBook's tones is in one of a file's channels: its start, its length and its level (0.125 as made), in
 // steps of 20 ms.
-async Task<List<(double Start, double Length, double Level)>> Tones(string file, int count)
+async Task<List<(double Start, double Length, double Level)>> Tones(string file, int count, int channel = 0)
 {
     const int Rate = 16000, Step = 320;
     using var raw = new MemoryStream();
-    await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-i", file, "-map", "0:a:0", "-af", "pan=mono|c0=c0", "-ar", $"{Rate}", "-f", "f32le", "pipe:1" }, null, default, read: (from, token) => from.CopyToAsync(raw, token));
+    await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-i", file, "-map", "0:a:0", "-af", $"pan=mono|c0=c{channel}", "-ar", $"{Rate}", "-f", "f32le", "pipe:1" }, null, default, read: (from, token) => from.CopyToAsync(raw, token));
     var sound = MemoryMarshal.Cast<byte, float>(raw.ToArray()).ToArray();
     var levels = Enumerable.Range(0, count).Select(i => new List<double>()).ToList();
     for (var at = 0; at + Step <= sound.Length; at += Step)

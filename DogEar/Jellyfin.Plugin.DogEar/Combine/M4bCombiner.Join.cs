@@ -33,22 +33,25 @@ public sealed partial class M4bCombiner
         : string.Join('|', p.Codec, p.Profile, p.SampleRate, p.Channels, p.Bits, p.Codebooks, p.HasHeader);
 
     /// <summary>
-    /// The probes with each file's length as it decodes, not as it says. A guessed one (ProbeInfo.Guessed) tells nothing
-    /// about damage, and the bit rate guessed with it is worked out again.
+    /// The probes with each file's length as it decodes, not as it says or as ffprobe guessed it, and a real bit rate in
+    /// place of a guessed one. A file that plays shorter than it should stops the job.
     /// </summary>
     private async Task<List<ProbeInfo>> MeasureAsync(Book book, IReadOnlyList<ProbeInfo> probes, int rate, int channels, CancellationToken ct)
     {
         var all = await EachAsync(book.Files.Zip(probes).ToList(), async (file, token) =>
         {
-            var (path, probe, stated) = (file.First.Path, file.Second, file.Second.DurationSeconds);
+            var (path, probe) = (file.First.Path, file.Second);
             var seconds = await DecodeAsync(path, probe, rate, channels, Stream.Null, token).ConfigureAwait(false);
-            if (!probe.Guessed && stated - seconds > MeasuredSlack)
+            var (stated, bitRate) = (probe.StatedSeconds, probe.BitRate);
+            if (stated is null)
             {
-                throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {seconds:0} of its {stated:0} seconds: it may be cut short or damaged. Nothing was changed.");
+                (var bytes, stated) = await FfTools.CountSoundAsync(_encoder.ProbePath, path, token).ConfigureAwait(false);
+                bitRate = seconds > 0 ? (long)(bytes * 8 / seconds) : 0;
             }
 
-            var measured = probe with { DurationSeconds = seconds };
-            return probe.Guessed && seconds > 0 ? measured with { BitRate = (long)(new FileInfo(path).Length * 8 / seconds) } : measured;
+            return stated - seconds > MeasuredSlack
+                ? throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {seconds:0} of its {stated:0} seconds: it may be cut short or damaged. Nothing was changed.")
+                : probe with { DurationSeconds = seconds, BitRate = bitRate };
         }, ct).ConfigureAwait(false);
         return all.ToList();
     }
@@ -66,11 +69,11 @@ public sealed partial class M4bCombiner
     private async Task<double> DecodeAsync(string file, ProbeInfo probe, int rate, int channels, Stream to, CancellationToken ct)
     {
         var args = new List<string> { "-hide_banner", "-nostdin", "-v", "error", "-i", file, "-map", "0:a:0" };
-        if (probe.Channels == 1 && channels == 2)
+        if (probe.Channels <= 2 && channels == 2)
         {
-            // One voice on both sides as loud as it was: "-ac 2" alone makes it 3 dB quieter than the stereo files beside
-            // it (libswresample rematrix.c, M_SQRT1_2).
-            args.AddRange(new[] { "-af", "pan=stereo|c0=c0|c1=c0" });
+            // Mono (FC) on both sides as loud as it was: "-ac 2" alone makes it 3 dB quieter than the stereo beside it
+            // (libswresample rematrix.c, M_SQRT1_2). Stereo (FL, FR) as it is: a file can go from one to the other.
+            args.AddRange(new[] { "-af", "pan=stereo|FL=FL+FC|FR=FR+FC" });
         }
 
         args.AddRange(RawArgs(rate, channels));
