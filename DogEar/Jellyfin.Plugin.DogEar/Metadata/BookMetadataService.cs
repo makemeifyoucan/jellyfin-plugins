@@ -214,7 +214,7 @@ public sealed class BookMetadataService
     /// <paramref name="ct"/> stops the download and the wait for the plugin's other writes; once its write starts, the
     /// match is written whole, as Identify's always is: Jellyfin saves the people before it looks at the token
     /// (`Emby.Server.Implementations/Library/LibraryManager.cs:3746-3747`), so cut off between them, the book would
-    /// keep the match's people without the rest of it. <paramref name="keepCover"/>: whether the item given has a cover an
+    /// keep the match's people without the rest of it. <paramref name="keepCover"/>: whether the book has a cover an
     /// admin chose (uploaded or from a URL), which automatic runs leave alone; asked before the download and again when
     /// the match is written. <paramref name="keepAsin"/>: whether an admin edited the book, so automatic runs leave its
     /// ASIN as the edit set it; asked when the match is written. <paramref name="keepYear"/>: whether an admin's edit
@@ -228,9 +228,9 @@ public sealed class BookMetadataService
     /// get it (<see cref="DownloadCoverAsync"/>).
     /// </summary>
     /// <returns>Whether the match's cover was saved.</returns>
-    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, Func<BaseItem, bool>? keepCover = null, Func<bool>? keepAsin = null, CancellationToken? coverCt = null, Func<bool>? keepYear = null, Func<BaseItem, bool>? stillWanted = null, Action<BaseItem, bool>? saved = null, Action? coverUnasked = null)
+    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, Func<bool>? keepCover = null, Func<bool>? keepAsin = null, CancellationToken? coverCt = null, Func<bool>? keepYear = null, Func<BaseItem, bool>? stillWanted = null, Action<BaseItem, bool>? saved = null, Action? coverUnasked = null)
     {
-        bool CoverWanted(BaseItem i) => (mode != ApplyMode.Fill || !i.HasImage(ImageType.Primary, 0)) && keepCover?.Invoke(i) != true;
+        bool CoverWanted(BaseItem i) => (mode != ApplyMode.Fill || !i.HasImage(ImageType.Primary, 0)) && keepCover?.Invoke() != true;
         var cover = !string.IsNullOrEmpty(c.CoverUrl) && CoverWanted(item) ? await DownloadCoverAsync(item.Name, c.CoverUrl, ct, coverCt, coverUnasked).ConfigureAwait(false) : null;
         return await ItemWrites.RunAsync(_library, item, async current =>
         {

@@ -4464,10 +4464,9 @@ async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked =
 var newDown = await NewOne(System.Net.HttpStatusCode.TooManyRequests);
 Check("a new one-file book whose search failed: searched for again by the scans, held back between daily runs, and filled in once the source answers",
     newDown == "empty 2 2 2 4+ 4+" && newOne.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL11W" && newOne.HasImage(ImageType.Primary, 0), newDown);
-Check("...with the match's author and genre in place of the tags', as Jellyfin's first refresh would have it",
-    string.Join(",", newOne.Genres) == "Space opera" && AuthorsOf(newOne) == "Ann Leckie", $"{string.Join(",", newOne.Genres)} {AuthorsOf(newOne)}");
+Check("...nothing it had replaced: its genre, author", string.Join(",", newOne.Genres) == "Audiobook" && AuthorsOf(newOne) == "Leckie, Ann", $"{string.Join(",", newOne.Genres)} {AuthorsOf(newOne)}");
 var newCovered = await NewOne(System.Net.HttpStatusCode.TooManyRequests, cover: true);
-Check("...and the file's own cover kept", newCovered == newDown && newOne.GetImagePath(ImageType.Primary, 0) == "/embedded.jpg", $"{newCovered} {newOne.GetImagePath(ImageType.Primary, 0)}");
+Check("...or cover", newCovered == newDown && newOne.GetImagePath(ImageType.Primary, 0) == "/embedded.jpg", $"{newCovered} {newOne.GetImagePath(ImageType.Primary, 0)}");
 var newUnknown = await NewOne(System.Net.HttpStatusCode.NotFound);
 Check("...one every source answered for isn't searched for again", newUnknown == "empty 1 1 1 1 1", newUnknown);
 var newLocked = await NewOne(System.Net.HttpStatusCode.TooManyRequests, locked: true);

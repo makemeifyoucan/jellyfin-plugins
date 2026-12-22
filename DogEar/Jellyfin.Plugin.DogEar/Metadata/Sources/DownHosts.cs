@@ -5,11 +5,12 @@ using System.Threading.Tasks;
 namespace Jellyfin.Plugin.DogEar.Metadata;
 
 /// <summary>
-/// The hosts (the sources' and their covers') that have stopped answering: two requests in a row, the second sent after the
-/// first had waited out <see cref="SourceBase.RequestTimeout"/> and within five minutes of it, did so. They aren't asked for five minutes after the last one, so a
-/// scan doesn't wait that long again for each book. Two, as a single slow answer says little, and the books passed over
-/// aren't asked for again until the next day's run (<see cref="BookProcessor"/>). An answer of any kind clears a host, and
-/// so does whatever is to ask again (<see cref="AskAgain"/>): an admin's search or pick, and the scheduled run.
+/// The hosts (the sources' and their covers') that have stopped answering: two requests in a row, the second sent after
+/// the first had waited out <see cref="SourceBase.RequestTimeout"/> and within five minutes of it, did so. They aren't asked
+/// for five minutes after the last one, so DogEar's own scan doesn't wait that long again for each book. Two, as a single
+/// slow answer says little, and the books passed over aren't asked for again until the next day's run
+/// (<see cref="BookProcessor"/>). An answer of any kind clears a host, and so does whatever is to ask again
+/// (<see cref="AskAgain"/>): an admin's search or pick, and the scheduled run.
 /// </summary>
 public static class DownHosts
 {

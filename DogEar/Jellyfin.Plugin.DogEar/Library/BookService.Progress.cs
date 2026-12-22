@@ -252,6 +252,8 @@ public sealed partial class BookService
     /// (no I/O there) is, until the next save. Unless the place was cleared
     /// (<paramref name="startedOver"/>), a copy with no record is left, as it may be the only place there is, and so is a
     /// played mark Jellyfin keeps from an earlier listen while the file is heard again.
+    /// Known limit: also the one its idle Stop has just made in a book's last 5 minutes (UserDataManager.cs v12.4 lines
+    /// 503-508), though the listener has gone back since.
     /// </summary>
     public void PutBackJellyfinCopy(User user, BaseItem file, bool startedOver = false)
     {
