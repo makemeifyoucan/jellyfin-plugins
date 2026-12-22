@@ -15,11 +15,14 @@ public static class SmartRewind
     /// </summary>
     public static readonly IReadOnlyList<(int FromSeconds, int Seconds)> Steps = new[] { (0, 0), (10, 2), (60, 5), (600, 10), (3600, 20), (86400, 30) };
 
+    /// <summary>The longest fixed rewind (<see cref="Configuration.PluginConfiguration.ResumeRewindSeconds"/>), for the page's player and the server's plans alike.</summary>
+    public const int MaxFixedSeconds = 120;
+
     public static int Seconds(TimeSpan away, bool smart, int fixedSeconds)
     {
         if (!smart)
         {
-            return Math.Max(0, fixedSeconds);
+            return Math.Clamp(fixedSeconds, 0, MaxFixedSeconds);
         }
 
         var seconds = 0;

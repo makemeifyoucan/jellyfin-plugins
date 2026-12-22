@@ -88,6 +88,27 @@ public sealed class NewInSeries : IDisposable
             }
         }
 
+        int found;
+        try
+        {
+            found = await CompareAsync(bySeries, started, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _save.Flush(); // cut off or failed part-way too: the series looked at are done for the day
+        }
+
+        if (found > 0)
+        {
+            _logger.LogInformation("DogEar: {Count} new books in series being listened to", found);
+        }
+
+        return found;
+    }
+
+    // Compares each started series with Audible's listing and records what is new in it. Returns how many books are.
+    private async Task<int> CompareAsync(ILookup<string, Book> bySeries, Dictionary<string, (string Series, string? Author)> started, CancellationToken ct)
+    {
         var found = 0;
         var first = true;
         foreach (var (key, (series, author)) in started)
@@ -141,12 +162,6 @@ public sealed class NewInSeries : IDisposable
 
                 _save.MarkDirty();
             }
-        }
-
-        _save.Flush();
-        if (found > 0)
-        {
-            _logger.LogInformation("DogEar: {Count} new books in series being listened to", found);
         }
 
         return found;

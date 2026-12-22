@@ -94,6 +94,16 @@ public sealed class Book
     public static IOrderedEnumerable<T> InSeriesOrder<T>(IEnumerable<T> items, Func<T, Book> book) =>
         items.OrderBy(x => book(x).SeriesIndex ?? decimal.MaxValue).ThenBy(x => book(x).Title, NaturalStringComparer.Instance);
 
+    /// <summary>
+    /// The next book to listen to after the one at <paramref name="at"/>, of a series in reading order
+    /// (<see cref="InSeriesOrder"/>): the first that isn't finished, nor another edition or copy of the same number.
+    /// </summary>
+    public static T? NextInSeries<T>(IReadOnlyList<T> ordered, int at, Func<T, Book> book, Func<T, bool> finished)
+    {
+        var number = book(ordered[at]).SeriesIndex;
+        return ordered.Skip(at + 1).FirstOrDefault(x => (number is null || book(x).SeriesIndex != number) && !finished(x));
+    }
+
     public int IndexOf(Guid fileId)
     {
         for (var i = 0; i < Files.Count; i++)

@@ -5843,6 +5843,306 @@ await monitor.StartAsync(default); // and gives them back
 Check("auto-resume: the device's name can't start log lines", resumeLines.Count == 1 && resumeLines[0].Contains("resumed 'Binti'") && !resumeLines[0].Contains('\n'), string.Join(" | ", resumeLines));
 sessionList.Remove(diagSession);
 
+// ---------- the low findings of the server reviews (dogear-server-review-low, -0-9-8-low, dogear-review-after-r2-low)
+// Next in your series: another copy of the number just finished isn't the next book. Found, it was offered.
+var copyFiles = new[] { ("1 - Empress", "Empress"), ("1 - Empress Unabridged", "Empress Unabridged"), ("2 - Tiger", "Tiger") }
+    .Select((b, n) => { var x = Ab($"{Root}/Nghi Vo/Singing Hills/{b.Item1}/{b.Item2}.m4b", 100, mixed: false, name: b.Item2); x.Size = 93_000_001 + n; return x; }).ToArray();
+allItems.AddRange(copyFiles);
+index.Invalidate();
+svc.MarkFinished(index.FindByAnyId(copyFiles[0].Id)!, user);
+var afterCopy = Home(200, true).ContinueListening.Where(b => b.Series == "Singing Hills").Select(b => b.Title).ToList();
+Check("next in your series: another copy of the number just finished is passed over", afterCopy.SequenceEqual(new[] { "Tiger" }), string.Join(",", afterCopy));
+
+// "Listened up to here" where Jellyfin hasn't measured the files yet. Found: with none measured the place came to 0,
+// which cleared the listener's place and answered 204; a file with no length before the place stayed unlistened, so the
+// book never counted as finished. One after the place stays so: "listened up to" the last measured chapter is the end of
+// what is measured, not of the book.
+AudioBook[] Unmeasured(string title, params long?[] minutes)
+{
+    var parts = minutes.Select((m, n) =>
+    {
+        var x = Ab($"{Root}/Nghi Vo/{title}/0{n + 1} Part.mp3", m ?? 0, name: $"{title} {n + 1}");
+        x.Size = 93_100_001 + n + (title.Length * 1000);
+        x.RunTimeTicks = m is null ? null : x.RunTimeTicks;
+        return x;
+    }).ToArray();
+    folders.Add(new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Nghi Vo/{title}", Name = title });
+    allItems.AddRange(parts);
+    index.Invalidate();
+    return parts;
+}
+
+var noLength = Unmeasured("The Chosen", null, null);
+var noLengthBook = index.FindByAnyId(noLength[0].Id)!;
+store.Set(user.Id, noLength[1].Id, Min(7), false, noLengthBook.KeyAt(1));
+var noLengthSet = controller.SetPosition(noLengthBook.Id, new PositionRequest { BookPositionTicks = Min(30) });
+Check("\"listened up to\" in a book with no file measured: refused with a reason, the place kept",
+    noLengthSet is Microsoft.AspNetCore.Mvc.ConflictObjectResult { Value: string } && store.Get(user.Id, noLength[1].Id)?.P == Min(7), $"{noLengthSet} {store.Get(user.Id, noLength[1].Id)?.P}");
+var firstUnmeasured = Unmeasured("Siren Queen", null, 100);
+var firstUnmeasuredBook = index.FindByAnyId(firstUnmeasured[0].Id)!;
+svc.SetPosition(firstUnmeasuredBook, user, Min(50));
+Check("\"listened up to\" past a file that isn't measured: that file is listened, the place in the next one",
+    store.Get(user.Id, firstUnmeasured[0].Id) is { F: true } && ResumeOf(firstUnmeasuredBook) is { FileIndex: 1, PositionTicks: var pastUnmeasured } && pastUnmeasured == Min(50),
+    $"{store.Get(user.Id, firstUnmeasured[0].Id)?.F} {ResumeOf(firstUnmeasuredBook).FileIndex} {ResumeOf(firstUnmeasuredBook).PositionTicks / Min(1)}");
+var lastUnmeasured = Unmeasured("City in Glass", 100, null, null);
+var lastUnmeasuredBook = index.FindByAnyId(lastUnmeasured[0].Id)!;
+svc.SetPosition(lastUnmeasuredBook, user, Min(100));
+Check("\"listened up to\" the end of the last measured file: the ones after it aren't listened, and the book goes on in the next",
+    ResumeOf(lastUnmeasuredBook) is { IsFinished: false, FileIndex: 1, PositionTicks: 0 } && store.Get(user.Id, lastUnmeasured[0].Id) is { F: true } && store.Get(user.Id, lastUnmeasured[1].Id) is null,
+    $"{ResumeOf(lastUnmeasuredBook).IsFinished} {ResumeOf(lastUnmeasuredBook).FileIndex}");
+svc.ResetProgress(lastUnmeasuredBook, user);
+svc.SetPosition(lastUnmeasuredBook, user, 0);
+Check("\"listened up to\" the start of a book: nothing listened", !ResumeOf(lastUnmeasuredBook).IsStarted && store.Get(user.Id, lastUnmeasured[1].Id) is null);
+
+// A bookmark past its file's end. Found, it was kept there, and playing from it asked for a place the file doesn't have.
+controller.AddBookmark(lastUnmeasuredBook.Id, new BookmarkRequest { FileIndex = 0, PositionTicks = Min(600), Note = new string('a', 499) + "😀" });
+controller.AddBookmark(lastUnmeasuredBook.Id, new BookmarkRequest { FileIndex = 1, PositionTicks = Min(5) });
+var cappedMarks = store.GetBookmarks(user.Id, lastUnmeasuredBook.Id);
+Check("bookmark past its file's end: at the end; in a file not measured, as asked",
+    cappedMarks.Select(b => (b.FileIndex, b.PositionTicks)).Order().SequenceEqual(new[] { (0, Min(100)), (1, Min(5)) }), string.Join(",", cappedMarks.Select(b => (b.FileIndex, b.PositionTicks / Min(1)))));
+// Text cut to a length: a character past U+FFFF at the cut goes whole. Found, half of it stayed, which isn't text.
+Check("bookmark note: cut without splitting a character", cappedMarks.Any(b => b.Note == new string('a', 499)), string.Join(",", cappedMarks.Select(b => b.Note.Length)));
+Check("chapter title: cut without splitting a character",
+    svc.EditChapters(edBook, new[] { Ce(0, 0, new string('b', 199) + "😀") }) is null && svc.GetChapters(edBook, out _)[0].Title == new string('b', 199), svc.GetChapters(edBook, out _)[0].Title.Length.ToString());
+
+// An edit that empties the title: the plugin shows the folder's again, and so does Jellyfin. Found, Jellyfin's own pages
+// went on showing the edited one.
+var emptiedFile = Ab($"{Root}/Nghi Vo/Sleep/sleep.m4b", 60, mixed: false, name: "Sleep"); emptiedFile.Size = 93_200_001;
+allItems.Add(emptiedFile);
+index.Invalidate();
+await svc.EditAsync(index.FindByAnyId(emptiedFile.Id)!, new EditRequest { Title = "Don't Sleep", Author = "Nghi Vo" }, default);
+index.Invalidate();
+var emptiedEdited = (emptiedFile.Name, index.FindByAnyId(emptiedFile.Id)!.Title);
+await svc.EditAsync(index.FindByAnyId(emptiedFile.Id)!, new EditRequest { Title = "", Author = "Nghi Vo" }, default);
+index.Invalidate();
+Check("edit that empties the title: the folder's again, in Jellyfin too",
+    emptiedEdited == ("Don't Sleep", "Don't Sleep") && (emptiedFile.Name, index.FindByAnyId(emptiedFile.Id)!.Title) == ("Sleep", "Sleep"),
+    $"{emptiedEdited} {emptiedFile.Name} {index.FindByAnyId(emptiedFile.Id)!.Title}");
+// An edit whose request ended while it waited for another write. Found, it was saved all the same.
+var endedSaves = SavesOf(emptiedFile.Id);
+var endedKey = index.FindByAnyId(emptiedFile.Id)!.Key;
+string endedEdit;
+using (var ended = new CancellationTokenSource())
+{
+    var otherHeld = HoldPeople(cutFile.Id);
+    var otherWrite = svc.EditAsync(index.FindByAnyId(cutFile.Id)!, new EditRequest { Title = "Dawn", Author = "Octavia E. Butler" }, default);
+    await otherHeld.Reached.Task;
+    var waitingEdit = svc.EditAsync(index.FindByAnyId(emptiedFile.Id)!, new EditRequest { Title = "Too Late", Author = "Nghi Vo" }, ended.Token);
+    endedEdit = waitingEdit.IsCompleted ? "didn't wait, " : string.Empty;
+    ended.Cancel();
+    otherHeld.Gate.SetResult();
+    await otherWrite;
+    try
+    {
+        await waitingEdit;
+        endedEdit += "ran";
+    }
+    catch (OperationCanceledException)
+    {
+        endedEdit += "stopped";
+    }
+}
+
+Check("edit whose request ended as it waited for another write: nothing saved, nor recorded", endedEdit == "stopped" && SavesOf(emptiedFile.Id) == endedSaves && overrides.Get(endedKey) is { Title: null },
+    $"{endedEdit} {SavesOf(emptiedFile.Id) - endedSaves}");
+
+// A cover from an address that gives no image, or doesn't answer in time: refused with a reason the page shows. Found,
+// the exception went on to Jellyfin, which answers 500 with no reason.
+Task<string> FromUrl(string url) => Asked(() => abandonEdits.ImageFromUrl(cutBook.Id, new ImageUrlRequest { Url = url }, default),
+    r => r is Microsoft.AspNetCore.Mvc.BadRequestObjectResult { Value: string why } ? why : "no reason");
+var hugeWhy = await FromUrl($"https://{ImageHosts.Huge}/c.jpg");
+imageHosts.Hanging = "slow.example.org";
+var slowWhy = await FromUrl("https://slow.example.org/c.jpg");
+imageHosts.Hanging = null;
+Check("cover from an address that can't be read, or doesn't answer in time: 400 with the reason",
+    hugeWhy.StartsWith("No image could be read from that address: ", StringComparison.Ordinal) && slowWhy == "That address didn't answer in time", $"{hugeWhy} | {slowWhy}");
+
+// A play the device fails: what the page shows doesn't carry the exception's own words, which any user would see.
+sessionList.Add(diagSession);
+var failedPlay = ((await diagPlayback.Play(cutBook.Id, null, null, sessionId: "s-diag")).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
+Check("a play the device fails: the page is told where the reason is, not the exception's words", failedPlay is { Sent: false, Error: "the server log says why." }, failedPlay?.Error);
+// Control takes a command by its name. Found, a number, or two names joined by a comma, passed too.
+var controls = new List<string>();
+foreach (var command in new[] { "3", "99", "Stop,Pause", " Stop", "nothing", "stop" })
+{
+    try
+    {
+        controls.Add(await diagPlayback.Control(new ControlRequest { Command = command }, default) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult ? "refused" : "taken");
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        controls.Add("taken"); // sent, to the session that fails
+    }
+}
+
+Check("control: a command by its name alone", controls.SequenceEqual(new[] { "refused", "refused", "refused", "refused", "refused", "taken" }), string.Join(",", controls));
+sessionList.Remove(diagSession);
+// Diagnostics: a client names its device itself, so one with a new name each time wrote to the log without end.
+int DiagnosticsFrom(string device)
+{
+    diagPlayback.ControllerContext.HttpContext.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[]
+    {
+        new System.Security.Claims.Claim("Jellyfin-UserId", user.Id.ToString("N")), new System.Security.Claims.Claim("Jellyfin-DeviceId", device)
+    }, "test"));
+    return Code(diagPlayback.Diagnostics(new DiagnosticsRequest { Reason = "r" }));
+}
+
+var diagAnswers = Enumerable.Range(1, 12).Select(n => DiagnosticsFrom("named-" + n)).ToList();
+Check("diagnostics: a user's reports under ever new device names stop at ten a minute", diagAnswers[0] == 204 && diagAnswers[^1] == 429, string.Join(",", diagAnswers));
+
+// The Recently Added exclusions' record, when saving it fails: the plugin holds it all the same, so it looked saved, and
+// no later pass wrote it: after a restart those exclusions counted as the user's own, and uninstalling left them.
+var unsavedExcludes = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var unsavedUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { user },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = unsavedExcludes },
+    "UpdateConfigurationAsync" => Record(() => unsavedExcludes = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var unsavedExclusions = new LibraryIntegration(unsavedUsers, index, NullLogger<LibraryIntegration>.Instance);
+var unsavedSettings = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { HideNativeRecentlyAdded = true };
+var recordSaves = new List<string>();
+async Task<string> Exclude(bool diskFull)
+{
+    try
+    {
+        await unsavedExclusions.ApplyAsync(() => unsavedSettings, record =>
+        {
+            unsavedSettings.ExcludedForUsers = record; // as Plugin.SaveExcludedForUsers: held, then written
+            recordSaves.Add(diskFull ? "failed" : "saved");
+            if (diskFull)
+            {
+                throw new IOException("No space left on device");
+            }
+        }, removeAll: false);
+        return "ran";
+    }
+    catch (IOException)
+    {
+        return "threw";
+    }
+}
+
+var excluded = (await Exclude(diskFull: true), await Exclude(diskFull: false), await Exclude(diskFull: false));
+await unsavedExclusions.StopAsync(default);
+Check("Recently Added: a record that couldn't be saved is saved by the next pass, once",
+    excluded == ("threw", "ran", "ran") && recordSaves.SequenceEqual(new[] { "failed", "saved" }) && unsavedSettings.ExcludedForUsers is [{ LibraryIds: [var excludedLib] }] && excludedLib == libId,
+    $"{excluded} {string.Join(",", recordSaves)}");
+// A start given up while it waits to run its pass runs none. Found, the pass ran at once, on a server shutting down.
+var givenUpPasses = 0;
+var givenUpUsers = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? Passed() : Common(m, a));
+User[] Passed() { Interlocked.Increment(ref givenUpPasses); return Array.Empty<User>(); }
+var givenUp = new LibraryIntegration(givenUpUsers, index, NullLogger<LibraryIntegration>.Instance);
+await givenUp.StartAsync(new CancellationToken(true));
+var givenUpRan = Soon(() => Volatile.Read(ref givenUpPasses) > 0, 500);
+await givenUp.StopAsync(default);
+Check("Recently Added: a start given up runs no pass", !givenUpRan);
+// Nor one stopped during that wait (a Restart in the server's first 20 s): the next server in the process runs its own.
+var startDelay = LibraryIntegration.StartDelay;
+LibraryIntegration.StartDelay = TimeSpan.FromMilliseconds(200);
+var stoppedEarly = new LibraryIntegration(givenUpUsers, index, NullLogger<LibraryIntegration>.Instance);
+await stoppedEarly.StartAsync(default);
+await stoppedEarly.StopAsync(default);
+var stoppedRan = Soon(() => Volatile.Read(ref givenUpPasses) > 0, 500);
+var startedOn = new LibraryIntegration(givenUpUsers, index, NullLogger<LibraryIntegration>.Instance);
+await startedOn.StartAsync(default);
+var startedRan = Soon(() => Volatile.Read(ref givenUpPasses) > 0);
+await startedOn.StopAsync(default);
+LibraryIntegration.StartDelay = startDelay;
+Check("Recently Added: a start stopped during its wait runs no pass; one left to run does", !stoppedRan && startedRan, $"{stoppedRan} {startedRan}");
+
+// The listening log after a rename or a convert: what is only in memory follows the book. Found, a Mark played just
+// before it couldn't be taken back after it, and a part of a second was lost.
+var movedLog = new ListeningLog(PathsAt(DataDirWith()), NullLogger<ListeningLog>.Instance);
+var (movedFrom, movedTo, movedAt) = (Guid.NewGuid(), Guid.NewGuid(), DateTime.UtcNow.AddMinutes(-5));
+movedLog.Finish(user.Id, movedFrom, DateTime.UtcNow, undoable: true);
+movedLog.MoveBook(movedFrom, movedTo);
+var undoneAfterMove = movedLog.UndoFinish(user.Id, movedTo, TimeSpan.FromMinutes(10));
+var (partFrom, partTo) = (Guid.NewGuid(), Guid.NewGuid());
+movedLog.Add(user.Id, partFrom, movedAt, movedAt.AddSeconds(0.6));
+movedLog.MoveBook(partFrom, partTo);
+movedLog.Add(user.Id, partTo, movedAt.AddSeconds(0.6), movedAt.AddSeconds(1.2));
+var partSeconds = movedLog.Snapshot(user.Id).Hours.Values.Sum(h => h.GetValueOrDefault(partTo));
+Check("log: a Mark played just before a rename can still be taken back after it", undoneAfterMove && movedLog.TimesFinished(user.Id, movedTo) == 0, $"{undoneAfterMove} {movedLog.TimesFinished(user.Id, movedTo)}");
+Check("log: the part of a second heard before a rename counts after it", partSeconds == 1, partSeconds.ToString());
+movedLog.Dispose();
+
+// New books processed: the log names those that were. Found, it named one whose processing failed among them.
+var namedLines = new List<string>();
+var namedState = new ScanState(PathsAt(DataDirWith()), NullLogger<ScanState>.Instance);
+var namedChapters = Fake<IChapterManager>.Create((m, a) => m.Name == "GetChapters" && (Guid)a![0]! == emptiedFile.Id ? throw new OperationCanceledException("a file that fails") : Common(m, a) ?? Array.Empty<ChapterInfo>());
+var namedWatcher = new NewBookWatcher(library, index, new BookProcessor(MetaWith(new NotFoundHandler()), overrides, namedChapters, namedState, NullLogger<BookProcessor>.Instance), new Lines<NewBookWatcher>(namedLines));
+await namedWatcher.StartAsync(default);
+Raise("ItemAdded", new ItemChangeEventArgs { Item = emptiedFile });
+Raise("ItemAdded", new ItemChangeEventArgs { Item = copyFiles[2] });
+var namedCount = await namedWatcher.FlushAsync();
+await namedWatcher.StopAsync(default);
+Release(namedWatcher, namedState);
+var namedLine = namedLines.SingleOrDefault(l => l.Contains("processed", StringComparison.Ordinal) && l.StartsWith("Information", StringComparison.Ordinal));
+Check("new books: the log names the ones processed, not one that failed", namedCount == 1 && namedLine?.EndsWith(": Tiger", StringComparison.Ordinal) == true,
+    $"{namedCount} {string.Join(" | ", namedLines)}");
+
+// The daily check for new books in series, cut off at its second series (a Restart): the first's is kept. Found, nothing
+// was saved until every series was looked at, so the first look was made again and what came out meanwhile never showed.
+foreach (var (copy, asin) in new[] { (copyFiles[0], "B0CHILLS01"), (hp[1], "B0CSAGA002") })
+{
+    copy.SetProviderId(ProviderKeys.Audible, asin);
+}
+
+index.Invalidate();
+var cutNewsDir = DataDirWith();
+using (var cutNews = new CancellationTokenSource())
+{
+    var cutSeries = new HashSet<string>();
+    var cutAudible = new AnswerHandler(u =>
+    {
+        // Each series is asked for by its own book, whatever order they come in: the second one asked for cuts it off.
+        if (u.AbsolutePath.Split('/')[^1] is var asked && asked.StartsWith("B0C", StringComparison.Ordinal) && !asked.EndsWith("SERIES", StringComparison.Ordinal) && cutSeries.Add(asked) && cutSeries.Count == 2)
+        {
+            cutNews.Cancel();
+            throw new OperationCanceledException(cutNews.Token);
+        }
+
+        var name = asked == "B0CTIME001" ? "Children of Time" : asked == "B0CHILLS01" ? "Singing Hills" : "Saga";
+        return (System.Net.HttpStatusCode.OK, asked == "products" ? "{\"products\":[" + Product("B0CTIME001", "Book One", "2016-06-02") + "]}"
+            : asked.EndsWith("SERIES", StringComparison.Ordinal) ? "{\"product\":{\"relationships\":[" + Child("B0CTIME001", "1", "BK_A", 1) + "]}}"
+            : $$$"""{"product":{"asin":"{{{asked}}}","series":[{"asin":"B0CXSERIES","sequence":"1","title":"{{{name}}}"}]}}""");
+    });
+    ResponseCache.Clear();
+    var cutLookup = new SeriesLookup(new AudibleSource(Http(cutAudible), NullLogger<AudibleSource>.Instance), svc, NullLogger<SeriesLookup>.Instance);
+    var cutCheck = new NewInSeries(cutLookup, svc, everyone, PathsAt(cutNewsDir), NullLogger<NewInSeries>.Instance);
+    var cutEnd = await Asked(() => cutCheck.CheckAsync(cutNews.Token), _ => "ran");
+    var cutFileJson = DataFile(cutNewsDir, "new-in-series.json");
+    Check("new in series: cut off at the second series, the first is kept", cutEnd is "threw OperationCanceledException" or "threw TaskCanceledException" && File.Exists(cutFileJson) && File.ReadAllText(cutFileJson).Contains("\"Released\":[\"1\"]", StringComparison.Ordinal),
+        $"{cutEnd} {string.Join(",", cutSeries)} {(File.Exists(cutFileJson) ? File.ReadAllText(cutFileJson) : "no file")}");
+    Release(cutCheck);
+}
+
+hp[1].ProviderIds.Remove(ProviderKeys.Audible);
+ResponseCache.Clear();
+
+// The originals kept aside, when they can't all be listed (here a path too long to open; in a library, a folder Jellyfin
+// may not read). Found, the book's page and the Tools list failed with it.
+var deepDir = Directory.CreateTempSubdirectory("dogear-originals").FullName;
+var deepKept = Directory.CreateDirectory(Path.Combine(deepDir, M4bCombiner.OriginalsFolder)).FullName;
+File.WriteAllBytes(Path.Combine(deepKept, "one.mp3"), new byte[10]);
+var deepLevel = Directory.CreateDirectory(Path.Combine(deepKept, new string('d', 200))).FullName;
+File.CreateSymbolicLink(Path.Combine(deepLevel, "up"), deepKept); // each time round, 204 characters more
+var deepBook = BookOf(deepDir, new[] { Path.Combine(deepDir, "Deep.m4b") });
+var deepFound = await Asked(() => Task.FromResult(M4bCombiner.Originals(deepBook)), o => o.Files > 0 ? "kept" : "none");
+File.Delete(Path.Combine(deepLevel, "up"));
+Check("originals that can't all be listed: they still count as kept", deepFound == "kept" && M4bCombiner.Originals(deepBook) == (1, 10), deepFound);
+Directory.Delete(deepDir, true);
+
+foreach (var made in copyFiles.Concat(noLength).Concat(firstUnmeasured).Concat(lastUnmeasured).Append(emptiedFile))
+{
+    allItems.Remove(made);
+}
+
+folders.RemoveAll(f => f.Path.StartsWith($"{Root}/Nghi Vo/", StringComparison.Ordinal));
+index.Invalidate();
+
 // ---------- two copies of the plugin in one server (TwoCopies.cs)
 // ---------- stored data: a file that is there but can't be read is never written over, and is read again (R4)
 // The intervals, hooks and opener are reached by name: on a version without them nothing is set, and the checks fail on
@@ -6238,7 +6538,7 @@ var endUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 var endIntegration = new LibraryIntegration(endUsers, index, NullLogger<LibraryIntegration>.Instance);
 var endHeld = Holding("progress.json");
 using var endStarting = new CancellationTokenSource();
-endStarting.Cancel(); // its start's pass comes at once, held
+endStarting.Cancel(); // no pass of its start's own: the hold's end runs one
 await endIntegration.StartAsync(endStarting.Token);
 var chapterReadsAtHold = chapterReads; // a one-file book added is processed for its chapters
 allItems.Add(endItem);

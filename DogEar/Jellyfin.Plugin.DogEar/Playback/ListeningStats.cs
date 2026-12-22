@@ -101,7 +101,7 @@ public static class ListeningStats
             return zone;
         }
 
-        if (offsetMinutes is int m && Math.Abs(m) <= 14 * 60)
+        if (offsetMinutes is int m and >= -14 * 60 and <= 14 * 60)
         {
             var name = "UTC" + (m < 0 ? "-" : "+") + TimeSpan.FromMinutes(Math.Abs(m)).ToString(@"hh\:mm", CultureInfo.InvariantCulture);
             return TimeZoneInfo.CreateCustomTimeZone(name, TimeSpan.FromMinutes(m), name, name);

@@ -17,7 +17,7 @@ public static class LogText
             return null;
         }
 
-        var s = text.Length > max ? text[..max] : text;
+        var s = Library.TextCut.Chars(text, max);
         return string.Create(s.Length, s, static (span, source) =>
         {
             for (var i = 0; i < source.Length; i++)

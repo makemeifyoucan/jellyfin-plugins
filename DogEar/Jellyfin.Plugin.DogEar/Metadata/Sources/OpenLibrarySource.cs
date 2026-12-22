@@ -37,9 +37,9 @@ public sealed class OpenLibrarySource : SourceBase
     /// </summary>
     public override async Task<BookCandidate?> GetAsync(string id, CancellationToken ct)
     {
-        var searchTask = IndexedAsync(id, ct);
+        var indexing = IndexedAsync(id, ct);
         using var doc = await GetJsonAsync($"https://openlibrary.org/works/{Q(id)}.json", ct).ConfigureAwait(false);
-        using var search = await searchTask.ConfigureAwait(false);
+        var indexed = await indexing.ConfigureAwait(false);
         if (doc is null)
         {
             return null;
@@ -65,16 +65,16 @@ public sealed class OpenLibrarySource : SourceBase
             CoverUrl = CoverUrl(cover)
         };
 
-        var indexed = search?.RootElement.Arr("docs").Select(FromSearch).FirstOrDefault(c => c?.Id == id);
         return indexed is null ? work : work.FillFrom(indexed);
     }
 
     // The work in the search index. Not answering costs the match only what the record itself lacks.
-    private async Task<JsonDocument?> IndexedAsync(string id, CancellationToken ct)
+    private async Task<BookCandidate?> IndexedAsync(string id, CancellationToken ct)
     {
         try
         {
-            return await GetJsonAsync($"https://openlibrary.org/search.json?limit=1&fields={Fields}&q=key:" + Q($"\"/works/{id}\""), ct).ConfigureAwait(false);
+            using var search = await GetJsonAsync($"https://openlibrary.org/search.json?limit=1&fields={Fields}&q=key:" + Q($"\"/works/{id}\""), ct).ConfigureAwait(false);
+            return search?.RootElement.Arr("docs").Select(FromSearch).FirstOrDefault(c => c?.Id == id);
         }
         catch (SourceUnavailableException ex)
         {

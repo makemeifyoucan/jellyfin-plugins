@@ -257,6 +257,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.27.0.0",
+        "changelog": "three new fixes, each with its own switch, on by default. Phones, computers and the Android app: Back to Home, or to a page from a few steps ago, goes back to where you were instead of the top, once the page has loaded, unless you touch, click or scroll first; it needs a recent browser (Chrome or Android System WebView 102, Firefox 147, Safari 26.2) and leaves TVs alone (jellyfin-android #2157). Every device: with Repeat on, playing the album or list already queued again, from one of its tracks, keeps Repeat on, where Jellyfin turned it off (jellyfin-web #6908, #8595). Dashboard: OK pressed in Manage library before the library's settings have loaded no longer saves an empty form over them (the metadata language and country, the refresh interval and more were lost); it does nothing, with a note beside it saying to press OK again once the settings show (jellyfin-web #8955); this fix isn't checked after Jellyfin upgrades, the other two are. The checks after upgrades are stricter: a device's report that Jellyfin now handles an ended access schedule by itself is refused, since only the server can tell, and the display language fix no longer counts other plugins' requests as Jellyfin's own. The script devices get is about 43 KB with Brotli; the plugin has 52 fixes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.27.0.0/webclientfixes_0.27.0.0.zip",
+        "checksum": "94ea5adfd1b42812da116d1051c841fa",
+        "timestamp": "2026-12-22T08:29:38Z"
+      },
+      {
         "version": "0.26.1.0",
         "changelog": "nothing changes on devices: the script they get is the same, byte for byte, about 40 KB with Brotli; the plugin has 49 fixes. The plugin's build now takes the comments out of the script, by the rule the build already checked it with, where the server did it as it started.",
         "targetAbi": "12.0.0.0",
