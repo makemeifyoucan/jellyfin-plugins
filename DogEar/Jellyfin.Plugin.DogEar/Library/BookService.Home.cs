@@ -71,8 +71,7 @@ public sealed partial class BookService
                     continue; // already on the shelf via its in-progress book, or the series hasn't been started
                 }
 
-                var lastFinished = ordered.FindLastIndex(x => x.Resume.IsFinished);
-                var next = ordered.Skip(lastFinished + 1).FirstOrDefault(x => !x.Resume.IsStarted);
+                var next = Book.NextInSeries(ordered, ordered.FindLastIndex(x => x.Resume.IsFinished), x => x.Book, x => x.Resume.IsFinished);
                 if (next.Book is null)
                 {
                     continue;

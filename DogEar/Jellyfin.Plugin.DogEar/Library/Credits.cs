@@ -18,7 +18,9 @@ public static class Credits
 
     private static readonly Regex Default = new(DefaultPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private static (string Source, Regex Regex) _cache = (DefaultPattern, Default);
+    // One object, swapped whole: requests read it while a changed setting replaces it, and a pair of fields could be read
+    // with one's text and the other's pattern.
+    private static volatile Compiled _cache = new(DefaultPattern, Default);
 
     public static Regex Pattern
     {
@@ -46,7 +48,7 @@ public static class Credits
                 regex = Default;
             }
 
-            _cache = (source, regex);
+            _cache = new Compiled(source, regex);
             return regex;
         }
     }
@@ -129,4 +131,6 @@ public static class Credits
 
         return first;
     }
+
+    private sealed record Compiled(string Source, Regex Regex);
 }

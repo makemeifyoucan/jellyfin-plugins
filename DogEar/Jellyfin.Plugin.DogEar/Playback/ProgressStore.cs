@@ -147,12 +147,8 @@ public sealed class ProgressStore : IDisposable
     /// <summary>Adds a bookmark; null when the book already has <see cref="MaxBookmarksPerBook"/> of this user's.</summary>
     public Bookmark? AddBookmark(Guid userId, Guid bookId, int fileIndex, long positionTicks, string? note, Library.FileKey? key = null)
     {
-        var bm = new Bookmark { FileIndex = fileIndex, PositionTicks = Math.Max(0, positionTicks), Note = (note ?? string.Empty).Trim() };
+        var bm = new Bookmark { FileIndex = fileIndex, PositionTicks = Math.Max(0, positionTicks), Note = Library.TextCut.Chars((note ?? string.Empty).Trim(), 500) };
         bm.Follow(key);
-        if (bm.Note.Length > 500)
-        {
-            bm.Note = bm.Note[..500];
-        }
 
         lock (_lock)
         {

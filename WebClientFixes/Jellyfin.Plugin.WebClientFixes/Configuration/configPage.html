@@ -715,6 +715,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="back-place">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixBackPlace"><span>Back returns to the top of the page</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Going back from an item to Home, or to a page from a few steps ago, puts you at the top instead of where you were.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Phones, computers and the Android app, not TVs. Jellyfin builds Home again each time you come back to it, and keeps only the last three of its older pages; a page it builds again starts empty, at the top. The fix remembers how far down you were and scrolls back there once the page has loaded, unless you touch, click or scroll first. It needs a recent browser (Chrome or Android System WebView 102, Firefox 147, Safari 26.2). Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2157" target="_blank" rel="noopener">jellyfin-android #2157</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="random-sort">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">

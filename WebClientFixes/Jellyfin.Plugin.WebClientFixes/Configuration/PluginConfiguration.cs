@@ -57,6 +57,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a library opens straight in its saved sort and filters, which jellyfin-web 12.x shows for a moment in Name order with the default settings first (jellyfin-web #8489).</summary>
     public bool FixLibraryFlash { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether Back returns to the place a page was left at, where jellyfin-web 12.x goes to the top of Home and of every page it builds again (jellyfin-android #2157).</summary>
+    public bool FixBackPlace { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a library sorted by Random keeps its order until the sort is changed, which jellyfin-web 12.x reshuffles at every track change and on coming back to it (jellyfin-web #8892).</summary>
     public bool FixRandomSort { get; set; } = true;
 
