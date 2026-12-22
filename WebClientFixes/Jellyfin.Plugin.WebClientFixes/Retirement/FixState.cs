@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.WebClientFixes.Retirement;
 
@@ -47,6 +48,20 @@ public sealed class FixState
     /// <summary>Gets or sets the last clean pass counted per device (a hash of its id): one device counts once an hour at most.</summary>
     public Dictionary<string, DateTime> LastCleanByDevice { get; set; } = new();
 
+    /// <summary>Gets or sets a value indicating whether an administrator's device, or the server itself, said during the current check that Jellyfin handled the bug.</summary>
+    public bool Trusted { get; set; }
+
+    /// <summary>Gets or sets the other users whose devices said so during the current check (hashes of their ids; no more are added once <see cref="Agreed"/>).</summary>
+    public HashSet<string> Users { get; set; } = new();
+
+    /// <summary>Gets a value indicating whether enough people say Jellyfin handled the bug: an administrator, or two users.</summary>
+    [JsonIgnore]
+    public bool Agreed => Trusted || Users.Count >= FixRetirement.UsersNeeded;
+
+    /// <summary>Gets a value indicating whether someone's device said Jellyfin handled the bug, and an administrator's or a second user's must still agree.</summary>
+    [JsonIgnore]
+    public bool NeedsAgreement => Users.Count > 0 && !Agreed;
+
     /// <summary>Gets or sets why the fix is in its mode, in words for the settings page and log.</summary>
     public string? Reason { get; set; }
 
@@ -61,6 +76,8 @@ public sealed class FixState
         Clean = Clean,
         CleanDays = new List<string>(CleanDays),
         LastCleanByDevice = new Dictionary<string, DateTime>(LastCleanByDevice),
+        Trusted = Trusted,
+        Users = new HashSet<string>(Users),
         Reason = Reason
     };
 }
