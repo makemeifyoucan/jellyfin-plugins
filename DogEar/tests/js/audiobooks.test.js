@@ -3620,8 +3620,8 @@ run(async () => {
         w.close();
     }
     {
-        // The library page drawn, then its refresh failing (a favourite changed): it says so, with no count (the count of
-        // the books it no longer showed stayed)
+        // The library page drawn, then its refresh failing (a favourite changed): its books and their count stay, and it
+        // says so (dogear-page-wiped-on-refresh-failure)
         const { w, doc } = await setup('#/home');
         await wait(900);
         doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
@@ -3632,8 +3632,8 @@ run(async () => {
         w.ApiClient.getJSON = url => (new URL(url).pathname === '/Audiobooks/Books' ? wait(300).then(REFUSED) : getJSON(url));
         doc.querySelector('.abp-shelf .abp-card [data-card-act="favorite"]').click(); // a refresh of the pages showing books
         await wait(1000);
-        check('the library page\'s refresh failing: it says so, no count', drawn === '2' && /Could not load audiobooks\./.test(b.querySelector('.abp-groups').textContent)
-            && count.classList.contains('hide'), { drawn, text: b.querySelector('.abp-groups').textContent, count: count.className });
+        check('the library page\'s refresh failing: its books and count stay, and it says so', drawn === '2' && b.querySelectorAll('.abp-card').length === 2
+            && !count.classList.contains('hide') && /Could not refresh audiobooks/.test(doc.querySelector('.abp-toasts').textContent), { drawn, text: b.querySelector('.abp-groups').textContent, count: count.className });
         w.close();
     }
     {
@@ -12973,6 +12973,39 @@ run(async () => {
         t.pm.setRepeatMode('RepeatNone');
         await waitFor(() => !!upNextShown(t.doc), 1000);
         check(`${mode}, the book's last seconds: no Up next; repeat off, it counts down`, !shown && !!upNextShown(t.doc), { shown, after: !!upNextShown(t.doc) });
+        t.w.close();
+    }
+
+    // ---------------- a page already drawn stays when its refresh fails (dogear-page-wiped-on-refresh-failure)
+    {
+        const t = await setup('#/home');
+        await wait(500);
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        const getJSON = t.w.ApiClient.getJSON, page = () => t.doc.querySelector('.abp-book').textContent;
+        t.w.ApiClient.getJSON = url => (/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) ? REFUSED() : getJSON(url));
+        t.doc.querySelector('.abp-book [data-act="played"]').click();
+        await wait(500);
+        check('a book page\'s refresh failing: the page stays, and it says so', /Chapter 2/.test(page()) && /Could not refresh this book/.test(toastsOf(t)), { page: page().slice(0, 60), toasts: toastsOf(t) });
+        t.w.ApiClient.getJSON = url => (/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) ? Promise.reject(Object.assign(new Error('404'), { status: 404 })) : getJSON(url));
+        t.doc.querySelector('.abp-book [data-act="played"]').click();
+        await wait(500);
+        check('...the book gone from the server: its page goes', /Could not load this book/.test(page()), page().slice(0, 60));
+        t.w.close();
+    }
+    {
+        const t = await setup('#/home');
+        await wait(500);
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(300);
+        const browser = t.doc.querySelector('.abp-browser'), getJSON = t.w.ApiClient.getJSON, cards = () => browser.querySelectorAll('.abp-card').length;
+        const before = cards();
+        t.w.ApiClient.getJSON = url => (new URL(url).pathname === '/Audiobooks/Books' ? REFUSED() : getJSON(url));
+        browser.querySelector('.abp-filter').value = 'mistborn'; // a search asks for the narrators
+        browser.querySelector('.abp-filter').dispatchEvent(new t.w.Event('input'));
+        await wait(500);
+        check('the library page\'s refresh failing: the match shows among its books, with the count, and it says so', before === 2 && cards() === 1
+            && !browser.querySelector('.abp-count').classList.contains('hide') && /Could not refresh audiobooks/.test(toastsOf(t)), { before, after: cards(), toasts: toastsOf(t) });
         t.w.close();
     }
 

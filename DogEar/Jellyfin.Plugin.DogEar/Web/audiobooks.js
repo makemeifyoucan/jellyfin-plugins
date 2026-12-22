@@ -4469,12 +4469,22 @@
             if (!s.closed) {
                 draw(s, data);
             }
-        }, function () {
+        }, function (err) {
             spinner(false);
-            if (!s.closed) {
+            if (!s.closed && !keptDrawn(s, err, what)) {
                 s.el.innerHTML = emptyHtml('Could not load ' + what + '.');
             }
         });
+    }
+
+    // A failed load of a page that has drawn (a refresh after a change, the narrators for a search) leaves what it shows,
+    // and says so. Not when the server says it is gone (a book deleted): the page goes.
+    function keptDrawn(s, err, what) {
+        if (!s.drawn || notFound(err)) {
+            return false;
+        }
+        toast('Could not refresh ' + what);
+        return true;
     }
 
     // A page's load, its answer settled unless a later one has drawn (an older one can answer last): each answer shows
@@ -6315,11 +6325,14 @@
             st.all = books;
             st.withPeople = st.withPeople || !!people;
             drawBrowser(s);
-        }, function () {
+        }, function (err) {
             if (s.closed) {
                 return;
             }
             st.withPeople = st.withPeople && !people; // the narrators, asked for again at the next draw
+            if (keptDrawn(s, err, 'audiobooks')) {
+                return;
+            }
             s.el.querySelector('.abp-count').classList.add('hide');
             s.el.querySelector('.abp-groups').innerHTML = emptyHtml('Could not load audiobooks.');
         });
