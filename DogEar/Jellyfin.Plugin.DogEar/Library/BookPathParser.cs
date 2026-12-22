@@ -36,33 +36,36 @@ public sealed class BookLocation
 /// </summary>
 public static partial class BookPathParser
 {
+    // Digits that are parsed are [0-9], never \d: .NET's \d takes any Unicode digit (full-width, Arabic-Indic), which
+    // int.Parse and decimal.Parse with InvariantCulture refuse, and one folder's name threw out the whole book index.
+
     // "Disc 1", "CD 02", "Disk1" sub-folders fold into the book above them.
     [GeneratedRegex(@"^(cd|dis[ck])[\s._-]*\d+\b.*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DiscFolderRegex();
 
     // "Book 3 - Title", "Vol. 2 - Title", "#4 - Title", "03 - Title", "3. Title", "1.5 - Title". A dot followed by digits
     // is part of a number, not a separator: "4.50 from Paddington" is not book 4.
-    [GeneratedRegex(@"^\s*(?:(?:book|bk|vol(?:ume)?|part|no)\.?\s*|#)?(?<idx>\d{1,3}(?:\.\d{1,2})?)\s*(?:(?:[-–—:_)]|\.(?!\s*\d))\s*|\s+-\s+)(?<rest>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*(?:(?:book|bk|vol(?:ume)?|part|no)\.?\s*|#)?(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)\s*(?:(?:[-–—:_)]|\.(?!\s*[0-9]))\s*|\s+-\s+)(?<rest>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LeadingIndexRegex();
 
     // "7 Harry Potter and the Deathly Hallows" - a bare number and a space. Only used inside a series folder. A half step
     // has one decimal ("1.5 Novella"): "4.50 from Paddington" is a title.
-    [GeneratedRegex(@"^\s*(?<idx>\d{1,3}(?:\.\d)?)\s+(?<rest>[^\d\s].*)$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*(?<idx>[0-9]{1,3}(?:\.[0-9])?)\s+(?<rest>[^0-9\s].*)$", RegexOptions.CultureInvariant)]
     private static partial Regex BareIndexRegex();
 
     // "Title - Book 3", "Title (Book 3)", "Title, Book 3"
-    [GeneratedRegex(@"^(?<rest>.+?)\s*(?:[-–—,]\s*|\(\s*|\[\s*)(?:book|bk|vol(?:ume)?|part|#)\.?\s*(?<idx>\d{1,3}(?:\.\d{1,2})?)\s*[)\]]?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?<rest>.+?)\s*(?:[-–—,]\s*|\(\s*|\[\s*)(?:book|bk|vol(?:ume)?|part|#)\.?\s*(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)\s*[)\]]?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex TrailingIndexRegex();
 
     // "(2004)" or "[2004]" anywhere, or a leading "2004 - "
-    [GeneratedRegex(@"[\(\[]\s*(?<year>(?:1[5-9]|20)\d{2})\s*[\)\]]", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"[\(\[]\s*(?<year>(?:1[5-9]|20)[0-9]{2})\s*[\)\]]", RegexOptions.CultureInvariant)]
     private static partial Regex BracketYearRegex();
 
-    [GeneratedRegex(@"^\s*(?<year>(?:1[5-9]|20)\d{2})\s*(?:[-–—_]|\.(?!\s*\d))\s*(?<rest>.+)$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*(?<year>(?:1[5-9]|20)[0-9]{2})\s*(?:[-–—_]|\.(?!\s*[0-9]))\s*(?<rest>.+)$", RegexOptions.CultureInvariant)]
     private static partial Regex LeadingYearRegex();
 
     // Tags that release groups like to append: "(Unabridged)", "[MP3]", "{128k}"
-    [GeneratedRegex(@"\s*[\(\[\{]\s*(unabridged|abridged|mp3|m4b|aac|audiobook|retail|\d{2,3}\s?k(bps)?)\s*[\)\]\}]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\s*[\(\[\{]\s*(unabridged|abridged|mp3|m4b|aac|audiobook|retail|[0-9]{2,3}\s?k(bps)?)\s*[\)\]\}]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NoiseTagRegex();
 
     [GeneratedRegex(@"\s{2,}", RegexOptions.CultureInvariant)]
