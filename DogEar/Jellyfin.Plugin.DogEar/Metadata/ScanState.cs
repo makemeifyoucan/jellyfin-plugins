@@ -114,6 +114,8 @@ public sealed class ScanState : IDisposable
         }
     }
 
+    public static bool SameChapters(IReadOnlyList<ChapterInfo> a, IReadOnlyList<ChapterInfo> b) => Signature(a) == Signature(b);
+
     private static string Signature(IReadOnlyList<ChapterInfo> chapters) =>
         string.Join('\n', chapters.Select(c => c.StartPositionTicks.ToString(CultureInfo.InvariantCulture) + " " + c.Name));
 

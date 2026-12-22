@@ -240,9 +240,17 @@ public sealed class BookProcessor
             parsed = ReadSidecar(file.Path, book.Files.Count == 1);
         }
 
-        if (!Replaceable(file))
+        var stored = _chapters.GetChapters(file.Id);
+        if (!Replaceable(file, stored))
         {
-            NoteEarlierImport(file, ToInfos(parsed, file));
+            // Imports are on record only since 0.10.0.0. Chapters that are the side-car's are taken for an import from
+            // before (the first scan after the update looks at each side-car), so that one corrected later is read. The
+            // file's own markers, when they equal its side-car, can't be told apart and are taken for one too.
+            if (ScanState.SameChapters(stored, ToInfos(parsed, file)))
+            {
+                _state.MarkChaptersImported(file.Id, stored);
+            }
+
             return;
         }
 
@@ -261,7 +269,7 @@ public sealed class BookProcessor
         // since the read: an editor's save landing during the side-car's or Audible's read isn't overwritten.
         lock (_overrides.ChapterSaves)
         {
-            if (EditedMarks(book)?.ContainsKey(fi) == true || !Replaceable(file))
+            if (EditedMarks(book)?.ContainsKey(fi) == true || !Replaceable(file, _chapters.GetChapters(file.Id)))
             {
                 return;
             }
@@ -282,25 +290,10 @@ public sealed class BookProcessor
             .ToList();
     }
 
-    // DogEar records what it imports only since 0.10.0.0. Chapters that are the side-car's own, to the name, are taken for
-    // an import from before, so that a side-car corrected later replaces them. The first scan after an update looks at
-    // each file with a side-car (SidecarTimes), before it is corrected. A file whose own markers equal its side-car is
-    // taken for one too: they can't be told apart, and who corrects that side-car wants it read.
-    private void NoteEarlierImport(BaseItem file, List<ChapterInfo> sidecar)
-    {
-        if (sidecar.Count > 1 && _chapters.GetChapters(file.Id).Select(c => (c.StartPositionTicks, c.Name)).SequenceEqual(sidecar.Select(c => (c.StartPositionTicks, c.Name))))
-        {
-            _state.MarkChaptersImported(file.Id, sidecar);
-        }
-    }
-
     // Whether the file's chapters in Jellyfin may be replaced by imported ones: none of its own (embedded chapters win),
     // or those DogEar imported itself, which give way to a side-car corrected since.
-    private bool Replaceable(BaseItem file)
-    {
-        var stored = _chapters.GetChapters(file.Id);
-        return stored.Count < 2 || _state.ChaptersImported(file.Id, stored);
-    }
+    private bool Replaceable(BaseItem file, IReadOnlyList<ChapterInfo> stored) =>
+        stored.Count < 2 || _state.ChaptersImported(file.Id, stored);
 
     private static string ChapterStamp(BaseItem file, long folderTicks, string? asin) =>
         string.Join(':', folderTicks, file.DateModified.Ticks, file.RunTimeTicks ?? 0, asin ?? string.Empty, Plugin.Config.ReadSidecarChapters, Plugin.Config.UseAudibleChapters);
