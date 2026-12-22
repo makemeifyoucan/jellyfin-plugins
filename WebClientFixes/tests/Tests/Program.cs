@@ -541,10 +541,11 @@ Check("retire: an unreadable file: every fix as its switch says, and a warning",
 var apiRetirement = Retirement("api", logger: NullLogger.Instance);
 apiRetirement.OnStartup(new Version(12, 4, 0), conf);
 apiRetirement.OnStartup(new Version(12, 5, 0), conf);
-FixesController Controller(FixLog l, FixRetirement? retirement = null)
+// A request as Jellyfin's sign-in claims describe it (CustomAuthenticationHandler.cs 59-71 at v12.4).
+FixesController Controller(FixLog l, FixRetirement? retirement = null, string user = "listener", bool admin = false, string deviceId = "test-device-id")
 {
     var ctx = new DefaultHttpContext();
-    ctx.User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "listener"), new Claim("Jellyfin-Device", "Test Phone"), new Claim("Jellyfin-DeviceId", "test-device-id"), new Claim("Jellyfin-Client", "Jellyfin Android") }, "test"));
+    ctx.User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, user), new Claim(ClaimTypes.Role, admin ? "Administrator" : "User"), new Claim("Jellyfin-UserId", user), new Claim("Jellyfin-Device", "Test Phone"), new Claim("Jellyfin-DeviceId", deviceId), new Claim("Jellyfin-Client", "Jellyfin Android") }, "test"));
     return new FixesController(l, retirement ?? apiRetirement) { ControllerContext = new ControllerContext { HttpContext = ctx } };
 }
 
@@ -596,6 +597,89 @@ Check("0.17.1 api: an older script's results are taken", Controller(log2).Checke
 // parental-refusal: a user refused by their access schedule still reports (Jellyfin's policy for a sign-in without the schedule).
 Check("0.17 api: reports and checks are taken from a user outside their access schedule", new[] { nameof(FixesController.Applied), nameof(FixesController.AppliedAll), nameof(FixesController.Checked) }.All(m => typeof(FixesController).GetMethod(m)!.GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Single().Policy == MediaBrowser.Common.Api.Policies.IgnoreParentalControl));
 Check("0.10 api: restore", Controller(log2).Restore("stale-player") is NoContentResult && S(apiRetirement, "stale-player").Mode == FixMode.Active && Controller(log2).Restore("nope") is BadRequestResult);
+// ---------------- who says Jellyfin fixed it
+// Any signed-in user can post a check, naming any device in the request's header, so what switches a fix off takes an
+// administrator's report or two users': Jellyfin sets both claims from the token's user. The bug counts from anyone.
+var saidNow = new DateTime(2027, 3, 1, 10, 0, 0, DateTimeKind.Utc);
+FixRetirement Said(string name)
+{
+    var x = Retirement("said-" + name, clock: () => saidNow, logger: NullLogger.Instance);
+    x.OnStartup(new Version(12, 5, 0), pconf);
+    x.OnStartup(new Version(12, 6, 0), pconf);
+    return x;
+}
+
+bool Says(FixRetirement x, string user, string fix, string result, string device = "phone", bool admin = false) =>
+    Controller(log2, x, user, admin, device).Checked(new CheckedReport { Fix = fix, Result = result }) is NoContentResult;
+// Five clean passes by one user on two days, naming a device each.
+void SaysClean(FixRetirement x, string user, bool admin = false)
+{
+    foreach (var d in new[] { "a", "b", "c", "d" })
+    {
+        Says(x, user, "wake-audio", "clean", d, admin);
+    }
+
+    saidNow = saidNow.AddDays(1);
+    Says(x, user, "wake-audio", "clean", "a", admin);
+}
+
+FixStatus Shown(FixRetirement x, string id) => ((IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2, x).Status().Result!).Value!).Single(f => f.Id == id);
+
+var look = Said("look");
+Check("said: one user's 'fixed' (taken, 204), again under another device's name: still checking", Says(look, "kid", "native-subtitles", "fixed") && Says(look, "kid", "native-subtitles", "fixed", "tablet") && S(look, "native-subtitles").Mode == FixMode.Checking, S(look, "native-subtitles").Mode.ToString());
+look = Retirement("said-look", clock: () => saidNow, logger: NullLogger.Instance);
+Says(look, "parent", "native-subtitles", "fixed");
+Check("said: ...a second user's, after a restart: retired", S(look, "native-subtitles").Mode == FixMode.Retired, S(look, "native-subtitles").Mode.ToString());
+var lookOld = Said("look-old");
+Says(lookOld, "kid", "native-subtitles", "jellyfin-own");
+Check("said: an older script's 'fixed' (jellyfin-own) from one user: still checking", S(lookOld, "native-subtitles").Mode == FixMode.Checking, S(lookOld, "native-subtitles").Mode.ToString());
+var lookAdmin = Said("look-admin");
+Says(lookAdmin, "admin", "native-subtitles", "fixed", admin: true);
+Check("said: an administrator's 'fixed': retired at once", S(lookAdmin, "native-subtitles").Mode == FixMode.Retired, S(lookAdmin, "native-subtitles").Mode.ToString());
+
+var kidOnly = Said("kid");
+SaysClean(kidOnly, "kid");
+Check("said: five clean passes on two days by one user naming four devices: still checking, all counted", S(kidOnly, "wake-audio") is { Mode: FixMode.Checking, Clean: 5 }, S(kidOnly, "wake-audio").Mode.ToString());
+Check("said: the status says it needs someone else, not where nothing was reported or an administrator did", Shown(kidOnly, "wake-audio").NeedsAgreement && !Shown(kidOnly, "stale-player").NeedsAgreement && !Shown(kidOnly, "native-subtitles").NeedsAgreement);
+Says(kidOnly, "kid", "native-subtitles", "fixed");
+Check("said: ...nor once one user's 'fixed' is in", Shown(kidOnly, "native-subtitles").NeedsAgreement);
+Check("said: the user's id isn't kept", !File.ReadAllText(Path.Combine(dir, "said-kid", "retirement.json")).Contains("kid", StringComparison.Ordinal));
+Says(kidOnly, "parent", "wake-audio", "clean", "tv");
+Check("said: ...and a second user's: watched", S(kidOnly, "wake-audio").Mode == FixMode.Watching, S(kidOnly, "wake-audio").Mode.ToString());
+var kidAndAdmin = Said("kid-admin");
+SaysClean(kidAndAdmin, "kid");
+Says(kidAndAdmin, "admin", "wake-audio", "clean", "tv", admin: true);
+Check("said: a check an administrator agreed with needs no one else", !Shown(kidAndAdmin, "wake-audio").NeedsAgreement);
+Check("said: ...or an administrator's: watched", S(kidAndAdmin, "wake-audio").Mode == FixMode.Watching, S(kidAndAdmin, "wake-audio").Mode.ToString());
+var adminOnly = Said("admin");
+SaysClean(adminOnly, "admin", admin: true);
+Check("said: an administrator's own five, on two days and more than one device: watched", S(adminOnly, "wake-audio").Mode == FixMode.Watching, S(adminOnly, "wake-audio").Mode.ToString());
+Check("said: the bug from one user brings a watched fix back", Says(adminOnly, "kid", "wake-audio", "bug") && S(adminOnly, "wake-audio").Mode == FixMode.Active);
+adminOnly.OnStartup(new Version(12, 7, 0), pconf);
+SaysClean(adminOnly, "kid");
+Check("said: an administrator's word is for its own check: the next upgrade's asks again", S(adminOnly, "wake-audio").Mode == FixMode.Checking, S(adminOnly, "wake-audio").Mode.ToString());
+
+
+var ranOut = Said("ran-out");
+SaysClean(ranOut, "kid");
+Says(ranOut, "kid", "native-subtitles", "fixed");
+saidNow += FixRetirement.CheckFor;
+ranOut.Expire();
+Check("said: a check one user alone reported in runs out with the fix on, saying what was missing", S(ranOut, "wake-audio") is { Mode: FixMode.Active, Users.Count: 0 } && S(ranOut, "wake-audio").Reason!.Contains("on 4 of 2 devices, without an administrator's report or a second user's)", StringComparison.Ordinal) && S(ranOut, "native-subtitles").Reason!.Contains("on a computer, without an administrator's report or a second user's)", StringComparison.Ordinal), S(ranOut, "wake-audio").Reason);
+Check("said: ...and one nobody reported in doesn't say that", S(ranOut, "stale-player") is { Mode: FixMode.Active } quiet && !quiet.Reason!.Contains("without", StringComparison.Ordinal), S(ranOut, "stale-player").Reason);
+
+// A check under way as the plugin updates: its file has no users (or, edited by hand, a null).
+foreach (var (name, users) in new[] { ("before", string.Empty), ("null", ", \"Users\": null") })
+{
+    Directory.CreateDirectory(Path.Combine(dir, "said-" + name));
+    File.WriteAllText(Path.Combine(dir, "said-" + name, "retirement.json"), "{\"LastJellyfinVersion\": \"12.6.0\", \"Fixes\": {\"wake-audio\": {\"Mode\": \"Checking\", \"Until\": \"2099-12-31T10:00:00Z\", \"Clean\": 4, \"CleanDays\": [\"2027-01-01\"], \"LastCleanByDevice\": {\"A\": \"2027-01-01T10:00:00Z\"}" + users + "}}}");
+    var before = Retirement("said-" + name, clock: () => saidNow, logger: NullLogger.Instance);
+    Says(before, "kid", "wake-audio", "clean");
+    var asked = S(before, "wake-audio").Mode;
+    Says(before, "admin", "wake-audio", "clean", "tv", admin: true);
+    Check($"said: a check begun before users were noted ({name}) keeps its count and asks for one", asked == FixMode.Checking && S(before, "wake-audio").Mode == FixMode.Watching, $"{asked} {S(before, "wake-audio").Mode}");
+}
+
 var sc = Controller(log2);
 sc.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&f=stale-player");
 var script = sc.GetScript() as FileContentResult;

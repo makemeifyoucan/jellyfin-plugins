@@ -98,14 +98,23 @@ starts on a newer Jellyfin version than last time, each fix that is switched on 
 
 | Mode | The fix | What devices do | Ends |
 |---|---|---|---|
-| **Checking** | still on | report when the situation behind the bug comes up and Jellyfin handles it by itself (a *clean pass*), or when the bug happens | **5 clean passes on 2 different days, from at least 2 devices**, with no bug: *Watching*. **The bug**: back *on* until the next upgrade. **Jellyfin fixed it**, where one look settles that (`fixed`, the subtitle fix's check): *Retired* at once. **30 days** without enough clean passes: back *on*, checks end |
+| **Checking** | still on | report when the situation behind the bug comes up and Jellyfin handles it by itself (a *clean pass*), or when the bug happens | **5 clean passes on 2 different days, from at least 2 devices**, with no bug: *Watching*. **An administrator or two users** must say so (below). **The bug**: back *on* until the next upgrade. **Jellyfin fixed it**, where one look settles that (`fixed`, the subtitle fix's check): *Retired* once an administrator's device or two users' say so. **30 days** without enough clean passes: back *on*, checks end |
 | **Watching** | off | Jellyfin runs as it is; when the bug shows up anyway, the device reports it and switches the fix back on at once | **The bug**: back *on* for every device. **30 days** without it: *Retired* |
 | **Retired** | off | nothing: the script leaves it out | an admin turns it back on (*Turn back on*, or its switch off and on), or Jellyfin is downgraded below the version that handled the bug |
 
 Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most
 (and sends a clean pass no more often; a check keeps track of 32 devices at most), and one device alone can't retire a
 fix checked by clean passes for everyone: with a single affected device (one LG TV, say) the check simply ends after 30
-days and the fix stays on. Only a fix one look settles (`native-subtitles`) retires on one device's word.
+days and the fix stays on. Only a fix one look settles (`native-subtitles`) can retire on one device's word, an administrator's.
+
+Any signed-in user can post a report by hand, and name any device in the request's `Authorization` header. So reports
+that Jellyfin handled a bug (a clean pass, `fixed`) turn a fix off only when one of the check's came from an
+administrator, or when they came from two different users. Jellyfin takes both the role and the user from the sign-in's
+token (`CustomAuthenticationHandler.cs` 53-64 at v12.4), so a request can't fake them. The bug counts from anyone. With
+reports from one other user alone, the fix's *State* says what is still needed, and the check ends after 30 days with the
+fix on. What the server sees by itself needs nobody to agree. This isn't proof against someone with two accounts, or
+against one user adding made-up reports to another's real one.
+
 Changes reach a device at its next page load, like a change of switches.
 
 What counts, for each fix:
@@ -412,7 +421,7 @@ Jellyfin or later the fix is retired at start-up without checks, once: an admin 
 restarts, and going back below that Jellyfin switches it on again until the next upgrade past it.
 
 *Turn off fixes Jellyfin no longer needs* on the settings page switches all of this off: every fix then simply follows
-its switch. The state is kept in `plugins/configurations/WebClientFixes/retirement.json` (device ids only as short
+its switch. The state is kept in `plugins/configurations/WebClientFixes/retirement.json` (device and user ids only as short
 hashes), and every change of mode is a line in the server log, such as
 `Web Client Fixes: Stuck now-playing bar (phones) is now Active: Jellyfin 12.5.0 still needs it (on Test Phone: Cannot read properties of undefined (reading 'Type')): stays on until the next upgrade`.
 
