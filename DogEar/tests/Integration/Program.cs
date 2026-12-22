@@ -2030,6 +2030,7 @@ foreach (var (kind, format, expect, files) in new (string, AudioFormat, string, 
     ("Vorbis files of two qualities", AudioFormat.Aac, "aac 44100 1", new[] { (".ogg", vorbis0), (".ogg", vorbis9) }),
     ("Vorbis files of two qualities in Matroska (no bit rate told)", AudioFormat.Aac, "aac 44100 1", new[] { (".mka", vorbis0), (".mka", vorbis9) }),
     ("mp3, FLAC, AAC and Opus into Opus", AudioFormat.Opus, "opus 48000 1", new[] { (".mp3", mp3Tone), (".flac", flac24), (".m4a", aac), (".opus", opus24) }),
+    ("an mp3 then a 96 kHz FLAC, not all of it made 96 kHz", AudioFormat.Aac, "aac 48000 1", new[] { (".mp3", mp3Tone), (".flac", new[] { "-c:a", "flac", "-ar", "96000" }) }),
     ("Opus, AAC and mp3 into MP3", AudioFormat.Mp3, "mp3 48000 1", new[] { (".opus", opus24), (".m4a", aac), (".mp3", mp3Tone) }),
     ("an mp3 of a variable bit rate that doesn't say its length, then an AAC file", AudioFormat.Aac, "aac 44100 1", new[] { (".mp3", new[] { "-c:a", "libmp3lame", "-q:a", "6", "-write_xing", "0" }), (".m4a", aac) }),
 })

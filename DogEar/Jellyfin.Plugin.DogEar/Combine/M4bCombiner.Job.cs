@@ -98,7 +98,9 @@ public sealed partial class M4bCombiner
         {
             NeedsEncoder(format);
             status.Message = "Measuring the files";
-            decodeRate = format.SampleRate ?? probes.Max(p => p.SampleRate);
+            // The most any file has, but no more than 48 kHz: one 96 kHz file would have the whole book encoded at it, taking
+            // over twice as long for nothing at these bitrates.
+            decodeRate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
             probes = await MeasureAsync(book, probes, decodeRate.Value, ChannelsOf(probes), ct).ConfigureAwait(false);
         }
 
