@@ -22,23 +22,16 @@ public static class SessionMessages
     /// Whether a session has a connection open to take a message or a command: with none, Jellyfin sends it nowhere and says
     /// nothing (its SessionManager.cs:1325-1334 in 12.4).
     /// </summary>
-    public static bool CanReach(SessionInfo session)
-    {
-        try
-        {
-            return session.SessionControllers.Any(c => c.IsSessionActive);
-        }
-        catch (ObjectDisposedException)
-        {
-            return false;
-        }
-    }
+    public static bool CanReach(SessionInfo session) => Ask(() => session.SessionControllers.Any(c => c.IsSessionActive));
 
-    private static bool IsActive(SessionInfo session)
+    private static bool IsActive(SessionInfo session) => Ask(() => session.IsActive);
+
+    // False for a session whose connection is being disposed of (Active).
+    private static bool Ask(Func<bool> asked)
     {
         try
         {
-            return session.IsActive;
+            return asked();
         }
         catch (ObjectDisposedException)
         {
@@ -49,8 +42,9 @@ public static class SessionMessages
     /// <summary>
     /// Shows a message on a session's screen, from no controlling session (Jellyfin's ISessionManager is
     /// <c>#nullable disable</c>, so null needs no <c>!</c>). False when it couldn't: a client with no connection open to
-    /// take one (<see cref="CanReach"/>), or one that has just gone, misses it, and the caller goes on with the others. Never with a request's
-    /// token: closing the page that asked would cancel it, and every session after it would be skipped.
+    /// take one (<see cref="CanReach"/>), or one that has just gone, misses it, and the caller goes on with the others.
+    /// Never with a request's token: closing the page that asked would cancel it, and every session after it would be
+    /// skipped.
     /// </summary>
     public static async Task<bool> SendAsync(ISessionManager sessions, SessionInfo session, string header, string text, int timeoutMs, ILogger logger)
     {

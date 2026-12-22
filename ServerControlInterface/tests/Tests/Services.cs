@@ -194,6 +194,7 @@ static class Services
         var paths = TwoCopies.PathsIn(root);
         var changing = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new ChangingList() : null);
         string? snapshotError = null, healthError = null;
+        List<Finding> found = [];
         try
         {
             Restart(paths, changing, false).Snapshot();
@@ -205,7 +206,7 @@ static class Services
 
         try
         {
-            await Health(paths, changing, NoStorage).CheckAsync();
+            found = (await Health(paths, changing, NoStorage).CheckAsync()).Findings;
         }
         catch (Exception ex)
         {
@@ -214,6 +215,8 @@ static class Services
 
         check("plugins: Jellyfin's plugin list changing as it is read doesn't fail the Restart dialog's snapshot or the health check",
             snapshotError is null && healthError is null, $"{snapshotError} | {healthError}");
+        check("health: a plugin list that couldn't be read is said, not taken for no plugins", found.Any(f => f.Area == "Plugins" && f.Text.Contains("weren't checked", StringComparison.Ordinal)),
+            string.Join(" | ", found.Select(f => f.Text)));
 
         // A start that didn't follow a clean stop reads the list too, to note the plugins that failed to load: not while
         // it can't be read (noted then, "none failed" would stay in the history for good), and once it can. The server is
@@ -339,11 +342,6 @@ static class Services
         check("health: a look while Jellyfin starts says so, not that ffmpeg wasn't found, and sets no alert",
             earlyFound.Any(f => f.Text.StartsWith("Jellyfin is still starting", StringComparison.Ordinal)) && earlyFound.All(f => f.Area != "Transcoding") && early.Alerts is null,
             string.Join(" | ", earlyFound.Select(f => f.Text)) + $" / alerts: {early.Alerts?.Count.ToString(CultureInfo.InvariantCulture) ?? "none"}");
-
-        // The plugin list changing under every read: not checked, and said, not taken for no plugins.
-        var changing = new ChangingList();
-        var unreadPlugins = (await Health(TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? changing : null), NoStorage).CheckAsync(false)).Findings;
-        check("health: a plugin list that couldn't be read is said", unreadPlugins.Any(f => f.Area == "Plugins" && f.Text.Contains("weren't checked", StringComparison.Ordinal)), string.Join(" | ", unreadPlugins.Select(f => f.Text)));
 
         // A plugin just updated: Jellyfin marks it in memory only, its manifest saying it is active.
         var updated = new LocalPlugin("/plugins/New_2.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "New", Version = "2.0.0.0", Status = PluginStatus.Active }) { RestartRequired = true };
@@ -879,8 +877,7 @@ static class Services
         restart.Cancel();
 
         // One whose time passed while the server slept: nobody was warned of a restart now.
-        var (system, restarts) = CountingRestarts();
-        var slept = Restart(TwoCopies.PathsIn(root), NoPlugins, true, null, system);
+        var slept = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
         slept.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, "admin"));
         Private(slept, "OnTick")();
         var again = slept.RestartSoon("admin", "now"); // refused, had the plan's been taken

@@ -152,7 +152,7 @@ worst first, each with what to do about it; then the detail:
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 
 Opened while Jellyfin is still starting, it says that the tasks and ffmpeg weren't checked, rather than that they are
-fine or missing; so for the plugins while Jellyfin is changing them.
+fine or missing. Opened while Jellyfin is changing its plugins, it says the same of them.
 
 **Health alerts.** While Jellyfin runs, the server also checks the quick parts every 5 minutes, from a minute after it
 starts (on a start that takes longer, from the next check): the disks, the library folders, the plugins that failed to
@@ -210,10 +210,11 @@ kept together under **Details** rather than spread over many lines.
 - The newest 200 entries come first; **Show older** adds the 200 before them. Levels are words: errors in error colour,
   warnings with a dot, debug faded. *Where* is the short name of what wrote it, the full name as its tip. Times are the
   log's own (the server's clock), with the date in a file that isn't one day's.
-- **Follow** (today's log only; with logs named your own way, the one written last) asks every 2 seconds for what's new and adds it at the top, marked; an entry that grew
-  since (its exception written after it) is updated in place. Within a few seconds of midnight it moves on to the new
-  day's file (or to the next part of a day's file that reached its size limit). It asks only while the page is open
-  and the tab is in front.
+- **Follow** (today's log only; with logs named your own way, the one written last) asks every 2 seconds for what's new
+  and adds it at the top, marked; an entry that grew since (its exception written after it) is updated in place. Within a
+  few seconds of midnight it moves on to the new day's file (or to the next part of a day's file that reached its size
+  limit); with logs named your own way, once another was written a minute later than the one followed. It asks only while
+  the page is open and the tab is in front.
 - A file over 64 MB is read from its end. *Dashboard › Logs* (the link in the intro) has the file as it is.
 
 ## Maintenance mode

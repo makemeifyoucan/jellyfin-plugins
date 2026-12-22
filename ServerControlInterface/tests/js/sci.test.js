@@ -20,6 +20,22 @@ async function until(fn, ms = 2000) {
     return !!fn();
 }
 
+// The window's clock stopped at start; moved by setting now on what it returns.
+function fakeDate(w, start) {
+    const RealDate = w.Date, clock = { now: start };
+    w.Date = class extends RealDate {
+        constructor(...a) {
+            if (a.length) {
+                super(...a);
+            } else {
+                super(clock.now);
+            }
+        }
+        static now() { return clock.now; }
+    };
+    return clock;
+}
+
 // Closed only once its pending answers are in: a promise settling into a closed window has no location. Before it
 // closes, what the script changed on the page's shared objects, after all the test made it do, is noted (below).
 async function shut(w) {
@@ -2680,21 +2696,11 @@ run(async () => {
         t.w.ServerControlInterface.openRestartDialog();
         await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
         const RealDate = t.w.Date;
-        let now = new RealDate(2026, 5, 10, 21, 59, 58).getTime();
-        t.w.Date = class extends RealDate {
-            constructor(...a) {
-                if (a.length) {
-                    super(...a);
-                } else {
-                    super(now);
-                }
-            }
-            static now() { return now; }
-        };
+        const clock = fakeDate(t.w, new RealDate(2026, 5, 10, 21, 59, 58).getTime());
         const time = t.dialog().querySelector('[data-part="time"]');
         time.value = '22:00';
         time.dispatchEvent(new t.w.Event('input', { bubbles: true }));
-        now += 3000;
+        clock.now += 3000;
         t.click(t.dialog().querySelector('[data-act="go"]'));
         const error = t.dialog().querySelector('[data-part="error"]');
         await until(() => !error.hidden || server.lastBody, 500);
@@ -2716,17 +2722,7 @@ run(async () => {
         const tz = process.env.TZ;
         process.env.TZ = 'Europe/London'; // back an hour at 02:00 on 25 October 2026
         const RealDate = t.w.Date;
-        const now = new RealDate(2026, 9, 24, 10, 30).getTime();
-        t.w.Date = class extends RealDate {
-            constructor(...a) {
-                if (a.length) {
-                    super(...a);
-                } else {
-                    super(now);
-                }
-            }
-            static now() { return now; }
-        };
+        fakeDate(t.w, new RealDate(2026, 9, 24, 10, 30).getTime());
         const time = t.dialog().querySelector('[data-part="time"]');
         time.value = '10:00';
         time.dispatchEvent(new t.w.Event('input', { bubbles: true }));

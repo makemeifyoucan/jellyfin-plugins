@@ -171,6 +171,7 @@ public static partial class LogReader
                 }
 
                 var (source, shortSource) = SourceOf(m);
+                var message = m.Groups["message"].Value;
                 current = new LogEntry
                 {
                     Offset = offset,
@@ -178,8 +179,8 @@ public static partial class LogReader
                     Level = Short[m.Groups["level"].Value],
                     FullSource = source,
                     Source = shortSource,
-                    Message = Cut(m.Groups["message"].Value, MaxMessage),
-                    Found = Has(m.Groups["message"].Value) || Has(source)
+                    Message = Cut(message, MaxMessage),
+                    Found = Has(message) || Has(source)
                 };
                 detail = null;
             }
@@ -287,7 +288,7 @@ public static partial class LogReader
 
     private static LogEntry Finish(LogEntry e, StringBuilder? detail)
     {
-        if (detail is { Length: > 0 })
+        if (e.Found && detail is { Length: > 0 })
         {
             e.Detail = detail.Length >= MaxDetail ? detail.ToString(0, MaxDetail) + "…" : detail.ToString();
         }
@@ -321,8 +322,13 @@ public static partial class LogReader
     {
         var server = files.Where(f => f.Kind == "server").ToList();
         var days = server.Where(f => f.Day is not null).ToList();
-        var newest = Ordered(days.Count > 0 ? days : server).FirstOrDefault();
-        return days.Count == 0 && server.FirstOrDefault(f => f.Name == followed) is { } still && newest!.ModifiedUtc - still.ModifiedUtc < TakesOver
-            ? still.Name : newest?.Name;
+        if (days.Count > 0)
+        {
+            return Ordered(days).First().Name;
+        }
+
+        var newest = Ordered(server).FirstOrDefault();
+        var still = server.FirstOrDefault(f => f.Name == followed);
+        return newest?.ModifiedUtc - still?.ModifiedUtc < TakesOver ? followed : newest?.Name; // either missing: the newest
     }
 }

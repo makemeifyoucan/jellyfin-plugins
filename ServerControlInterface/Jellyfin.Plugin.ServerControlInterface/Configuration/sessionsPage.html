@@ -82,7 +82,7 @@
         (function () {
             var page = document.querySelector('#SciSessionsPage');
             var data = null; // the last answer
-            var failed = false; // the latest refresh: what it was before isn't shown, except under an open Stop form
+            var failed = false; // whether the latest refresh failed: data is then shown only under an open Stop form
             var timer = null;
             var stopping = null; // the session whose Stop form is open
             var asked = 0, drawn = 0; // refreshes numbered (the timer's, Stop's): an answer is drawn only if no later one has been
@@ -230,8 +230,8 @@
                 return [codec(c), resolution(w, h), extra].filter(Boolean).join(' ');
             }
 
-            // "Video kept (H.264 1080p)", "Audio AC3 5.1 → AAC", what it is while nothing is reported of what becomes of it
-            // (kept null), or null when nothing is known of that part.
+            // "Video kept (H.264 1080p)", "Audio AC3 5.1 → AAC". With kept null (nothing reported yet), only what the file
+            // has: "Video HEVC". Null when nothing is known of that part.
             function part(name, kept, was, to) {
                 if (kept == null) { return was ? name + ' ' + esc(was) : null; }
                 return kept ? name + ' kept' + (was ? ' (' + esc(was) + ')' : '') :
@@ -358,12 +358,9 @@
                     put('sciIdle', '');
                     q('sciLoadNote').textContent = '';
                     // A form open stays, with what is typed in it: the table goes once it is closed.
-                    if (stopping) {
-                        put('sciLoad', '<p class="sciError">Couldn\'t load the sessions. Those below are from before.</p>');
-                        return;
-                    }
+                    put('sciLoad', stopping ? '<p class="sciError">Couldn\'t load the sessions. Those below are from before.</p>' : '');
+                    if (stopping) { return; }
                     lost = focusedSession() || (nowhere() ? lost : null);
-                    put('sciLoad', '');
                     put('sciPlaying', '<p class="sciError">Couldn\'t load the sessions.</p>');
                     return;
                 }

@@ -118,8 +118,7 @@ public static partial class UpdateRules
             line.Held = runs.FirstOrDefault(v => !beside.Any(p => Whole(p.Version).Equals(v.Number))).Version?.Version;
         }
 
-        // One whose needed version can't be read isn't said to need a newer Jellyfin.
-        var later = newer.FirstOrDefault(v => Version.TryParse(v.Version.TargetAbi, out var needs) && needs > server);
+        var later = newer.FirstOrDefault(v => NeedsNewer(v.Version.TargetAbi, server));
         if (later.Version is not null && (runs.Count == 0 || later.Number > runs[0].Number))
         {
             line.NeedsServer = Told(later.Package, later.Version);
@@ -129,6 +128,8 @@ public static partial class UpdateRules
     }
 
     private static bool Unreadable(VersionInfo version) => !string.IsNullOrEmpty(version.TargetAbi) && !Version.TryParse(version.TargetAbi, out _);
+
+    private static bool NeedsNewer(string? needs, Version server) => Version.TryParse(needs, out var oldest) && oldest > server;
 
     private static bool RunsOn(string? needs, Version server)
         => string.IsNullOrEmpty(needs) || (Version.TryParse(needs, out var oldest) && oldest <= server);

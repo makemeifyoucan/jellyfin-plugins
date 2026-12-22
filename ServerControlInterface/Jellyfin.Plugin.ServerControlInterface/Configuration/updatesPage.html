@@ -266,15 +266,15 @@
                 drawPlugins();
             }
 
-            // The new report drawn. A form open stays, with the focus in it, when that update is still what it offers.
+            // The new report drawn. A form open stays, with the focus in it, when that update is still what the plugin has.
+            // Otherwise it closes, and the focus goes to that plugin's Update…, if it has one.
             function redraw(r) {
-                var offer = function () { var p = opened && plugin(opened); return p && p.Update ? JSON.stringify(p.Update) : null; };
-                var open = q('sciPlugins').querySelector('[data-updateform]'), on = open && open.contains(document.activeElement) ? document.activeElement : null;
-                var id = opened, was = offer();
+                var was = opened && plugin(opened), on = document.activeElement && document.activeElement.closest('[data-updateform] button');
                 report = r;
-                if (!was || offer() !== was) { opened = null; }
+                var now = was && plugin(was.Id);
+                if (!now || JSON.stringify(now.Update) !== JSON.stringify(was.Update)) { opened = null; }
                 draw();
-                var next = on && q('sciPlugins').querySelector(!opened ? '[data-update="' + id + '"]' : on.hasAttribute('data-keep') ? '[data-keep]' : '[type="submit"]');
+                var next = was && on && q('sciPlugins').querySelector(!opened ? '[data-update="' + was.Id + '"]' : on.hasAttribute('data-keep') ? '[data-keep]' : '[type="submit"]');
                 if (next) { next.focus({ preventScroll: true }); }
             }
 

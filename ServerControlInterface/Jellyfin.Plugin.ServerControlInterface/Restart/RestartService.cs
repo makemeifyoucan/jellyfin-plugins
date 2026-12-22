@@ -338,8 +338,9 @@ public sealed class RestartService : IHostedService, IDisposable
     {
         ReadyUtc = DateTime.UtcNow;
         var stop = History.TakeStopping();
-        // A restart's stop from long before this start isn't this start's: the plugin was turned off by that restart, and
-        // Jellyfin ran without it since. (A shutdown can be as old: the server was off.)
+        // A restart's stop from long before this start isn't taken for this start's: most likely the plugin was turned off
+        // by that restart, and Jellyfin ran without it since (one the computer slept through is told so too). A shutdown can
+        // be as old: the server was off.
         var older = stop is { Kind: "restart" } && StartedUtc - stop.AtUtc > RestartHistory.LongestRestart;
         if (older || (stop is null && !History.Existed))
         {

@@ -137,8 +137,8 @@
             // The log's own clock ("2026-12-07 08:36:23.889 +00:00"): the server's time, as the log has it. With its date
             // unless the file is that day's: a log of another name can hold many days.
             function time(t) {
-                var m = /^((\d{4})-(\d\d)-(\d\d)) (\d\d:\d\d:\d\d)/.exec(t || '');
-                return !m ? '' : readDay === m[2] + m[3] + m[4] ? m[5] : m[1] + ' ' + m[5];
+                var m = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)/.exec(t || '');
+                return !m ? '' : m[1].replace(/-/g, '') === readDay ? m[2] : m[0];
             }
             // A server log's day, as the server read it from the name (LogReader.DayLog): the server's local date.
             function dateOf(f) {
@@ -160,13 +160,12 @@
                 return day + (parts > 1 ? ', part ' + (f.Part + 1) : '') + ' (' + size(f.Size) + ')';
             }
 
-            // The newest of Jellyfin's own logs (the list is newest first), or null; and its name. A day's log whenever there
+            // The newest of Jellyfin's own logs (the list is newest first), or null. A day's log whenever there
             // is one, as the server picks it (LogReader.Newest): another file written since isn't taken for today's.
             function newestServerFile() {
                 var server = files.filter(function (f) { return f.Kind === 'server'; });
                 return server.filter(function (f) { return f.Day; })[0] || server[0] || null;
             }
-            function newestServerLog() { var f = newestServerFile(); return f ? f.Name : null; }
             // The newest, or one of two logs of one's own written side by side: the server stays on the one followed until
             // another was written a minute later (LogReader.TakesOver).
             function canFollow() {
@@ -183,7 +182,7 @@
                 q('sciFile').innerHTML = (server.length ? '<optgroup label="Jellyfin">' + server.map(option).join('') + '</optgroup>' : '') +
                     (ffmpeg.length ? '<optgroup label="Conversions (ffmpeg)">' + ffmpeg.map(option).join('') + '</optgroup>' : '') +
                     (other.length ? '<optgroup label="Other">' + other.map(option).join('') + '</optgroup>' : '');
-                q('sciFile').value = keep && files.some(function (f) { return f.Name === keep; }) ? keep : (newestServerLog() || (files[0] && files[0].Name) || '');
+                q('sciFile').value = keep && files.some(function (f) { return f.Name === keep; }) ? keep : (newestServerFile() || files[0] || {}).Name || '';
             }
 
             // Following: what was written since it began is marked, in any list read meanwhile (read again, or older).
@@ -226,7 +225,7 @@
                 if (!entries.length) {
                     return (filtered ? 'No entries: ' + what + '.' : 'The file is empty.') + end;
                 }
-                // Not told that they matter less (LogReader.AtLeast).
+                // The server sends them whatever level is asked for (LogReader.AtLeast): said, so they aren't taken for it.
                 var plain = level.value && entries.some(function (e) { return !e.Level; });
                 return (more ? 'The newest ' + plural(entries.length, 'entry', 'entries') : plural(entries.length, 'entry', 'entries')) + (what ? ': ' + what : '') + '.' +
                     (plain ? ' Lines that name no level are shown too.' : '') + end +

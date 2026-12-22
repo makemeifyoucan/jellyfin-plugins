@@ -15,7 +15,7 @@ public sealed class RestartEntry
     /// <summary>Gets or sets when the server finished starting and answered requests again.</summary>
     public DateTime ReadyUtc { get; set; }
 
-    /// <summary>Gets or sets "restart", "shutdown" (stopped, then started again, as Docker does) "unexpected" (no clean stop: a crash or power loss) or "first" (the first start with this plugin, or since it was turned on again).</summary>
+    /// <summary>Gets or sets "restart", "shutdown" (stopped, then started again, as Docker does), "unexpected" (no clean stop: a crash or power loss) or "first" (the first start with this plugin, or since it was turned on again).</summary>
     public string Kind { get; set; } = "restart";
 
     public string? By { get; set; }

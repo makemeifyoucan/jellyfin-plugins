@@ -821,8 +821,9 @@
             return;
         }
         if (!known && !mon.wentDown && !(ping.without && mon.oldBoot)) {
-            // No ids to compare (its first start unknown) and never seen down: still stopping. Without the plugin, a start
-            // that had it is over, seen down or not (the computer asleep meanwhile).
+            // No ids to compare (its first start unknown) and never seen down: still stopping. Not when the server is up
+            // without the plugin: the start followed had it (its id is known), so this is another one, seen down or not (the
+            // computer asleep meanwhile).
             return;
         }
         back(ping);
@@ -836,10 +837,16 @@
         };
     }
 
-    // A finished restart's card names plugins: it is an administrator's.
-    function reportFor(isAdmin) {
-        if (isAdmin === false && mon && !following()) {
+    // A finished restart's card names plugins: only an administrator's to see.
+    function dropReport() {
+        if (mon && !following()) {
             dismiss();
+        }
+    }
+
+    function dropUnlessAdmin(isAdmin) {
+        if (isAdmin === false) { // null: not known yet
+            dropReport();
         }
     }
 
@@ -1801,7 +1808,7 @@
             : 'Usually back in ' + (s && s.TypicalSeconds ? 'about ' + duration(s.TypicalSeconds) : 'under a minute') + '.';
         var minutes = dialogMinutes(d);
         var when = nextTime(d.part.time.value);
-        d.at = when; // the day told: sendDialog
+        d.at = when; // the time told: sendDialog sends this one
         d.part['desc-at'].textContent = (when.toDateString() === new Date().toDateString() ? 'Today' : 'Tomorrow') + ' at ' + timeOfDay(when) +
             '. Viewers are warned 5 minutes before.';
         [].forEach.call(d.root.querySelectorAll('.sciOption'), function (o) {
@@ -2054,7 +2061,7 @@
         if (!(d.mode || shutdown) || d.busy) {
             return;
         }
-        var told = d.at;
+        var at = d.at; // before updateDialog, which moves a time just passed to tomorrow
         keepNotifyChoice(d);
         d.busy = true;
         updateDialog(d);
@@ -2077,14 +2084,13 @@
         if (d.mode === 'countdown') {
             body.Minutes = dialogMinutes(d);
         } else if (d.mode === 'at') {
-            var when = nextTime(d.part.time.value);
-            if (when.toDateString() !== told.toDateString()) {
+            if (at <= Date.now()) {
                 return dialogFail(d, 'That time has just passed: it would be tomorrow now. Pick another, or send it again for tomorrow.');
             }
-            if (when - Date.now() > 864e5) {
+            if (at - Date.now() > 864e5) {
                 return dialogFail(d, 'That is more than 24 hours away (the clocks go back tonight). Pick an earlier time.');
             }
-            body.At = when.toISOString();
+            body.At = at.toISOString();
         }
         var mode = d.mode; // what is sent, whatever is clicked while it is on its way
         api('ServerControlInterface/Restart', { method: 'POST', body: body }).then(json).then(function (plan) {
@@ -2235,7 +2241,7 @@
             var which = mon;
             which.reloadAt = null;
             render();
-            checkAdmin().then(reportFor);
+            checkAdmin().then(dropUnlessAdmin); // prepare() may have asked before there was a report
             (which.failed ? Promise.resolve() : readReport(which)).then(function () {
                 if (mon === which) {
                     showReport(which);
@@ -2286,11 +2292,8 @@
         watchMenu();
         if (t !== seenToken) {
             // Signed in or out: asked again, nothing left hidden, and nothing kept of the last sign-in's /Status (an
-            // administrator's), nor taken from one still on its way: jellyfin-web doesn't reload. A finished restart's
-            // report goes too (after a reload there is no last sign-in: reportFor, once it is known who this is).
-            if (seenToken) {
-                reportFor(false);
-            }
+            // administrator's), nor taken from one still on its way: jellyfin-web doesn't reload.
+            var last = seenToken;
             seenToken = t;
             admin = null;
             status = null;
@@ -2301,10 +2304,14 @@
             if (!following()) {
                 cardHidden = false;
             }
+            // A finished restart's report goes too; after a reload there is no last sign-in (dropUnlessAdmin, below).
+            if (last) {
+                dropReport();
+            }
         }
         signInNotice();
         checkAdmin().then(function (isAdmin) {
-            reportFor(isAdmin);
+            dropUnlessAdmin(isAdmin);
             if (isAdmin === true && !knownBoot) {
                 get('ServerControlInterface/Ping').then(json).then(function (p) {
                     sawBoot(p.bootId);

@@ -167,7 +167,7 @@ public sealed class HealthService : IHostedService, IDisposable
     }
 
     /// <summary>The findings from what was checked, worst first. Pure, for tests.</summary>
-    public static List<Finding> Findings(HealthReport r, IEnumerable<(string Name, string Version, PluginStatus Status)> plugins, bool pendingRestart)
+    public static List<Finding> Findings(HealthReport r, IReadOnlyList<(string Name, string Version, PluginStatus Status)>? plugins, bool pendingRestart)
         => StorageFindings(r).Concat(PluginFindings(plugins, pendingRestart)).Concat(ServerFindings(r)).OrderByDescending(x => x.Level).ToList();
 
     private static IEnumerable<Finding> StorageFindings(HealthReport r)
@@ -207,8 +207,14 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    private static IEnumerable<Finding> PluginFindings(IEnumerable<(string Name, string Version, PluginStatus Status)> plugins, bool pendingRestart)
+    private static IEnumerable<Finding> PluginFindings(IReadOnlyList<(string Name, string Version, PluginStatus Status)>? plugins, bool pendingRestart)
     {
+        if (plugins is null)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Plugins", Text = "Jellyfin was changing its plugins as they were read: they weren't checked. Check again." };
+            plugins = [];
+        }
+
         foreach (var p in plugins)
         {
             if (PluginLine.IsFailed(p.Status))
@@ -233,7 +239,7 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // Tasks, ffmpeg, a plugin list that couldn't be read, unclean starts, maintenance mode and the log.
+    // Tasks, ffmpeg, unclean starts, maintenance mode and the log.
     private static IEnumerable<Finding> ServerFindings(HealthReport r)
     {
         foreach (var t in r.FailedTasks)
@@ -248,11 +254,6 @@ public sealed class HealthService : IHostedService, IDisposable
         else if (string.IsNullOrEmpty(r.FfmpegPath))
         {
             yield return new Finding { Level = Level.Error, Area = "Transcoding", Key = "ffmpeg", Text = "ffmpeg wasn't found: videos that need converting won't play, and no thumbnails are made." };
-        }
-
-        if (r.PluginsUnread)
-        {
-            yield return new Finding { Level = Level.Warning, Area = "Plugins", Text = "Jellyfin was changing its plugins as they were read: they weren't checked. Check again." };
         }
 
         if (r.UncleanStarts > 0)
@@ -374,9 +375,7 @@ public sealed class HealthService : IHostedService, IDisposable
             report.LogNewestUtc = read.NewestUtc;
         }
 
-        var installed = Plugin.Installed(_plugins);
-        report.PluginsUnread = installed is null; // an install was changing the list
-        var plugins = (installed ?? Array.Empty<LocalPlugin>()).Select(p => (p.Name, p.Version.ToString(), PluginLine.StatusOf(p))).ToList();
+        var plugins = Plugin.Installed(_plugins)?.Select(p => (p.Name, p.Version.ToString(), PluginLine.StatusOf(p))).ToList(); // null: an install was changing the list
         report.Findings = Findings(report, plugins, _host.HasPendingRestart);
         report.Errors = report.Findings.Count(x => x.Level == Level.Error);
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
@@ -388,7 +387,7 @@ public sealed class HealthService : IHostedService, IDisposable
         }
         else if (!report.Starting)
         {
-            _alerts = Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, installed is null);
+            _alerts = Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null);
         }
 
         return report;
