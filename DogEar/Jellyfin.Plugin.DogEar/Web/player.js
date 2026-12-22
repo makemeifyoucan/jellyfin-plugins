@@ -1095,14 +1095,14 @@
         // player, another app) and never wakes it, and the page isn't told: the element then plays into a sleeping
         // context, silent and stuck. The sound path is woken whenever the element plays, when the page comes back to the
         // front, when DogEar asks (hub.wake: Play pressed, while the tap still counts), at the next tap or key press where
-        // Android wants one, and while the element plays into it asleep (see fellAsleep). A start that stays asleep
+        // Android wants one, and while the element plays into it asleep (see watchSleep). A start that stays asleep
         // through those wakes is told to DogEar (tellStart: 'asleep').
         var WAKES_WHILE_PLAYING = 2;
         var lastWake = 0, sleepTimer = null, sleepWakes = 0, wakeOnTap = null;
         var wakeTook = false; // the context has run since the first of those wakes
-        var startAsleep = null; // a stream starting, until its sound path is seen awake or it stops (see fellAsleep)
+        var startAsleep = null; // a stream starting, until its sound path is seen awake or it stops (see watchSleep)
 
-        // The element's 'play' (see "the element"): the sound path woken, and watched while asleep (fellAsleep).
+        // The element's 'play' (see "the element"): the sound path woken, and watched while asleep (watchSleep).
         function elementPlayed() {
             wake('play');
             freshWakes(); // played again: a fresh pair, should its sound path stay asleep
@@ -1154,9 +1154,9 @@
             });
         }
 
-        // The context fell asleep, or runs again (its 'statechange').
+        // The context fell asleep, or runs again (its 'statechange'); or a spent pair of wakes has had its 10 s (watchSleep).
         function fellAsleep() {
-            if (!elementPlays() || Date.now() - lastWake > 10000) {
+            if (!elementPlays() || Date.now() - lastWake >= 10000) {
                 freshWakes();
             }
             watchSleep();
@@ -1189,10 +1189,7 @@
                 startAsleep = null;
                 wakeAtTap();
                 if (wakeTook) {
-                    sleepTimer = setTimeout(function () {
-                        freshWakes();
-                        watchSleep();
-                    }, lastWake + 10000 - Date.now());
+                    sleepTimer = setTimeout(fellAsleep, lastWake + 10000 - Date.now());
                 }
                 return;
             }

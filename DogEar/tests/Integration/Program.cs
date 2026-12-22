@@ -7335,10 +7335,11 @@ async Task<int> ApplyHalfway()
     catch (ArgumentOutOfRangeException) { return -1; }
 }
 
+long? HalfwayPlaceOnDisk() => ReadOnce<Dictionary<Guid, UserProgress>>(paths, "progress.json")?.GetValueOrDefault(halfwayListener)?.Items.GetValueOrDefault(halfwayItem.Id)?.P;
 var halfwayFirst = await ApplyHalfway();
 var halfwayKept = ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(halfwayData), "combine-pending.json")?.Any(p => p.OldBookId == halfwayOld) == true;
 var halfwayMoved = store.Get(halfwayListener, halfwayItem.Id)?.P;
-var halfwayOnDisk = ReadOnce<Dictionary<Guid, UserProgress>>(paths, "progress.json")?.GetValueOrDefault(halfwayListener)?.Items.GetValueOrDefault(halfwayItem.Id)?.P;
+var halfwayOnDisk = HalfwayPlaceOnDisk();
 store.Set(halfwayListener, halfwayItem.Id, TimeSpan.FromMinutes(6).Ticks, false); // heard on in the new file
 var halfwayFavorite = userData.GetValueOrDefault((user.Id, halfwayItem.Id)) is { IsFavorite: true };
 SetFavorite(user, halfwayItem, false); // and no favourite any more
@@ -7372,7 +7373,7 @@ var keptIdHeld = HoldPeople(halfwayItem.Id);
 var keptIdSecond = ApplyHalfway();
 var keptIdReached = await Task.WhenAny(keptIdHeld.Reached.Task, Task.Delay(TimeSpan.FromSeconds(10))) == keptIdHeld.Reached.Task;
 var keptIdOnFile = ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(keptIdData), "combine-pending.json");
-var keptIdPlace = ReadOnce<Dictionary<Guid, UserProgress>>(paths, "progress.json")?.GetValueOrDefault(halfwayListener)?.Items.GetValueOrDefault(halfwayItem.Id)?.P;
+var keptIdPlace = HalfwayPlaceOnDisk();
 keptIdHeld.Gate.SetResult();
 var keptIdDone = await keptIdSecond;
 await halfwayCombiner.StopAsync(default);

@@ -24,9 +24,6 @@ public sealed partial class M4bCombiner
     // A change to _pending not on disk: see SavePending.
     private bool _pendingUnsaved;
 
-    // What a move wrote to the progress store isn't on disk yet: see SavePending.
-    private bool _movedUnsaved;
-
     // The earlier migrations of the same files that this one replaces go with it (Replaced), saved in the same write:
     // an undo, by the job or at the next start, puts them back (ForgetMigration). <paramref name="id"/> is on the job's
     // record before this: an undo forgets that migration only, never an earlier one with the same new files.
@@ -202,7 +199,6 @@ public sealed partial class M4bCombiner
                 _pending.Remove(m);
             }
 
-            _movedUnsaved = true;
             SavePending();
         }
 
@@ -225,7 +221,6 @@ public sealed partial class M4bCombiner
             lock (_pendingLock)
             {
                 left.Remove(entry);
-                _movedUnsaved = true;
             }
         }
     }
@@ -281,13 +276,6 @@ public sealed partial class M4bCombiner
         _store.MoveSettings(null, m.OldBookId, book.Id, key); // everyone's speed and voice boost for the book
         _books.Listening.MoveBook(m.OldBookId, book.Id, key); // and everyone's listening history
 
-        // On file now: putting an edit back can take a cover's download, and everyone listens on meanwhile.
-        lock (_pendingLock)
-        {
-            _movedUnsaved = true;
-            SavePending();
-        }
-
         // Read, moved and saved in one hold of the store's lock: an edit saved meanwhile isn't lost (BookOverrides.Update).
         if (_overrides.Update(book.Key, o =>
             {
@@ -300,6 +288,13 @@ public sealed partial class M4bCombiner
             }) is { } o)
         {
             BookService.ChaptersChanged();
+
+            // What has moved is off the record on file now: a cover's download can take long, and everyone listens on.
+            lock (_pendingLock)
+            {
+                SavePending();
+            }
+
             try
             {
                 await _books.ReapplyAsync(book, o).ConfigureAwait(false);
@@ -344,26 +339,12 @@ public sealed partial class M4bCombiner
     }
 
     // Called under _pendingLock. A write that fails is tried again at the next index rebuild (ApplyPendingAsync) and at
-    // shutdown: a migration applied but still on file would be applied again after a restart. What a move wrote to the
-    // progress store goes on disk first: until it is, the record on file is the only copy of those places.
+    // shutdown: a migration applied but still on file would be applied again after a restart. The progress store goes on
+    // disk first: until it is, the record on file is the only copy of the places moved off it.
     private bool SavePending()
     {
-        if (_movedUnsaved && !_store.Flush())
-        {
-            _pendingUnsaved = true;
-            return false;
-        }
-
-        _movedUnsaved = false;
-        if (_pending.Count == 0)
-        {
-            _pendingUnsaved = !_pendingFile.Delete();
-        }
-        else
-        {
-            _pendingUnsaved = !_pendingFile.Write(JsonSerializer.Serialize(_pending));
-        }
-
+        _pendingUnsaved = !(_store.Flush()
+            && (_pending.Count == 0 ? _pendingFile.Delete() : _pendingFile.Write(JsonSerializer.Serialize(_pending))));
         return !_pendingUnsaved;
     }
 
@@ -403,21 +384,16 @@ public sealed partial class M4bCombiner
         foreach (var user in _store.UsersWithBookmarks(m.OldBookId).Where(u => !m.BookmarksMoved.Contains(u)))
         {
             var mine = recorded.GetValueOrDefault(user) ?? [];
-            if (mine.Count > 0 && mine.All(r => r.Id.Length == 0))
-            {
-                // A record written before bookmarks had ids can't tell its bookmarks from ones added since, so its list
-                // replaces the listener's, as then, each given an id of its own.
-                _store.MoveBookmarks(user, m.OldBookId, book.Id, _ => mine.Select(r => Placed(book, null, r.BookPositionTicks, r.Note, r.CreatedUtc)));
-            }
-            else
-            {
-                _store.MoveBookmarks(user, m.OldBookId, book.Id, live => live.Select(Moved).OfType<Bookmark>());
-            }
 
+            // A record written before bookmarks had ids can't tell its bookmarks from ones added since, so its list
+            // replaces the listener's, as then, each given an id of its own.
+            var withoutIds = mine.Count > 0 && mine.All(r => r.Id.Length == 0);
+            _store.MoveBookmarks(user, m.OldBookId, book.Id, live => withoutIds
+                ? mine.Select(r => Placed(book, null, r.BookPositionTicks, r.Note, r.CreatedUtc))
+                : live.Select(Moved).OfType<Bookmark>());
             lock (_pendingLock)
             {
                 m.BookmarksMoved.Add(user);
-                _movedUnsaved = true;
             }
 
             Bookmark? Moved(Bookmark b)
