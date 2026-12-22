@@ -339,11 +339,13 @@ public sealed partial class M4bCombiner
     }
 
     // Called under _pendingLock. A write that fails is tried again at the next index rebuild (ApplyPendingAsync) and at
-    // shutdown: a migration applied but still on file would be applied again after a restart. Everyone's
-    // progress and listening history go on disk first: until they are, only the record on file leads to what moved off it.
+    // shutdown: a migration applied but still on file would be applied again after a restart. What moved
+    // goes on disk first: everyone's places, without which the record stays as it is on file, their only copy; and the
+    // listening history, whose failure keeps nothing back (the record's places, moved again, would undo later ones).
     private bool SavePending()
     {
-        _pendingUnsaved = !(_store.Flush() && _books.Listening.Flush()
+        _books.Listening.Flush();
+        _pendingUnsaved = !(_store.Flush()
             && (_pending.Count == 0 ? _pendingFile.Delete() : _pendingFile.Write(JsonSerializer.Serialize(_pending))));
         return !_pendingUnsaved;
     }
@@ -407,7 +409,10 @@ public sealed partial class M4bCombiner
             }
         }
 
-        m.BookmarksMoved = true;
+        lock (_pendingLock)
+        {
+            m.BookmarksMoved = true; // not between SavePending's save of the store and its write of the record
+        }
     }
 
     // A null id: a new one.

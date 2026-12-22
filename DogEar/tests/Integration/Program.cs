@@ -2213,6 +2213,17 @@ using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<
     var unsavedKept = ReadOnce<List<M4bCombiner.PendingMigration>>(unsavedCombinePaths, "combine-pending.json");
     Check("combine, its record not saved: the earlier migration of the same files it would have replaced is kept",
         unsavedKept is [{ } stillThere] && stillThere.OldBookId == unsavedEarlier.OldBookId, JsonSerializer.Serialize(unsavedKept));
+
+    // Everyone's progress can't be saved: refused too (the record's places go off it only once theirs are on disk).
+    var progressBlock = Path.Combine(tmp, "Audiobooks", "progress.json.tmp");
+    Directory.CreateDirectory(progressBlock);
+    store.Set(user.Id, Guid.NewGuid(), 1, false);
+    var unsavedAgain = await unsavedCombiner.StartAsync(unsavedBook, false, AudioFormat.Aac, default);
+    unsavedStatus = await Done(unsavedBook.Id, unsavedCombiner);
+    Check("combine, everyone's progress not saved: failed saying so, every original in place",
+        unsavedAgain is null && unsavedStatus.State == "failed" && unsavedStatus.Message.StartsWith("DogEar couldn't save everyone's places", StringComparison.Ordinal) && unsavedFiles.All(File.Exists),
+        $"{unsavedAgain} {unsavedStatus.State} {unsavedStatus.Message}");
+    Directory.Delete(progressBlock);
 }
 
 Directory.Delete(unsavedWork, true);
@@ -7346,7 +7357,11 @@ store.Set(halfwayListener, halfwayItem.Id, TimeSpan.FromMinutes(6).Ticks, false)
 var halfwayFavorite = userData.GetValueOrDefault((user.Id, halfwayItem.Id)) is { IsFavorite: true };
 SetFavorite(user, halfwayItem, false); // and no favourite any more
 overrides.Update(halfwayBook.Key, _ => HalfwayEdit(0));
+var historyBlock = Path.Combine(tmp, "Audiobooks", "listening.json.tmp"); // the history can't be saved: the record goes all the same
+Directory.CreateDirectory(historyBlock);
+listening.Add(halfwayListener, halfwayBook.Id, DateTime.UtcNow.AddMinutes(-4), DateTime.UtcNow.AddMinutes(-3));
 var halfwaySecond = await ApplyHalfway();
+Directory.Delete(historyBlock);
 var halfwayGone = !File.Exists(DataFile(halfwayData, "combine-pending.json"));
 await halfwayCombiner.StopAsync(default);
 Release(halfwayCombiner);

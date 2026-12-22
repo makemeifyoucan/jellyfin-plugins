@@ -275,7 +275,7 @@ public sealed class ListeningLog : IDisposable
         }
     }
 
-    public bool Flush() => _save.Flush();
+    public void Flush() => _save.Flush();
 
     public void Dispose() => _save.Dispose();
 

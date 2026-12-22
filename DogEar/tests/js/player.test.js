@@ -1223,6 +1223,23 @@ run(async () => {
         check('end (measured 90 s too long): there again, the whole file', t.rec.ended.length === 1 && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 390 * S, t.rec.ended);
         done(t, 'measured too long');
     }
+    {
+        // A transcode really cut twice near a last file's end, its retry playing 8 s between: not the end.
+        const A = book('a1', 5);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 199.5);
+        t.media.finish(el);
+        await turns();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 7.5);
+        t.media.finish(el);
+        check('cut short twice, 8 s apart: the place kept, not the whole file', t.rec.ended.length === 1 && t.rec.ended[0].full === false && t.rec.ended[0].ticks === 208 * S, t.rec.ended);
+        done(t, 'cut short twice');
+    }
     // ---------------------------------------------------------------- stop
     {
         // jellyfin-web's cancelPlayback destroys the player with no stop first (`playbackmanager.js` 12.4 lines 2419-2428):
@@ -2083,8 +2100,15 @@ run(async () => {
             t.clock(3000);
             await turns();
         }
-        // Taken at 0, 3 (woken at 3 and, its pair spent, not until 10 s later) and so on for 24 s: 0, 3, 13, 16.
         check('sleep: a context taken again after each wake: two wakes, then a fresh pair 10 s after the last', t.audio.resumes === r0 + 4, t.audio.resumes - r0);
+        for (let i = 0; i < 32; i++) {
+            t.audio.sleep(ctx);
+            await turns();
+            t.clock(3000);
+            await turns();
+        }
+        // In those 2 minutes: at 0, 3, 13, 16, 36, 39, 79 and 82 s.
+        check('sleep: ...then after 20 s, 40 s: a long call isn\'t fought over', t.audio.resumes === r0 + 8, t.audio.resumes - r0);
         done(t, 'sleep taken again and again');
     }
     {

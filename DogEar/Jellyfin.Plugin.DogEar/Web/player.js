@@ -55,7 +55,7 @@
     var SPEEDS = [0.75, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.5, 1.75, 2, 2.5, 3];
     // A natural end further than this from the file's length, or than a fifth of a short file, is a stream cut short (a
     // transcode stopped, the server restarting), not the end of the file: as on the server (PlaybackMonitor's
-    // LastFileEndTicks, and its fifth at a Stop). See ended for a second one at the same place.
+    // LastFileEndTicks, and its fifth at a Stop). See ended for its retry.
     var FILE_END_SLACK_MS = 2 * 60 * 1000;
     var IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
     // Safari ignores an element's volume once it is routed into Web Audio: the volume goes on the sound path too.
@@ -388,13 +388,14 @@
                 return; // nor before that, while a seek's new stream is on its way (see "where a seek lands")
             }
             var at = fileMs(), rt = runtimeMs(), item = opts.item || {};
-            var again = !!cutShort && cutShort.id === item.Id && Math.abs(cutShort.ms - at) < 10000;
+            // How far from where the last one was cut short: its retry played this much.
+            var retried = cutShort && cutShort.id === item.Id ? Math.abs(cutShort.ms - at) : Infinity;
             // Direct play knows the file's real length: a VBR file's can fall short of the one Jellyfin measured. So can a
-            // transcode's: one that ends twice at a place in the file's second half may be that much shorter.
+            // transcode's: a retry that finds nothing more to play, in the file's second half, is at its end.
             var full = direct() && elementSeconds()
                 ? el.currentTime >= el.duration - 1
-                : !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (again ? 2 : 5));
-            if (!full && !again) {
+                : !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (retried < 2000 ? 2 : 5));
+            if (!full && !(retried < 10000)) {
                 // Cut short: an error, which jellyfin-web answers with a new stream from here (or stops, reporting here).
                 cutShort = { id: item.Id, ms: at };
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
@@ -1100,12 +1101,14 @@
         var WAKES_WHILE_PLAYING = 2;
         var lastWake = 0, sleepTimer = null, sleepWakes = 0, wakeOnTap = null;
         var wakeTook = false; // the context has run since the first of those wakes
+        var wakeRest = 10000; // how long after its last wake a spent pair may be followed by a fresh one
         var startAsleep = null; // a stream starting, until its sound path is seen awake or it stops (see watchSleep)
 
         // The element's 'play' (see "the element"): the sound path woken, and watched while asleep (watchSleep).
         function elementPlayed() {
             wake('play');
             freshWakes(); // played again: a fresh pair, should its sound path stay asleep
+            wakeRest = 10000;
             watchSleep();
         }
 
@@ -1154,9 +1157,12 @@
             });
         }
 
-        // The context fell asleep, or runs again (its 'statechange'); or a spent pair of wakes has had its 10 s (watchSleep).
+        // The context fell asleep, or runs again (its 'statechange'); or a spent pair of wakes has had its rest (watchSleep).
         function fellAsleep() {
-            if (!elementPlays() || Date.now() - lastWake >= 10000) {
+            if (!elementPlays() || Date.now() - lastWake >= wakeRest) {
+                if (wakeTook && sleepWakes >= WAKES_WHILE_PLAYING) {
+                    wakeRest = Math.min(60000, wakeRest * 2);
+                }
                 freshWakes();
             }
             watchSleep();
@@ -1167,7 +1173,7 @@
         // it stays asleep (Android can say yes and leave it asleep), twice in all, and never sooner than 3 s after the last
         // wake. After those the next tap tries; and where one of them took (the system took the context again: a call, a
         // notification's sound), a fresh pair does, 10 s after the last wake: the page hears nothing when the system is
-        // done with it.
+        // done with it. Then after 20 s, 40 s and each minute, so a long call isn't fought over.
         function watchSleep() {
             clearTimeout(sleepTimer);
             sleepTimer = null;
@@ -1189,7 +1195,7 @@
                 startAsleep = null;
                 wakeAtTap();
                 if (wakeTook) {
-                    sleepTimer = setTimeout(fellAsleep, lastWake + 10000 - Date.now());
+                    sleepTimer = setTimeout(fellAsleep, lastWake + wakeRest - Date.now());
                 }
                 return;
             }
