@@ -129,7 +129,25 @@ public sealed class RestartService : IHostedService, IDisposable
         return true;
     }
 
-    // Under the lock: the first to ask restarts, and the plan is done with.
+    /// <summary>
+    /// Shuts the server down in a moment (after the answer to the request that asked has gone out); false, stopping
+    /// nothing, once Jellyfin restarts or stops.
+    /// </summary>
+    public bool ShutdownSoon(string? by)
+    {
+        lock (_lock)
+        {
+            if (!TakeRestart(by, "now"))
+            {
+                return false;
+            }
+        }
+
+        BeginRestart(by, "now", shutdown: true);
+        return true;
+    }
+
+    // Under the lock: the first to ask restarts (or shuts down), and the plan is done with.
     private bool TakeRestart(string? by, string how)
     {
         if (_restarting)
@@ -144,9 +162,9 @@ public sealed class RestartService : IHostedService, IDisposable
         return true;
     }
 
-    private void BeginRestart(string? by, string how)
+    private void BeginRestart(string? by, string how, bool shutdown = false)
     {
-        _logger.LogInformation("Server Control Interface: restarting ({How}, asked by {By})", how, by ?? "an administrator"); // null: an API key
+        _logger.LogInformation("Server Control Interface: {What} ({How}, asked by {By})", shutdown ? "shutting down" : "restarting", how, by ?? "an administrator"); // null: an API key
         _ = Task.Run(async () =>
         {
             await Task.Delay(500).ConfigureAwait(false);
@@ -154,15 +172,23 @@ public sealed class RestartService : IHostedService, IDisposable
             {
                 if (_stopping)
                 {
-                    // Jellyfin stopping meanwhile another way: a shutdown, which a Restart now would undo (it sets
-                    // ShouldRestart, read once the host has stopped: SystemManager.cs:131-138, Program.cs:267).
+                    // Jellyfin stopping meanwhile another way: a Restart now would undo a shutdown, and a Shutdown a
+                    // restart (each sets ShouldRestart, read once the host has stopped: SystemManager.cs:131-138,
+                    // Program.cs:267).
                     return;
                 }
 
                 _askedSent = true;
             }
 
-            _system.Restart();
+            if (shutdown)
+            {
+                _system.Shutdown();
+            }
+            else
+            {
+                _system.Restart();
+            }
         });
     }
 

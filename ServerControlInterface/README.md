@@ -190,7 +190,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - The server half gives each start of the server its own id and records each stop and start (in-process restarts
   included: Jellyfin restarts inside its own process, so Docker isn't involved). It also keeps the scheduled restart,
   sends the warnings with Jellyfin's own message command, and restarts with Jellyfin's own restart. Endpoints, under
-  `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Sessions`,
+  `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Shutdown` (POST), `Sessions`,
   `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Log/Files`, `Log` (`file`, `level`, `q`,
   `before`, `after`, `limit`), `Maintenance` (POST, DELETE), administrators
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
