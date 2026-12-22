@@ -37,7 +37,7 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
     (`PLAY_SETTLES`) nothing drops it. Limits: dogear-stop-while-loading-limits, wcf-reader-fail-left-player.
   - **Commands while the book's file is on its way** (*a pause as a file comes*, `watchSeeks`, `watchStop`) are passed
     on naming DogEar's player: a Pause or a Play at once (before the file's `play()` has come, only within those 15 s);
-    a skip, a seek or a Stop once it has come. A speed isn't (a limit).
+    a skip or a seek once it has come; a Stop too, but only within those 15 s. A speed isn't (a limit).
   - ***a stop between two items***: a play that a Stop overtook isn't played, and its `play()` is left unanswered.
   - ***a start elsewhere as a file loads***: a book started with no player current gives way to an item another local
     player plays, whichever was picked first, and to another item's start in DogEar's player (`replaced`).
@@ -62,9 +62,9 @@ in the commit.
 
 ## Agents
 
-- One lane each for the C#, `player.js` and `audiobooks.js`. Two lanes in one file: no, except in `audiobooks.js` (the
-  user's decision, an exception to the root's "lanes only where files don't overlap"): one lane in its playback part and
-  one in its UI part may run at once.
+- Agent lanes split by file: one each for the C#, `player.js` and `audiobooks.js` has worked. Two lanes in one file: no,
+  except in `audiobooks.js` (the user's decision, an exception to the root's "lanes only where files don't overlap"):
+  one lane in its playback part and one in its UI part may run at once.
 - Each of those two changes only its own part: its sections, its lines of the file's map, its entries in
   `tests/organization.json`, its tests in its own section of `audiobooks.test.js`, and the fields of the shared `state`
   only its part uses (the start record `planned`, its kept Pause and watch included, is the playback lane's). Neither

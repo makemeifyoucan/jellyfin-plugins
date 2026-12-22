@@ -4,11 +4,10 @@ The repository's `CLAUDE.md` applies in full. This file adds Server Control Inte
 
 ## Checking it
 
-- Live checks, with the plugin alone: README *Build* has the whole run as one command, under the lock, in the right
-  order. For one change, run the parts it touches. `ServerControlInterface/tools/live-shutdown.js` ends the server, so
-  it goes last, and its `--after` part needs the server started again. Both `tools/live-start.js` runs, the second
-  through `ServerControlInterface/tools/maintenance.js` (maintenance mode on while it runs), are due when sci.js
-  changed.
+- Live checks, with the plugin alone: this plugin's README *Build* has the whole run as one command, under the lock, in
+  the right order. `ServerControlInterface/tools/live-shutdown.js` ends the server, so it goes last, and its `--after`
+  part needs the server started again. Both `tools/live-start.js` runs, the second through
+  `ServerControlInterface/tools/maintenance.js` (maintenance mode on while it runs), are due when sci.js changed.
 - `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed, and
   takes the lock itself.
 
@@ -43,9 +42,9 @@ old commit lacks or has older (for the C# suite: `tests/js/same-code.js`, `tools
   window, as it closes, fails on any other change to the page's shared objects (`surfacesOf` lists them), besides the
   script's own global.
 - **Start-up:** 25 ms on first visits and 10 ms on reloads. Whenever sci.js changes, run it with this plugin alone, as
-  the server is and with maintenance mode on, the slower path (README *Build* has both commands, what is timed and the
-  measured medians); in the final check before a release, with `--together`. When it fails, make the change cheaper
-  first.
+  the server is and with maintenance mode on, the slower path (this plugin's README *Build* has both commands, what is
+  timed and the measured medians); in the final check before a release, with `--together`. When it fails, make the
+  change cheaper first.
 - Raise any of them only on purpose, and say why in the commit.
 
 ## Agents

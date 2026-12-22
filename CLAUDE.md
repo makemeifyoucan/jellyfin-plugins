@@ -49,8 +49,8 @@ as its last line, and exits non-zero on a failure.
 - API controllers: `ControllerBase`, `[ApiController]`, one `[Route]` of the plugin's own (DogEar's is `Audiobooks`),
   and `[Authorize(Policy = Policies.RequiresElevation)]` for admin endpoints.
 - Scheduled tasks implement `IScheduledTask`, honour the `CancellationToken` and report through `IProgress<double>`.
-- Don't guess a Jellyfin API, they change between versions: check the `.csproj`'s NuGet package, `../jellyfin/`, or the
-  plugin's existing code.
+- Don't guess a Jellyfin API, they change between versions: check the version in the `.csproj`, then its NuGet package,
+  `../jellyfin/` or the plugin's existing code.
 
 ## C# coding standards
 
@@ -84,8 +84,8 @@ as its last line, and exits non-zero on a failure.
 - Both plugins drop Jellyfin's audio player when it is left that way: DogEar when a book's start never comes
   (`DogEar/CLAUDE.md` *DogEar's code*), Web Client Fixes in its stale-player fix for the Android app, which leaves other
   plugins' players alone. Each does so only while that player is still current, so either can go first.
-- While its book starts, DogEar may pass on a command meant for the book (a Pause, a seek, a Stop) naming its own
-  player.
+- While its book starts, DogEar may pass on a command meant for the book (a Pause, a seek, a Stop) naming its own player
+  (which, and when: `DogEar/CLAUDE.md` *DogEar's code*).
 - Neither plugin looks for the other, and either can load first. A function both wrap (`Events.trigger`, or
   playbackManager's `play`, `stop`, `seek`, `seekMs`, `nextTrack`, `previousTrack`, `setCurrentPlaylistItem`) is wrapped
   once by each, and each passes the call on. Web Client Fixes' wrappers keep the marks other plugins set on theirs
@@ -97,8 +97,8 @@ as its last line, and exits non-zero on a failure.
   - from Web Client Fixes, a `dogear-` item only when it also hits books in DogEar's player or pages;
   - for a patch every plugin needs, an item for each, plus an `all-` item.
   The other conversation adapts the copy rather than pasting it, or takes from it what its own fix missed.
-- The build's own steps in `tools/` aren't shipped code. A plugin that strips its device scripts' comments marks them
-  `Strip="true"` in its project (`tools/strip-scripts.targets`) rather than writing its own copy of the rule.
+- The build's own steps in `tools/` aren't shipped code. A plugin that starts stripping its device scripts' comments
+  marks them `Strip="true"` in its project (`tools/strip-scripts.targets`) rather than writing its own copy of the rule.
 - When your plugin conflicts with Web Client Fixes, Web Client Fixes changes: add a `wcf-` item.
 
 ## Each plugin alone
@@ -135,14 +135,14 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 **One kind of change per commit:**
 - **Reorganize:** moves, comments, layout. Nothing else. Prove it with `tools/check-moves.sh --plugin <Folder> <base>`,
   not by reading. Read what the tool lists as not checked or new. CSS, HTML, a moved shell script or a script split into
-  a new file take a review, by rounds (*When to do what*); a reorganize the tool checks in full needs none. Every
+  a new file take a review (*A batch's review, by rounds*); a reorganize the tool checks in full needs none. Every
   suite keeps its pass count.
 - **Simplify:** the same behaviour from different code, never inside a reorganize commit. A test pinning the path goes
   first and still passes after. A bug it finds is a fix, in its own commit. A redesign it suggests becomes an item.
 - **Fix:** the steps below.
 - **Feature:** a plan in an item (problem, Jellyfin code it relies on, commits, tests, live checks, effort range),
   agreed by the user before the first commit. Stop and report when the effort passes twice its top.
-- **Review fixes:** one commit per round (but see step 5 of the rounds, *When to do what*). The message names each
+- **Review fixes:** one commit per round (but see step 5 of *A batch's review, by rounds*). The message names each
   behaviour change's failing test, or the probe that showed it. A new behaviour the review leads to gets a commit of its
   own.
 - **Release:** version and changelog, then the manifest (README *Releasing*).
@@ -228,24 +228,25 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
    only nits or none.
 4. Final round: `/code-review high` on the whole batch. When it finds more than nits, go back to step 2.
 5. When two rounds' errors or gaps land in the same area (a function, a section, a sentence), fix the second round's
-   ones there as step 2 says, then make the area plainer instead of reviewing it again: for code, a *Simplify* commit
-   with its pinning test first, or a probe that settles what reading doesn't (named in the message); for a document, a
-   plainer statement. Commit both before that round's other fixes. The next fix round starts after them, and the final
-   round sees them with the rest. A redesign is not this: it becomes an item, or a question for the user.
+   ones there as step 2 says, then make the area plainer (not with `/simplify`) instead of reviewing it again: for code,
+   a *Simplify* commit with its pinning test first, or a probe that settles what reading doesn't (named in the message);
+   for a document, a plainer statement. Commit both before that round's other fixes. The next fix round starts after
+   them, and the final round sees them with the rest. A redesign is not this: it becomes an item, or a question for the
+   user.
 
 - **The end:** round 1 or a final round that finds only nits or none ends the review. Its nits are still fixed.
-- **The stop:** when a fourth or later round finds more than nits, fix it, run no further round, and the user decides
-  what follows.
+- **The stop:** when a fourth or later round finds more than nits, fix it (with `/simplify`, as below), run no further
+  round, and the user decides what follows.
 - **`/simplify` between rounds:** when a round's fixes change 50 lines or more (added plus removed), run it on those
   fixes alone before the next round, whose diff then includes what it changed. After the end, what it changes gets a fix
-  round, then a final round. After the stop it gets none: tell the user what it changed, and any bug it fixed. What
-  `/simplify` finds is not a finding, but a bug it finds is still a fix (*Simplify*, above).
+  round, then a final round. After the stop, what it changes gets no round: tell the user what it changed, and any bug
+  it fixed. What `/simplify` finds is not a finding, but a bug it finds is still a fix (*Simplify*, above).
 - **Added work:** work added during the review starts it again from round 1; work added after it ended gets a review of
   its own. The review's fixes and their `/simplify` are not added work; a new behaviour the review leads to is.
 - **Levels:** give the command its level each round: with none, it reuses the last one typed. `max` only when the user
   asks. A plugin's file sets no level.
 - **A batch of documents alone** may take one fresh reviewer each round instead of `/code-review`, with the round's
-  level as its effort.
+  level as its effort and the round's range.
 
 **Findings:**
 - Class each: an error (a bug, or a statement that is wrong), a gap (something the change should say, decide or test and
@@ -253,7 +254,7 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   report to the user.
 - Confirm each error and gap as step 2 says, and fix it yourself, nits included. Name any that proved wrong.
 - One that isn't yours to fix (*One plugin per conversation*) goes in an item in Plugin TODOs. It then counts as a nit,
-  and later rounds don't file or count it again.
+  and while that item is open, later rounds don't file or count it again.
 - One that needs the user's decision is put to the user, and the next round waits for the answer. The change made on the
   answer is one of the review's fixes; when the review has ended, it gets a review of its own.
 
@@ -278,8 +279,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Clone a copy whose `describe` names another tag, or none, again at its tag, from the repository's root:
   `rm -rf ../jellyfin/<dir> && git -c advice.detachedHead=false clone -q --depth 1 --branch <tag>
   https://github.com/jellyfin/<repository> ../jellyfin/<dir>`.
-- Only the user can change the script (the environment's settings): moving to a new Jellyfin changes its `V`, and the
-  versions named in this section, too.
+- Only the user can change the script (the environment's settings): moving to a new Jellyfin changes its `V` (now
+  `12.4`), and the versions named in this section, too.
 - Tests and live checks run on the current stable Jellyfin. When a new one ships, the All plugins conversation moves
   everything to it.
 - Refused requests to `www.gstatic.com` and metadata providers in live checks are expected.
