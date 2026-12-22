@@ -254,6 +254,22 @@ public sealed class SettingsPutBackService
             })
             .ToList();
         var (files, _) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
-        return new SettingsNow(_host.ApplicationVersionString, plugins, SettingsFiles.Libraries(_paths).ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal));
+        return new SettingsNow(_host.ApplicationVersionString, plugins, SettingsFiles.Libraries(_paths).ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal), CanWriteIn);
+    }
+
+    // As Jellyfin tries a folder before it saves it (12.4's BaseConfigurationManager.cs:239-269).
+    private static bool CanWriteIn(string folder)
+    {
+        try
+        {
+            var file = Path.Combine(folder, Guid.NewGuid().ToString());
+            File.WriteAllText(file, string.Empty);
+            File.Delete(file);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
     }
 }

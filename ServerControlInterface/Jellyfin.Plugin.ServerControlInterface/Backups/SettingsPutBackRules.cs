@@ -14,6 +14,15 @@ public static class SettingsPutBackRules
     private const string OptionsFile = "/options.xml";
     private const string Folders = "PathInfos";
 
+    // The folders Jellyfin makes at each start, or doesn't start (12.4's BaseConfigurationManager.cs:228-231,
+    // ServerConfigurationManager.cs:74-80, Program.cs:199). Changed on the dashboard, it tries them first.
+    private static readonly (string Path, string Element)[] NeededFolders =
+    {
+        (SettingsFiles.ConfigPrefix + "system.xml", "CachePath"),
+        (SettingsFiles.ConfigPrefix + "system.xml", "MetadataPath"),
+        (SettingsFiles.ConfigPrefix + "encoding.xml", "TranscodingTempPath")
+    };
+
     /// <summary>
     /// The parts of a copy, each with why it can't be put back or whether it would change anything. Of a library, only its
     /// options: its folders are what it has today.
@@ -24,6 +33,8 @@ public static class SettingsPutBackRules
     public static List<SettingsBackupChoice> Choices(SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
     {
         var plugins = (copy.Plugins ?? new()).Concat(now.Plugins).ToList();
+        var held = copy.Files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+        var since = now.Files.Keys.Where(f => f.StartsWith(SettingsFiles.ConfigPrefix, StringComparison.Ordinal) && !held.Contains(f)).Select(f => SettingsParts.Of(f, plugins)).ToHashSet();
         return copy.Files
             .Where(f => !IsLibrary(f.Path) || f.Path.EndsWith(OptionsFile, StringComparison.Ordinal))
             .Select(f => (f.Path, Part: SettingsParts.Of(f.Path, plugins), Blocked: Blocked(f.Path, copy, then, now)))
@@ -38,7 +49,8 @@ public static class SettingsPutBackRules
                     Files = g.Select(f => f.Path).ToList(),
                     Blocked = g.Key.Blocked,
                     MovesServer = g.Any(f => f.Path == SettingsFiles.ConfigPrefix + "network.xml"),
-                    Same = g.Key.Blocked is null && g.All(f => Same(f.Path, then[f.Path], now))
+                    Keeps = since.Contains(g.Key.Part),
+                    Same = g.Key.Blocked is null && !since.Contains(g.Key.Part) && g.All(f => Same(f.Path, then[f.Path], now))
                 };
                 if (g.Key.Plugin is { } file && Installed(file, copy, now) is { } plugin && Ran(file, copy)?.Version is { } version && version != plugin.Version)
                 {
@@ -101,7 +113,13 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Damaged;
         }
 
-        return path == SettingsFiles.ConfigPrefix + "system.xml" && Load(bytes).Root?.Element("IsStartupWizardCompleted")?.Value != "true" ? SettingsBackupChoice.BeforeSetup : null;
+        if (path == SettingsFiles.ConfigPrefix + "system.xml" && Load(bytes).Root?.Element("IsStartupWizardCompleted")?.Value != "true")
+        {
+            return SettingsBackupChoice.BeforeSetup;
+        }
+
+        var folders = NeededFolders.Where(f => f.Path == path).Select(f => Load(bytes).Root?.Element(f.Element)?.Value).Where(f => !string.IsNullOrWhiteSpace(f));
+        return folders.All(f => now.CanWriteIn(f!)) ? null : SettingsBackupChoice.NoFolder; // not null: the line before
     }
 
     private static bool Same(string path, byte[] then, SettingsNow now)

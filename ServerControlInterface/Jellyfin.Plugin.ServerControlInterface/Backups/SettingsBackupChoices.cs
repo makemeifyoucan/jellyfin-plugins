@@ -29,6 +29,9 @@ public sealed class SettingsBackupChoice
     /// <summary>The copy is from before Jellyfin's first setup was finished: put back, the setup would open again, to anyone.</summary>
     public const string BeforeSetup = "setup";
 
+    /// <summary>It names a folder that isn't there now, or that Jellyfin can't write in: Jellyfin wouldn't start.</summary>
+    public const string NoFolder = "folder";
+
     /// <summary>What the copy holds of it isn't what was copied.</summary>
     public const string Damaged = "damaged";
 
@@ -42,6 +45,9 @@ public sealed class SettingsBackupChoice
 
     /// <summary>Gets or sets why it can't be put back, or null when it can.</summary>
     public string? Blocked { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the server has files of it now that the copy doesn't: they stay (a task's times get a file once they are changed).</summary>
+    public bool Keeps { get; set; }
 
     /// <summary>Gets or sets a value indicating whether the server's address or port can change with it.</summary>
     public bool MovesServer { get; set; }

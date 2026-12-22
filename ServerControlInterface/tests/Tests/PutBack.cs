@@ -80,16 +80,27 @@ static class PutBack
             server,
             [Ran(dogEar, "DogEar", "0.11.0.0", "Jellyfin.Plugin.DogEar.xml"), Ran(off, "Off", "1.0", null), Ran(twin, "DogEar", "7.0", "Twin.xml")],
             ["Films"],
-            files ?? new(then) { [General] = Bytes("<Other/>"), ["config/logging.json"] = Bytes("{ }"), ["config/ScheduledTasks/b.js"] = Bytes("[1]") });
+            files ?? new(then) { [General] = Bytes("<Other/>"), ["config/logging.json"] = Bytes("{ }"), ["config/ScheduledTasks/b.js"] = Bytes("[1]") },
+            folder => folder != "/gone");
         var choices = SettingsPutBackRules.Choices(copy, then, Now("12.4.0"));
         var told = Told(choices);
         check("put back: each part of a copy, changed since (~) or the same as now (=): Jellyfin's settings, task times, a library's options, plugins (one turned off too, each of two with one name); not the database engine's nor an old Jellyfin's conversions, nor what is no longer there, nor a damaged file",
             choices.Single(c => c.MovesServer).Name == "Networking" && told == "General~, Transcoding!damaged, Networking=, Database engine!never, Logging~, migrations.xml!never, Scheduled tasks~, Library Films=, Library Old!gone, DogEar= 0.10.0.0>0.11.0.0, DogEar=, Gone!gone, Off=", told);
+        // A task's times get a file once they are changed.
+        var since = SettingsPutBackRules.Choices(copy, then, Now("12.4.0", new(then) { ["config/ScheduledTasks/c.js"] = Bytes("[]") }));
+        check("put back: task times set since the copy, which has none of them, stay: told, and not the same as now", string.Join(",", since.Where(c => c.Keeps).Select(c => c.Name)) == "Scheduled tasks" && Told(since).Contains("Scheduled tasks~", StringComparison.Ordinal) && !choices.Exists(c => c.Keeps), Told(since));
         told = Told(SettingsPutBackRules.Choices(copy, then, Now("12.5.0")));
         check("put back: once Jellyfin runs in another version, only plugins' settings, with both of the plugin's versions named",
             told == "General!version, Transcoding!version, Networking!version, Database engine!never, Logging!version, migrations.xml!never, Scheduled tasks!version, Library Films!version, Library Old!gone, DogEar= 0.10.0.0>0.11.0.0, DogEar=, Gone!gone, Off=", told);
         told = Told(SettingsPutBackRules.Choices(copy, then, Now("12.4.0", new())));
         check("put back: a file the server lost, or can't read, counts as changed", told.Contains("Networking~", StringComparison.Ordinal) && told.Contains("Off~", StringComparison.Ordinal) && told.Contains("Library Films~", StringComparison.Ordinal), told);
+        foreach (var (path, element) in new[] { (General, "CachePath"), (General, "MetadataPath"), ("config/encoding.xml", "TranscodingTempPath") })
+        {
+            string With(string folder) => Told(SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]>(then) { [path] = Bytes(Backups.System12.Replace("</ServerConfiguration>", $"<{element}>{folder}</{element}></ServerConfiguration>", StringComparison.Ordinal)) }, Now("12.4.0")));
+            var name = path == General ? "General" : "Transcoding";
+            check($"put back: not settings whose {element} Jellyfin can't write in now, with which it wouldn't start", With("/gone").Contains(name + "!folder,", StringComparison.Ordinal) && With("/there").Contains(name + "~,", StringComparison.Ordinal) && With(" ").Contains(name + "~,", StringComparison.Ordinal), With("/gone") + " | " + With("/there"));
+        }
+
         foreach (var early in new[] { "<ServerConfiguration/>", Backups.System12.Replace("true", "false", StringComparison.Ordinal) })
         {
             then[General] = Bytes(early);
@@ -106,7 +117,8 @@ static class PutBack
             string.Empty,
             [],
             ["Films"],
-            new[] { (Films, options), ("root/default/Films/b.mblink", "/b & c"), ("root/default/Films/a.mblink", "/a"), ("root/default/Films 2/c.mblink", "/c") }.Where(f => f.Item2 is not null).ToDictionary(f => f.Item1, f => Bytes(f.Item2!)));
+            new[] { (Films, options), ("root/default/Films/b.mblink", "/b & c"), ("root/default/Films/a.mblink", "/a"), ("root/default/Films 2/c.mblink", "/c") }.Where(f => f.Item2 is not null).ToDictionary(f => f.Item1, f => Bytes(f.Item2!)),
+            _ => true);
         foreach (var options in new[] { "<LibraryOptions><Enabled>true</Enabled></LibraryOptions>", null })
         {
             var written = Encoding.UTF8.GetString(SettingsPutBackRules.Content(Films, Bytes(Then), Now(options)));
@@ -303,6 +315,19 @@ static class PutBack
         File.Delete(Backups.Store(root).Find(id)!.File);
         await server.Stop();
         check("put back: the copy gone meanwhile: said", Told(server.PutBack.Current()) == "done: General failed damaged", Told(server.PutBack.Current()));
+
+        // Jellyfin's cache was on a drive taken out since.
+        var drive = Path.Combine(root, "drive");
+        Directory.CreateDirectory(drive);
+        Backups.Put(root, General, Backups.System12.Replace("</ServerConfiguration>", $"<CachePath>{drive}</CachePath></ServerConfiguration>", StringComparison.Ordinal));
+        server = new Backups.Server(root);
+        await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
+        Backups.Put(root, General, Backups.System12);
+        var asked = await server.PutBack.AskAsync(Backups.Store(root).List()[0].Id, [General], null, default);
+        var left = Directory.GetFileSystemEntries(drive).Length;
+        Directory.Delete(drive);
+        await server.Stop();
+        check("put back: a folder General names went meanwhile: not written, and said", asked == SettingsPutBackAnswer.Waits && left == 0 && Told(server.PutBack.Current()) == "done: General failed folder" && Read(root, General) == Backups.System12, asked + " " + Told(server.PutBack.Current()));
     }
 
     // Jellyfin's data on a full disk, its configuration on another: the files can be written, but not what became of them.
@@ -417,6 +442,12 @@ static class PutBack
         File.WriteAllBytes(copy.File, bytes);
         var told = (await server.PutBack.ChoicesAsync(copy.Id, default))?.Parts;
         check("put back: a file damaged in the copy costs that part alone", told is not null && Told(told).StartsWith("General=, Transcoding!damaged, Logging=", StringComparison.Ordinal), told is null ? "none" : Told(told));
+
+        // Nothing changed since: but the newest copy can't bring this back.
+        await server.Backups.MakeAsync(SettingsBackupManifest.Daily, null, null, default);
+        var made = Backups.Store(root).List().Count;
+        await server.Backups.MakeAsync(SettingsBackupManifest.Daily, null, null, default);
+        check("put back: the settings are copied again when the newest copy, of the same, is damaged; then no more", made == 2 && Backups.Store(root).List().Count == 2, made + " " + Backups.Store(root).List().Count);
     }
 
     private static async Task Kept(Action<string, bool, string?> check, string root)

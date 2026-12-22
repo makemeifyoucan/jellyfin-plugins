@@ -159,12 +159,15 @@
 
             // ---------------- Putting back
 
+            var NO_FOLDER = 'a folder it names isn\'t there now, or Jellyfin can\'t write in it';
+
             // Why a part can't be put back, after its name.
             function because(why, parts) {
                 switch (why) {
                     case 'version': return 'this copy is from Jellyfin ' + parts.ServerVersion + ', and ' + parts.ServerVersionNow + ' runs now';
                     case 'never': return 'has to match the server\'s database';
                     case 'gone': return 'not on this server now';
+                    case 'folder': return NO_FOLDER;
                     case 'setup': return 'from before Jellyfin\'s first setup was finished';
                     default: return 'damaged in this copy';
                 }
@@ -173,6 +176,7 @@
             function box(p, i, ticked) {
                 var notes = [p.Same ? 'Same as now' : 'Changed since'];
                 if (p.VersionNow) { notes.push('from version ' + p.Version + '; ' + p.VersionNow + ' is installed now'); }
+                if (p.Keeps) { notes.push('what this copy doesn\'t have of it stays as it is now'); }
                 if (p.MovesServer) { notes.push('the server\'s address or port may change'); }
                 return '<div class="checkboxContainer checkboxContainer-withDescription"><label><input is="emby-checkbox" type="checkbox" data-part="' + i + '"' + (ticked[i] ? ' checked' : '') + '><span>' + esc(p.Name) + '</span></label>' +
                     '<div class="fieldDescription checkboxFieldDescription">' + esc(notes.join(' · ')) + '</div></div>';
@@ -228,6 +232,7 @@
                     case 'keep': return 'what is there now couldn\'t be kept first: the server\'s log says why';
                     case 'write': return 'it couldn\'t be written: the server\'s log says why';
                     case 'cut': return 'Jellyfin went down as it was being written: see whether it is back';
+                    case 'folder': return NO_FOLDER;
                     case 'version': return 'Jellyfin was updated first';
                     case 'gone': return 'no longer on this server';
                     default: return 'the copy is damaged or gone';
