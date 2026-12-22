@@ -161,14 +161,16 @@ starts (on a start that takes longer, from the next check): the disks, the libra
 load, the scheduled tasks that failed, ffmpeg and the starts without a clean stop; not the log, which can be tens of MB.
 When something is found, the dashboard's pages say so to administrators, in a card in the corner: *Server health: 1
 problem*, the first three findings, **Dismiss** (those shown; the rest come up) and **Open Server health**. Dismissed, a
-finding stays quiet on that device until it changes (a disk from low to full, each failed run of a task, another unclean
-start), or until that device hasn't had it from the server for a day: gone for a day and back, or a day without a look
-at the dashboard, it shows again. A disk on its limit, back and forth, stays quiet. While a drive or share doesn't
-answer, the card keeps what the last check that reached it found, marked as from an earlier check. Not in it: a plugin
-waiting for a restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own, but
-a change to it that couldn't be saved is a finding here) and the log's errors (only on the page). Turned off in the settings: no check in the background, and no card. Each check
-asks every library folder whether it is there and how much room is left, as Jellyfin's dashboard does when it opens: if
-disks or a NAS set to sleep stop sleeping once the alerts are on, turn them off.
+finding stays quiet on that device until it changes (a disk from low to full, a task that fails again after it
+succeeded, another unclean start), or until that device hasn't had it from the server for a day: gone for a day and
+back, or a day without a look at the dashboard, it shows again. A disk on its limit, back and forth, stays quiet, and so
+does a task that goes on failing, except that a restart of Jellyfin can show it once more. While a drive or share
+doesn't answer, the card keeps what the last check that reached it found, marked as from an earlier check. Not in it: a
+plugin waiting for a restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own,
+but a change to it that couldn't be saved is a finding here) and the log's errors (only on the page). Turned off in the
+settings: no check in the background, and no card. Each check asks every library folder whether it is there and how much
+room is left, as Jellyfin's dashboard does when it opens: if disks or a NAS set to sleep stop sleeping once the alerts
+are on, turn them off.
 
 ## Updates
 

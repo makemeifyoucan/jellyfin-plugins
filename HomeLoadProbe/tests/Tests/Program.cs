@@ -39,6 +39,10 @@ void Check(string name, bool ok, string? detail = null)
     if (ok) { pass++; } else { fail++; Console.WriteLine($"FAIL {name} {detail}"); }
 }
 
+// Every folder the suite makes is in this one, deleted at the end.
+var tempRoot = Directory.CreateTempSubdirectory("hlp-tests-");
+string TempFolder() => tempRoot.CreateSubdirectory(Path.GetRandomFileName()).FullName;
+
 // A body as the device reads it: Brotli, gzip or plain, by its Content-Encoding.
 string Decode(byte[] raw, string coding)
 {
@@ -65,7 +69,7 @@ Check("inject: no head at all -> before </body>", ProbeInjectionStartupFilter.In
 Check("inject: no markup -> appended", ProbeInjectionStartupFilter.Inject("plain", "2").StartsWith("plain<script", StringComparison.Ordinal));
 
 // ---------------- SampleStore
-var dir = Directory.CreateTempSubdirectory().FullName;
+var dir = TempFolder();
 var store = new SampleStore(dir, NullLogger<SampleStore>.Instance);
 for (var i = 0; i < 7; i++)
 {
@@ -81,7 +85,7 @@ reloaded.Clear();
 Check("store: clear empties the file", new SampleStore(dir, NullLogger<SampleStore>.Instance).Count == 0 && File.ReadAllText(store.FilePath) == "[]");
 File.WriteAllText(store.FilePath, "{not json");
 Check("store: unreadable file starts fresh", new SampleStore(dir, NullLogger<SampleStore>.Instance).Count == 0);
-var timed = new SampleStore(Directory.CreateTempSubdirectory().FullName, NullLogger<SampleStore>.Instance);
+var timed = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
 timed.Add(new JsonObject { ["x"] = 1 }, 10);
 Check("store: writes batched (not yet on disk)", !File.Exists(timed.FilePath));
 await Task.Delay(2600);
@@ -106,7 +110,7 @@ ProbeController Controller(SampleStore s, string? body, long? length = null)
     return new ProbeController(s) { ControllerContext = new ControllerContext { HttpContext = ctx } };
 }
 
-var cs = new SampleStore(Directory.CreateTempSubdirectory().FullName, NullLogger<SampleStore>.Instance);
+var cs = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
 Plugin.Config.Enabled = false;
 var r0 = await Controller(cs, "{\"t\":{\"homeDone\":1500}}").AddSample();
 Check("api: switched off -> nothing kept", r0 is NoContentResult && cs.Count == 0);
@@ -146,29 +150,16 @@ Check("1.0.1: saving again after a clear writes nothing older", File.ReadAllText
 var scriptCtl = Controller(cs, null);
 scriptCtl.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&show=1");
 var script = scriptCtl.GetScript() as FileStreamResult;
-using var scriptServed = script?.FileStream;
-using var scriptCopy = new MemoryStream();
-scriptServed?.CopyTo(scriptCopy);
-var scriptBytes = scriptCopy.ToArray();
+var scriptBytes = ReadAll(script?.FileStream);
 var scriptText = Encoding.UTF8.GetString(scriptBytes);
 Check("api: probe.js served", script is not null && script.ContentType.StartsWith("application/javascript", StringComparison.Ordinal) && scriptText.Contains("__homeLoadProbe", StringComparison.Ordinal));
 Check("api: versioned probe.js is immutable", scriptCtl.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal));
 var plainCtl = Controller(cs, null);
 (plainCtl.GetScript() as FileStreamResult)?.FileStream.Dispose();
 Check("api: unversioned probe.js revalidates", plainCtl.Response.Headers.CacheControl.ToString() == "no-cache");
-// Devices get node tools/strip.js's output on Web/probe.js, byte for byte: the build strips it (Strip="true" in the
-// project) and GetScript sends the resource as it is. Every script the plugin holds is checked, not only probe.js (as
-// GetScript sends it; any other as it is embedded): a new script left unmarked would reach devices with its comments.
-const string WebPrefix = "Jellyfin.Plugin.HomeLoadProbe.Web.";
-var scriptNames = typeof(Plugin).Assembly.GetManifestResourceNames().Where(n => n.StartsWith(WebPrefix, StringComparison.Ordinal) && n.EndsWith(".js", StringComparison.OrdinalIgnoreCase))
-    .Select(n => n[WebPrefix.Length..]).Order(StringComparer.Ordinal).ToArray();
-foreach (var name in scriptNames)
-{
-    var sent = name == "probe.js" ? scriptBytes : Embedded(WebPrefix + name);
-    var (fromTool, why) = StrippedByTool(name);
-    Check($"api: {name} is sent as tools/strip.js leaves it, byte for byte", fromTool is not null && sent.AsSpan().SequenceEqual(fromTool),
-        fromTool is null ? why : $"{sent.Length} bytes sent, {fromTool.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin HomeLoadProbe builds it)");
-}
+// That the embedded script is tools/strip.js's output is tools/check-embedded.js's to check, in every build.
+var embedded = ReadAll(typeof(Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.HomeLoadProbe.Web.probe.js"));
+Check("api: probe.js is sent as it is embedded, byte for byte", scriptBytes.AsSpan().SequenceEqual(embedded), $"{scriptBytes.Length} bytes sent, {embedded.Length} embedded");
 
 // ---------------- Two copies of the plugin in one server
 // Jellyfin 12.4 loads plugins only as it starts. After an older version is installed over a newer one it loads both at
@@ -211,7 +202,7 @@ string SettingsIn(string root)
     return file;
 }
 
-var copiesDir = Directory.CreateTempSubdirectory().FullName;
+var copiesDir = TempFolder();
 var copyPaths = PathsIn(copiesDir);
 var settingsFile = SettingsIn(copiesDir);
 var settingsSaved = File.ReadAllText(settingsFile);
@@ -257,7 +248,7 @@ Check("copies: only the copy that acts offers its settings page (the dashboard l
 // oldest first (PluginManager.cs:208 and :810), so the acting copy A registers first and its page edit is outermost;
 // the other order too, with the copy standing aside outermost. Only the plugins' own controllers, not the tests' copy's.
 // Every request is signed in as an administrator.
-var copiesWeb = Directory.CreateTempSubdirectory().FullName;
+var copiesWeb = TempFolder();
 File.WriteAllText(Path.Combine(copiesWeb, "index.html"), Page);
 async Task<(WebApplication App, string Url)> CopiesHost(IApplicationPaths paths, params Assembly[] copies)
 {
@@ -323,7 +314,7 @@ using (var copiesHttp = new HttpClient())
     }
 
     // The copy that stands aside alone in a server (its own folders): nothing it does shows.
-    var asideDir = Directory.CreateTempSubdirectory().FullName;
+    var asideDir = TempFolder();
     var (asideApp, asideBase) = await CopiesHost(PathsIn(asideDir), copyB);
     var asidePage = await copiesHttp.GetStringAsync(asideBase + "/web/index.html");
     Check("copies: standing aside, the page goes out as Jellyfin's", asidePage == Page, asidePage);
@@ -361,13 +352,13 @@ var linesC = new List<string>();
 IPlugin? runningC = null;
 var serializerC = new JellyfinXmlSerializer();
 IPlugin NewC(string root) => runningC = NewPlugin(copyC, PathsIn(root), serializerC, Manager(() => runningC), linesC);
-var readableDir = Directory.CreateTempSubdirectory().FullName;
+var readableDir = TempFolder();
 SettingsIn(readableDir);
 NewC(readableDir);
 Check("copies: a copy alone acts; the file read with its own serializer, nothing logged",
     !StandsAsideIn(copyC) && ConfigIn(copyC) == "True,50" && linesC.Count == 0 && serializerC.Uses == 0, string.Join(" | ", linesC));
 
-var unreadableDir = Directory.CreateTempSubdirectory().FullName;
+var unreadableDir = TempFolder();
 var unreadableFile = SettingsIn(unreadableDir);
 File.WriteAllText(unreadableFile, "<PluginConfiguration><Enabled>");
 NewC(unreadableDir);
@@ -379,7 +370,7 @@ Check("copies: a settings file that can't be read: the defaults (the probe off),
 // Saves at the same moment (two admin tabs) take turns, as Jellyfin's own SaveConfiguration does
 // (MediaBrowser.Common/Plugins/BasePluginOfT.cs:143-150, under _configurationSaveLock): the file ends as one of them,
 // never one written over the other's longer tail.
-var savesDir = Directory.CreateTempSubdirectory().FullName;
+var savesDir = TempFolder();
 var savesFile = SettingsIn(savesDir);
 var pluginSaves = (IHasPluginConfiguration)NewC(savesDir);
 var savesType = In(copyC, typeof(PluginConfiguration));
@@ -435,9 +426,9 @@ Check("copies: after saves at the same moment, the settings running are the ones
 
 // The settings file is written in place, as Jellyfin writes it: a file kept elsewhere through a link (or mounted on its own
 // into a container, where a rename over it fails) stays where it is, and nothing is left beside it.
-var linkedDir = Directory.CreateTempSubdirectory().FullName;
+var linkedDir = TempFolder();
 var linkedFile = SettingsIn(linkedDir);
-var linkTarget = Path.Combine(Directory.CreateTempSubdirectory().FullName, "settings.xml");
+var linkTarget = Path.Combine(TempFolder(), "settings.xml");
 File.Move(linkedFile, linkTarget);
 File.CreateSymbolicLink(linkedFile, linkTarget);
 var pluginLinked = (IHasPluginConfiguration)NewC(linkedDir);
@@ -446,7 +437,7 @@ Check("copies: a save writes through a linked settings file, and leaves nothing 
     new FileInfo(linkedFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<MaxSamples>42</MaxSamples>", StringComparison.Ordinal)
     && Directory.GetFiles(Path.GetDirectoryName(linkedFile)!).Length == 1, new FileInfo(linkedFile).LinkTarget + " " + string.Join(",", Directory.GetFiles(Path.GetDirectoryName(linkedFile)!)));
 
-var noFileDir = Directory.CreateTempSubdirectory().FullName;
+var noFileDir = TempFolder();
 linesC.Clear();
 NewC(noFileDir);
 Check("copies: no settings file yet: the defaults, nothing logged or written",
@@ -469,7 +460,7 @@ Check("plugin: own id, not DogEar's", Plugin.PluginGuid != Jellyfin.Plugin.DogEa
 #endif
 
 // ---------------- Live: both plugins' page injection on one server (Kestrel, gzip, a BaseUrl)
-var webRoot = Directory.CreateTempSubdirectory().FullName;
+var webRoot = TempFolder();
 File.WriteAllText(Path.Combine(webRoot, "index.html"), Page.Replace("</head>", new string(' ', 4000) + "</head>", StringComparison.Ordinal));
 File.WriteAllText(Path.Combine(webRoot, "config.json"), "{\"plugins\":[]}");
 var builder = WebApplication.CreateBuilder();
@@ -540,7 +531,7 @@ Check("page: If-None-Match parsed with care: tabs, a comma inside a tag, a leadi
     && !ProbeInjectionStartupFilter.NoneMatchHas(string.Empty, someTag) && ProbeInjectionStartupFilter.NoneMatchHas(" " + someTag, someTag) && ProbeInjectionStartupFilter.NoneMatchHas(someStrong, someTag)
     && ProbeInjectionStartupFilter.NoneMatchHas("*", someTag));
 var bigPage = Page.Replace("</head>", string.Concat(Enumerable.Repeat("<link rel=\"preload\" href=\"chunk.js\" as=\"script\">", 60)) + "</head>", StringComparison.Ordinal);
-var pageRoot = Directory.CreateTempSubdirectory().FullName;
+var pageRoot = TempFolder();
 File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
 var pageBuilder = WebApplication.CreateBuilder();
 pageBuilder.Logging.ClearProviders();
@@ -704,129 +695,28 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
 
 await pageApp.StopAsync();
 
+try
+{
+    tempRoot.Delete(true);
+}
+catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+{
+    Console.WriteLine($"Left behind: {tempRoot.FullName} ({ex.Message})"); // no failure of the plugin's
+}
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
 // ---------------- Helpers
 
-// Web/<name> as node tools/strip.js leaves it, from the repository's files; or why it couldn't run.
-static (byte[]? Bytes, string Why) StrippedByTool(string name)
+// A stream's bytes; none when there is no stream.
+static byte[] ReadAll(Stream? stream)
 {
-    var repo = RepoRoot();
-    if (repo is null)
-    {
-        return (null, "no repository holding the suite");
-    }
-
-    string? dir = null;
-    try
-    {
-        dir = Directory.CreateTempSubdirectory("hlp-strip-").FullName;
-        var output = Path.Combine(dir, name);
-        var source = Path.Combine(repo, "HomeLoadProbe", "Jellyfin.Plugin.HomeLoadProbe", "Web", name);
-        if (!File.Exists(source))
-        {
-            // A resource's name joins its folders with dots: Web/sub/x.js is Web.sub.x.js.
-            return (null, $"no Web/{name} in the repository: a script in a folder under Web/, or under another name, needs its own source path here");
-        }
-
-        var (exit, errors) = RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = source, ["STRIP_OUT"] = output });
-        return exit == 0 ? (File.ReadAllBytes(output), string.Empty)
-            : (null, exit is null ? $"tools/strip.js: {errors}" : $"tools/strip.js: exit {exit}, {errors}");
-    }
-    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-    {
-        return (null, "tools/strip.js's files didn't write or read: " + ex.Message);
-    }
-    finally
-    {
-        DeleteTemp(dir);
-    }
-}
-
-// A resource of the plugin's DLL, as it is embedded.
-static byte[] Embedded(string resource)
-{
-    using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(resource)!; // listed by GetManifestResourceNames
+    using var read = stream;
     using var copy = new MemoryStream();
-    stream.CopyTo(copy);
+    read?.CopyTo(copy);
     return copy.ToArray();
 }
-
-// Deletes a temp folder, if one was made; one left behind fails no check.
-static void DeleteTemp(string? dir)
-{
-    try
-    {
-        if (dir is null)
-        {
-            return;
-        }
-
-        Directory.Delete(dir, true);
-    }
-    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-    {
-        // Left behind.
-    }
-}
-
-// The repository holding the suite's build folder: the first folder up with a build.sh (the build maps source paths, so
-// CallerFilePath can't; and a worktree inside another checkout must not reach that checkout's copy). Null when none.
-static string? RepoRoot()
-{
-    var up = new DirectoryInfo(AppContext.BaseDirectory);
-    while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
-    {
-        up = up.Parent;
-    }
-
-    return up?.FullName;
-}
-
-// node with these arguments and environment: its exit code (null when it didn't run, or it or a process it started kept
-// its output open past a minute) and what it printed on stderr, or why.
-static (int? Exit, string Errors) RunNode(string[] args, Dictionary<string, string> env)
-{
-    var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-    foreach (var (name, value) in env)
-    {
-        start.Environment[name] = value;
-    }
-
-    try
-    {
-        using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
-        // Both read asynchronously, so the timeout below holds while node hangs with its streams open, and the reads
-        // share it: a process node started can hold them open after node ends.
-        var errors = run.StandardError.ReadToEndAsync();
-        var output = run.StandardOutput.ReadToEndAsync();
-        if (!Task.WaitAll([run.WaitForExitAsync(), output, errors], TimeSpan.FromMinutes(1)))
-        {
-            // Kill reaches node and what it started while node runs; a process node left behind once it ended isn't
-            // node's any more, and goes on until it ends by itself. What node wrote on stderr says why, when its end
-            // closed it.
-            run.Kill(true);
-            var said = errors.Wait(TimeSpan.FromSeconds(1)) ? OneLine(errors.Result) : string.Empty;
-            return (null, "node, or a process it started, didn't end within a minute" + (said.Length > 0 ? ": " + said : string.Empty));
-        }
-
-        return (run.ExitCode, OneLine(errors.Result));
-    }
-    catch (System.ComponentModel.Win32Exception ex)
-    {
-        return (null, "node didn't run: " + ex.Message);
-    }
-    catch (AggregateException ex)
-    {
-        // Task.WaitAll when a read failed, or Kill when part of node's tree couldn't be stopped.
-        return (null, "node's run failed: " + ex.InnerException?.Message);
-    }
-}
-
-// Text on one line, its lines joined by " | ": build.sh shows a failed suite's FAIL lines, so the whole cause has to be
-// on the FAIL line.
-static string OneLine(string text) => string.Join(" | ", text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
 
 // A fake of one of Jellyfin's interfaces: each call answered by a function of the method and its arguments.
 class Fake<T> : DispatchProxy
