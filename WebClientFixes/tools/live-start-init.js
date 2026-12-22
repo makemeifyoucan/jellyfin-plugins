@@ -1,5 +1,5 @@
 // Web Client Fixes' set-up for the shared start-up check (tools/live-start.js, README at the repository root):
-//   flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+//   flock -o "$(tools/lock-path.sh)" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=WebClientFixes; ./tools/live-server.sh &&
 //     node tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android \
 //       --init-module WebClientFixes/tools/live-start-init.js'
