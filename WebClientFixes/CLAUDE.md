@@ -5,8 +5,8 @@ The repository's `CLAUDE.md` applies in full. This file adds Web Client Fixes' o
 ## A fix's parts
 
 - **Its parts:** README *Adding a fix for a new Jellyfin bug*, steps 2 to 4 (`Fixes.cs`, the switch, the section in
-  `Web/fixes.js`, the tests for the fix, check and watch modes), plus a row in README's table and a bullet under
-  *Checking*.
+  `Web/fixes.js`, the tests for the fix, check and watch modes), plus a row in README's table and a bullet under *After
+  a Jellyfin upgrade* ("What counts, for each fix").
 - **Its check** says "clean" only when the situation came up and Jellyfin handled it, and "bug" only when the bug
   happened; when it can't tell, it says nothing. A check that would mistake a Jellyfin fix for the bug is retired by
   hand (`FixedIn`).
@@ -77,5 +77,5 @@ joining a chain, in the recorded list raises that budget: only on purpose, and s
 
 Most of Web Client Fixes is one file, so its lanes are an exception to the root's *Lanes only where files don't
 overlap*: parallel fix agents each take one fix's section of `fixes.js` and of `tests/js/fixes.test.js`, nothing else.
-The conversation writes the parts every fix touches (`Fixes.cs`, `PluginConfiguration`, README's table and *Checking*,
-the shared helpers) itself, before or after the agents, and cherry-picks their commits.
+The conversation writes the parts every fix touches (`Fixes.cs`, `PluginConfiguration`, README's table and its *After a
+Jellyfin upgrade*, the shared helpers) itself, before or after the agents, and cherry-picks their commits.
