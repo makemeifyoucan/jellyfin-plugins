@@ -16,7 +16,7 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// Jellyfin derives item ids from file paths, so renaming or moving a book (or fixing a typo in a folder name)
 /// creates brand-new items and orphans everything stored against the old ones. After each index rebuild this
 /// finds data whose items no longer exist and moves it to the file with the same size (and name): listening
-/// positions, finished state, bookmarks, edits and uploaded covers. It also writes the progress back into
+/// positions, finished state, bookmarks, favourites, edits and uploaded covers. It also writes the progress back into
 /// Jellyfin's own watched state for the new items.
 /// </summary>
 public sealed class RenameTracker : IHostedService
@@ -30,6 +30,10 @@ public sealed class RenameTracker : IHostedService
     private readonly IUserDataManager _userData;
     private readonly ILogger<RenameTracker> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    // Every book seen in the index, by its first file: what a favourite is found again by, as Jellyfin keeps only the
+    // book's id with it. Only in memory, so a book renamed before the first pass after a start isn't in it. Under _gate.
+    private readonly Dictionary<Guid, FileKey> _firstFiles = new();
 
     public RenameTracker(
         BookIndex index,
@@ -130,6 +134,7 @@ public sealed class RenameTracker : IHostedService
             moved += MoveBookmarks(bookIds, files, keyed);
             moved += RepointBookmarks(bookIds, files, keyed);
             moved += MoveByFirstFile(bookIds, files, keyed);
+            RememberFavorites(books);
             moved += await MoveOverridesAsync(books, keyed, files).ConfigureAwait(false);
 
             if (moved > 0)
@@ -244,8 +249,8 @@ public sealed class RenameTracker : IHostedService
     private int RepointBookmarks(HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed) =>
         _store.RepointBookmarks(bookIds.Contains, (bookId, key) => Find(keyed, key) is Guid fileId && files[fileId] is var (book, index) && book.Id == bookId ? index : null);
 
-    // A book's speed and voice boost, and its listening history (time listened, finishes), follow its first file, like
-    // its bookmarks: once the book's old id is gone, each moves to the book that file is in now.
+    // A book's speed and voice boost, its listening history (time listened, finishes) and whose favourite it is follow its
+    // first file, like its bookmarks: once the book's old id is gone, each moves to the book that file is in now.
     private int MoveByFirstFile(HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
     {
         Func<Guid, bool> gone = id => !bookIds.Contains(id);
@@ -256,7 +261,10 @@ public sealed class RenameTracker : IHostedService
                 {
                     _books.Listening.MoveBook(b.Book, to.Id, to.KeyAt(0));
                     return 1;
-                }))));
+                }))))
+            .Concat(_firstFiles.Where(f => gone(f.Key))
+                .Select(f => (Book: f.Key, Key: (FileKey?)f.Value, Move: (Func<Book, int>)(to => MoveFavorites(f.Key, to)))))
+            .ToList();
         var moved = 0;
         foreach (var (bookId, firstFile, move) in entries)
         {
@@ -269,6 +277,32 @@ public sealed class RenameTracker : IHostedService
         }
 
         return moved;
+    }
+
+    // Once for each old id: a favourite taken off the new book stays off.
+    private int MoveFavorites(Guid from, Book to)
+    {
+        _firstFiles.Remove(from);
+        var whose = _users.GetUsers().Where(u => _books.IsFavorite(u, from)).ToList();
+        whose.ForEach(u => WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, u.Id, to.Representative));
+        return whose.Count;
+    }
+
+    // For a later pass that finds one of these books gone. Everyone's favourites are read while the books are there.
+    private void RememberFavorites(IReadOnlyList<Book> books)
+    {
+        foreach (var b in books)
+        {
+            if (b.KeyAt(0) is { } first)
+            {
+                _firstFiles[b.Id] = first;
+            }
+        }
+
+        foreach (var user in _users.GetUsers())
+        {
+            _books.ReadFavorites(user);
+        }
     }
 
     private async Task<int> MoveOverridesAsync(IReadOnlyList<Book> books, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed, Dictionary<Guid, (Book Book, int Index)> files)

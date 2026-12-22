@@ -82,4 +82,30 @@ public static class WatchSync
             logger.LogWarning(ex, "DogEar couldn't copy the played mark to {Item}", file.Id); // once only: not tried again
         }
     }
+
+    /// <summary>
+    /// Marks an item that replaced a favourite (a book converted, combined or renamed) a favourite too. Saved even when
+    /// Jellyfin has it as one already: Jellyfin gives a new item what it kept of a removed one with the same tags without
+    /// raising UserDataSaved (ItemPersistenceService.ReattachUserDataAsync, v12.4 line 221), so WatchState hears of it here.
+    /// </summary>
+    public static void PushFavorite(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item)
+    {
+        try
+        {
+            item = live(item);
+            var user = users.GetUserById(userId);
+            var ud = user is null ? null : userData.GetUserData(user, item);
+            if (user is null || ud is null)
+            {
+                return;
+            }
+
+            ud.IsFavorite = true;
+            userData.SaveUserData(user, item, ud, UserDataSaveReason.Import, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "DogEar couldn't keep {Item} a favourite", item.Id); // once only: not tried again
+        }
+    }
 }

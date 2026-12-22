@@ -72,7 +72,13 @@ public sealed partial class BookService
     }
 
     /// <summary>Whether the user marked the book a favourite (Jellyfin's flag on the book's item).</summary>
-    public bool IsFavorite(User user, Book book) => _watch.IsFavorite(user, book.Id);
+    public bool IsFavorite(User user, Book book) => IsFavorite(user, book.Id);
+
+    /// <summary>Whether the user marked the book of this id a favourite: also one that has left the library since their favourites were read.</summary>
+    public bool IsFavorite(User user, Guid bookId) => _watch.IsFavorite(user, bookId);
+
+    /// <summary>Reads the user's favourites now, if they weren't yet (<see cref="WatchState.ReadFavorites"/>).</summary>
+    public void ReadFavorites(User user) => _watch.ReadFavorites(user);
 
     /// <summary>
     /// A book's page. <paramref name="libraries"/>: the user's library ids (<see cref="GetUserLibraryIds"/>), when the

@@ -11,8 +11,8 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.DogEar.Combine;
 
 /// <summary>
-/// Carrying everyone's position, finished state and bookmarks from a book's old files to its new ones (one combined
-/// file, or each file converted), and, for files converted each on their own, the played marks Jellyfin had on them.
+/// Carrying everyone's position, finished state, bookmarks and favourite mark from a book's old files to its new ones (one
+/// combined file, or each file converted), and, for files converted each on their own, the played marks Jellyfin had on them.
 /// They are recorded as places in the book before the files move (combine-pending.json, so a restart in between loses
 /// nothing) and applied when the index first holds a book of exactly the new files, each with its length known: a place
 /// goes to the new file it falls in, as a book is as long in any format.
@@ -48,6 +48,11 @@ public sealed partial class M4bCombiner
             if (rp.IsStarted || rp.IsFinished)
             {
                 m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = rp.BookPositionTicks, Finished = rp.IsFinished, LastActivityUtc = rp.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
+            }
+
+            if (_books.IsFavorite(user, book))
+            {
+                m.Favorites.Add(user.Id);
             }
 
             foreach (var b in _store.GetBookmarks(user.Id, book.Id))
@@ -204,6 +209,15 @@ public sealed partial class M4bCombiner
             _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index), at);
             _store.Remove(p.UserId, gone);
             WatchSync.Push(_users, _userData, _books.LiveItem, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
+        }
+
+        // A book that kept its id (several files, each converted) kept its favourites, and one taken off meanwhile stays off.
+        if (book.Id != m.OldBookId)
+        {
+            foreach (var userId in m.Favorites)
+            {
+                WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative);
+            }
         }
 
         MoveBookmarks(m, book);
@@ -388,6 +402,9 @@ public sealed partial class M4bCombiner
 
         /// <summary>Gets or sets the old files Jellyfin marked played, per user (empty in entries written before they were kept).</summary>
         public List<PendingPlayed> Played { get; set; } = new();
+
+        /// <summary>Gets or sets the users who had the book as a favourite (empty in entries written before they were kept).</summary>
+        public List<Guid> Favorites { get; set; } = new();
     }
 
     public sealed class PendingPosition

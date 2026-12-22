@@ -61,7 +61,7 @@ DogEar turns a Jellyfin **Books** library into a proper audiobook player.
 - **Listening history.** DogEar keeps the time listened per book and day, from the players' progress reports (seeks left out), and when books were finished.
   - **Listening stats** is a button in the library page's toolbar. It shows today, the last 7 days, this month and this year, the current and longest streak, a chart of the last 30 days, books finished per year, and this month's most listened books, in your own time zone.
   - A book you've finished more than once says so on its page ("Finished twice"). Finishing it again counts once at least half of it has been heard since the last finish, at any speed. Playing its end again, or marking it unplayed and then finished, doesn't count. Mark unplayed right after a mistaken Mark played takes that finish back.
-- **File changes.** With Jellyfin's *Real-time monitoring* on, new books get metadata and chapters about 90 s after Jellyfin adds them. Renaming or moving a book's folder or files keeps everyone's progress, finished state, bookmarks, speed and voice boost, edits and uploaded cover. Jellyfin itself treats a rename as a new item and forgets all of that.
+- **File changes.** With Jellyfin's *Real-time monitoring* on, new books get metadata and chapters about 90 s after Jellyfin adds them. Renaming or moving a book's folder or files keeps everyone's progress, finished state, bookmarks, favourites, speed and voice boost, edits and uploaded cover. Jellyfin itself treats a rename as a new item and forgets all of that.
 - **Audiobook libraries.** The server fixes Jellyfin's library content types, so a plugin can't add an "Audiobooks" type. Instead, the Books libraries you pick get audiobook behaviour. Each of these is a toggle:
   - Jellyfin's own Continue Listening row is hidden.
   - The libraries are kept out of Jellyfin's Recently Added rows.
@@ -185,6 +185,8 @@ Jellyfin builds item ids from file paths, so a renamed or moved book becomes a n
 its size (and name) and moves its data across:
 - the listening position and finished state, also written back into Jellyfin's own watched state for the new items
 - bookmarks
+- who has the book as a favourite. DogEar knows this only for a book it saw since Jellyfin started: one renamed while
+  Jellyfin was off, or before anyone opened a page that shows DogEar's books, may have to be marked again
 - edits and uploaded covers
 
 This works when you rename a single m4b too, as long as no other audiobook file has exactly the same size. When the
@@ -210,7 +212,7 @@ and uninstalls only the copy that runs.
 - Listening history: `listening.json` in the same folder, per user. It holds the seconds listened per hour and book (kept 400 days), and when books were finished (kept), with how much of a finished book was heard since. It follows renames like progress does.
 - New in your series: `new-in-series.json` in the same folder. For each series someone has started, it holds the places Audible listed and the books found new.
 - `scan-state.json` in the same folder: books no source could match, and files already checked for chapters, so scans don't repeat the work. An unmatched book is searched again after 7 days, at once when you change its title or author, and whenever you run the scheduled task with "overwrite" on. Each run of the scheduled task drops books and files no longer in the library. Delete the file to forget all of it.
-- `combine-pending.json` in the same folder: progress, bookmarks and chapter edits waiting to move to a newly combined or converted book, until Jellyfin adds all its new files. That usually takes a few seconds; entries expire after 30 days.
+- `combine-pending.json` in the same folder: progress, bookmarks, favourites and chapter edits waiting to move to a newly combined or converted book, until Jellyfin adds all its new files. That usually takes a few seconds; entries expire after 30 days.
 - The original files of a combined or converted book: `<book folder>/.audiobooks-originals/`, keeping their subfolders. An empty `.ignore` file there makes Jellyfin skip the folder.
 - The library page's folded groups: the browser's local storage.
 - Settings: `<config>/plugins/configurations/Jellyfin.Plugin.DogEar.xml`.
