@@ -12747,6 +12747,12 @@ run(async () => {
     }
 
     // ================================================================ Wave 3: the player's and the pages' known bugs
+    // Requests whose address matches re go through answer(go), go sending them on.
+    const intercept = (t, re, answer) => {
+        const ajax = t.w.ApiClient.ajax;
+        t.w.ApiClient.ajax = req => (re.test(req.url) ? answer(() => ajax(req)) : ajax(req));
+    };
+    const slowly = go => wait(1500).then(go);
     const toastsOf = t => (t.doc.querySelector('.abp-toasts') || {}).textContent || '';
 
     // ---------------- "Mark listened up to here" on the book playing here moves the player there, whose place Jellyfin
@@ -12796,7 +12802,7 @@ run(async () => {
         mark.click();
         await wait(1500);
         check('listened up to here while another book\'s start is on its way: posted, and that book plays', posted(t.calls, 'Audiobooks/Books/book1/Position').length === 1
-            && t.hub.item() && t.hub.item().Id === B1, t.hub.item() && t.hub.item().Id);
+            && playingItem(t) === B1, playingItem(t));
         t.w.close();
     }
 
@@ -12806,10 +12812,7 @@ run(async () => {
     const twoFiles = Object.assign({}, multi, { HasEmbeddedChapters: true, Chapters: [0, 1, 2].flatMap(f => [0, 1].map(c => ({ Index: f * 2 + c, Title: `Chapter ${f * 2 + c + 1}`,
         FileIndex: f, ItemId: MULTI_IDS[f], StartTicks: c * 2 * MIN, BookStartTicks: f * 5 * MIN + c * 2 * MIN, DurationTicks: c ? 3 * MIN : 2 * MIN }))) });
     const nextAtEnd = async delay => {
-        const t = await setup('#/home', { 'Audiobooks/Books/book2': twoFiles, __play: (plan, q) => wait(delay).then(() => {
-            const c = twoFiles.Chapters[+q.chapterIndex];
-            return Object.assign(plan, { StartIndex: c.FileIndex, StartPositionTicks: c.StartTicks });
-        }) });
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': twoFiles, __play: (plan, q) => wait(delay).then(() => atChapter(twoFiles)(plan, q)) });
         t.a = await addAudio(t.w, B1, 5 * 60 - 1);
         await wait(1300);
         t.pm.nextTrack();
@@ -12822,7 +12825,7 @@ run(async () => {
         await playToEnd(t.w, t.a, 5 * 60);
         await wait(2500);
         check('Next in a file\'s last second, the file ending before the server answers: the chapter asked for plays, none skipped',
-            askedFor(t) === '2' && t.hub.item() && t.hub.item().Id === B2 && t.hub.position() < 30 * TICKS, { asked: askedFor(t), item: t.hub.item() && t.hub.item().Id, at: t.hub.position() / TICKS });
+            askedFor(t) === '2' && playingItem(t) === B2 && t.hub.position() < 30 * TICKS, { asked: askedFor(t), item: playingItem(t), at: t.hub.position() / TICKS });
         t.w.close();
     }
     {
@@ -12840,7 +12843,7 @@ run(async () => {
         // (jellyfin-web's next file, asked after it, replaced it).
         const book = embedded ? twoFiles : multi;
         const t = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, book, { Bookmarks: [{ Id: 'b1', FileIndex: 2, PositionTicks: MIN, BookPositionTicks: 11 * MIN, Note: 'here' }] }),
-            __pm: { delay: 300 }, __play: (plan, q) => Object.assign(plan, +q.bookPositionTicks === 11 * MIN ? { StartIndex: 2, StartPositionTicks: MIN } : { StartIndex: 1 }) });
+            __pm: { delay: 300 }, __play: byPlace(book) });
         const a = await addAudio(t.w, B1, 5 * 60 - 1);
         await wait(3000);
         t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
@@ -12852,7 +12855,7 @@ run(async () => {
         await playToEnd(t.w, a, 5 * 60);
         await wait(5000);
         check(`a bookmark in part 3 picked ${ms} ms before part 1 ends (${embedded ? 'chapters inside the files' : 'a chapter a file'}): it plays from there`,
-            t.hub.item() && t.hub.item().Id === B3 && Math.round(t.hub.position() / TICKS) === 60, { item: t.hub.item() && t.hub.item().Id, at: t.hub.position() / TICKS, plays: posted(t.calls, 'Audiobooks/Books/book2/Play').length });
+            playingItem(t) === B3 && Math.round(t.hub.position() / TICKS) === 60, { item: playingItem(t), at: t.hub.position() / TICKS, plays: posted(t.calls, 'Audiobooks/Books/book2/Play').length });
         t.w.close();
     }
 
@@ -12870,8 +12873,7 @@ run(async () => {
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __pm: { jellyfinPlayer: true }, __cfg: Object.assign({}, CFG16, { SkipCredits: false }) }));
         const a = await addAudio(t.w, CRED, 30 * 60 - 5);
         await wait(300);
-        const ajax = t.w.ApiClient.ajax;
-        t.w.ApiClient.ajax = req => (/\/Finished/.test(req.url) ? wait(1500).then(() => ajax(req)) : ajax(req));
+        intercept(t, /\/Finished/, slowly);
         await playToEnd(t.w, a, 30 * 60);
         t.pm.play({ items: [t.itemFor(SONG)] });
         await wait(3000);
@@ -12882,14 +12884,13 @@ run(async () => {
         // 3. at skipped end credits nothing of them is heard while the server is asked (Finished, then Play); the next
         // book then plays
         const t = await credBook(28 * 60 - 5);
-        const ajax = t.w.ApiClient.ajax;
-        t.w.ApiClient.ajax = req => (/\/(Finished|Play)\b/.test(req.url) ? wait(1500).then(() => ajax(req)) : ajax(req));
+        intercept(t, /\/(Finished|Play)\b/, slowly);
         await seekTo(t.w, t.a, 28 * 60 - 0.3);
         const quiet = t.a.paused;
         await wait(5000);
         const el = t.hub.element();
         check('skipped end credits with a next book: paused while the server is asked', quiet, { quiet });
-        check('...and the next book then plays', t.hub.item() && t.hub.item().Id === A1 && !!el && !el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
+        check('...and the next book then plays', playingItem(t) === A1 && !!el && !el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
         t.w.close();
     }
     {
@@ -12898,7 +12899,7 @@ run(async () => {
         await seekTo(t.w, t.a, 28 * 60 - 0.3);
         await wait(1500);
         const el = t.hub.element();
-        check('...the next book also plays when the server answers at once', t.hub.item() && t.hub.item().Id === A1 && !!el && !el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
+        check('...the next book also plays when the server answers at once', playingItem(t) === A1 && !!el && !el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
         t.w.close();
     }
     {
@@ -12931,15 +12932,14 @@ run(async () => {
         await openQueue(t.w);
         await setSleep(t.doc, '30');
         if (refused) {
-            const ajax = t.w.ApiClient.ajax;
-            t.w.ApiClient.ajax = req => (/book6\/Play/.test(req.url) ? REFUSED() : ajax(req));
+            intercept(t, /book6\/Play/, REFUSED);
         }
         await playToEnd(t.w, t.a, 30 * 60);
         await wait(1500);
         await openQueue(t.w);
         const label = (t.doc.querySelector('.abp-player .abp-sleep-label') || {}).textContent || '';
         check(refused ? '...it goes when the next book doesn\'t start' : 'a 30-minute timer goes on into the next book', refused ? label === ''
-            : t.hub.item() && t.hub.item().Id === A1 && /^29:/.test(label), { label, item: t.hub.item() && t.hub.item().Id });
+            : playingItem(t) === A1 && /^29:/.test(label), { label, item: playingItem(t) });
         t.w.close();
     }
     {
@@ -12949,8 +12949,8 @@ run(async () => {
         const a = await addAudio(t.w, B1, 60);
         await wait(1300);
         await openQueue(t.w);
-        await setSleep(t.doc, '15');
-        await wait(15 * MIN / TICKS * 1000 - 1000);
+        await setSleep(t.doc, '5');
+        await wait(5 * 60000 - 1000);
         playTo(t.w, a, 100);
         t.pm.hold('precheck');
         t.pm.nextTrack();
@@ -12959,7 +12959,7 @@ run(async () => {
         t.pm.release('precheck');
         await wait(1500);
         const el = t.hub.element();
-        check('a sleep timer ending just after Next: the next file stays paused', !!el && el.paused, { item: t.hub.item() && t.hub.item().Id, paused: el && el.paused });
+        check('a sleep timer ending just after Next: the next file stays paused', !!el && el.paused, { item: playingItem(t), paused: el && el.paused });
         t.w.close();
     }
     for (const mode of ['RepeatOne', 'RepeatAll']) {
@@ -12987,7 +12987,8 @@ run(async () => {
         t.doc.querySelector('.abp-book [data-act="played"]').click();
         await wait(500);
         check('a book page\'s refresh failing: the page stays, and it says so', /Chapter 2/.test(page()) && /Could not refresh this book/.test(toastsOf(t)), { page: page().slice(0, 60), toasts: toastsOf(t) });
-        t.w.ApiClient.getJSON = url => (/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) ? Promise.reject(Object.assign(new Error('404'), { status: 404 })) : getJSON(url));
+        t.w.ApiClient.getJSON = getJSON;
+        delete t.routes['Audiobooks/Books/book1']; // setup's 404, as Jellyfin answers
         t.doc.querySelector('.abp-book [data-act="played"]').click();
         await wait(500);
         check('...the book gone from the server: its page goes', /Could not load this book/.test(page()), page().slice(0, 60));

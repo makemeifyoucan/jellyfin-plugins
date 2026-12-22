@@ -831,6 +831,13 @@
         }
     }
 
+    // DogEar's own Pause (the sleep timer, the book's end), known at once, not at the next look. The player's, not the
+    // element's: it holds for the file a move just before is bringing, too.
+    function pauseNow() {
+        hub.player.pause();
+        setPaused(true);
+    }
+
     // ---- a change on its way: a start playBook planned, or Jellyfin changing items
 
     // Whether a start playBook asked for is still on its way: while the server works out where it starts (20 s at
@@ -1324,15 +1331,11 @@
         state.planned.pause = null;
         skipTried = null; // its start overtaken: not failed
         hideUpNext();
-        var goesOn = false;
-        if (bookOver()) {
-            // Played to its very end. Stopped just short of it (a Stop in the last seconds, or during Up next), or with
-            // "End of chapter" set (a last file shorter than measured ends before that chapter does), it is only marked
-            // finished: the listener wants no next book.
-            goesOn = bookEnded(queued || state.endedBook !== d.Book.Id || (sleep && sleep.mode === 'chapter'));
-        } else if (waited) {
-            bookEnded(true); // only marked finished: a Stop starts no next book
-        }
+        // Only a book played to its very end goes on to the next one. Stopped just short of it (a Stop in its last seconds,
+        // or waiting at its skipped end credits), or with "End of chapter" set (a last file shorter than measured ends
+        // before that chapter does), it is only marked finished: the listener wants no next book.
+        var goesOn = (bookOver() || waited)
+            && bookEnded(queued || state.endedBook !== d.Book.Id || (sleep && sleep.mode === 'chapter'));
         state.endedBook = null;
         state.itemId = null;
         seekLandedInPlan = false; // a jump to test once a start plays: none will, here
@@ -1490,12 +1493,12 @@
     // The book is over (played to the end, at the start of skipped end credits, or "Start now" in Up next): mark it
     // finished, then start the next book of the series if there is one. If it still plays (at the end credits, not at
     // its stop: onStopped), with no next book, playback stops there, unless a start of another book is on its way (it
-    // replaces the book, and a Stop would stop it too). queued: Jellyfin's queue goes on to an item that isn't one of
-    // its files (queuedAfter), at its stop or at its skipped end credits (creditsEnd), which plays instead: the book is
-    // only marked finished. (The server doesn't let Jellyfin's stop report that follows reopen it, see
+    // replaces the book, and a Stop would stop it too). markOnly: the book is only marked finished, as the listener stopped
+    // it, or Jellyfin's queue goes on to an item that isn't one of its files (queuedAfter), at its stop or at its skipped
+    // end credits (creditsEnd), which plays instead. (The server doesn't let Jellyfin's stop report that follows reopen it, see
     // BookService.JustFinished.) With a next book it is paused meanwhile: its end credits played on until the server had
     // answered twice. Gives whether a next book is to start.
-    function bookEnded(queued) {
+    function bookEnded(markOnly) {
         var d = state.detail;
         if (!d || state.endHandledFor === d.Book.Id) {
             return false;
@@ -1504,12 +1507,11 @@
         var picks = hub.picks(), planned = state.planned;
         dropPlan(d.Book.Id); // a start into the book on its way (a Next just before this one) mustn't play it again
         // Nor the next book while another book's start is on its way: it would replace that start.
-        var next = queued || otherStart() ? null : autoNext(d);
+        var next = markOnly || otherStart() ? null : autoNext(d);
         hideUpNext();
-        if (!queued && state.playing && audioEl() && !planPending()) {
+        if (!markOnly && state.playing && audioEl() && !planPending()) {
             if (next) {
-                hub.player.pause();
-                setPaused(true); // at once: the next book's start would take it for the listener's (holdPause)
+                pauseNow(); // the next book's start would take a Pause not yet looked at for the listener's (holdPause)
             } else {
                 askStop();
                 toast('Finished: ' + d.Book.Title);
@@ -1522,8 +1524,7 @@
             }
         }).then(function () {
             // Not after a Stop (Jellyfin's bar, the notification), or anything else picked meanwhile, in DogEar or in
-            // Jellyfin: the next book would undo it.
-            // auto: see otherStart.
+            // Jellyfin: the next book would undo it. (auto: see otherStart.)
             return !!next && hub.picks() === picks && state.planned === planned && playBook(next.Id, { auto: true });
         }).then(function (sent) {
             if (sent) {
@@ -3000,8 +3001,7 @@
         if (state.paused) {
             return;
         }
-        var a = audioEl();
-        if (!a) {
+        if (!audioEl()) {
             return;
         }
         var due = false;
@@ -3017,9 +3017,8 @@
             due = !hub.seeking() && bookPos() >= sleep.end - TICKS / 2;
         }
         if (due) {
-            hub.player.pause(); // the player's: it holds for the file a move just before is bringing, too
             clearSleep();
-            setPaused(true); // for the rest of this look: at skipped end credits it would end the book
+            pauseNow(); // for the rest of this look too: at skipped end credits it would end the book
             listenForShake(false);
             toast('Sleep timer: paused');
         }
