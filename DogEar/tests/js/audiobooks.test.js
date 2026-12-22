@@ -13192,7 +13192,7 @@ run(async () => {
         t.pm.pause();
         await wait(500);
         intercept(t, /book5\/Play/, slowly);
-        t.doc.querySelector('.abp-player [data-chapter="1"]').click();
+        pickChapter(t, 1);
         await wait(300);
         t.pm.unpause();
         await wait(5000);

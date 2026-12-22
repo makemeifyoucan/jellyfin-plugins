@@ -339,7 +339,7 @@
         }
     }
 
-    // The Pause a move takes along (startMove): one kept for the start on its way, or the book's own while no start is
+    // The Pause a start takes along (playKeepingPause): one kept for the start on its way, or the book's own while no start is
     // on its way (state.paused is then the old file's, and a start asked for since plays). held: see keepPause.
     function pauseKept() {
         return state.planned.pause || (state.playing && state.paused && !planPending() && { held: !!audioEl() });
@@ -883,6 +883,9 @@
         state.paused = paused;
         if (!was && paused) {
             pauseSleep();
+            if (state.goingOn) {
+                state.goingOn.paused = true; // in the wait for the next book: that one's too (bookEnded)
+            }
         } else if (was && !paused) {
             resumeSleep();
             bedtimeSleep();
@@ -2473,7 +2476,7 @@
     function playKeepingPause(bookId, opts) {
         var kept = pauseKept(), was = state.planned, sent = playBook(bookId, opts);
         if (kept && state.planned !== was) {
-            state.planned.pause = { held: kept.held };
+            state.planned.pause = kept;
         }
         return sent;
     }
@@ -2572,7 +2575,7 @@
     // stands, from DogEar's button or Jellyfin's controls (the element's own, unless it ended), and a Pause holds on
     // the streams that come meanwhile (the book's next file, the start's): each is paused as it plays. A Pause is kept
     // in its start's record (state.planned.pause), so one kept for an older start doesn't hold: a start asked for since
-    // plays (pauseAsTapped), its stream read as it plays, unless it is a move that took the Pause along (startMove).
+    // plays (pauseAsTapped), its stream read as it plays, unless it took the Pause along (playKeepingPause).
     function holdPause(a) {
         var kept = state.planned.pause;
         if (kept && !kept.held) {
@@ -2582,13 +2585,6 @@
             keepPause(a.paused);
         }
     }
-
-    // A Pause in the wait for the next book (bookEnded) is the next book's too.
-    onPlayer('pause', function () {
-        if (state.goingOn) {
-            state.goingOn.paused = true;
-        }
-    });
 
     // A new stream is told by the element emptying first, not by its URL (a start in the file playing can load the
     // same one).
