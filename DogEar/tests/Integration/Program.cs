@@ -5158,7 +5158,8 @@ chapters.Remove(carFile.Id);
 Directory.Delete(carDir, true);
 // Side-cars that are links or can't be read, each corrected in place with Audible's chapters on and there: a relative link
 // in a book folder that is a link itself; one beside a dead link; one another program holds as the scan comes, also on
-// the first scan after an update from 0.10.0.0, whose stamps say nothing of side-cars.
+// the first scan after an update from 0.10.0.0, whose stamps say nothing of side-cars; one imported before 0.10.0.0,
+// which kept no record of what it imported.
 string EarlierStamp(string dir, AudioBook file, string asin) => string.Join(':', Directory.GetLastWriteTimeUtc(dir).Ticks, file.DateModified.Ticks, file.RunTimeTicks, asin,
     Jellyfin.Plugin.DogEar.Plugin.Config.ReadSidecarChapters, Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters);
 async Task<string> Corrected(string kind)
@@ -5184,6 +5185,12 @@ async Task<string> Corrected(string kind)
     var book = new Book { Key = "sidecar-" + kind, Id = file.Id, LibraryId = libId, Representative = file, Files = new BaseItem[] { file }, Title = "Book" };
     var was = Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters;
     Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = true;
+    if (kind == "older")
+    {
+        chapters[file.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "One" }, new ChapterInfo { StartPositionTicks = Min(10), Name = "Two" } };
+        scanState.MarkChaptersChecked(file.Id, EarlierStamp(dir, file, "B0SIDECAR1"));
+    }
+
     await carProc.FillChaptersAsync(book, default);
     var seen = ChapterNames(file.Id);
     File.WriteAllText(holds, "00:00:00 One\n00:20:00 Two, corrected\n");
@@ -5210,11 +5217,12 @@ async Task<string> Corrected(string kind)
     return seen;
 }
 
-var (carRelative, carBeside, carHeld, carUpdated) = (await Corrected("relative"), await Corrected("beside"), await Corrected("held"), await Corrected("updated"));
+var (carRelative, carBeside, carHeld, carUpdated, carOlder) = (await Corrected("relative"), await Corrected("beside"), await Corrected("held"), await Corrected("updated"), await Corrected("older"));
 Check("side-car: a relative link in a linked book folder, corrected in place, is read again", carRelative == "One,Two | One,Two, corrected", carRelative);
 Check("side-car: one corrected in place beside a dead link is read again", carBeside == "One,Two | One,Two, corrected", carBeside);
 Check("side-car: one corrected and held by another program keeps its chapters meanwhile, and is read once let go", carHeld == "One,Two | One,Two | One,Two, corrected", carHeld);
 Check("side-car: one that can't be read on the first scan after an update keeps its chapters, and is read once it can", carUpdated == "One,Two | One,Two | One,Two, corrected", carUpdated);
+Check("side-car: one imported before imports were recorded, corrected after the update, is read again", carOlder == "One,Two | One,Two, corrected", carOlder);
 
 // A file with no side-car: looked at by an earlier version, it isn't looked at again after an update (each would ask
 // Audible once more), nor when a text file DogEar wouldn't read for it is saved in its folder.
