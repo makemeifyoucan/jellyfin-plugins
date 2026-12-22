@@ -11053,14 +11053,15 @@ run(async () => {
         const t = await stoppedBook({ __play: chapterGone });
         const rows = t.player().querySelectorAll('[data-chapter]');
         rows[rows.length - 1].click();
+        rows[rows.length - 1].click(); // twice, before the answer
         await wait(1500);
         t.player().querySelector('[data-act="fwd"]').click();
         await wait(300);
         t.player().querySelector('[data-act="play"]').click();
         await wait(1500);
         const plays = t.plays('book1');
-        check('a stopped book\'s player: a chapter the book no longer has, then a skip and Play: 30 s on from where it stopped', rows.length > 1 && plays.length === 2
-            && plays[0].chapterIndex === String(rows.length - 1) && near(ticksOf(plays[1]), 12 * 60 + 30, 2), plays);
+        check('a stopped book\'s player: a chapter the book no longer has, then a skip and Play: 30 s on from where it stopped', rows.length > 1 && plays.length === 3
+            && plays[0].chapterIndex === String(rows.length - 1) && near(ticksOf(plays[2]), 12 * 60 + 30, 2), plays);
         t.w.close();
     }
     {

@@ -1977,6 +1977,7 @@
                 return false;
             });
         }
+        var before = planPending() ? state.planned : null;
         var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null, auto: !!opts.auto }; // see planPending
         // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
         var chosen = here && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
@@ -1984,10 +1985,7 @@
             : here && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks)
                 : here && opts.fromStart ? { file: 0, pos: 0 } : null;
         if (there) {
-            planned.from = { file: state.fileIndex, pos: state.pos };
-            state.fileIndex = there.file;
-            state.pos = there.pos;
-            planned.placed = true;
+            showPicked(planned, there, before);
         }
         var pm = localPlayer();
         var q = playQuery(opts, !!pm);
@@ -2024,6 +2022,24 @@
         });
     }
 
+    // The book shown at the place a start goes to (there), before the server's answer. planned.from is the place it was
+    // at: the one before the start this one overtakes (before), if that one had moved it too and wasn't answered.
+    function showPicked(planned, there, before) {
+        planned.from = before && before.from && before.book === planned.book && !before.file ? before.from
+            : { file: state.fileIndex, pos: state.pos };
+        state.fileIndex = there.file;
+        state.pos = there.pos;
+        planned.placed = true;
+    }
+
+    // Back at that place, for a start refused.
+    function unshowPicked(planned) {
+        if (planned.from && state.detail && normId(state.detail.Book.Id) === planned.book) {
+            state.fileIndex = planned.from.file;
+            state.pos = planned.from.pos;
+        }
+    }
+
     // The server's answer to a start playBook asked for (start: its record planned, opts, the local player pm or none,
     // send, the book's details on their way, pressedAt, overtaken): played here, or the error told. Its promise tells
     // whether the start was sent, as playBook's does (bookEnded).
@@ -2042,10 +2058,7 @@
                 diag('play error', plan.Error);
                 sendDiagnostics('play error: ' + plan.Error);
                 if (plan.Error === 'chapters-changed') {
-                    if (planned.from && state.detail && normId(state.detail.Book.Id) === planned.book) {
-                        state.fileIndex = planned.from.file; // back from the place picked: that chapter is gone
-                        state.pos = planned.from.pos;
-                    }
+                    unshowPicked(planned); // that chapter is gone
                     bookChanged(plan.BookId);
                 }
             } else {

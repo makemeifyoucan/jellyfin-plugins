@@ -1236,6 +1236,33 @@ run(async () => {
         done(t, 'cut short, a change stuck');
     }
     {
+        // A seek whose change of stream is stuck, the old stream then played on to the file's end: Play there waits for
+        // endAfterChange, which ends the file; the place sought long ago isn't asked for again.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode', hold: ['stopEncoding'] } });
+        await t.pm.play({ items: [A, B], startPositionTicks: 25 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.pm.seek(5 * MIN);
+        await turns();
+        t.clock(20000);
+        t.media.advance(el, 299.5);
+        t.media.finish(el);
+        await turns();
+        const asked = t.pm.changes.length;
+        t.pm.unpause();
+        await turns();
+        check('a seek stuck long ago, the old stream at the file\'s end: Play doesn\'t go back to its place', asked === 1 && t.pm.changes.length === 1 && el.ended === true,
+            { asked, changes: t.pm.changes.length, ended: el.ended });
+        t.clock(15000);
+        check('a seek stuck long ago, the old stream at the file\'s end: the file ends', t.rec.ended.length === 1 && t.rec.ended[0].full === true, t.rec.ended);
+        t.pm.unhold('stopEncoding');
+        t.pm.release('stopEncoding');
+        await turns();
+        done(t, 'stuck seek, the end');
+    }
+    {
         // A place picked once the stream was cut, its stream late too: Play asks for it again, not for the cut.
         const { t, el, g } = await cutShortWithRetryHeld();
         t.pm.seek(5 * MIN);
@@ -1260,8 +1287,8 @@ run(async () => {
         t.pm.unpause();
         t.pm.unpause();
         await turns();
-        check('cut short, no retry comes: then Play asks again, once, from 20:00', t.pm.changes.length === 2 && t.hub.position() === 20 * MIN
-            && el.ended === true && t.rec.ended.length === 0, t.pm.changes);
+        check('cut short, no retry comes: then Play asks again, once, from 20:00, as a retry of this player\'s own (no seek, which SyncPlay would send its group)', t.pm.changes.length === 2
+            && t.pm.errors.length === 2 && t.pm.errors[1].ticks === 20 * MIN && t.hub.position() === 20 * MIN && el.ended === true && t.rec.ended.length === 0, t.pm.changes);
         g.release();
         await turns();
         check('cut short, no retry comes: once the server answers, one of the two plays from 20:00', t.player.currentSrc() === t.pm.streamInfos[1].url && t.hub.position() === 20 * MIN
