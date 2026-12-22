@@ -627,7 +627,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     foreach (var (name, type) in new[] { ("player.js", "application/javascript"), ("audiobooks.js", "application/javascript"), ("audiobooks.css", "text/css"), ("jellyfin-fallback.css", "text/css") })
     {
         var asSent = AsSent(name);
-        var path = $"/Audiobooks/Client/{name}?v=0.9.5.0";
+        var path = $"/Audiobooks/Client/{name}?v={Jellyfin.Plugin.DogEar.Plugin.AssemblyVersion}";
         var asBrotli = await Served(path, "gzip, deflate, br, zstd");
         var asGzip = await Served(path, "gzip, deflate");
         var asIs = await Served(path, null);
@@ -658,12 +658,27 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
         $"[{Coding(refusedBr.Resp)}] [{Coding(gzipFirst.Resp)}] [{Coding(refusedBoth.Resp)}] [{Coding(star.Resp)}]");
     var unversioned = await Served("/Audiobooks/Client/player.js", "br");
     Check("Cache-Control as before: an hour without ?v=", CacheOf(unversioned.Resp) == "public, max-age=3600" && Coding(unversioned.Resp) == "br", CacheOf(unversioned.Resp));
+    // A page still open from before an update asks for its own version and gets today's file: kept for good, the device
+    // would run it as that version's once the plugin is put back to it.
+    var otherVersion = await Served("/Audiobooks/Client/player.js?v=0.9.5.0", "br");
+    Check("Cache-Control: an hour for another version's ?v=", CacheOf(otherVersion.Resp) == "public, max-age=3600", CacheOf(otherVersion.Resp));
+
+    // A file that couldn't be read once (out of memory while compressing it, say): the next request reads it anew. A
+    // Lazy keeps its failure, so every request failed until the server restarted.
+    var clientFiles = typeof(ClientController).GetField("Files", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+    var lazyFile = clientFiles.GetType().GetGenericArguments()[1];
+    var failingLoad = System.Linq.Expressions.Expression.Lambda(typeof(Func<>).MakeGenericType(lazyFile.GetGenericArguments()[0]),
+        System.Linq.Expressions.Expression.Throw(System.Linq.Expressions.Expression.Constant(new IOException("once")), lazyFile.GetGenericArguments()[0])).Compile();
+    clientFiles.GetType().GetProperty("Item")!.SetValue(clientFiles, Activator.CreateInstance(lazyFile, failingLoad), new object[] { "player.js" });
+    var failedLoad = await Served("/Audiobooks/Client/player.js", "br");
+    var loadedAnew = await Served("/Audiobooks/Client/player.js", "br");
+    Check("a file that couldn't be read once is read again by the next request", (int)failedLoad.Resp.StatusCode == 500 && Decoded(loadedAnew.Resp, loadedAnew.Raw).SequenceEqual(player), $"{(int)failedLoad.Resp.StatusCode} {(int)loadedAnew.Resp.StatusCode}");
 
     var jellyfinsOwn = await Served("/web/main.js", "gzip, deflate, br");
     var jellyfinsOwnHttps = await Served("/web/main.js", "gzip, deflate, br", https: true);
     var apiAnswer = await Served("/Own/answer.js", "gzip, deflate, br");
     var apiAnswerHttps = await Served("/Own/answer.js", "gzip, deflate, br", https: true);
-    var overHttps = await Served("/Audiobooks/Client/audiobooks.js?v=0.9.5.0", "gzip, deflate, br", https: true);
+    var overHttps = await Served($"/Audiobooks/Client/audiobooks.js?v={Jellyfin.Plugin.DogEar.Plugin.AssemblyVersion}", "gzip, deflate, br", https: true);
     Check("over HTTPS Jellyfin's compression sends an API answer whole (its web files it compresses: StaticFileOptions' default), and DogEar's scripts still go out with Brotli",
         Coding(apiAnswer.Resp) == "br" && Coding(apiAnswerHttps.Resp) == string.Empty && apiAnswerHttps.Raw.SequenceEqual(player)
         && Coding(jellyfinsOwn.Resp) == "br" && Coding(jellyfinsOwnHttps.Resp) == "br"
@@ -671,7 +686,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
         $"an API answer [{Coding(apiAnswer.Resp)}] then over HTTPS [{Coding(apiAnswerHttps.Resp)}]; a web file [{Coding(jellyfinsOwn.Resp)}] then [{Coding(jellyfinsOwnHttps.Resp)}]; DogEar's over HTTPS [{Coding(overHttps.Resp)}] {overHttps.Raw.Length} B");
     Check("DogEar's Brotli of the player is at least a fifth smaller than Jellyfin's of the same bytes",
         sent["player.js"].Brotli * 5 < jellyfinsOwn.Raw.Length * 4, $"{sent["player.js"].Brotli} B vs Jellyfin's {jellyfinsOwn.Raw.Length} B");
-    var head = await Served("/Audiobooks/Client/player.js?v=0.9.5.0", "br", method: HttpMethod.Head);
+    var head = await Served($"/Audiobooks/Client/player.js?v={Jellyfin.Plugin.DogEar.Plugin.AssemblyVersion}", "br", method: HttpMethod.Head);
     Check("HEAD as before: the routes take GET only", head.Resp.StatusCode == HttpStatusCode.MethodNotAllowed && head.Raw.Length == 0, $"{(int)head.Resp.StatusCode} {head.Raw.Length} B");
 
     // The size budget (root CLAUDE.md, "Scripts every device loads"): every device downloads both scripts once a

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -108,14 +109,27 @@ public sealed class ClientController : DogEarControllerBase
     // only to a device that takes neither br nor gzip, the only codings it has.
     private ActionResult Resource(string name, string contentType)
     {
-        var file = Files.GetOrAdd(name, n => new Lazy<WebFile?>(() => WebFile.Load(n))).Value;
+        var loading = Files.GetOrAdd(name, n => new Lazy<WebFile?>(() => WebFile.Load(n)));
+        WebFile? file;
+        try
+        {
+            file = loading.Value;
+        }
+        catch
+        {
+            Files.TryRemove(KeyValuePair.Create(name, loading)); // a Lazy keeps its failure: the next request loads it anew
+            throw;
+        }
+
         if (file is null)
         {
             return NotFound();
         }
 
-        // The page always asks for these with ?v=<plugin version>, so a versioned copy never changes.
-        Response.Headers.CacheControl = Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "public, max-age=3600";
+        // The page always asks for these with ?v=<plugin version>, so this version's copy never changes. Another version
+        // (a page still open from before an update) gets today's file too, kept an hour: kept for good, a device would
+        // run it as that version's once the plugin is put back to it.
+        Response.Headers.CacheControl = Plugin.AssemblyVersion is { } version && Request.Query["v"] == version ? "public, max-age=31536000, immutable" : "public, max-age=3600";
         Response.Headers.Append(HeaderNames.Vary, HeaderNames.AcceptEncoding);
         var acceptEncoding = Request.Headers.AcceptEncoding.ToString();
         contentType += "; charset=utf-8";
