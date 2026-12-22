@@ -9754,6 +9754,11 @@ run(async () => {
         w.history.forward();
         await wait(800);
         check('...: Forward, the page opens where it was', shown() === 'browser' && y === 120, { shown: shown(), y });
+        w.history.forward();
+        await wait(800);
+        const over = shown();
+        await back();
+        check('...: Forward again to the page over it, then Back: still where it was', over === 'book' && shown() === 'browser' && y === 120, { over, shown: shown(), y });
         w.close();
     }
     // The start watch rebuilt (dogear-start-lost-same-file's four gaps): what counts is a stream of the start's file asked

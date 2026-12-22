@@ -4440,7 +4440,7 @@
             screens.unshift(s);
         } else {
             if (top) {
-                top.scroll = opts.replay ? top.place : window.scrollY || 0;
+                top.scroll = top.place || window.scrollY || 0;
                 top.el.classList.add('hide');
             }
             screens.push(s);
