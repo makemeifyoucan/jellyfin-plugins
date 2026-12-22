@@ -388,9 +388,8 @@
             var full = direct() && elementSeconds()
                 ? el.currentTime >= el.duration - 1
                 : !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (retryPlayed < 2000 ? 2 : 5));
-            if (!full && retryPlayed >= 10000) {
+            if (!full && retryPlayed >= 10000) { // cut short: an error, jellyfin-web's to answer with a new stream from here
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
-                // Cut short: an error, which jellyfin-web answers with a new stream from here (or stops, reporting here).
                 cutShort = { id: item.Id, ms: at, at: Date.now(), stream: opts };
                 fire('error', [{ type: 'NETWORK_ERROR' }]);
                 return;
@@ -893,6 +892,7 @@
             var asked = seek && seek.at >= cut.at ? seek : cut;
             if (Date.now() - asked.at >= SEEK_LANDS_MS) {
                 asked.at = cut.at = Date.now();
+                asked.ms = Math.max(1, asked.ms); // 0 is no place to jellyfin-web's retry (playbackmanager.js 12.4 line 3513)
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
                 fire('error', [{ type: 'NETWORK_ERROR' }]);
             }

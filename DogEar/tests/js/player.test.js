@@ -1263,6 +1263,29 @@ run(async () => {
         done(t, 'stuck seek, the end');
     }
     {
+        // The file's start picked so, in a file whose stream started elsewhere: jellyfin-web takes a place of 0 for none
+        // (`getCurrentTicks(player) || streamInfo.playerStartPositionTicks`, playbackmanager.js 12.4 line 3513).
+        const A = book('a1', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 599.5);
+        t.media.finish(el);
+        await turns();
+        t.pm.seek(0);
+        await turns();
+        t.clock(16000);
+        t.pm.unpause();
+        await turns();
+        g.release();
+        await turns();
+        check('cut short, then the file\'s start picked, both late: Play plays from the start', near(t.hub.position(), 0, 10 * TICKS / 1000) && t.player.paused() === false
+            && el.ended === false && last(t.pm.changes).ticks <= TICKS / 1000, { pos: t.hub.position(), paused: t.player.paused(), changes: t.pm.changes.map(c => c.ticks) });
+        done(t, 'cut short, the start picked');
+    }
+    {
         // A place picked once the stream was cut, its stream late too: Play asks for it again, not for the cut.
         const { t, el, g } = await cutShortWithRetryHeld();
         t.pm.seek(5 * MIN);
