@@ -113,6 +113,13 @@ static class Updates
         PluginUpdateLine Beside(PluginStatus status) => Look(Copy(id, "3.0.0.0", status), Copy(id, "1.0.0.0", runs: true)).Single();
         check("updates: a newer version already installed, turned off or failed, isn't offered as an update",
             Beside(PluginStatus.Disabled).Update is null && Beside(PluginStatus.Malfunctioned).Update is null && Beside(PluginStatus.NotSupported).Update is null && Beside(PluginStatus.Superseded).Update is not null, null);
+        PackageInfo[] three = [Package(id, "A", V("4.0.0.0"), V("3.0.0.0", changes: "Breaks."), V("2.0.0.0"))];
+        PluginUpdateLine Between(PluginStatus status, params PackageInfo[] listed) => UpdateRules.Lines([Copy(id, "3.0.0.0", status), Copy(id, "1.0.0.0", runs: true)], listed, Server).Single();
+        PackageInfo[] middle = [Package(id, "A", V("3.0.0.0"), V("2.0.0.0"))];
+        check("updates: nor is a version older than it, which the next start or Jellyfin's Update Plugins task would pass over",
+            Between(PluginStatus.Malfunctioned, middle).Update is null && Between(PluginStatus.Disabled, middle).Update is null, null);
+        check("updates: one newer than it is offered, with the changes of every version since the one that runs",
+            Between(PluginStatus.Disabled, three) is { Update.Version: "4.0.0.0", Notes: [{ Version: "4.0.0.0" }, { Version: "3.0.0.0", Changes: "Breaks." }, { Version: "2.0.0.0" }] }, null);
         check("updates: a plugin turned off is offered its update, and said to be off", Look(Copy(id, "1.0.0.0", PluginStatus.Disabled)) is [{ Disabled: true, Waiting: false, Running: null, Update.Version: "3.0.0.0" }], null);
         check("updates: a removed plugin is offered none", Look(Copy(id, "1.0.0.0", PluginStatus.Deleted, runs: true)) is [{ Removed: true, Waiting: true, Update: null }], null);
         check("updates: Jellyfin's bundled plugins are left out", Look(Copy(id, "1.0.0.0", runs: true, bundled: true)).Length == 0, null);

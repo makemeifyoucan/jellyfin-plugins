@@ -174,7 +174,7 @@
                 } else if (!p.Listed) {
                     html = quiet(list(report.Unread).length ? 'Not found in the repositories that could be read' : 'In none of your repositories');
                 } else if (!later) {
-                    html = quiet(list(p.Beside).length ? 'No other version is newer' : 'Up to date');
+                    html = quiet(list(p.Beside).length ? 'Nothing newer than ' + p.Beside[0].Version : 'Up to date');
                 }
                 return html + (later ? second(later.Version + ' needs Jellyfin ' + later.Needs + ' or later.') : '');
             }

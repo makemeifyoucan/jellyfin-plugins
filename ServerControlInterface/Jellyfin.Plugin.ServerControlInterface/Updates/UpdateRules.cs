@@ -85,15 +85,17 @@ public static partial class UpdateRules
             return line;
         }
 
-        // A newer version already here, turned off or failed, is told but not offered: installed again it stays off (12.4's
-        // PluginManager.cs, PopulateManifest and ImportPluginFrom), or may fail again once Jellyfin has deleted this one.
+        // A newer version already here, turned off or failed, is told, and only what is newer than it is offered. Installed
+        // again it stays off, or may fail again (12.4's PluginManager.cs:418). Installing an older one marks a failed one as
+        // good (InstallationManager.cs:197), so the next start would delete every older copy for it (PluginManager.cs:815-863),
+        // and Jellyfin's Update Plugins task takes the newest whatever is here (InstallationManager.cs:514).
         var beside = copies.Where(p => p.Version > kept.Version && (p.Manifest.Status == PluginStatus.Disabled || PluginLine.IsFailed(p.Manifest.Status)))
             .OrderByDescending(p => p.Version).ToList();
         line.Beside = beside.Select(PluginLine.From).ToList();
 
         var newer = listed.Where(v => v.Number > Whole(kept.Version)).ToList();
-        var runs = newer.Where(v => RunsOn(v.Version.TargetAbi, server) && !beside.Any(p => Whole(p.Version).Equals(v.Number))).ToList();
-        if (runs.Count > 0)
+        var runs = newer.Where(v => RunsOn(v.Version.TargetAbi, server)).ToList();
+        if (runs.Count > 0 && (beside.Count == 0 || runs[0].Number > Whole(beside[0].Version)))
         {
             line.Update = Told(runs[0].Package, runs[0].Version);
             line.Update.Repositories = runs.Where(v => v.Number.Equals(runs[0].Number)).Select(v => new RepositoryLine { Name = v.Version.RepositoryName, Url = v.Version.RepositoryUrl })

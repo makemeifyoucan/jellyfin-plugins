@@ -189,7 +189,7 @@ run(async () => {
         const beside = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha', { Beside: [{ Name: 'Alpha', Version: '3.0.0.0', Status: 'Malfunctioned' }, { Name: 'Alpha', Version: '2.0.0.0', Status: 'Disabled' }] })] }));
         const cells = beside.row('Alpha').cells;
         check('newer versions installed beside the one that runs: failed, or turned off, and not said to be up to date', /3\.0\.0\.0 is installed too, but failed to load\..*2\.0\.0\.0 is installed too, but turned off\./.test(cells[1].textContent) &&
-            /No other version is newer/.test(cells[2].textContent) && beside.text('sciVerdict') === 'No updates found', beside.row('Alpha').textContent + beside.text('sciVerdict'));
+            /Nothing newer than 3\.0\.0\.0$/.test(cells[2].textContent) && beside.text('sciVerdict') === 'No updates found', beside.row('Alpha').textContent + beside.text('sciVerdict'));
         beside.close();
         const none = await open(Object.assign({}, base, { Plugins: [] }));
         check('no plugins', none.text('sciPlugins') === 'No plugins installed.');
