@@ -186,10 +186,10 @@ run(async () => {
         const apart = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha'), plugin('e5', 'Epsilon', { Listed: false }), plugin('g7', 'Eta', { Listed: false, Removed: true, Waiting: true })] }));
         check('a plugin in none of the repositories: said, and not everything is up to date', apart.text('sciVerdict') === 'No updates found, but not everything could be checked' && apart.text('sciFindings') === '1 plugin is in none of your repositories, so its updates can\'t be seen here.', apart.text('sciVerdict') + apart.text('sciFindings'));
         apart.close();
-        const beside = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha', { Beside: [{ Name: 'Alpha', Version: '3.0.0.0', Status: 'Malfunctioned' }, { Name: 'Alpha', Version: '2.0.0.0', Status: 'Disabled' }] })] }));
+        const beside = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha', { Held: '2.5.0.0', Beside: [{ Name: 'Alpha', Version: '3.0.0.0', Status: 'Malfunctioned' }, { Name: 'Alpha', Version: '2.0.0.0', Status: 'Disabled' }] })] }));
         const cells = beside.row('Alpha').cells;
         check('newer versions installed beside the one that runs: failed, or turned off, and not said to be up to date', /3\.0\.0\.0 is installed too, but failed to load\..*2\.0\.0\.0 is installed too, but turned off\./.test(cells[1].textContent) &&
-            /Nothing newer than 3\.0\.0\.0$/.test(cells[2].textContent) && beside.text('sciVerdict') === 'No updates found', beside.row('Alpha').textContent + beside.text('sciVerdict'));
+            /Nothing newer than 3\.0\.0\.0\s*2\.5\.0\.0 isn't offered: a newer version, 3\.0\.0\.0, is installed\.$/.test(cells[2].textContent) && beside.text('sciVerdict') === 'No updates found', beside.row('Alpha').textContent + beside.text('sciVerdict'));
         beside.close();
         const none = await open(Object.assign({}, base, { Plugins: [] }));
         check('no plugins', none.text('sciPlugins') === 'No plugins installed.');

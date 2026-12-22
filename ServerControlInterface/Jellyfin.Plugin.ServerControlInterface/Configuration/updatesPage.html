@@ -176,6 +176,9 @@
                 } else if (!later) {
                     html = quiet(list(p.Beside).length ? 'Nothing newer than ' + p.Beside[0].Version : 'Up to date');
                 }
+                if (p.Held) {
+                    html += second(p.Held + ' isn\'t offered: a newer version, ' + p.Beside[0].Version + ', is installed.');
+                }
                 return html + (later ? second(later.Version + ' needs Jellyfin ' + later.Needs + ' or later.') : '');
             }
 

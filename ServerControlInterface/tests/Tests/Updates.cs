@@ -116,8 +116,10 @@ static class Updates
         PackageInfo[] three = [Package(id, "A", V("4.0.0.0"), V("3.0.0.0", changes: "Breaks."), V("2.0.0.0"))];
         PluginUpdateLine Between(PluginStatus status, params PackageInfo[] listed) => UpdateRules.Lines([Copy(id, "3.0.0.0", status), Copy(id, "1.0.0.0", runs: true)], listed, Server).Single();
         PackageInfo[] middle = [Package(id, "A", V("3.0.0.0"), V("2.0.0.0"))];
-        check("updates: nor is a version older than it, which the next start or Jellyfin's Update Plugins task would pass over",
-            Between(PluginStatus.Malfunctioned, middle).Update is null && Between(PluginStatus.Disabled, middle).Update is null, null);
+        check("updates: nor is a version older than it, which is told instead, whether a repository still lists the newer one or not",
+            Between(PluginStatus.Malfunctioned, middle) is { Update: null, Held: "2.0.0.0" } && Between(PluginStatus.Disabled, middle) is { Update: null, Held: "2.0.0.0" }
+            && Between(PluginStatus.Malfunctioned, Package(id, "A", V("2.0.1.0"), V("1.0.0.0"))) is { Update: null, Held: "2.0.1.0" }
+            && Beside(PluginStatus.Disabled).Held is null && Between(PluginStatus.Disabled, three).Held is null, null);
         check("updates: one newer than it is offered, with the changes of every version since the one that runs",
             Between(PluginStatus.Disabled, three) is { Update.Version: "4.0.0.0", Notes: [{ Version: "4.0.0.0" }, { Version: "3.0.0.0", Changes: "Breaks." }, { Version: "2.0.0.0" }] }, null);
         check("updates: a plugin turned off is offered its update, and said to be off", Look(Copy(id, "1.0.0.0", PluginStatus.Disabled)) is [{ Disabled: true, Waiting: false, Running: null, Update.Version: "3.0.0.0" }], null);

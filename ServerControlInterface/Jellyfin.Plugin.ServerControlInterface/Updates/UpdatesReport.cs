@@ -64,6 +64,9 @@ public sealed class PluginUpdateLine
     /// <summary>Gets or sets newer versions installed too that Jellyfin doesn't run: turned off (Disabled), Malfunctioned or NotSupported; the newest first.</summary>
     public List<PluginLine> Beside { get; set; } = new();
 
+    /// <summary>Gets or sets the newest version not offered because a newer one is installed (Beside), or null.</summary>
+    public string? Held { get; set; }
+
     /// <summary>Gets or sets a value indicating whether it is turned off: an update turns it on again.</summary>
     public bool Disabled { get; set; }
 
