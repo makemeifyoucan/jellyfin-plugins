@@ -103,9 +103,10 @@ starts on a newer Jellyfin version than last time, each fix that is switched on 
 | **Retired** | off | nothing: the script leaves it out | an admin turns it back on (*Turn back on*, or its switch off and on), or Jellyfin is downgraded below the version that handled the bug |
 
 Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most
-(and sends a clean pass no more often; a check keeps track of 32 devices at most), and one device alone can't retire a
-fix checked by clean passes for everyone: with a single affected device (one LG TV, say) the check simply ends after 30
-days and the fix stays on. Only a fix one look settles (`native-subtitles`) can retire on one device's word.
+(and sends a clean pass no more often for each user signed in on it; a check keeps track of 32 devices at most), and one
+device alone can't retire a fix checked by clean passes for everyone: with a single affected device (one LG TV, say) the
+check simply ends after 30 days and the fix stays on. Only a fix one look settles (`native-subtitles`) can retire on one
+device's word.
 
 Any signed-in user can post a report by hand, and name any device in the request's `Authorization` header. So reports
 that Jellyfin handled a bug (a clean pass, `fixed`) turn a fix off only when one of the check's came from an
@@ -206,11 +207,12 @@ What counts, for each fix:
   on). Watching, `getPos` gives Jellyfin's answer as it is until its target would leave a row off screen: that row is
   reported, and centred, and so is every row after it.
 - `native-subtitles`: clean passes don't apply. Instead, once a page, one video reads subtitle styling as Jellyfin's own
-  "Auto", to see what Jellyfin picks by itself in a Chromium browser on a computer. The browser's text track is the
-  bug: the fix stays on, and is back from the next subtitle track on (that one video shows subtitles the browser's
-  way). Jellyfin's own subtitle element means Jellyfin fixed it (`fixed`): the fix is retired, on an administrator's
-  word or two users'. It looks only outside fullscreen, and three times a page at most. Meanwhile its *State* on the
-  settings page shows what the check waits for (the fix's `Waiting` in `Fixes.cs`) instead of a count.
+  "Auto", to see what Jellyfin picks by itself in a Chromium browser on a computer. The browser's text track is the bug:
+  the fix stays on, and is back from the next subtitle track on (that one video shows subtitles the browser's way).
+  Jellyfin's own subtitle element means Jellyfin fixed it (`fixed`): the fix is retired, on an administrator's word or
+  two users'. It looks only outside fullscreen, and three times a page at most, and not again when someone else signs in
+  on that page (their look comes with their next page load). Meanwhile its *State* on the settings page shows what the
+  check waits for (the fix's `Waiting` in `Fixes.cs`) instead of a count.
 - `letter-bar`: a library's letter bar appearing with more letters than fit beside the library. Jellyfin keeping them
   inside (within the space, or scrolling) is a clean pass; running past it is the bug. It is measured without the
   fix's rule, so the check sees what Jellyfin does by itself.
@@ -454,16 +456,17 @@ subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a devic
 page reloads); the device and app names are Jellyfin's for the request (its Authorization header's, else its sign-in's:
 any signed-in user can name another device). A report waits for the page to sign in however long it takes (a fix may
 step in on the sign-in page); one the server didn't take (restarting, or out of reach) goes again a minute later, a
-count with the next report and a check's result up to ten times; an answer of 4xx is final (the server still counts the
-fixes it knows in a report it refuses for one it doesn't). A report of a fix made on the server alone
-(`app-script-cache`, `sessions-hardware`, `library-add-scan`, `playing-favorite`: `OnServer` in the catalogue) is
-refused with 400 and recorded nowhere: the server counts those by itself, and checks the last three, and today's script
-sends none, so it could only be forged (or come from a page still running a script up to 0.17.0, which checked
-playing-favorite on the device: refused on purpose). So is a clean pass of `parental-refusal` (`CleanOnServer` in the
-catalogue): the server records its clean passes, so a device's could only be forged. For a fix switched off, a page
-loaded before the switch still runs it: its steps still count, but the server takes no check result for it. The settings
-page reads `GET /WebClientFixes/Status` (each fix's state, with what a check needs to turn a fix off and, for a fix one
-look settles, what it waits for) into the row whose `data-fix` is the fix's id, and turns a fix back on with `POST
+count with the next report and a check's result up to ten times (a clean pass or `fixed` only while the user it was sent
+as is still signed in, since it is their word); an answer of 4xx is final (the server still counts the fixes it knows in
+a report it refuses for one it doesn't). A report of a fix made on the server alone (`app-script-cache`,
+`sessions-hardware`, `library-add-scan`, `playing-favorite`: `OnServer` in the catalogue) is refused with 400 and
+recorded nowhere: the server counts those by itself, and checks the last three, and today's script sends none, so it
+could only be forged (or come from a page still running a script up to 0.17.0, which checked playing-favorite on the
+device: refused on purpose). So is a clean pass of `parental-refusal` (`CleanOnServer` in the catalogue): the server
+records its clean passes, so a device's could only be forged. For a fix switched off, a page loaded before the switch
+still runs it: its steps still count, but the server takes no check result for it. The settings page reads `GET
+/WebClientFixes/Status` (each fix's state, with what a check needs to turn a fix off and, for a fix one look settles,
+what it waits for) into the row whose `data-fix` is the fix's id, and turns a fix back on with `POST
 /WebClientFixes/Restore?fix=<id>` (admins only).
 
 The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, what a check one look
@@ -471,11 +474,12 @@ settles waits for, the Jellyfin release that fixed it), in the settings page's o
 every device); the switches, the server log, the settings page and retirement all read it. `Web/fixes.js` has shared
 helpers, then one section per fix in the same order, each ending with `FIXES['<id>']`, the function that installs its
 hooks; the comment that opens it maps the sections. `evidence` sends what a check saw: a clean pass at most once an hour
-per fix (the server counts no more), anything else once a page; the bug also brings a watched fix back on this device
-(`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin handles the bug) has the fix
-stand down on this page (the server retires it once enough people say so). Comments are for people: the build drops whole-line ones from the
-script devices get, so they cost devices nothing. `Retirement/` holds the checks after upgrades, `Api/` the endpoints
-and the counts, `Web/` the page injection and the fixes' parts on the server.
+per fix (the server counts no more), anything else once a page, for each user signed in on the page; the bug also brings
+a watched fix back on this device (`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that
+Jellyfin handles the bug) has the fix stand down on this page (the server retires it once enough people say so).
+Comments are for people: the build drops whole-line ones from the script devices get, so they cost devices nothing.
+`Retirement/` holds the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection and the
+fixes' parts on the server.
 
 Three shared helpers reach jellyfin-web's insides without polling. `withPlaybackManager` takes `playbackManager` from
 the Android app's `NavigationHelper` (waited for only in the app), or in browsers from the first

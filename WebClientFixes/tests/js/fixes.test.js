@@ -3975,6 +3975,39 @@ async function speedChanges(fixes, opts = {}) {
         await wait(20);
         check('0.15 pause check: ...one an hour after it is', checksOf(s) === 'pause-key:clean,pause-key:clean', checksOf(s));
     });
+    // Whose word a check's result is: the server takes it as the word of who is signed in as it is sent, and jellyfin-web
+    // signs out and in without loading the page again (utils/dashboard.js logout).
+    const asUser = s => user => {
+        s.w.ApiClient.getCurrentUserId = () => user;
+        s.w.ApiClient.accessToken = () => user;
+    };
+    test('pause-key', async check => {
+        const s = await pauseSetup('f=&c=pause-key', { fixed: true }), signIn = asUser(s);
+        for (const user of ['kid', 'kid', 'admin', 'kid']) {
+            signIn(user);
+            s.press(19, '');
+            await wait(1000);
+        }
+        check('said: a clean pass an hour for each user signed in on the page', checksOf(s) === 'pause-key:clean,pause-key:clean', checksOf(s));
+    });
+    for (const [fixed, next, again] of [[true, 'kid', true], [true, 'admin', false], [true, null, false], [false, 'admin', true]]) {
+        test('pause-key', async check => {
+            const s = await pauseSetup('f=&c=pause-key', { fixed }), signIn = asUser(s), told = 'pause-key:' + (fixed ? 'clean' : 'bug');
+            const ajax = s.w.ApiClient.ajax;
+            s.w.ApiClient.ajax = function (r) { ajax.apply(this, arguments); return Promise.reject(new TypeError('Failed to fetch')); };
+            signIn('kid');
+            s.press(19, '');
+            await wait(50);
+            s.w.ApiClient.ajax = ajax;
+            const first = checksOf(s) === told;
+            signIn(next);
+            await wait(61000);
+            signIn('admin');
+            await wait(180000);
+            check('said: a ' + told + ' the server didn\'t take from one user, ' + (next || 'nobody') + ' signed in a minute later: ' + (again ? 'sent again' : 'dropped, never sent as another user\'s word'),
+                first && checksOf(s) === (again ? told + ',' + told : told), first + ' ' + checksOf(s));
+        });
+    }
     test('pause-key', async check => {
         const s = await pauseSetup('f=&w=pause-key');
         s.press(19, '');

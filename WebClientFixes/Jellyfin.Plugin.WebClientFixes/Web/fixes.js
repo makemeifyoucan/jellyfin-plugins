@@ -234,10 +234,11 @@
     }
 
     // What a check saw: "clean" (Jellyfin handled it by itself, sent while checking, at most once an hour: the server
-    // counts no more), "bug" or "fixed" (once a page). Nothing is sent for fixes that are simply on. Watching, only the
-    // bug is sent, and it also brings the fix back on (comeBack): "fixed" is a check's word alone.
+    // counts no more), "bug" or "fixed" (once a page), for each user signed in on the page: a second user's word can be
+    // what the check needs. Nothing is sent for fixes that are simply on. Watching, only the bug is sent, and it also
+    // brings the fix back on (comeBack): "fixed" is a check's word alone.
     function evidence(fix, result, detail) {
-        var key = fix + '|' + result, now = Date.now();
+        var key = fix + '|' + result + '|' + signedInUser(), now = Date.now();
         var told = checking(fix) || (watching(fix) && result === 'bug');
         if (told && !(lastEvidence[key] && (result !== 'clean' || now - lastEvidence[key] < CLEAN_EVERY))) {
             lastEvidence[key] = now;
@@ -260,7 +261,8 @@
     }
 
     // Checking, one look settled that Jellyfin handles the bug by itself: reported (the server retires the fix,
-    // for one with a Waiting in Fixes.cs, on an administrator's word or two users'), and the fix stands down on this page from now on.
+    // for one with a Waiting in Fixes.cs, on an administrator's word or two users'), and the fix stands down on this
+    // page from now on, whoever signs in: a second user's look comes with their next page load.
     function fixed(fix, detail) {
         if (checking(fix)) {
             evidence(fix, 'fixed', detail);
@@ -276,22 +278,30 @@
         }
     }
 
-    // A check's result the server didn't take: sent again a minute later, ten times at most.
+    // A check's result the server didn't take: sent again a minute later, ten times at most. The server takes a clean
+    // pass or "fixed" as the word of the user signed in as it is sent, and jellyfin-web signs out and in without a page
+    // load (utils/dashboard.js logout): with someone else signed in by then, or nobody, it is dropped. The bug counts
+    // from anyone.
     function postChecked(body, tries) {
-        post('WebClientFixes/Checked', body, function (again) {
+        post('WebClientFixes/Checked', body, function (again, user) {
             if (again && tries < 10) {
-                setTimeout(function () { postChecked(body, tries + 1); }, REPORT_EVERY);
+                setTimeout(function () {
+                    if (body.Result === 'bug' || signedInUser() === user) {
+                        postChecked(body, tries + 1);
+                    }
+                }, REPORT_EVERY);
             }
         });
     }
 
     // Sends a report once jellyfin-web's API client is signed in, however long that takes (a fix may step in on the
-    // sign-in page), then done(again): again, the server didn't take it (restarting, or out of reach) and it can be sent
-    // again; an answer of 4xx is final (a fix this server doesn't know, a sign-in it refused).
+    // sign-in page), then done(again, user): again, the server didn't take it (restarting, or out of reach) and it can
+    // be sent again; an answer of 4xx is final (a fix this server doesn't know, a sign-in it refused). user: who was
+    // signed in as it was sent.
     var unsent = [];
 
     function post(path, body, done) {
-        var c = window.ApiClient, sent = null;
+        var c = window.ApiClient, sent = null, user = signedInUser();
         if (!c || typeof c.ajax !== 'function' || !c.accessToken || !c.accessToken()) {
             if (unsent.push([path, body, done]) === 1) {
                 setTimeout(postUnsent, 2000);
@@ -302,9 +312,9 @@
             sent = c.ajax({ type: 'POST', url: c.getUrl(path), data: JSON.stringify(body), contentType: 'application/json' });
         } catch (e) { /* not sent */ }
         if (sent && typeof sent.then === 'function') {
-            sent.then(function () { done(false); }, function (failed) { done(!(failed && failed.status >= 400 && failed.status < 500)); });
+            sent.then(function () { done(false, user); }, function (failed) { done(!(failed && failed.status >= 400 && failed.status < 500), user); });
         } else {
-            done(!sent);
+            done(!sent, user);
         }
     }
 
@@ -605,11 +615,21 @@
         return String(id || '').replace(/-/g, '').toLowerCase();
     }
 
+    // The id of the user signed in on this page, as ApiClient has it; '' for nobody.
+    function signedInUser() {
+        var api = window.ApiClient;
+        try {
+            return String((api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId()) || '');
+        } catch (e) {
+            return '';
+        }
+    }
+
     // One of the signed-in user's settings as jellyfin-web's userSettings keeps it: in localStorage as '<user id><suffix>',
     // the id as ApiClient has it. null before anyone signs in, when unset, or where it can't be read.
     function userSetting(suffix) {
         try {
-            var api = window.ApiClient, user = api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId();
+            var user = signedInUser();
             return user ? window.localStorage.getItem(user + suffix) : null;
         } catch (e) {
             return null;
