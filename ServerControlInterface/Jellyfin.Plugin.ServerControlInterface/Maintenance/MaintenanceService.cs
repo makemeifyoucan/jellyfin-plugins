@@ -32,7 +32,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     private readonly object _lock = new();
     private readonly string _path;
     private MaintenanceState _state;
-    private (bool On, string Message, DateTime? UntilUtc) _saved; // what maintenance.json holds, as far as a restart reads it
+    private (bool On, string Message, DateTime? UntilUtc) _saved; // Kept() as maintenance.json holds it
     private volatile bool _on;
     private long _refused;
     private Timer? _timer;
@@ -52,7 +52,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         _state.Message = MaintenanceRules.CleanMessage(_state.Message); // null or empty: the default, as TurnOnAsync stores it
         _state.Mode = _state.Mode == "finish" ? "finish" : "now";
         _on = _state.On;
-        _saved = (_state.On, _state.Message, _state.UntilUtc);
+        _saved = Kept();
     }
 
     /// <summary>Gets a value indicating whether maintenance mode is on: read on every request, so without a lock.</summary>
@@ -286,19 +286,26 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         }
     }
 
-    // Under the lock, as Save is. What a restart would undo of the state in memory: only what it reads back.
+    // What a restart brings back of the state.
+    private (bool On, string Message, DateTime? UntilUtc) Kept() => (_state.On, _state.Message, _state.UntilUtc);
+
+    // Under the lock, as Save is. What a restart would undo, in words, or null. While off, the message changes nothing.
     private string? Unsaved()
     {
-        var undone = _saved.On != _state.On ? (_state.On ? "turns it off" : "turns it on again")
-            : _state.On && (_saved.Message != _state.Message || _saved.UntilUtc != _state.UntilUtc) ? "brings back its message and end from before" : null;
-        return undone is null ? null : $"Maintenance mode is {(_state.On ? "on" : "off")}, but the change couldn't be saved: a restart {undone}. The server's log says why.";
+        if (_saved == Kept() || (!_saved.On && !_state.On))
+        {
+            return null;
+        }
+
+        var undone = !_state.On ? "turns it on again" : !_saved.On ? "turns it off" : "brings back its message and end from before";
+        return $"Maintenance mode is {(_state.On ? "on" : "off")}, but the change couldn't be saved: a restart {undone}. The server's log says why.";
     }
 
     private void Save()
     {
         if (JsonStateFile.Write(_path, _state, _logger))
         {
-            _saved = (_state.On, _state.Message, _state.UntilUtc);
+            _saved = Kept();
         }
     }
 }

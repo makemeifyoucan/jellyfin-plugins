@@ -441,7 +441,7 @@ public sealed class HealthService : IHostedService, IDisposable
         List<string> names;
         try
         {
-            names = HealthRules.LogFiles(new DirectoryInfo(_paths.LogDirectoryPath).EnumerateFiles().Select(f => LogReader.FileLine(f.Name, f.Length, f.LastWriteTimeUtc)).ToList(), nowUtc, TimeZoneInfo.Local);
+            names = HealthRules.LogFiles(LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server").ToList(), nowUtc, TimeZoneInfo.Local);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

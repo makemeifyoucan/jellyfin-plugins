@@ -195,12 +195,8 @@
                     stop.abort(); // or each such look would hold one of the browser's few connections to the server
                 }
             }, T.answerIn);
-            nativeFetch(base + path, stop ? { cache: 'no-store', signal: stop.signal } : { cache: 'no-store' }).then(function (r) {
+            nativeFetch(base + path, { cache: 'no-store', signal: stop ? stop.signal : undefined }).then(resolve, reject).then(function () {
                 clearTimeout(late);
-                resolve(r);
-            }, function (e) {
-                clearTimeout(late);
-                reject(e);
             });
         });
     }
@@ -1157,20 +1153,17 @@
     var noticeHidden = false; // by its ×, until someone signs in or out
 
     function noticeFits() {
-        return client() && !token() && !elsewhere() && onSignInPage() && !noticeHidden && !mon;
+        return !token() && !elsewhere() && onSignInPage() && !noticeHidden && !mon;
     }
 
     function signInNotice() {
         clearTimeout(noticeTimer);
-        if (!OPT.maint || document.hidden) {
-            return; // shown, it looks at once (below)
-        }
-        if (!client()) {
-            noticeTimer = setTimeout(signInNotice, 500);
-            return;
+        if (!OPT.maint || document.hidden || !client()) {
+            return; // shown, or with jellyfin-web's client there, it looks at once
         }
         if (!noticeFits()) {
-            return; // again on the next page (prepare)
+            removeNotice(); // again on the next page (prepare)
+            return;
         }
         var again = function () {
             clearTimeout(noticeTimer); // two looks out at once leave one timer
@@ -1430,7 +1423,7 @@
         } else if (what === 'hide') {
             if (!mon) {
                 noticeHidden = true; // the sign-in page's notice: nothing else hides with it
-                removeNotice();
+                signInNotice();
             } else if (following()) {
                 cardHidden = true;
                 render();
@@ -2055,19 +2048,18 @@
     function sendFailed(d, verb) {
         return function (e) {
             var code = e && e.status;
-            var gone = code === 404;
-            // No answer, or a proxy's that had none: the server may have taken it all the same. What it says now is asked
-            // for, and shown above (a restart scheduled after all, say).
-            var unknown = !code || code === 502 || code === 504;
-            if (gone) {
+            if (code === 404) {
                 OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
-            }
-            dialogFail(d, gone
-                ? 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.'
-                : unknown ? 'No answer came back, so the server may or may not have taken it. See above what it says now.'
-                    : 'The server didn\'t accept it (HTTP ' + code + '). Nothing was changed.');
-            if (unknown && dialog === d) {
-                fillDialog(d);
+                dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.');
+            } else if (!code || code === 502 || code === 504) {
+                // No answer, or a proxy's that had none: the server may have taken it all the same. What it says now is
+                // asked for, and shown above (a restart scheduled after all, say).
+                dialogFail(d, 'No answer came back, so the server may or may not have taken it. See above what it says now.');
+                if (dialog === d) {
+                    fillDialog(d);
+                }
+            } else {
+                dialogFail(d, 'The server didn\'t accept it (HTTP ' + code + '). Nothing was changed.');
             }
         };
     }
@@ -2246,9 +2238,6 @@
                 cardHidden = false;
             }
         }
-        if (t || !onSignInPage()) {
-            removeNotice();
-        }
         signInNotice();
         checkAdmin().then(function (isAdmin) {
             if (isAdmin === true && !knownBoot) {
@@ -2284,7 +2273,12 @@
     // jellyfin-web sets window.ApiClient as it starts, and again on signing in.
     var tries = 0;
     var waitClient = null;
+    var clientSeen = false;
     var lookForClient = function () {
+        if (!clientSeen && client()) {
+            clientSeen = true;
+            signInNotice(); // the sign-in page: no token to come
+        }
         if ((client() && token()) || ++tries > 120) {
             clearInterval(waitClient);
             moved();
@@ -2313,16 +2307,12 @@
         }
     };
 
-    var start = function () {
-        resume();
-        signInNotice();
-    };
     // An engine without fetch has it once jellyfin-web's scripts have run (see nativeFetch).
     if (!prevFetch && document.readyState !== 'complete') {
-        window.addEventListener('load', start);
+        window.addEventListener('load', resume);
     } else if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', start);
+        document.addEventListener('DOMContentLoaded', resume);
     } else {
-        start();
+        resume();
     }
 })();

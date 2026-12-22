@@ -475,43 +475,39 @@
                 }
             });
 
+            // An action: busy until the state is drawn again, done or failed, through the page script. A failure is said by
+            // that state, as the answer may have been lost with the change made: isSo() then holds, and nothing is said.
+            // gone: an answer that means it is done already (Cancel's 404: no plan left to cancel, as the card reads it).
+            function act(request, isSo, failed, gone) {
+                Dashboard.showLoadingMsg();
+                ApiClient.ajax(request).then(function () { return true; }, function (e) {
+                    return !!(gone && e && e.status === gone);
+                }).then(function (done) {
+                    refresh(true).then(function () {
+                        Dashboard.hideLoadingMsg();
+                        if (!done && !(status && isSo())) {
+                            Dashboard.alert(status ? failed : 'The server doesn\'t answer, so it isn\'t known whether that was done. Refresh shows it once it does.');
+                        }
+                    });
+                });
+            }
+
+            function maintenanceOn() { return !!(status.Maintenance && status.Maintenance.On); }
+
             q('sciMaintForm').addEventListener('submit', function (e) {
                 e.preventDefault();
-                Dashboard.showLoadingMsg();
-                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Maintenance'), contentType: 'application/json', dataType: 'json',
+                act({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Maintenance'), contentType: 'application/json', dataType: 'json',
                     data: JSON.stringify({ Message: q('sciMaintMessage').value.trim(), Mode: q('sciMaintMode').value, Hours: parseFloat(q('sciMaintHours').value) || 0 })
-                }).then(function () { return true; }, function () { return false; }).then(function (done) {
-                    settled(done, function () { return status.Maintenance && status.Maintenance.On; }, 'Maintenance mode didn\'t turn on. Try again.');
-                });
+                }, maintenanceOn, 'Maintenance mode didn\'t turn on. Try again.');
                 return false;
             });
 
-            // After an action, done or failed: the state drawn again, through the page script. A failure is said by that state,
-            // as the answer may have been lost with the change made: isSo() then holds, and nothing is said.
-            function settled(done, isSo, failed) {
-                refresh(true).then(function () {
-                    Dashboard.hideLoadingMsg();
-                    if (!done && !(status && isSo())) {
-                        Dashboard.alert(status ? failed : 'The server doesn\'t answer, so it isn\'t known whether that was done. Refresh shows it once it does.');
-                    }
-                });
-            }
-
-            // Turn off and Cancel restart: busy, as turning maintenance mode on. gone: an answer that means it is done already
-            // (Cancel's 404: no plan left to cancel, as the card reads it).
-            function undo(path, isSo, failed, gone) {
-                Dashboard.showLoadingMsg();
-                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl(path) }).then(function () { return true; }, function (e) {
-                    return !!(gone && e && e.status === gone);
-                }).then(function (done) { settled(done, isSo, failed); });
-            }
-
             q('sciMaintOff').addEventListener('click', function () {
-                undo('ServerControlInterface/Maintenance', function () { return !(status.Maintenance && status.Maintenance.On); }, 'Maintenance mode didn\'t turn off. Try again.');
+                act({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Maintenance') }, function () { return !maintenanceOn(); }, 'Maintenance mode didn\'t turn off. Try again.');
             });
 
             q('sciCancel').addEventListener('click', function () {
-                undo('ServerControlInterface/Restart', function () { return !status.Plan; }, 'The scheduled restart wasn\'t cancelled. Try again.', 404);
+                act({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart') }, function () { return !status.Plan; }, 'The scheduled restart wasn\'t cancelled. Try again.', 404);
             });
         })();
     </script>

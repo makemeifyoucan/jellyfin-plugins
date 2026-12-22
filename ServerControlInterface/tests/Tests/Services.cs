@@ -375,8 +375,6 @@ static class Services
 
         // A noisy day: a fatal error in the morning, then more distinct errors than the page lists. The fatal error is
         // still said, and once: Jellyfin logged the same message as an error first.
-        var noisyRoot = Path.Combine(root, "noisy");
-        Directory.CreateDirectory(Path.Combine(noisyRoot, "log"));
         var noisy = new System.Text.StringBuilder()
             .Append(Error(now.AddHours(-10), "ERR", "Database is locked"))
             .Append(Error(now.AddHours(-10).AddMinutes(1), "FTL", "Database is locked"));
@@ -385,8 +383,7 @@ static class Services
             noisy.Append(Error(now.AddHours(-8).AddMinutes(i), "ERR", $"Failure in part {(char)('a' + (i / 26))}{(char)('a' + (i % 26))}"));
         }
 
-        File.WriteAllText(Path.Combine(noisyRoot, "log", $"log_{TimeZoneInfo.ConvertTimeFromUtc(now, TimeZoneInfo.Local):yyyyMMdd}.log"), noisy.ToString());
-        var noisyReport = await Health(TwoCopies.PathsIn(noisyRoot), NoPlugins, NoStorage).CheckAsync();
+        var noisyReport = await WithLog("noisy", $"log_{day}.log", noisy.ToString());
         check("health: a fatal error older than the errors the page lists is still said, and an error logged as fatal too counts once",
             noisyReport.LogErrors.Count == 50 && noisyReport.Findings.Any(f => f.Area == "Log" && f.Text == "The log has a fatal error in the last 24 hours."),
             $"{noisyReport.LogErrors.Count} groups; " + string.Join(" | ", noisyReport.Findings.Where(f => f.Area == "Log").Select(f => f.Text)));

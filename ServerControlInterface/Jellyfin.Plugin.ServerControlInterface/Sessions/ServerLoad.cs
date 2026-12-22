@@ -136,9 +136,9 @@ public sealed class ServerLoad
         try
         {
             var limit = ParseCgroupBytes(ReadOrNull("/sys/fs/cgroup/memory.max"));
-            var used = CgroupUsed(ReadOrNull("/sys/fs/cgroup/memory.current"), ReadOrNull("/sys/fs/cgroup/memory.stat"));
             var (total, available) = File.Exists("/proc/meminfo") ? ParseMemInfo(File.ReadAllText("/proc/meminfo")) : (null, null);
-            if (limit is { } l && used is { } u && (total is null || l < total))
+            // Read only for a limit that counts: the kernel brings the counters of memory.stat up to date for each read.
+            if (limit is { } l && (total is null || l < total) && CgroupUsed(ReadOrNull("/sys/fs/cgroup/memory.current"), ReadOrNull("/sys/fs/cgroup/memory.stat")) is { } u)
             {
                 load.MemoryTotalBytes = l;
                 load.MemoryAvailableBytes = Math.Max(0, l - u);

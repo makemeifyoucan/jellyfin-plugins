@@ -146,30 +146,6 @@ public static partial class HealthRules
     /// </summary>
     public static List<string> LogFiles(IReadOnlyCollection<LogFileLine> files, DateTime nowUtc, TimeZoneInfo zone)
     {
-        var days = DayLogs(files.Select(f => f.Name), nowUtc, zone);
-        return days.Count > 0 ? days
-            : LogReader.Ordered(files.Where(f => f.Kind == "server" && f.ModifiedUtc >= nowUtc.AddHours(-24))).Take(24).Select(f => f.Name).ToList();
-    }
-
-    private static List<string> DayLogs(IEnumerable<string> names, DateTime nowUtc, TimeZoneInfo zone)
-    {
-        var parts = new Dictionary<string, List<(int Part, string Name)>>(StringComparer.Ordinal);
-        foreach (var name in names)
-        {
-            if (LogReader.DayLog(name) is not { } log)
-            {
-                continue;
-            }
-
-            var (day, part) = log;
-            if (!parts.TryGetValue(day, out var list))
-            {
-                parts[day] = list = new List<(int Part, string Name)>();
-            }
-
-            list.Add((part, name));
-        }
-
         // A file's date is the server's own (Serilog's daily roll goes by the local clock): the server's days from 24 hours
         // ago to now.
         var days = new List<string>();
@@ -179,7 +155,9 @@ public static partial class HealthRules
             days.Add(day.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
         }
 
-        return days.Where(parts.ContainsKey).SelectMany(day => parts[day].OrderByDescending(p => p.Part).Take(2).Select(p => p.Name)).ToList();
+        var parts = files.Where(f => f.Day is not null).ToLookup(f => f.Day);
+        var logs = days.SelectMany(day => parts[day].OrderByDescending(f => f.Part).Take(2)).ToList();
+        return (logs.Count > 0 ? logs : LogReader.Ordered(files.Where(f => f.Kind == "server" && f.ModifiedUtc >= nowUtc.AddHours(-24))).Take(24)).Select(f => f.Name).ToList();
     }
 
     internal static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";

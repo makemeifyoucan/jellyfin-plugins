@@ -36,6 +36,18 @@ public static partial class LogReader
     [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>VRB|DBG|INF|WRN|ERR|FTL)\] (?:\[[^\]]*\] (?<source>[^:\[\]]+?): )?(?<message>.*)$")]
     internal static partial Regex EntryLine();
 
+    /// <summary>
+    /// The files in the log folder whose names pass <paramref name="keep"/>, each one's size and write time read only then:
+    /// from names, as DirectoryInfo.EnumerateFiles reads every file's as it lists it. A file gone since it was listed
+    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing.
+    /// </summary>
+    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep)
+        => Directory.Exists(dir)
+            ? Directory.EnumerateFiles(dir).Select(f => Path.GetFileName(f)).Where(n => SafeName(n) && keep(n))
+                .Select(n => new FileInfo(Path.Combine(dir, n))).Where(f => f.Exists) // one read: Exists, Length and the time
+                .Select(f => FileLine(f.Name, f.Length, f.LastWriteTimeUtc))
+            : Array.Empty<LogFileLine>();
+
     /// <summary>When the entry a line starts was written, in UTC, or null for a line that starts none.</summary>
     internal static DateTime? TimeOf(string line) => TimeOf(EntryLine().Match(line));
 
