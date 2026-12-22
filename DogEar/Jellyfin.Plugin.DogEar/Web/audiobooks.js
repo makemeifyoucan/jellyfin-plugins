@@ -1968,6 +1968,7 @@
                 setTimeout(function () {
                     if (remote === to && to.asked === asked && !(to.last && normId(to.last.book) === asked)) {
                         toast('The book didn\'t start on ' + name);
+                        bookChanged(bookId); // it may have changed since this page loaded it (a chapter gone)
                     }
                 }, 15000);
                 return true;

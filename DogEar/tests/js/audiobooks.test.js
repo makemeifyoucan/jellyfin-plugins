@@ -5273,6 +5273,24 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... a chapter sent there that starts nothing (gone from the book since the page loaded it: only that
+    // device is told): "didn't start", and the book is loaded again here, so the same tap doesn't fail again
+    {
+        const subs = [];
+        const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(1300);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null });
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(300);
+        doc.querySelector('.abp-book [data-chapter="2"]').click();
+        await wait(14700);
+        const sent = castSent(calls, 'sessB').some(m => m.op === 'play'), gets = () => calls.filter(c => c.path === 'Audiobooks/Books/book1').length, before = gets();
+        await wait(600);
+        check('cast: a chapter sent there that starts nothing: the book is loaded again here', sent && gets() > before, { sent, before, after: gets() });
+        w.close();
+    }
+
     // ---------------- ... the book reported there fails to load here (dogear-tests-timer-gaps): asked for again 5 s after
     // the failure, not sooner
     {

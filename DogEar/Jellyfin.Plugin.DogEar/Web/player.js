@@ -390,7 +390,7 @@
                 : !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (retryPlayed < 2000 ? 2 : 5));
             if (!full && retryPlayed >= 10000) { // cut short: an error, jellyfin-web's to answer with a new stream from here
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
-                cutShort = { id: item.Id, ms: at, at: Date.now(), stream: opts };
+                cutShort = { id: item.Id, ms: at, at: hub.clock(), stream: opts };
                 fire('error', [{ type: 'NETWORK_ERROR' }]);
                 return;
             }
@@ -551,7 +551,7 @@
         // goes, if one is on its way). One asked while paused is the place the listener picked: no smart rewind from it.
         function seeking(ms, own) {
             var s = seekOnItsWay();
-            seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: Date.now(), element: !!own, n: ++seeksMade };
+            seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: hub.clock(), element: !!own, n: ++seeksMade };
             pausedAt = 0; // here too: a new stream fires no 'seeking'
         }
 
@@ -564,7 +564,7 @@
 
         // The seek on its way (not late), or null.
         function seekOnItsWay() {
-            if (seekTo && !seekTo.late && Date.now() - seekTo.at >= SEEK_LANDS_MS) {
+            if (seekTo && !seekTo.late && hub.clock() - seekTo.at >= SEEK_LANDS_MS) {
                 log('seek late', { toS: Math.round(seekTo.ms / 1000) });
                 seekTo.late = true;
             }
@@ -602,7 +602,7 @@
                 if (opts === held) {
                     again();
                 }
-            }, s.at + SEEK_LANDS_MS - Date.now());
+            }, s.at + SEEK_LANDS_MS - hub.clock());
             return true;
         }
 
@@ -890,8 +890,8 @@
                 return self.isChangingStream || (!!seek && (!!seekOnItsWay() || seek.held === opts));
             }
             var asked = seek && seek.at >= cut.at ? seek : cut;
-            if (Date.now() - asked.at >= SEEK_LANDS_MS) {
-                asked.at = cut.at = Date.now();
+            if (hub.clock() - asked.at >= SEEK_LANDS_MS) {
+                asked.at = cut.at = hub.clock();
                 asked.ms = Math.max(1, asked.ms); // 0 is no place to jellyfin-web's retry (playbackmanager.js 12.4 line 3513)
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
                 fire('error', [{ type: 'NETWORK_ERROR' }]);

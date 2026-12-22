@@ -1263,6 +1263,21 @@ run(async () => {
         done(t, 'stuck seek, the end');
     }
     {
+        // The device's clock set back an hour as the stream is cut: the 15 s stay 15 s (hub.clock).
+        const { t, el, g } = await cutShortWithRetryHeld();
+        const now = t.w.Date.now;
+        t.w.Date.now = () => now() - 3600000;
+        t.clock(1000);
+        t.pm.unpause();
+        t.clock(16000);
+        t.pm.unpause();
+        await turns();
+        check('cut short, the clock set back: Play still asks again once the retry is late', t.pm.changes.length === 2 && el.ended === true, t.pm.changes.length);
+        g.release();
+        await turns();
+        done(t, 'cut short, the clock set back');
+    }
+    {
         // The file's start picked so, in a file whose stream started elsewhere: jellyfin-web takes a place of 0 for none
         // (`getCurrentTicks(player) || streamInfo.playerStartPositionTicks`, playbackmanager.js 12.4 line 3513).
         const A = book('a1', 30), g = gatedProfile();
