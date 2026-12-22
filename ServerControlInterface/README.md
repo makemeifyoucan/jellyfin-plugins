@@ -181,8 +181,8 @@ again** and once an update asked for there is installed, never by itself.
   turned off too. A newer version that is installed but turned off, or failed to load, is told beside the one that runs,
   and a version older than it is named but not offered. So is one an older version was installed over: Jellyfin goes back
   to it. When a repository lists a version of a plugin without saying properly which Jellyfin it needs, Jellyfin's
-  installer fails on every version of that plugin: a newer one is named with why, not offered. The plugins that come
-  with Jellyfin aren't listed: they are updated with it.
+  installer fails on every version of that plugin, and its *Update Plugins* task on every plugin: a newer version is
+  named with why, not offered. The plugins that come with Jellyfin aren't listed: they are updated with it.
 - **Update…** asks first, naming the version and every repository that lists it, because Jellyfin chooses among them
   (with a warning when one isn't Jellyfin's own), then has Jellyfin install it: it reads the repositories again and
   downloads the plugin from the address its repository lists. While Jellyfin installs one, whoever

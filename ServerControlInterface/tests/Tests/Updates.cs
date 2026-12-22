@@ -137,6 +137,15 @@ static class Updates
         check("updates: whether Jellyfin updates it by itself: its task passes over a copy turned off or removed, not one replaced",
             Look(Copy(id, "1.0.0.0")) is [{ AutoUpdate: true }] && Look(Copy(id, "1.0.0.0", PluginStatus.Disabled)) is [{ AutoUpdate: false }]
             && Look(Copy(id, "2.0.0.0", PluginStatus.Disabled), Copy(id, "1.0.0.0", PluginStatus.Superseded)) is [{ Disabled: true, AutoUpdate: true }], null);
+        PackageInfo[] unread = [Package(id, "A", V("3.0.0.0"), V("0.9.0.0", "12"))];
+        PluginUpdateLine Unread(PluginStatus status) => UpdateRules.Lines([Copy(id, "3.0.0.0", status), Copy(id, "1.0.0.0", runs: true)], unread, Server).Single();
+        check("updates: a version that can't be installed isn't told as newer when it is installed already, turned off or failed",
+            Unread(PluginStatus.Disabled) is { Blocked: null, Update: null, Beside.Count: 1 } && Unread(PluginStatus.Deleted).Blocked == "3.0.0.0", Unread(PluginStatus.Disabled).Blocked);
+        // Its task looks for every plugin's update first, and fails as a whole on the version it can't read.
+        var other = Guid.NewGuid();
+        List<PluginUpdateLine> Task(PluginStatus status) => UpdateRules.Lines([Copy(id, "1.0.0.0", status), Copy(other, "1.0.0.0")], [.. unread, Package(other, "A", V("2.0.0.0"))], Server);
+        check("updates: no plugin is said to be updated by itself when a needed Jellyfin its task can't read makes it fail; one it passes over doesn't",
+            Task(PluginStatus.Active).All(l => !l.AutoUpdate) && Task(PluginStatus.Disabled).Count(l => l.AutoUpdate) == 1, null);
         check("updates: not one no repository lists", UpdateRules.Lines([Copy(id, "1.0.0.0")], [], Server) is [{ Listed: false, AutoUpdate: false }], null);
     }
 

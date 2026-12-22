@@ -88,7 +88,7 @@ public sealed class PluginUpdateLine
     /// <summary>Gets or sets a value indicating whether Jellyfin is installing a version of it now.</summary>
     public bool Installing { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether Jellyfin's Update Plugins task updates it: allowed to, and listed in a repository.</summary>
+    /// <summary>Gets or sets a value indicating whether Jellyfin's Update Plugins task updates it: allowed to, listed in a repository, and the task not failing on a version it can't read.</summary>
     public bool AutoUpdate { get; set; }
 
     /// <summary>Gets or sets a value indicating whether any repository that answered lists it.</summary>

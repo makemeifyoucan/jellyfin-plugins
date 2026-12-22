@@ -886,6 +886,27 @@ run(async () => {
         close();
     }
     {
+        // ...while following, a new line coming in doesn't take the words away; the list read again does.
+        const server = makeServer();
+        const { w, doc, rows, close } = await open(server);
+        const failed = () => doc.querySelector('#sciOlderFailed').textContent;
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        const read = server.read;
+        server.read = u => u.searchParams.has('before') ? Promise.reject(new Error('500')) : read.call(server, u);
+        doc.querySelector('#sciOlder').click();
+        await wait(10);
+        server.log.push(entry(500, 'Error', 'One more'));
+        await until(() => /One more/.test(rows()[0].textContent), 500);
+        const stays = /One more/.test(rows()[0].textContent) && failed() !== '';
+        doc.querySelector('#sciLevel').value = 'Error';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('Show older failed: the words stay as new lines come in, and go when the list is read again', stays && failed() === '', stays + ' ' + failed());
+        close();
+    }
+    {
         // Two logs of one's own written side by side (no day's log): the one followed stays, whichever was written last,
         // until the other was written a minute later.
         const server = makeServer();

@@ -255,7 +255,6 @@
                     q('sciEntries').innerHTML = entries.length ? table(HEADS, entries.map(row)) : '';
                 }
                 q('sciSummary').textContent = summary();
-                q('sciOlderFailed').textContent = '';
                 q('sciOlder').classList.toggle('hide', !more);
                 var file = q('sciFile').value;
                 q('sciRaw').setAttribute('href', file ? '#/dashboard/logs/' + encodeURIComponent(file) : '#/dashboard/logs');
@@ -351,6 +350,7 @@
                     fileSize = r ? r.Size : null;
                     readWith = asked;
                     readDay = (shownFile() || {}).Day || null;
+                    q('sciOlderFailed').textContent = '';
                     draw();
                 }, function () {
                     if (mine !== asking) { return; }
