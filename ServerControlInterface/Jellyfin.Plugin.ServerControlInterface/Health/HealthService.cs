@@ -274,11 +274,6 @@ public sealed class HealthService : IHostedService, IDisposable
             yield return new Finding { Level = Level.Error, Area = "Maintenance", Key = $"maintenance:unsaved:{r.MaintenanceSinceUtc?.Ticks}", Text = unsaved };
         }
 
-        if (r.LogUnread)
-        {
-            yield return new Finding { Level = Level.Warning, Area = "Log", Text = "The server's log couldn't be read, so its errors weren't checked." };
-        }
-
         var fatal = r.LogFatal;
         if (fatal > 0)
         {
@@ -366,8 +361,8 @@ public sealed class HealthService : IHostedService, IDisposable
             var read = await log.ConfigureAwait(false);
             report.LogErrors = read.Groups.Take(50).ToList();
             report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
-            report.LogUnread = read.Unread;
-            report.LogEmpty = read.Quiet;
+            report.LogFromUtc = read.FromUtc;
+            report.LogToUtc = read.ToUtc;
             report.LogCut = read.Cut;
         }
 
@@ -477,13 +472,11 @@ public sealed class HealthService : IHostedService, IDisposable
         var read = new LogRead();
         read.Groups = HealthRules.ScanLog(LogLines(chosen, nowUtc.AddHours(-24), read), nowUtc.AddHours(-24));
         read.Cut = read.WholeFiles < all.Count;
-        read.Unread = !read.AnyEntry && (files.Count == 0 || read.EmptyFiles < all.Count);
-        read.Quiet = !read.AnyRecent && !read.Unread && !read.Cut;
         return read;
     }
 
-    // The files' lines, the oldest file first, read as the scan asks for them, not kept. A file is counted in
-    // read only once it is read through: whatever goes wrong before that leaves it out.
+    // The files' lines, the oldest file first, read as the scan asks for them, not kept. A file is noted in read only once
+    // it is read through: whatever goes wrong before that leaves it out.
     private IEnumerable<string> LogLines(List<(string Name, long Most)> files, DateTime sinceUtc, LogRead read)
     {
         foreach (var (name, most) in Enumerable.Reverse(files))
@@ -495,8 +488,8 @@ public sealed class HealthService : IHostedService, IDisposable
                 continue;
             }
 
-            var empty = !cut;
-            DateTime? first = null; // the time of its first entry
+            DateTime? first = null;
+            string? last = null; // the last line that looks like an entry's first: read for its time at the end alone
             while (true)
             {
                 string? line;
@@ -512,20 +505,14 @@ public sealed class HealthService : IHostedService, IDisposable
 
                 if (line is null)
                 {
-                    // With no entry: an empty file, or another program's (a day's log is Jellyfin's, in another format).
-                    var whole = first is null ? empty || (!cut && LogReader.DayLog(name) is null) : !cut || first <= sinceUtc;
-                    read.WholeFiles += whole ? 1 : 0;
-                    read.EmptyFiles += empty ? 1 : 0;
+                    read.Note(cut, first, last is null ? null : LogReader.TimeOf(last), sinceUtc);
                     break;
                 }
 
-                empty &= line.Length == 0;
-                if (first is null || !read.AnyRecent) // no longer matched here once both are known
+                if (line.StartsWith("[2", StringComparison.Ordinal))
                 {
-                    var at = LogReader.TimeOf(line);
-                    first ??= at;
-                    read.AnyRecent |= at >= sinceUtc;
-                    read.AnyEntry |= at is not null;
+                    first ??= LogReader.TimeOf(line);
+                    last = line;
                 }
 
                 yield return line;
@@ -568,24 +555,31 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // The log's errors of the last 24 hours, the latest group first, and how much of it was read.
+    // The log's errors of the last 24 hours, the latest group first, and what was read: the times of the first and the last
+    // entry, and whether there was more.
     private sealed class LogRead
     {
         public List<LogGroup> Groups { get; set; } = new();
 
-        public bool AnyEntry { get; set; }
+        public DateTime? FromUtc { get; private set; }
 
-        public bool AnyRecent { get; set; }
+        public DateTime? ToUtc { get; private set; }
 
-        // Files read as far back as those hours go, and files with nothing in them.
-        public int WholeFiles { get; set; }
-
-        public int EmptyFiles { get; set; }
+        // Read as far back as those hours go.
+        public int WholeFiles { get; private set; }
 
         public bool Cut { get; set; }
 
-        public bool Unread { get; set; }
-
-        public bool Quiet { get; set; }
+        // A file read through; cut: from the middle.
+        public void Note(bool cut, DateTime? first, DateTime? last, DateTime sinceUtc)
+        {
+            WholeFiles += !cut || first <= sinceUtc ? 1 : 0;
+            if (last >= sinceUtc)
+            {
+                var from = first > sinceUtc ? first : sinceUtc;
+                FromUtc = FromUtc < from ? FromUtc : from;
+                ToUtc = ToUtc > last ? ToUtc : last;
+            }
+        }
     }
 }

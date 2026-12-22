@@ -193,11 +193,12 @@
 
             function drawLog() {
                 var groups = list(report.LogErrors);
-                var cut = report.LogCut ? '<div class="fieldDescription">Not all of the log was read (at most the last 4 MB of a file, 16 MB in all, and only Jellyfin\'s usual format): errors may be missing.</div>' : '';
-                var why = report.LogUnread ? 'The server\'s log couldn\'t be read, or is in a format this page doesn\'t know, so its errors weren\'t checked.'
-                    : report.LogEmpty ? 'Nothing was written to the server\'s log in the last 24 hours. A server set to log only errors can be that quiet; the errors of one that logs somewhere else aren\'t checked.' : '';
-                if (why) {
-                    q('sciLog').innerHTML = '<p class="sciNothing">' + why + '</p>';
+                // What was read, whatever was found: a log that ends early, or in another format, shows in it.
+                var read = report.LogToUtc ? '<div class="fieldDescription">Read: the log\'s entries from ' + esc(when(report.LogFromUtc)) + ' to ' + esc(when(report.LogToUtc)) + '.' +
+                    (report.LogCut ? ' Not all of them (at most the last 4 MB of a file, 16 MB in all): errors may be missing.' : '') + '</div>' : '';
+                if (!groups.length && !read) {
+                    q('sciLog').innerHTML = '<p class="sciNothing">No entry of the last 24 hours was found in the server\'s log, so its errors couldn\'t be checked.</p>' +
+                        '<div class="fieldDescription">That is usual on a server set to log only errors. Otherwise it may log somewhere else, or in a format this page doesn\'t know.</div>';
                     return;
                 }
                 q('sciLog').innerHTML = (groups.length
@@ -207,7 +208,7 @@
                             (g.Exception ? '<p class="secondaryText">' + esc(g.Exception) + '</p>' : '')];
                     })) + '<div class="fieldDescription">The last 24 hours, alike errors together. Many come and go, a metadata site not answering for one; ' +
                         'one that repeats is worth a look. Server log (in the side panel) has the whole log, to search and follow.</div>'
-                    : '<p class="sciNothing">No errors ' + (cut ? 'in what was read of ' : 'in ') + 'the last 24 hours.</p>') + cut;
+                    : '<p class="sciNothing">No errors found.</p>') + read;
             }
 
             function drawServer() {

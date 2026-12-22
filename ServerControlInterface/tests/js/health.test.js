@@ -34,7 +34,7 @@ const sick = {
     FfmpegPath: '/usr/lib/jellyfin-ffmpeg/ffmpeg', FfmpegVersion: '7.1.1',
     HardwareAcceleration: 'none', ServerVersion: '12.4.0', StartedUtc: iso(now - (26 * 3600000 + 5 * 60000)), UncleanStarts: 2
 };
-const fine = { CheckedUtc: iso(now), Findings: [], Disks: [{ Id: 'a', FreeBytes: 400 * G, TotalBytes: 1000 * G, Level: 0, Folders: [{ Label: 'Server data', Path: '/config', Server: true }] }],
+const fine = { CheckedUtc: iso(now), Findings: [], LogFromUtc: iso(now - 864e5), LogToUtc: iso(now - 6e4), Disks: [{ Id: 'a', FreeBytes: 400 * G, TotalBytes: 1000 * G, Level: 0, Folders: [{ Label: 'Server data', Path: '/config', Server: true }] }],
     Missing: [], FailedTasks: [], LogErrors: [], FfmpegPath: '/ffmpeg', FfmpegVersion: '7.1', HardwareAcceleration: 'qsv', ServerVersion: '12.4.0', StartedUtc: iso(now - 30000), UncleanStarts: 0 };
 
 async function open(answers) {
@@ -92,7 +92,7 @@ run(async () => {
         await wait(20);
         check('Check again: draws the new report', shown.gets.length === 2 && doc.querySelector('#sciVerdict').textContent === 'Everything looks fine' && !doc.querySelector('#sciCheck').disabled);
         check('fine: nothing listed, faded words', doc.querySelectorAll('#sciFindings li').length === 0 && /None: every task worked/.test(doc.querySelector('#sciTasks .sciNothing').textContent) &&
-            /No errors in the last 24 hours/.test(doc.querySelector('#sciLog .sciNothing').textContent) && /None/.test(doc.querySelector('#sciServer .sciNothing').textContent));
+            /^No errors found\.$/.test(doc.querySelector('#sciLog .sciNothing').textContent) && /None/.test(doc.querySelector('#sciServer .sciNothing').textContent));
         check('fine: no missing folders, acceleration in the Sessions page\'s words', !/Not there/.test(doc.querySelector('#sciStorage').textContent) &&
             /Hardware acceleration.*Intel Quick Sync/.test(doc.querySelector('#sciServer').textContent) && !/qsv/.test(doc.querySelector('#sciServer').textContent) &&
             /Under 1m/.test(doc.querySelector('#sciServer').textContent), doc.querySelector('#sciServer').textContent);
@@ -136,24 +136,22 @@ run(async () => {
         close();
     }
     {
-        // A folder whose free space the system doesn't give; the log not read, or only its end.
-        const some = Object.assign({}, fine, { Disks: [], Unmeasured: [{ Label: 'Shows', Path: '/media/shows' }], LogUnread: true });
+        // A folder whose free space the system doesn't give; no entry found in the log, or only its end read.
+        const some = Object.assign({}, fine, { Disks: [], Unmeasured: [{ Label: 'Shows', Path: '/media/shows' }], LogFromUtc: null, LogToUtc: null });
         const cut = Object.assign({}, fine, { LogCut: true });
-        const nothing = Object.assign({}, fine, { LogEmpty: true });
-        const { doc, errors, close } = await open([some, cut, Object.assign({}, sick, { LogCut: true }), nothing]);
+        const { doc, errors, close } = await open([some, cut, Object.assign({}, sick, { LogFromUtc: cut.LogFromUtc, LogToUtc: cut.LogToUtc, LogCut: true })]);
         const text = id => doc.querySelector(id).textContent;
         check('storage: a folder whose free space isn\'t known is named, not "No disks reported"', /Free space not known:Shows \/media\/shows/.test(text('#sciStorage')) && !/No disks reported/.test(text('#sciStorage')), text('#sciStorage'));
-        check('log: not read: says so, not "No errors"', /couldn't be read.*weren't checked/.test(text('#sciLog')) && !/No errors/.test(text('#sciLog')), text('#sciLog'));
+        check('log: no entry found: says its errors couldn\'t be checked, not that there are none', /No entry of the last 24 hours was found.*couldn't be checked.*log only errors/.test(text('#sciLog')) && !/No errors/.test(text('#sciLog')), text('#sciLog'));
         doc.querySelector('#sciCheck').click();
         await wait(20);
         const none = text('#sciLog');
         doc.querySelector('#sciCheck').click();
         await wait(20);
-        check('log: only its end read: says errors may be missing, with none and with some', /No errors in what was read of the last 24 hours.*may be missing/.test(none) &&
-            /Database is locked.*may be missing/.test(text('#sciLog')) && errors.length === 0, none + ' / ' + text('#sciLog'));
-        doc.querySelector('#sciCheck').click();
-        await wait(20);
-        check('log: nothing written to it: says that, not "No errors"', /Nothing was written/.test(text('#sciLog')) && !/No errors/.test(text('#sciLog')), text('#sciLog'));
+        const at = t => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+        const read = 'Read: the log\'s entries from ' + at(now - 864e5) + ' to ' + at(now - 6e4) + '. Not all of them';
+        check('log: says what was read, and that errors may be missing when it wasn\'t all, with none found and with some', none.startsWith('No errors found.' + read) && /may be missing/.test(none) &&
+            /Database is locked/.test(text('#sciLog')) && text('#sciLog').includes(read) && errors.length === 0, none + ' / ' + text('#sciLog'));
         close();
     }
     {
