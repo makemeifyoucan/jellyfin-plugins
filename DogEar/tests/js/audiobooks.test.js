@@ -12768,8 +12768,9 @@ run(async () => {
         const how = paused ? 'paused' : 'playing', marks = doneMarks(t.doc.querySelectorAll('.abp-player [data-chapter]'));
         check(`listened up to here, the book ${how}: the player goes to the next chapter's start and stays ${how}`,
             Math.round(a.currentTime) === 20 * 60 && a.paused === paused, { at: a.currentTime, paused: a.paused });
-        check('...the chapters up to there are ticked, it says so, and no place is posted under the player', marks === 'xx-'
-            && /Listened up to Chapter 2/.test(toastsOf(t)) && !posted(t.calls, 'Audiobooks/Books/book1/Position').length, { marks, toasts: toastsOf(t) });
+        const told = posted(t.calls, 'Audiobooks/Books/book1/Position').map(c => c.body.BookPositionTicks / TICKS).join();
+        check('...the chapters up to there are ticked, it says so, and the server is told (it takes back a Mark played by mistake)', marks === 'xx-'
+            && /Listened up to Chapter 2/.test(toastsOf(t)) && told === '1200', { marks, told, toasts: toastsOf(t) });
         t.w.close();
     }
     {
@@ -12786,7 +12787,34 @@ run(async () => {
         await wait(800);
         const sent = posted(t.calls, 'Audiobooks/Books/book2/Play').slice(plays);
         check('listened up to here on the playing book\'s page, into another file: the book starts there', sent.length === 1
-            && +sent[0].query.bookPositionTicks === 10 * MIN && !posted(t.calls, 'Audiobooks/Books/book2/Position').length, sent);
+            && +sent[0].query.bookPositionTicks === 10 * MIN, sent);
+        t.w.close();
+    }
+    for (const paused of [false, true]) {
+        // Up to the book's end (its credits skipped): finished by hand, and it stops; the listener asked for no next book.
+        const t = await credBook(60);
+        if (paused) {
+            t.pm.pause();
+            await wait(300);
+        }
+        await openQueue(t.w);
+        const last = [...t.doc.querySelectorAll('.abp-player [data-mark]')].slice(-2)[0]; // the one before the credits
+        last.click();
+        await wait(1500);
+        const f = posted(t.calls, 'Audiobooks/Books/book5/Finished');
+        check(`listened up to the last chapter's end, the book ${paused ? 'paused' : 'playing'}: finished and stopped, no next book`, f.length === 1 && !f[0].query.played
+            && !t.hub.item() && !nextStarted(t.calls), { f: f.map(c => c.query), item: playingItem(t), next: nextStarted(t.calls), chapter: last.getAttribute('data-mark') });
+        t.w.close();
+    }
+    {
+        const t = await setup('#/home');
+        await addAudio(t.w, A1, 2 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        intercept(t, /\/Position/, REFUSED);
+        t.doc.querySelector('.abp-player [data-mark="1"]').click();
+        await wait(500);
+        check('listened up to here refused by the server: it says so', /Could not update progress/.test(toastsOf(t)) && !/Listened up to/.test(toastsOf(t)), toastsOf(t));
         t.w.close();
     }
     {
@@ -12979,6 +13007,60 @@ run(async () => {
         check('a sleep timer ending just after Next: the next file stays paused', !!el && el.paused, { item: playingItem(t), paused: el && el.paused });
         t.w.close();
     }
+    {
+        // ... a chapter picked while the server is asked for the next book plays: the pause is the book's end's own
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, SPLIT_ROUTES, { __play: atChapter(SPLIT) }));
+        const a = await addAudio(t.w, SPLIT_IDS[1], 5 * 60 - 5);
+        await wait(300);
+        await openQueue(t.w);
+        intercept(t, /\/Finished/, go => wait(3000).then(go));
+        await seekTo(t.w, a, 5 * 60 - 0.4);
+        const quiet = a.paused;
+        t.doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await wait(5000);
+        const el = t.hub.element();
+        check('a chapter picked while the server is asked for the next book: it plays, not paused, and no next book', quiet && playingItem(t) === SPLIT_IDS[0]
+            && !!el && !el.paused && !nextStarted(t.calls), Object.assign({ quiet, paused: el && el.paused }, atEnd(t)));
+        t.w.close();
+    }
+    for (const refused of ['Play', 'Play and Finished']) {
+        // the next book refused: the book that ended doesn't stay paused in the player (its reports reopened it), unless
+        // it isn't marked finished: then it ends again at Play
+        const t = await credBook(28 * 60 - 5), ajax = t.w.ApiClient.ajax;
+        intercept(t, refused === 'Play' ? /book6\/Play/ : /book6\/Play|\/Finished/, REFUSED);
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        await wait(2000);
+        if (refused === 'Play') {
+            check('the next book refused at skipped end credits: the finished book stops', !t.hub.item() && finished(t.calls) === 1, atEnd(t));
+        } else {
+            t.w.ApiClient.ajax = ajax;
+            const held = !!t.hub.item() && t.a.paused;
+            t.pm.unpause();
+            await wait(2000);
+            check('...refused, and not marked finished: it stays, and Play ends it again', held && playingItem(t) === A1, Object.assign({ held }, atEnd(t)));
+        }
+        t.w.close();
+    }
+    {
+        // ... a timer kept for the next book goes when a Stop comes before that book plays
+        const t = await credBook(30 * 60 - 20, { SkipCredits: false });
+        await openQueue(t.w);
+        await setSleep(t.doc, '30');
+        t.pm.hold('precheck');
+        await playToEnd(t.w, t.a, 30 * 60);
+        await wait(1000);
+        const asked = nextStarted(t.calls);
+        t.pm.stop();
+        t.pm.unhold('precheck');
+        t.pm.release('precheck');
+        await wait(1500);
+        await addAudio(t.w, A1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        const label = (t.doc.querySelector('.abp-player .abp-sleep-label') || {}).textContent || '';
+        check('...and when a Stop comes before the next book plays: no timer in the book played after it', asked === 1 && label === '', { asked, label, item: playingItem(t) });
+        t.w.close();
+    }
     for (const mode of ['RepeatOne', 'RepeatAll']) {
         // 7. at the end of its last file jellyfin-web plays the book again (playqueuemanager.js 12.4 lines 236-270): no
         // countdown to a next book that doesn't come
@@ -13009,6 +13091,54 @@ run(async () => {
         t.doc.querySelector('.abp-book [data-act="played"]').click();
         await wait(500);
         check('...the book gone from the server: its page goes', /Could not load this book/.test(page()), page().slice(0, 60));
+        t.w.close();
+    }
+    {
+        // the page kept still lists the chapters from before a change: another edit from them would undo that change
+        const t = await setup('#/home');
+        await wait(500);
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        const getJSON = t.w.ApiClient.getJSON, saved = () => posted(t.calls, 'Audiobooks/Books/book1/Chapters').length;
+        t.w.ApiClient.getJSON = url => (/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) ? REFUSED() : getJSON(url));
+        const remove = async () => {
+            t.doc.querySelector('.abp-book [data-chapter-menu="2"]').click();
+            await wait(50);
+            await pick(t.doc, 'delete');
+            t.doc.querySelector('.abp-confirm [data-id="ok"]').click();
+            await wait(500);
+        };
+        await remove();
+        const first = saved();
+        await remove();
+        check('a chapter edit from a page whose refresh failed after the last one: not saved, and it says why', first === 1 && saved() === 1
+            && /The chapters have changed/.test(toastsOf(t)), { first, saved: saved(), toasts: toastsOf(t) });
+        t.w.ApiClient.getJSON = getJSON;
+        await remove();
+        await wait(300);
+        await remove();
+        check('...loaded again, the next edit is saved', saved() === 2, saved());
+        t.w.close();
+    }
+    for (const how of ['search', 'group']) {
+        // the narrators asked for and refused: not the books without them as the answer
+        const t = await setup('#/home');
+        await wait(500);
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(300);
+        const browser = t.doc.querySelector('.abp-browser'), getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => (new URL(url).pathname === '/Audiobooks/Books' ? REFUSED() : getJSON(url));
+        if (how === 'search') {
+            browser.querySelector('.abp-filter').value = 'some narrator';
+            browser.querySelector('.abp-filter').dispatchEvent(new t.w.Event('input'));
+        } else {
+            browser.querySelector('[data-act="group"]').click();
+            await wait(50);
+            await pick(t.doc, 'narrator');
+        }
+        await wait(500);
+        const shown = browser.querySelector('.abp-groups').textContent;
+        check(`the narrators not loading (${how}): it says so, no wrong answer`, /Could not load the narrators/.test(shown), shown.slice(0, 80));
         t.w.close();
     }
     {

@@ -334,9 +334,10 @@
     }
 
     // The Pause a move takes along (startMove): one kept for the start on its way, or the book's own while no start is
-    // on its way (state.paused is then the old file's, and a start asked for since plays).
+    // on its way (state.paused is then the old file's, and a start asked for since plays). Not the pause its own end made
+    // while the server is asked for the next book (bookEnded): a chapter picked meanwhile plays.
     function pauseKept() {
-        return state.planned.pause || (state.playing && state.paused && !planPending() && { held: true });
+        return state.planned.pause || (state.playing && state.paused && !planPending() && !endHandled(state.detail) && { held: true });
     }
 
     // ------------------------------------------------------------------ book data
@@ -726,6 +727,7 @@
             sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
         }
         setPaused(a.paused);
+        letGoOfEnded();
         restSeen(a.paused);
         checkSleep();
         checkCreditsAndUpNext();
@@ -742,8 +744,34 @@
     // A book whose end was handled comes to the player again, from a stop or after something else: it may end again
     // (creditsEnd, bookEnded). Not at a change between its own files, which the end at skipped credits goes through.
     function endAgain(d) {
-        if (d && state.endHandledFor === d.Book.Id) {
+        if (endHandled(d)) {
             state.endHandledFor = null;
+        }
+    }
+
+    function endHandled(d) {
+        return !!d && state.endHandledFor === d.Book.Id;
+    }
+
+    // Whether the next book, asked for at a book's end (bookEnded: planned.after), never came: its start refused, failed,
+    // given up on or overtaken by a Stop, with that end not undone since.
+    function nextNeverCame() {
+        var p = state.planned;
+        return !!p.after && p.after === state.endHandledFor && !planPending();
+    }
+
+    // Then, seen by look: the book that ended, still in the player and paused, is stopped, as with no next book. Left
+    // there, jellyfin-web went on reporting its place, which reopened it once the server took reports again
+    // (BookService.JustFinished, 30 s). One not marked finished stays, to end again at Play.
+    function letGoOfEnded() {
+        var p = state.planned;
+        if (state.paused && nextNeverCame() && endHandled(state.detail)) {
+            p.after = null;
+            if (p.marked && !overtakenBy(p)) {
+                askStop();
+            } else {
+                endAgain(state.detail);
+            }
         }
     }
 
@@ -1311,7 +1339,13 @@
     // empty player, no change under way). queued: another player plays what Jellyfin queued after it (queuedAfter).
     function onStopped(queued) {
         if (remoteOn() || (!state.playing && !state.itemId)) {
-            return; // no book played on this device (the one shown can be another device's), or its stop was handled
+            // No book played on this device (the one shown can be another device's), or its stop was handled. A timer kept
+            // for the next book goes when that book never came.
+            if (!remoteOn() && sleep && sleep.forNext && nextNeverCame()) {
+                clearSleep();
+                render();
+            }
+            return;
         }
         // A paused book waiting at its skipped end credits (to end at Play or at Next: nextChapter) is over at a Stop
         // too: nothing of it is left to hear (Will's choice, 19 Dec; it was left unfinished at about 100%). Only once
@@ -1341,6 +1375,9 @@
         seekLandedInPlan = false; // a jump to test once a start plays: none will, here
         if (goesOn) {
             pauseSleep(); // the timer goes on with the next book (bookEnded), as from skipped end credits
+            if (sleep) {
+                sleep.forNext = true;
+            }
         } else {
             clearSleep();
         }
@@ -1517,7 +1554,9 @@
                 toast('Finished: ' + d.Book.Title);
             }
         }
+        var start = null, marked = true; // the next book's start (state.planned)
         api.post('Books/' + d.Book.Id + '/Finished', { played: true }).catch(function () {
+            marked = false;
             // Not marked, and no longer playing (onStopped): Play or Next from its end may end it again.
             if (!playingBook(d.Book.Id)) {
                 endAgain(d);
@@ -1525,12 +1564,21 @@
         }).then(function () {
             // Not after a Stop (Jellyfin's bar, the notification), or anything else picked meanwhile, in DogEar or in
             // Jellyfin: the next book would undo it. (auto: see otherStart.)
-            return !!next && hub.picks() === picks && state.planned === planned && playBook(next.Id, { auto: true });
+            if (!next || hub.picks() !== picks || state.planned !== planned) {
+                return false;
+            }
+            var sent = playBook(next.Id, { auto: true });
+            start = state.planned;
+            start.after = d.Book.Id; // see nextNeverCame
+            start.marked = marked;
+            return sent;
         }).then(function (sent) {
             if (sent) {
                 toast('Now playing: ' + next.Title); // only when its start was sent (playBook): a failed one has told why
+            } else if (next && start && state.planned === start) {
+                tickSoon(); // letGoOfEnded, onStopped
             } else if (next) {
-                endAgain(d); // Play, where it was paused, tries again
+                endAgain(d);
                 if (!state.playing) {
                     clearSleep(); // kept for the next book (onStopped)
                     render();
@@ -2865,11 +2913,14 @@
 
     function resumeSleep() {
         if (sleep && sleep.mode === 'time' && sleep.pausedAt) {
-            if (Date.now() - sleep.pausedAt > SLEEP_BREAK_MS) {
+            // Kept for the next book (onStopped, forNext), it goes when what plays now isn't that start: a Stop came first,
+            // or another book was started.
+            if (Date.now() - sleep.pausedAt > SLEEP_BREAK_MS || (sleep.forNext && (!state.planned.after || overtakenBy(state.planned)))) {
                 clearSleep();
             } else {
                 sleep.endAt = Date.now() + sleep.left;
                 sleep.pausedAt = 0;
+                sleep.forNext = false;
             }
         }
     }
@@ -5216,17 +5267,24 @@
         }, function () { toast('Could not update favorites'); });
     }
 
-    // The book playing here goes there itself (seekBook, which keeps a Pause): jellyfin-web reports the playing file's
-    // place every 10 s, paused or not (`playbackmanager.js` 12.4 lines 3348-3352), so a place only posted was undone by the
-    // next report. Not while another book's start is on its way: this one is on its way out (startMove).
+    // The server is told first of all: it takes back a Mark played made by mistake (BookService.SetPosition). The book
+    // playing here goes there too (seekBook, which keeps a Pause): jellyfin-web reports the playing file's place every
+    // 10 s, paused or not (`playbackmanager.js` 12.4 lines 3348-3352), and the next report undid a place only posted. Up to
+    // the book's end (its skipped end credits) nothing is left to hear: it is marked finished and stops, with no next book.
+    // Not while another book's start is on its way: this one is on its way out (startMove).
     function markListened(b, c) {
-        if (playingBook(b.Id) && !otherStart()) {
-            seekBook(chapterEnd(c));
-            toast('Listened up to ' + c.Title);
-            return;
+        var to = chapterEnd(c), here = playingBook(b.Id) && !otherStart(), d = state.detail;
+        var whole = here && to >= (skippedCreditsStart(d) >= 0 ? skippedCreditsStart(d) : d.Book.DurationTicks) - TICKS;
+        var asked = whole ? api.post('Books/' + b.Id + '/Finished') : api.post('Books/' + b.Id + '/Position', null, { BookPositionTicks: to });
+        if (here && !whole) {
+            seekBook(to);
         }
-        api.post('Books/' + b.Id + '/Position', null, { BookPositionTicks: chapterEnd(c) }).then(function () {
+        asked.then(function () {
             toast('Listened up to ' + c.Title);
+            if (whole && playingBook(b.Id)) {
+                state.endHandledFor = state.detail.Book.Id;
+                stop();
+            }
             bookChanged(b.Id);
         }, function () { toast('Could not update progress'); });
     }
@@ -6125,10 +6183,21 @@
         });
     }
 
+    // Details whose chapters were changed since (edited: their refresh failed, or is on its way) are the old list: saved,
+    // it would undo that change.
     function saveChapters(d, list, done) {
         var id = d.Book.Id;
+        if (d.edited) {
+            toast('The chapters have changed. Please try again.');
+            bookChanged(id);
+            return Promise.resolve();
+        }
         return api.post('Books/' + id + '/Chapters', null, { Chapters: list }).then(function () {
             toast(done);
+            d.edited = true;
+            if (detailIs(id)) {
+                state.detail.edited = true;
+            }
             bookChanged(id);
         }, function (err) {
             var refused = err && err.status === 400;
@@ -6331,6 +6400,10 @@
             }
             st.withPeople = st.withPeople && !people; // the narrators, asked for again at the next draw
             if (keptDrawn(s, err, 'audiobooks')) {
+                // What was drawn meanwhile without the narrators, where they are what is asked for, would be wrong.
+                if (people && (st.group === 'narrator' || !s.el.querySelector('.abp-groups .abp-card'))) {
+                    s.el.querySelector('.abp-groups').innerHTML = emptyHtml('Could not load the narrators.');
+                }
                 return;
             }
             s.el.querySelector('.abp-count').classList.add('hide');
