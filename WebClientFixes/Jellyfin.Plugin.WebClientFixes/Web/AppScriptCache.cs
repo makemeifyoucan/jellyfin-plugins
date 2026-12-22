@@ -1,12 +1,9 @@
 using System;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using Jellyfin.Data;
-using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Common.Extensions;
-using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -35,16 +32,10 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// Jellyfin serves the script to browsers (its ETag and Last-Modified), so the web view keeps it and its compiled code.
 /// No query without the build hash is redirected (that URL would outlive a jellyfin-web upgrade), nor any other shape:
 /// browsers never send deferred=true. The switch is read on every request: off, nothing is looked at further.
-/// Checking: a request with ts is the bug (redirected all the same); a deferred=true request with the build hash and no
-/// ts is a clean pass: an app that no longer adds ts. The fix's own redirect target has that shape too, but it always
-/// follows a request with ts from the same start, whose bug ended the check (on until the next upgrade). Watching (off):
-/// a request with ts brings the fix back for every device, and is redirected. A script request carries no sign-in, so a
-/// clean pass and Stepped in count only from an address the Android app was signed in from lately, for that sign-in's
-/// device (<see cref="AndroidSignIns"/>): an invented user agent from anywhere else can't retire the fix or name a
-/// device. The clean pass is that sign-in's user's word (<see cref="Reporter"/>), and isn't taken from an address several users'
-/// apps are signed in from. A bug counts from anywhere, for no device in particular: it can only keep the fix on, or bring it back, and a
-/// phone on mobile data starts from a new address each time. Stepped in counts a device once an hour: every start of
-/// the app steps in.
+/// Not checked after an upgrade: the request carries no sign-in, so nobody could answer for one saying the app no longer
+/// adds ts, and an app that doesn't is left alone anyway. Stepped in counts only from an address the Android app was
+/// signed in from lately, for that sign-in's device (<see cref="AndroidSignIns"/>): an invented user agent from anywhere
+/// else can't name a device. It counts a device once an hour: every start of the app steps in.
 /// </summary>
 public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
 {
@@ -79,9 +70,6 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
         return app.Success ? file.Groups[1].Value + "?" + app.Groups[1].Value + "?deferred=true" : null;
     }
 
-    /// <summary>Whether a GET of <paramref name="path"/> with <paramref name="query"/> is the app's main script without a ts: a clean pass while checking. Pure, for tests.</summary>
-    public static bool IsFixedShape(string path, string query) => MainScript().IsMatch(path) && FixedQuery().IsMatch(query);
-
     /// <summary>The device a user agent names: an Android web view's model, else null. It picks among the sign-ins from one address. Pure, for tests.</summary>
     public static string? DeviceName(string userAgent)
     {
@@ -97,9 +85,6 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
     // index.html's ?<build hash>, then injectionScript.js's ?deferred=true&ts=<Date.now()>.
     [GeneratedRegex(@"^\?([A-Za-z0-9_-]{1,64})\?deferred=true&ts=[0-9]{1,20}$", RegexOptions.CultureInvariant)]
     private static partial Regex AppQuery();
-
-    [GeneratedRegex(@"^\?[A-Za-z0-9_-]{1,64}\?deferred=true$", RegexOptions.CultureInvariant)]
-    private static partial Regex FixedQuery();
 
     [GeneratedRegex(@"\(Linux; Android [^;)]*; ([^;)]+?)(?: Build/[^;)]*)?(?:; wv)?\)", RegexOptions.CultureInvariant)]
     private static partial Regex AndroidModel();
@@ -117,35 +102,12 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
         var path = (request.PathBase + request.Path).Value ?? string.Empty;
         var query = request.QueryString.Value ?? string.Empty;
         var target = RedirectTarget(path, query);
-        if (target is null)
+        if (target is null || FixRetirement.ModeNow(FixId) is null)
         {
-            if (IsFixedShape(path, query) && FixRetirement.ModeNow(FixId) == FixMode.Checking
-                && SignedIn(context) is { UserId: { } userId } clean
-                && context.RequestServices.GetService<IUserManager>()?.GetUserById(userId) is { } user
-                && !user.HasPermission(PermissionKind.IsDisabled))
-            {
-                // Anyone can write this request, so it is the word of the user signed in there, not the server's.
-                var by = new Reporter(userId.ToString("N"), user.HasPermission(PermissionKind.IsAdministrator));
-                FixRetirement.Current?.Report(FixId, CheckResult.Clean, clean.DeviceId, clean.Device, "the Android app asked for jellyfin-web's main script without a new URL", by);
-            }
-
-            return next(context);
+            return next(context); // another request, or the fix is retired
         }
 
-        var mode = FixRetirement.ModeNow(FixId);
-        if (mode is null)
-        {
-            return next(context); // retired
-        }
-
-        var signIn = SignedIn(context);
-        if (mode != FixMode.Active)
-        {
-            // Checking, the bug; watching, it brings the fix back on, for every device and for this request.
-            FixRetirement.Current?.Record(FixId, CheckResult.Bug, signIn?.DeviceId, signIn?.Device, "the Android app asked for jellyfin-web's main script with a new URL (ts=) at its start");
-        }
-
-        if (signIn is not null)
+        if (SignedIn(context) is { } signIn)
         {
             var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
             context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, signIn.DeviceId, signIn.Device, signIn.Client, "sent jellyfin-web's main script to its cached URL", CountEvery, now);
