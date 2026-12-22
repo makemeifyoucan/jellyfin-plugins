@@ -315,7 +315,10 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
     }
 
-    private static string SessionOf(PlaybackProgressEventArgs e) => e.PlaySessionId ?? e.Session?.Id ?? e.DeviceId ?? string.Empty;
+    // The play whose reports these are. jellyfin-web sends no id, or an empty one, for a file it plays directly: then the
+    // device's session.
+    private static string SessionOf(PlaybackProgressEventArgs e) =>
+        string.IsNullOrEmpty(e.PlaySessionId) ? e.Session?.Id ?? e.DeviceId ?? string.Empty : e.PlaySessionId;
 
     // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
     private void SetProgress(User user, Guid itemId, ref Book? book, long ticks, bool finished)

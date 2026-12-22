@@ -4979,6 +4979,20 @@ Check("monitor: a seek isn't", HeardOf(tally.Id) == heard, HeardOf(tally.Id).ToS
 tallyNow += TimeSpan.FromSeconds(1.1);
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = tallyFile, Users = new List<User> { user }, PlaybackPositionTicks = Sec(1201.1), PlaySessionId = "play1", Session = session });
 Check("monitor: a stop counts the time since the last report", HeardOf(tally.Id) is var afterStop && afterStop > heard && afterStop <= heard + 2, HeardOf(tally.Id).ToString());
+
+// One listener on two devices, the same file on each: jellyfin-web sends "" as the play's id in direct play, so each
+// device's session tells its reports apart (as one, every report looked like a seek, and nothing counted)
+var tallyTablet = new SessionInfo(sessions, NullLogger.Instance) { Id = "tally-tablet", DeviceId = "tally-tablet" };
+PlaybackProgressEventArgs OnDevice(SessionInfo on, double seconds) => new() { Item = tallyFile, Users = new List<User> { user }, PlaybackPositionTicks = Sec(seconds), PlaySessionId = string.Empty, Session = on };
+var beforeTwo = HeardOf(tally.Id);
+for (var i = 0; i < 5; i++)
+{
+    Raise("PlaybackProgress", OnDevice(session, 100 + (10 * i)));
+    Raise("PlaybackProgress", OnDevice(tallyTablet, 1500 + (10 * i)));
+    tallyNow += TimeSpan.FromSeconds(10);
+}
+
+Check("monitor: two devices on the same file, no play id: each one's time counts", HeardOf(tally.Id) - beforeTwo == 80, (HeardOf(tally.Id) - beforeTwo).ToString());
 PlaybackMonitor.ListeningClock = listeningClock;
 
 // Finishes: each time the book turns finished, however it gets there
