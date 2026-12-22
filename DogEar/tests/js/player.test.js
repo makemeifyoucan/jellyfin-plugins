@@ -2172,6 +2172,66 @@ run(async () => {
         done(t, 'sleep taken again late');
     }
     {
+        // A long call: a tap late in a rest, which Android refuses, begins the rest again.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.hub.boost(true, true);
+        t.clock(60000);
+        const ctx = t.audio.contexts[0];
+        await takenAgain(t, ctx, 3, 4000); // both wakes spent, the last one 8 s ago
+        t.audio.resumeRefused = true;
+        click(t.w);
+        await turns();
+        t.audio.resumeRefused = false;
+        const r0 = t.audio.resumes;
+        t.clock(9000);
+        await turns();
+        const resting = t.audio.resumes - r0;
+        t.clock(1000);
+        await turns();
+        check('sleep: a refused tap in a rest begins it again: no wake for 10 s, then one', resting === 0 && t.audio.resumes === r0 + 1 && ctx.state === 'running', { resting, after: t.audio.resumes - r0 });
+        done(t, 'sleep tap in a rest');
+    }
+    {
+        // A long call, the phone asleep: its word that the last wake took, and that the call took the sound path again,
+        // comes 12 s later. The next rest is longer all the same.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.hub.boost(true, true);
+        t.clock(60000);
+        const ctx = t.audio.contexts[0], now = t.w.Date.now;
+        let late = 0;
+        t.w.Date.now = () => now.call(t.w.Date) + late;
+        await takenAgain(t, ctx, 1, 4000);
+        const heard = ctx.listeners;
+        ctx.listeners = [];
+        t.audio.sleep(ctx);
+        heard.forEach(fn => fn.call(ctx, { type: 'statechange' })); // the second wake, unheard
+        await turns();
+        t.audio.sleep(ctx);
+        ctx.listeners = heard;
+        late = 12000;
+        heard.concat(heard).forEach(fn => fn.call(ctx, { type: 'statechange' }));
+        await turns();
+        t.clock(1);
+        await turns();
+        const woken = ctx.state;
+        await takenAgain(t, ctx, 2, 4000);
+        t.audio.sleep(ctx);
+        t.clock(11000);
+        await turns();
+        const resting = ctx.state;
+        t.clock(9000);
+        await turns();
+        check('sleep: taken again, the word of it late: the next rest is 20 s', woken === 'running' && resting === 'suspended' && ctx.state === 'running', { woken, resting, now: ctx.state });
+        t.w.Date.now = now;
+        done(t, 'sleep word late');
+    }
+    {
         // The boost turned on in a context the browser won't run: no unhandled rejection.
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A } });

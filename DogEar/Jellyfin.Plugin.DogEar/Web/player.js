@@ -1098,10 +1098,10 @@
         // front, when DogEar asks (hub.wake: Play pressed, while the tap still counts), at the next tap or key press where
         // Android wants one, and while the element plays into it asleep (see watchSleep). A start that stays asleep
         // through those wakes is told to DogEar (tellStart: 'asleep').
-        var WAKES_WHILE_PLAYING = 2;
+        var WAKES_WHILE_PLAYING = 2, WAKE_REST_MS = 10000;
         var lastWake = 0, sleepTimer = null, sleepWakes = 0, wakeOnTap = null;
-        var WAKE_REST_MS = 10000;
-        var wakeTook = false; // the context has run since the pair was last fresh
+        var ranFrom = 0;      // when the context was heard to run, until it is heard asleep
+        var wakeTook = false; // one of the pair's wakes made it run
         var wakeRest = WAKE_REST_MS; // how long after its last wake a spent pair may be followed by a fresh one
         var startAsleep = null; // a stream starting, until its sound path is seen awake or it stops (see watchSleep)
 
@@ -1158,25 +1158,26 @@
             });
         }
 
-        // The context fell asleep, or runs again (its 'statechange').
+        // The context's 'statechange': it fell asleep, or runs. A phone asleep hears it late, when it may be asleep again:
+        // after a wake, the event itself says that the wake took.
         function fellAsleep() {
-            if (!elementPlays() || Date.now() - lastWake >= wakeRest) {
+            wakeTook = wakeTook || sleepWakes > 0;
+            if (asleep() && ranFrom && Date.now() - ranFrom >= wakeRest) {
                 freshWakes(WAKE_REST_MS);
             }
+            ranFrom = asleep() ? 0 : ranFrom || Date.now();
             watchSleep();
         }
 
         // The element plays into a sleeping context: its context fell asleep (fellAsleep), or the element started or went
         // on in one ('play': the element's clock may not move then, nor its play() settle). Woken, then again 3 s on while
         // it stays asleep (Android can say yes and leave it asleep), twice in all, and never sooner than 3 s after the last
-        // wake. After those the next tap tries; and where one of them took (the system took the context again: a call, a
-        // notification's sound), so does a fresh pair once the last wake has had its rest (wakeRest), as the page hears
-        // nothing when the system is done with it: 10 s, then 20 s, 40 s and each minute, so a long call isn't fought over;
-        // from 10 s again once it is taken only after such a rest.
+        // wake. After those the next tap tries; and where one of them took (a call or another app's sound then took the
+        // context again), so does a fresh pair once the last wake has had its rest (wakeRest), as the page hears nothing
+        // when the system is done with it: 10 s, then 20 s, 40 s and each minute, so a long call isn't fought over, and
+        // 10 s again once the context has run that long.
         function watchSleep() {
             clearTimeout(sleepTimer);
-            sleepTimer = null;
-            wakeTook = wakeTook || !asleep();
             if (!asleep() || !elementPlays()) {
                 startAsleep = null;
                 return;
@@ -1195,7 +1196,9 @@
                 wakeAtTap();
                 if (wakeTook) {
                     sleepTimer = setTimeout(function () {
-                        freshWakes(Math.min(60000, wakeRest * 2));
+                        if (Date.now() - lastWake >= wakeRest) { // no wake since (a tap's, refused)
+                            freshWakes(Math.min(60000, wakeRest * 2));
+                        }
                         watchSleep();
                     }, lastWake + wakeRest - Date.now());
                 }
