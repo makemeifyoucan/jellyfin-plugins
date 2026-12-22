@@ -1868,6 +1868,26 @@ using (var lsHttp = new HttpClient())
     await Task.WhenAll(lsRunOut);
     Check("late-stop: two Stops of one play, then the Start while the files are still there: in order, counted once", LsHandled() == "stop:run-out stop:run-out start:next deleted:run-out" && LsStepped() == lsStepped + 1, $"{lsWorld.Log()} stepped {LsStepped() - lsStepped}");
 
+    // What the filter keeps for a sign-in: only the Stops whose transcode is still being ended, however many it sends.
+    int LsKept()
+    {
+        var filter = lsApp.Services.GetRequiredService<LateStopFilter>();
+        var turns = (System.Collections.IDictionary)typeof(LateStopFilter).GetField("_turns", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(filter)!;
+        return turns.Values.Cast<object>().Sum(order => (order.GetType().GetProperty("Stops")!.GetValue(order) as System.Collections.ICollection)?.Count ?? 0);
+    }
+
+    lsWorld.Clear();
+    lsWorld.Transcode("kept");
+    var lsMany = new List<Task> { await LsSend("stop", "kept") };
+    for (var i = 0; i < 5; i++)
+    {
+        lsMany.Add(await LsSend("stop", "nothing-" + i));
+    }
+
+    var lsKeptDuring = LsKept();
+    await Task.WhenAll(lsMany);
+    Check("late-stop: Stops with nothing to end aren't kept, and none is once its files are gone", lsKeptDuring == 1 && LsKept() == 0, $"kept {lsKeptDuring}, then {LsKept()}");
+
     // A Start after a Stop whose files are gone, and after a Stop played directly: nothing to count.
     lsStepped = LsStepped();
     lsWorld.Clear();

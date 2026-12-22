@@ -56,7 +56,8 @@ public sealed class LateStopFilter : IAsyncActionFilter
     private readonly TimeSpan _waitLimit;
     private readonly object _lock = new();
 
-    // Each sign-in with a Start or a Stop in flight, or a Stop's transcode still being ended with no Start since.
+    // Each sign-in with a Start or a Stop in flight, or a Stop's transcode still being ended with no Start since. A
+    // sign-in's Turns is changed under _lock too.
     private readonly Dictionary<string, Turns> _turns = new(StringComparer.OrdinalIgnoreCase); // under _lock
 
     // The Stop this request passed on while checked or watched, for Judge: it flows into Jellyfin's action and what it awaits.
@@ -143,10 +144,9 @@ public sealed class LateStopFilter : IAsyncActionFilter
     {
         var key = string.Join('\n', request.UserId, request.DeviceId, request.Client);
         var mine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var myStop = request.IsStop ? new StopTurn() : null;
+        var ending = Task.CompletedTask; // a Stop's: the fix's ending of its transcode, done when the files are gone
         Turns turns;
         Task? before;
-        List<StopTurn>? stopsBefore = null;
         lock (_lock)
         {
             if (!_turns.TryGetValue(key, out turns!))
@@ -156,23 +156,20 @@ public sealed class LateStopFilter : IAsyncActionFilter
 
             before = turns.Last;
             turns.Last = mine.Task;
-            if (myStop is not null)
-            {
-                (turns.Stops ??= new List<StopTurn>()).Add(myStop);
-            }
-            else
-            {
-                // The Stops since the Start before: this Start's to count, so each is counted once.
-                stopsBefore = turns.Stops;
-                turns.Stops = null;
-            }
         }
 
         try
         {
-            if (active && myStop is not null && request.PlaySessionId is not null)
+            if (active && request.IsStop && request.PlaySessionId is not null)
             {
-                myStop.Ending = EndTranscodeAsync(request);
+                ending = EndTranscodeAsync(request);
+                if (!ending.IsCompleted)
+                {
+                    lock (_lock)
+                    {
+                        (turns.Stops ??= new List<Task>()).Add(ending); // kept until the files are gone, or a Start counts it
+                    }
+                }
             }
 
             if (before is { IsCompleted: false })
@@ -189,10 +186,20 @@ public sealed class LateStopFilter : IAsyncActionFilter
             }
 
             // A Start whose turn comes while a Stop before it still has files to delete: Jellyfin would have handled
-            // that Stop after it.
-            if (active && stopsBefore?.Count(s => s.Ending is { IsCompleted: false }) is > 0 and var late)
+            // that Stop after it. The Start takes them, so each is counted once.
+            if (active && !request.IsStop)
             {
-                _log.Record(FixId, request.Device, request.Client, "handled a transcoded item's Stop before the next item's Start, which it would have cleared", count: late);
+                int late;
+                lock (_lock)
+                {
+                    late = turns.Stops?.Count ?? 0;
+                    turns.Stops = null;
+                }
+
+                if (late > 0)
+                {
+                    _log.Record(FixId, request.Device, request.Client, "handled a transcoded item's Stop before the next item's Start, which it would have cleared", count: late);
+                }
             }
 
             await (active ? next() : PassOnAsync(request, next)).ConfigureAwait(false);
@@ -202,7 +209,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
             mine.SetResult();
             try
             {
-                await (myStop?.Ending ?? Task.CompletedTask).ConfigureAwait(false); // the Stop's answer waits for its files to be gone, as Jellyfin's does
+                await ending.ConfigureAwait(false); // the Stop's answer waits for its files to be gone, as Jellyfin's does
             }
             catch (Exception ex)
             {
@@ -211,8 +218,10 @@ public sealed class LateStopFilter : IAsyncActionFilter
 
             lock (_lock)
             {
+                turns.Stops?.Remove(ending);
+
                 // Only its own: a request that ends past the limit can find a newer order under its sign-in.
-                if (turns.Last.IsCompleted && turns.Stops?.Exists(s => s.Ending is { IsCompleted: false }) != true
+                if (turns.Last.IsCompleted && turns.Stops is not { Count: > 0 }
                     && _turns.TryGetValue(key, out var current) && ReferenceEquals(current, turns))
                 {
                     _turns.Remove(key);
@@ -265,14 +274,8 @@ public sealed class LateStopFilter : IAsyncActionFilter
     {
         public Task Last { get; set; } = Task.CompletedTask;
 
-        // The Stops since its latest Start.
-        public List<StopTurn>? Stops { get; set; }
-    }
-
-    // A Stop in the order. Ending: the fix's ending of its transcode, done when the files are gone.
-    private sealed class StopTurn
-    {
-        public Task? Ending { get; set; }
+        // The endings of its Stops' transcodes that aren't done, and that no Start has counted.
+        public List<Task>? Stops { get; set; }
     }
 
     // A Stop passed on while checked or watched: the transcode listed for it then. Closed once its request is done.
