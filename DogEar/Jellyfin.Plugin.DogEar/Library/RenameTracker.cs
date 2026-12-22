@@ -305,7 +305,8 @@ public sealed class RenameTracker : IHostedService
                 }
             }
 
-            users.ForEach(_books.ReadFavorites); // while the books are there, for a later pass that finds one gone
+            // Each time: for a later pass that finds a book gone, and for a book that came back.
+            users.ForEach(_books.ReadFavorites);
         }
         catch (Exception ex)
         {
