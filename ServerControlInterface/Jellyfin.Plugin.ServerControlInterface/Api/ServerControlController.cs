@@ -122,6 +122,14 @@ public sealed class ServerControlController : ControllerBase
     private ActionResult Scheduled(RestartPlan plan) =>
         _restart.Schedule(plan) ? Ok(PlanLine.From(_restart.Plan)) : Conflict(Refused);
 
+    /// <summary>Shuts Jellyfin down now, noting who asked (the Shut down dialog; Jellyfin's own /System/Shutdown notes nobody).</summary>
+    [HttpPost("Shutdown")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult Shutdown()
+    {
+        return _restart.ShutdownSoon(Requester.NameOf(User)) ? NoContent() : Conflict(Refused);
+    }
+
     /// <summary>Cancels the scheduled restart.</summary>
     [HttpDelete("Restart")]
     [Authorize(Policy = Policies.RequiresElevation)]

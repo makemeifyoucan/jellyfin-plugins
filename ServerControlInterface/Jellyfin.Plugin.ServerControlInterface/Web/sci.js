@@ -4,8 +4,10 @@
  *
  * - The Restart dialog: the dashboard's Restart button opens it instead of Jellyfin's "Are you sure?". It shows who is
  *   watching, which tasks are running and which plugins wait for the restart, and restarts now, when nobody is
- *   watching, in some minutes with a warning on viewers' screens, or at a time. A restart request from anywhere else
- *   in the web client is held for the same dialog.
+ *   watching, in some minutes with a warning on viewers' screens, or at a time. The Shut down button opens its
+ *   shut-down form: what a shutdown stops, whether Jellyfin may start again by itself (in a container it often does),
+ *   then Cancel, Restart instead or Shut down. A restart or shutdown request from anywhere else in the web client is
+ *   held for the same dialog.
  * - The restart card: a card in the corner follows every restart (whoever started it) through its stages: shutting
  *   down, offline, starting, back. Then it reports how long it took and any plugin that failed to load, and reloads
  *   the page so it runs the server's current scripts.
@@ -25,7 +27,8 @@
  * - helpers: escaping, words for times and counts, the server's API, preferences, the latest /Status, the card element.
  * - styles: the card's, the dialog's and the maintenance screen's.
  * - wraps: the browser functions it wraps (XMLHttpRequest, fetch, WebSocket), each once, and their handler tables.
- * - restart requests: holding the web client's restart requests for the dialog, and noticing a restart begin.
+ * - restart requests: holding the web client's restart and shutdown requests for the dialog, the dashboard's two
+ *   buttons, and noticing a restart begin.
  * - following a restart: its stages from the server's Ping, the reload once it is back, the report.
  * - maintenance mode: the maintenance screen, its polling, and the notice on the sign-in page.
  * - the card: the corner card for a restart, a scheduled restart, maintenance mode and the health alerts; sci-status for
@@ -33,8 +36,8 @@
  *   - the restart card: a restart's stages, what it says, the clock, and the tab's title.
  *   - its buttons: reload, stay, done, hide, cancel a scheduled restart, turn maintenance mode off, the health alerts'.
  *   - a scheduled restart, maintenance mode and the health alerts: their card on the dashboard's pages, and sci-status.
- * - the dialog: the Restart dialog.
- *   - what it shows: what is happening on the server, the choices and what each would do.
+ * - the dialog: the Restart dialog, and its shut-down form.
+ *   - what it shows: what is happening on the server, the choices and what each would do, what follows a shutdown.
  *   - opening it, choosing, sending: the keyboard, a held request let go or cancelled, the server's answer.
  * - start: who is signed in (again on each page and sign-in), picking up a restart in progress, waiting for jellyfin-web.
  */
@@ -376,7 +379,7 @@
     //
     // REQUEST_HANDLERS, for every request sent with XMLHttpRequest or fetch, each with either or both of:
     //   hold(request): to take it over, returns function (held), which later calls held.proceed() to let it go or
-    //     held.cancel() to cancel it. The first handler that takes it has it; if that function fails before either, the
+    //     held.cancel(what) to cancel it (what: 'Restart' or 'Shutdown', for the page's AbortError). The first handler that takes it has it; if that function fails before either, the
     //     request goes as if never held.
     //   answered(request, status, header): its answer; header(name) gives a header of it.
     // request: { method, url }.
@@ -402,9 +405,9 @@
     function heldBy(hold, held) {
         var acted = false;
         function acting(f) {
-            return function () {
+            return function (what) {
                 acted = true;
-                return f();
+                return f(what);
             };
         }
         try {
@@ -494,12 +497,13 @@
                     proceed: function () {
                         resolve(send());
                     },
-                    cancel: function () {
+                    cancel: function (what) {
                         var e;
+                        var words = what + ' cancelled';
                         try {
-                            e = new DOMException('Restart cancelled', 'AbortError');
+                            e = new DOMException(words, 'AbortError');
                         } catch (x) {
-                            e = new Error('Restart cancelled');
+                            e = new Error(words);
                         }
                         reject(e);
                     }
@@ -537,11 +541,14 @@
         return m && ours(url) ? m[1].toLowerCase() : null;
     }
 
-    // A restart or shutdown asked for from anywhere in the web client: a restart is held for the dialog, and either is
-    // followed once the server accepts it.
+    // A restart or shutdown asked for from anywhere in the web client: held for the dialog (the Restart dialog or its
+    // shut-down form), and followed once the server accepts it.
     REQUEST_HANDLERS.push({
         hold: function (request) {
-            return OPT.replace && admin !== false && requestKind(request.method, request.url) === 'restart' ? openDialog : null;
+            var kind = OPT.replace && admin !== false && requestKind(request.method, request.url);
+            return kind ? function (held) {
+                openDialog(held, null, kind);
+            } : null;
         },
         answered: function (request, status) {
             if (admin === false || !(status >= 200 && status < 300)) {
@@ -554,17 +561,20 @@
         }
     });
 
-    // The dashboard's Restart button: Jellyfin's Material "restart" icon marks it in every language. Taken before
-    // Jellyfin's own handler (React listens at its root, below the window), so only this dialog opens.
+    // The dashboard's Restart and Shut down buttons: Jellyfin's Material icons mark them in every language
+    // (ServerInfoWidget.tsx v12.4:87-107). Taken before Jellyfin's own handler (React listens at its root, below the
+    // window), so only this dialog opens.
     window.addEventListener('click', function (e) {
         if (!OPT.replace || admin === false) {
             return;
         }
         var button = closest(e.target, 'button');
-        if (!button || !button.querySelector('svg[data-testid="RestartAltIcon"]')) {
+        var kind = button && (button.querySelector('svg[data-testid="RestartAltIcon"]') ? 'restart'
+            : button.querySelector('svg[data-testid="PowerSettingsNewIcon"]') ? 'shutdown' : null);
+        if (!kind) {
             return;
         }
-        if (!tryOpenDialog()) {
+        if (!tryOpenDialog(null, kind)) {
             return; // the dialog couldn't open: Jellyfin's own confirm takes the click
         }
         e.preventDefault();
@@ -856,9 +866,11 @@
         if (!p.notify || !document.hidden) {
             return;
         }
+        var shut = mon && mon.kind === 'shutdown';
         try {
             if (window.Notification && Notification.permission === 'granted') {
-                new Notification('Jellyfin is back', { body: 'The restart has finished.', tag: 'sci-restart' });
+                new Notification(shut ? 'Jellyfin started again' : 'Jellyfin is back',
+                    { body: shut ? 'It started again after shutting down.' : 'The restart has finished.', tag: 'sci-restart' });
             }
         } catch (e) { /* not on this browser */ }
         try {
@@ -1514,7 +1526,8 @@
         return d;
     }
 
-    function nowSummary(s) {
+    // What is happening on the server, and what a restart (or, with shutdown, a shutdown) would do to it.
+    function nowSummary(s, shutdown) {
         if (!s) {
             return '<p class="sciMuted">Checking what is happening on the server…</p>';
         }
@@ -1538,22 +1551,60 @@
         }
         var waiting = s.WaitingPlugins || [];
         if (waiting.length) {
-            html += '<p>Waiting for this restart: ' + waiting.map(function (p) {
+            html += '<p>' + (shutdown ? 'Waiting for Jellyfin\'s next start: ' : 'Waiting for this restart: ') + waiting.map(function (p) {
                 return esc(p.Name + ' ' + p.Version) + (p.Status === 'Deleted' ? ' (removed)' : '');
-            }).join(', ') + '.</p>';
+            }).join(', ') + '.' + (shutdown ? ' They load, or a removed one goes, when it next starts.' : '') + '</p>';
         } else if (s.PendingRestart) {
-            html += '<p>Jellyfin says a restart is needed to apply changes.</p>';
+            html += '<p>Jellyfin says a restart is needed to apply changes' + (shutdown ? ': they apply when it next starts.' : '.') + '</p>';
         }
         if (s.Plan) {
-            html += '<p>Already scheduled: ' + esc(planWords(s.Plan, s)) + '. This replaces it.</p>';
+            html += '<p>Already scheduled: ' + esc(planWords(s.Plan, s)) + (shutdown ? '. Shutting down drops it.</p>' : '. This replaces it.</p>');
         }
-        if (s.Maintenance && s.Maintenance.On) {
-            html += '<p>Maintenance mode stays on through the restart: only administrators get back in.</p>';
+        var m = s.Maintenance;
+        if (m && m.On) {
+            html += '<p>' + (!shutdown ? 'Maintenance mode stays on through the restart'
+                : m.UntilUtc ? 'Maintenance mode stays on until ' + esc(dayTime(new Date(m.UntilUtc)))
+                    : 'Maintenance mode stays on when Jellyfin starts again') + ': only administrators get back in.</p>';
         }
         return html;
     }
 
-    function dialogHtml(notify) {
+    // Whether Jellyfin comes back by itself after a shutdown. SCI sees no restart policy, supervisor or service
+    // manager, so it never says it will or won't: in a container one usually starts it again (Jellyfin's Docker guides
+    // set unless-stopped, which restarts on any exit), elsewhere a service manager may (the .deb's restarts it only on a
+    // failure). The official image under Kubernetes isn't seen as a container (no /.dockerenv): the hedge covers it.
+    function nextWords(s) {
+        return !s ? 'Jellyfin stops. Whether something starts it again depends on how it is run.'
+            : s.InContainer ? 'In a container, Docker or Podman, or the image\'s own supervisor, often starts Jellyfin again at once. ' +
+                'Jellyfin\'s Docker guide sets the restart policy unless-stopped, which does. This is then a slower restart. ' +
+                'To keep it stopped, stop the container itself (docker stop or podman stop, followed by its name).'
+                : 'Jellyfin stops. Unless a service manager starts it again, it stays stopped until it is started on the computer ' +
+                    'it runs on: nothing in the web client can start it.';
+    }
+
+    function notifyHtml(notify, shutdown) {
+        return OPT.card ? '<label class="sciCheck"><input type="checkbox" data-part="notify"' + (notify ? ' checked' : '') + '>' +
+            '<span>' + (shutdown ? 'Tell me if it starts again' : 'Tell me when it\'s back') +
+            ', with a notification and a sound, if this tab is in the background</span></label>' : '';
+    }
+
+    // The Shut down button's form: what a shutdown stops and what happens next, then Cancel, Restart instead or Shut down.
+    function shutdownHtml(notify) {
+        return '<div class="sciDialog" role="dialog" aria-modal="true" aria-labelledby="sciDialogTitle">' +
+            '<h2 id="sciDialogTitle">Shut down Jellyfin</h2>' +
+            '<div class="sciNow" data-part="now">' + nowSummary(null) + '</div>' +
+            '<p data-part="next">' + esc(nextWords(null)) + '</p>' +
+            notifyHtml(notify, true) +
+            '<p class="sciError" data-part="error" hidden></p>' +
+            '<div class="sciActions"><button type="button" class="sciButton" data-act="cancel" data-part="cancel">Cancel</button>' +
+            '<button type="button" class="sciButton" data-act="restart" data-part="restart">Restart instead</button>' +
+            '<button type="button" class="sciButton sciPrimary" data-act="go" data-part="go">Shut down</button></div></div>';
+    }
+
+    function dialogHtml(notify, kind) {
+        if (kind === 'shutdown') {
+            return shutdownHtml(notify);
+        }
         return '<div class="sciDialog" role="dialog" aria-modal="true" aria-labelledby="sciDialogTitle">' +
             '<h2 id="sciDialogTitle">Restart Jellyfin</h2>' +
             '<div class="sciNow" data-part="now">' + nowSummary(null) + '</div>' +
@@ -1568,8 +1619,7 @@
             }).join('') + '</div>' +
             '<label class="sciField" data-part="messageBox"><span class="sciMuted">Message on viewers\' screens, after the time left</span>' +
             '<textarea data-part="message" maxlength="500"></textarea></label>' +
-            (OPT.card ? '<label class="sciCheck"><input type="checkbox" data-part="notify"' + (notify ? ' checked' : '') + '>' +
-                '<span>Tell me when it\'s back, with a notification and a sound, if this tab is in the background</span></label>' : '') +
+            notifyHtml(notify, false) +
             '<p class="sciError" data-part="error" hidden></p>' +
             '<div class="sciActions"><button type="button" class="sciButton" data-act="cancel" data-part="cancel">Cancel</button>' +
             '<button type="button" class="sciButton sciPrimary" data-act="go" data-part="go">Restart now</button></div></div>';
@@ -1592,6 +1642,11 @@
     function updateDialog(d) {
         var s = d.status && d.asked > statusTaken ? d.status : status;
         var watching = s && s.Streams ? s.Streams.length : 0;
+        if (d.kind === 'shutdown') {
+            d.part.go.textContent = watching ? 'Shut down, stopping ' + plural(watching, 'stream', 'streams') : 'Shut down';
+            d.part.go.disabled = d.part.cancel.disabled = d.part.restart.disabled = !!d.busy;
+            return;
+        }
         d.part['desc-now'].textContent = watching
             ? 'Stops ' + plural(watching, 'stream', 'streams') + ' straight away.'
             : 'Usually back in ' + (s && s.TypicalSeconds ? 'about ' + duration(s.TypicalSeconds) : 'under a minute') + '.';
@@ -1625,7 +1680,12 @@
                 return;
             }
             d.status = s; // a later look may have failed, leaving the shared one older
-            d.part.now.innerHTML = nowSummary(s);
+            d.part.now.innerHTML = nowSummary(s, d.kind === 'shutdown');
+            if (d.kind === 'shutdown') {
+                d.part.next.textContent = nextWords(s);
+                updateDialog(d);
+                return;
+            }
             if (!d.typed) {
                 d.part.minutes.value = s.CountdownMinutes || 5;
             }
@@ -1642,7 +1702,7 @@
                 return;
             }
             d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
-            if (!d.mode) {
+            if (!d.mode && d.kind !== 'shutdown') {
                 d.mode = 'now';
             }
             updateDialog(d);
@@ -1651,10 +1711,12 @@
 
     // -------------------------------- opening it, choosing, sending
 
-    function openDialog(held, preset) {
+    // kind: 'restart' (the Restart dialog, the default) or 'shutdown' (its shut-down form).
+    function openDialog(held, preset, kind) {
+        kind = kind || 'restart';
         if (dialog) {
             if (held) {
-                held.cancel(); // a second request while the dialog is open: the open one decides
+                held.cancel(heldWord(kind)); // a second request while the dialog is open: the open one decides
             }
             return;
         }
@@ -1662,12 +1724,13 @@
         var p = prefs();
         var root = document.createElement('div');
         root.className = 'sciBackdrop';
-        root.innerHTML = dialogHtml(p.notify);
+        root.innerHTML = dialogHtml(p.notify, kind);
 
         var d = {
             root: root,
             part: partsOf(root),
             held: held,
+            kind: kind,
             mode: preset || null,
             returnFocus: document.activeElement,
             onKey: function (e) {
@@ -1692,10 +1755,8 @@
             });
 
             updateDialog(d);
-            var first = root.querySelector('.sciOption[tabindex="0"]');
-            if (first) {
-                first.focus();
-            }
+            // The Restart dialog's choice; the shut-down form has none: Cancel, the safe one.
+            (root.querySelector('.sciOption[tabindex="0"]') || d.part.cancel).focus();
             fillDialog(d);
         } catch (e) {
             // Half open, it would turn away every later request: closed (focus back where it was), and the caller lets
@@ -1706,9 +1767,9 @@
     }
 
     // Opens the dialog for a caller with no request of Jellyfin's held, or says it couldn't.
-    function tryOpenDialog(mode) {
+    function tryOpenDialog(mode, kind) {
         try {
-            openDialog(null, mode);
+            openDialog(null, mode, kind);
             return true;
         } catch (e) {
             return false;
@@ -1722,9 +1783,14 @@
         d.held = null;
         if (held) {
             try {
-                held.cancel();
+                held.cancel(heldWord(d.kind));
             } catch (e) { /* see above */ }
         }
+    }
+
+    // What a cancelled request of Jellyfin's says it was (its AbortError's words).
+    function heldWord(kind) {
+        return kind === 'shutdown' ? 'Shutdown' : 'Restart';
     }
 
     function closeDialog(cancelled) {
@@ -1778,9 +1844,13 @@
         }
         var act = closest(e.target, '[data-act]');
         if (act) {
-            if (act.getAttribute('data-act') === 'cancel') {
+            var which = act.getAttribute('data-act');
+            if (which === 'cancel' || which === 'restart') {
                 if (!d.busy) {
                     closeDialog(true);
+                    if (which === 'restart') {
+                        tryOpenDialog(); // the Restart dialog as its button opens it; a held shutdown was cancelled
+                    }
                 }
             } else {
                 sendDialog(d);
@@ -1827,17 +1897,29 @@
         updateDialog(d);
     }
 
+    // A held request of Jellyfin's own (a restart now, or a shutdown) goes as it was, its asker unnamed as for its own
+    // button; otherwise the plugin's endpoint, which notes who asked.
     function sendDialog(d) {
-        if (!d.mode || d.busy) {
+        var shutdown = d.kind === 'shutdown';
+        if (!(d.mode || shutdown) || d.busy) {
             return;
         }
         keepNotifyChoice(d);
         d.busy = true;
         updateDialog(d);
-        if (d.mode === 'now' && d.held) {
-            // A request of Jellyfin's own, held: let it go, so its caller sees it succeed.
+        if (d.held && (shutdown || d.mode === 'now')) {
+            // Let it go, so its caller sees it succeed.
             closeDialog(false);
             d.held.proceed();
+            return;
+        }
+        if (shutdown) {
+            api('ServerControlInterface/Shutdown', { method: 'POST' }).then(json).then(function () {
+                if (dialog === d) {
+                    closeDialog(false);
+                }
+                follow('shutdown');
+            }, sendFailed(d, 'Shut down'));
             return;
         }
         var body = { Mode: d.mode, Message: d.part.message.value };
@@ -1864,15 +1946,20 @@
                 }
                 loadStatus().catch(function () { renderPlan(); });
             }
-        }, function (e) {
+        }, sendFailed(d, 'Restart'));
+    }
+
+    // The endpoint's refusal, in the dialog; verb: what Jellyfin's own button does instead.
+    function sendFailed(d, verb) {
+        return function (e) {
             var gone = e && e.status === 404;
             if (gone) {
                 OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
             }
             dialogFail(d, gone
-                ? 'Server Control Interface isn\'t loaded on the server. Restart from Jellyfin\'s own button instead.'
+                ? 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.'
                 : 'The server didn\'t accept it (' + ((e && e.message) || 'no answer') + '). Nothing was changed.');
-        });
+        };
     }
 
     function keepNotifyChoice(d) {

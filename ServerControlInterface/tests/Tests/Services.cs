@@ -74,6 +74,7 @@ static class Services
             await MaintenanceTickChecks(check, Path.Combine(root, "maintenance-ticks"));
             await RestartOnceChecks(check, Path.Combine(root, "restart-once"));
             await StoppingChecks(check, Path.Combine(root, "stopping"));
+            await ShutdownChecks(check, Path.Combine(root, "shutdown"));
             var (timedOut, waited) = await storageTimeout;
             check("health: a storage check that doesn't answer within StorageWait: the look says so, without disks, and waits no longer",
                 timedOut.StorageTimedOut && timedOut.Disks.Count == 0 && timedOut.StorageError is null
@@ -850,22 +851,109 @@ static class Services
         await Task.Delay(700);
         check("restart: Jellyfin stopping another way just after a restart now was taken: the restart doesn't follow, the shutdown stays one",
             took && laterRestarts() == 0, $"took: {took}, {laterRestarts()} restarts");
+
+        // ...and its history names nobody: the stop was Jellyfin's, not the one asked for here (sci-restart-skip-asked).
+        var skipped = taken.History.TakeStopping();
+        check("restart: ...and the stop is written as Jellyfin's own, with no asker",
+            skipped is { Kind: "shutdown", By: null, How: null }, $"{skipped?.Kind} by {skipped?.By} ({skipped?.How})");
+
+        // A restart now that went ahead names who asked.
+        var (sent, sentRestarts) = CountingRestarts();
+        var asked = Restart(TwoCopies.PathsIn(Path.Combine(root, "sent")), NoPlugins, true, null, sent);
+        asked.RestartSoon("admin", "now");
+        await Task.Delay(700);
+        Private(asked, "OnStopping")();
+        var named = asked.History.TakeStopping();
+        check("restart: a restart now that went ahead: its stop names who asked, and how",
+            sentRestarts() == 1 && named is { By: "admin", How: "now" }, $"{sentRestarts()} restarts, by {named?.By} ({named?.How})");
+    }
+
+    // The Shut down dialog's endpoint: SCI's own shutdown takes the same first-come turn as a restart, names who asked,
+    // and stands aside when Jellyfin is already stopping another way.
+    private static async Task ShutdownChecks(Action<string, bool, string?> check, string root)
+    {
+        ServerControlController Api(RestartService restart, string name) => new(restart, Maintenance(TwoCopies.PathsIn(root)), Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage))
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, name) }, "test")) } }
+        };
+
+        var (system, calls) = CountingStops();
+        var shut = Restart(TwoCopies.PathsIn(Path.Combine(root, "asked")), NoPlugins, true, null, system);
+        var answer = Api(shut, "admin").Shutdown();
+        var restartAfter = shut.RestartSoon("admin", "now");
+        var planAfter = shut.Schedule(RestartPlan.Idle(DateTime.UtcNow, "admin"));
+        await Task.Delay(700); // the call follows within 500 ms
+        Private(shut, "OnStopping")();
+        var named = shut.History.TakeStopping();
+        check("shutdown: the endpoint shuts Jellyfin down once (no restart), and its stop names who asked",
+            answer is NoContentResult && calls() == "Shutdown" && named is { By: "admin", How: "now" }, $"{answer.GetType().Name}, calls: {calls()}, by {named?.By} ({named?.How})");
+        check("shutdown: ...after it, a restart now and a plan are refused", !restartAfter && !planAfter && shut.Plan is null, $"restart: {restartAfter}, plan: {planAfter}");
+
+        var (restarted, restartCalls) = CountingStops();
+        var first = Restart(TwoCopies.PathsIn(Path.Combine(root, "first")), NoPlugins, true, null, restarted);
+        first.RestartSoon("admin", "now");
+        var refused = Api(first, "admin").Shutdown();
+        await Task.Delay(700);
+        check("shutdown: asked after a restart was taken: 409, saying why, and only the restart happens",
+            refused is ObjectResult { StatusCode: StatusCodes.Status409Conflict, Value: "Jellyfin is restarting or shutting down." } && restartCalls() == "Restart",
+            $"{refused.GetType().Name}, calls: {restartCalls()}");
+
+        var (late, lateCalls) = CountingStops();
+        var stopping = Restart(TwoCopies.PathsIn(Path.Combine(root, "stopping")), NoPlugins, true, null, late);
+        var took = stopping.ShutdownSoon("admin");
+        Private(stopping, "OnStopping")(); // Jellyfin's own restart (or update, or docker stop) within the 500 ms
+        await Task.Delay(700);
+        var theirs = stopping.History.TakeStopping();
+        var gone = Restart(TwoCopies.PathsIn(Path.Combine(root, "gone")), NoPlugins, true, null, late);
+        Private(gone, "OnStopping")();
+        var afterStop = Api(gone, "admin").Shutdown();
+        await Task.Delay(700);
+        check("shutdown: Jellyfin stopping another way just after it was taken: no Shutdown call (it would make a restart a shutdown), and the stop names nobody",
+            took && lateCalls() == string.Empty && theirs is { By: null, How: null }, $"took: {took}, calls: {lateCalls()}, by {theirs?.By} ({theirs?.How})");
+        // A backup restore sets ShouldRestart at once and stops the host 500 ms later (BackupService.cs v12.4:75-84):
+        // a Shutdown meanwhile would set it back to false, and the backup would not be restored (Program.cs:205-208).
+        var (restoring, restoringCalls) = CountingStops();
+        var restore = Restart(TwoCopies.PathsIn(Path.Combine(root, "restore")), NoPlugins,
+            Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_ShouldRestart" ? true : null), null, restoring);
+        var restoreTook = restore.ShutdownSoon("admin");
+        await Task.Delay(700);
+        check("shutdown: Jellyfin already set to restart (a backup restore, stopping 500 ms later): no Shutdown call, which would undo it",
+            restoreTook && restoringCalls() == string.Empty, $"took: {restoreTook}, calls: {restoringCalls()}");
+        check("shutdown: asked once Jellyfin is stopping: 409, saying why, and no Shutdown call",
+            afterStop is ObjectResult { StatusCode: StatusCodes.Status409Conflict, Value: "Jellyfin is restarting or shutting down." } && lateCalls() == string.Empty,
+            $"{afterStop.GetType().Name}, calls: {lateCalls()}");
+    }
+
+    // Jellyfin's system manager, noting its Restart and Shutdown calls in order.
+    private static (ISystemManager System, Func<string> Calls) CountingStops()
+    {
+        var calls = new List<string>();
+        var system = Fake<ISystemManager>.Of((m, _) =>
+        {
+            if (m.Name is nameof(ISystemManager.Restart) or nameof(ISystemManager.Shutdown))
+            {
+                lock (calls)
+                {
+                    calls.Add(m.Name);
+                }
+            }
+
+            return null;
+        });
+        return (system, () =>
+        {
+            lock (calls)
+            {
+                return string.Join(",", calls);
+            }
+        });
     }
 
     // Jellyfin's system manager, counting its restarts.
     private static (ISystemManager System, Func<int> Restarts) CountingRestarts()
     {
-        var restarts = 0;
-        var system = Fake<ISystemManager>.Of((m, _) =>
-        {
-            if (m.Name == nameof(ISystemManager.Restart))
-            {
-                Interlocked.Increment(ref restarts);
-            }
-
-            return null;
-        });
-        return (system, () => Volatile.Read(ref restarts));
+        var (system, calls) = CountingStops();
+        return (system, () => calls().Split(',', StringSplitOptions.RemoveEmptyEntries).Count(c => c == nameof(ISystemManager.Restart)));
     }
 
     // Jellyfin's session manager with one viewer playing, and the messages sent to it (at once: see PlanTickChecks).
