@@ -16,9 +16,9 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <summary>What ffprobe says about one audio file.</summary>
 // Profile: the codec's profile (AAC's LC, HE-AAC, Main), empty where ffprobe names none. BitRate: the stream's, else
 // the whole file's. Bits: a lossless codec's bits per sample, else 0. Codebooks: a Vorbis file's, as a short
-// hash of its setup header, empty for another codec. Container: ffprobe's name for the file's own format ("aac" is AAC with
-// no container, a .aac file).
-public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, string Profile, int Bits, string Codebooks, string Container);
+// hash of its setup header, empty for another codec. HasHeader: the file has a header for the
+// decoder (its extradata), as an .m4a's AAC does and a .aac file doesn't.
+public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, string Profile, int Bits, string Codebooks, bool HasHeader);
 
 /// <summary>One chapter of a new file, in milliseconds from its start.</summary>
 public sealed record OutChapter(string Title, long StartMs, long EndMs);
@@ -35,7 +35,7 @@ public static class FfTools
     {
         var (code, stdout, _) = await RunAsync(
             ffprobe,
-            new[] { "-v", "error", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,bit_rate,bits_per_raw_sample,extradata:format=format_name,duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
+            new[] { "-v", "error", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,bit_rate,bits_per_raw_sample,extradata:format=duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
             null,
             ct).ConfigureAwait(false);
         if (code != 0 || string.IsNullOrWhiteSpace(stdout))
@@ -57,6 +57,7 @@ public static class FfTools
         }
 
         root.TryGetProperty("format", out var format);
+        var extradata = audio.Str("extradata") ?? string.Empty;
         var chapters = root.TryGetProperty("chapters", out var ch) ? ch.GetArrayLength() : 0;
         return new ProbeInfo(
             audio.Str("codec_name") ?? string.Empty,
@@ -67,8 +68,8 @@ public static class FfTools
             chapters,
             audio.Str("profile") ?? string.Empty,
             (int)audio.Num("bits_per_raw_sample"),
-            audio.Str("codec_name") == "vorbis" ? VorbisCodebooks(audio.Str("extradata") ?? string.Empty) : string.Empty,
-            format.Str("format_name") ?? string.Empty);
+            audio.Str("codec_name") == "vorbis" ? VorbisCodebooks(extradata) : string.Empty,
+            !string.IsNullOrWhiteSpace(extradata));
     }
 
     // The setup header in a Vorbis stream's extradata (its last part: after byte 5 and "vorbis", Vorbis I section 4.2.1),
@@ -138,7 +139,8 @@ public static class FfTools
     /// <summary>
     /// Runs a tool; <paramref name="onLine"/> gets each stdout line as it arrives. <paramref name="read"/> takes stdout as
     /// it is instead, for audio (Stdout is then empty). <paramref name="feed"/> writes the tool's stdin, closed when it
-    /// returns; a tool that ends before it has taken it all is told by its code and errors, as any other failure.
+    /// returns; a tool that ends before it has taken it all is told by its code and errors, as any other failure. Not with
+    /// <paramref name="read"/>: stdout is read once stdin is written, and a tool stops when its output isn't taken.
     /// </summary>
     public static async Task<(int Code, string Stdout, string Stderr)> RunAsync(
         string exe,
@@ -148,20 +150,12 @@ public static class FfTools
         Func<Stream, CancellationToken, Task>? read = null,
         Func<Stream, CancellationToken, Task>? feed = null)
     {
-        var psi = new ProcessStartInfo(exe)
+        if (read is not null && (feed is not null || onLine is not null))
         {
-            RedirectStandardInput = feed is not null,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        foreach (var a in args)
-        {
-            psi.ArgumentList.Add(a);
+            throw new ArgumentException("read goes with neither feed nor onLine.", nameof(read));
         }
 
-        using var p = new Process { StartInfo = psi };
+        using var p = new Process { StartInfo = StartInfo(exe, args, feed is not null) };
         var stdout = new StringBuilder();
         var stderr = new StringBuilder();
         p.OutputDataReceived += (_, e) =>
@@ -199,19 +193,16 @@ public static class FfTools
         }
 
         p.BeginErrorReadLine();
+        IOException? unfed;
         try
         {
-            var unfed = feed is null ? null : await FeedAsync(p, feed, ct).ConfigureAwait(false);
+            unfed = feed is null ? null : await FeedAsync(p, feed, ct).ConfigureAwait(false);
             if (read is not null)
             {
                 await read(p.StandardOutput.BaseStream, ct).ConfigureAwait(false);
             }
 
             await p.WaitForExitAsync(ct).ConfigureAwait(false);
-            if (unfed is not null && p.ExitCode == 0)
-            {
-                throw new IOException("The tool ended well without all of its input.", unfed);
-            }
         }
         catch
         {
@@ -219,7 +210,30 @@ public static class FfTools
             throw;
         }
 
+        if (unfed is not null && p.ExitCode == 0)
+        {
+            throw new IOException("The tool ended well without all of its input.", unfed);
+        }
+
         return (p.ExitCode, stdout.ToString(), stderr.ToString());
+    }
+
+    private static ProcessStartInfo StartInfo(string exe, IEnumerable<string> args, bool fed)
+    {
+        var psi = new ProcessStartInfo(exe)
+        {
+            RedirectStandardInput = fed,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var a in args)
+        {
+            psi.ArgumentList.Add(a);
+        }
+
+        return psi;
     }
 
     // Writes the tool's stdin and closes it. Returns why it couldn't all be written (null when it was): most likely the

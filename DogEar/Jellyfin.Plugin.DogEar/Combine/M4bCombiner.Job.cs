@@ -94,7 +94,7 @@ public sealed partial class M4bCombiner
 
         var probes = found.Select(p => p!).ToList(); // CannotRead refused any null
         int? decodeRate = null;
-        if (oneFile && probes.Select(JoinKind).Distinct(StringComparer.Ordinal).Skip(1).Any())
+        if (oneFile && probes.Select(JoinKind).Distinct(StringComparer.Ordinal).Count() > 1)
         {
             NeedsEncoder(format);
             status.Message = "Measuring the files";
@@ -152,15 +152,17 @@ public sealed partial class M4bCombiner
         }
     }
 
+    // How far off the length files state may be, in seconds: a little for each, so more for a long book.
+    private static double StatedSlack(double seconds) => Math.Max(3, seconds * 0.005);
+
     // Each new file read back: its length and chapters as planned, or the job fails before anything moves.
     private async Task VerifyAsync(List<Output> outputs, CancellationToken ct)
     {
-        var checks = await EachAsync(outputs.Count, (i, token) => FfTools.ProbeAsync(_encoder.ProbePath, outputs[i].Partial, token), ct).ConfigureAwait(false);
+        var checks = await EachAsync(outputs, (o, token) => FfTools.ProbeAsync(_encoder.ProbePath, o.Partial, token), ct).ConfigureAwait(false);
         for (var n = 0; n < outputs.Count; n++)
         {
             var (o, check) = (outputs[n], checks[n]);
-            // Measured files give the length to expect; others only what they say, which a long book adds up.
-            var slack = o.DecodeRate is null ? Math.Max(3, o.Seconds * 0.005) : 3;
+            var slack = o.DecodeRate is null ? StatedSlack(o.Seconds) : 3; // measured files (MeasureAsync) give the length itself
             if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > slack || check.ChapterCount != o.Chapters.Count)
             {
                 var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
@@ -265,7 +267,8 @@ public sealed partial class M4bCombiner
         Output NewOutput(IReadOnlyList<int> inputs, string final, string partial, Dictionary<string, string?> tags)
         {
             var first = probes[inputs[0]];
-            var copy = decodeRate is null && inputs.All(i => probes[i].Codec == format.Codec && probes[i].Profile == first.Profile && probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
+            // Files that needn't be decoded on their own are of one JoinKind, in which only mp3s can differ in these two.
+            var copy = decodeRate is null && first.Codec == format.Codec && inputs.All(i => probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
             var channels = ChannelsOf(inputs.Select(i => probes[i]));
             return new Output(
                 inputs,

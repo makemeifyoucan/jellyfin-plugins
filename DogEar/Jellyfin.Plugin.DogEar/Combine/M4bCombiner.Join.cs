@@ -27,22 +27,20 @@ public sealed partial class M4bCombiner
     // copy is broken too (ffmpeg fails, or gives the new file a wrong length).
     private static string JoinKind(ProbeInfo p) => p.Codec == "mp3"
         ? p.Codec // each frame carries its own header
-        : string.Join('|', p.Codec, p.Profile, p.SampleRate, p.Channels, p.Bits, p.Codebooks, p.Codec == "aac" && p.Container == "aac");
+        : string.Join('|', p.Codec, p.Profile, p.SampleRate, p.Channels, p.Bits, p.Codebooks, p.HasHeader);
 
     /// <summary>The probes with each file's length as it decodes, not as it says: an mp3's is a little off, or a guess.</summary>
     private async Task<List<ProbeInfo>> MeasureAsync(Book book, IReadOnlyList<ProbeInfo> probes, int rate, int channels, CancellationToken ct)
     {
-        var seconds = await EachAsync(probes.Count, (i, token) => DecodeAsync(book.Files[i].Path, rate, channels, Stream.Null, token), ct).ConfigureAwait(false);
-        for (var i = 0; i < probes.Count; i++)
+        var measured = await EachAsync(book.Files.Zip(probes).ToList(), async (file, token) =>
         {
-            var said = probes[i].DurationSeconds;
-            if (said - seconds[i] > Math.Max(3, said * 0.005))
-            {
-                throw new InvalidOperationException($"{Path.GetFileName(book.Files[i].Path)} plays only {seconds[i]:0} of its {said:0} seconds: it may be cut short or damaged. Nothing was changed.");
-            }
-        }
-
-        return probes.Select((p, i) => p with { DurationSeconds = seconds[i] }).ToList();
+            var (path, stated) = (file.First.Path, file.Second.DurationSeconds);
+            var seconds = await DecodeAsync(path, rate, channels, Stream.Null, token).ConfigureAwait(false);
+            return stated - seconds <= StatedSlack(stated)
+                ? file.Second with { DurationSeconds = seconds }
+                : throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {seconds:0} of its {stated:0} seconds: it may be cut short or damaged. Nothing was changed.");
+        }, ct).ConfigureAwait(false);
+        return measured.ToList();
     }
 
     /// <summary>The new file's sources, decoded one after the other into the encoder's input.</summary>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -18,7 +19,7 @@ public sealed partial class M4bCombiner
 
     /// <summary>What ffprobe says about each of the book's files (null for one it can't read), remembered while a file is unchanged.</summary>
     private Task<ProbeInfo?[]> ProbeAllAsync(Book book, CancellationToken ct) =>
-        EachAsync(book.Files.Count, (i, token) => ProbeAsync(book.Files[i].Path, token), ct);
+        EachAsync(book.Files, (f, token) => ProbeAsync(f.Path, token), ct);
 
     // "Could not read" and the first of the book's files ffprobe couldn't read, or null when it read them all. Starting a
     // job adds a full stop; a running job's failure shows it as it is.
@@ -26,12 +27,12 @@ public sealed partial class M4bCombiner
         Array.FindIndex(probes, p => p is null) is var missing and >= 0 ? "Could not read " + Path.GetFileName(book.Files[missing].Path) : null;
 
     /// <summary>One answer a file, in order, a few files at a time: books can be hundreds of short files.</summary>
-    private static async Task<T[]> EachAsync<T>(int count, Func<int, CancellationToken, Task<T>> ask, CancellationToken ct)
+    private static async Task<TAnswer[]> EachAsync<TFile, TAnswer>(IReadOnlyList<TFile> files, Func<TFile, CancellationToken, Task<TAnswer>> ask, CancellationToken ct)
     {
-        var found = new T[count];
-        await Parallel.ForEachAsync(Enumerable.Range(0, count), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (i, token) =>
+        var found = new TAnswer[files.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0, files.Count), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (i, token) =>
         {
-            found[i] = await ask(i, token).ConfigureAwait(false);
+            found[i] = await ask(files[i], token).ConfigureAwait(false);
         }).ConfigureAwait(false);
         return found;
     }

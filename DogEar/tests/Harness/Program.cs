@@ -17,6 +17,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using FfTools = Jellyfin.Plugin.DogEar.Combine.FfTools;
 
 int pass = 0, fail = 0;
 void Check(string name, bool ok, string? detail = null)
@@ -326,18 +327,18 @@ Check("log text: null stays null", Jellyfin.Plugin.DogEar.Api.LogText.Clean(null
 
 // ---------------- the low findings of the server reviews (dogear-server-review-low, -0-9-8-low)
 // A one-file book named by a title in Chinese: Linux takes 255 bytes a name, and 150 characters came to 450.
-var longName = Jellyfin.Plugin.DogEar.Combine.FfTools.SafeFileName(string.Concat(Enumerable.Repeat("三体", 100)));
+var longName = FfTools.SafeFileName(string.Concat(Enumerable.Repeat("三体", 100)));
 Check("safe file name: short enough in bytes too, whole characters", System.Text.Encoding.UTF8.GetByteCount(longName) is > 190 and <= 200 && longName.All(c => c is '三' or '体'), longName.Length.ToString());
-var cutName = Jellyfin.Plugin.DogEar.Combine.FfTools.SafeFileName(new string('a', 149) + "😀 and more");
+var cutName = FfTools.SafeFileName(new string('a', 149) + "😀 and more");
 Check("safe file name: cut without splitting a character", cutName == new string('a', 149), cutName.Length.ToString());
-Eq("safe file name: a short one as it is", "Dune_ Messiah", Jellyfin.Plugin.DogEar.Combine.FfTools.SafeFileName("Dune: Messiah"));
+Eq("safe file name: a short one as it is", "Dune_ Messiah", FfTools.SafeFileName("Dune: Messiah"));
 // The page's player takes at most 120 s of a fixed rewind; the server's own plans took whatever was typed.
 Check("fixed rewind: at most what the page's player takes", SmartRewind.Seconds(TimeSpan.FromHours(1), false, 600) == 120 && SmartRewind.Seconds(TimeSpan.FromHours(1), false, 120) == 120 && SmartRewind.Seconds(TimeSpan.FromHours(1), false, -5) == 0);
 // Math.Abs(int.MinValue) throws, and the offset is a query's.
 string ZoneOf(int offset) { try { return ListeningStats.Zone(null, offset).Id; } catch (OverflowException) { return "threw"; } }
 Check("stats: an offset out of range is UTC, the smallest number too", ZoneOf(int.MinValue) == "UTC" && ZoneOf(int.MaxValue) == "UTC" && ZoneOf(-840) != "UTC", ZoneOf(int.MinValue));
 // A tool that warns a lot before it fails: the first 16,000 characters were kept, and its reason was lost.
-var (warnedCode, _, warnedErr) = await Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", "i=0; while [ $i -lt 2000 ]; do echo \"warning $i: a timestamp isn't right\" >&2; i=$((i+1)); done; echo 'the reason' >&2; exit 3" }, null, default);
+var (warnedCode, _, warnedErr) = await FfTools.RunAsync("sh", new[] { "-c", "i=0; while [ $i -lt 2000 ]; do echo \"warning $i: a timestamp isn't right\" >&2; i=$((i+1)); done; echo 'the reason' >&2; exit 3" }, null, default);
 Check("tools' errors: the last of them is kept, where the reason is", warnedCode == 3 && warnedErr.TrimEnd().EndsWith("the reason", StringComparison.Ordinal) && warnedErr.Length < 40_000, $"{warnedCode} {warnedErr.Length} {warnedErr.TrimEnd().Split('\n')[^1]}");
 
 // ---------------- tools fed and read through pipes (Combine, a book in mixed formats)
@@ -345,7 +346,7 @@ Check("tools' errors: the last of them is kept, where the reason is", warnedCode
 {
     async Task Copy(string exe, string[] args, Stream to, CancellationToken token)
     {
-        var (code, text, _) = await Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync(exe, args, null, token, read: (from, t) => from.CopyToAsync(to, t));
+        var (code, text, _) = await FfTools.RunAsync(exe, args, null, token, read: (from, t) => from.CopyToAsync(to, t));
         if (code != 0 || text.Length > 0) { throw new InvalidOperationException($"{code} {text}"); }
     }
 
@@ -353,7 +354,7 @@ Check("tools' errors: the last of them is kept, where the reason is", warnedCode
     var source = Path.GetTempFileName();
     var copy = Path.GetTempFileName();
     File.WriteAllBytes(source, bytes);
-    var (fedCode, _, _) = await Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", "cat > \"$0\"", copy }, null, default, feed: async (to, t) =>
+    var (fedCode, _, _) = await FfTools.RunAsync("sh", new[] { "-c", "cat > \"$0\"", copy }, null, default, feed: async (to, t) =>
     {
         await Copy("cat", new[] { source }, to, t);
         await Copy("cat", new[] { source }, to, t);
@@ -363,30 +364,29 @@ Check("tools' errors: the last of them is kept, where the reason is", warnedCode
     // Within a time that says it wasn't waited for: an answer, or what it threw.
     async Task<string> Outcome(Func<CancellationToken, Task<(int Code, string Stdout, string Stderr)>> run, CancellationToken token = default)
     {
-        var task = run(token);
-        if (await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(10))) != task) { return "still running"; }
-        try { var (code, _, err) = await task; return $"{code} {err.Trim()}"; }
+        try { var (code, _, err) = await run(token).WaitAsync(TimeSpan.FromSeconds(10)); return $"{code} {err.Trim()}"; }
         catch (Exception ex) { return ex is OperationCanceledException ? "cancelled" : ex.GetType().Name + " " + ex.Message; }
     }
 
     Eq("tools by pipe: one that ends before it has taken its input gives its own code and error", "7 no space",
-        await Outcome(token => Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", "echo 'no space' >&2; exit 7" }, null, token, feed: (to, t) => Copy("cat", new[] { source }, to, t))));
-    var short0 = await Outcome(token => Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("true", Array.Empty<string>(), null, token, feed: (to, t) => Copy("cat", new[] { source }, to, t)));
-    Check("tools by pipe: one that ends well without its input isn't taken for done", short0.StartsWith("IOException", StringComparison.Ordinal), short0);
+        await Outcome(token => FfTools.RunAsync("sh", new[] { "-c", "echo 'no space' >&2; exit 7" }, null, token, feed: (to, t) => Copy("cat", new[] { source }, to, t))));
+    var unfed = await Outcome(token => FfTools.RunAsync("true", Array.Empty<string>(), null, token, feed: (to, t) => Copy("cat", new[] { source }, to, t)));
+    Check("tools by pipe: one that ends well without its input isn't taken for done", unfed.StartsWith("IOException", StringComparison.Ordinal), unfed);
     var pid = Path.GetTempFileName();
-    var failed = await Outcome(token => Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", "echo $$ > \"$0\"; trap '' TERM; cat > /dev/null; sleep 60", pid }, null, token, feed: async (to, t) =>
+    var failed = await Outcome(token => FfTools.RunAsync("sh", new[] { "-c", "echo $$ > \"$0\"; trap '' TERM; cat > /dev/null; sleep 60", pid }, null, token, feed: async (to, t) =>
     {
         for (var w = 0; w < 100 && new FileInfo(pid).Length == 0; w++) { await Task.Delay(20, t); }
         throw new InvalidOperationException("the feed's own");
     }));
     Check("tools by pipe: a feed that fails stops the tool, and its reason is kept", failed == "InvalidOperationException the feed's own" && !Directory.Exists("/proc/" + File.ReadAllText(pid).Trim()), failed);
-    foreach (var (kind, script, reads) in new[] { ("read that gives nothing", "sleep 60", true), ("fed that takes nothing", "sleep 60", false) })
+    async Task<string> Cancelled(Func<Stream, CancellationToken, Task>? read = null, Func<Stream, CancellationToken, Task>? feed = null)
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
-        Eq("tools by pipe: cancelled, one " + kind, "cancelled", await Outcome(token => reads
-            ? Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", script }, null, token, read: (from, t) => from.CopyToAsync(Stream.Null, t))
-            : Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", script }, null, token, feed: async (to, t) => await to.WriteAsync(bytes, t)), stop.Token));
+        return await Outcome(token => FfTools.RunAsync("sleep", new[] { "60" }, null, token, read, feed), stop.Token);
     }
+
+    Eq("tools by pipe: cancelled, one read that gives nothing", "cancelled", await Cancelled(read: (from, t) => from.CopyToAsync(Stream.Null, t)));
+    Eq("tools by pipe: cancelled, one fed that takes nothing", "cancelled", await Cancelled(feed: async (to, t) => await to.WriteAsync(bytes, t)));
 
     foreach (var file in new[] { source, copy, pid }) { File.Delete(file); }
 }
