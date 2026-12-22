@@ -6616,6 +6616,16 @@
     // where Jellyfin stops, answered by onPlaybackStarted once the aborted play settles: playbackManager and the server
     // then have the item playing, after the stop, with nothing loaded. Seen live on 12.4: songs, episodes, a video then
     // a song.
+    var gap = null; // the gap a Stop counts in: { item, stopped, player, empty, heard, picked, ... }
+    var heldGap = null; // the last gap a Stop came in, its next item's play still to be refused (or withheld)
+    var move = null; // Next, Previous or a pick under way from an item playing, before its playbackstop (a gap of no item yet)
+    var stopsWithoutNext = 0; // playbackstop events naming no next item for those players: each a stop Jellyfin carried out
+    var NEXT_CLEAN_AFTER = 10000;
+    var NEXT_HOLD = 30000;
+    var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
+
+    // ------------------------------------------------------------------ next-stop: the gap, the move and the players
+
     // Here, from a playbackstop naming a next item (for one of Jellyfin's own players) until playbackstart,
     // playbackcancelled, playbackerror or a new playbackManager.play, a playbackManager.stop is a Stop in the gap. Once
     // it settles, if Jellyfin heard no stop (no playbackstop without a next item for one of those players meanwhile: the
@@ -6629,24 +6639,12 @@
     // way, and if its media plays after all, it is torn down as Jellyfin's destroyPlayer does (no 'stopped': Jellyfin has
     // stopped), unless the player has begun another play since. The hold ends with that play, once the item is picked
     // again, or after 30 s. Something picked after the Stop is the user's: no stop is handed to Jellyfin from then on.
-    // A Stop pressed just after Next, Previous, a queue entry or something else picked (playbackManager's nextTrack,
-    // previousTrack, setCurrentPlaylistItem, play) while the item before still plays comes before that playbackstop:
-    // playInternal first fetches the item (and its intros), runs the pre-play checks and checks the network
-    // (detectBitrate: a bitrate test once an hour), and only then has onPlaybackChanging stop the item playing. A Stop
-    // until then stops that item, and the new one plays after it (playAfterBitrateDetect, with no player to stop, plays
-    // it all the same): seen live on 12.4 with Alpha picked while a song played, its intros' fetch held. A Stop while
-    // onPlaybackChanging's own stop is under way (the audio player's 0.7 s fade-out when the new item opens in another
-    // player) cuts that fade-out short (stop's cancelFadeTimeout), so neither stop's promise ever settles: Jellyfin,
-    // which stopped listening to the player's 'stopped' for its own stop, hears neither, and nothing more happens: the
-    // song left current and paused, the queue kept, the spinner shown, the server never told it stopped (seen live on
-    // 12.4, a video picked while a song played). So such a move (from that call while one of these players holds an
-    // item until the playbackstop naming the new item, its play, or playbackstart, playbackcancelled or playbackerror)
-    // is a gap too, its new item not known yet: a Stop in it is carried out by Jellyfin as usual, and the move's play
-    // that comes after is refused as a held item's is (no playbackstop since: the first play of one of these players;
-    // else, at its playbackstop, as a Stop in that gap). While onPlaybackChanging's stop is under way (Jellyfin not
-    // listening to that player's 'stopped': it listens again once its stop has ended), the Stop waits for it, 2 s at
-    // most, and then is one in the new item's gap. A move begun after the Stop drops it (a pick after the Stop is the
-    // user's).
+
+    // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
+    function newGap(item, from) {
+        return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false };
+    }
+
     // A playbackManager.stop naming a player that isn't the current one is left to Jellyfin: every Stop the user presses
     // names the current player (the now-playing bar, the remote control page, the video page, the media session all
     // follow playerchange) or none, and the current player changes only in onPlaybackStarted. Such a stop is
@@ -6660,33 +6658,6 @@
     // Jellyfin's players the gap or move began from, and Jellyfin's stop is given that player, as the bar's Stop gives
     // it: with none current, Jellyfin's own stop would do nothing, and the Stop would be lost. Another plugin's player is
     // left to that plugin.
-    // Only Jellyfin's own players whose queue playbackManager runs: a player with a queue of its own (the Android app's
-    // ExoPlayer: getPlaylist) moves on by itself, and no gap opens at its items' ends. Once a gap or move is open, its
-    // play is wrapped too: playbackManager hands it the new list once the server has answered (sendPlaybackListToPlayer),
-    // and it never becomes current nor announces playbackstart, so that play ends the gap or move, and after a Stop in
-    // it isn't started, as a held item's play. Another plugin's player that
-    // playbackManager drives handles a stop between its items itself: a gap opens at its playbackstop too, but a Stop
-    // in it is left to that player (nothing judged, nothing handed to it), and only the next item's play coming after
-    // the Stop in one of Jellyfin's players is held (a book in DogEar's player, then a song: DogEar has Jellyfin stop,
-    // but the song's play already under way went on). mpv's players (Jellyfin Desktop) stop as jellyfin-web's do.
-    // Checking: a Stop in the gap (or a move) that Jellyfin set aside, or after which the new item was about to play, is
-    // the bug (and repaired); a Stop in the gap Jellyfin carried out although the player held nothing (where a buggy
-    // Jellyfin hears nothing: the audio player after an item's end), with no play of the next item answered within 10 s,
-    // is a clean pass. Watching: the bug reported, and repaired from then on.
-    var gap = null; // the gap a Stop counts in: { item, stopped, player, empty, heard, picked, ... }
-    var heldGap = null; // the last gap a Stop came in, its next item's play still to be refused (or withheld)
-    var move = null; // Next, Previous or a pick under way from an item playing, before its playbackstop (a gap of no item yet)
-    var stopsWithoutNext = 0; // playbackstop events naming no next item for those players: each a stop Jellyfin carried out
-    var NEXT_CLEAN_AFTER = 10000;
-    var NEXT_HOLD = 30000;
-    var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
-
-    // ------------------------------------------------------------------ next-stop: the gap, the move and the players
-
-    // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
-    function newGap(item, from) {
-        return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false };
-    }
 
     // Whether a playbackManager.stop in gap or move g is the user's Stop (see above): no player named, the current one,
     // or, with none current, the one g began from.
@@ -6701,6 +6672,16 @@
             return null;
         }
     }
+
+    // Only Jellyfin's own players whose queue playbackManager runs: a player with a queue of its own (the Android app's
+    // ExoPlayer: getPlaylist) moves on by itself, and no gap opens at its items' ends. Once a gap or move is open, its
+    // play is wrapped too: playbackManager hands it the new list once the server has answered (sendPlaybackListToPlayer),
+    // and it never becomes current nor announces playbackstart, so that play ends the gap or move, and after a Stop in
+    // it isn't started, as a held item's play. Another plugin's player that
+    // playbackManager drives handles a stop between its items itself: a gap opens at its playbackstop too, but a Stop
+    // in it is left to that player (nothing judged, nothing handed to it), and only the next item's play coming after
+    // the Stop in one of Jellyfin's players is held (a book in DogEar's player, then a song: DogEar has Jellyfin stop,
+    // but the song's play already under way went on). mpv's players (Jellyfin Desktop) stop as jellyfin-web's do.
 
     // Each of Jellyfin's own players' play wrapped before the next item plays (it may play in another of them: a song
     // after a video, a film in the Android app's player).
@@ -6727,6 +6708,25 @@
     }
 
     // ------------------------------------------------------------------ next-stop: a Stop in a gap or a move
+
+    // A Stop pressed just after Next, Previous, a queue entry or something else picked (playbackManager's nextTrack,
+    // previousTrack, setCurrentPlaylistItem, play) while the item before still plays comes before that playbackstop:
+    // playInternal first fetches the item (and its intros), runs the pre-play checks and checks the network
+    // (detectBitrate: a bitrate test once an hour), and only then has onPlaybackChanging stop the item playing. A Stop
+    // until then stops that item, and the new one plays after it (playAfterBitrateDetect, with no player to stop, plays
+    // it all the same): seen live on 12.4 with Alpha picked while a song played, its intros' fetch held. A Stop while
+    // onPlaybackChanging's own stop is under way (the audio player's 0.7 s fade-out when the new item opens in another
+    // player) cuts that fade-out short (stop's cancelFadeTimeout), so neither stop's promise ever settles: Jellyfin,
+    // which stopped listening to the player's 'stopped' for its own stop, hears neither, and nothing more happens: the
+    // song left current and paused, the queue kept, the spinner shown, the server never told it stopped (seen live on
+    // 12.4, a video picked while a song played). So such a move (from that call while one of these players holds an
+    // item until the playbackstop naming the new item, its play, or playbackstart, playbackcancelled or playbackerror)
+    // is a gap too, its new item not known yet: a Stop in it is carried out by Jellyfin as usual, and the move's play
+    // that comes after is refused as a held item's is (no playbackstop since: the first play of one of these players;
+    // else, at its playbackstop, as a Stop in that gap). While onPlaybackChanging's stop is under way (Jellyfin not
+    // listening to that player's 'stopped': it listens again once its stop has ended), the Stop waits for it, 2 s at
+    // most, and then is one in the new item's gap. A move begun after the Stop drops it (a pick after the Stop is the
+    // user's).
 
     // stop: playbackManager's stop under next-stop's step (the fixes hooked before it, then Jellyfin's).
     function onNextStop(pm, info, stop) {
@@ -6845,6 +6845,11 @@
 
     // ------------------------------------------------------------------ next-stop: the Stop carried out
 
+    // Checking: a Stop in the gap (or a move) that Jellyfin set aside, or after which the new item was about to play, is
+    // the bug (and repaired); a Stop in the gap Jellyfin carried out although the player held nothing (where a buggy
+    // Jellyfin hears nothing: the audio player after an item's end), with no play of the next item answered within 10 s,
+    // is a clean pass. Watching: the bug reported, and repaired from then on.
+
     // Whether a playbackManager.play is for item (its items, or the Ids it fetches).
     function playsItem(options, item) {
         var items = (options && (options.items || options.ids)) || [];
@@ -6947,24 +6952,30 @@
 
     // ------------------------------------------------------------------ next-stop: the next item's plays
 
+    // A play that comes after a Stop: the move's (a Stop in it), or the held gap's item (held: whether this play is its
+    // item's; its one play). Its answer, in an array (not started, unless the fix only watches), or null: the play goes
+    // on. Either way the move is over.
+    function playAfterStop(held, play, player, streamInfo) {
+        var h = held ? heldGap : null, m = move;
+        move = null; // the move's play: a gap of no item, or the move over
+        if (h) {
+            heldGap = null;
+            return [heldPlay(h, play, player, streamInfo, 'Stop pressed as the next item was starting: its play came after the Stop', 'kept the next item from playing after a Stop pressed as it was starting')];
+        }
+        if (m && m.stopped) {
+            return [heldPlay(m, play, player, streamInfo, 'Stop pressed just after Next or a pick: the new item played after it', 'kept an item from playing after a Stop pressed just after Next or a pick')];
+        }
+        return null;
+    }
+
     // The play of one of Jellyfin's players with a queue of its own, handed the new list (options.items, see above): the
     // gap of an item it holds, or the move, is over; the held gap's item, or any after a Stop in the move, isn't started.
     function ownQueuePlay(options, play, player) {
-        var held = heldGap && playsItem(options, heldGap.item) ? heldGap : null, m = move;
         if (gap && playsItem(options, gap.item)) {
             gap = null;
         }
-        if (m) {
-            move = null;
-            if (m.stopped && !held) {
-                return heldPlay(m, play, player, options, 'Stop pressed just after Next or a pick: the new item played after it', 'kept an item from playing after a Stop pressed just after Next or a pick');
-            }
-        }
-        if (held) {
-            heldGap = null; // its one play
-            return heldPlay(held, play, player, options, 'Stop pressed as the next item was starting: its play came after the Stop', 'kept the next item from playing after a Stop pressed as it was starting');
-        }
-        return play();
+        var after = playAfterStop(!!heldGap && playsItem(options, heldGap.item), play, player, options);
+        return after ? after[0] : play();
     }
 
     // The play of one of Jellyfin's own players (onPlay), wrapped once a gap opens: the held gap's next item isn't
@@ -6975,16 +6986,10 @@
         if (isReload(streamInfo)) {
             return play();
         }
-        var item = streamItem(streamInfo), held = heldGap, g = gap, m = move;
-        if (m) {
-            move = null; // the move's play: a gap of no item, or the move over
-            if (m.stopped && !(held && item === held.item)) {
-                return heldPlay(m, play, player, streamInfo, 'Stop pressed just after Next or a pick: the new item played after it', 'kept an item from playing after a Stop pressed just after Next or a pick');
-            }
-        }
-        if (held && item === held.item) {
-            heldGap = null; // its one play
-            return heldPlay(held, play, player, streamInfo, 'Stop pressed as the next item was starting: its play came after the Stop', 'kept the next item from playing after a Stop pressed as it was starting');
+        var item = streamItem(streamInfo), g = gap;
+        var after = playAfterStop(!!heldGap && item === heldGap.item, play, player, streamInfo);
+        if (after) {
+            return after[0];
         }
         if (!g || item !== g.item) {
             return play();
