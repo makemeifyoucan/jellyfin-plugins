@@ -105,7 +105,9 @@ While Jellyfin is down:
 
 Below the settings, **Scheduled restart** shows the waiting restart and the plugins waiting for one, with **Restart…**
 (the dialog) and **Cancel restart**. **Recent restarts** lists the last 10: when, how long, how they were asked for, by
-whom, and whether every plugin loaded. Starts without a clean stop (a crash or a power cut) are marked. The history is
+whom, and whether every plugin loaded. Starts without a clean stop (a crash or a power cut) are marked. A restart whose
+start came over 15 minutes later says when that was instead of how long it took: the server was off or asleep in between,
+or ran without the plugin (turned off, or it failed to load), and the plugin can't tell which. The history is
 kept in `plugins/configurations/ServerControlInterface/history.json` (the last 30).
 
 ## Sessions

@@ -14,7 +14,10 @@ public sealed class RestartHistory
 {
     public const int MaxEntries = 30;
 
-    /// <summary>A restart longer than this is a server that was off for a while, not a restart's own time.</summary>
+    /// <summary>
+    /// A restart longer than this isn't a restart's own time: the server was off or asleep for a while, or ran without the
+    /// plugin (turned off, or it failed to load), which nothing here tells apart. configPage.html says so (its LONG).
+    /// </summary>
     public static readonly TimeSpan LongestRestart = TimeSpan.FromMinutes(15);
 
     private readonly object _lock = new();

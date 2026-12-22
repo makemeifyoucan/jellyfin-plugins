@@ -902,25 +902,15 @@ static class Services
         var noted = string.Join(",", starting.History.Entries.Select(e => e.Kind));
         check("restart: two checks at once as the server becomes ready note the start once, a restart", noted == "restart", noted);
 
-        // What the next start says of a stop with the plugin's copies left as they are here, then a long time later.
-        RestartEntry After(params (string Version, PluginStatus Status)[] copies)
-        {
-            var paths = TwoCopies.PathsIn(root);
-            var ours = copies.Select(c => new LocalPlugin("/plugins/SCI_" + c.Version, true, new PluginManifest { Id = Plugin.PluginGuid, Name = "SCI", Version = c.Version, Status = c.Status })).ToList();
-            Private(Restart(paths, Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? ours : null), true), "OnStopping")();
-            var next = Restart(paths, NoPlugins, true);
-            next.History.WriteStopping(new StopRecord { AtUtc = DateTime.UtcNow.AddDays(-3), Kind = "restart", By = "admin", How = "now", PluginOff = next.History.TakeStopping()!.PluginOff });
-            Private(next, "OnTick")();
-            return next.History.Entries[^1];
-        }
-
-        var off = After(("1.0.0.0", PluginStatus.Disabled));
-        check("restart: the stop that turned the plugin off, or removed it, isn't taken for the start that has it again",
-            off is { Kind: "first", StoppedUtc: null, By: null } && After() is { Kind: "first", StoppedUtc: null } && After(("2.0.0.0", PluginStatus.Disabled), ("1.0.0.0", PluginStatus.Deleted)) is { Kind: "first", StoppedUtc: null }, $"{off.Kind} {off.StoppedUtc}");
-        var slow = After(("1.0.0.0", PluginStatus.Active));
-        check("restart: a stop with the plugin on is this start's, however long ago (the computer slept, a backup was restored); an update too",
-            slow is { Kind: "restart", StoppedUtc: not null, By: "admin", How: "now" } && After(("1.0.0.0", PluginStatus.Superseded), ("2.0.0.0", PluginStatus.Active)) is { Kind: "restart", By: "admin" },
-            $"{slow.Kind} {slow.StoppedUtc} by {slow.By}");
+        // A stop from days ago (the server was off, or ran without the plugin since: nothing tells which) is told as it was,
+        // and leaves the usual time of a restart alone; the page says what that can mean.
+        var back = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
+        back.History.WriteStopping(new StopRecord { AtUtc = DateTime.UtcNow.AddDays(-3), Kind = "restart", By = "admin", How = "now" });
+        var usual = back.History.TypicalSeconds;
+        Private(back, "OnTick")();
+        var last = back.History.Entries[^1];
+        check("restart: a stop from days before keeps when it was, who asked and how, and isn't counted in the usual time",
+            last is { Kind: "restart", StoppedUtc: not null, By: "admin", How: "now", Seconds: > 200000 } && back.History.TypicalSeconds == usual, $"{last.Kind} {last.StoppedUtc} by {last.By}, usually {back.History.TypicalSeconds}");
     }
 
     // Maintenance mode past its end time, then turned on again with no end time, while its check runs over and over: right

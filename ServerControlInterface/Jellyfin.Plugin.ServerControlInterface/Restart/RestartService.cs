@@ -9,7 +9,6 @@ using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Session;
-using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -339,9 +338,9 @@ public sealed class RestartService : IHostedService, IDisposable
     {
         ReadyUtc = DateTime.UtcNow;
         var stop = History.TakeStopping();
-        if (stop is { PluginOff: true } || (stop is null && !History.Existed))
+        if (stop is null && !History.Existed)
         {
-            // The plugin's first start on this server, or since it was turned on again: nothing of its own to compare with.
+            // The plugin's first start on this server: nothing of its own to compare with.
             History.Add(new RestartEntry { StartedUtc = StartedUtc, ReadyUtc = ReadyUtc.Value, Kind = "first" });
             return;
         }
@@ -397,10 +396,6 @@ public sealed class RestartService : IHostedService, IDisposable
 
             record.AtUtc = DateTime.UtcNow;
             record.Kind = _host.ShouldRestart ? "restart" : "shutdown";
-            // Turned off, Jellyfin marks it at once; removed, it takes it off its list, or marks it when its folder can't be
-            // deleted yet (12.4's PluginManager.cs:274-292, :340-350, :702-717). An update leaves another copy on.
-            record.PluginOff = Plugin.Installed(_plugins)?.Where(p => p.Id == Plugin.PluginGuid)
-                .All(p => p.Manifest.Status is PluginStatus.Disabled or PluginStatus.Deleted) == true;
             History.WriteStopping(record);
         }
         catch (Exception ex)

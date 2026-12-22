@@ -193,9 +193,13 @@
                     }).join('') + '</tbody></table></div>';
             }
 
+            // A restart whose start came over 15 minutes later (RestartHistory.LongestRestart): not the time it took.
+            var LONG = 900;
+            function long(e) { return e.Kind === 'restart' && e.Seconds > LONG; }
+
             function how(e) {
                 switch (e.Kind) {
-                    case 'first': return 'First start with this plugin, or since it was turned on again';
+                    case 'first': return 'First start with this plugin';
                     case 'unexpected': return '<span class="sciError">Started without stopping cleanly (a crash or power loss)</span>';
                     case 'shutdown': return 'Shut down, then started again';
                 }
@@ -252,8 +256,8 @@
                         var failedHere = list(e.FailedPlugins);
                         return [
                             esc(when(e.StoppedUtc || e.ReadyUtc)),
-                            duration(e.Seconds) ? esc(duration(e.Seconds)) : '<span class="sciNothing">–</span>',
-                            how(e),
+                            duration(e.Seconds) && !long(e) ? esc(duration(e.Seconds)) : '<span class="sciNothing">–</span>',
+                            how(e) + (long(e) ? '<div class="secondaryText">Started again ' + esc(when(e.ReadyUtc)) + ': the server was off or asleep in between, or ran without this plugin.</div>' : ''),
                             e.By ? esc(e.By) : '',
                             failedHere.length ? '<span class="sciError">Failed: ' + esc(failedHere.join(', ')) + '</span>' : (e.Kind === 'first' ? '' : '<span class="sciNothing">All loaded</span>')
                         ];
