@@ -49,10 +49,12 @@ public sealed partial class PlaybackMonitor : IHostedService
     // book there drops it. Changed under _lateStop.
     private readonly ExpiringCache<(Guid User, string Session, Guid Book), StartOver> _startedOver = new(LateStopWindow, 1000);
 
-    // The latest play session id each device's book plays carried, by user and session (whatever book it was), from
-    // starts and reports that have one: the play before a "Play from beginning" (StartOver.Before), so kept whether or not
-    // one is under way. Written only when it changes; one older than 12 h counts as not known.
-    private readonly ExpiringCache<(Guid User, string Session), string> _playIds = new(TimeSpan.FromHours(12), 1000);
+    // The latest play session id each device's book plays carried, and the one before it, by user and session (whatever
+    // book it was), from starts and reports that have one: the play before a "Play from beginning" (StartOver.Before), so
+    // kept whether or not one is under way. The one before it is that play's when the new play's first report came before
+    // its start's event (a start is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines 826-834,
+    // 961). Written only when it changes; older than 12 h counts as not known.
+    private readonly ExpiringCache<(Guid User, string Session), PlayIds> _playIds = new(TimeSpan.FromHours(12), 1000);
 
     // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
     // whose queue moved on; another device's play of the same book is its own): a complete stop of the file before one
@@ -178,16 +180,13 @@ public sealed partial class PlaybackMonitor : IHostedService
             {
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
                 _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), !string.IsNullOrEmpty(e.PlaySessionId), null));
-                var before = _playIds.TryGet((u.Id, e.Session.Id), out var id) ? id : null;
+                var before = _playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids.Before(e.PlaySessionId) : null;
                 if (_books.StartedPlaying(book, u, e.Session.DeviceId))
                 {
                     _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(before, e.PlaySessionId));
                 }
 
-                if (!string.IsNullOrEmpty(e.PlaySessionId))
-                {
-                    _playIds.Set((u.Id, e.Session.Id), e.PlaySessionId);
-                }
+                NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
                 FinishPrevious(book, u, e.Session.Id, item.Id);
             }
@@ -228,40 +227,38 @@ public sealed partial class PlaybackMonitor : IHostedService
         var runtime = e.Item.RunTimeTicks ?? 0;
         Book? book = null; // looked up only when needed: listening to count, or a file finished
         var jumpPending = released || (jump is not null && Covers(jump, e.Item.Id, pos)); // the jump as it was before this report
-        foreach (var user in e.Users)
+        // Under the lock a Stop is handled under, and a start clears the place for a "Play from beginning" under: one
+        // handled at the same moment (each on a task of its own, EventHelper.cs v12.4 line 24) comes wholly before this
+        // report's checks or wholly after its write.
+        lock (_lateStop)
         {
-            if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
-            {
-                if (!_playIds.TryGet((user.Id, playing.Id), out var last) || !string.Equals(last, e.PlaySessionId, StringComparison.Ordinal))
-                {
-                    _playIds.Set((user.Id, playing.Id), e.PlaySessionId);
-                }
-
-                if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook)
-                {
-                    lock (_lateStop)
-                    {
-                        if (_startedOver.TryGet((user.Id, playing.Id, playingBook.Id), out var startOver))
-                        {
-                            startOver.Carried(e.PlaySessionId);
-                        }
-                    }
-                }
-            }
-
-            // Under the lock a Stop is handled under: one handled at the same moment (each event on a task of its own,
-            // EventHelper.cs v12.4 line 24) comes wholly before this report's check or wholly after its write.
-            lock (_lateStop)
+            foreach (var user in e.Users)
             {
                 Reported(e, user, ref book, pos, runtime, jumpPending);
             }
         }
     }
 
-    // A book file's report for one of its listeners, under _lateStop.
+    // One user's share of a report of a book file: the play before a start-over's, a late report, listening, the place.
+    // Under _lateStop.
     private void Reported(PlaybackProgressEventArgs e, User user, ref Book? book, long pos, long runtime, bool jumpPending)
     {
         var itemId = e.Item.Id;
+        if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
+        {
+            if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook
+                && _startedOver.TryGet((user.Id, playing.Id, playingBook.Id), out var startOver) && startOver.ReportOfPlayBefore(e.PlaySessionId))
+            {
+                // The play before a "Play from beginning" here, reported before its Stop and handled after the start
+                // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
+                // 830, 961): its place was cleared (dogear-start-over-late-report-of-play-before).
+                _books.PutBackJellyfinCopy(user, e.Item);
+                return;
+            }
+
+            NotePlayId((user.Id, playing.Id), e.PlaySessionId);
+        }
+
         if (e.Session is { } reporting && LateReport((user.Id, reporting.Id, itemId), pos, e.PlaySessionId))
         {
             return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)

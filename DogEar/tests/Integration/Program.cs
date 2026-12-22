@@ -75,6 +75,7 @@ var allItems = new List<BaseItem> { phm }.Concat(ch).ToList();
 
 var findByPathCalls = new HashSet<string>();
 var userData = new Dictionary<(Guid, Guid), UserItemData>();
+Action? onReadUserData = null; // run once at the next GetUserData: something landing between a check and a save
 var sentPlay = new List<PlayRequest>();
 var sentState = new List<PlaystateRequest>();
 var sentLock = new object(); // what the monitor sends from its own thread is added under it (Record)
@@ -223,8 +224,19 @@ var staleCopies = false;
 var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
 {
     if (m.Name == "GetUserData" && staleCopies && a![1] is BaseItem copy && !ReferenceEquals(RowOf(copy.Id), copy)) { return new UserItemData { Key = copy.Id.ToString() }; }
-    if (m.Name == "GetUserData") { var u = (User)a![0]!; var i = (BaseItem)a[1]!; return userData.TryGetValue((u.Id, i.Id), out var d) ? d : userData[(u.Id, i.Id)] = new UserItemData { Key = i.Id.ToString() }; }
-    if (m.Name == "SaveUserData" && a!.Length == 5) { userData[(((User)a[0]!).Id, ((BaseItem)a[1]!).Id)] = (UserItemData)a[2]!; return null; }
+    if (m.Name == "GetUserData") { var hook = onReadUserData; onReadUserData = null; hook?.Invoke(); var u = (User)a![0]!; var i = (BaseItem)a[1]!; return userData.TryGetValue((u.Id, i.Id), out var d) ? d : userData[(u.Id, i.Id)] = new UserItemData { Key = i.Id.ToString() }; }
+    if (m.Name == "SaveUserData" && a!.Length == 5)
+    {
+        var (u, i, d) = ((User)a[0]!, (BaseItem)a[1]!, (UserItemData)a[2]!);
+        userData[(u.Id, i.Id)] = d;
+        // Jellyfin raises UserDataSaved for every save (UserDataManager.cs 12.4 lines 50-108), once a handler is on.
+        if (events.TryGetValue("UserDataSaved", out var saved))
+        {
+            saved.DynamicInvoke(null, new UserDataSaveEventArgs { UserId = u.Id, Item = i, UserData = d, SaveReason = (UserDataSaveReason)a[3]!, Keys = new List<string>() });
+        }
+
+        return null;
+    }
     return Common(m, a);
 });
 var chapterReads = 0;
@@ -2996,17 +3008,27 @@ Check("start over: cleared once the book starts", !svc.GetResume(relisten, user)
 
 // The play before it on the same device was transcoded: its Stop is recorded 1.5 s or more late (PlaystateController.cs
 // 12.4 lines 251-258), after the new start. That Stop doesn't bring the old place back, in another file or in the one
-// that starts over; the new play's own Stop is its place (dogear-play-from-beginning-late-stop).
+// that starts over; the new play's own Stop is its place (dogear-play-from-beginning-late-stop). Jellyfin saves a Stop's
+// or a report's position (past MinAudiobookResume, dated now) before it raises the event (SessionManager.cs 12.4 lines
+// 934, 981-984, 1187-1199): JellyfinSaves.
+void JellyfinSaves(BaseItem file, double minutes)
+{
+    userData[(user.Id, file.Id)] = new UserItemData { Key = file.Id.ToString("N"), PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+    Saved(file, UserDataSaveReason.PlaybackProgress);
+}
+
 svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
 Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-transcode"));
 Started(againFiles[0]);
+JellyfinSaves(againFiles[1], 10);
 Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-transcode"));
 var lateOtherFile = svc.GetResume(relisten, user).IsStarted;
 svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-transcode"));
 Started(againFiles[0]);
+JellyfinSaves(againFiles[0], 9);
 Raise("PlaybackStopped", StopOf(againFiles[0], 9 * 60, "old-transcode"));
 var lateSameFile = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", Stop(againFiles[0], 4.0 / 60));
@@ -3036,11 +3058,11 @@ Check("start over: the new play's own Stop after a seek changed its transcode's 
 // The new play's first report handled before its start's event (Jellyfin raises a start on the thread pool after its
 // consumers, a report at once: SessionManager.cs 12.4 lines 826-834, 961): the play before's late Stop is still its own.
 svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
-Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-transcode"));
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-before-early-start"));
 svc.AwaitStartOver(relisten, user, "dev1");
 Raise("PlaybackProgress", Prog(againFiles[0], 0.01, playSessionId: "new-early"));
 Started(againFiles[0], playId: "new-early");
-Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-transcode"));
+Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-before-early-start"));
 var lateAfterEarlyReport = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", StopOf(againFiles[0], 30, "new-early"));
 Check("start over: the new play's report before its start: the play before's late Stop still isn't the place, the new one's is",
@@ -3076,10 +3098,129 @@ svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).T
 Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-straggler"));
 svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0], playId: "new-after-straggler");
-Raise("PlaybackProgress", Prog(againFiles[1], 9.5, playSessionId: "old-straggler")); // written itself: dogear-start-over-late-report-of-play-before
+JellyfinSaves(againFiles[1], 9.5);
+Raise("PlaybackProgress", Prog(againFiles[1], 9.5, playSessionId: "old-straggler"));
+var afterStraggler = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-straggler"));
-Check("start over: the play before's report after the new start: its late Stop still isn't the place",
-    store.Get(user.Id, againFiles[1].Id)?.P != TimeSpan.FromMinutes(10).Ticks, $"{store.Get(user.Id, againFiles[1].Id)?.P}");
+Check("start over: the play before's report after the new start: neither it nor its late Stop is the place",
+    !afterStraggler && !svc.GetResume(relisten, user).IsStarted, $"{afterStraggler} {store.Get(user.Id, againFiles[1].Id)?.P}");
+
+// The same report of the play before in the file that starts over (dogear-start-over-late-report-of-play-before).
+svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-same-file"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-same-file");
+JellyfinSaves(againFiles[0], 9.1);
+Raise("PlaybackProgress", Prog(againFiles[0], 9.1, playSessionId: "old-same-file"));
+Check("start over: the play before's report in the same file after the new start isn't the place",
+    !svc.GetResume(relisten, user).IsStarted, $"{store.Get(user.Id, againFiles[0].Id)?.P}");
+Raise("PlaybackProgress", Prog(againFiles[0], 0.5, playSessionId: "new-same-file"));
+Raise("PlaybackStopped", StopOf(againFiles[0], 45, "new-same-file"));
+Check("start over: ...and the new play's own Stop after it is the place",
+    store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromSeconds(45).Ticks, $"{store.Get(user.Id, againFiles[0].Id)?.P}");
+
+// The play before's late Stop in the file that starts over, after the new play's report made a record there: Jellyfin
+// saved the Stop's position (SessionManager.cs 12.4 lines 1187-1199) over the new play's; DogEar's record is put back in
+// Jellyfin's copy, so its pages and other apps don't show the old place.
+svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-near-end"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-near-end");
+Raise("PlaybackProgress", Prog(againFiles[0], 0.5, playSessionId: "new-near-end"));
+JellyfinSaves(againFiles[0], 9.2);
+Raise("PlaybackStopped", StopOf(againFiles[0], 9.2 * 60, "old-near-end"));
+var keptCopy = userData[(user.Id, againFiles[0].Id)];
+Check("start over: the play before's late Stop in the same file after the new play's report: Jellyfin's copy is DogEar's record",
+    store.Get(user.Id, againFiles[0].Id) is { } nearEnd && keptCopy.PlaybackPositionTicks == nearEnd.P && !keptCopy.Played
+    && nearEnd.P == TimeSpan.FromSeconds(30).Ticks, $"{keptCopy.PlaybackPositionTicks} {keptCopy.Played} {store.Get(user.Id, againFiles[0].Id)?.P}");
+
+// The new play's first report handled before its start's event (SessionManager.cs 12.4 lines 826-834, 961), then the play
+// before's report and late Stop: neither is the place.
+svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-before-early"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Raise("PlaybackProgress", Prog(againFiles[0], 0.01, playSessionId: "new-early-2"));
+Started(againFiles[0], playId: "new-early-2");
+JellyfinSaves(againFiles[1], 10.1);
+Raise("PlaybackProgress", Prog(againFiles[1], 10.1, playSessionId: "old-before-early"));
+var stragglerAfterEarly = svc.GetResume(relisten, user).IsStarted;
+JellyfinSaves(againFiles[1], 10.2);
+Raise("PlaybackStopped", StopOf(againFiles[1], 10.2 * 60, "old-before-early"));
+Check("start over: the new play's report before its start, then the play before's report and late Stop: neither is the place",
+    !stragglerAfterEarly && !svc.GetResume(relisten, user).IsStarted, $"{stragglerAfterEarly} {svc.GetResume(relisten, user).FileIndex}");
+
+// A place set (BooksController's SetPosition, outside the playback lock) between the check for a record and the save
+// that puts Jellyfin's copy back: the save isn't the listener's "Mark unplayed", so the new record stays.
+svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-before-set"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-before-set");
+JellyfinSaves(againFiles[1], 10.1);
+onReadUserData = () => svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(3).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[1], 10.1, playSessionId: "old-before-set"));
+onReadUserData = null;
+Check("start over: a place set while the play before's report puts Jellyfin's copy back stays",
+    store.Get(user.Id, againFiles[1].Id)?.P == TimeSpan.FromMinutes(3).Ticks, $"{store.Get(user.Id, againFiles[1].Id)?.P}");
+Raise("PlaybackStopped", Stop(againFiles[0], 0.1));
+
+// Jellyfin's copy put back from a finished record (its P is the file's length) or an undated one (ResumeCalculator's
+// sentinel dates): as WatchSync.Push writes a record, played at 0, and a time not known dates nothing, not year 1.
+store.Set(user.Id, againFiles[1].Id, againFiles[1].RunTimeTicks ?? 0, true, heardUtc: ResumeCalculator.PlayedWithoutDate);
+svc.PutBackJellyfinCopy(user, againFiles[1]);
+var finishedCopy = userData[(user.Id, againFiles[1].Id)];
+var finishedOk = finishedCopy is { Played: true, PlaybackPositionTicks: 0, LastPlayedDate: null };
+store.Set(user.Id, againFiles[1].Id, TimeSpan.FromMinutes(2).Ticks, false, heardUtc: ResumeCalculator.StartedWithoutDate);
+svc.PutBackJellyfinCopy(user, againFiles[1]);
+var undatedCopy = userData[(user.Id, againFiles[1].Id)];
+Check("start over: Jellyfin's copy put back from a finished or undated record is played at 0, and undated",
+    finishedOk && undatedCopy is { Played: false, LastPlayedDate: null } && undatedCopy.PlaybackPositionTicks == TimeSpan.FromMinutes(2).Ticks,
+    $"{finishedOk} {undatedCopy.PlaybackPositionTicks} {undatedCopy.LastPlayedDate}");
+store.Remove(user.Id, new[] { againFiles[1].Id });
+
+// The listener's "Mark unplayed" (WatchState drops the record) landing as the copy is put back: the record read before
+// it isn't written over the mark, so neither Jellyfin nor DogEar comes back to its place.
+store.Set(user.Id, againFiles[1].Id, TimeSpan.FromSeconds(40).Ticks, false, heardUtc: DateTime.UtcNow.AddMinutes(-1));
+onReadUserData = () => store.Remove(user.Id, new[] { againFiles[1].Id });
+svc.PutBackJellyfinCopy(user, againFiles[1]);
+onReadUserData = null;
+var afterMark = userData[(user.Id, againFiles[1].Id)];
+Check("start over: a Mark unplayed while Jellyfin's copy is put back isn't undone",
+    afterMark is { Played: false, PlaybackPositionTicks: 0, LastPlayedDate: null } && store.Get(user.Id, againFiles[1].Id) is null,
+    $"{afterMark.PlaybackPositionTicks} {afterMark.LastPlayedDate}");
+
+// The play before's id not known (none seen for 12 h, or DogEar restarted): the new play's Stop with an id not reported yet
+// can't be told from the play before's late one, so it is skipped, but Jellyfin's copy, maybe the listener's real place,
+// stays and is the place. In the file that started over: a seek in a transcode, stopped before the new stream's first
+// report. In another file: a chapter picked there, stopped as the file loads, which reports a Stop with no start
+// (playbackmanager.js 12.4 lines 2768-2770, 3571).
+foreach (var (label, file) in new[] { ("the file that started over", againFiles[0]), ("another file, never started", againFiles[1]) })
+{
+    ResetLateStop();
+    svc.AwaitStartOver(relisten, user, "dev1");
+    Started(againFiles[0], playId: "new-unknown-before");
+    JellyfinSaves(file, 20);
+    Raise("PlaybackStopped", StopOf(file, 20 * 60, "new-unknown-unreported"));
+    Check($"start over: a Stop that may be the new play's own, the play before's id not known, leaves Jellyfin's copy ({label})",
+        userData[(user.Id, file.Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(20).Ticks && svc.GetResume(relisten, user).IsStarted,
+        $"{userData[(user.Id, file.Id)].PlaybackPositionTicks} {svc.GetResume(relisten, user).IsStarted}");
+}
+
+// Jellyfin's database busy as its copy is put back: the report or Stop is handled to its end all the same (a report's
+// exception would fail the client's request: SessionManager.cs 12.4 line 961).
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-busy"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-busy");
+var busyThrew = "";
+foreach (var (evt, late) in new (string, object)[] { ("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-busy")), ("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-busy")) })
+{
+    var read = false;
+    onReadUserData = () => { read = true; throw new InvalidOperationException("database is locked"); };
+    try { Raise(evt, late); }
+    catch (Exception ex) { busyThrew += $"{evt}: {ex.GetBaseException().Message}; "; }
+    if (!read) { busyThrew += $"{evt}: copy not put back; "; }
+    onReadUserData = null;
+}
+Check("start over: a failed put-back of Jellyfin's copy doesn't stop the report or Stop from being handled", busyThrew.Length == 0, busyThrew);
 
 // A client that keeps one play session id for consecutive plays: the new play's Stop is its own place.
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "same-id"));
