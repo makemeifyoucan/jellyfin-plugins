@@ -20,7 +20,7 @@ public sealed class SettingsBackupStore
     /// <summary>How many of the newest automatic copies are kept.</summary>
     public const int KeepNewest = 10;
 
-    /// <summary>For how many months before this one the newest automatic copy of each month is kept.</summary>
+    /// <summary>How many months keep their last automatic copy.</summary>
     public const int KeepMonths = 12;
 
     private const string ManifestName = "settings-backup.json";
@@ -98,10 +98,10 @@ public sealed class SettingsBackupStore
     public void Delete(Entry entry) => File.Delete(entry.File);
 
     /// <summary>Deletes the automatic copies <see cref="Expired"/> names. One that can't be is tried again after the next copy.</summary>
-    public void Prune(DateTime nowUtc)
+    public void Prune()
     {
         AtomicFile.RemoveLeftovers(Folder, Prefix + "*"); // each copy has a name of its own, so no later write finds them
-        foreach (var entry in Expired(List(), nowUtc))
+        foreach (var entry in Expired(List()))
         {
             try
             {
@@ -115,14 +115,14 @@ public sealed class SettingsBackupStore
     }
 
     /// <summary>
-    /// The copies no longer kept: automatic ones, but for the newest <see cref="KeepNewest"/> and the one dated last in each
-    /// month up to <see cref="KeepMonths"/> months back. One made by hand is kept until deleted. Pure, for tests.
+    /// The copies no longer kept: automatic ones, but for the newest <see cref="KeepNewest"/>, and the one dated last in each
+    /// of the last <see cref="KeepMonths"/> months that have any. One made by hand is kept until deleted. The time now has no
+    /// part in it: a clock set back while a copy is made would have the months after it deleted. Pure, for tests.
     /// </summary>
-    public static List<Entry> Expired(IEnumerable<Entry> copies, DateTime nowUtc)
+    public static List<Entry> Expired(IEnumerable<Entry> copies)
     {
         var automatic = copies.Where(c => c.Kind != SettingsBackupManifest.Hand).OrderByDescending(c => c.Number).ToList();
-        static int Month(DateTime at) => (at.Year * 12) + at.Month;
-        var monthly = automatic.Where(c => Month(nowUtc) - Month(c.CreatedUtc) is >= 0 and <= KeepMonths).OrderByDescending(c => c.CreatedUtc).DistinctBy(c => Month(c.CreatedUtc));
+        var monthly = automatic.OrderByDescending(c => c.CreatedUtc).DistinctBy(c => (c.CreatedUtc.Year, c.CreatedUtc.Month)).Take(KeepMonths);
         return automatic.Skip(KeepNewest).Except(monthly).ToList();
     }
 

@@ -217,8 +217,9 @@ Jellyfin's own backup (Dashboard › Backups) holds no plugin's settings. So thi
   words (*Transcoding*, *Library Films*, a plugin's name), with the plugins that were updated, new or gone.
 - **Download** saves a copy as a zip, in a browser (Jellyfin's apps can't). It can hold passwords and API keys that Jellyfin or a plugin keeps in its settings:
   put it somewhere safe. **Delete…** asks first.
-- **Kept:** the last 10 automatic copies and the newest of each month for a year. Those you make stay until you delete
-  them. They are in Jellyfin's data folder (`data/ServerControlInterface/settings-backups`; the page names it), where only
+- **Kept:** the last 10 automatic copies, and the last one of each month for the 12 latest months that have any. Those
+  you make stay until you delete them. A month goes by the server's clock: a copy made while it was wrong can take the
+  place of another month's. They are in Jellyfin's data folder (`data/ServerControlInterface/settings-backups`; the page names it), where only
   the account Jellyfin runs as can read them. That is the same disk as the settings: for a copy that survives the disk,
   download one, or include that folder in the server's own backups.
 - A copy that can't be made holds nothing up: an install waits for it for 10 seconds at most, a stop for 5. The server's

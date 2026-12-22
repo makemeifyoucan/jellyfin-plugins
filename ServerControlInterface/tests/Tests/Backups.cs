@@ -192,19 +192,23 @@ static class Backups
         SettingsBackupStore.Entry At(DateTime at, string kind = "daily") => new(at.ToString("yyyy-MM-dd"), "x", at.Year * 1000 + at.DayOfYear, at, kind);
         // A copy every day for 500 days, and one by hand on the oldest of them.
         var copies = Enumerable.Range(0, 500).Select(d => At(now.AddDays(-d), d % 3 == 0 ? "stop" : "daily")).Append(At(now.AddDays(-499), "hand")).ToList();
-        var kept = copies.Except(SettingsBackupStore.Expired(copies, now)).ToList();
+        var kept = copies.Except(SettingsBackupStore.Expired(copies)).ToList();
         var expected = Enumerable.Range(0, 10).Select(d => now.AddDays(-d)) // 22 to 13 December
-            .Concat(Enumerable.Range(0, 12).Select(m => new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc).AddMonths(-m).AddDays(-1))) // the last day of November, back to December 2025's
+            .Concat(Enumerable.Range(0, 11).Select(m => new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc).AddMonths(-m).AddDays(-1))) // the last day of November, back to January's
             .Append(now.AddDays(-499)).ToList();
-        check("backup: kept are the last 10 automatic copies, the newest of each month for a year, and every one made by hand",
+        check("backup: kept are the last 10 automatic copies, the newest of each of the last 12 months, and every one made by hand",
             kept.Select(k => k.CreatedUtc).SequenceEqual(expected) && kept[^1].Kind == "hand", string.Join(" ", kept.Select(k => k.Id + k.Kind)));
-        // A board without a battery: every other copy is made before its clock is right, dated in March, or years ahead.
-        var wrong = Enumerable.Range(0, 200).Select(i => new SettingsBackupStore.Entry(i.ToString(), "x", i, i % 4 == 1 ? now.AddMonths(-9).AddMinutes(i) : i % 4 == 3 ? now.AddYears(3).AddMonths(i) : now.AddHours(i - 200), "daily")).ToList();
-        var left = wrong.Except(SettingsBackupStore.Expired(wrong, now)).Select(e => e.Id).ToList();
-        check("backup: with a clock that is wrong again and again, still the last 10 made, and one for each month of the past year",
-            string.Join(",", left) == "190,191,192,193,194,195,196,197,198,199", string.Join(",", left));
+        // A board without a battery makes copies before its clock is right: dated in March, or years ahead. The clock is wrong
+        // when they are pruned too, so the rule doesn't ask what the time is.
+        List<SettingsBackupStore.Entry> Numbered(IEnumerable<DateTime> dates) => dates.Select((d, i) => new SettingsBackupStore.Entry(i.ToString(), "x", i, d, "daily")).ToList();
+        string Left(List<SettingsBackupStore.Entry> all) => string.Join(",", all.Except(SettingsBackupStore.Expired(all)).Select(e => e.Id));
+        var months = Enumerable.Range(1, 11).Select(m => new DateTime(2026, m, 28, 0, 0, 0, DateTimeKind.Utc)).ToList();
+        var once = Left(Numbered(months.Concat(Enumerable.Range(1, 12).Select(d => now.AddDays(d - 13))).Append(new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc))));
+        check("backup: one copy made with the clock months behind costs no month its copy", once == "0,1,2,3,4,5,6,7,8,9,10,14,15,16,17,18,19,20,21,22,23", once);
+        var often = Left(Numbered(Enumerable.Range(0, 200).Select(i => i % 4 == 1 ? now.AddMonths(-9).AddMinutes(i) : i % 4 == 3 ? now.AddYears(3).AddMinutes(i) : now.AddHours(i - 200))));
+        check("backup: with a clock wrong again and again, still only the last 10 made and one for a month", often == "190,191,192,193,194,195,196,197,198,199", often);
         var few = Enumerable.Range(0, 10).Select(d => At(now.AddYears(-3).AddDays(-d))).ToList();
-        check("backup: 10 or fewer are kept however old", SettingsBackupStore.Expired(few, now).Count == 0, null);
+        check("backup: 10 or fewer are kept however old", SettingsBackupStore.Expired(few).Count == 0, null);
     }
 
     private static async Task Listed(Action<string, bool, string?> check, string root)

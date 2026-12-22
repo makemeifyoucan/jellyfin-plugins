@@ -137,7 +137,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
             cancellationToken.ThrowIfCancellationRequested();
             var made = _store.Write(manifest, files);
             _logger.LogInformation("Server Control Interface: copied the settings ({Count} files) to {File}", files.Count, made);
-            _store.Prune(manifest.CreatedUtc);
+            _store.Prune();
             return true;
         }
         finally
