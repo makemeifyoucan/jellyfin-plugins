@@ -141,7 +141,7 @@ public static class SettingsFiles
         }
     }
 
-    /// <summary>Whether a file is whole: XML or JSON to its end, by its extension; any other is as it is. Pure, for tests.</summary>
+    /// <summary>Whether a file is whole, by its extension: XML or JSON to its end, a .mblink with something in it; any other is as it is. Pure, for tests.</summary>
     public static bool IsWhole(string extension, byte[] bytes)
     {
         try
@@ -160,6 +160,11 @@ public static class SettingsFiles
                 // A file saved by an editor can start with a byte order mark, which the parser refuses.
                 var start = bytes.AsSpan().StartsWith("\uFEFF"u8) ? 3 : 0;
                 using var json = JsonDocument.Parse(bytes.AsMemory(start), Json);
+            }
+
+            else if (string.Equals(extension, ".mblink", StringComparison.OrdinalIgnoreCase))
+            {
+                return bytes.Length > 0; // the path of a library's folder, made empty and then written
             }
 
             return true;

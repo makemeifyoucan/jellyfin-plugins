@@ -43,7 +43,7 @@ static class Backups
             // An interval counts from each start of Jellyfin (12.4's IntervalTrigger.cs:51): a day of it never passes on a
             // server restarted every night.
             check("backup: the daily task has a time of day, so a restart doesn't put it off", trigger.Type == TaskTriggerInfoType.DailyTrigger && trigger.TimeOfDayTicks == TimeSpan.FromHours(4).Ticks, trigger.Type.ToString());
-            await LateCopies(check, Path.Combine(root, "late"));
+            await LateCopy(check, Path.Combine(root, "late"));
             var (install, stop, asked, lines) = await stuck;
             check("backup: a settings file on a drive that doesn't answer holds a plugin install and a stop up for their limits (10 s and 5 s; here 0.6 and 0.3), no longer",
                 (install is null or (>= 0.55 and < 5)) && (stop is null or (>= 0.25 and < 5)) && Service(root, out _) is { InstallWait.TotalSeconds: 10, StopWait.TotalSeconds: 5 }, $"install {install:0.0} s, stop {stop:0.0} s {lines}");
@@ -61,7 +61,8 @@ static class Backups
         check("backup: XML is whole to its end: not empty, not cut short; a byte order mark and a control character's reference are fine",
             Is(".xml", System12) && Is(".XML", "\uFEFF<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<A><B>&#x1B;</B></A>\n") && !Is(".xml", string.Empty) && !Is(".xml", System12[..30]) && !Is(".xml", "<A><B></A>"), null);
         check("backup: so is JSON (a task's .js too), with the comments and trailing commas a logging.json can have; any other file is as it is",
-            Is(".json", "\uFEFF{ // mine\n \"a\": [1, 2,], }") && Is(".js", "[]") && !Is(".js", "[{\"Type\":") && !Is(".json", string.Empty) && Is(".mblink", "/media/films") && Is(".collection", string.Empty), null);
+            Is(".json", "\uFEFF{ // mine\n \"a\": [1, 2,], }") && Is(".js", "[]") && !Is(".js", "[{\"Type\":") && !Is(".json", string.Empty) && Is(".collection", string.Empty), null);
+        check("backup: a library's folder with nothing in it yet is being written", Is(".mblink", "/media/films") && !Is(".mblink", string.Empty), null);
     }
 
     private static async Task WhatGoesIn(Action<string, bool, string?> check, string root)
@@ -197,6 +198,11 @@ static class Backups
             .Append(now.AddDays(-499)).ToList();
         check("backup: kept are the last 10 automatic copies, the newest of each month for a year, and every one made by hand",
             kept.Select(k => k.CreatedUtc).SequenceEqual(expected) && kept[^1].Kind == "hand", string.Join(" ", kept.Select(k => k.Id + k.Kind)));
+        // A board without a battery starts in March for one copy in December, then has the right time.
+        var numbered = new[] { (2026, 3, 5), (2026, 3, 12), (2026, 3, 20), (2026, 4, 9) }.Concat(Enumerable.Range(1, 10).Select(d => (2026, 12, d))).Append((2026, 3, 25)).Append((2026, 12, 20))
+            .Select((d, i) => new SettingsBackupStore.Entry(i.ToString(), "x", i, new DateTime(d.Item1, d.Item2, d.Item3, 0, 0, 0, DateTimeKind.Utc), "daily")).ToList();
+        var gone = string.Join(",", SettingsBackupStore.Expired(numbered, now).Select(e => e.Id));
+        check("backup: a copy dated months back by a wrong clock takes no other's place as its month's newest", gone == "5,4,1,0", gone);
         var few = Enumerable.Range(0, 10).Select(d => At(now.AddYears(-3).AddDays(-d))).ToList();
         check("backup: 10 or fewer are kept however old", SettingsBackupStore.Expired(few, now).Count == 0, null);
     }
@@ -353,27 +359,25 @@ static class Backups
             copies.Count == 3 && copies[0].Kind == "hand" && (DateTime.UtcNow - copies[0].CreatedUtc).Duration() < TimeSpan.FromMinutes(1) && copies[1].CreatedUtc > DateTime.UtcNow.AddYears(3), string.Join(" ", copies.Select(c => c.Id)));
     }
 
-    // The drive answers once the limit has passed and the install has gone on: a copy made then would hold the settings
-    // as they are after it.
-    private static async Task LateCopies(Action<string, bool, string?> check, string root)
+    // Jellyfin answers once the limit has passed and the install has gone on: a copy made then would hold the settings as
+    // they are after it. Here its plugin list is what doesn't answer, asked for once the files are read.
+    private static async Task LateCopy(Action<string, bool, string?> check, string root)
     {
-        if (OperatingSystem.IsWindows())
+        DataFolder(root);
+        using var asked = new ManualResetEventSlim();
+        using var answer = new ManualResetEventSlim();
+        var service = Service(root, out var lines, () =>
         {
-            return;
-        }
-
-        var made = await Task.WhenAll(Enumerable.Range(0, 5).Select(async i =>
-        {
-            var folder = Path.Combine(root, i.ToString());
-            await DataFolderWithPipe(folder);
-            var service = Service(folder, out _);
-            service.InstallWait = TimeSpan.FromMilliseconds(20);
-            await service.OnEvent(Installing("DogEar", "0.10.1.0"));
-            File.WriteAllText(Path.Combine(folder, "config", "stuck.xml"), "<A/>");
-            await Task.Delay(500);
-            return Store(folder).List().Count;
-        }));
-        check("backup: a copy that missed its limit isn't made afterwards", made.Sum() == 0, string.Join(",", made));
+            asked.Set();
+            answer.Wait(5000);
+            return "0.10.0.0";
+        });
+        service.InstallWait = TimeSpan.FromSeconds(1);
+        await service.OnEvent(Installing("DogEar", "0.10.1.0"));
+        var reached = asked.IsSet;
+        answer.Set();
+        await Task.Delay(500);
+        check("backup: a copy that missed its limit isn't made afterwards", reached && lines.Count == 1 && Store(root).List().Count == 0, $"{reached} {string.Join(" | ", lines)}");
     }
 
     private static async Task Endpoints(Action<string, bool, string?> check, string root)

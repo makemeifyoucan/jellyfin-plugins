@@ -122,7 +122,9 @@ public sealed class SettingsBackupStore
     {
         var automatic = copies.Where(c => c.Kind != SettingsBackupManifest.Hand).OrderByDescending(c => c.Number).ToList();
         static int Month(DateTime at) => (at.Year * 12) + at.Month;
-        var monthly = automatic.Where(c => Month(nowUtc) - Month(c.CreatedUtc) <= KeepMonths).DistinctBy(c => Month(c.CreatedUtc));
+        // The last of each stretch of copies made in one month: one a wrong clock dates in another month ends a stretch, and
+        // takes no other's place.
+        var monthly = automatic.Where((c, i) => (i == 0 || Month(automatic[i - 1].CreatedUtc) != Month(c.CreatedUtc)) && Month(nowUtc) - Month(c.CreatedUtc) <= KeepMonths);
         return automatic.Skip(KeepNewest).Except(monthly).ToList();
     }
 
