@@ -5117,6 +5117,59 @@ await processor.FillChaptersAsync(carBook, default);
 var carOwn = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
 chapters.Remove(carFile.Id);
 Directory.Delete(carDir, true);
+// Side-cars that are links or can't be read, each corrected in place with Audible's chapters on and there: a relative link
+// in a book folder that is a link itself; one beside a dead link; one another program holds as the scan comes.
+async Task<string> Corrected(string kind)
+{
+    var root = Directory.CreateTempSubdirectory("abp-sidecar-" + kind).FullName;
+    var dir = Directory.CreateDirectory(Path.Combine(root, "real", "a", "Book")).FullName;
+    var sidecar = Path.Combine(dir, "book.chapters.txt");
+    var holds = kind == "relative" ? Path.Combine(Directory.CreateDirectory(Path.Combine(root, "real", "a", "master")).FullName, "x.txt") : sidecar;
+    File.WriteAllText(holds, "00:00:00 One\n00:10:00 Two\n");
+    if (kind == "relative")
+    {
+        File.CreateSymbolicLink(sidecar, "../master/x.txt");
+        Directory.CreateSymbolicLink(Path.Combine(root, "library"), dir);
+        dir = Path.Combine(root, "library");
+    }
+    else if (kind == "beside")
+    {
+        File.CreateSymbolicLink(Path.Combine(dir, "chapters.txt"), Path.Combine(root, "gone.txt"));
+    }
+
+    var file = new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(dir, "book.m4b"), Name = "Book", RunTimeTicks = Min(60) };
+    file.SetProviderId(ProviderKeys.Audible, "B0SIDECAR1");
+    var book = new Book { Key = "sidecar-" + kind, Id = file.Id, LibraryId = libId, Representative = file, Files = new BaseItem[] { file }, Title = "Book" };
+    var by = new BookProcessor(MetaWith(new NotFoundHandler(), carAudible), overrides, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
+    string Names() => string.Join(",", chapters[file.Id].Select(c => c.Name));
+    var was = Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters;
+    Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = true;
+    await by.FillChaptersAsync(book, default);
+    var seen = Names();
+    File.WriteAllText(holds, "00:00:00 One\n00:20:00 Two, corrected\n");
+    File.SetLastWriteTimeUtc(holds, DateTime.UtcNow.AddMinutes(1));
+    if (kind == "held")
+    {
+        using (new FileStream(holds, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await by.FillChaptersAsync(book, default);
+            seen += " | " + Names();
+        }
+    }
+
+    await by.FillChaptersAsync(book, default);
+    seen += " | " + Names();
+    Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = was;
+    chapters.Remove(file.Id);
+    Directory.Delete(root, true);
+    return seen;
+}
+
+var (carRelative, carBeside, carHeld) = (await Corrected("relative"), await Corrected("beside"), await Corrected("held"));
+Check("side-car: a relative link in a linked book folder, corrected in place, is read again", carRelative == "One,Two | One,Two, corrected", carRelative);
+Check("side-car: one corrected in place beside a dead link is read again", carBeside == "One,Two | One,Two, corrected", carBeside);
+Check("side-car: one corrected and held by another program keeps its chapters meanwhile, and is read once let go", carHeld == "One,Two | One,Two | One,Two, corrected", carHeld);
+
 // A file with no side-car: looked at by an earlier version, it isn't looked at again after an update (each would ask
 // Audible once more), nor when a text file DogEar wouldn't read for it is saved in its folder.
 var bareDir = Directory.CreateTempSubdirectory("abp-bare").FullName;

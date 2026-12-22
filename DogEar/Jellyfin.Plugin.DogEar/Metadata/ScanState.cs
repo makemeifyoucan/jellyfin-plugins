@@ -19,6 +19,9 @@ public sealed class ScanState : IDisposable
 {
     public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromDays(7);
 
+    /// <summary>The part of a chapter stamp (its parts are separated by ':') that can't be told now.</summary>
+    public const string Unknown = "?";
+
     private readonly object _lock = new();
     private readonly Storage.BatchedSave _save;
     private Data _data;
@@ -60,16 +63,21 @@ public sealed class ScanState : IDisposable
     }
 
     /// <summary>
-    /// True when the file was already checked for chapters in this state (same stamp). With <paramref name="anySidecars"/>
-    /// the stamp has no side-cars' times (they follow it, each after a ':'), and one with any is the same.
+    /// True when the file was already checked for chapters in this state: the same stamp, an <see cref="Unknown"/> part of
+    /// <paramref name="stamp"/> taken for what it was then.
     /// </summary>
-    public bool ChaptersChecked(Guid fileId, string stamp, bool anySidecars = false)
+    public bool ChaptersChecked(Guid fileId, string stamp)
     {
         lock (_lock)
         {
-            return _data.Chapters.TryGetValue(fileId, out var s)
-                && (s == stamp || (anySidecars && s.StartsWith(stamp + ":", StringComparison.Ordinal)));
+            return _data.Chapters.TryGetValue(fileId, out var s) && (s == stamp || SameButUnknown(s, stamp));
         }
+    }
+
+    private static bool SameButUnknown(string checkedStamp, string stamp)
+    {
+        var (then, now) = (checkedStamp.Split(':'), stamp.Split(':'));
+        return then.Length == now.Length && then.Zip(now).All(p => p.Second == Unknown || p.First == p.Second);
     }
 
     public void MarkChaptersChecked(Guid fileId, string stamp)
