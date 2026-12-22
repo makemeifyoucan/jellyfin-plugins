@@ -93,18 +93,19 @@ public sealed partial class M4bCombiner
         }
 
         var probes = found.Select(p => p!).ToList(); // CannotRead refused any null
-        int? decodeRate = null;
+        MeasuredFiles? measured = null;
         if (oneFile && probes.Select(JoinKind).Distinct(StringComparer.Ordinal).Count() > 1)
         {
             NeedsEncoder(format);
             status.Message = "Measuring the files";
             // The most any file has, but no more than 48 kHz: one 96 kHz file would have the whole book encoded at it, taking
             // over twice as long for nothing at these bitrates.
-            decodeRate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
-            probes = await MeasureAsync(book, probes, decodeRate.Value, ChannelsOf(probes), ct).ConfigureAwait(false);
+            var rate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
+            probes = await MeasureAsync(book, probes, rate, ChannelsOf(probes), ct).ConfigureAwait(false);
+            measured = new MeasuredFiles(rate, probes);
         }
 
-        var outputs = Plan(book, oneFile, format, probes, decodeRate);
+        var outputs = Plan(book, oneFile, format, probes, measured);
         if (outputs.Count == 0)
         {
             throw new InvalidOperationException(AlreadyIn(book, format));
@@ -154,9 +155,6 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // How far off the length files state may be, in seconds: a little for each, so more for a long book.
-    private static double StatedSlack(double seconds) => Math.Max(3, seconds * 0.005);
-
     // Each new file read back: its length and chapters as planned, or the job fails before anything moves.
     private async Task VerifyAsync(List<Output> outputs, CancellationToken ct)
     {
@@ -164,7 +162,8 @@ public sealed partial class M4bCombiner
         for (var n = 0; n < outputs.Count; n++)
         {
             var (o, check) = (outputs[n], checks[n]);
-            var slack = o.DecodeRate is null ? StatedSlack(o.Seconds) : 3; // measured files (MeasureAsync) give the length itself
+            // The lengths files state are each a little off, so more is let by for a long book.
+            var slack = o.Measured is null ? Math.Max(3, o.Seconds * 0.005) : MeasuredSlack;
             if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > slack || check.ChapterCount != o.Chapters.Count)
             {
                 var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
@@ -196,7 +195,7 @@ public sealed partial class M4bCombiner
         job.Migration = Guid.NewGuid();
         job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
         NoteJob(job);
-        RecordMigration(book, newPaths, job.Migration);
+        RecordMigration(book, newPaths, job.Migration, outputs[0].Measured is { } files ? files.StartOf : book.StartOf);
         var moved = new List<(string From, string To)>();
         var placed = new List<string>();
         try
@@ -227,8 +226,8 @@ public sealed partial class M4bCombiner
 
     // What the job writes: one file of every source (combining), or one of each source not yet in the format, which
     // keeps the book's files (converting). Names are chosen here, so each partial file sits beside its new file.
-    // decodeRate: the sample rate to decode each file at on its own, for files in different formats made into one.
-    private List<Output> Plan(Book book, bool oneFile, AudioFormat format, IReadOnlyList<ProbeInfo> probes, int? decodeRate)
+    // measured: the files to decode each on its own, for different formats made into one.
+    private List<Output> Plan(Book book, bool oneFile, AudioFormat format, IReadOnlyList<ProbeInfo> probes, MeasuredFiles? measured)
     {
         var chapters = _books.GetChapters(book, out _);
         // The sources too: on a file system that ignores case, "Book.M4B" is where "Book.m4b" would go.
@@ -270,7 +269,7 @@ public sealed partial class M4bCombiner
         {
             var first = probes[inputs[0]];
             // Files that needn't be decoded on their own are of one JoinKind, in which only mp3s can differ in these two.
-            var copy = decodeRate is null && first.Codec == format.Codec && inputs.All(i => probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
+            var copy = measured is null && first.Codec == format.Codec && inputs.All(i => probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
             var channels = ChannelsOf(inputs.Select(i => probes[i]));
             return new Output(
                 inputs,
@@ -282,7 +281,7 @@ public sealed partial class M4bCombiner
                 format.Kbps(inputs.Max(i => probes[i].BitRate), channels),
                 channels,
                 inputs.Sum(i => probes[i].DurationSeconds),
-                decodeRate);
+                measured);
         }
     }
 
@@ -393,10 +392,10 @@ public sealed partial class M4bCombiner
 
         var args = new List<string> { "-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats" };
         Func<Stream, CancellationToken, Task>? feed = null;
-        if (o.DecodeRate is { } rate)
+        if (o.Measured is { } files)
         {
-            args.AddRange(RawArgs(rate, o.Channels).Append("-i").Append("pipe:0"));
-            feed = (to, token) => DecodeAllAsync(book, o, rate, to, token);
+            args.AddRange(RawArgs(files.Rate, o.Channels).Append("-i").Append("pipe:0"));
+            feed = (to, token) => DecodeAllAsync(book, files, o.Channels, to, token);
         }
         else
         {
@@ -597,5 +596,5 @@ public sealed partial class M4bCombiner
         int Kbps,
         int Channels,
         double Seconds,
-        int? DecodeRate);
+        MeasuredFiles? Measured);
 }

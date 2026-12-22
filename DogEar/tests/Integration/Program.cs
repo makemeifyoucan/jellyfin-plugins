@@ -2023,7 +2023,7 @@ foreach (var (kind, format, expect, files) in new (string, AudioFormat, string, 
 {
     ("an AAC file then an mp3", AudioFormat.Aac, "aac 44100 1", new[] { (".m4a", aac), (".mp3", mp3Tone) }),
     ("AAC files of two profiles", AudioFormat.Aac, "aac 44100 1", new[] { (".m4a", aac), (".m4a", aac.Concat(new[] { "-profile:a", "aac_main" }).ToArray()) }),
-    ("AAC files of two sample rates and channel counts, the lower first", AudioFormat.Aac, "aac 44100 2", new[] { (".m4a", aac.Concat(new[] { "-ar", "22050" }).ToArray()), (".m4a", aac.Concat(new[] { "-ac", "2" }).ToArray()) }),
+    ("AAC files of two sample rates and channel counts, the lower first", AudioFormat.Aac, "aac 44100 2", new[] { (".m4a", aac.Concat(new[] { "-ar", "22050" }).ToArray()), (".m4a", aac.Concat(new[] { "-af", "pan=stereo|c0=c0|c1=c0" }).ToArray()) }),
     ("an AAC file in an m4a, then one with no container (.aac)", AudioFormat.Aac, "aac 44100 1", new[] { (".m4a", aac), (".aac", aac) }),
     ("an AAC file with no container (.aac), then one in an m4a", AudioFormat.Aac, "aac 44100 1", new[] { (".aac", aac), (".m4a", aac) }),
     ("FLAC files of two bit depths", AudioFormat.Aac, "aac 44100 1", new[] { (".flac", new[] { "-c:a", "flac", "-sample_fmt", "s16" }), (".flac", flac24) }),
@@ -2045,7 +2045,7 @@ foreach (var (kind, format, expect, files) in new (string, AudioFormat, string, 
     var starts = mixProbe.TryGetProperty("chapters", out var mixChapters) ? mixChapters.EnumerateArray().Select(c => double.Parse(c.GetProperty("start_time").GetString()!, CultureInfo.InvariantCulture)).ToList() : new();
     var tones = await Tones(mixOut, files.Length);
     Check($"combine: {kind}: each file whole, as loud as it was, from where its chapter starts",
-        starts.Count == files.Length && tones.Select((t, i) => Math.Abs(t.Start - starts[i]) < 0.06 && Math.Abs(t.Length - 3) < 0.12 && t.Level is > 0.08 and < 0.17).All(ok => ok) && Math.Abs(Seconds(mixProbe) - (3 * files.Length)) < 0.2,
+        starts.Count == files.Length && tones.Select((t, i) => Math.Abs(t.Start - starts[i]) < 0.06 && Math.Abs(t.Length - 3) < 0.12 && t.Level is > 0.11 and < 0.14).All(ok => ok) && Math.Abs(Seconds(mixProbe) - (3 * files.Length)) < 0.2,
         string.Join(" ", starts.Select(x => x.ToString("0.00", CultureInfo.InvariantCulture))) + " | " + string.Join(" ", tones) + " | " + Seconds(mixProbe));
 }
 
@@ -2060,6 +2060,42 @@ bool Untouched(Book b, string[] files) => Directory.EnumerateFileSystemEntries(b
     var trimStatus = await Done(trimBook.Id);
     Check("combine: mixed, a file cut short: stopped, the file named", trimRefused is null && trimStatus.State == "failed" && trimStatus.Message!.StartsWith("02 Two.mp3 plays only 7 of its 20 seconds", StringComparison.Ordinal), trimRefused + trimStatus.Message);
     Check("combine: mixed, a file cut short: nothing changed, nothing left", Untouched(trimBook, trimFiles), string.Join(" ", Directory.EnumerateFileSystemEntries(trimBook.FolderPath!)));
+}
+
+// A file that doesn't state its length: ffprobe guesses it, and the bit rate, from its start (a .aac file of 30 s that opens
+// quiet is 480 s at 4 kbps to it, one that opens loud 3 s). It isn't damaged, the new file is as good as it was, and
+// everyone's place and bookmarks, kept by the guess until now, go to the same moment of the new file.
+foreach (var (kind, opening, rest, stated) in new[] { ("long", 0, 1, 400), ("short", 1, 0, 4) })
+{
+    var (guessBook, guessFiles) = await MixedBook("Mixed guessed " + kind, new[] { (".aac", aac), (".m4a", new[] { "-c:a", "aac", "-b:a", "32k" }) }, 30);
+    await Make(guessFiles[0], $"anoisesrc=duration=30:sample_rate=44100,volume='if(lt(t,2),{opening},{rest})':eval=frame", "-c:a", "aac", "-b:a", "64k");
+    var guess = await FfTools.ProbeAsync("ffprobe", guessFiles[0], default);
+    guessBook.Files[0].RunTimeTicks = TimeSpan.FromSeconds(guess!.DurationSeconds).Ticks;
+    store.Set(user.Id, guessBook.Files[1].Id, TimeSpan.FromSeconds(10).Ticks, false);
+    store.AddBookmark(user.Id, guessBook.Id, 1, TimeSpan.FromSeconds(5).Ticks, "guessed");
+    var guessRefused = await combiner.StartAsync(guessBook, true, AudioFormat.Aac, default);
+    var guessStatus = await Done(guessBook.Id);
+    var guessOut = Path.Combine(guessBook.FolderPath!, guessBook.Title + ".m4b");
+    var guessMade = File.Exists(guessOut) ? await FfTools.ProbeAsync("ffprobe", guessOut, default) : null;
+    Check($"combine: mixed, a file whose length ffprobe guesses {kind}: combined in full, at its own bit rate",
+        (kind == "long" ? guess.DurationSeconds > stated : guess.DurationSeconds < stated) && guessRefused is null && guessStatus.State == "done" && guessMade is not null && Math.Abs(guessMade.DurationSeconds - 60) < 0.2 && (kind == "short" || guessMade.BitRate > 40_000),
+        $"{guess.DurationSeconds} {guessRefused} {guessStatus.State} {guessStatus.Message} {guessMade}");
+    var guessItem = FileItem(guessOut, 60);
+    var guessNew = new Book { Key = guessBook.Key, Id = guessItem.Id, LibraryId = libId, Representative = guessItem, Files = new[] { guessItem }, Title = guessBook.Title, FolderTitle = guessBook.Title, FolderPath = guessBook.FolderPath, DateAdded = DateTime.UtcNow };
+    var guessMoved = guessStatus.State == "done" ? await combiner.ApplyPendingAsync(new[] { guessNew }) : 0;
+    var (guessPlace, guessMark) = (store.Get(user.Id, guessItem.Id)?.P / 1e7, store.GetBookmarks(user.Id, guessItem.Id).FirstOrDefault()?.PositionTicks / 1e7);
+    Check($"combine: mixed, a file whose length ffprobe guesses {kind}: the place and the bookmark at the same moment", guessMoved == 1 && Math.Abs(guessPlace - 40 ?? 9) < 0.1 && Math.Abs(guessMark - 35 ?? 9) < 0.1, $"{guessMoved} {guessPlace} {guessMark}");
+}
+
+// 14 s missing from the middle of a file of an hour: too much to leave out unsaid (0.5% of an hour, 18 s, was let by).
+{
+    var (holeBook, holeFiles) = await MixedBook("Mixed with a hole", new[] { (".m4a", new[] { "-ar", "8000", "-c:a", "aac", "-b:a", "16k" }), (".mp3", mp3Tone) }, 3600);
+    var holed = File.ReadAllBytes(holeFiles[0]);
+    Array.Clear(holed, holed.Length / 3, holed.Length / 250);
+    File.WriteAllBytes(holeFiles[0], holed);
+    var holeRefused = await combiner.StartAsync(holeBook, true, AudioFormat.Aac, default);
+    var holeStatus = await Done(holeBook.Id);
+    Check("combine: mixed, a hole of some seconds in a long file: stopped, the file named, nothing changed", holeRefused is null && holeStatus.State == "failed" && holeStatus.Message!.StartsWith("01 One.m4a plays only ", StringComparison.Ordinal) && Untouched(holeBook, holeFiles), holeRefused + holeStatus.Message);
 }
 
 // The encoder fails part way, or the server stops: no partial file, no ffmpeg left running, and the encoder's own reason.
@@ -2605,12 +2641,13 @@ async Task<(Book Book, string[] Files)> MixedBook(string title, (string Ext, str
     return (new Book { Key = dir, Id = rep.Id, LibraryId = libId, Representative = rep, Files = items, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = items.Select(_ => (FileKey?)null).ToList() }, paths);
 }
 
-// Where each of MixedBook's tones is in a file: its start, its length and its level (0.125 as made), in steps of 20 ms.
+// Where each of MixedBook's tones is in a file's first channel: its start, its length and its level (0.125 as made), in
+// steps of 20 ms.
 async Task<List<(double Start, double Length, double Level)>> Tones(string file, int count)
 {
     const int Rate = 16000, Step = 320;
     using var raw = new MemoryStream();
-    await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-i", file, "-map", "0:a:0", "-ac", "1", "-ar", $"{Rate}", "-f", "f32le", "pipe:1" }, null, default, read: (from, token) => from.CopyToAsync(raw, token));
+    await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-i", file, "-map", "0:a:0", "-af", "pan=mono|c0=c0", "-ar", $"{Rate}", "-f", "f32le", "pipe:1" }, null, default, read: (from, token) => from.CopyToAsync(raw, token));
     var sound = MemoryMarshal.Cast<byte, float>(raw.ToArray()).ToArray();
     var levels = Enumerable.Range(0, count).Select(i => new List<double>()).ToList();
     for (var at = 0; at + Step <= sound.Length; at += Step)

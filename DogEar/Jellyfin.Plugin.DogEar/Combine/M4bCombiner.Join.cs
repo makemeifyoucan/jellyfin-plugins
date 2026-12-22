@@ -21,6 +21,9 @@ public sealed partial class M4bCombiner
     private const string RawFormat = "f32le";
     private const int RawSampleBytes = 4;
 
+    // How far off a length may be, in seconds, once the files are measured: a file's as it states it, and the new file's.
+    private const double MeasuredSlack = 3;
+
     // What a file must share with the others for ffmpeg to join them itself. Its concat demuxer decodes every file with the
     // first one's decoder and header (libavformat concatdec.c, copy_stream_props): files that differ in what that header
     // holds would lose audio or play garbled, at their full length. A .aac file has no such header, so beside an .m4a the
@@ -29,33 +32,48 @@ public sealed partial class M4bCombiner
         ? p.Codec // each frame carries its own header
         : string.Join('|', p.Codec, p.Profile, p.SampleRate, p.Channels, p.Bits, p.Codebooks, p.HasHeader);
 
-    /// <summary>The probes with each file's length as it decodes, not as it says: an mp3's is a little off, or a guess.</summary>
+    /// <summary>
+    /// The probes with each file's length as it decodes, not as it says: an mp3's is a little off, and one ffprobe guessed
+    /// can be anything. A guess tells nothing about damage, and its bit rate is worked out again from the real length.
+    /// </summary>
     private async Task<List<ProbeInfo>> MeasureAsync(Book book, IReadOnlyList<ProbeInfo> probes, int rate, int channels, CancellationToken ct)
     {
         var measured = await EachAsync(book.Files.Zip(probes).ToList(), async (file, token) =>
         {
-            var (path, stated) = (file.First.Path, file.Second.DurationSeconds);
-            var seconds = await DecodeAsync(path, rate, channels, Stream.Null, token).ConfigureAwait(false);
-            return stated - seconds <= StatedSlack(stated)
-                ? file.Second with { DurationSeconds = seconds }
+            var (path, probe, stated) = (file.First.Path, file.Second, file.Second.DurationSeconds);
+            var seconds = await DecodeAsync(path, probe.Channels, rate, channels, Stream.Null, token).ConfigureAwait(false);
+            if (probe.Guessed)
+            {
+                return probe with { DurationSeconds = seconds, BitRate = seconds > 0 ? (long)(new FileInfo(path).Length * 8 / seconds) : 0 };
+            }
+
+            return stated - seconds <= MeasuredSlack
+                ? probe with { DurationSeconds = seconds }
                 : throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {seconds:0} of its {stated:0} seconds: it may be cut short or damaged. Nothing was changed.");
         }, ct).ConfigureAwait(false);
         return measured.ToList();
     }
 
-    /// <summary>The new file's sources, decoded one after the other into the encoder's input.</summary>
-    private async Task DecodeAllAsync(Book book, Output o, int rate, Stream to, CancellationToken ct)
+    /// <summary>The book's files, decoded one after the other into the encoder's input.</summary>
+    private async Task DecodeAllAsync(Book book, MeasuredFiles files, int channels, Stream to, CancellationToken ct)
     {
-        foreach (var i in o.Inputs)
+        foreach (var (file, probe) in book.Files.Zip(files.Probes))
         {
-            await DecodeAsync(book.Files[i].Path, rate, o.Channels, to, ct).ConfigureAwait(false);
+            await DecodeAsync(file.Path, probe.Channels, files.Rate, channels, to, ct).ConfigureAwait(false);
         }
     }
 
     /// <summary>Decodes one file into <paramref name="to"/> as raw audio, and returns its length in seconds.</summary>
-    private async Task<double> DecodeAsync(string file, int rate, int channels, Stream to, CancellationToken ct)
+    private async Task<double> DecodeAsync(string file, int fileChannels, int rate, int channels, Stream to, CancellationToken ct)
     {
         var args = new List<string> { "-hide_banner", "-nostdin", "-v", "error", "-i", file, "-map", "0:a:0" };
+        if (fileChannels == 1 && channels == 2)
+        {
+            // One voice on both sides as loud as it was: "-ac 2" alone makes it 3 dB quieter than the stereo files beside
+            // it (libswresample rematrix.c, M_SQRT1_2).
+            args.AddRange(new[] { "-af", "pan=stereo|c0=c0|c1=c0" });
+        }
+
         args.AddRange(RawArgs(rate, channels));
         args.Add("pipe:1");
         var bytes = 0L;
@@ -80,4 +98,11 @@ public sealed partial class M4bCombiner
     {
         "-f", RawFormat, "-ar", rate.ToString(CultureInfo.InvariantCulture), "-ac", channels.ToString(CultureInfo.InvariantCulture)
     };
+
+    /// <summary>A book's files to decode each on its own: the raw audio's sample rate, and their probes (MeasureAsync's).</summary>
+    private sealed record MeasuredFiles(int Rate, IReadOnlyList<ProbeInfo> Probes)
+    {
+        /// <summary>Where a file starts in the new file.</summary>
+        public long StartOf(int index) => TimeSpan.FromSeconds(Probes.Take(index).Sum(p => p.DurationSeconds)).Ticks;
+    }
 }
