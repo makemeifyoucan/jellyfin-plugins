@@ -11,7 +11,7 @@ const path = require('path');
 const { JSDOM } = require('jsdom');
 const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('../../../tools/fake-jellyfin');
 const { checks } = require('../../../tools/checks');
-const { ownPlayers, leftEmpty } = require('./own-players');
+const { ownPlayers, leftEmpty, playsSong } = require('./own-players');
 
 const TICKS = 10000000;
 const MIN = 60 * TICKS;
@@ -7794,7 +7794,7 @@ run(async () => {
         await t.pm[opts.how || 'queue']({ items: (opts.add || [SONG]).map(t.itemFor) });
         return t;
     };
-    const songPlays = t => t.own.plays.join() === SONG && !t.own.fading;
+    const songPlays = t => playsSong(t, SONG) && t.own.plays.join() === SONG; // and nothing else has
     const atEnd = t => Object.assign(outcome(t), { song: t.own && t.own.plays, item: t.hub.item() && t.hub.item().Id, at: stoppedAt(t.pm) / TICKS, upNext: !!upNextShown(t.doc) });
     {
         const t = await queuedDuring();
@@ -8062,7 +8062,7 @@ run(async () => {
         await waitFor(() => finished(t.calls) !== 0 || nextStarted(t.calls) > 0, 6000);
         await wait(300);
         check('...then that start held past the wait (8 s), no Stop' + (back ? ', the clock set back an hour meanwhile' : '') + ': only then the book finished (once), and the next book of the series starts',
-            early && finished(t.calls) === 1 && nextStarted(t.calls) === 1 && !songPlays(t), Object.assign({ early }, queueNow(t)));
+            early && finished(t.calls) === 1 && nextStarted(t.calls) === 1 && !t.own.plays.length, Object.assign({ early }, queueNow(t)));
         release();
         await wait(300);
         t.w.close();
@@ -8089,7 +8089,7 @@ run(async () => {
         await waitFor(() => playingItem(t) === ids[0] || finished(t.calls) !== 0 || songPlays(t));
         await wait(300);
         check('...then another chapter picked before that start lands: chapter 0 plays, the book not finished, no song, no next book, the song still queued after the book',
-            playingItem(t) === ids[0] && finished(t.calls) === 0 && !songPlays(t) && !nextStarted(t.calls) && queueIds(t) === [...ids, SONG].join(), queueNow(t));
+            playingItem(t) === ids[0] && finished(t.calls) === 0 && !t.own.plays.length && !nextStarted(t.calls) && queueIds(t) === [...ids, SONG].join(), queueNow(t));
         t.w.close();
     }
     {
@@ -11214,7 +11214,7 @@ run(async () => {
         // on its way, the song kept in Jellyfin's queue (no play replaced it).
         const t = await creditsBeforeAnswer('never');
         await wait(15000);
-        const early = finished(t.calls) === 0 && !nextStarted(t.calls) && !songPlays(t);
+        const early = finished(t.calls) === 0 && !nextStarted(t.calls) && !t.own.plays.length;
         await waitFor(() => songPlays(t) || nextStarted(t.calls) > 0, 8000);
         await wait(300);
         check('...the answer never coming: nothing for 15 s, then the book finished (once) and the song, no next book', early && songOnly(t), Object.assign({ early }, queueNow(t)));

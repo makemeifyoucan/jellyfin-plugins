@@ -11,7 +11,7 @@ const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
 const { installFakeMedia, makePlaybackManager, makeDeps, makeEvents, eventsOf } = require('../../../tools/fake-jellyfin');
 const { checks } = require('../../../tools/checks');
-const { ownPlayers, leftEmpty } = require('./own-players');
+const { ownPlayers, leftEmpty, playsSong } = require('./own-players');
 
 // DOGEAR_WEB=<folder>: the scripts of another version, to see a new test fail on the code before its fix.
 const SRC = fs.readFileSync(path.join(process.env.DOGEAR_WEB || path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web'), 'player.js'), 'utf8');
@@ -3273,7 +3273,7 @@ run(async () => {
         await turns();
         await t.pm.play({ items: [S, B] });
         await turns();
-        const songOn = t.pm.getCurrentPlayer() === t.own.audio && t.own.plays.join() === 's1' && t.hub.item() === null;
+        const songOn = playsSong(t, 's1') && t.hub.item() === null;
         t.own.end();
         if (when !== 'before nextTrack') {
             await turns();
@@ -4614,7 +4614,7 @@ run(async () => {
         t.pm.playPause();
         const pausedOld = el.paused === true;
         await turns();
-        const songOn = t.pm.getCurrentPlayer() === t.own.audio && t.own.plays.join() === 's1', forgotten = t.player.paused() === false;
+        const songOn = playsSong(t, 's1'), forgotten = t.player.paused() === false;
         t.own.end();
         await turns();
         check('Jellyfin\'s Pause after Next, its item a song in Jellyfin\'s own player: forgotten as the song starts, the book\'s file after it plays', pausedOld
@@ -5180,8 +5180,8 @@ run(async () => {
         const shown = t.hub.item() === null && t.own.plays.length === 0 && t.player.paused() === true;
         g.release();
         await turns();
-        check('a paused file, then Next to a song in Jellyfin\'s own player: paused while the song loads, not once it plays', shown && t.own.plays.join() === 's1'
-            && t.pm.getCurrentPlayer() === t.own.audio && t.player.paused() === false, { shown, song: t.own.plays, after: t.player.paused() });
+        check('a paused file, then Next to a song in Jellyfin\'s own player: paused while the song loads, not once it plays', shown && playsSong(t, 's1')
+            && t.player.paused() === false, { shown, song: t.own.plays, after: t.player.paused() });
         done(t, 'paused, then Next to a song');
     }
 
@@ -5294,7 +5294,7 @@ run(async () => {
         const events = ownEvents(t);
         await t.pm.play({ items: [song('s1')] });
         await turns();
-        const songOn = who(t) === 'jellyfin' && !!t.pm.currentItem(t.own.audio);
+        const songOn = playsSong(t, 's1');
         how === 'pause()' ? t.pm.pause() : t.pm.playPause();
         await turns();
         check(`a book loads from idle, a song plays meanwhile: the book's load has ended, and ${how} pauses the song`,
@@ -5434,7 +5434,7 @@ run(async () => {
             const events = ownEvents(t);
             await t.pm.play({ items: [song('s1')] });
             await turns();
-            const songOn = who(t) === 'jellyfin' && !!t.pm.currentItem(t.own.audio);
+            const songOn = playsSong(t, 's1');
             moveBy === 'nextTrack' ? t.pm.nextTrack() : t.pm.play({ items: [song('s2')] });
             // not awaited: another song's change stops the player during this Stop's fade, whose promise then never settles
             named ? t.pm.stop(t.own.audio) : t.pm.stop();

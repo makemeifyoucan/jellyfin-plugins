@@ -10,7 +10,9 @@ const { makeHtmlAudioPlayer, makeHtmlVideoPlayer } = require('../../../tools/fak
 // end(): the song plays to its end.
 function ownPlayers(window, deps, media) {
     const audio = makeHtmlAudioPlayer(window, deps), video = makeHtmlVideoPlayer(window, deps);
-    const own = { audio, video, plays: [], pauses: 0, fading: false,
+    let stopFades = false; // whether the last stop fades: the player's _isFadingOut stays true once a stop cut a fade short
+    const own = { audio, video, plays: [], pauses: 0,
+        get fading() { return stopFades && audio._isFadingOut; },
         end: () => media.finish(window.document.querySelector('.mediaPlayerAudio')) };
     const wrap = (player, name, before) => {
         const f = player[name];
@@ -21,24 +23,14 @@ function ownPlayers(window, deps, media) {
     };
     [audio, video].forEach(player => wrap(player, 'play', streamInfo => own.plays.push(streamInfo.item.Id)));
     wrap(audio, 'pause', () => { own.pauses++; });
-    // A stop cuts a fade short, whose promise then never settles; one with no fade is over at once.
-    const stop = audio.stop;
-    let stops = 0;
-    audio.stop = function (destroyPlayer) {
-        const n = ++stops;
-        own.fading = !!(destroyPlayer && audio.currentSrc());
-        const stopped = stop.apply(this, arguments);
-        stopped.then(() => {
-            if (n === stops) {
-                own.fading = false;
-            }
-        });
-        return stopped;
-    };
+    wrap(audio, 'stop', destroyPlayer => { stopFades = !!(destroyPlayer && audio.currentSrc()); });
     return own;
 }
 
 // One of them (the audio player by default) left current with nothing loaded, as after a song that gave way to a book.
 const leftEmpty = (t, player = t.own.audio) => t.pm.getCurrentPlayer() === player && !t.pm.currentItem(player);
 
-module.exports = { ownPlayers, leftEmpty };
+// The audio player has the song with this id, no stop fading it out.
+const playsSong = (t, id) => t.pm.getCurrentPlayer() === t.own.audio && (t.pm.currentItem(t.own.audio) || {}).Id === id && !t.own.fading;
+
+module.exports = { ownPlayers, leftEmpty, playsSong };
