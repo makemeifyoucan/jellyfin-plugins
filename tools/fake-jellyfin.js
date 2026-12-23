@@ -806,7 +806,7 @@ function getMediaError(e) {
 function makePlaybackManager(window, player, options) {
     options = options || {};
     const Events = eventsOf(window);
-    const base = 'http://srv/';
+    const base = 'http://srv/', serverUrl = path => base + path.replace(/^\//, '');
     // A server round trip, on a timer of options.delay; a named one waits instead while its gate is held (Gates, below).
     // fails: a failed step is modelled (pm.release(name, error)), where 12.4 handles the failure
     const gates = {};
@@ -993,9 +993,11 @@ function makePlaybackManager(window, player, options) {
     // Without a list of players a value is one name (a container of several is none the profile takes).
     const profileTakes = listed ? takesAny : (wanted, value) => !wanted || names(wanted).includes(value);
     const directPlays = (profile, type) => ((profile && profile.DirectPlayProfiles) || []).filter(d => d.Type === type);
-    function directPlayable(profile, type, container, codec, videoCodec) {
+    // By its container and its streams' codecs. As the server's, a file without an audio stream has no audio codec to
+    // check, and one without a video stream is none that a list of video codecs takes (SB 1356-1375).
+    function directPlayable(profile, type, container, { audio, video }) {
         return directPlays(profile, type).find(d => profileTakes(d.Container, container)
-            && (codec === null || profileTakes(d.AudioCodec, codec)) && (type !== 'Video' || profileTakes(d.VideoCodec, videoCodec)));
+            && (!audio || profileTakes(d.AudioCodec, audio.Codec)) && (type !== 'Video' || profileTakes(d.VideoCodec, video && video.Codec)));
     }
     function transcodingProfile(profile, type) {
         const mine = ((profile && profile.TranscodingProfiles) || []).filter(t => t.Type === type);
@@ -1003,9 +1005,6 @@ function makePlaybackManager(window, player, options) {
             ? { Container: 'ts', VideoCodec: 'h264', AudioCodec: 'aac', Protocol: 'hls' }
             : { Container: 'mp3', AudioCodec: 'mp3', Protocol: 'http' });
     }
-    // A stream's codec, else the item's; null for a film whose own streams have none of the kind: no audio
-    // codec is one no profile refuses, no video codec one that a list of them refuses (SB 1356-1375).
-    const codecOf = (stream, itemCodec) => (stream ? (stream.Codec || itemCodec).toLowerCase() : null);
     function playbackInfo(item, profile, q) {
         const video = item.MediaType === 'Video', type = video ? 'Video' : 'Audio';
         const id = item.Id;
@@ -1019,7 +1018,7 @@ function makePlaybackManager(window, player, options) {
         answer = typeof answer === 'string' ? { method: answer } : (answer || {});
         const canTranscode = item.SupportsTranscoding !== false;
         // the profile that direct-plays it, unless something bars every direct play
-        const plays = picked.barred ? null : directPlayable(profile, type, container, codecOf(picked.audio, codec), codecOf(picked.video, videoCodec));
+        const plays = picked.barred ? null : directPlayable(profile, type, container, picked);
         let method = answer.method || q.method || (plays ? 'DirectPlay' : 'Transcode');
         if (q.enableDirectPlay === false && canTranscode) {
             method = 'Transcode';
@@ -1067,9 +1066,11 @@ function makePlaybackManager(window, player, options) {
     // With a list, the tracks the server picks (12.4's server; SB: MediaBrowser.Model/Dlna/StreamBuilder.cs, MS:
     // MediaBrowser.Model/Dto/MediaSourceInfo.cs), from the item's own streams (MediaStreams; made when it has none) and
     // defaults:
-    // - streams; video, the first (MS 132-144); audio, the stream (MS 175-207: the index asked for, else the default one, else the first); subtitleIndex,
-    //   and subtitle, its stream if there is one. A track asked for counts only when the media source is named too
-    //   (MediaInfoHelper.cs 215-220);
+    // - streams;
+    // - video, the first video stream (MS 132-144);
+    // - audio, the stream of the index asked for, else the default one, else the first (MS 175-207);
+    // - subtitleIndex, and subtitle, its stream if there is one. A track asked for counts only when the media source is
+    //   named too (MediaInfoHelper.cs 215-220);
     // - barred: no direct play, whatever the profile's containers and codecs. For a bitrate over the quality asked for (an
     //   item without a Bitrate counts as 40 Mbps, a remote one is never over); for subtitles to burn in (DeliveryMethod
     //   'Encode', which the item's stream says itself here: SB 1321-1332); for a second audio track (MS 244-261) where the
@@ -1125,10 +1126,10 @@ function makePlaybackManager(window, player, options) {
     const VIDEO_MIME = { mkv: 'video/x-matroska', m4v: 'video/mp4', mov: 'video/quicktime', mpg: 'video/mpeg', flv: 'video/x-flv' };
     const mimeOf = (item, container) => (item.MediaType === 'Video'
         ? VIDEO_MIME[(container || '').toLowerCase()] || 'video/' + (container || '').toLowerCase() : 'audio/' + (container || ''));
-    // getTextTracks (2954-2985), with a list: the subtitles beside the stream, at the address the item's stream gives
+    // getTextTracks (2954-2985): the subtitles beside the stream, at the address the item's stream gives
     // (DeliveryUrl; without one, no address).
-    const textTracks = source => (listed ? source.MediaStreams : []).filter(s => s.Type === 'Subtitle' && s.DeliveryMethod === 'External').map(s => ({
-        url: s.IsExternalUrl || !s.DeliveryUrl ? s.DeliveryUrl : base + s.DeliveryUrl.replace(/^\//, ''),
+    const textTracks = source => source.MediaStreams.filter(s => s.Type === 'Subtitle' && s.DeliveryMethod === 'External').map(s => ({
+        url: s.IsExternalUrl || !s.DeliveryUrl ? s.DeliveryUrl : serverUrl(s.DeliveryUrl),
         language: s.Language || 'und', isDefault: s.Index === source.DefaultSubtitleStreamIndex, index: s.Index, format: s.Codec
     }));
     function createStreamInfo(item, source, startPosition) {
@@ -1145,7 +1146,7 @@ function makePlaybackManager(window, player, options) {
                 + '&deviceId=dev1&ApiKey=token' + (source.ETag ? '&Tag=' + source.ETag : '');
             playMethod = source.SupportsDirectPlay ? 'DirectPlay' : 'DirectStream';
         } else if (source.SupportsTranscoding) {
-            url = base + source.TranscodingUrl.replace(/^\//, '');
+            url = serverUrl(source.TranscodingUrl);
             if (source.TranscodingSubProtocol === 'hls') {
                 mimeType = 'application/x-mpegURL';
             } else {

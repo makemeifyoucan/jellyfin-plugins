@@ -110,8 +110,9 @@ function page(options, more) {
     return { window, Events, audio, video, pm, events, play };
 }
 // What the server was asked and answered last, and what the player holds.
+const last = list => list[list.length - 1];
 const lastAnswer = t => {
-    const a = t.pm.playbackInfos[t.pm.playbackInfos.length - 1];
+    const a = last(t.pm.playbackInfos);
     return `${a.method} at ${a.startTicks}, audio ${a.audioStreamIndex}, subtitle ${a.subtitleStreamIndex}, at most ${a.maxBitrate}`;
 };
 const tracksOf = p => [p.audioStreamIndex, p.subtitleStreamIndex, p.secondarySubtitleStreamIndex];
@@ -364,7 +365,7 @@ async function theServersAnswers() {
     pinned('server: a film without sound', [mp3Only.pm.playMethod(mp3Only.video), mp3Only.video.audioStreamIndex], ['DirectPlay', undefined]);
     // 408-435 and 843: the first of the container's names that the profile takes
     await t.play(film('f', { Container: 'mov,mp4,m4a,3gp,3g2,mj2' }));
-    const info = t.video.infos[t.video.infos.length - 1];
+    const info = last(t.video.infos);
     pinned('server: a container of several names', [info.playMethod, /\/stream\.mp4\?/.test(info.url), info.mimeType, info.mediaSource.Container], ['DirectPlay', true, 'video/mp4', 'mp4']);
     // 753-755 and 843: by the profile that took it, not by another that takes one of its names
     const chrome = { DirectPlayProfiles: [{ Type: 'Video', Container: 'mov', VideoCodec: 'h264' }, { Type: 'Video', Container: 'mp4,m4v', VideoCodec: 'hevc' }], TranscodingProfiles: [] };
@@ -554,7 +555,7 @@ async function aSavedLimit() {
         await turns();
     }
     await kept.play(film('f'));
-    pinned('quality: a change without a bitrate leaves the saved limit', kept.pm.playbackInfos[kept.pm.playbackInfos.length - 1].maxBitrate, 3000000);
+    pinned('quality: a change without a bitrate leaves the saved limit', last(kept.pm.playbackInfos).maxBitrate, 3000000);
     const saved = {};
     const settings = { get: k => (k in saved ? saved[k] : null), set: (k, v) => { saved[k] = String(v); } };
     const limits = async (inNetwork, item) => {
@@ -564,7 +565,7 @@ async function aSavedLimit() {
         t.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 3000000 });
         await turns();
         await t.play(item);
-        return [first, t.pm.playbackInfos[t.pm.playbackInfos.length - 1].maxBitrate];
+        return [first, last(t.pm.playbackInfos).maxBitrate];
     };
     pinned('quality: a limit kept for a video, and for music away from home only', [await limits(true, film('f')), await limits(true, song('s')), await limits(false, song('s'))],
         [[140000000, 3000000], [140000000, 140000000], [140000000, 3000000]]);
@@ -696,7 +697,7 @@ async function interceptorsInOrder() {
     t.pm.queue({ items: [film('g')] });
     t.pm.nextTrack();
     await turns();
-    pinned('interceptors: asked for a next item too, no first one', [given[given.length - 1].item.Id, given[given.length - 1].isFirstItem], ['g', false]);
+    pinned('interceptors: asked for a next item too, no first one', [last(given).item.Id, last(given).isFirstItem], ['g', false]);
 }
 
 // ---- plugins: an interceptor that refuses
