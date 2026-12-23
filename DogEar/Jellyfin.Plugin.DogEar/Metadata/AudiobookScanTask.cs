@@ -46,7 +46,10 @@ public sealed class AudiobookScanTask : IScheduledTask, IConfigurableScheduledTa
 
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
     {
-        return new[] { new TaskTriggerInfo { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromDays(1).Ticks } };
+        // Not an interval: Jellyfin counts it again from each start (12.4's IntervalTrigger.cs:51), so on a server restarted
+        // every day a day of it never passes. In the evening, when a server that is off at night is on, and not at a round
+        // time: a server restarting at that minute would miss it every day.
+        return new[] { new TaskTriggerInfo { Type = TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks = new TimeSpan(19, 10, 0).Ticks } };
     }
 
     public Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
