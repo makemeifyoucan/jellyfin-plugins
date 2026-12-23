@@ -2031,6 +2031,28 @@ using (var lsHttp = new HttpClient())
         Check("late-stop: a Start that arrives while the Stop before it still looks its transcode up waits for that Stop", lsStartWaits && LsWithoutDeleted() == "stop:a start:b" && lsWorld.Playing("tv") == "b", $"{lsStartWaits} {lsWorld.Log()}");
     }
 
+    // The same while the Stop of an item played directly looks up: the Start behind it has its place only once the
+    // lookup has answered, and then waits for nothing, however long Jellyfin takes to handle that Stop.
+    lsWorld.Clear();
+    using (var lsLookup = new ManualResetEventSlim(false))
+    {
+        lsWorld.LookupHeld = lsLookup;
+        var lsDirectLooking = LsSend("stop", "direct", "?hold=direct-lookup");
+        await Task.Delay(100);
+        var lsBehindDirect = LsSend("start", "b");
+        await Task.Delay(100);
+        var lsNotYet = lsWorld.Log().Length == 0;
+        lsWorld.LookupHeld = null;
+        lsLookup.Set();
+        var lsDirectClock = System.Diagnostics.Stopwatch.StartNew();
+        await await lsBehindDirect;
+        var lsDirectMs = lsDirectClock.ElapsedMilliseconds;
+        var lsDirectLog = LsHandled();
+        lsWorld.Gate("direct-lookup").SetResult();
+        await await lsDirectLooking;
+        Check("late-stop: a Start that arrives while a direct Stop still looks its transcode up doesn't wait for that Stop to be handled", lsNotYet && lsDirectLog == "start:b" && lsDirectMs < 400, $"{lsNotYet} {lsDirectLog} after {lsDirectMs} ms");
+    }
+
     // The limit (600 ms here): a Start goes on when the Stop before it doesn't end.
     lsWorld.Clear();
     lsWorld.Transcode("a");

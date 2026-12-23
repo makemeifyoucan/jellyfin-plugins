@@ -148,16 +148,19 @@ public sealed class LateStopFilter : IAsyncActionFilter
     {
         var key = string.Join('\n', request.UserId, request.DeviceId, request.Client);
         var mine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Its place first: the lookup can wait for the lock Jellyfin holds while it ends a transcode
-        // (TranscodeManager.cs 224 to 234, Jellyfin 12.4), and no Start may get ahead of the Stop meanwhile.
-        var (turns, before, place, unsure) = TakePlace(key, mine.Task, request.PlaySessionId is not null);
-        var transcoded = IsTranscodedStop(request);
-        if (unsure && !transcoded)
+        // Places are taken in the order the requests arrive: each once the one before it has its place. A Stop's
+        // lookup can wait for the lock Jellyfin holds while it ends a transcode (TranscodeManager.cs 224 to 234,
+        // Jellyfin 12.4), and no Start, which looks nothing up, may take a place ahead of that Stop meanwhile.
+        var placed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (turns, arrivedBefore) = Arrive(key, placed.Task);
+        if (!arrivedBefore.IsCompleted)
         {
-            Unorder(turns);
-            before = null; // a Stop of an item played directly, with no ordered request ahead: it waits for nothing
+            await arrivedBefore.ConfigureAwait(false);
         }
 
+        var transcoded = IsTranscodedStop(request);
+        var (before, place) = TakePlace(turns, mine.Task, transcoded);
+        placed.SetResult();
         EndedStop? ended = null; // a Stop's whose transcode the fix ends
         try
         {
@@ -200,7 +203,10 @@ public sealed class LateStopFilter : IAsyncActionFilter
         {
             if (before is not null)
             {
-                Unorder(turns);
+                lock (_lock)
+                {
+                    turns.Ordered--;
+                }
             }
 
             mine.SetResult();
@@ -231,12 +237,8 @@ public sealed class LateStopFilter : IAsyncActionFilter
         }
     }
 
-    // The request's place in its sign-in's order, and the turn to wait for (null: none). It is ordered, and waits for
-    // the turn before it, when it is a Stop that may be a transcoded one or an ordered request ahead of it isn't handled
-    // yet (so none overtakes one that still waits). Unsure: ordered only for what its Stop may be. Any other request
-    // waits for nothing, as without the fix, but a transcoded Stop behind it still waits for it: its turn ends only
-    // when it and the turns before it have.
-    private (Turns Turns, Task? Before, long Place, bool Unsure) TakePlace(string key, Task mine, bool maybeTranscoded)
+    // The request has arrived: its sign-in's order, and when the request that arrived before it has its place.
+    private (Turns Turns, Task ArrivedBefore) Arrive(string key, Task placed)
     {
         lock (_lock)
         {
@@ -245,26 +247,30 @@ public sealed class LateStopFilter : IAsyncActionFilter
                 _turns[key] = turns = new Turns();
             }
 
+            turns.Requests++;
+            var arrivedBefore = turns.Placed;
+            turns.Placed = placed;
+            return (turns, arrivedBefore);
+        }
+    }
+
+    // The request's place in its sign-in's order, and the turn to wait for (null: none). It is ordered, and waits for
+    // the turn before it, when it is a transcoded Stop or an ordered request ahead of it isn't handled yet (so none
+    // overtakes one that still waits). Any other request waits for nothing, as without the fix, but a transcoded Stop
+    // behind it still waits for it: its turn ends only when it and the turns before it have.
+    private (Task? Before, long Place) TakePlace(Turns turns, Task mine, bool transcoded)
+    {
+        lock (_lock)
+        {
             var before = turns.Last;
-            var unsure = maybeTranscoded && turns.Ordered == 0;
-            var ordered = maybeTranscoded || turns.Ordered > 0;
+            var ordered = transcoded || turns.Ordered > 0;
             if (ordered)
             {
                 turns.Ordered++;
             }
 
-            turns.Requests++;
-            turns.Last = (ordered && !unsure) || before.IsCompleted ? mine : Task.WhenAll(before, mine);
-            return (turns, ordered ? before : null, turns.Next++, unsure);
-        }
-    }
-
-    // An ordered request is handled, or its Stop proved not to be a transcoded one.
-    private void Unorder(Turns turns)
-    {
-        lock (_lock)
-        {
-            turns.Ordered--;
+            turns.Last = ordered || before.IsCompleted ? mine : Task.WhenAll(before, mine);
+            return (ordered ? before : null, turns.Next++);
         }
     }
 
@@ -343,6 +349,9 @@ public sealed class LateStopFilter : IAsyncActionFilter
     private sealed class Turns
     {
         public Task Last { get; set; } = Task.CompletedTask;
+
+        // Done once its latest Start or Stop to arrive has its place.
+        public Task Placed { get; set; } = Task.CompletedTask;
 
         // The place its next Start or Stop takes.
         public long Next { get; set; }
