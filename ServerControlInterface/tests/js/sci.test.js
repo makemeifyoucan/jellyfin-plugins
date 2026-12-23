@@ -359,8 +359,8 @@ function takeNewer(w, taken) {
 }
 
 // The server says it is restarting (or shutting down), on jellyfin-web's live connection.
-function announce(t, type = 'ServerRestarting') {
-    new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: type }) }));
+function announce(t, type = 'ServerRestarting', socket = new t.w.WebSocket('ws://srv/socket')) {
+    socket.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: type }) }));
 }
 
 // What a screen reader reads of the card: not what is aria-hidden.
@@ -2013,12 +2013,9 @@ run(async () => {
         server.token = 'tok2';
         t.w.location.hash = '#/dashboard/plugins';
         await until(() => t.w.ServerControlInterface.state().admin === true);
-        const says = socket => socket.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
-        says(other);
-        await wait(30);
+        announce(t, 'ServerRestarting', other);
         const others = !!t.w.ServerControlInterface.state().mon;
-        says(own);
-        await wait(30);
+        announce(t, 'ServerRestarting', own);
         check('restart: this server\'s connection, opened while the page was still signed in to another: followed; the other\'s isn\'t', !others && !!t.w.ServerControlInterface.state().mon, String(others));
         await shut(t);
     }

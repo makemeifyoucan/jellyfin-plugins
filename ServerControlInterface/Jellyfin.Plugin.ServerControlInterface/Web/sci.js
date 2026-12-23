@@ -272,12 +272,14 @@
         var whole = function (address) { // one way of writing it: http://srv:80 is http://srv
             return new URL(address, location.href).href.replace(/^ws/, 'http').toLowerCase();
         };
-        var under = function (address) {
-            return !!address && whole(url).indexOf(address) === 0;
-        };
+        var asked = whole(url);
         var here = whole(base);
+        var other = elsewhere();
         var theirs = OPT.server && signedInServer() ? whole(client().serverAddress().replace(/\/*$/, '/')) : ''; // the client's server
-        return elsewhere() ? under(here) && !(under(theirs) && theirs.length > here.length) : under(here) || under(theirs);
+        if (theirs && asked.indexOf(theirs) === 0 && (!other || theirs.length > here.length)) {
+            return !other;
+        }
+        return asked.indexOf(here) === 0;
     }
 
     // The id of the server jellyfin-web's client is for, or '' while it has none.
@@ -1093,17 +1095,14 @@
     // one loads. The server is asked: this page can come from the browser's cache, as it was before maintenance began.
     function forgetOldReturn() {
         try {
-            if (!sessionStorage.getItem(MAINT_RETURN)) {
-                return;
+            if (sessionStorage.getItem(MAINT_RETURN)) {
+                maintenanceNow().then(function (m) {
+                    if (!maint && !(m && m.On)) {
+                        sessionStorage.removeItem(MAINT_RETURN);
+                    }
+                }, function () { /* a restart during maintenance: kept */ });
             }
-        } catch (e) {
-            return; // none kept
-        }
-        maintenanceNow().then(function (m) {
-            if (!maint && !(m && m.On)) {
-                sessionStorage.removeItem(MAINT_RETURN);
-            }
-        }).then(null, function () { /* a restart during maintenance: kept */ });
+        } catch (e) { /* none kept */ }
     }
 
     // jellyfin-web's sign-in routes (12.4's src/apps/modern/routes/legacyRoutes/public.ts:12, :19), not such a word

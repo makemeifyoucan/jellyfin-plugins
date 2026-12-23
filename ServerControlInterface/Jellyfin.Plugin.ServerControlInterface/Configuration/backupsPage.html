@@ -271,21 +271,18 @@
                 }
             }
 
-            function load() {
+            // The copies read and drawn. Not read, those drawn stay (and what waits, with its Cancel), and missed is said.
+            function read(missed) {
                 var mine = ++asked;
                 return ApiClient.getJSON(url()).then(function (r) { show(mine, r); }, function () {
-                    show(mine, null);
-                    if (mine === asked) { say('Couldn\'t get the copies from the server. Open this page again to retry.', true); }
+                    if (mine === asked) { say(missed, true); }
                 });
             }
 
-            // What a change came to: said, then the copies read again. Not read, those drawn stay and are said to be old.
+            // What a change came to: said, then the copies read again.
             function settle(text, failed) {
-                var mine = ++asked;
                 say(text, failed);
-                return ApiClient.getJSON(url()).then(function (r) { show(mine, r); }, function () {
-                    if (mine === asked) { say(text + ' The copies couldn\'t be read again: open this page again to see them as they are now.', true); }
-                });
+                return read(text + ' The copies couldn\'t be read again: open this page again to see them as they are now.');
             }
 
             // ---------------- The buttons
@@ -441,7 +438,7 @@
             page.addEventListener('pageshow', function () {
                 say('');
                 Dashboard.showLoadingMsg();
-                load().then(function () { Dashboard.hideLoadingMsg(); });
+                read('Couldn\'t get the copies from the server. Open this page again to retry.').then(function () { Dashboard.hideLoadingMsg(); });
             });
         })();
     </script>
