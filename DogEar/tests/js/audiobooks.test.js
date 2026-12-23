@@ -3998,11 +3998,11 @@ run(async () => {
         check('combine: sends the files and the format', sent.length === 1 && sent[0].body.OneFile === false && sent[0].body.Format === 'opus', JSON.stringify(sent[0] && sent[0].body));
         w.close();
     }
-    {
-        // a book of Opus files is combined in Opus (copied, so quickly)
+    // a book of Opus files is combined in Opus: copied, so quickly, unless the server says their settings differ
+    for (const JoinsInto of ['opus', null]) {
         const { w, doc } = await setup('#/home', {
             'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
-            'Audiobooks/Books/book2/Combine': { State: 'none', FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['opus'], OriginalFiles: 0, OriginalBytes: 0 },
+            'Audiobooks/Books/book2/Combine': { State: 'none', FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['opus'], JoinsInto, OriginalFiles: 0, OriginalBytes: 0 },
             'Audiobooks/Books': [multi.Book]
         });
         await wait(900);
@@ -4011,7 +4011,8 @@ run(async () => {
         combineButton(box).click();
         await wait(50);
         const ask = doc.querySelector('.abp-confirm .text').textContent;
-        check('combine: joining without re-encoding isn\'t said to take long', /into one Opus m4b\?$/.test(ask), ask);
+        check(JoinsInto ? 'combine: joining without re-encoding isn\'t said to take long' : 'combine: files of one format with different settings are said to take time',
+            (JoinsInto ? /into one Opus m4b\?$/ : /into one Opus m4b\? This can take a few minutes\.$/).test(ask), ask);
         doc.querySelector('.abp-confirm [data-id="cancel"]').click();
         w.close();
     }

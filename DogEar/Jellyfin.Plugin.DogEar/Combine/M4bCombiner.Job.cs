@@ -94,7 +94,7 @@ public sealed partial class M4bCombiner
         }
 
         var probes = found.Select(p => p!).ToList(); // CannotRead refused any null
-        var mixed = oneFile && probes.Select(JoinKind).Distinct(StringComparer.Ordinal).Count() > 1;
+        var mixed = oneFile && Mixed(probes);
         // The most any file has, but no more than 48 kHz: one 96 kHz file would have the whole book encoded at it, taking
         // over twice as long for nothing at these bitrates.
         var rate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
@@ -278,9 +278,6 @@ public sealed partial class M4bCombiner
         Output NewOutput(IReadOnlyList<int> inputs, string final, Dictionary<string, string?> tags)
         {
             var sources = inputs.Select(i => probes[i]).ToList();
-            var first = sources[0];
-            // Files that needn't be decoded on their own are of one JoinKind, in which only mp3s can differ in these two.
-            var copy = decodeRate is null && first.Codec == format.Codec && sources.All(p => p.SampleRate == first.SampleRate && p.Channels == first.Channels);
             var channels = ChannelsOf(sources);
             // Its own ending may not fit after a long name: that is cut, and the file's number tells them apart.
             var partial = TextCut.Utf8(Path.GetFileName(final), 200) + " " + (inputs[0] + 1).ToString(CultureInfo.InvariantCulture) + PartialExtension;
@@ -290,7 +287,7 @@ public sealed partial class M4bCombiner
                 final,
                 ChaptersOf(chapters, inputs, probes),
                 tags,
-                copy,
+                Copies(sources, format),
                 format.Kbps(sources.Max(p => p.BitRate), channels),
                 channels,
                 sources.Sum(p => p.DurationSeconds),
@@ -456,7 +453,7 @@ public sealed partial class M4bCombiner
 
         if (o.DecodeRate is null && !o.Copy && o.Channels == 2)
         {
-            args.AddRange(new[] { "-af", BothSides }); // DecodeAsync has done it for the others
+            args.AddRange(new[] { "-af", SidesOf(o.Sources[0]) }); // DecodeAsync has done it for the others
         }
 
         args.AddRange(format.AudioArgs(o.Copy, o.Kbps, o.Channels));

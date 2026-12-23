@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -26,7 +25,7 @@ public static class FfTools
         // At "warning", ffprobe says when it guesses the length (libavformat demux.c, estimate_timings_from_bit_rate).
         var (code, stdout, warnings) = await RunAsync(
             ffprobe,
-            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,channel_layout,duration,bit_rate,bits_per_raw_sample,extradata:format=duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
+            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,channel_layout,duration,bit_rate,bits_per_raw_sample,extradata:format=format_name,duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
             null,
             ct).ConfigureAwait(false);
         if (code != 0 || string.IsNullOrWhiteSpace(stdout))
@@ -48,53 +47,38 @@ public static class FfTools
         }
 
         root.TryGetProperty("format", out var format);
-        var extradata = audio.Str("extradata") ?? string.Empty;
-        var chapters = root.TryGetProperty("chapters", out var ch) ? ch.GetArrayLength() : 0;
+        var codec = audio.Str("codec_name") ?? string.Empty;
+        var (rate, channels) = ((int)audio.Num("sample_rate"), (int)audio.Num("channels"));
+        var layout = audio.Str("channel_layout") ?? string.Empty;
         return new ProbeInfo(
-            audio.Str("codec_name") ?? string.Empty,
-            (int)audio.Num("sample_rate"),
-            (int)audio.Num("channels"),
+            codec,
+            rate,
+            channels,
             (long)(audio.Num("bit_rate") is > 0 and var br ? br : format.Num("bit_rate")),
             format.Num("duration"),
-            chapters,
-            audio.Str("profile") ?? string.Empty,
-            (int)audio.Num("bits_per_raw_sample"),
-            audio.Str("codec_name") == "vorbis" ? VorbisCodebooks(extradata) : string.Empty,
-            !string.IsNullOrWhiteSpace(extradata),
+            root.TryGetProperty("chapters", out var ch) ? ch.GetArrayLength() : 0,
             warnings.Contains("Estimating duration from bitrate", StringComparison.Ordinal) ? null
                 : audio.Num("duration") is > 0 and var own ? own : format.Num("duration"),
-            audio.Str("channel_layout") ?? string.Empty);
+            layout,
+            JoinKind.Of(codec, audio.Str("profile") ?? string.Empty, rate, channels, (int)audio.Num("bits_per_raw_sample"), layout, Dumped(audio.Str("extradata") ?? string.Empty)),
+            format.Str("format_name") is "mp3" or "aac");
     }
 
-    /// <summary>The bytes of a file's sound, read through: its tags and covers left out.</summary>
-    public static async Task<long> SoundBytesAsync(string ffprobe, string file, string codec, CancellationToken ct)
+    /// <summary>The bytes of a file's sound, read through: a cover or another track left out. For a bare one, SoundFrames.</summary>
+    public static async Task<long> SoundBytesAsync(string ffprobe, string file, CancellationToken ct)
     {
-        // Tags in the middle of an mp3 or mp2 (files joined end to end) come as packets too, most of them bigger than any
-        // frame of its kind: 144 x bit rate / sample rate, and a byte of padding.
-        var most = codec switch
-        {
-            "mp3" => (144 * 320_000 / 32_000) + 1,
-            "mp2" => (144 * 384_000 / 32_000) + 1,
-            _ => long.MaxValue
-        };
         var bytes = 0L;
         await RunAsync(
             ffprobe,
             new[] { "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=size", "-of", "csv=p=0", file },
-            line => bytes += long.TryParse(line.Trim(','), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n <= most ? n : 0,
+            line => bytes += long.TryParse(line.Trim(','), NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0,
             ct).ConfigureAwait(false);
         return bytes;
     }
 
-    // The setup header in a Vorbis stream's extradata (its last part: after byte 5 and "vorbis", Vorbis I section 4.2.1),
-    // hashed; the comment header before it holds the tags. extradata is ffprobe's dump: "<offset>: <hex pairs>  <text>".
-    private static string VorbisCodebooks(string extradata)
-    {
-        var hex = string.Concat(extradata.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l[(l.IndexOf(": ", StringComparison.Ordinal) + 2)..].Split("  ")[0])).Replace(" ", string.Empty, StringComparison.Ordinal);
-        var data = Convert.FromHexString(hex);
-        var setup = data.AsSpan().LastIndexOf("\u0005vorbis"u8);
-        return setup < 0 ? string.Empty : Convert.ToHexString(SHA256.HashData(data.AsSpan(setup)))[..8];
-    }
+    // The bytes in ffprobe's dump of them: "<offset>: <hex pairs>  <text>" a line.
+    private static byte[] Dumped(string dump) =>
+        Convert.FromHexString(string.Concat(dump.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l[(l.IndexOf(": ", StringComparison.Ordinal) + 2)..].Split("  ")[0])).Replace(" ", string.Empty, StringComparison.Ordinal));
 
     /// <summary>
     /// The concat demuxer's list file. Seconds: a file's length where ffmpeg would guess it wrong, and start the next file by

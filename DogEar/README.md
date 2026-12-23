@@ -52,7 +52,7 @@ DogEar turns a Jellyfin **Books** library into a proper audiobook player.
   - A book in several files can become one file, have each file converted to another format (keeping its folders and names), or both. A one-file book can be converted.
   - You pick the format, each with a line on what it means: **AAC** in m4b (plays on almost every device), **Opus** in m4b (the smallest files; plays in browsers, the Android app and every Jellyfin Desktop app) or **MP3** (plays on old devices too, with the chapters as MP3 chapter tags).
   - Chapters, tags and the cover are kept. Converted each on its own, a file already in the format stays as it is; made into one file, files that are all in the format, with the same settings, are copied, not re-encoded.
-  - Files in different formats (mp3 and AAC, say) can become one file too. All of them are re-encoded then, those already in the format included. If one of them plays over 3 seconds less than its stated length, it may be cut short or damaged: the screen names it and nothing changes. A file that states no length (a .aac file, some mp3s) can't be checked.
+  - Files in different formats (mp3 and AAC, say) can become one file too. All of them are re-encoded then, those already in the format included. If one of them plays over 3 seconds less than its stated length (over 1 second when ffmpeg finds errors in it too), it may be cut short or damaged: the screen names it and nothing changes. A file that states no length (a .aac file, some mp3s) is checked by its bytes: over a second of them that aren't sound stops the change the same way. Such a file with a piece cut out cleanly, or off its end, can't be told from a whole one.
   - The bitrates suit speech and never go above the source's: Opus 48 kbps mono or 64 kbps stereo at 48 kHz, MP3 64 or 96 kbps (constant), AAC up to 96 or 128 kbps.
   - The originals stay in a hidden folder until you delete them from the same screen. A book can be changed again once they're deleted.
   - Everyone's progress, bookmarks, favourites, speed and voice boost move to the new files, and so do edited chapters. A file left as it was, already in the format, keeps its edited chapters too.
@@ -295,6 +295,6 @@ Admin:
 - `POST Books/{id}/Chapters {Chapters: [{FileIndex, StartTicks, Title}]}`: the whole list. 400, with the reason, when it can't be saved.
 - `GET Books/{id}/Metadata/Search?title&author`, `POST Books/{id}/Metadata/Apply {Source, Id}`.
 - `GET Health`.
-- `GET Books/{id}/Combine`: the job's state and progress, the `CannotCombine` and `CannotConvert` reasons, the files' `Codecs`, and the originals kept.
+- `GET Books/{id}/Combine`: the job's state and progress, the `CannotCombine` and `CannotConvert` reasons, the files' `Codecs`, the format they can be joined into without re-encoding (`JoinsInto`), and the originals kept.
 - `POST Books/{id}/Combine {OneFile, Format: aac|opus|mp3}`. With no body: one file, in AAC. 400, with the reason, when it can't start.
 - `DELETE Books/{id}/Originals`.

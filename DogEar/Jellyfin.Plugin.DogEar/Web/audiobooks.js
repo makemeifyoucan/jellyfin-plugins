@@ -7848,7 +7848,7 @@
                 }
                 var text = oneFile ? 'Combine the files of "' + book.Title + '" into one ' + f.file + '?'
                     : 'Convert ' + (many ? 'the files of "' + book.Title + '"' : '"' + book.Title + '"') + ' to ' + f.short + '?';
-                confirmDialog({ title: title, text: text + (oneFile && allIn(f.id) ? '' : ' This can take a few minutes.'), confirmText: oneFile ? 'Combine' : 'Convert' }).then(function (ok) {
+                confirmDialog({ title: title, text: text + (oneFile && last.JoinsInto === f.id ? '' : ' This can take a few minutes.'), confirmText: oneFile ? 'Combine' : 'Convert' }).then(function (ok) {
                     if (!ok) {
                         return;
                     }
