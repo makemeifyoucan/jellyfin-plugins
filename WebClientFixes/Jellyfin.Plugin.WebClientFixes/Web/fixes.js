@@ -6623,7 +6623,7 @@
     var NEXT_CLEAN_AFTER = 10000;
     var NEXT_HOLD = 30000;
     var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
-    var themeIds = null; // the theme songs and videos jellyfin-web has played by itself since something else last started
+    var themes = false; // whether jellyfin-web has played theme songs or videos on this page load
 
     // ------------------------------------------------------------------ next-stop: the gap, the move and the players
 
@@ -6737,11 +6737,18 @@
     // answer: a Stop naming no player in it holds its item as any move's, and, once a player's play is under way, as
     // one in that item's gap. Nothing played, so nothing is handed to Jellyfin (no player to let go, no queue set yet).
     // A video withheld that way asked for the video page as it began to play: the fix goes back to the page the Stop
-    // was pressed on (leaveVideoPage). While jellyfin-web's theme media may still stop() by itself (themeMediaPlayer.js
-    // lines 54-60: on a page with no theme, once a theme has played, until something else starts), a Stop naming no
-    // player can't be told from that one, and the first item is left to play. So is one in a SyncPlay group
-    // (playbackManager.syncPlayEnabled): the group waits for each member's start (syncPlay QueueCore.js v12.4 lines
-    // 169-197), which a withheld play never gives. And a first Live TV channel is left to play (liveStream).
+    // was pressed on (leaveVideoPage). jellyfin-web's theme media stops by itself, naming no player
+    // (themeMediaPlayer.js v12.4 lines 54-60: on a page with no theme, once a theme's play has answered, until
+    // something else starts), and such a stop can't be told from the user's. So once a theme has been played on this
+    // page load (themes are off unless the user turned them on), a first item is no move, and is left to Jellyfin: the
+    // times at which jellyfin-web owes that stop can't be followed from outside (an earlier version that tried was
+    // wrong twice). Nor is one in a SyncPlay group (playbackManager.syncPlayEnabled): the group waits for each
+    // member's start (syncPlay QueueCore.js v12.4 lines 169-197), which a withheld play never gives. And a first Live
+    // TV channel is left to play (liveStream).
+    //
+    // Not covered: two items picked while neither has started. A player's play can't be matched to its pick (an album
+    // becomes its songs, a film its intros), so the first move is the latest pick's, and a Stop holds one play, the
+    // next to reach a player: the other goes on as Jellyfin has it.
 
     // stop: playbackManager's stop under next-stop's step (the fixes hooked before it, then Jellyfin's).
     function onNextStop(pm, info, stop) {
@@ -6813,7 +6820,7 @@
             endMove(move, true); // a pick after a Stop is the user's: that Stop no longer waits
         }
         var player = currentPlayer(pm);
-        first = !!first && !player && !themeIds && !pm.syncPlayEnabled; // not while a Stop naming none may be jellyfin-web's own, nor in a SyncPlay group (above)
+        first = !!first && !player && !themes && !pm.syncPlayEnabled; // not while a Stop naming none may be jellyfin-web's own, nor in a SyncPlay group (above)
         if (first || (queuedPlayer(player) && holdsSource(player))) {
             move = newGap(null, player);
             move.first = first;
@@ -6946,31 +6953,31 @@
     }
 
     // A withheld first video began to play, so its player asked for the video page (htmlVideoPlayer's onPlaying:
-    // showVideoOsd, shown a moment later). That page, shown with no player current, fails as it binds to one and goes
-    // Home (playback/video/index.js v12.4 lines 1668-1714): the user would be left on Home, with Back leading to the
-    // video page and Home again. So when the next page shown is the video page and the one after it Home (viewshow,
-    // which jellyfin-web's viewManager fires on each page, bubbling), the fix goes back two pages, to the one the Stop
-    // was pressed on. Any other page shown, or 3 s gone, ends the look: a page shown then is the user's.
-    function leaveVideoPage() {
-        var seen = false;
-        var timer = null;
-        var done = function () {
-            clearTimeout(timer);
-            document.removeEventListener('viewshow', shown, true);
-        };
+    // showVideoOsd, shown a moment later), which has no player to show. On a page that has played nothing yet, it
+    // fails as it binds to one and goes Home (playback/video/index.js v12.4 lines 581-586 and 1668-1714): the user
+    // would be left on Home, with Back leading to the video page and Home again. Once something has played, it binds
+    // to none and stays, empty. So if the next page shown is the video page (viewshow, which jellyfin-web's viewManager
+    // fires on each page, bubbling), half a second later, with still no player current, the fix goes back to the page
+    // the Stop was pressed on: two pages from Home, one from the video page. Another page shown first is the user's.
+    function leaveVideoPage(pm) {
         var shown = function () {
-            var route = routeOf(location.hash);
-            if (route === '/video' && !seen) {
-                seen = true;
+            document.removeEventListener('viewshow', shown, true);
+            if (routeOf(location.hash) !== '/video') {
                 return;
             }
-            done();
-            if (seen && route === '/home') {
-                history.go(-2);
-            }
+            setTimeout(function () {
+                var route = routeOf(location.hash);
+                if (currentPlayer(pm)) {
+                    return; // something picked since plays
+                }
+                if (route === '/home') {
+                    history.go(-2);
+                } else if (route === '/video') {
+                    history.back();
+                }
+            }, 500);
         };
         document.addEventListener('viewshow', shown, true);
-        timer = setTimeout(done, 3000);
     }
 
     // A play of the next item, not started or withheld: playbackManager isn't to have it (the player's stream what plays
@@ -7086,7 +7093,7 @@
                 if (player.__wcfLastPlay === mine && holdsSource(player)) {
                     player.destroy();
                     if (g.first && streamInfo.mediaType === 'Video') {
-                        leaveVideoPage();
+                        leaveVideoPage(foundPm);
                     }
                 }
                 stepped(g, 'kept the next item, loading at a Stop, from playing');
@@ -7117,13 +7124,7 @@
             } else if (held) {
                 held.picked = true;
             }
-            if (themePlay(options)) {
-                // Every theme play's, not the last one's alone: an earlier one's late start mustn't end the wait.
-                themeIds = themeIds || {};
-                Array.prototype.forEach.call(options.items, function (item) {
-                    themeIds[item && item.Id] = true;
-                });
-            }
+            themes = themes || themePlay(options);
             beginMove(pm, true);
             return move && move.first ? move : null;
         };
@@ -7187,9 +7188,6 @@
             gap = null;
             if (move) {
                 endMove(move);
-            }
-            if (themeIds && themeIds[streamItem(player && player.streamInfo)] !== true) {
-                themeIds = null; // as themeMediaPlayer.js lines 135-141: its stop is owed no longer
             }
             if (queuedPlayer(player)) {
                 player.__wcfPlaying = player.streamInfo || null;

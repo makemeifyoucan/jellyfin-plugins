@@ -9724,6 +9724,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         }
         t.backs = [];
         t.w.history.go = n => { t.backs.push(n); };
+        t.w.history.back = () => { t.backs.push(-1); };
         // shows(hash): jellyfin-web's router and viewManager showing a page (the address added, then its viewshow).
         t.shows = hash => { t.w.history.pushState(null, '', hash); viewEvent(t.w.document.body, 'viewshow'); };
         t.item = opts.film ? filmItem('film1') : songItem('song1');
@@ -9754,21 +9755,26 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
     test('next-stop', async check => {
         // Stop once the player's play is under way (its file slow to come): the play's answer withheld, its media torn down.
-        const [song, film, off, clean] = await Promise.all([firstStop('f=next-stop', { slow: true }), firstStop('f=next-stop', { slow: true, film: true }), firstStop('f=', { slow: true }), firstStop('f=&c=next-stop', { slow: true })]);
-        for (const t of [song, film, off]) {
+        const [song, film, off, clean, stays, away] = await Promise.all([firstStop('f=next-stop', { slow: true }), firstStop('f=next-stop', { slow: true, film: true }), firstStop('f=', { slow: true }),
+            firstStop('f=&c=next-stop', { slow: true }), firstStop('f=next-stop', { slow: true, film: true }), firstStop('f=next-stop', { slow: true, film: true })]);
+        for (const t of [song, film, off, stays, away]) {
             await t.pick(); await t.fetched();
             t.under = !!t.element();
             await t.pm.stop(); await t.arrive();
+            // The video page the film's player asked for as it began to play (12.4's: playback/video/index.js): on a
+            // page that has played nothing it goes Home for want of a player (1668-1714); once something has played
+            // it stays, empty (581-586).
             if (t === film) {
-                // The video page the film's player asked for as it began to play, then Home, where that page goes with
-                // no player (12.4's video page: playback/video/index.js 1668-1714). The browser's history was full
-                // before (jsdom's has no limit; a full one, or a Back before the pick, keeps its length from growing by two).
-                t.shows('#/video'); t.shows('#/home'); t.shows('#/music');
+                t.shows('#/video'); t.shows('#/home');
+            } else if (t === stays) {
+                t.shows('#/video');
+            } else if (t === away) {
+                t.shows('#/music'); t.shows('#/video'); // a page the user went to first: theirs from there
             } else {
-                t.shows('#/home'); // a page the user went to
+                t.shows('#/home'); // a song: a page the user went to
             }
-            await wait(50);
         }
+        await wait(700);
         check('next-stop: a Stop while a first song\'s file loads: not reported playing, its element emptied, counted once',
             song.under && !song.startedItems() && !song.element() && !song.pm.getCurrentPlayer() && appliedCount(song.w, 'next-stop') === 1 && !song.backs.length, song.detail() + ' back ' + song.backs);
         check('next-stop: ...a first film: the same, and back from Home, where the video page it asked for went, to the page the Stop was pressed on', film.under && !film.startedItems() && !film.element() && appliedCount(film.w, 'next-stop') === 1 && film.backs.join() === '-2', film.detail() + ' back ' + film.backs);
@@ -9777,7 +9783,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await clean.pick(); await clean.fetched(); await clean.arrive();
         const played = clean.startedItems() === 'song1' && clean.plays();
         await clean.pm.stop(); await wait(1200);
-        check('next-stop: ...the video page then a page other than Home, or Home shown later: the user\'s, left alone', film.backs.length === 1, 'back ' + film.backs);
+        check('next-stop: ...the video page shown and staying, empty (something had played before): back one page', stays.backs.join() === '-1', 'back ' + stays.backs);
+        check('next-stop: ...another page shown first: the user\'s, left alone', !away.backs.length, 'back ' + away.backs);
         check('next-stop: a first song with no Stop plays; a Stop once it plays is Jellyfin\'s: nothing counted or judged', played && !clean.plays() && !appliedCount(clean.w, 'next-stop') && !checksOf(clean), clean.detail());
     });
     test('next-stop', async check => {
@@ -9795,7 +9802,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
     test('next-stop', async check => {
         // jellyfin-web's theme media stops by itself, naming no player (themeMediaPlayer's stopIfPlaying), on a page with
-        // no theme once a theme has played, until something else starts: a Stop naming none can't be told from it then.
+        // no theme once a theme has played: a Stop naming none can't be told from it. Once a theme has been played, a
+        // first item is left to Jellyfin for as long as the page lasts.
         const t = await firstStop('f=&c=next-stop');
         await t.pick(songItem('theme1'), THEME_PLAY); await t.fetched();
         const themed = t.startedItems() === 'theme1';
@@ -9805,7 +9813,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             themed && t.startedItems() === 'theme1,song1' && t.leftAlone(), t.detail());
         await t.pm.stop(); await wait(1200);
         await t.pick(songItem('song2')); await t.pm.stop(); await t.fetched();
-        check('next-stop: ...once something else has started, a Stop in a first load is the user\'s again', t.startedItems() === 'theme1,song1' && appliedCount(t.w, 'next-stop') === 1 && checksOf(t) === 'next-stop:bug', t.detail());
+        check('next-stop: ...and after something else has started too (when jellyfin-web owes its stop can\'t be followed from outside)', t.startedItems() === 'theme1,song1,song2' && t.leftAlone(), t.detail());
     });
 
     test('next-stop', async check => {
@@ -9822,18 +9830,6 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await group.pick(); await group.pm.stop(); await group.fetched();
         check('next-stop: a Stop while a SyncPlay group\'s first item loads: left to play (the group waits for each member\'s start), nothing counted or judged',
             group.startedItems() === 'song1' && group.leftAlone(), group.detail());
-    });
-    test('next-stop', async check => {
-        // Two themes' plays under way (one themed page left for another): the earlier one's late start doesn't end the
-        // wait for jellyfin-web's own stop.
-        const t = await firstStop('f=&c=next-stop');
-        await t.pick(songItem('themeA'), THEME_PLAY); await t.pick(songItem('themeB'), THEME_PLAY);
-        await t.fetched(); await t.fetched(); await wait(50);
-        const themed = t.startedItems();
-        await t.pm.stop(); await wait(1200);
-        await t.pick(); await t.pm.stop(); await t.fetched();
-        check('next-stop: two themes played, the earlier one starting late: a stop naming no player in a first load still left to Jellyfin',
-            themed.split(',').length === 2 && t.startedItems().endsWith('song1') && t.leftAlone(), themed + ' | ' + t.detail());
     });
     test('next-stop', async check => {
         // A held item's late play (a Stop in a gap, its next song's play already under way), coming after something
