@@ -1,0 +1,236 @@
+// ---------------- The next item, cleared by a transcoded item's late Stop, put back (dogear-late-stop-copy)
+// LateStopRepair as the plugin registers it, over real SessionInfo objects that a stand-in for Jellyfin's SessionManager
+// changes the way 12.4 does. Standing aside is checked in TwoCopies.cs.
+using Jellyfin.Plugin.DogEar;
+using Jellyfin.Plugin.DogEar.Playback;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
+using MediaBrowser.Controller.Events;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Session;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+static class LateStopTests
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromMilliseconds(600);
+
+    private static readonly AudioBook First = new() { Id = Guid.NewGuid(), Name = "first" };
+    private static readonly AudioBook Next = new() { Id = Guid.NewGuid(), Name = "next" };
+    private static readonly AudioBook Third = new() { Id = Guid.NewGuid(), Name = "third" };
+    private static readonly Audio Song = new() { Id = Guid.NewGuid(), Name = "song" };
+    private static readonly Audio OtherSong = new() { Id = Guid.NewGuid(), Name = "other song" };
+
+    public static async Task Run(Action<string, bool, string?> check)
+    {
+        var services = new ServiceCollection();
+        new PluginServiceRegistrator().RegisterServices(services, Fake<IServerApplicationHost>.Create((_, _) => null));
+        services.AddLogging();
+        using var server = services.BuildServiceProvider();
+        var repair = server.GetRequiredService<LateStopRepair>();
+        check("late stop: an item put back waits 30 s for a report, less than the 5 minutes of Jellyfin's idle check", repair.ReportLimit == TimeSpan.FromSeconds(30), repair.ReportLimit.ToString());
+        repair.ReportLimit = Limit;
+        Session New() => new(server, typeof(LateStopRepair));
+        PutBack(check, New);
+        LeftAlone(check, New);
+        await TakenAway(check, New);
+    }
+
+    // ---------------- what is put back
+    private static void PutBack(Action<string, bool, string?> check, Func<Session> newSession)
+    {
+        foreach (var (before, next, what) in new (BaseItem, BaseItem, string)[] { (First, Next, "a book after a book"), (Song, Next, "a book after a song"), (First, Song, "a song after a book") })
+        {
+            foreach (var id in new[] { "b", null })
+            {
+                var s = newSession();
+                s.Start(before, "a");
+                s.Start(next, id, position: 70);
+                var (shown, state) = (s.Info.NowPlayingItem, s.Info.PlayState);
+                s.Stop(before, "a");
+                check($"late stop: {what} is put back as it was, its play {(id is null ? "without an id" : "with an id")}",
+                    s.Info.NowPlayingItem == shown && shown.Id == next.Id && s.Info.PlayState == state && state.PositionTicks == 70 && s.Info.FullNowPlayingItem == next
+                    && s.Info.PlaylistItemId == "entry of " + next.Name, s.Shows);
+            }
+        }
+
+        var paused = newSession();
+        paused.Start(First, "a");
+        paused.Start(Next, "b");
+        paused.Report(Next, "b", position: 90, paused: true);
+        paused.Stop(First, "a");
+        check("late stop: a pause reported before the late Stop is kept", paused.Shows == "next at 90 paused", paused.Shows);
+
+        // A report handled right after the late Stop cleared the session, before the Stop's consumers: Jellyfin made a new state.
+        var again = newSession();
+        again.Start(First, "a");
+        again.Start(Song, "s");
+        again.Start(Next, "b");
+        again.Stop(First, "a", beforeConsumers: () => again.Report(Next, "b", position: 80));
+        again.Report(Next, "b", position: 85);
+        again.Stop(Song, "s");
+        check("late stop: put back after a second late Stop, with what the last report said", again.Shows == "next at 85", again.Shows);
+
+        var two = newSession();
+        two.Start(First, "a");
+        two.Start(Song, "s");
+        two.Start(Next, "b");
+        two.Stop(First, "a");
+        var afterOne = two.Shows;
+        two.Stop(Song, "s");
+        check("late stop: put back after each of two late Stops", afterOne == "next at 0" && two.Shows == "next at 0", $"{afterOne}, {two.Shows}");
+
+        var (one, other) = (newSession(), newSession());
+        one.Start(First, "a");
+        other.Start(Third, "c");
+        one.Start(Next, "b");
+        other.Stop(Third, "c");
+        one.Stop(First, "a");
+        check("late stop: each session gets back its own item", one.Shows == "next at 0" && other.Shows == "nothing", $"{one.Shows}, {other.Shows}");
+    }
+
+    // ---------------- what stays as Jellyfin leaves it
+    private static void LeftAlone(Action<string, bool, string?> check, Func<Session> newSession)
+    {
+        void Nothing(string what, Action<Session> play)
+        {
+            var s = newSession();
+            play(s);
+            check("late stop: nothing is put back " + what, s.Shows == "nothing" && s.Info.PlayState is not null, s.Shows);
+        }
+
+        Nothing("after a song's late Stop when a song plays (Web Client Fixes' part)", s => { s.Start(Song, "a"); s.Start(OtherSong, "b"); s.Stop(Song, "a"); });
+        Nothing("at an item's own Stop", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Stop(Next, "b"); });
+        Nothing("at an item's own Stop without a play id", s => { s.Start(First, "a"); s.Start(Next, null); s.Stop(Next, null); });
+        Nothing("at an item's own Stop when its play id changed on the way", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Stop(Next, "b2"); });
+        Nothing("when a Stop has the play id of what plays, for another item", s => { s.Start(First, "a"); s.Start(Next, "a"); s.Stop(First, "a"); });
+        Nothing("when the same item plays again", s => { s.Start(First, "a"); s.Start(First, "b"); s.Stop(First, "a"); });
+        Nothing("when the next item was stopped before the late Stop", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Stop(Next, "b"); s.Stop(First, "a"); });
+        Nothing("at a Stop without a play id (Jellyfin's idle check)", s => { s.Start(Next, "b"); s.Stop(First, null); });
+        Nothing("when another item was reported since the Start", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Report(Third, "c"); s.Stop(First, "a"); });
+        Nothing("at a Stop of an item that had no Start", s => { s.Start(First, "a"); s.Report(Next, "b"); s.Stop(Next, "b"); });
+        Nothing("when nothing had started", s => s.Stop(First, "a"));
+        Nothing("when the item that started isn't in the library", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Start(null, "c"); s.Stop(First, "a"); });
+        Nothing("when the session was cleared before the Start was done", s => { s.Start(First, "a"); s.Start(Next, "b", beforeConsumers: () => s.Stop(First, "a")); s.Stop(Song, "s"); });
+
+        Nothing("when two Starts were handled at once, and the session showed the other", s => { s.Start(First, "a"); s.Start(Next, "b", beforeConsumers: () => s.Start(Third, "c")); s.Stop(First, "a"); });
+
+        var next = newSession();
+        next.Start(First, "a");
+        next.Start(Next, "b");
+        next.Stop(First, "a", beforeConsumers: () => next.Start(Third, "c"));
+        check("late stop: an item that started since the session was cleared stays", next.Shows == "third at 0", next.Shows);
+
+        var starting = newSession();
+        starting.Start(First, "a");
+        starting.Start(Next, "b");
+        starting.Stop(First, "a", beforeConsumers: () => starting.Info.NowPlayingItem = new BaseItemDto { Name = Third.Name }); // its Start's consumers come later
+        check("late stop: so does one whose Start isn't done yet", starting.Shows == "third at 0", starting.Shows);
+
+        // One of Jellyfin's ticks, under way as the Stop came, shows the item again.
+        var ticked = newSession();
+        ticked.Start(Next, "b");
+        var shown = ticked.Info.NowPlayingItem;
+        ticked.Stop(Next, "b", beforeConsumers: () => ticked.Info.NowPlayingItem = shown);
+        check("late stop: at an item's own Stop, only what was put back is taken away", ticked.Shows == "next at 0", ticked.Shows);
+
+        // The late Stop comes between Jellyfin's clearing for the next item's own Stop and that Stop's consumers.
+        var both = newSession();
+        both.Start(First, "a");
+        both.Start(Next, "b");
+        var between = string.Empty;
+        both.Stop(Next, "b", beforeConsumers: () => { both.Stop(First, "a"); between = both.Shows; });
+        check("late stop: put back while the item's own Stop is being handled, it is taken away again at that Stop", between == "next at 0" && both.Shows == "nothing", $"{between}, {both.Shows}");
+    }
+
+    // ---------------- without a report from the app
+    private static async Task TakenAway(Action<string, bool, string?> check, Func<Session> newSession)
+    {
+        Session Cleared()
+        {
+            var s = newSession();
+            s.Start(First, "a");
+            s.Start(Next, "b", position: 60);
+            s.Stop(First, "a");
+            return s;
+        }
+
+        var (gone, ticking, reported, pausedLater, restarted, other, twice, revived) = (Cleared(), Cleared(), Cleared(), Cleared(), Cleared(), Cleared(), Cleared(), Cleared());
+        ticking.Report(Next, "b", position: 61, automated: true);
+        reported.Report(Next, "b", position: 62);
+        pausedLater.Report(Next, "b", position: 63, paused: true);
+        restarted.Start(Next, "b2");
+        other.Start(Third, "c");
+        revived.Info.NowPlayingItem = new BaseItemDto { Id = Next.Id, Name = Next.Name }; // Jellyfin's own, not what was put back
+        var atFirst = gone.Shows;
+        await Task.Delay(Limit / 2);
+        twice.Report(Next, "b", position: 64);
+        twice.Stop(Song, "s"); // a second late Stop: put back again, with a wait of its own
+        await Task.Delay((Limit / 2) + TimeSpan.FromMilliseconds(60));
+        var twiceThen = twice.Shows;
+        SpinWait.SpinUntil(() => gone.Shows == "nothing" && ticking.Shows == "nothing" && twice.Shows == "nothing", 3000);
+        check("late stop: an item put back whose app sends no report is taken away again", atFirst == "next at 60" && gone.Shows == "nothing" && gone.Info.PlayState.PositionTicks is null && gone.Info.FullNowPlayingItem is null, $"{atFirst}, {gone.Shows}");
+        check("late stop: Jellyfin's own ticks between reports aren't a report", ticking.Shows == "nothing", ticking.Shows);
+        check("late stop: put back twice, it waits for a report from the second time on", twiceThen == "next at 64" && twice.Shows == "nothing", $"{twiceThen}, {twice.Shows}");
+        check("late stop: an item its app reported again stays", reported.Shows == "next at 62" && pausedLater.Shows == "next at 63 paused", $"{reported.Shows}, {pausedLater.Shows}");
+        check("late stop: an item started since stays, the same one too", restarted.Shows == "next at 0" && other.Shows == "third at 0", $"{restarted.Shows}, {other.Shows}");
+        check("late stop: only what was put back is taken away", revived.Shows.StartsWith("next", StringComparison.Ordinal), revived.Shows);
+        gone.Report(Next, "b", position: 65);
+        check("late stop: a report after that shows the item again, as Jellyfin does", gone.Shows == "next at 65", gone.Shows);
+    }
+
+    // A session and one copy's consumers on a server. Each method does to it what Jellyfin's of the same kind does
+    // (SessionManager.cs 12.4: UpdateNowPlayingItem lines 382-460, RemoveNowPlayingItem 466-478, OnPlaybackStopped
+    // 1062-1174), then awaits them.
+    internal sealed class Session(IServiceProvider server, Type consumers)
+    {
+        public SessionInfo Info { get; } = new(Fake<ISessionManager>.Create((_, _) => null), NullLogger.Instance) { Id = "late", DeviceId = "dev-late", DeviceName = "Late" };
+
+        public string Shows => Info.NowPlayingItem is { } item ? $"{item.Name} at {Info.PlayState.PositionTicks ?? 0}{(Info.PlayState.IsPaused ? " paused" : string.Empty)}" : "nothing";
+
+        public void Start(BaseItem? item, string? id, long position = 0, Action? beforeConsumers = null)
+        {
+            Update(item, position, false, true);
+            beforeConsumers?.Invoke();
+            Publish(new PlaybackStartEventArgs { Session = Info, Item = item, PlaySessionId = id });
+        }
+
+        public void Report(BaseItem item, string? id, long position = 0, bool paused = false, bool automated = false)
+        {
+            Update(item, position, paused, !automated);
+            Publish(new PlaybackProgressEventArgs { Session = Info, Item = item, PlaySessionId = id, IsAutomated = automated });
+        }
+
+        public void Stop(BaseItem item, string? id, Action? beforeConsumers = null)
+        {
+            Info.PlaylistItemId = "entry of " + item.Name;
+            Info.NowPlayingItem = null;
+            Info.FullNowPlayingItem = null;
+            Info.PlayState = new PlayerStateInfo();
+            beforeConsumers?.Invoke();
+            Publish(new PlaybackStopEventArgs { Session = Info, Item = item, PlaySessionId = id });
+        }
+
+        private void Update(BaseItem? item, long position, bool paused, bool fromApp)
+        {
+            Info.FullNowPlayingItem = item;
+            Info.NowPlayingItem = item is null ? null : Info.NowPlayingItem is { } current && current.Id == item.Id ? current : new BaseItemDto { Id = item.Id, Name = item.Name };
+            Info.PlayState.PositionTicks = position;
+            Info.PlayState.IsPaused = paused;
+            Info.PlaylistItemId = "entry of " + item?.Name;
+            Info.LastPlaybackCheckIn = fromApp ? DateTime.UtcNow : Info.LastPlaybackCheckIn;
+        }
+
+        private void Publish<T>(T args)
+            where T : EventArgs
+        {
+            foreach (var consumer in server.GetServices<IEventConsumer<T>>().Where(c => c.GetType() == consumers))
+            {
+                consumer.OnEvent(args).GetAwaiter().GetResult();
+            }
+        }
+    }
+}
