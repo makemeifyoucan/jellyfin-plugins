@@ -2121,6 +2121,58 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
     Check($"combine: mixed, a file whose length ffprobe guesses {kind}: the place and the bookmark at the same moment", guessMoved == 1 && Math.Abs(guessPlace - 40 ?? 9) < 0.1 && Math.Abs(guessMark - 35 ?? 9) < 0.1, $"{guessMoved} {guessPlace} {guessMark}");
 }
 
+// A book in one format whose files state no length (dogear-combine-mp3-guessed-length): the guess failed the new file's
+// check, or put the second file's sound and chapter minutes late. Its files are still copied where the format is theirs.
+foreach (var (ext, encode, format) in new[]
+{
+    (".mp3", new[] { "-c:a", "libmp3lame", "-q:a", "6", "-write_xing", "0" }, AudioFormat.Mp3),
+    (".mp3", new[] { "-c:a", "libmp3lame", "-q:a", "6", "-write_xing", "0" }, AudioFormat.Aac),
+    (".aac", new[] { "-c:a", "aac", "-b:a", "64k" }, AudioFormat.Aac),
+    (".aac", new[] { "-c:a", "aac", "-b:a", "64k" }, AudioFormat.Opus),
+})
+{
+    var kind = $"{ext[1..]} files that state no length, into {format.Name}";
+    var (unsaidBook, unsaidFiles) = await MixedBook("Unsaid " + kind, new[] { (ext, encode), (ext, encode) }, 30);
+    await Make(unsaidFiles[0], "anoisesrc=duration=30:sample_rate=44100,volume='if(lt(t,2),0,1)':eval=frame", encode);
+    var unsaid = await FfTools.ProbeAsync("ffprobe", unsaidFiles[0], default);
+    unsaidBook.Files[0].RunTimeTicks = TimeSpan.FromSeconds(unsaid!.DurationSeconds).Ticks;
+    store.Set(user.Id, unsaidBook.Files[1].Id, TimeSpan.FromSeconds(10).Ticks, false);
+    store.AddBookmark(user.Id, unsaidBook.Id, 1, TimeSpan.FromSeconds(5).Ticks, "unsaid");
+    var unsaidList = Path.Combine(work, "unsaid.txt");
+    File.WriteAllText(unsaidList, FfTools.ConcatList(unsaidFiles));
+    var unsaidSound = await PacketHash("-f", "concat", "-safe", "0", "-i", unsaidList);
+    var unsaidRefused = await combiner.StartAsync(unsaidBook, true, format, default);
+    var unsaidStatus = await Done(unsaidBook.Id);
+    var unsaidOut = Path.Combine(unsaidBook.FolderPath!, unsaidBook.Title + format.Extension);
+    var unsaidProbe = await ProbeAll(unsaidOut);
+    var unsaidTone = (await Tones(unsaidOut, 2))[1];
+    var unsaidChapter = unsaidProbe.TryGetProperty("chapters", out var unsaidChapters) && unsaidChapters.GetArrayLength() == 2 ? double.Parse(unsaidChapters[1].GetProperty("start_time").GetString()!, CultureInfo.InvariantCulture) : 0;
+    Check($"combine: {kind}: in full, the second file's chapter where its sound starts",
+        Math.Abs(unsaid.DurationSeconds - 30) > 10 && unsaidRefused is null && unsaidStatus.State == "done" && Math.Abs(Seconds(unsaidProbe) - 60) < 0.3 && Math.Abs(unsaidChapter - 30) < 0.1 && Math.Abs(unsaidTone.Start + unsaidTone.Length - 60) < 0.2,
+        $"{unsaid.DurationSeconds} {unsaidRefused} {unsaidStatus.State} {unsaidStatus.Message} {Seconds(unsaidProbe)} {unsaidChapter} {unsaidTone}");
+    if (ext == format.Extension)
+    {
+        Check($"combine: {kind}: copied, not encoded again", unsaidSound.Length > 0 && await PacketHash("-i", unsaidOut) == unsaidSound);
+    }
+
+    var unsaidItem = FileItem(unsaidOut, 60);
+    var unsaidMoved = unsaidStatus.State == "done" ? await combiner.ApplyPendingAsync(new[] { OneFileBook(unsaidItem, unsaidBook.FolderPath!, unsaidBook.Title) }) : 0;
+    var (unsaidPlace, unsaidMark) = (store.Get(user.Id, unsaidItem.Id)?.P / 1e7, store.GetBookmarks(user.Id, unsaidItem.Id).FirstOrDefault()?.PositionTicks / 1e7);
+    Check($"combine: {kind}: the place and the bookmark at the same moment", unsaidMoved == 1 && Math.Abs(unsaidPlace - 40 ?? 9) < 0.1 && Math.Abs(unsaidMark - 35 ?? 9) < 0.1, $"{unsaidMoved} {unsaidPlace} {unsaidMark}");
+}
+
+// Converted each on its own, such a file was refused the same way.
+{
+    var noXing = new[] { "-c:a", "libmp3lame", "-q:a", "6", "-write_xing", "0" };
+    var (eachBook, eachFiles) = await MixedBook("Unsaid converted", new[] { (".mp3", noXing), (".mp3", mp3Tone) }, 30);
+    await Make(eachFiles[0], "anoisesrc=duration=30:sample_rate=44100,volume='if(lt(t,2),0,1)':eval=frame", noXing);
+    var eachRefused = await combiner.StartAsync(eachBook, false, AudioFormat.Opus, default);
+    var eachStatus = await Done(eachBook.Id);
+    var eachLengths = new List<double>();
+    foreach (var f in eachFiles) { eachLengths.Add(Seconds(await ProbeAll(Path.ChangeExtension(f, ".m4b")))); }
+    Check("convert: a file that states no length", eachRefused is null && eachStatus.State == "done" && eachLengths.All(s => Math.Abs(s - 30) < 0.2), $"{eachRefused} {eachStatus.State} {eachStatus.Message} {string.Join(" ", eachLengths)}");
+}
+
 // Files that look damaged or are, or whose bit rate is easily misread, beside another. An mp3 with no Xing header states no
 // length.
 {
@@ -5440,6 +5492,11 @@ allItems.Add(ctMemory);
 index.Invalidate();
 Check("new in series: in the library, it isn't new any more", news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }));
 await news.CheckAsync(default);
+// Jellyfin counts an interval again from each start (12.4's IntervalTrigger.cs:51): on a server restarted every day, a day of
+// it never passes (dogear-series-task-interval).
+Check("daily tasks: at a time of day, so a restart every day doesn't put them off for good, and not at one a restart is likely set to",
+    new[] { new NewInSeriesTask(news).GetDefaultTriggers(), new AudiobookScanTask(index, null!, null!, null!).GetDefaultTriggers() }
+        .All(t => t.Single() is { Type: TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks: { } at } && TimeSpan.FromTicks(at) is { Hours: >= 17 and < 22, Minutes: not 0 and not 30 }));
 var newsAgain = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: kept across restarts", newsAgain.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }) && await newsAgain.CheckAsync(default) == 0);
 Release(newsAgain);
@@ -5519,11 +5576,6 @@ Check("chapter editor: a save during a scan's put-back is what Jellyfin keeps", 
     $"{scanEditError} {chapters[edFile.Id][1].Name}");
 
 // Whole-plugin review before 0.10.0.0: a side-car corrected after DogEar imported its chapters (its folder changed) is
-// Jellyfin counts an interval again from each start (12.4's IntervalTrigger.cs:51): on a server restarted every day, a day of
-// it never passes (dogear-series-task-interval).
-Check("daily tasks: at a time of day, so a restart every day doesn't put them off for good, and not at one a restart is likely set to",
-    new[] { new NewInSeriesTask(news).GetDefaultTriggers(), new AudiobookScanTask(index, null!, null!, null!).GetDefaultTriggers() }
-        .All(t => t.Single() is { Type: TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks: { } at } && TimeSpan.FromTicks(at) is { Hours: >= 17 and < 22, Minutes: not 0 and not 30 }));
 // read again; Jellyfin's own chapters still win. Found, the imported chapters counted as the file's own, and the
 // corrected side-car was never read.
 string ChapterNames(Guid fileId) => string.Join(",", chapters[fileId].Select(c => c.Name));

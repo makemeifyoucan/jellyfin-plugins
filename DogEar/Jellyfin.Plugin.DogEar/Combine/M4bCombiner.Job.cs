@@ -93,18 +93,24 @@ public sealed partial class M4bCombiner
         }
 
         var probes = found.Select(p => p!).ToList(); // CannotRead refused any null
-        int? decodeRate = null;
-        if (oneFile && probes.Select(JoinKind).Distinct(StringComparer.Ordinal).Count() > 1)
+        var mixed = oneFile && probes.Select(JoinKind).Distinct(StringComparer.Ordinal).Count() > 1;
+        // The most any file has, but no more than 48 kHz: one 96 kHz file would have the whole book encoded at it, taking
+        // over twice as long for nothing at these bitrates.
+        var rate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
+        // A guessed length would put the chapters wrong, and the files after it in ffmpeg's list. A file left as it is needs none.
+        bool Measured(ProbeInfo p) => mixed || (p.StatedSeconds is null && (oneFile || p.Codec != format.Codec));
+        if (probes.Any(Measured))
         {
-            NeedsEncoder(format);
+            if (mixed || !oneFile)
+            {
+                NeedsEncoder(format); // before the wait: these are always encoded
+            }
+
             status.Message = "Measuring the files";
-            // The most any file has, but no more than 48 kHz: one 96 kHz file would have the whole book encoded at it, taking
-            // over twice as long for nothing at these bitrates.
-            decodeRate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
-            probes = await MeasureAsync(book, probes, decodeRate.Value, ChannelsOf(probes), ct).ConfigureAwait(false);
+            probes = await MeasureAsync(book, probes, Measured, rate, ChannelsOf(probes), ct).ConfigureAwait(false);
         }
 
-        var outputs = Plan(book, oneFile, format, probes, decodeRate);
+        var outputs = Plan(book, oneFile, format, probes, mixed ? rate : null);
         if (outputs.Count == 0)
         {
             throw new InvalidOperationException(AlreadyIn(book, format));
@@ -162,7 +168,7 @@ public sealed partial class M4bCombiner
         {
             var (o, check) = (outputs[n], checks[n]);
             // The lengths files state are each a little off, so more is let by for a long book.
-            var slack = o.Measured is null ? Math.Max(3, o.Seconds * 0.005) : MeasuredSlack;
+            var slack = o.DecodeRate is null ? Math.Max(3, o.Seconds * 0.005) : MeasuredSlack;
             if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > slack || check.ChapterCount != o.Chapters.Count)
             {
                 var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
@@ -194,7 +200,7 @@ public sealed partial class M4bCombiner
         job.Migration = Guid.NewGuid();
         job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
         NoteJob(job);
-        RecordMigration(book, newPaths, job.Migration, outputs[0].Measured is { } files ? files.StartOf : book.StartOf);
+        RecordMigration(book, newPaths, job.Migration, oneFile && outputs[0].Measured ? outputs[0].StartOf : book.StartOf);
         var moved = new List<(string From, string To)>();
         var placed = new List<string>();
         try
@@ -282,7 +288,8 @@ public sealed partial class M4bCombiner
                 format.Kbps(sources.Max(p => p.BitRate), channels),
                 channels,
                 sources.Sum(p => p.DurationSeconds),
-                decodeRate is { } rate ? new MeasuredFiles(rate, sources) : null);
+                sources,
+                decodeRate);
         }
     }
 
@@ -393,15 +400,15 @@ public sealed partial class M4bCombiner
 
         var args = new List<string> { "-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats" };
         Func<Stream, CancellationToken, Task>? feed = null;
-        if (o.Measured is { } files)
+        if (o.DecodeRate is { } rate)
         {
-            args.AddRange(RawArgs(files.Rate, o.Channels).Append("-i").Append("pipe:0"));
-            feed = (to, token) => DecodeAllAsync(book, o, files, to, token);
+            args.AddRange(RawArgs(rate, o.Channels).Append("-i").Append("pipe:0"));
+            feed = (to, token) => DecodeAllAsync(book, o, rate, to, token);
         }
         else
         {
             var listFile = Path.Combine(work, "files.txt");
-            await File.WriteAllTextAsync(listFile, FfTools.ConcatList(o.Inputs.Select(i => book.Files[i].Path)), ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(listFile, FfTools.ConcatList(o.Inputs.Select(i => book.Files[i].Path), n => o.Sources[n].StatedSeconds is null ? o.Sources[n].DurationSeconds : null), ct).ConfigureAwait(false);
             args.AddRange(new[] { "-f", "concat", "-safe", "0", "-i", listFile });
         }
 
@@ -586,7 +593,10 @@ public sealed partial class M4bCombiner
         }
     }
 
-    /// <summary>One new file: the source files it is made of (by index in the book), where it is written and goes, and how. Measured: set when its files are decoded each on its own.</summary>
+    /// <summary>
+    /// One new file: the source files it is made of (by index in the book), where it is written and goes, and how. Sources:
+    /// their probes (MeasureAsync's). DecodeRate: set when they are decoded each on its own, the raw audio's sample rate.
+    /// </summary>
     private sealed record Output(
         IReadOnlyList<int> Inputs,
         string Partial,
@@ -597,5 +607,13 @@ public sealed partial class M4bCombiner
         int Kbps,
         int Channels,
         double Seconds,
-        MeasuredFiles? Measured);
+        IReadOnlyList<ProbeInfo> Sources,
+        int? DecodeRate)
+    {
+        /// <summary>Gets a value indicating whether any of its files was measured, so Jellyfin's lengths may be wrong too.</summary>
+        public bool Measured => DecodeRate is not null || Sources.Any(p => p.StatedSeconds is null);
+
+        /// <summary>Where a file starts in the new file.</summary>
+        public long StartOf(int index) => TimeSpan.FromSeconds(Sources.Take(index).Sum(p => p.DurationSeconds)).Ticks;
+    }
 }

@@ -96,13 +96,20 @@ public static class FfTools
         return setup < 0 ? string.Empty : Convert.ToHexString(SHA256.HashData(data.AsSpan(setup)))[..8];
     }
 
-    /// <summary>The concat demuxer's list file.</summary>
-    public static string ConcatList(IEnumerable<string> files)
+    /// <summary>
+    /// The concat demuxer's list file. <paramref name="seconds"/>: a file's length where ffmpeg would guess it wrong, and
+    /// start the next file by the guess.
+    /// </summary>
+    public static string ConcatList(IEnumerable<string> files, Func<int, double?>? seconds = null)
     {
         var sb = new StringBuilder("ffconcat version 1.0\n");
-        foreach (var f in files)
+        foreach (var (i, f) in files.Index())
         {
             sb.Append("file '").Append(f.Replace("'", "'\\''", StringComparison.Ordinal)).Append("'\n");
+            if (seconds?.Invoke(i) is { } length)
+            {
+                sb.Append("duration ").Append(length.ToString("0.000000", CultureInfo.InvariantCulture)).Append('\n');
+            }
         }
 
         return sb.ToString();

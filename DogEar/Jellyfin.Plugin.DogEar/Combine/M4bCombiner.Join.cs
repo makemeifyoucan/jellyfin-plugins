@@ -13,7 +13,8 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// Joining a book whose files are in different formats. ffmpeg can't read those as one list (<see cref="JoinKind"/>), so
 /// each file is decoded on its own to one kind of raw audio, one after the other, straight into the encoder. They are all
 /// decoded once before that, to measure them: the chapters go where the files really start, and a file cut short stops
-/// the job before anything is encoded.
+/// the job before anything is encoded. In a book of one format, or converted file by file, only the files that state no
+/// length are measured.
 /// </summary>
 public sealed partial class M4bCombiner
 {
@@ -33,14 +34,19 @@ public sealed partial class M4bCombiner
         : string.Join('|', p.Codec, p.Profile, p.SampleRate, p.Channels, p.Bits, p.Codebooks, p.HasHeader);
 
     /// <summary>
-    /// The probes with each file's length as it decodes, not as it says or as ffprobe guessed it, and a real bit rate in
-    /// place of a guessed one. A file that plays shorter than it says stops the job.
+    /// The probes, those to <paramref name="measure"/> with the file's length as it decodes, not as it says or as ffprobe
+    /// guessed it, and a real bit rate in place of a guessed one. A file measured shorter than it says stops the job.
     /// </summary>
-    private async Task<List<ProbeInfo>> MeasureAsync(Book book, IReadOnlyList<ProbeInfo> probes, int rate, int channels, CancellationToken ct)
+    private async Task<List<ProbeInfo>> MeasureAsync(Book book, IReadOnlyList<ProbeInfo> probes, Func<ProbeInfo, bool> measure, int rate, int channels, CancellationToken ct)
     {
         var all = await EachAsync(book.Files.Zip(probes).ToList(), async (file, token) =>
         {
             var (path, probe) = (file.First.Path, file.Second);
+            if (!measure(probe))
+            {
+                return probe;
+            }
+
             var seconds = await DecodeAsync(path, probe, rate, channels, Stream.Null, token).ConfigureAwait(false);
             if (probe.StatedSeconds - seconds > MeasuredSlack)
             {
@@ -60,11 +66,11 @@ public sealed partial class M4bCombiner
     }
 
     /// <summary>The new file's sources, decoded one after the other into the encoder's input.</summary>
-    private async Task DecodeAllAsync(Book book, Output o, MeasuredFiles files, Stream to, CancellationToken ct)
+    private async Task DecodeAllAsync(Book book, Output o, int rate, Stream to, CancellationToken ct)
     {
-        foreach (var (i, probe) in o.Inputs.Zip(files.Probes))
+        foreach (var (i, probe) in o.Inputs.Zip(o.Sources))
         {
-            await DecodeAsync(book.Files[i].Path, probe, files.Rate, o.Channels, to, ct).ConfigureAwait(false);
+            await DecodeAsync(book.Files[i].Path, probe, rate, o.Channels, to, ct).ConfigureAwait(false);
         }
     }
 
@@ -109,11 +115,4 @@ public sealed partial class M4bCombiner
     {
         "-f", RawFormat, "-ar", rate.ToString(CultureInfo.InvariantCulture), "-ac", channels.ToString(CultureInfo.InvariantCulture)
     };
-
-    /// <summary>A new file's sources, to decode each on its own: the raw audio's sample rate, and their probes (MeasureAsync's).</summary>
-    private sealed record MeasuredFiles(int Rate, IReadOnlyList<ProbeInfo> Probes)
-    {
-        /// <summary>Where a file starts in the new file.</summary>
-        public long StartOf(int index) => TimeSpan.FromSeconds(Probes.Take(index).Sum(p => p.DurationSeconds)).Ticks;
-    }
 }
