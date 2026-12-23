@@ -49,8 +49,8 @@ const song = (id, more) => Object.assign({ Id: id, Name: 'Song ' + id, Type: 'Au
 // and burnt in (6), with the flags the server always sends.
 const flagged = list => list.map(s => Object.assign({ IsExternal: false, IsForced: false, IsDefault: false }, s));
 const AUDIOS = flagged([{ Type: 'Video', Codec: 'h264', Index: 0 }, { Type: 'Audio', Codec: 'aac', Index: 1, IsDefault: true }, { Type: 'Audio', Codec: 'ac3', Index: 2 }]);
-const SUBS = flagged([{ Type: 'Subtitle', Codec: 'subrip', Index: 3, DeliveryMethod: 'External', IsExternal: true },
-    { Type: 'Subtitle', Codec: 'subrip', Index: 4, DeliveryMethod: 'External', IsExternal: true },
+const SUBS = flagged([{ Type: 'Subtitle', Codec: 'subrip', Index: 3, DeliveryMethod: 'External', IsExternal: true, DeliveryUrl: '/Videos/f/f/Subtitles/3/0/Stream.vtt' },
+    { Type: 'Subtitle', Codec: 'subrip', Index: 4, DeliveryMethod: 'External', IsExternal: true, Language: 'fre' },
     { Type: 'Subtitle', Codec: 'ass', Index: 5, DeliveryMethod: 'Embed' }, { Type: 'Subtitle', Codec: 'pgssub', Index: 6, DeliveryMethod: 'Encode' }]);
 const ASS_BESIDE = { Type: 'Subtitle', Codec: 'ass', Index: 7, DeliveryMethod: 'External', IsExternal: true };
 const film = (id, more) => Object.assign({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 6000000000,
@@ -307,6 +307,10 @@ async function aStartsTracks() {
     const state = t.pm.getPlayerState().PlayState;
     pinned('tracks: a start\'s, on the player and in its state', [tracksOf(t.video), [state.AudioStreamIndex, state.SubtitleStreamIndex, state.SecondarySubtitleStreamIndex]],
         [[1, 3, -1], [1, 3, -1]]);
+    // getTextTracks (2954-2985): the subtitles beside the stream, for the player
+    const texts = t.video.infos[0].textTracks;
+    pinned('tracks: the subtitles beside the stream, given to the player', [texts.map(x => [x.index, x.isDefault, x.language, x.format]), texts[0].url, t.video.infos[0].tracks.length],
+        [[[3, true, 'und', 'subrip'], [4, false, 'fre', 'subrip']], 'http://srv/Videos/f/f/Subtitles/3/0/Stream.vtt', 2]);
     const heard = [];
     t.Events.on(t.pm, 'playbackstart', (e, p, s) => heard.push([s.IsFirstItem, s.IsFullscreen]));
     await t.pm.play({ items: [film('f'), film('g')], fullscreen: false });
@@ -348,14 +352,24 @@ async function theServersAnswers() {
     };
     pinned('server: a song direct-plays by its own streams', [await codecs([{ Codec: 'mp3' }]), await codecs([{ Codec: 'flac' }, { Codec: 'mp3' }]), await codecs([{ Codec: 'flac' }, { Codec: 'mp3', IsDefault: true }])],
         ['DirectPlay', 'Transcode', 'DirectPlay']);
+    // 1356-1375: a film's codecs are its streams', and one without an audio stream has none to check
+    const filmMethod = async streams => {
+        await t.play(film('f', { VideoCodec: undefined, MediaStreams: streams }));
+        return t.pm.playMethod(t.video);
+    };
+    pinned('server: a film direct-plays by its own streams', [await filmMethod([{ Type: 'Video', Codec: 'hevc', Index: 0 }, AUDIOS[1]]), await filmMethod([{ Type: 'Video', Codec: 'h264', Index: 0 }, AUDIOS[1]]), await filmMethod([AUDIOS[1]])],
+        ['Transcode', 'DirectPlay', 'Transcode']);
+    const mp3Only = page(null, { getDeviceProfile: () => Promise.resolve({ DirectPlayProfiles: [{ Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'mp3' }] }) });
+    await mp3Only.play(film('f', { MediaStreams: [AUDIOS[0]] }));
+    pinned('server: a film without sound', [mp3Only.pm.playMethod(mp3Only.video), mp3Only.video.audioStreamIndex], ['DirectPlay', undefined]);
     // 408-435 and 843: the first of the container's names that the profile takes
     await t.play(film('f', { Container: 'mov,mp4,m4a,3gp,3g2,mj2' }));
-    const info = t.video.infos[0];
+    const info = t.video.infos[t.video.infos.length - 1];
     pinned('server: a container of several names', [info.playMethod, /\/stream\.mp4\?/.test(info.url), info.mimeType, info.mediaSource.Container], ['DirectPlay', true, 'video/mp4', 'mp4']);
     // 753-755 and 843: by the profile that took it, not by another that takes one of its names
     const chrome = { DirectPlayProfiles: [{ Type: 'Video', Container: 'mov', VideoCodec: 'h264' }, { Type: 'Video', Container: 'mp4,m4v', VideoCodec: 'hevc' }], TranscodingProfiles: [] };
     const hevc = page(null, { getDeviceProfile: () => Promise.resolve(chrome) });
-    await hevc.play(film('f', { Container: 'mov,mp4,m4a', VideoCodec: 'hevc' }));
+    await hevc.play(film('f', { Container: 'mov,mp4,m4a', MediaStreams: [{ Type: 'Video', Codec: 'hevc', Index: 0 }, AUDIOS[1]] }));
     pinned('server: a container of several names, by the profile that takes the film', [hevc.video.infos[0].playMethod, hevc.video.infos[0].mimeType], ['DirectPlay', 'video/mp4']);
     // 743-748: over the limit no profile took it, so the first that takes one of its names
     hevc.pm.setMaxStreamingBitrate({ maxBitrate: 1000000 });
@@ -532,6 +546,15 @@ async function auto() {
 
 // appSettings.js 56-89, by the media type and the network; detectBitrate, 2606-2633. Music at home has no limit.
 async function aSavedLimit() {
+    // appSettings.js 71-73: a change that names no bitrate leaves the saved one
+    const kept = page();
+    await kept.play(film('f'));
+    for (const o of [{ maxBitrate: 3000000 }, {}]) {
+        kept.pm.setMaxStreamingBitrate(o);
+        await turns();
+    }
+    await kept.play(film('f'));
+    pinned('quality: a change without a bitrate leaves the saved limit', kept.pm.playbackInfos[kept.pm.playbackInfos.length - 1].maxBitrate, 3000000);
     const saved = {};
     const settings = { get: k => (k in saved ? saved[k] : null), set: (k, v) => { saved[k] = String(v); } };
     const limits = async (inNetwork, item) => {

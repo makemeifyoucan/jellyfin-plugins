@@ -153,7 +153,7 @@ function addStreamMethods(pm, manager, options) {
     const saveAuto = (type, on) => settings.set(autoKey(type), String(on || music(type)));
     const savedMax = type => (music(type) ? 150000000 : parseInt(settings.get(maxKey(type)) || '0', 10) || 1500000);
     const saveMax = (type, bitrate) => {
-        if (!music(type)) {
+        if (bitrate !== undefined && !music(type)) {
             settings.set(maxKey(type), bitrate);
         }
     };
