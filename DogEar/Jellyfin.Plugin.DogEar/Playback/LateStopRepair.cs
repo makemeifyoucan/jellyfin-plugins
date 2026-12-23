@@ -65,10 +65,18 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         lock (_lock)
         {
             Unfollow(session, eventArgs.Item);
-            if (eventArgs.Item is { } item && !_otherStops.TryTake((session, item.Id, eventArgs.PlaySessionId)))
+            if (eventArgs.Item is { } item)
             {
                 var play = new Play(item, eventArgs.PlaySessionId);
-                play.Remember(session);
+                if (_otherStops.TryTake((session, item.Id, eventArgs.PlaySessionId)))
+                {
+                    play.GiveUp(session);
+                }
+                else
+                {
+                    play.Remember(session);
+                }
+
                 _plays.Add(session, play);
             }
         }
@@ -85,14 +93,19 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
 
         lock (_lock)
         {
-            if (_plays.TryGetValue(session, out var play) && play.Item.Id == eventArgs.Item?.Id)
+            if (!_plays.TryGetValue(session, out var play))
+            {
+                return Task.CompletedTask;
+            }
+
+            if (play.Item.Id == eventArgs.Item?.Id)
             {
                 play.Remember(session);
             }
             else
             {
                 // A late report of the item before, or an app that went on without a Start: which one plays is unknown.
-                Unfollow(session, eventArgs.Item);
+                play.GiveUp(session);
             }
         }
 
@@ -166,6 +179,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         private PlayerStateInfo? _state;
         private string? _playlistItemId;
         private bool _putBack;
+        private bool _givenUp;
 
         public Play(BaseItem item, string? id)
         {
@@ -189,10 +203,17 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             }
         }
 
-        /// <summary>Shows it again. False when no Start or report found the session showing it.</summary>
+        /// <summary>Never puts it back from here on: it stopped before its Start was handled, or may not be what plays.</summary>
+        public void GiveUp(SessionInfo session)
+        {
+            TakeAway(session);
+            _givenUp = true;
+        }
+
+        /// <summary>Shows it again. False when it was given up, or no Start or report found the session showing it.</summary>
         public bool PutBack(SessionInfo session)
         {
-            if (_shown is null)
+            if (_givenUp || _shown is null)
             {
                 return false;
             }
