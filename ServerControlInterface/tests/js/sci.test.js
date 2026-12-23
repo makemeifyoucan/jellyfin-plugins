@@ -248,9 +248,6 @@ function fakeFetch(server) {
         }
         if (/\/ServerControlInterface\/Restart/.test(url) && method === 'DELETE') {
             if (server.cancelStatus) {
-                if (server.cancelStatus === 404) {
-                    server.plan = null; // no plan left to cancel
-                }
                 return respond(server.cancelStatus, {});
             }
             const answer = () => {
@@ -2333,7 +2330,11 @@ run(async () => {
         server.state = 'up';
         check('card: ...and a proxy\'s 404 to it isn\'t a plan gone: it stays', !!t.card() && /Restart scheduled/.test(t.card().textContent) && /Didn't cancel/.test(t.card().textContent) && !!t.w.ServerControlInterface.state().status.Plan,
             t.card() && t.card().textContent);
-        server.cancelStatus = 404;
+        server.cancelStatus = 404; // ...for that request alone
+        t.click(b);
+        await wait(50);
+        check('card: ...nor when only the cancel met it: it stays', !!t.card() && /Didn't cancel/.test(t.card().textContent) && !!t.w.ServerControlInterface.state().status.Plan, t.card() && t.card().textContent);
+        server.plan = null; // the plugin's own: no plan left to cancel
         const held = t.w.ServerControlInterface.state().status;
         if (b) {
             t.click(b);

@@ -357,17 +357,18 @@
                     return;
                 }
                 var done = busy(button), from = form, mine = ++chosen;
+                var late = function () { return form !== from || mine !== chosen; };
                 say('');
                 ApiClient.getJSON(url(id, '/Parts')).then(function (r) {
                     done();
-                    if (!copy(id) || form !== from || mine !== chosen) { return; }
+                    if (!copy(id) || late()) { return; }
                     form = { id: id, parts: r, ticked: {} };
                     draw();
                     q('sciCopies').querySelector('[data-putbackform] input, [data-putbackform] button').focus();
                 }, function (e) {
                     done();
                     if (e && e.status === 404) { return settle('That copy is gone, or damaged.', true); }
-                    say('Couldn\'t read the copy. Try again.', true);
+                    if (!late()) { say('Couldn\'t read the copy. Try again.', true); }
                 });
             }
 

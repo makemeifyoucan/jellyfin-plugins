@@ -482,12 +482,10 @@
 
             // An action: busy until the state is drawn again, done or failed, through the page script. A failure is said by
             // that state, as the answer may have been lost with the change made: isSo() then holds, and nothing is said.
-            // gone: an answer that means it is done already (Cancel's 404: no plan left to cancel, as the card reads it).
-            function act(request, isSo, failed, gone) {
+            // So with Cancel's 404: no plan left to cancel, or a proxy's.
+            function act(request, isSo, failed) {
                 Dashboard.showLoadingMsg();
-                ApiClient.ajax(request).then(function () { return true; }, function (e) {
-                    return !!(gone && e && e.status === gone);
-                }).then(function (done) {
+                ApiClient.ajax(request).then(function () { return true; }, function () { return false; }).then(function (done) {
                     refresh(true).then(function () {
                         Dashboard.hideLoadingMsg();
                         if (!done && !(status && isSo())) {
@@ -512,7 +510,7 @@
             });
 
             q('sciCancel').addEventListener('click', function () {
-                act({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart') }, function () { return !status.Plan; }, 'The scheduled restart wasn\'t cancelled. Try again.', 404);
+                act({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart') }, function () { return !status.Plan; }, 'The scheduled restart wasn\'t cancelled. Try again.');
             });
         })();
     </script>

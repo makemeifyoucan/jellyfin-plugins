@@ -1524,20 +1524,19 @@
         }
     }
 
-    // Cancels the planned restart. Fails when it may still come.
+    // Cancels the planned restart. Fails when it may still come. A 404 is the plugin's (no plan left to cancel) or a proxy's:
+    // the plan itself says which, or the plugin being gone, and its plans with it.
     function cancelPlan() {
         return api('ServerControlInterface/Restart', { method: 'DELETE' }).then(function (r) {
-            if (r.ok) {
-                return null;
-            }
-            if (r.status !== 404) {
+            return r.ok ? null : r.status !== 404 ? { Plan: true } : loadStatus().catch(function () {
+                return look().then(function (answer) {
+                    return { Plan: !(answer && answer.without) };
+                });
+            });
+        }).then(function (now) {
+            if (now && now.Plan) {
                 throw new Error();
             }
-            return look().then(function (answer) { // no plan left to cancel, or a proxy's 404, with Jellyfin still to restart
-                if (!answer || typeof answer !== 'object') {
-                    throw new Error();
-                }
-            });
         });
     }
 
