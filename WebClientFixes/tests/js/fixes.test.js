@@ -9715,6 +9715,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // firstStop(fixes, opts): opts.film plays a film, else a song; opts.slow holds the element's load, so that the
     // player's play is under way until arrive(). fetched(): the server's answer before the player's play (the gate
     // playbackInfo, held from the start). startedItems(): the start reports' items.
+    const THEME_PLAY = { aspectRatio: 'cover', fullscreen: false, enableRemotePlayers: false }; // themeMediaPlayer.js playThemeMedia's options
     async function firstStop(fixes, opts = {}) {
         const t = await jellyfinPlayback(fixes);
         t.pm.hold('playbackInfo');
@@ -9732,6 +9733,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.element = () => Array.from(t.w.document.querySelectorAll('audio, video')).find(e => e.getAttribute('src')) || null;
         t.arrive = async () => { t.media.metadata(t.element(), 180); await wait(20); };
         t.plays = () => { const el = t.element(); return !!el && !el.paused; };
+        t.leftAlone = () => t.plays() && !appliedCount(t.w, 'next-stop') && !checksOf(t); // left to play, nothing counted or judged
         t.detail = () => `started ${t.startedItems()} plays ${t.plays()} current ${!!t.pm.getCurrentPlayer()} counted ${appliedCount(t.w, 'next-stop')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
         return t;
     }
@@ -9795,13 +9797,12 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // jellyfin-web's theme media stops by itself, naming no player (themeMediaPlayer's stopIfPlaying), on a page with
         // no theme once a theme has played, until something else starts: a Stop naming none can't be told from it then.
         const t = await firstStop('f=&c=next-stop');
-        const theme = { aspectRatio: 'cover', fullscreen: false, enableRemotePlayers: false };
-        await t.pick(songItem('theme1'), theme); await t.fetched();
+        await t.pick(songItem('theme1'), THEME_PLAY); await t.fetched();
         const themed = t.startedItems() === 'theme1';
         await t.pm.stop(); await wait(1200); // the theme stopped by the user: jellyfin-web still owes its own stop
         await t.pick(); await t.pm.stop(); await t.fetched();
         check('next-stop: once a theme has played, a stop naming no player while a first song loads may be jellyfin-web\'s own: the song left to play, nothing judged',
-            themed && t.startedItems() === 'theme1,song1' && t.plays() && !appliedCount(t.w, 'next-stop') && !checksOf(t), t.detail());
+            themed && t.startedItems() === 'theme1,song1' && t.leftAlone(), t.detail());
         await t.pm.stop(); await wait(1200);
         await t.pick(songItem('song2')); await t.pm.stop(); await t.fetched();
         check('next-stop: ...once something else has started, a Stop in a first load is the user\'s again', t.startedItems() === 'theme1,song1' && appliedCount(t.w, 'next-stop') === 1 && checksOf(t) === 'next-stop:bug', t.detail());
@@ -9816,24 +9817,23 @@ async function jellyfinPlayback(fixes, opts = {}) {
         live.audio.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); };
         await live.pm.stop(); await live.fetched();
         check('next-stop: a Stop while a first Live TV channel opens: left to play (its stream on the server is closed only by a stop report), nothing counted or judged',
-            live.startedItems() === 'song1' && live.plays() && !appliedCount(live.w, 'next-stop') && !checksOf(live), live.detail());
+            live.startedItems() === 'song1' && live.leftAlone(), live.detail());
         group.pm.syncPlayEnabled = true;
         await group.pick(); await group.pm.stop(); await group.fetched();
         check('next-stop: a Stop while a SyncPlay group\'s first item loads: left to play (the group waits for each member\'s start), nothing counted or judged',
-            group.startedItems() === 'song1' && group.plays() && !appliedCount(group.w, 'next-stop') && !checksOf(group), group.detail());
+            group.startedItems() === 'song1' && group.leftAlone(), group.detail());
     });
     test('next-stop', async check => {
         // Two themes' plays under way (one themed page left for another): the earlier one's late start doesn't end the
         // wait for jellyfin-web's own stop.
         const t = await firstStop('f=&c=next-stop');
-        const theme = { aspectRatio: 'cover', fullscreen: false, enableRemotePlayers: false };
-        await t.pick(songItem('themeA'), theme); await t.pick(songItem('themeB'), theme);
+        await t.pick(songItem('themeA'), THEME_PLAY); await t.pick(songItem('themeB'), THEME_PLAY);
         await t.fetched(); await t.fetched(); await wait(50);
         const themed = t.startedItems();
         await t.pm.stop(); await wait(1200);
         await t.pick(); await t.pm.stop(); await t.fetched();
         check('next-stop: two themes played, the earlier one starting late: a stop naming no player in a first load still left to Jellyfin',
-            themed.split(',').length === 2 && t.startedItems().endsWith('song1') && t.plays() && !appliedCount(t.w, 'next-stop') && !checksOf(t), themed + ' | ' + t.detail());
+            themed.split(',').length === 2 && t.startedItems().endsWith('song1') && t.leftAlone(), themed + ' | ' + t.detail());
     });
     test('next-stop', async check => {
         // A held item's late play (a Stop in a gap, its next song's play already under way), coming after something

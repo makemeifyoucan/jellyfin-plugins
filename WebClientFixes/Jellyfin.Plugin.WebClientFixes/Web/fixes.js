@@ -6813,7 +6813,7 @@
             endMove(move, true); // a pick after a Stop is the user's: that Stop no longer waits
         }
         var player = currentPlayer(pm);
-        first = !!first && !player;
+        first = !!first && !player && !themeIds && !pm.syncPlayEnabled; // not while a Stop naming none may be jellyfin-web's own, nor in a SyncPlay group (above)
         if (first || (queuedPlayer(player) && holdsSource(player))) {
             move = newGap(null, player);
             move.first = first;
@@ -6953,7 +6953,9 @@
     // was pressed on. Any other page shown, or 3 s gone, ends the look: a page shown then is the user's.
     function leaveVideoPage() {
         var seen = false;
+        var timer = null;
         var done = function () {
+            clearTimeout(timer);
             document.removeEventListener('viewshow', shown, true);
         };
         var shown = function () {
@@ -6968,7 +6970,7 @@
             }
         };
         document.addEventListener('viewshow', shown, true);
-        setTimeout(done, 3000);
+        timer = setTimeout(done, 3000);
     }
 
     // A play of the next item, not started or withheld: playbackManager isn't to have it (the player's stream what plays
@@ -7006,12 +7008,11 @@
     // on. Either way the move is over.
     function playAfterStop(held, play, player, streamInfo) {
         var h = held ? heldGap : null, m = move;
-        move = null; // the move's play: a gap of no item, or the move over
+        if (!h || !m || !m.first) {
+            move = null; // the move's play: a gap of no item, or the move over (not a first move's at a held item's play: its own is still to come)
+        }
         if (h) {
             heldGap = null;
-            if (m && m.first) {
-                move = m; // a pick since, its own play still to come
-            }
             return [heldPlay(h, play, player, streamInfo, 'Stop pressed as the next item was starting: its play came after the Stop', 'kept the next item from playing after a Stop pressed as it was starting')];
         }
         if (m && m.stopped) {
@@ -7035,7 +7036,7 @@
     // session's (SessionManager.cs v12.4 lines 317 and 1153): a first play refused or withheld reports nothing, and
     // would leave it open, its tuner held. So a first item with one is left to play, as Jellyfin has it.
     function liveStream(streamInfo) {
-        return !!(streamInfo && (streamInfo.liveStreamId || (streamInfo.mediaSource && streamInfo.mediaSource.LiveStreamId)));
+        return !!(streamInfo && streamInfo.liveStreamId); // createStreamInfo: its media source's LiveStreamId (line 2858)
     }
 
     // The play of one of Jellyfin's own players (onPlay), wrapped once a gap opens: the held gap's next item isn't
@@ -7046,8 +7047,8 @@
         if (isReload(streamInfo)) {
             return play();
         }
-        var item = streamItem(streamInfo), m = move;
-        if (m && m.first && liveStream(streamInfo)) {
+        var item = streamItem(streamInfo), first = move && move.first ? move : null;
+        if (first && liveStream(streamInfo)) {
             move = null; // left to Jellyfin (see liveStream)
             return play();
         }
@@ -7055,9 +7056,9 @@
         if (after) {
             return after[0];
         }
-        if (m && m.first && item) {
-            gap = m; // a first item's play under way: a Stop from here on is one in its gap
-            m.item = item;
+        if (first && item) {
+            gap = first; // a first item's play under way: a Stop from here on is one in its gap
+            first.item = item;
         }
         var g = gap;
         if (!g || item !== g.item) {
@@ -7118,9 +7119,10 @@
             }
             if (themePlay(options)) {
                 // Every theme play's, not the last one's alone: an earlier one's late start mustn't end the wait.
-                themeIds = Array.prototype.reduce.call(options.items, function (ids, item) {
-                    return ids.concat(item && item.Id);
-                }, themeIds || []);
+                themeIds = themeIds || {};
+                Array.prototype.forEach.call(options.items, function (item) {
+                    themeIds[item && item.Id] = true;
+                });
             }
             beginMove(pm, true);
             return move && move.first ? move : null;
@@ -7156,7 +7158,7 @@
                     return stop.apply(self, args);
                 };
                 var current = h && currentPlayer(pm);
-                if (!h || !usersStop(player, current, h) || (h.first && (themeIds || pm.syncPlayEnabled))) {
+                if (!h || !usersStop(player, current, h)) {
                     return run();
                 }
                 var stopIn = g ? stopInGap : stopInMove;
@@ -7186,7 +7188,7 @@
             if (move) {
                 endMove(move);
             }
-            if (themeIds && themeIds.indexOf(streamItem(player && player.streamInfo)) < 0) {
+            if (themeIds && themeIds[streamItem(player && player.streamInfo)] !== true) {
                 themeIds = null; // as themeMediaPlayer.js lines 135-141: its stop is owed no longer
             }
             if (queuedPlayer(player)) {
