@@ -19,6 +19,7 @@ using MediaBrowser.Controller.Providers;
 using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Metadata;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Tasks;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Session;
@@ -5515,6 +5516,11 @@ Check("chapter editor: a save during a scan's put-back is what Jellyfin keeps", 
     $"{scanEditError} {chapters[edFile.Id][1].Name}");
 
 // Whole-plugin review before 0.10.0.0: a side-car corrected after DogEar imported its chapters (its folder changed) is
+// Jellyfin counts an interval again from each start (12.4's IntervalTrigger.cs:51): on a server restarted every day, a day of
+// it never passes (dogear-series-task-interval).
+Check("daily tasks: at a time of day, so a restart every day doesn't put them off for good, and not at one a restart is likely set to",
+    new[] { new NewInSeriesTask(news).GetDefaultTriggers(), new AudiobookScanTask(index, null!, null!, null!).GetDefaultTriggers() }
+        .All(t => t.Single() is { Type: TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks: { } at } && TimeSpan.FromTicks(at) is { Hours: >= 17 and < 22, Minutes: not 0 and not 30 }));
 // read again; Jellyfin's own chapters still win. Found, the imported chapters counted as the file's own, and the
 // corrected side-car was never read.
 string ChapterNames(Guid fileId) => string.Join(",", chapters[fileId].Select(c => c.Name));
