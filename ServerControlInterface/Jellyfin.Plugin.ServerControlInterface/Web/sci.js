@@ -1231,7 +1231,7 @@
     function endMaintenance() {
         var back = null;
         try {
-            back = (sessionStorage.getItem(MAINT_RETURN) || '').split(' ')[1];
+            back = (sessionStorage.getItem(MAINT_RETURN) || '').replace(/^\S* /, ''); // without its mark
             sessionStorage.removeItem(MAINT_RETURN);
         } catch (e) { /* none */ }
         closeMaintenance();

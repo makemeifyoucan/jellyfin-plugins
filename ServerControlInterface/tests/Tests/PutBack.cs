@@ -371,18 +371,13 @@ static class PutBack
         told = await Start();
         check("put back: ...looked at once: what is changed later is an administrator's", told == "done: General back, Library Films back, DogEar failed changed", told);
 
-        // A drive that answers only once Jellyfin stops: by then the changes are an administrator's, and the next start may
-        // have a request of its own in the file.
-        await server.PutBack.AskAsync(Backups.Store(root).List()[^1].Id, [General], null, default); // ChangedSince's copy
+        // Jellyfin stops before the look is done (a slow drive): by then the changes are an administrator's, and the next
+        // start may have a request of its own in the file.
+        await server.PutBack.AskAsync(id, [General], null, default);
         await server.Stop();
         Backups.Put(root, General, Backups.System12.Replace("Home", "Later", StringComparison.Ordinal));
-        using var stopping = new CancellationTokenSource();
-        using var answers = new ManualResetEventSlim();
-        server = new Backups.Server(root) { DogEar = () => { answers.Wait(); return string.Empty; } };
-        var look = server.PutBack.Started(stopping.Token);
-        await stopping.CancelAsync();
-        answers.Set();
-        await look;
+        server = new Backups.Server(root);
+        await server.PutBack.Started(new CancellationToken(true));
         check("put back: ...and not once Jellyfin stops", Told(server.PutBack.Current()) == "done: General back" && !server.PutBack.Current()!.Checked, Told(server.PutBack.Current()));
     }
 

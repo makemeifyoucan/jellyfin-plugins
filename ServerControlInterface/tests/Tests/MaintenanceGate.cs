@@ -196,8 +196,8 @@ static class MaintenanceGate
             thrown.Count == 1 && caught.Count == 1 && throws.StatusCode == HttpStatusCode.InternalServerError, $"thrown={thrown.Count} caught={caught.Count} {(int)throws.StatusCode}");
 
         var cross = await Request(http, HttpMethod.Get, baseUrl + "/UserViews", "viewer", origin: "http://tv.example");
-        var allowed = cross.Headers.TryGetValues("Access-Control-Allow-Origin", out var origins) ? string.Join(",", origins) : string.Empty;
-        var exposed = cross.Headers.TryGetValues("Access-Control-Expose-Headers", out var headers) ? string.Join(",", headers) : string.Empty;
+        var allowed = Header(cross, "Access-Control-Allow-Origin");
+        var exposed = Header(cross, "Access-Control-Expose-Headers");
         check("gate: a refusal carries the server's CORS headers, so a client on another origin can read it, and still exposes its own",
             Refused(cross) && allowed == "*" && exposed.Contains("X-Application-Error-Code", StringComparison.Ordinal) && exposed.Contains(MaintenanceStartupFilter.MarkHeader, StringComparison.Ordinal),
             $"{Seen(cross)} allow={allowed} expose={exposed}");
@@ -254,6 +254,7 @@ static class MaintenanceGate
     private static async Task ModeChecks(Action<string, bool, string?> check, MaintenanceService maintenance, HttpClient http, string baseUrl)
     {
         Task<HttpResponseMessage> Finishing() => Request(http, HttpMethod.Get, baseUrl + "/UserViews", "finishing");
+        async Task<string> ViewersMark() => Header(await Request(http, HttpMethod.Get, baseUrl + "/UserViews", "viewer"), MaintenanceStartupFilter.MarkHeader);
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
         var changed = await maintenance.TurnOnAsync("admin", Guid.Empty, "Back at 9", "finish", null);
         var stillOut = await Finishing();
@@ -261,14 +262,14 @@ static class MaintenanceGate
             changed is { Mode: "now", Message: "Back at 9" } && Refused(stillOut), $"{changed.Mode} {changed.Message} {Seen(stillOut)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
-        var mark = Mark(await Request(http, HttpMethod.Get, baseUrl + "/UserViews", "viewer"));
+        var mark = await ViewersMark();
         var kept = await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
         var stillIn = await Finishing();
-        var changedMark = Mark(await Request(http, HttpMethod.Get, baseUrl + "/UserViews", "viewer"));
+        var changedMark = await ViewersMark();
         check("gate: \"finish\" changed to \"now\" while on stays \"finish\": the device finishing its item still goes by", kept.Mode == "finish" && LetBy(stillIn), $"{kept.Mode} {Seen(stillIn)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
-        var nextMark = Mark(await Request(http, HttpMethod.Get, baseUrl + "/UserViews", "viewer"));
+        var nextMark = await ViewersMark();
         check("gate: a refusal's mark tells one maintenance from the next, and stays while this one is changed (the page script keeps it with the page to go back to)",
             mark.Length > 0 && changedMark == mark && nextMark.Length > 0 && nextMark != mark, $"{mark} {changedMark} {nextMark}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
@@ -335,9 +336,9 @@ static class MaintenanceGate
 
     private static bool Refused(HttpResponseMessage r) => r.StatusCode == HttpStatusCode.Forbidden && r.Headers.Contains(MaintenanceStartupFilter.MarkHeader) && Code(r) == "ParentalControl";
 
-    private static string Mark(HttpResponseMessage r) => r.Headers.TryGetValues(MaintenanceStartupFilter.MarkHeader, out var v) ? string.Join(",", v) : string.Empty;
+    private static string Header(HttpResponseMessage r, string name) => r.Headers.TryGetValues(name, out var v) ? string.Join(",", v) : string.Empty;
 
-    private static string Code(HttpResponseMessage r) => r.Headers.TryGetValues("X-Application-Error-Code", out var v) ? string.Join(",", v) : string.Empty;
+    private static string Code(HttpResponseMessage r) => Header(r, "X-Application-Error-Code");
 
     private static string Seen(HttpResponseMessage r) => $"{(int)r.StatusCode} mark={r.Headers.Contains(MaintenanceStartupFilter.MarkHeader)} code={Code(r)}";
 }
