@@ -1031,6 +1031,24 @@ run(async () => {
         await shut(t);
     }
     {
+        // ...and closed while the connection is gone: once back, the restart is told, and its card stays its time.
+        const t = await open({ query: 'v=1&replace=1&card=1&reload=0', timing: { reportFor: 6000 } });
+        t.server.boot = 'boot-2';
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && /Nobody is watching/.test(t.dialog().textContent), 500);
+        t.server.state = 'down';
+        new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost the connection/.test(t.card().textContent));
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        t.server.state = 'up';
+        await until(() => t.card() && /is back/.test(t.card().textContent));
+        const told = t.card() && t.card().textContent;
+        await wait(3100); // when the connection's own card goes
+        check('dialog: ...closed while the connection is gone: the restart is told, and its card doesn\'t go as the connection\'s would',
+            /is back/.test(told) && !!t.card() && /is back/.test(t.card().textContent), told + ' / ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
         // ...and a restart asked from it is followed from the start that runs, not back while that one still answers.
         const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
         t.server.boot = 'boot-2';
@@ -2326,7 +2344,7 @@ run(async () => {
         server.maint = Object.assign({}, maintOn);
         server.token = null;
         setTimeout(() => { server.token = 'tok'; }, 100);
-        const t = await open({ server, timing: { reportFor: 60000 }, session: { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', seconds: 21, failed: [], stillWaiting: [] } });
+        const t = await open({ server, timing: { reportFor: 6000 }, session: { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', seconds: 21, failed: [], stillWaiting: [] } });
         await until(() => statusReads(server) > 0, 1000);
         await wait(50);
         const done = t.card() && t.card().querySelector('[data-sci="done"]');

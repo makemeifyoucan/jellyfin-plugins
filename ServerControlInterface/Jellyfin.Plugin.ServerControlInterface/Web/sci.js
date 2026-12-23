@@ -321,7 +321,7 @@
         }
         bootNow = id;
         if (knownBoot && id !== knownBoot) {
-            if (dialog && !(dialog.status && dialog.status.BootId !== id)) {
+            if (dialog && (!dialog.status || dialog.status.BootId === id)) {
                 return;
             }
             follow('lost', knownBoot);
@@ -840,8 +840,8 @@
             if (mon.kind === 'lost') {
                 // The connection dropped, the server didn't.
                 mon.phase = 'reconnected';
-                sawBoot(ping.bootId);
                 setTimeout(dismissIf(mon), 3000);
+                sawBoot(ping.bootId); // may tell a restart missed before, on a card of its own
             } else {
                 // A restart or shutdown not under way yet: a look that failed meanwhile was the connection's.
                 mon.wentDown = false;
