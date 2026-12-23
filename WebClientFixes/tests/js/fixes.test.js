@@ -10153,12 +10153,14 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await midFade();
             await plays('song2');
         };
-        // playbackManager's stop, its whole fade, and on until its promise settles.
+        // playbackManager's stop, its whole fade, and on until its promise settles and its stop is reported (a round
+        // trip of its own).
         const fullStop = async () => {
             let done = false;
+            const reported = t.stopReports().length;
             t.pm.stop().then(() => { done = true; });
             await wait(STEP * 20);
-            await until(() => done);
+            await until(() => done && t.stopReports().length > reported, 30000);
         };
         return Object.assign(t, { player, elem, ownStop, ownPlay, counts, plays, ticks, midFade, quickChange, fullStop, saved: () => Number(t.deps.appSettings.get('volume') || 1), STEP });
     }
