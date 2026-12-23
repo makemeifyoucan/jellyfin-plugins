@@ -198,7 +198,7 @@ function fakeFetch(server) {
             return server.deleteDelay ? wait(server.deleteDelay).then(answer) : answer(); // the change made when it answers
         }
         if (server.refuse && /\/Items/.test(url)) {
-            return respond(403, {}, server.refuse === 'plain' ? {} : { 'X-Sci-Maintenance': '1', 'X-Application-Error-Code': 'ParentalControl' });
+            return respond(403, {}, server.refuse === 'plain' ? {} : { 'X-Sci-Maintenance': server.mark || '1', 'X-Application-Error-Code': 'ParentalControl' });
         }
         if (server.refuse === true && /\/Users\/AuthenticateByName/.test(url)) {
             return respond(403, {}, { 'X-Sci-Maintenance': '1' }); // a viewer's sign-in refused: the mark, no ParentalControl
@@ -1588,7 +1588,7 @@ run(async () => {
         check('maintenance: says until when, and that it carries on by itself', /Until about/.test(screen.textContent) && /carries on by itself/.test(screen.textContent));
         check('maintenance: a dialog, focused, over everything', screen.querySelector('[role="dialog"][aria-modal="true"]') === t.doc.activeElement);
         check('maintenance: jellyfin-web\'s spinner hidden while it shows', t.doc.documentElement.classList.contains('sciMaintaining'));
-        check('maintenance: the page it was on is kept', t.w.sessionStorage.getItem('sci-maintenance-return') === 'http://srv/web/index.html#/home');
+        check('maintenance: the page it was on is kept', t.w.sessionStorage.getItem('sci-maintenance-return') === '1 http://srv/web/index.html#/home');
         // jellyfin-web answers ParentalControl with its sign-in page underneath.
         t.w.history.replaceState(null, '', '#/login?serverid=x');
         await t.w.fetch('http://srv/Items?ParentId=2');
@@ -1896,7 +1896,7 @@ run(async () => {
         await t.w.fetch('http://srv/Items?searchTerm=login');
         await until(() => t.doc.getElementById('sciMaintenance'));
         check('maintenance: a page with "login" further on in its address isn\'t the sign-in page: it is kept to return to',
-            t.w.sessionStorage.getItem('sci-maintenance-return') === 'http://srv/web/index.html#/search?query=login', t.w.sessionStorage.getItem('sci-maintenance-return'));
+            t.w.sessionStorage.getItem('sci-maintenance-return') === '1 http://srv/web/index.html#/search?query=login', t.w.sessionStorage.getItem('sci-maintenance-return'));
         await shut(t);
     }
     {
@@ -1949,15 +1949,15 @@ run(async () => {
     }
     {
         // A page kept from an earlier maintenance (the browser reloaded the tab once that was over) isn't gone back to
-        // after the next one; one kept by this maintenance, the page loaded again during it, is: also from the browser's
-        // cache, as it was served before maintenance began (without m=1).
+        // after the next one; one kept by this maintenance, the page loaded again during it, is. Refused on the sign-in page,
+        // an earlier one is forgotten too.
         const ends = [];
-        for (const during of [false, true]) {
+        for (const [kept, hash] of [['1', '#/movies'], ['2', '#/movies'], ['1', '#/login'], ['2', '#/login']]) {
             const server = makeServer();
             server.admin = false;
-            server.maint = during ? maintOn : { On: false };
-            const t = await open({ server, hash: '#/movies', beforeScript: w => { w.sessionStorage.setItem('sci-maintenance-return', 'http://srv/web/index.html#/earlier'); } });
             server.maint = maintOn;
+            server.mark = '2'; // each maintenance's own
+            const t = await open({ server, hash, beforeScript: w => { w.sessionStorage.setItem('sci-maintenance-return', kept + ' http://srv/web/index.html#/earlier'); } });
             server.refuse = true;
             await t.w.fetch('http://srv/Items');
             await until(() => t.doc.getElementById('sciMaintenance'));
@@ -1966,7 +1966,7 @@ run(async () => {
             ends.push(t.w.location.hash);
             await shut(t);
         }
-        check('maintenance: over: back to the page kept during it, not one kept in an earlier maintenance', ends.join() === '#/movies,#/earlier', ends.join());
+        check('maintenance: over: back to the page kept during it, not one kept in an earlier maintenance', ends.join() === '#/movies,#/earlier,#/login,#/earlier', ends.join());
     }
     {
         // The maintenance screen's look, stopped after its headers: given up on, and the next one ends it.
@@ -1986,18 +1986,21 @@ run(async () => {
         await shut(t);
     }
     {
-        // Signed in to another server under a path of this one's address (multiserver): its refusal isn't this server's.
-        const server = makeServer();
-        server.id = 'srv2';
-        server.address = 'http://srv/b';
-        server.admin = false;
-        server.refuse = true;
-        const t = await open({ server, hash: '#/home' });
-        await t.w.fetch('http://srv/b/Items');
-        await wait(60);
-        check('maintenance: another server\'s refusal, at an address beginning with this one\'s: no screen, nothing asked here, no reload',
-            !t.doc.getElementById('sciMaintenance') && !server.requests.some(r => /ServerControlInterface\/Maintenance/.test(r.url)) && t.navigations.length === 0, t.navigations.length);
-        await shut(t);
+        // Signed in to another server (multiserver), under a path of this one's address or elsewhere: its refusal isn't this
+        // server's, and this server's own (a song of its still playing reports to it) covers nothing of the other's page.
+        for (const [address, url] of [['http://srv/b', 'http://srv/b/Items'], ['http://srv/b', 'http://srv/Items'], ['http://other', 'http://srv/Items']]) {
+            const server = makeServer();
+            server.id = 'srv2';
+            server.address = address;
+            server.admin = false;
+            server.refuse = true;
+            const t = await open({ server, hash: '#/home' });
+            await t.w.fetch(url);
+            await wait(60);
+            check('maintenance: signed in to another server, at ' + address + ', ' + url + ' refused: no screen, nothing asked here, no reload',
+                !t.doc.getElementById('sciMaintenance') && !server.requests.some(r => /ServerControlInterface\/Maintenance/.test(r.url)) && t.navigations.length === 0, t.navigations.length);
+            await shut(t);
+        }
     }
     {
         // Back from another server to this one in the same page: jellyfin-web opens this one's connection while its client

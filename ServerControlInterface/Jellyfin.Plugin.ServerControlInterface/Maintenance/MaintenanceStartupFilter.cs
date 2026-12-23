@@ -241,7 +241,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         response.StatusCode = StatusCodes.Status403Forbidden;
         response.ContentType = "text/plain; charset=utf-8";
         response.Headers.CacheControl = "no-store";
-        response.Headers[MarkHeader] = "1";
+        response.Headers[MarkHeader] = _maintenance.Mark();
         if (signedIn)
         {
             response.Headers["X-Application-Error-Code"] = "ParentalControl";

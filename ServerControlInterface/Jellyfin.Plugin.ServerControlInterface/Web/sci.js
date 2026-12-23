@@ -79,7 +79,7 @@
     var base = at > 0 ? src.slice(0, at) : location.origin + '/';
     var STORE = 'sci-restart';
     var PREFS = 'sci-prefs';
-    var MAINT_RETURN = 'sci-maintenance-return';
+    var MAINT_RETURN = 'sci-maintenance-return'; // '<the refusal's mark> <the page's address>'
     var MARK = 'X-Sci-Maintenance';
     var HEALTH = 'ServerControlHealth'; // the Server health page's name
     var HEALTH_PAGE = '#/configurationpage?name=' + HEALTH;
@@ -1068,8 +1068,9 @@
     // Any request this server refuses for maintenance: 403, marked.
     REQUEST_HANDLERS.push({
         answered: function (request, status, header) {
-            if (status === 403 && header(MARK) && ours(request.url)) {
-                refused();
+            var mark = status === 403 && header(MARK);
+            if (mark && ours(request.url)) {
+                refused(mark);
             }
         }
     });
@@ -1078,31 +1079,24 @@
     // currently restricted"); the screen covers it, and the page it was on is kept to return to. Not for administrators,
     // nor, on the sign-in page after Sign in as an administrator, for the requests of the same sign-in still on their
     // way. Off that page (gone back, still signed in) the screen shows again. A browser never signed in has no token
-    // (undefined): the same as signed out.
-    function refused() {
-        if (maint || admin === true || (maintWaived && maintWaived.token === (token() || null) && onSignInPage())) {
+    // (undefined): the same as signed out. Nor on another server's page (multiserver), which a song of this one's can still
+    // report from.
+    // The page is kept with the refusal's mark, which is the maintenance's own: loaded again during it, the page to return
+    // to stays; one kept in an earlier maintenance (over while the browser had the tab put away, say) is forgotten.
+    function refused(mark) {
+        if (maint || admin === true || elsewhere() || (maintWaived && maintWaived.token === (token() || null) && onSignInPage())) {
             return;
         }
         try {
-            if (!sessionStorage.getItem(MAINT_RETURN) && !onSignInPage()) {
-                sessionStorage.setItem(MAINT_RETURN, location.href);
+            if ((sessionStorage.getItem(MAINT_RETURN) || '').split(' ')[0] !== mark) {
+                if (onSignInPage()) {
+                    sessionStorage.removeItem(MAINT_RETURN);
+                } else {
+                    sessionStorage.setItem(MAINT_RETURN, mark + ' ' + location.href);
+                }
             }
         } catch (e) { /* private mode: reloads where it is */ }
         showMaintenance();
-    }
-
-    // A page kept in an earlier maintenance, which ended while the browser had the tab put away, say, is forgotten as this
-    // one loads. The server is asked: this page can come from the browser's cache, as it was before maintenance began.
-    function forgetOldReturn() {
-        try {
-            if (sessionStorage.getItem(MAINT_RETURN)) {
-                maintenanceNow().then(function (m) {
-                    if (!maint && !(m && m.On)) {
-                        sessionStorage.removeItem(MAINT_RETURN);
-                    }
-                }, function () { /* a restart during maintenance: kept */ });
-            }
-        } catch (e) { /* none kept */ }
     }
 
     // jellyfin-web's sign-in routes (12.4's src/apps/modern/routes/legacyRoutes/public.ts:12, :19), not such a word
@@ -1237,7 +1231,7 @@
     function endMaintenance() {
         var back = null;
         try {
-            back = sessionStorage.getItem(MAINT_RETURN);
+            back = (sessionStorage.getItem(MAINT_RETURN) || '').split(' ')[1];
             sessionStorage.removeItem(MAINT_RETURN);
         } catch (e) { /* none */ }
         closeMaintenance();
@@ -2293,7 +2287,6 @@
     // ---------------------------------------------------------------- start
 
     function resume() {
-        forgetOldReturn();
         var saved = null;
         try {
             saved = JSON.parse(sessionStorage.getItem(STORE));

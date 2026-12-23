@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -118,6 +119,18 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         lock (_lock)
         {
             return _state.On ? new PublicMaintenanceLine { On = true, Message = _state.Message, UntilUtc = _state.UntilUtc } : new PublicMaintenanceLine();
+        }
+    }
+
+    /// <summary>
+    /// What marks this maintenance's refusals: when it came on, so the page script can tell it from an earlier one. The same
+    /// after a restart, and while its message or end is changed.
+    /// </summary>
+    public string Mark()
+    {
+        lock (_lock)
+        {
+            return (_state.SinceUtc?.Ticks ?? 1).ToString(CultureInfo.InvariantCulture);
         }
     }
 

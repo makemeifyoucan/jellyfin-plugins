@@ -261,9 +261,16 @@ static class MaintenanceGate
             changed is { Mode: "now", Message: "Back at 9" } && Refused(stillOut), $"{changed.Mode} {changed.Message} {Seen(stillOut)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
+        var mark = Mark(await Request(http, HttpMethod.Get, baseUrl + "/UserViews", "viewer"));
         var kept = await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
         var stillIn = await Finishing();
+        var changedMark = Mark(await Request(http, HttpMethod.Get, baseUrl + "/UserViews", "viewer"));
         check("gate: \"finish\" changed to \"now\" while on stays \"finish\": the device finishing its item still goes by", kept.Mode == "finish" && LetBy(stillIn), $"{kept.Mode} {Seen(stillIn)}");
+        await maintenance.TurnOffAsync("admin", Guid.Empty);
+        await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
+        var nextMark = Mark(await Request(http, HttpMethod.Get, baseUrl + "/UserViews", "viewer"));
+        check("gate: a refusal's mark tells one maintenance from the next, and stays while this one is changed (the page script keeps it with the page to go back to)",
+            mark.Length > 0 && changedMark == mark && nextMark.Length > 0 && nextMark != mark, $"{mark} {changedMark} {nextMark}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
     }
 
@@ -327,6 +334,8 @@ static class MaintenanceGate
     private static bool LetBy(HttpResponseMessage r) => r.StatusCode == HttpStatusCode.NotFound && !r.Headers.Contains(MaintenanceStartupFilter.MarkHeader);
 
     private static bool Refused(HttpResponseMessage r) => r.StatusCode == HttpStatusCode.Forbidden && r.Headers.Contains(MaintenanceStartupFilter.MarkHeader) && Code(r) == "ParentalControl";
+
+    private static string Mark(HttpResponseMessage r) => r.Headers.TryGetValues(MaintenanceStartupFilter.MarkHeader, out var v) ? string.Join(",", v) : string.Empty;
 
     private static string Code(HttpResponseMessage r) => r.Headers.TryGetValues("X-Application-Error-Code", out var v) ? string.Join(",", v) : string.Empty;
 
