@@ -278,7 +278,7 @@ public sealed class BooksController : DogEarControllerBase
     [HttpPost("Books/{id}/Position")]
     public ActionResult SetPosition([FromRoute] Guid id, [FromBody] PositionRequest request)
     {
-        if (!TryResolve(id, out var user, out var book, out var error) || (error = WhileHeld()) is not null)
+        if (!TryResolveToChange(id, out var user, out var book, out var error))
         {
             return error;
         }
@@ -308,7 +308,7 @@ public sealed class BooksController : DogEarControllerBase
     [HttpDelete("Books/{id}/Progress")]
     public ActionResult ResetProgress([FromRoute] Guid id)
     {
-        if (!TryResolve(id, out var user, out var book, out var error) || (error = WhileHeld()) is not null)
+        if (!TryResolveToChange(id, out var user, out var book, out var error))
         {
             return error;
         }

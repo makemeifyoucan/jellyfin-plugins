@@ -139,9 +139,8 @@
         }
         var trigger = ev.trigger;
         var wrapper = function (obj, eventType, args) {
-            var on = this, call = arguments, job = triggerJobs[eventType];
-            var pass = function () { return trigger.apply(on, call); };
-            return job ? job(obj, args, pass) : pass();
+            var job = triggerJobs[eventType]; // bind: no scope kept for the events with no job, nearly all of them
+            return job ? job(obj, args, trigger.apply.bind(trigger, this, arguments)) : trigger.apply(this, arguments);
         };
         wrapper.__dogearStop = true;
         triggersWrapped.push(ev);

@@ -5469,21 +5469,20 @@ run(async () => {
         await wait(500);
         const byes = () => castSent(calls, 'sessX').filter(m => m.op === 'bye').length;
         const report = async () => { castSend(subs, 'sessX', 'sessA', 'state', { tab: 't9', book: 'book1', pos: 0, paused: false, rate: 1 }); await wait(200); return byes(); };
-        const asked = [], setItem = w.Storage.prototype.setItem;
-        w.Storage.prototype.setItem = function (key, value) { if (key === 'abp.remote.ask') { asked.push(value); } return setItem.apply(this, arguments); };
+        const asked = countCalls(w.Storage.prototype, 'setItem', (key, value) => key === 'abp.remote.ask' && value === 'sessX');
         const stored = ms => w.localStorage.setItem('abp.remote.sessX', String(w.Date.now() - ms));
         stored(4000);
         await report();
-        const at4 = [byes(), asked.length];
+        const at4 = [byes(), asked()];
         stored(6000);
         await report();
         await report(); // at once: the answer may be on its way
-        const at6 = [byes(), asked.join()];
+        const at6 = [byes(), asked()];
         stored(0); // another page's answer
         await wait(10000);
         await report();
         await report();
-        const answered = [byes(), asked.length]; // asked again: that page may have closed since
+        const answered = [byes(), asked()]; // asked again: that page may have closed since
         await wait(1000);
         const none = await report();
         await wait(58000);
@@ -5491,7 +5490,7 @@ run(async () => {
         await wait(2500);
         const at61 = await report();
         check('cast: a report from a device controlled by another page here: no bye while its control is under 5 s old or it answers; none answering in a second: bye, again only a minute on',
-            at4.join() === '0,0' && at6.join() === '0,sessX' && answered.join() === '0,2' && none === 1 && at58 === 1 && at61 === 2, { at4, at6, answered, none, at58, at61 });
+            at4.join() === '0,0' && at6.join() === '0,1' && answered.join() === '0,2' && none === 1 && at58 === 1 && at61 === 2, { at4, at6, answered, none, at58, at61 });
         w.close();
     }
 

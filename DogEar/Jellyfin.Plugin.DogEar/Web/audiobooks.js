@@ -3859,13 +3859,13 @@
     // on that device changes (hookSessionPlayer). Signed out (Jellyfin keeps its choice of device then), it lets the
     // device go.
     function watchRemote() {
-        clearTimeout(remoteTimer);
-        remoteTimer = null;
         try {
             followRemote();
         } finally {
-            clearTimeout(remoteTimer); // set by a run within this one
-            remoteTimer = remote && !document.hidden ? setTimeout(watchRemote, 1000) : null;
+            clearTimeout(remoteTimer); // this run's own, or one set by a run within this one
+            if (remote && !document.hidden) {
+                remoteTimer = setTimeout(watchRemote, 1000);
+            }
         }
     }
 
@@ -3995,7 +3995,6 @@
         var id = remote.id;
         remote = null;
         clearTimeout(remoteTimer);
-        remoteTimer = null;
         remoteStopped();
         store('remote.' + id, null);
         if (!quiet) {
@@ -8395,7 +8394,7 @@
     }
 
     // start() where nothing else asks for the settings soon (the retry, a stale answer, Jellyfin's sign-in, a page
-    // change, boot's last try): a throw counts as a failed load, so the retries go on (bare, it ended them: a hidden
+    // change): a throw counts as a failed load, so the retries go on (bare, it ended them: a hidden
     // page asked again only once shown). Settings already in stay so: the retry asks again only for another user
     // (cleared, they were asked for and taken again). Not with a load on its way, which settles itself: cleared under
     // it, the settings were asked for twice.
@@ -8433,19 +8432,17 @@
 
     // Jellyfin restores the session shortly after this script runs: start() is tried each 50 ms, so that it runs the
     // moment it has, rather than at the next run of the 1 s timer (that wait put the rows up to a second behind
-    // Jellyfin's own). For a minute at most, and on a shown page only (onVisibility): a hidden one asks for the settings as
+    // Jellyfin's own). For a minute at most, and on a shown page only (watchShown): a hidden one asks for the settings as
     // jellyfin-web makes the player (hub.ready), as it signs in and at a page change.
     var startTries = 0, startTimer = null;
     function startSoon() {
         clearInterval(startTimer);
-        if (document.hidden || startTries > 1200) {
+        if (startTries > 1200) {
             return;
         }
         startTimer = setInterval(function () {
             // A try that throws counts too (an ApiClient half made): uncounted, they would go on for the page's life.
-            // The last one hands a throw over to the settings' retries.
-            var last = ++startTries > 1200;
-            if ((last ? startOrRetry() : safely('start', start)) || last) {
+            if (safely('start', start) || ++startTries > 1200) {
                 startTries = Infinity;
                 clearInterval(startTimer);
             }
@@ -8456,7 +8453,6 @@
         loadStyles();
         hookPlayerEvents();
         watchNavigation();
-        startSoon();
         window.addEventListener('popstate', function () {
             var moved = onLocation();
             if (moved) {
@@ -8516,8 +8512,7 @@
         document.addEventListener('visibilitychange', onVisibility);
         watchCacheRestore();
         if (!document.hidden) {
-            secondTimer = setInterval(eachSecond, 1000);
-            pageWatcher.observe(document.body, { childList: true, subtree: true });
+            watchShown();
         }
     }
 
@@ -8547,12 +8542,18 @@
     // or not at all (a page frozen while shown), and whichever of them comes first catches up.
     var secondTimer = null, pageWatcher = null; // pageWatcher: boot's, which watches the page while it shows
     var caughtUp = false; // shown again since the last pagehide (which comes before every stay in the browser's cache)
+    function watchShown() { // what runs only while the page shows
+        secondTimer = setInterval(eachSecond, 1000);
+        pageWatcher.observe(document.body, { childList: true, subtree: true });
+        startSoon();
+    }
+
     function onVisibility() {
         if (document.hidden) {
             clearInterval(secondTimer);
             secondTimer = null;
             clearTimeout(remoteTimer);
-            startSoon(); // off
+            clearInterval(startTimer);
             pageWatcher.disconnect();
             dropPick();
             return;
@@ -8562,12 +8563,10 @@
             return;
         }
         caughtUp = true;
-        secondTimer = setInterval(eachSecond, 1000);
-        pageWatcher.observe(document.body, { childList: true, subtree: true });
+        watchShown();
         if (cfg && remote) {
             safely('remote', watchRemote); // eachSecond looks for a device only while none is controlled from here
         }
-        startSoon();
         safely('each second', eachSecond);
         pageChecks(); // each of its steps in safely
         if (cfg) {

@@ -37,7 +37,7 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult> SaveEditAsync([FromRoute] Guid id, [FromBody] EditRequest request, CancellationToken ct)
     {
-        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
+        if (!TryResolveToChange(id, out _, out var book, out var error))
         {
             return error;
         }
@@ -51,7 +51,7 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult SaveChapters([FromRoute] Guid id, [FromBody] ChaptersEditRequest request)
     {
-        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
+        if (!TryResolveToChange(id, out _, out var book, out var error))
         {
             return error;
         }
@@ -65,7 +65,7 @@ public sealed class EditController : DogEarControllerBase
     [RequestSizeLimit(25_000_000)]
     public async Task<ActionResult> UploadImageAsync([FromRoute] Guid id, CancellationToken ct)
     {
-        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
+        if (!TryResolveToChange(id, out _, out var book, out var error))
         {
             return error;
         }
@@ -80,7 +80,7 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult> ImageFromUrlAsync([FromRoute] Guid id, [FromBody] ImageUrlRequest request, CancellationToken ct)
     {
-        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
+        if (!TryResolveToChange(id, out _, out var book, out var error))
         {
             return error;
         }
@@ -111,7 +111,7 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<IEnumerable<SearchResultDto>>> SearchMetadataAsync([FromRoute] Guid id, [FromQuery] string? title, [FromQuery] string? author, CancellationToken ct)
     {
-        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld(lookup: true)) is not null)
+        if (!TryResolveToChange(id, out _, out var book, out var error, lookup: true))
         {
             return error;
         }
@@ -144,7 +144,7 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult> ApplyMetadataAsync([FromRoute] Guid id, [FromBody] MatchRequest request, CancellationToken ct)
     {
-        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld(lookup: true)) is not null)
+        if (!TryResolveToChange(id, out _, out var book, out var error, lookup: true))
         {
             return error;
         }

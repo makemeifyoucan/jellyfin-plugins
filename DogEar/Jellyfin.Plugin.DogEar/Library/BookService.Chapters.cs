@@ -63,8 +63,9 @@ public sealed partial class BookService
         {
             var file = book.Files[fi];
             var runtime = file.RunTimeTicks ?? 0;
-            var (ordered, edited) = MarkersOf(file, runtime, edits?.Marks?.GetValueOrDefault(fi));
-            if (ordered.Count > 1 || (edited && ordered.Count == 1))
+            var marks = edits?.Marks?.GetValueOrDefault(fi);
+            var ordered = MarkersOf(file, runtime, marks);
+            if (ordered.Count > 1 || (marks is not null && ordered.Count == 1))
             {
                 embedded = true;
                 for (var ci = 0; ci < ordered.Count; ci++)
@@ -107,7 +108,7 @@ public sealed partial class BookService
     }
 
     // A file's chapter markers inside its length, in order: those an edit gave it (marks), or Jellyfin's.
-    private (List<ChapterInfo> Ordered, bool Edited) MarkersOf(BaseItem file, long runtime, IReadOnlyList<ChapterMark>? marks)
+    private List<ChapterInfo> MarkersOf(BaseItem file, long runtime, IReadOnlyList<ChapterMark>? marks)
     {
         IReadOnlyList<ChapterInfo> markers = Array.Empty<ChapterInfo>();
         if (marks is not null)
@@ -126,10 +127,9 @@ public sealed partial class BookService
             }
         }
 
-        var ordered = markers.Where(c => c.StartPositionTicks >= 0 && (runtime <= 0 || c.StartPositionTicks < runtime))
+        return markers.Where(c => c.StartPositionTicks >= 0 && (runtime <= 0 || c.StartPositionTicks < runtime))
             .OrderBy(c => c.StartPositionTicks)
             .ToList();
-        return (ordered, marks is not null);
     }
 
     // The title of a file that is one chapter.

@@ -87,7 +87,7 @@ public sealed class ToolsController : DogEarControllerBase
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CombineRequest? request,
         CancellationToken ct)
     {
-        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
+        if (!TryResolveToChange(id, out _, out var book, out var error))
         {
             return error;
         }
@@ -146,7 +146,7 @@ public sealed class ToolsController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult DeleteOriginals([FromRoute] Guid id)
     {
-        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
+        if (!TryResolveToChange(id, out _, out var book, out var error))
         {
             return error;
         }

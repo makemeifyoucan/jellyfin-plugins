@@ -48,11 +48,6 @@ public static class ResumeCalculator
         var last = LastHeard(files);
         result.LastActivityUtc = Known(last.Time);
 
-        if (last.AllFinished)
-        {
-            return Finished();
-        }
-
         if (last.Index < 0)
         {
             return result; // never played
@@ -107,17 +102,17 @@ public static class ResumeCalculator
         }
     }
 
-    // The file heard last (the later one of two heard at the same time; Index -1: none was heard), and whether every file is finished.
-    private static (int Index, long Pos, bool Finished, DateTime? Time, bool AllFinished) LastHeard(IReadOnlyList<FileProgressInput> files)
+    // The file heard last (the later one of two heard at the same time; Index -1: none was heard).
+    // A finished file always counts as heard (Effective).
+    private static (int Index, long Pos, bool Finished, DateTime? Time) LastHeard(IReadOnlyList<FileProgressInput> files)
     {
-        (int Index, long Pos, bool Finished, DateTime? Time, bool AllFinished) last = (-1, 0, false, null, true);
+        (int Index, long Pos, bool Finished, DateTime? Time) last = (-1, 0, false, null);
         for (var i = 0; i < files.Count; i++)
         {
             Effective(files[i], out var pos, out var finished, out var time);
-            last.AllFinished &= finished;
             if (time.HasValue && (!last.Time.HasValue || time.Value >= last.Time.Value))
             {
-                last = (i, pos, finished, time, last.AllFinished);
+                last = (i, pos, finished, time);
             }
         }
 
