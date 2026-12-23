@@ -36,8 +36,9 @@ internal sealed class LateStopOrder
 
     // The request's place in its sign-in's order, and the turn to wait for (null: none). It is ordered, and waits for
     // the turn before it, when it is a transcoded Stop or an ordered request ahead of it isn't handled yet (so none
-    // overtakes one that still waits). Any other request waits for nothing, as without the fix, but a transcoded Stop
-    // behind it still waits for it: its turn ends only when it and the turns before it have.
+    // takes a place ahead of one that still waits; each still goes on at its own limit). Any other request waits for
+    // nothing, as without the fix, but a transcoded Stop behind it still waits for it: its turn ends only when it and
+    // the turns before it have.
     public (Task? Before, long Place) TakePlace(Turns turns, Task mine, bool transcoded)
     {
         lock (_lock)

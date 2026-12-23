@@ -623,23 +623,26 @@ counts the libraries whose scan was asked for, each for the device that added it
 the order of its sign-in (user, device id and app, upper and lower case alike, as `SessionManager` tells sessions
 apart). A transcoded Stop (one whose play has a transcode listed as it arrives: `ITranscodeManager.GetTranscodingJob`)
 waits there for every request before it that Jellyfin is still handling, and each request behind it waits for the one
-before, until Jellyfin has handled that Stop and every request that waited (so none overtakes one that still waits): 3
-seconds at most, with no regard for the app hanging up (such a request is still handled, in its turn). Otherwise a
-request waits for nothing, as without the fix. Places are taken in the order the requests arrive, each once the one
-before it has its place: a Stop's lookup can wait for Jellyfin (the lock on its list of transcodes), and a Start can't
-take a place ahead of it meanwhile. That wait counts against the same 3 seconds. Progress reports aren't watched and
-never wait. A transcoded Stop, its place taken, calls `ITranscodeManager.KillTranscodingJobs` as Jellyfin's action
-would: the call returns once ffmpeg has ended, and its task ends 1.5 seconds later, with the files. Jellyfin's own call
-then finds nothing listed and handles the Stop at once, and the filter awaits the task before the Stop's answer goes
-out, as Jellyfin does. A call that fails is logged and the Stop is still handled, where Jellyfin would answer with an
-error and never handle it. After a transcoded Live TV channel, the Stop's handling, which lets go of the channel's
-stream, comes about 1.5 seconds sooner, as it already does after a channel played directly. *Stepped in* counts, while
-the fix is on (not while it is checked or watched), each Stop that Jellyfin had handled, and whose transcode's files
-weren't deleted yet, when the next Start of its sign-in had its turn: the Start Jellyfin would have cleared. A Stop the
-Start didn't wait out (past the 3 seconds) isn't counted. What it leaves:
+before, until Jellyfin has handled that Stop and every request that waited (so none takes a place ahead of one that
+still waits; each still goes on at its own limit): 3 seconds at most, with no regard for the app hanging up (such a
+request is still handled, in its turn). Otherwise a request waits for nothing, as without the fix. Places are taken in
+the order the requests arrive, each once the one before it has its place: a Stop's lookup can wait for Jellyfin (the
+lock on its list of transcodes), and a Start can't take a place ahead of it meanwhile. That wait counts against the same
+3 seconds. Progress reports aren't watched and never wait. A transcoded Stop, its place taken, calls
+`ITranscodeManager.KillTranscodingJobs` as Jellyfin's action would: the call returns once ffmpeg has ended, and its task
+ends 1.5 seconds later, with the files. Jellyfin's own call then finds nothing listed and handles the Stop at once, and
+the filter awaits the task before the Stop's answer goes out, as Jellyfin does. A call that fails is logged and the Stop
+is still handled, where Jellyfin would answer with an error and never handle it. After a transcoded Live TV channel, the
+Stop's handling, which lets go of the channel's stream, comes about 1.5 seconds sooner, as it already does after a
+channel played directly. *Stepped in* counts, while the fix is on (not while it is checked or watched), each Stop that
+Jellyfin had handled, and whose transcode's files weren't deleted yet, when the next Start of its sign-in had its turn:
+the Start Jellyfin would have cleared. A Stop the Start didn't wait out (past the 3 seconds) isn't counted. What it
+leaves:
 
 - A Start that reaches the server ahead of its Stop (sent within about 2 ms of each other) is cleared as before; so is
-  one that waited past the 3 seconds.
+  one that waited past the 3 seconds. That includes a Start behind a transcoded Stop that itself waits long: the Stop
+  has 3 seconds from when its transcode's ffmpeg has quit, the Start 3 seconds from when it arrived, so when Jellyfin
+  takes longer than that over the request ahead of both, the Start goes on first and the Stop clears it.
 - A request that waits, waits for all of the one before it: Jellyfin's saves, the closing of a Live TV stream, and
   other plugins' start and stop handlers, which Jellyfin waits for in each request. When those take seconds, the item
   after a transcoded one shows up to 3 seconds late. Nothing waits after an item played directly.
