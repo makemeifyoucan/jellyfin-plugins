@@ -2212,8 +2212,10 @@ var longNames = new[] { 1, 2, 10 }.Select(n => $"{longName} {n}").ToArray();
 var (longMade, longSaid) = await ConvertedNames("Long names", ".mp3", longNames);
 Check("convert: long file names, the same but for their ends: kept", longMade.SequenceEqual(longNames.Order(StringComparer.Ordinal)), longSaid + string.Join(" | ", longMade));
 var (longM4b, longM4bSaid) = await ConvertedNames("Long name", ".m4b", longName + " 12");
-Check("convert: a long file name with no room for the format's name after it: refused, saying so, nothing changed",
-    longM4b.SequenceEqual(new[] { longName + " 12" }) && longM4bSaid.Contains(" (Opus).m4b\" is too long a file name: give the file a shorter one first.", StringComparison.Ordinal), longM4bSaid + string.Join(" | ", longM4b));
+var longTaken = true; // on NTFS and exFAT, which count characters, not bytes: run with TMPDIR on one to check it
+try { File.WriteAllText(Path.Combine(work, longName + " 12 (Opus).m4b"), string.Empty); } catch (PathTooLongException) { longTaken = false; }
+Check("convert: a long file name with no room for the format's name after it: " + (longTaken ? "converted, as the file system takes it" : "refused, saying so, nothing changed"),
+    longTaken ? longM4b.SequenceEqual(new[] { longName + " 12 (Opus)" }) : longM4b.SequenceEqual(new[] { longName + " 12" }) && longM4bSaid.Contains(" (Opus).m4b\" is too long a file name: give the file a shorter one first.", StringComparison.Ordinal), longM4bSaid + string.Join(" | ", longM4b));
 
 // The names, without their extension, of the m4b files in a book's folder once its files of the given names are converted to Opus.
 async Task<(List<string> Names, string Said)> ConvertedNames(string title, string ext, params string[] names)

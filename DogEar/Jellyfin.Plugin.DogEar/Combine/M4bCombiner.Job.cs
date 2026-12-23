@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Api;
@@ -300,6 +299,24 @@ public sealed partial class M4bCombiner
         }
     }
 
+    // The folder's own file system says: ext4 takes 255 bytes a name, NTFS and exFAT 255 characters, on any system.
+    private static bool TooLong(string path)
+    {
+        try
+        {
+            File.GetAttributes(path);
+            return false;
+        }
+        catch (PathTooLongException)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Path.GetFileName(path).Length > 255; // no such file yet; Windows doesn't say why it refuses a name
+        }
+    }
+
     // stem + extension in dir, else "stem (suffix)" + extension, claimed for this job; a name is taken by any file or folder
     // already there (the sources included) and by another new file of this job. A name too long for the file system is refused, not
     // cut: the book's order goes by its files' names.
@@ -307,13 +324,12 @@ public sealed partial class M4bCombiner
     {
         foreach (var name in new[] { stem + extension, stem + " (" + suffix + ")" + extension })
         {
-            // Linux takes 255 bytes a name, Windows 255 characters.
-            if ((OperatingSystem.IsWindows() ? name.Length : Encoding.UTF8.GetByteCount(name)) > 255)
+            var path = Path.Combine(dir, name);
+            if (TooLong(path))
             {
                 throw new InvalidOperationException($"\"{name}\" is too long a file name: give the file a shorter one first. Nothing was changed.");
             }
 
-            var path = Path.Combine(dir, name);
             if (!File.Exists(path) && !Directory.Exists(path) && claimed.Add(path))
             {
                 return path;
