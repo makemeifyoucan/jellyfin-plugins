@@ -2061,6 +2061,9 @@ foreach (var (kind, format, expect, files) in new (string, AudioFormat, string, 
     ("an AAC file in an m4a, then one with no container (.aac)", AudioFormat.Aac, "aac 44100 1", new[] { (".m4a", aac), (".aac", aac) }),
     ("an AAC file with no container (.aac), then one in an m4a", AudioFormat.Aac, "aac 44100 1", new[] { (".aac", aac), (".m4a", aac) }),
     ("FLAC files of two bit depths", AudioFormat.Aac, "aac 44100 1", new[] { (".flac", new[] { "-c:a", "flac", "-sample_fmt", "s16" }), (".flac", flac24) }),
+    ("FLAC files of two block sizes", AudioFormat.Aac, "aac 44100 1", new[] { (".flac", new[] { "-c:a", "flac", "-frame_size", "1152" }), (".flac", new[] { "-c:a", "flac", "-frame_size", "4608" }) }),
+    ("WMA files of two bit rates", AudioFormat.Aac, "aac 44100 1", new[] { (".wma", new[] { "-c:a", "wmav2", "-b:a", "48k" }), (".wma", new[] { "-c:a", "wmav2", "-b:a", "160k" }) }),
+    ("ADPCM files of two block sizes", AudioFormat.Aac, "aac 44100 1", new[] { (".wav", new[] { "-c:a", "adpcm_ms", "-block_size", "1024" }), (".wav", new[] { "-c:a", "adpcm_ms", "-block_size", "256" }) }),
     ("Vorbis files of two qualities", AudioFormat.Aac, "aac 44100 1", new[] { (".ogg", vorbis0), (".ogg", vorbis9) }),
     ("Vorbis files of two qualities in Matroska (no bit rate told)", AudioFormat.Aac, "aac 44100 1", new[] { (".mka", vorbis0), (".mka", vorbis9) }),
     ("mp3, FLAC, AAC and Opus into Opus", AudioFormat.Opus, "opus 48000 1", new[] { (".mp3", mp3Tone), (".flac", flac24), (".m4a", aac), (".opus", opus24) }),
@@ -2106,6 +2109,9 @@ async Task CheckMarksMoved(string kind, Book b, CombineStatusDto done, string ma
     var (place, mark) = (store.Get(user.Id, item.Id)?.P / 1e7, store.GetBookmarks(user.Id, item.Id).FirstOrDefault()?.PositionTicks / 1e7);
     Check($"combine: {kind}: the place and the bookmark at the same moment", moved == 1 && Math.Abs(place - 40 ?? 9) < 0.1 && Math.Abs(mark - 35 ?? 9) < 0.1, $"{moved} {place} {mark}");
 }
+
+// Jellyfin's encoder, with an ffmpeg of the test's.
+MediaBrowser.Controller.MediaEncoding.IMediaEncoder EncoderAt(string ffmpeg, string ffprobe = "ffprobe") => Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? ffmpeg : m.Name == "get_ProbePath" ? ffprobe : m.Name == "SupportsEncoder" ? true : Common(m, a));
 
 // The book's folder holds its files and nothing else.
 bool Untouched(Book b, string[] files) => Directory.EnumerateFileSystemEntries(b.FolderPath!).Order().SequenceEqual(files);
@@ -2237,15 +2243,24 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
 {
     var aac32 = (".m4a", new[] { "-c:a", "aac", "-b:a", "32k" });
     var plainMp3 = mp3Tone.Concat(new[] { "-write_xing", "0" }).ToArray();
-    async Task<(string Said, string State, ProbeInfo? Made, string Out, bool Untouched)> Changed(string title, (string, string[])[] mixed, int seconds, Func<string, Task> change)
+    async Task<(string Said, string State, ProbeInfo? Made, string Out, bool Untouched)> Changed(string title, (string, string[])[] mixed, int seconds, Func<string, Task> change, bool oneFile = true)
     {
         var (book, files) = await MixedBook(title, mixed, seconds);
         await change(files[0]);
-        var refused = await combiner.StartAsync(book, true, AudioFormat.Aac, default);
+        var refused = await combiner.StartAsync(book, oneFile, AudioFormat.Aac, default);
         var status = await Done(book.Id);
-        var made = Path.Combine(book.FolderPath!, title + ".m4b");
+        var made = oneFile ? Path.Combine(book.FolderPath!, title + ".m4b") : Path.ChangeExtension(files[0], ".m4b");
         return (refused + status.Message, status.State, File.Exists(made) ? await FfTools.ProbeAsync("ffprobe", made, default) : null, made, Untouched(book, files));
     }
+
+    void CheckStopped(string kind, string ext, (string Said, string State, ProbeInfo? Made, string Out, bool Untouched) harmed) =>
+        Check($"combine: mixed, {kind}: stopped, the file named, nothing changed", harmed.State == "failed" && harmed.Said.StartsWith("01 One" + ext + " plays only ", StringComparison.Ordinal) && harmed.Untouched, $"{harmed.State} {harmed.Said} {harmed.Made}");
+
+    // A change to a file's bytes.
+    Func<string, Task> Bytes(Func<byte[], byte[]> change) => async f => await File.WriteAllBytesAsync(f, change(await File.ReadAllBytesAsync(f)));
+
+    // One of 3 s tones, whole and as loud as it was made.
+    static bool AsLoud((double Start, double Length, double Level) tone) => tone.Length is > 2.8 and < 3.3 && tone.Level is > 0.11 and < 0.14;
 
     // Runs ffmpeg on a file, which then holds what it made.
     async Task Remade(string file, string[] before, params string[] after)
@@ -2270,17 +2285,42 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         Remade(f, new[] { "-f", "lavfi", "-i", "color=size=640x480:rate=1:duration=1" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "bmp", "-write_xing", "0"));
     Check("combine: mixed, the cover in an mp3 that states no length isn't in its bit rate", covered.State == "done" && covered.Made is { BitRate: < 45_000 }, $"{covered.State} {covered.Said} {covered.Made}");
 
+    // An ID3 tag of a size, its content noise, as a PNG cover is: "ID3", version 2.3, and the size of the rest, 7 bits a byte.
+    byte[] NoiseTag(int size, int seed = 5)
+    {
+        var tag = new byte[size];
+        new Random(seed).NextBytes(tag);
+        "ID3\u0003\0\0"u8.CopyTo(tag);
+        for (var (i, left) = (9, size - 10); i > 5; i--, left >>= 7) { tag[i] = (byte)(left & 127); }
+        return tag;
+    }
+
+    // An ID3v1 tag, which comes last in a file; and files joined end to end, the same parts over and over.
+    var endTag = "TAG".PadRight(128).Select(c => (byte)c).ToArray();
+    byte[] Joined(int times, params byte[][] parts) => Enumerable.Repeat(parts, times).SelectMany(p => p).SelectMany(p => p).ToArray();
+
+    // A Core Audio file of 16-bit sound at 44.1 kHz, its channels labelled one by one (1: left, 2: right, 3: centre, 4: bass).
+    byte[] Caf(int[] labels, byte[] sound)
+    {
+        var file = new MemoryStream();
+        void Int(int n) => file.Write(BitConverter.GetBytes(System.Net.IPAddress.HostToNetworkOrder(n)));
+        void Chunk(string type, int size) { file.Write(System.Text.Encoding.ASCII.GetBytes(type)); Int(0); Int(size); }
+        file.Write("caff\0\u0001\0\0"u8);
+        Chunk("desc", 32);
+        file.Write(BitConverter.GetBytes(System.Net.IPAddress.HostToNetworkOrder(BitConverter.DoubleToInt64Bits(44100))));
+        file.Write("lpcm"u8);
+        foreach (var n in new[] { 2, 2 * labels.Length, 1, labels.Length, 16 }) { Int(n); }
+        Chunk("chan", 12 + (20 * labels.Length));
+        foreach (var n in new[] { 0, 0, labels.Length }.Concat(labels.SelectMany(l => new[] { l, 0, 0, 0, 0 }))) { Int(n); }
+        Chunk("data", 4 + sound.Length);
+        Int(0);
+        file.Write(sound);
+        return file.ToArray();
+    }
+
     foreach (var (ext, encode) in new[] { (".mp3", plainMp3), (".mp2", new[] { "-c:a", "mp2", "-b:a", "64k" }) })
     {
-        var joined = await Changed("Mixed with files joined end to end " + ext[1..], new[] { (ext, encode), aac32 }, 30, async f =>
-        {
-            var tag = new byte[300_000]; // the second's tags: "ID3", version 2.3, and the size of the rest, 7 bits a byte
-            new Random(5).NextBytes(tag); // as a PNG cover is
-            "ID3\u0003\0\0"u8.CopyTo(tag);
-            for (var (i, left) = (9, tag.Length - 10); i > 5; i--, left >>= 7) { tag[i] = (byte)(left & 127); }
-            var bytes = await File.ReadAllBytesAsync(f);
-            await File.WriteAllBytesAsync(f, bytes.Concat(tag).Concat(bytes).ToArray());
-        });
+        var joined = await Changed("Mixed with files joined end to end " + ext[1..], new[] { (ext, encode), aac32 }, 30, Bytes(b => b.Concat(NoiseTag(300_000)).Concat(b).ToArray()));
         Check($"combine: mixed, an {ext[1..]} joined from two, the second's tags in the middle: whole, at its bit rate", joined.State == "done" && joined.Made is { DurationSeconds: > 89.8 and < 90.2, BitRate: < 75_000 }, $"{joined.State} {joined.Said} {joined.Made}");
     }
 
@@ -2307,7 +2347,273 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
 
     var left = await Changed("Mixed with one channel named left", new[] { (".flac", new[] { "-af", "pan=FL|FL=c0" }), (".m4a", new[] { "-ac", "2", "-c:a", "aac" }) }, 3, _ => Task.CompletedTask);
     var leftOnRight = (await Tones(left.Out, 1, channel: 1))[0];
-    Check("combine: mixed, one channel named left is on both sides, as loud", leftOnRight.Length is > 2.8 and < 3.3 && leftOnRight.Level is > 0.11 and < 0.14, $"{left.State} {left.Said} {left.Made} {leftOnRight}");
+    Check("combine: mixed, one channel named left is on both sides, as loud", AsLoud(leftOnRight), $"{left.State} {left.Said} {left.Made} {leftOnRight}");
+
+    // Two channels named left and centre: ffmpeg mixes no such layout ("not supported"), so they go by their names.
+    var leftCentre = new[] { "-af", "pan=FL+FC|FL=0.5*c0|FC=c0" };
+    foreach (var oneFile in new[] { true, false })
+    {
+        var centred = await Changed("Left and centre " + oneFile, new[] { (".flac", leftCentre), (".mp3", mp3Tone) }, 3, _ => Task.CompletedTask, oneFile);
+        var (onLeft, onRight) = ((await Tones(centred.Out, 1))[0], (await Tones(centred.Out, 1, channel: 1))[0]);
+        Check($"{(oneFile ? "combine: mixed" : "convert")}, two channels named left and centre: the centre on both sides, the left one on its own", onLeft.Length is > 2.8 and < 3.3 && onLeft.Level is > 0.085 and < 0.1 && AsLoud(onRight), $"{centred.State} {centred.Said} {onLeft} {onRight}");
+    }
+
+    // Damage in a file that states no length, or states only its first part's, shows in its bytes: they aren't a frame of
+    // sound, nor a tag. ffmpeg goes on after it, and the new file lost that part unsaid.
+    var plainAac = new[] { "-c:a", "aac", "-b:a", "64k" };
+    byte[] Holed(byte[] bytes, bool noise, double part = 0.1)
+    {
+        var hole = bytes.AsSpan((int)(bytes.Length * 0.4), (int)(bytes.Length * part));
+        if (noise) { new Random(7).NextBytes(hole); } else { hole.Clear(); }
+        return bytes;
+    }
+
+    foreach (var (kind, ext, encode, change) in new (string, string, string[], Func<byte[], byte[]>)[]
+    {
+        ("an .aac file with a hole", ".aac", plainAac, b => Holed(b, false)),
+        ("an .aac file with noise in it", ".aac", plainAac, b => Holed(b, true)),
+        ("an mp3 that states no length with a hole", ".mp3", plainMp3, b => Holed(b, false)),
+        ("an mp3 that states no length with noise in it", ".mp3", plainMp3, b => Holed(b, true)),
+        ("an mp3 of a variable bit rate that states no length with a hole", ".mp3", mp3NoLength, b => Holed(b, false)),
+        ("an mp3 joined from two that states the first's length, a hole in the second", ".mp3", mp3Tone, b => b.Concat(Holed(b.ToArray(), false)).ToArray()),
+        ("an .aac file damaged here and there, that ffmpeg stops reading", ".aac", plainAac, b => { for (var i = b.Length / 5; i < b.Length / 2; i += 97) { b[i] ^= 0x55; } return b; }),
+    })
+    {
+        var harmed = await Changed("Harmed " + kind, new[] { (ext, encode), aac32 }, 30, Bytes(change));
+        CheckStopped(kind, ext, harmed);
+    }
+
+    // A tag that says it is 160 MB, and the test's tone at another sample rate (its
+    // frames are longer, and so is what the encoder adds).
+    var vastTag = NoiseTag(5000);
+    vastTag[6] = 0x50;
+    await Make(Path.Combine(work, "half.mp3"), $"sine=frequency={ToneHz(0)}:duration=3.9:sample_rate=22050", plainMp3);
+    var half = await File.ReadAllBytesAsync(Path.Combine(work, "half.mp3"));
+
+    // A tag that holds some bytes, so many before its end.
+    byte[] TagWith(int size, byte[] held, int beforeEnd)
+    {
+        var tag = NoiseTag(size);
+        held.CopyTo(tag, size - beforeEnd);
+        return tag;
+    }
+
+    // Where each frame of an mp3 without tags starts, at the tests' 64 kbit/s and 44.1 kHz.
+    static List<int> FrameStarts(byte[] sound)
+    {
+        var starts = new List<int>();
+        for (var at = 0; at + 4 < sound.Length; at += 208 + ((sound[at + 2] >> 1) & 1)) { starts.Add(at); }
+        return starts;
+    }
+
+    // Healthy, whatever it looks like: many files joined, each cut within a frame, with small tags (counted in the bit rate
+    // before) that ffmpeg takes a frame or two with; and a cover longer than its tag says.
+    foreach (var (kind, times, ext, encode, change) in new (string, int, string, string[], Func<byte[], byte[]>)[]
+    {
+        ("an mp3 joined from 40", 40, ".mp3", plainMp3, b => Joined(40, NoiseTag(900), b[..^70], endTag)),
+        ("an .aac file joined from 40", 40, ".aac", plainAac, b => Joined(40, NoiseTag(900), b[..^70])),
+        ("an mp3 joined from 40, no tags", 40, ".mp3", plainMp3, b => Joined(40, b[(10 + b[9])..^70])),
+        ("an .aac file joined from 40, no tags", 40, ".aac", plainAac, b => Joined(40, b[..^70])),
+        ("an mp3 joined by a tag cut short", 2, ".mp3", plainMp3, b => b.Concat(NoiseTag(100_000)[..5000]).Concat(b[(10 + b[9])..]).ToArray()),
+        ("an mp3 joined by a tag cut short, whose size ends on a frame", 2, ".mp3", plainMp3, b => b.Concat(NoiseTag(5000 + FrameStarts(b[(10 + b[9])..])[50])[..5000]).Concat(b[(10 + b[9])..]).ToArray()),
+        ("an mp3 joined from 3 by a tag of far too big a size", 3, ".mp3", plainMp3, b => b.Concat(vastTag).Concat(b).Concat(b).ToArray()),
+        ("an mp3 joined from 40 of two sample rates", 40, ".mp3", plainMp3, b => Joined(20, b[(10 + b[9])..], half[(10 + half[9])..])),
+        ("an mp3 whose tag holds a clip of sound", 1, ".mp3", plainMp3, b => TagWith(200_000, b[(10 + b[9])..8_000], 190_000).Concat(b[(10 + b[9])..]).ToArray()),
+        // A frame's header of 128 kbit/s, 417 bytes, which would end where the first real frame does.
+        ("an mp3 whose tag ends in what looks like a frame", 1, ".mp3", plainMp3, b => TagWith(9_000, new byte[] { 0xFF, 0xFB, 0x90, 0xC0 }, 417 - 208 - ((b[12 + b[9]] >> 1) & 1)).Concat(b[(10 + b[9])..]).ToArray()),
+        ("an mp3 with a blank end", 1, ".mp3", plainMp3, b => b.Concat(new byte[64_000]).ToArray()),
+        ("an mp3 with a tag that only its end tells", 1, ".mp3", plainMp3, b => b.Concat(NoiseTag(20_000)[100..]).Concat("APETAGEX"u8.ToArray()).Concat(new byte[24]).ToArray()),
+        ("an mp3 whose tag says too small a size", 1, ".mp3", plainMp3, b => NoiseTag(900).Concat(NoiseTag(60_000)[900..]).Concat(b).ToArray()),
+    })
+    {
+        var healthy = await Changed("Healthy " + kind, new[] { (ext, encode), aac32 }, 4, async f =>
+        {
+            var bytes = await File.ReadAllBytesAsync(f);
+            await File.WriteAllBytesAsync(f, change(bytes));
+            var frames = await SoundFrames.ReadAsync(f, Stream.Null, default);
+            Check($"sound frames: {kind}: its sound's bytes, no more", frames is { LostBytes: 0 } && frames.Bytes <= bytes.Length * times && frames.Bytes > (bytes.Length - 700) * times && Math.Abs(frames.Seconds - (4 * times)) < 0.06 * times, $"{bytes.Length} {frames}");
+        });
+        var length = 4 + (4 * times);
+        Check($"combine: mixed, {kind}: not taken for damaged, and all of it there", healthy.State == "done" && healthy.Made is { BitRate: < 72_000 } && Math.Abs(healthy.Made.DurationSeconds - length) < 0.1 + (0.05 * times), $"{healthy.State} {healthy.Said} {healthy.Made}");
+    }
+
+    // The same joined files beside one in their own format: an .aac file copied, an mp3 encoded again, both without the raw audio
+    // between.
+    foreach (var (ext, encode) in new[] { (".aac", plainAac), (".mp3", plainMp3) })
+    {
+        var alike = await Changed("Alike, joined from 40 " + ext[1..], new[] { (ext, encode), (ext, encode) }, 4, Bytes(b => Enumerable.Range(0, 40).SelectMany(i => NoiseTag(900, i).Concat(b[..^70])).ToArray()));
+        var alikeTone = (await Tones(alike.Out, 1))[0];
+        Check($"combine: two {ext[1..]} files, one joined from 40: all of it there", alike.State == "done" && alike.Made is { DurationSeconds: > 163 and < 166 } && alikeTone.Length is > 159 and < 161.5, $"{alike.State} {alike.Said} {alikeTone} {alike.Made}");
+    }
+
+    // One joined from 40 that states no length, beside one that does.
+    var besideSeconds = 0.0;
+    var besideStated = await Changed("Alike, joined beside one that states its length", new[] { (".mp3", plainMp3), (".mp3", mp3Tone) }, 4, async f =>
+    {
+        var b = await File.ReadAllBytesAsync(f);
+        await File.WriteAllBytesAsync(f, Joined(40, b[(10 + b[9])..^70]));
+        besideSeconds = (await SoundFrames.ReadAsync(f, Stream.Null, default))!.Seconds;
+    });
+    var besideTones = await Tones(besideStated.Out, 2);
+    Check("combine: an mp3 joined from 40 beside one that states its length: all of it there", besideStated.State == "done" && Math.Abs(besideTones[1].Start - besideSeconds) < 0.1 && besideTones[1].Length > 3.8, $"{besideStated.State} {besideStated.Said} {besideSeconds} {besideTones[0]} {besideTones[1]}");
+
+    // An mp3's first frame that only states its length is no sound, nor is it where such files were joined.
+    var (stating, unstated) = (Path.Combine(work, "stating.mp3"), Path.Combine(work, "unstated.mp3"));
+    await Make(stating, "sine=duration=4", mp3Tone);
+    await Make(unstated, "sine=duration=4", plainMp3);
+    await File.WriteAllBytesAsync(stating, Joined(3, await File.ReadAllBytesAsync(stating)));
+    using (var sound = new MemoryStream())
+    using (var plain = new MemoryStream())
+    {
+        var (three, one) = (await SoundFrames.ReadAsync(stating, sound, default), await SoundFrames.ReadAsync(unstated, plain, default));
+        Check("sound frames: a frame that states an mp3's length isn't sound", three is { LostBytes: 0 } && one is not null && Math.Abs(three.Seconds - (3 * one.Seconds)) < 0.001 && sound.ToArray().SequenceEqual(Joined(3, plain.ToArray())), $"{three} {one}");
+    }
+
+    // The same where the sound's frames have a checksum and the one that states the length has none.
+    var sums = await File.ReadAllBytesAsync(unstated);
+    sums = sums[(10 + sums[9])..];
+    foreach (var at in FrameStarts(sums)) { sums[at + 1] &= 0xFE; }
+    var states = sums[..FrameStarts(sums)[1]];
+    states[1] |= 1;
+    System.Text.Encoding.ASCII.GetBytes("Info").CopyTo(states, 4 + 17);
+    await File.WriteAllBytesAsync(stating, Joined(3, states, sums));
+    var summed = await SoundFrames.ReadAsync(stating, Stream.Null, default);
+    Check("sound frames: with checksums, but for the frame that states the length: nothing lost", summed is { LostBytes: 0 } && summed.Bytes == 3 * sums.Length, $"{3 * sums.Length} {summed}");
+
+    // ffmpeg ends part way through a bare file: its own reason, not the whole file again after the part it gave.
+    if (!OperatingSystem.IsWindows())
+    {
+        var dies = Path.Combine(work, "dies");
+        File.WriteAllText(dies, "#!/bin/sh\ncase \"$*\" in *-progress*|*\"01 One\"*|*\"02 Two\"*) exec ffmpeg \"$@\" ;; esac\nhead -c 1000\necho 'out of memory' >&2\nexit 137\n");
+        File.SetUnixFileMode(dies, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using var dying = LateCombiner(DataDirWith(), EncoderAt(dies));
+        var (diesBook, diesFiles) = await MixedBook("Mixed, ffmpeg dies", new[] { (".mp3", mp3Tone), (".m4a", aac) }, 30);
+        await dying.StartAsync(diesBook, true, AudioFormat.Aac, default);
+        var diesStatus = await Done(diesBook.Id, dying);
+        Check("combine: mixed, ffmpeg ends part way through a file: its own reason, nothing changed", diesStatus is { State: "failed", Message: "ffmpeg could not decode 01 One.mp3: out of memory" } && Untouched(diesBook, diesFiles), $"{diesStatus.State} {diesStatus.Message}");
+    }
+
+    // A long mp3 (300 s at 64 kbit/s), harmed so that its frames, its stated length or ffmpeg's own reading alone don't show it.
+    async Task<byte[]> Minutes(string[] encode)
+    {
+        var minutes = Path.Combine(work, "minutes.mp3");
+        await Make(minutes, "anoisesrc=duration=300:sample_rate=44100:amplitude=0.3,volume='if(lt(mod(t,20),1),1,0.01)':eval=frame", encode);
+        return await File.ReadAllBytesAsync(minutes);
+    }
+
+    async Task CheckLong(string kind, byte[] healthy, Func<byte[], byte[]> change) =>
+        CheckStopped(kind, ".mp3", await Changed("Long " + kind, new[] { (".mp3", mp3Tone), aac32 }, 1, Bytes(_ => change(healthy.ToArray()))));
+
+    var (steady, varying) = (await Minutes(mp3Tone), await Minutes(mp3NoLength));
+    await CheckLong("an mp3 with sound its frames' headers don't show is gone", steady, b =>
+    {
+        var noise = new Random(9);
+        for (var (at, frame) = (b.AsSpan().IndexOf(new byte[] { 0xFF, 0xFB }), 0); at + 36 < b.Length; at += 208 + ((b[at + 2] >> 1) & 1), frame++)
+        {
+            if (frame is > 4000 and < 4500) { noise.NextBytes(b.AsSpan(at + 4, 32)); }
+        }
+
+        return b;
+    });
+    await CheckLong("an mp3 of a variable bit rate with many small holes", varying, b =>
+    {
+        for (var i = 1; i < 300; i++) { b.AsSpan(b.Length / 300 * i, 512).Clear(); }
+        return b;
+    });
+    await CheckLong("an mp3 blank after its first tag", steady, b => { b.AsSpan(45, 600_000).Clear(); return b; });
+
+    // Joined from 100 files with a tag at each end: what is lost at the joins doesn't hide the holes.
+    await CheckLong("an mp3 joined from 100 with holes", steady[^32_000..], b =>
+    {
+        var joined = Joined(100, NoiseTag(900), b, endTag);
+        for (var i = 1; i < 7; i++) { joined.AsSpan(i * 400_000, 24_000).Clear(); }
+        return joined;
+    });
+
+    // Cut 2 s off its end: ffmpeg says so.
+    var ended = await Changed("Mixed with an end cut off", new[] { (".mka", new[] { "-c:a", "libopus", "-b:a", "48k", "-vbr", "off" }), aac32 }, 30, Bytes(b => b[..(b.Length * 28 / 30)]));
+    CheckStopped("two seconds cut off a Matroska file's end", ".mka", ended);
+
+    // What ffmpeg also says as it opens the file is not about the sound, in a file whose stated length (its longest track's)
+    // is a little off.
+    if (!OperatingSystem.IsWindows())
+    {
+        var talking = Directory.CreateTempSubdirectory().FullName;
+        foreach (var tool in new[] { "ffmpeg", "ffprobe" })
+        {
+            var talks = Path.Combine(talking, tool);
+            File.WriteAllText(talks, $"#!/bin/sh\necho \"[mov,mp4,m4a,3gp,3g2,mj2 @ 0x$$] Referenced QT chapter track not found\" >&2\nexec {tool} \"$@\"\n");
+            File.SetUnixFileMode(talks, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        using var talked = LateCombiner(DataDirWith(), EncoderAt(Path.Combine(talking, "ffmpeg"), Path.Combine(talking, "ffprobe")));
+        var (talkBook, talkFiles) = await MixedBook("Mixed with an error about chapters", new[] { (".mka", aac), (".mp3", mp3Tone) }, 3);
+        await Remade(talkFiles[0], new[] { "-f", "lavfi", "-i", "color=size=16x16:rate=5:duration=5" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "mpeg4");
+        await talked.StartAsync(talkBook, true, AudioFormat.Aac, default);
+        var talkStatus = await Done(talkBook.Id, talked);
+        Check("combine: mixed, an error of ffmpeg's about something else isn't damage", talkStatus.State == "done", talkStatus.Message);
+        Directory.Delete(talking, true);
+    }
+
+    // Between one and three seconds: damage when the decoder complains too, and a length that is a little off when not.
+    var nick = await Changed("Mixed with a small hole", new[] { (".m4a", plainAac), (".mp3", mp3Tone) }, 30, Bytes(b => Holed(b, false, part: 0.06)));
+    Check("combine: mixed, a hole of under two seconds: stopped, the file named, nothing changed", nick.State == "failed" && nick.Said.StartsWith("01 One.m4a plays only 28 of its 30 seconds", StringComparison.Ordinal) && nick.Untouched, $"{nick.State} {nick.Said} {nick.Made}");
+
+    // What the screen's question goes by: whether the files are joined as they are.
+    foreach (var (kind, files, into) in new[]
+    {
+        ("AAC files with the same settings", new[] { (".m4a", aac), (".m4a", aac) }, "aac"),
+        ("AAC files of two sample rates", new[] { (".m4a", aac), (".m4a", aac.Concat(new[] { "-ar", "22050" }).ToArray()) }, null),
+        ("mp3s with the same settings", new[] { (".mp3", mp3Tone), (".mp3", mp3Tone) }, "mp3"),
+        ("mp3s, one to measure first", new[] { (".mp3", mp3Tone), (".mp3", mp3NoLength) }, null),
+        ("a mono mp3 and a stereo one", new[] { (".mp3", mp3Tone), (".mp3", mp3Stereo) }, null),
+        ("FLAC files", new[] { (".flac", flac24), (".flac", flac24) }, null as string),
+    })
+    {
+        var asked = (await combiner.FormatsAsync((await MixedBook("Asked " + kind, files, 1)).Book, default)).JoinsInto;
+        Check($"combine: {kind}: joined into {into ?? "none"} at once", asked == into, asked);
+    }
+
+    // Two Opus files, the first 6 dB quieter by its header alone: its decoder made the second as quiet.
+    var gain = await Changed("Opus with a gain", new[] { (".mka", opus24), (".mka", opus24) }, 3, Bytes(b =>
+    {
+        b[b.AsSpan().IndexOf("OpusHead"u8) + 17] = unchecked((byte)-6);
+        return b;
+    }));
+    var gained = await Tones(gain.Out, 2);
+    Check("combine: Opus files of two gains: each as loud as it was", gained[0].Level is > 0.055 and < 0.07 && gained[1].Level is > 0.11 and < 0.14, $"{gain.State} {gain.Said} {string.Join(" ", gained)}");
+
+    // Channels ffmpeg has no name for together. Quieter where several go on one side, but no sound is left out.
+    foreach (var names in new[] { "FL+LFE", "SL+SR", "FC+LFE", "FL+FR+FC+BL", "FL+FR+FC+LFE+SL" })
+    {
+        var pan = "pan=" + names + string.Concat(names.Split('+').Select(n => $"|{n}=c0"));
+        var odd = await Changed("Channels " + names, new[] { (".wav", new[] { "-af", pan }), aac32 }, 3, _ => Task.CompletedTask);
+        var sides = new[] { (await Tones(odd.Out, 1))[0], (await Tones(odd.Out, 1, channel: 1))[0] };
+        Check($"combine: mixed, channels named {names}: on both sides", sides.All(AsLoud), $"{odd.State} {odd.Said} {string.Join(" ", sides)}");
+    }
+
+    // A layout with no name that ffmpeg can mix: as loud as it mixes it, not one third.
+    var five = await Changed("Channels FL+FR+LFE+BL+BR", new[] { (".wav", new[] { "-af", "pan=FL+FR+LFE+BL+BR|FL=c0|FR=c0" }), aac32 }, 3, _ => Task.CompletedTask);
+    var fiveLeft = (await Tones(five.Out, 1))[0];
+    Check("combine: mixed, five channels with no name together: as loud as ffmpeg mixes them", fiveLeft.Length is > 2.8 and < 3.3 && fiveLeft.Level > 0.065, $"{five.State} {five.Said} {fiveLeft}");
+
+    // One channel of a layout that ffmpeg drops from its own mix: from above, in front.
+    var above = await Changed("Channels FL+FR+FC+TFC", new[] { (".wav", new[] { "-af", "pan=FL+FR+FC+TFC|TFC=4*c0" }), aac32 }, 3, _ => Task.CompletedTask);
+    var fromAbove = (await Tones(above.Out, 1))[0];
+    Check("combine: mixed, sound from above is kept", fromAbove.Length is > 2.8 and < 3.3, $"{above.State} {above.Said} {fromAbove}");
+
+    // Channels in another order than ffmpeg's own (6.1 reads these files as if in its own order, 7.1 mixes no such layout).
+    foreach (var (labels, on) in new[] { (new[] { 2, 1 }, "0.5*c0|c1=0.5*c0"), (new[] { 1, 2, 4, 3 }, "0*c0|c2=c0|c3=c0") })
+    {
+        var order = await Changed("Channels " + string.Join(' ', labels), new[] { (".caf", new[] { "-c:a", "pcm_s16le" }), aac32 }, 3, async f =>
+        {
+            var raw = Path.Combine(work, "order.s16");
+            await Make(raw, $"sine=frequency={ToneHz(0)}:duration=3", "-af", $"pan={labels.Length}c|c0={on}", "-f", "s16le");
+            await File.WriteAllBytesAsync(f, Caf(labels, await File.ReadAllBytesAsync(raw)));
+        });
+        var (onOne, onOther) = ((await Tones(order.Out, 1))[0], (await Tones(order.Out, 1, channel: 1))[0]);
+        Check($"combine: mixed, {labels.Length} channels in an order of their own are mixed", onOne.Length is > 2.8 and < 3.3 && onOther.Length is > 2.8 and < 3.3, $"{order.State} {order.Said} {onOne} {onOther}");
+    }
 
     // Written where ffmpeg can't go back (a pipe), a .wav states no length. Jellyfin's ffmpeg reads its sound in big packets.
     var piped = await Changed("Mixed with a wav from a pipe", new[] { (".wav", new[] { "-ac", "2" }), aac32 }, 10, f => Remade(f, Array.Empty<string>(), "-c", "copy", "-seekable", "0"));
@@ -2327,7 +2633,7 @@ if (!OperatingSystem.IsWindows())
     var mode = Path.Combine(fakeDir, "mode");
     File.WriteAllText(fake, string.Empty);
     File.SetUnixFileMode(fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-    var fakeEncoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? fake : m.Name == "get_ProbePath" ? "ffprobe" : m.Name == "SupportsEncoder" ? true : Common(m, a));
+    var fakeEncoder = EncoderAt(fake);
     using var breakCombiner = LateCombiner(DataDirWith(), fakeEncoder);
     // jellyfin-ffmpeg 7's last progress line, for a file with a cover, is the cover's own time: the percentage stays up.
     File.WriteAllText(fake, """
@@ -2343,7 +2649,7 @@ if (!OperatingSystem.IsWindows())
     // Decodes as ffmpeg does; as the encoder it takes a little, writes a little, then fails or waits.
     File.WriteAllText(fake, $"""
         #!/bin/sh
-        case "$*" in *pipe:0*) ;; *) exec ffmpeg "$@" ;; esac
+        case "$*" in *-progress*) ;; *) exec ffmpeg "$@" ;; esac
         for out; do :; done
         head -c 100000 > "$out"
         if [ "$(cat '{mode}')" = fail ]; then echo 'No space left on device' >&2; exit 1; fi
@@ -2939,7 +3245,7 @@ void SetFavorite(User who, BaseItem item, bool on)
 }
 
 Check("convert: a one-file book can be converted, not combined", M4bCombiner.CannotCombine(sbBook) is not null && M4bCombiner.CannotConvert(sbBook) is null);
-Check("convert: the files' codecs", string.Join(",", await combiner.CodecsAsync(sbBook, default)) == "aac");
+Check("convert: the files' codecs", string.Join(",", (await combiner.FormatsAsync(sbBook, default)).Codecs) == "aac");
 Check("convert: a one-file book isn't combined", await combiner.StartAsync(sbBook, true, AudioFormat.Opus, default) == "The book is already one file.");
 Check("convert: nothing to do in its own format", await combiner.StartAsync(sbBook, false, AudioFormat.Aac, default) == "The book is already AAC.");
 Check("convert: to Opus starts", await combiner.StartAsync(sbBook, false, AudioFormat.Opus, default) is null);
@@ -3049,7 +3355,7 @@ userData[(user.Id, mxItems[0].Id)] = new UserItemData { Key = mxItems[0].Id.ToSt
 // Its chapters are its files: the first one converted and the one left as it is renamed
 Check("convert each: chapters renamed", svc.EditChapters(mxBook, new[] { Ce(0, 0, "Opening"), Ce(1, 0, "02 Two"), Ce(2, 0, "Epilogue") }) is null
     && overrides.Get(mxDir)?.Chapters?.Titles is { Count: 2 });
-Check("convert each: the files' codecs", string.Join(",", await combiner.CodecsAsync(mxBook, default)) == "aac,mp3");
+Check("convert each: the files' codecs", string.Join(",", (await combiner.FormatsAsync(mxBook, default)).Codecs) == "aac,mp3");
 SetFavorite(user, mxRep, true);
 Check("convert each: starts", await combiner.StartAsync(mxBook, false, AudioFormat.Mp3, default) is null);
 var mxStatus = await Done(mxBook.Id);
@@ -7468,7 +7774,7 @@ if (!OperatingSystem.IsWindows())
     File.SetUnixFileMode(slowProbe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 }
 
-var slowProbeEncoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? slowProbe : m.Name == "SupportsEncoder" ? true : Common(m, a));
+var slowProbeEncoder = EncoderAt("ffmpeg", slowProbe);
 var jobCombiner = LateCombiner(DataDirWith(), slowProbeEncoder);
 await jobCombiner.StartAsync(default);
 var jobBookFiles = KilledBook("Change Running");

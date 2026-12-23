@@ -135,7 +135,7 @@ public sealed class ToolsController : DogEarControllerBase
         // The format choice needs the codecs; during a job (or just after it) the files are on the move.
         if (dto.CannotConvert is null && s.State is "none" or "failed")
         {
-            dto.Codecs = await _combiner.CodecsAsync(book, ct).ConfigureAwait(false);
+            (dto.Codecs, dto.JoinsInto) = await _combiner.FormatsAsync(book, ct).ConfigureAwait(false);
         }
 
         return dto;
