@@ -1725,6 +1725,7 @@
         function endChange() {
             var m = moveUnderWay();
             lastStop = Date.now();
+            tellDogEar('stopAsked');
             picked(null);
             pauseNext = false;
             if (!changeUnderWay() && !m) {

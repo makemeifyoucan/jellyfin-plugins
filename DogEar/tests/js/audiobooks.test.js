@@ -2219,39 +2219,52 @@ run(async () => {
         w.close();
     }
     {
-        // ... and on a hidden page (nothing else asks there), start() working again after the last try: the settings'
-        // retries take over, and they are asked for
-        const tries = { fn: null };
-        let throwing = true;
+        // ... and on a page hidden from its start: no 50 ms tries there, and start() throwing as jellyfin-web makes the
+        // player, then not: the settings' retries take over, and they are asked for
+        let throwing = true, tries = 0;
         const { w, calls } = await setup('#/home', { __before: d => {
             setHidden(d, true);
             const win = d.defaultView, setI = win.setInterval.bind(win), getCurrentUserId = win.ApiClient.getCurrentUserId;
-            win.setInterval = (fn, ms, ...args) => {
-                if (ms === 50 && !tries.fn) {
-                    tries.fn = fn; // run by the test, not by the clock
-                    return 987654;
-                }
-                return setI(fn, ms, ...args);
-            };
+            win.setInterval = (fn, ms, ...args) => setI(ms === 50 ? () => { tries++; fn(); } : fn, ms, ...args);
             win.ApiClient.getCurrentUserId = function () {
                 if (throwing) {
                     throw new Error('a wrapper failed');
                 }
                 return getCurrentUserId.apply(this, arguments);
             };
-            win.addEventListener('error', e => { // a thousand of them, reported a turn later: not printed
-                if (/a wrapper failed/.test(e.message)) {
-                    e.preventDefault();
-                }
-            });
         } });
-        for (let i = 0; i < 1201; i++) {
-            tries.fn();
-        }
         throwing = false;
         const asked = () => calls.some(c => c.path === 'Audiobooks/Client/Config');
+        const early = asked();
         await waitFor(asked, 2500); // the retry, 1 s on
-        check('hidden page, start() throwing at each 50 ms try, then not: the settings asked for after the last', !!tries.fn && asked());
+        check('hidden page, start() throwing, then not: the settings asked for at the retry, with no 50 ms tries', !early && asked() && tries === 0, { early, tries });
+        w.close();
+    }
+    {
+        // ... nobody signed in yet on a page hidden from its start: nothing asked; as it shows, the 50 ms tries go on, and
+        // the settings are asked for the moment the session is there; hidden again before that, they stop
+        let signedIn = false, looks = 0;
+        const { w, doc, calls } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient;
+            api.accessToken = () => { looks++; return signedIn ? 'token' : null; };
+        } });
+        const asked = () => calls.some(c => c.path === 'Audiobooks/Client/Config');
+        const looksIn = async ms => { const before = looks; await wait(ms); return looks - before; };
+        const hidden = await looksIn(2000);
+        setHidden(doc, false);
+        const shown = await looksIn(900);
+        setHidden(doc, true);
+        const again = await looksIn(2000);
+        setHidden(doc, false);
+        await wait(300);
+        signedIn = true;
+        await wait(80);
+        check('hidden from its start, nobody signed in: looked for while the page shows alone, and the settings asked for within 80 ms of the sign-in',
+            hidden === 0 && shown >= 15 && again === 0 && asked(), { hidden, shown, again, asked: asked() });
+        await wait(300);
+        const after = await looksIn(900);
+        check('... and no more tries once they are', after <= 5, after);
         w.close();
     }
 
@@ -4608,8 +4621,10 @@ run(async () => {
         await wait(100);
         net.fail = 0;
         check('cast: an action that couldn\'t be sent is taken back, with a word', !paused() && /Couldn't reach Chrome/.test(doc.body.textContent));
-        // A report from a device controlled before (a page here that closed): told bye, once; not when another page here
-        // controls it. Another user's: ignored.
+        // Reports from a device controlled before (a page here that closed): told bye, once, when no other page here has
+        // said for a second that it controls it; not when one does. Another user's: ignored.
+        report({ book: 'book1', pos: 0, paused: false, rate: 1 }, 'sessOld');
+        shift += 2000;
         report({ book: 'book1', pos: 0, paused: false, rate: 1 }, 'sessOld');
         report({ book: 'book1', pos: 0, paused: false, rate: 1 }, 'sessOld');
         w.localStorage.setItem('abp.remote.sessOther', String(w.Date.now()));
@@ -4995,43 +5010,63 @@ run(async () => {
         close();
     }
 
-    // ---------------- ... the device that controls, its page hidden (a locked phone, a tab in the background): it goes on
-    // telling this browser's other pages each 2 s that it controls the playing device (so they don't say bye to it)
+    // Another page of this browser asking who controls a device (strayReport): the storage event this page gets, and
+    // whether it answered (a time stored since).
+    const asksWhoControls = (w, id) => {
+        const key = 'abp.remote.' + id, before = w.localStorage.getItem(key);
+        w.dispatchEvent(new w.StorageEvent('storage', { key: 'abp.remote.ask', newValue: id }));
+        w.dispatchEvent(new w.StorageEvent('storage', { key: 'abp.remote.ask', newValue: null }));
+        return w.localStorage.getItem(key) !== before;
+    };
+
+    // ---------------- ... the device that controls, its page hidden (a locked phone, a tab in the background): asked by
+    // this browser's other pages, it answers that it controls the playing device (so they don't say bye to it)
     {
         const { A, close } = await castPair(20 * 60, { AutoPlayNextInSeries: false });
         setHidden(A.doc, true);
-        const hiddenAt = Date.now(), told = () => Number(A.w.localStorage.getItem('abp.remote.sessB')) - hiddenAt;
-        await waitFor(() => told() > 0, 4000);
-        check('cast, both ends: the device that controls, hidden, still tells its other pages', told() > 0, told());
+        await wait(4000);
+        check('cast, both ends: the device that controls, hidden, still tells its other pages', asksWhoControls(A.w, 'sessB'));
         close();
     }
 
     // ---------------- ... the device that controls, nothing playing here nor there (no DogEar answers there), its page
-    // hidden: it goes on telling this browser's other pages that it controls that device
+    // hidden: it answers for that device, and for no other; not once Jellyfin controls another one or none, nor signed out
     {
         const { w, doc, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
         pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
         await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
         setHidden(doc, true);
-        const hiddenAt = Date.now(), told = () => Number(w.localStorage.getItem('abp.remote.sessB')) - hiddenAt;
-        await waitFor(() => told() > 0, 4000);
-        check('cast: the device that controls, hidden, nothing playing here nor there: still tells its other pages', told() > 0, told());
+        await wait(4000);
+        const mine = asksWhoControls(w, 'sessB'), other = asksWhoControls(w, 'sessC');
+        check('cast: the device that controls, hidden, nothing playing here nor there: still tells its other pages, of that device alone', mine && !other, { mine, other });
+        w.ApiClient.accessToken = () => null; // signed out, in another page
+        asksWhoControls(w, 'sessB');
+        check('... signed out since: it lets the device go, and doesn\'t say it controls it', w.localStorage.getItem('abp.remote.sessB') === null, w.localStorage.getItem('abp.remote.sessB'));
         w.close();
     }
 
-    // ---------------- ... and it looks at the device controlled each 2 s, on a timer of its own (not the 1 s timer, which
-    // does nothing on a hidden page)
+    // ---------------- ... hidden, it runs no timer: it looks at the device controlled as Jellyfin's session player tells of
+    // a change there, and as it shows again
     {
         const { w, doc, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
-        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        const away = sessionPlayer();
+        pm.setActivePlayer(away, sessionTarget('sessB'));
         await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
         await wait(1100); // a run of the timer that follows it, on a shown page
         setHidden(doc, true);
-        let looks = 0; // getPlayerInfo is what watchRemote asks first
-        const getPlayerInfo = pm.getPlayerInfo;
-        pm.getPlayerInfo = function () { looks++; return getPlayerInfo.apply(this, arguments); };
+        const looks = countCalls(pm, 'getPlayerInfo'); // what watchRemote asks first
         await wait(4100);
-        check('cast: the device that controls, hidden: the device controlled looked at each 2 s (2 or 3 looks in 4 s)', looks >= 2 && looks <= 3, looks);
+        const idle = looks();
+        w.Events.trigger(away, 'timeupdate', [{}]);
+        const told = looks() - idle;
+        setHidden(doc, false);
+        const shown = looks() - idle - told;
+        w.Events.trigger(away, 'timeupdate', [{}]);
+        const none = looks() - idle - told - shown;
+        await wait(3100);
+        const after = looks() - idle - told - shown - none;
+        check('cast: the device that controls, hidden: the device controlled looked at when Jellyfin tells of it, and again as the page shows',
+            idle === 0 && told === 1 && shown > 0 && none === 0 && after >= 3, { idle, told, shown, none, after });
         w.close();
     }
 
@@ -5412,48 +5447,51 @@ run(async () => {
         w.close();
     }
 
-    // ---------------- ... the control stored for other pages here every 2 s, not each second (dogear-tests-timer-gaps):
-    // well under bye's 5 s, with half the writes
+    // ---------------- ... the control stored for other pages here as it is taken, and as one of them asks, not on a timer
     {
         const subs = [];
         const { w, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
         pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
         await wait(1500);
-        const seen = new Set();
-        for (let i = 0; i < 48; i++) {
-            seen.add(w.localStorage.getItem('abp.remote.sessB'));
-            await wait(250);
-        }
-        check('cast: the control stored for other pages every 2 s (6 times in 12 s)', seen.size >= 6 && seen.size <= 7, seen.size);
+        const taken = w.localStorage.getItem('abp.remote.sessB');
+        await wait(12000);
+        const later = w.localStorage.getItem('abp.remote.sessB');
+        check('cast: the control stored for other pages once, and again when one asks', !!taken && later === taken && asksWhoControls(w, 'sessB'), { taken, later });
         w.close();
     }
 
     // ---------------- ... a report from a device this page doesn't control (dogear-tests-timer-gaps): no bye while another
-    // page here stored its control under 5 s ago; then bye, at most once a minute
+    // page here stored its control under 5 s ago, nor while one answers that it controls it; bye when none has a second
+    // later, at the next report, and at most once a minute
     {
         const subs = [];
         const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
         await wait(500);
         const byes = () => castSent(calls, 'sessX').filter(m => m.op === 'bye').length;
-        const report = () => castSend(subs, 'sessX', 'sessA', 'state', { tab: 't9', book: 'book1', pos: 0, paused: false, rate: 1 });
-        w.localStorage.setItem('abp.remote.sessX', String(w.Date.now() - 4000));
-        report();
-        await wait(200);
-        const stored4 = byes();
-        w.localStorage.setItem('abp.remote.sessX', String(w.Date.now() - 6000));
-        report();
-        await wait(200);
-        const stored6 = byes();
+        const report = async () => { castSend(subs, 'sessX', 'sessA', 'state', { tab: 't9', book: 'book1', pos: 0, paused: false, rate: 1 }); await wait(200); return byes(); };
+        const asked = [], setItem = w.Storage.prototype.setItem;
+        w.Storage.prototype.setItem = function (key, value) { if (key === 'abp.remote.ask') { asked.push(value); } return setItem.apply(this, arguments); };
+        const stored = ms => w.localStorage.setItem('abp.remote.sessX', String(w.Date.now() - ms));
+        stored(4000);
+        await report();
+        const at4 = [byes(), asked.length];
+        stored(6000);
+        await report();
+        await report(); // at once: the answer may be on its way
+        const at6 = [byes(), asked.join()];
+        stored(0); // another page's answer
+        await wait(10000);
+        await report();
+        await report();
+        const answered = [byes(), asked.length]; // asked again: that page may have closed since
+        await wait(1000);
+        const none = await report();
         await wait(58000);
-        report();
-        await wait(200);
-        const at58 = byes();
+        const at58 = await report();
         await wait(2500);
-        report();
-        await wait(200);
-        const at61 = byes();
-        check('cast: a report from a device controlled by another page here 4 s ago: no bye; 6 s ago: bye; again only a minute on',
-            stored4 === 0 && stored6 === 1 && at58 === 1 && at61 === 2, { stored4, stored6, at58, at61 });
+        const at61 = await report();
+        check('cast: a report from a device controlled by another page here: no bye while its control is under 5 s old or it answers; none answering in a second: bye, again only a minute on',
+            at4.join() === '0,0' && at6.join() === '0,sessX' && answered.join() === '0,2' && none === 1 && at58 === 1 && at61 === 2, { at4, at6, answered, none, at58, at61 });
         w.close();
     }
 
