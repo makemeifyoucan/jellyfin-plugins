@@ -8,12 +8,12 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <summary>
 /// What the bytes of a bare sound file are (.mp3, .mp2, .aac): nothing but frames of sound, each with a header that says how
 /// long it is, and tags. Such a file may state no length, or only its first part's when it was joined from others, so
-/// damage in it shows nowhere else: bytes that are neither a frame nor a tag were sound once. Nothing is guessed from its
+/// damage in it shows nowhere else: bytes that are neither a frame nor a tag were sound once (but for a little, MaxBeside). Nothing is guessed from its
 /// size or its bit rate. A piece cut out cleanly, or off its end, leaves no trace.
 /// </summary>
 /// <param name="Bytes">The bytes of its frames.</param>
 /// <param name="Seconds">How long its frames play.</param>
-/// <param name="LostBytes">The bytes that are neither a frame nor a tag.</param>
+/// <param name="LostBytes">The bytes taken for lost sound: neither a frame nor a tag, nor what may lie beside one (MaxBeside).</param>
 /// <param name="Tags">How many tags it has: in a file joined from others, one or two at each place.</param>
 public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes, int Tags)
 {
@@ -59,19 +59,16 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes, int
             while (at < (last ? count : count - Ahead))
             {
                 var rest = buffer.AsSpan(at, count - at);
-                if (Frame(rest) is { Length: > 0 } frame && (Follows(rest, frame.Length) || (rest.Length < frame.Length && gap == 0 && !beside)))
+                if (Frame(rest) is { Length: > 0 } frame && Follows(rest, frame.Length))
                 {
-                    EndGap();
-                    beside = false;
-                    var here = Math.Min(frame.Length, rest.Length); // the last one may be cut short
-                    bytes += here;
+                    EndGap(false);
+                    bytes += frame.Length;
                     seconds += frame.Seconds;
-                    at += here;
+                    at += frame.Length;
                 }
                 else if (Tag(rest) is > 0 and var tag)
                 {
-                    beside = true;
-                    EndGap();
+                    EndGap(true);
                     tags++;
                     if (tag > rest.Length)
                     {
@@ -92,19 +89,19 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes, int
         }
         while (!last);
 
-        beside = true;
-        EndGap();
+        EndGap(true);
         return bytes == 0 ? null : new SoundFrames(bytes, seconds, lost, tags);
 
-        void EndGap()
+        // At a frame, or at a tag or the file's end.
+        void EndGap(bool atTag)
         {
-            lost += beside && gap <= MaxBeside ? 0 : gap;
-            gap = 0;
+            lost += (beside || atTag) && gap <= MaxBeside ? 0 : gap;
+            (gap, beside) = (0, atTag);
         }
     }
 
     // A frame's header is a few bits, which noise has by chance too: it counts when another of its kind, a tag or the file's
-    // end comes right after it. (The last frame may be cut short: ReadAsync takes it when it comes right after another.)
+    // end comes right after it. A last frame that is cut short doesn't.
     private static bool Follows(ReadOnlySpan<byte> rest, int length)
     {
         if (length >= rest.Length)

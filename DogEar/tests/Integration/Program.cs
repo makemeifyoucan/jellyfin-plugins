@@ -2110,6 +2110,9 @@ async Task CheckMarksMoved(string kind, Book b, CombineStatusDto done, string ma
     Check($"combine: {kind}: the place and the bookmark at the same moment", moved == 1 && Math.Abs(place - 40 ?? 9) < 0.1 && Math.Abs(mark - 35 ?? 9) < 0.1, $"{moved} {place} {mark}");
 }
 
+// Jellyfin's encoder, with an ffmpeg of the test's.
+MediaBrowser.Controller.MediaEncoding.IMediaEncoder EncoderAt(string ffmpeg) => Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? ffmpeg : m.Name == "get_ProbePath" ? "ffprobe" : m.Name == "SupportsEncoder" ? true : Common(m, a));
+
 // The book's folder holds its files and nothing else.
 bool Untouched(Book b, string[] files) => Directory.EnumerateFileSystemEntries(b.FolderPath!).Order().SequenceEqual(files);
 
@@ -2250,6 +2253,9 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         return (refused + status.Message, status.State, File.Exists(made) ? await FfTools.ProbeAsync("ffprobe", made, default) : null, made, Untouched(book, files));
     }
 
+    void CheckStopped(string kind, string ext, (string Said, string State, ProbeInfo? Made, string Out, bool Untouched) harmed) =>
+        Check($"combine: mixed, {kind}: stopped, the file named, nothing changed", harmed.State == "failed" && harmed.Said.StartsWith("01 One" + ext + " plays only ", StringComparison.Ordinal) && harmed.Untouched, $"{harmed.State} {harmed.Said} {harmed.Made}");
+
     // A change to a file's bytes.
     Func<string, Task> Bytes(Func<byte[], byte[]> change) => async f => await File.WriteAllBytesAsync(f, change(await File.ReadAllBytesAsync(f)));
 
@@ -2351,7 +2357,7 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
     })
     {
         var harmed = await Changed("Harmed " + kind, new[] { (ext, encode), aac32 }, 30, Bytes(change));
-        Check($"combine: mixed, {kind}: stopped, the file named, nothing changed", harmed.State == "failed" && harmed.Said.StartsWith("01 One" + ext + " plays only ", StringComparison.Ordinal) && harmed.Untouched, $"{harmed.State} {harmed.Said} {harmed.Made}");
+        CheckStopped(kind, ext, harmed);
     }
 
     // Healthy, whatever it looks like: many files joined, each cut within a frame, with small tags (counted in the bit rate
@@ -2376,15 +2382,18 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
     }
 
     // A long mp3 (300 s at 64 kbit/s), harmed so that its frames, its stated length or ffmpeg's own reading alone don't show it.
-    var minutes = Path.Combine(work, "minutes.mp3");
-    async Task CheckLong(string kind, string[] encode, Func<byte[], byte[]> change)
+    async Task<byte[]> Minutes(string[] encode)
     {
+        var minutes = Path.Combine(work, "minutes.mp3");
         await Make(minutes, "anoisesrc=duration=300:sample_rate=44100:amplitude=0.3,volume='if(lt(mod(t,20),1),1,0.01)':eval=frame", encode);
-        var harmed = await Changed("Long " + kind, new[] { (".mp3", mp3Tone), aac32 }, 1, async f => await File.WriteAllBytesAsync(f, change(await File.ReadAllBytesAsync(minutes))));
-        Check($"combine: mixed, {kind}: stopped, the file named, nothing changed", harmed.State == "failed" && harmed.Said.StartsWith("01 One.mp3 plays only ", StringComparison.Ordinal) && harmed.Untouched, $"{harmed.State} {harmed.Said} {harmed.Made}");
+        return await File.ReadAllBytesAsync(minutes);
     }
 
-    await CheckLong("an mp3 with sound its frames' headers don't show is gone", mp3Tone, b =>
+    async Task CheckLong(string kind, byte[] healthy, Func<byte[], byte[]> change) =>
+        CheckStopped(kind, ".mp3", await Changed("Long " + kind, new[] { (".mp3", mp3Tone), aac32 }, 1, Bytes(_ => change(healthy.ToArray()))));
+
+    var (steady, varying) = (await Minutes(mp3Tone), await Minutes(mp3NoLength));
+    await CheckLong("an mp3 with sound its frames' headers don't show is gone", steady, b =>
     {
         var noise = new Random(9);
         for (var (at, frame) = (b.AsSpan().IndexOf(new byte[] { 0xFF, 0xFB }), 0); at + 36 < b.Length; at += 208 + ((b[at + 2] >> 1) & 1), frame++)
@@ -2394,12 +2403,12 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
 
         return b;
     });
-    await CheckLong("an mp3 of a variable bit rate with many small holes", mp3NoLength, b =>
+    await CheckLong("an mp3 of a variable bit rate with many small holes", varying, b =>
     {
         for (var i = 1; i < 300; i++) { b.AsSpan(b.Length / 300 * i, 512).Clear(); }
         return b;
     });
-    await CheckLong("an mp3 blank after its first tag", mp3Tone, b => { b.AsSpan(45, 600_000).Clear(); return b; });
+    await CheckLong("an mp3 blank after its first tag", steady, b => { b.AsSpan(45, 600_000).Clear(); return b; });
 
     // An error of ffmpeg's that isn't about the sound, in a file whose stated length (its longest track's) is a little off.
     if (!OperatingSystem.IsWindows())
@@ -2407,7 +2416,7 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         var talks = Path.Combine(Directory.CreateTempSubdirectory().FullName, "ffmpeg");
         File.WriteAllText(talks, "#!/bin/sh\necho '[mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] Referenced QT chapter track not found' >&2\nexec ffmpeg \"$@\"\n");
         File.SetUnixFileMode(talks, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        using var talked = LateCombiner(DataDirWith(), Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? talks : m.Name == "get_ProbePath" ? "ffprobe" : m.Name == "SupportsEncoder" ? true : Common(m, a)));
+        using var talked = LateCombiner(DataDirWith(), EncoderAt(talks));
         var (talkBook, talkFiles) = await MixedBook("Mixed with an error about chapters", new[] { (".mka", aac), (".mp3", mp3Tone) }, 3);
         await Remade(talkFiles[0], new[] { "-f", "lavfi", "-i", "color=size=16x16:rate=5:duration=5" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "mpeg4");
         await talked.StartAsync(talkBook, true, AudioFormat.Aac, default);
@@ -2475,7 +2484,7 @@ if (!OperatingSystem.IsWindows())
     var mode = Path.Combine(fakeDir, "mode");
     File.WriteAllText(fake, string.Empty);
     File.SetUnixFileMode(fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-    var fakeEncoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? fake : m.Name == "get_ProbePath" ? "ffprobe" : m.Name == "SupportsEncoder" ? true : Common(m, a));
+    var fakeEncoder = EncoderAt(fake);
     using var breakCombiner = LateCombiner(DataDirWith(), fakeEncoder);
     // jellyfin-ffmpeg 7's last progress line, for a file with a cover, is the cover's own time: the percentage stays up.
     File.WriteAllText(fake, """

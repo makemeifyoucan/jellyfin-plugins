@@ -128,9 +128,14 @@ public sealed partial class M4bCombiner
     private static string? ByName(string layout)
     {
         var at = layout.IndexOf(" channels (", StringComparison.Ordinal);
-        var names = at < 0 ? Array.Empty<string>() : layout[(at + 11)..].TrimEnd(')').Split('+');
+        if (at < 0)
+        {
+            return null;
+        }
+
+        var names = layout[(at + 11)..].TrimEnd(')').Split('+');
         var heard = Enumerable.Range(0, names.Length).Where(i => !names[i].StartsWith("LFE", StringComparison.Ordinal)).ToList();
-        var paired = heard.All(i => names.Contains(names[i].Replace('L', '*').Replace('R', 'L').Replace('*', 'R')));
+        var paired = heard.Select(i => names[i]).All(n => names.Contains(n.Contains('L', StringComparison.Ordinal) ? n.Replace('L', 'R') : n.Replace('R', 'L')));
         if (heard.Count == 0 || (paired && names.Any(n => n is "FL" or "FC")))
         {
             return null;
