@@ -8392,19 +8392,35 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // playbackstart. Three runs, the next item's answer from the server a round trip away in each (nextItem):
         // - next: nothing reloading;
         // - during: a reload still loading, the fix on. It looks at the reload at once, before the next item is there;
-        // - looking: the same, checking. It looks a second later, after the next item's own play.
+        // - looking: the same, checking. It looks a second later, after the next item's own play (answered at once, so
+        //   that the second can't pass first however slow the timers).
         const runs = await Promise.all([speedChanges(['stream-speed']), speedChanges(['stream-speed']), speedChanges('f=&c=stream-speed')]);
         const [next, during, looking] = runs;
-        const nextItem = async t => {
-            const before = t.pm.streamInfos.length;
+        // atOnce: the answer comes as soon as it is asked for, with no timer passed since the stop.
+        const nextItem = async (t, atOnce) => {
+            const before = t.pm.streamInfos.length, stop = t.player.stop;
+            if (atOnce) {
+                t.player.stop = function () {
+                    t.player.stop = stop;
+                    (async () => {
+                        for (let i = 0; i < 20 && !t.pm.held('playbackInfo'); i++) { await turns(); }
+                        t.atOnce = t.pm.held('playbackInfo');
+                        t.pm.unhold('playbackInfo');
+                        t.pm.release('playbackInfo');
+                    })();
+                    return stop.apply(this, arguments);
+                };
+            }
             // The server's answer for the next item held past the stop of the one before, as a real round trip is:
             // 12.4 sends that request only once the stop has settled (playbackmanager.js 2683, 2738).
             t.pm.hold('playbackInfo');
             t.pm.play({ items: [transcoded('film2')], startPositionTicks: 1 });
-            await until(() => t.pm.held('playbackInfo'), 30000);
-            await wait(5); // the cut-off reload's answer, and the fix's look at it a timer later, come first
-            t.pm.unhold('playbackInfo');
-            t.pm.release('playbackInfo');
+            if (!atOnce) {
+                await until(() => t.pm.held('playbackInfo'), 30000);
+                await wait(5); // the cut-off reload's answer, and the fix's look at it a timer later, come first
+                t.pm.unhold('playbackInfo');
+                t.pm.release('playbackInfo');
+            }
             await until(() => t.pm.streamInfos.length > before, 30000);
             await settle();
             await t.plays();
@@ -8414,7 +8430,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await nextItem(during);
         // Checking, the fix looks a second after the reload plays: the next item's own play comes first, and takes the look away.
         await looking.changes();
-        await nextItem(looking);
+        await nextItem(looking, true);
         await wait(1100);
         const last = t => t.pm.streamInfos[t.pm.streamInfos.length - 1].item.Id;
         check('stream-speed: the next item: left to Jellyfin', last(next) === 'film2' && next.rate() === 1 && !next.sets.length, `${next.rate()} ${next.sets}`);
@@ -8423,7 +8439,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // it on the stopped player: 1x there, set to 1.5x and counted as the bug. The next item then loads at 1x.
         check('stream-speed: the next item as a reload still loads: it plays at Jellyfin\'s speed, after the reload cut off was judged on the stopped player (set and counted once)',
             last(during) === 'film2' && during.rate() === 1 && during.sets.join() === '1.5' && appliedCount(during.w, 'stream-speed') === 1, `${during.rate()} ${during.sets} ${appliedDetails(during.w, 'stream-speed')}`);
-        check('stream-speed check: the next item as a reload still loads, begun before the look at that reload: nothing judged, nothing set', last(looking) === 'film2' && !looking.sets.length && !checks(looking.posts).length && !appliedCount(looking.w, 'stream-speed'),
+        check('stream-speed check: the next item as a reload still loads, begun before the look at that reload: nothing judged, nothing set', last(looking) === 'film2' && looking.atOnce === 1 && !looking.sets.length && !checks(looking.posts).length && !appliedCount(looking.w, 'stream-speed'),
             `${looking.rate()} ${looking.sets} ${checksOf(looking)}`);
     });
     test('stream-speed', async check => {
