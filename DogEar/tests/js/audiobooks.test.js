@@ -5506,6 +5506,48 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... the device that controls, hidden, as Jellyfin's session player reports from the other device
+    // (its events, sessionPlayer/plugin.js 12.4 line 165): the page shows the book where it is there as it shows
+    // again, stopped at once when that device has reported nothing playing for 10 s
+    {
+        const subs = [];
+        const { w, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0, session = { Id: 'sessB', NowPlayingItem: { Id: A1 }, LastPlaybackCheckIn: 'c1', PlayState: { PositionTicks: 12 * MIN, IsPaused: false } };
+        w.Date.now = () => realNow() + shift;
+        const away = sessionPlayer(() => session);
+        pm.setActivePlayer(away, sessionTarget('sessB'));
+        await wait(1300);
+        await openQueue(w);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 12 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        const el = () => { const e = doc.querySelector('.abp-player .abp-t-el'); return e ? e.textContent : null; };
+        const there = () => !!doc.querySelector('.abp-player .abp-remote');
+        const before = there();
+        setHidden(doc, true);
+        await wait(100);
+        shift += 10000;
+        session = { Id: 'sessB', NowPlayingItem: { Id: A1 }, LastPlaybackCheckIn: 'c2', PlayState: { PositionTicks: 25 * MIN, IsPaused: true } }; // jumped, then paused there
+        w.Events.trigger(away, 'timeupdate', [session]);
+        w.Events.trigger(away, 'pause', [session]);
+        await wait(2100);
+        setHidden(doc, false);
+        await wait(100);
+        const place = el();
+        check('cast: the device that controls, hidden while the other one jumped and paused: shown where it is there', before && there() && /^5:0\d$/.test(place)
+            && /play_circle_filled/.test(doc.querySelector('.abp-player [data-act="play"] .material-icons').className), place);
+        setHidden(doc, true);
+        await wait(100);
+        session = { Id: 'sessB', PlayState: {} }; // stopped there, with no word from DogEar
+        w.Events.trigger(away, 'statechange', [session]);
+        await wait(2100);
+        shift += 15000;
+        setHidden(doc, false);
+        await wait(100);
+        check('... and stopped there meanwhile: shown so at once', !there(), there());
+        w.close();
+    }
+
     // ---------------- ... Jellyfin's data on the device controlled, naming that session (as the server sends it): a book
     // playing there that DogEar hasn't reported gets a hello again, 8 s on
     {

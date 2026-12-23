@@ -6622,6 +6622,25 @@ run(async () => {
         done(t, 'playbackstop guard elsewhere');
     }
     {
+        // Listeners that come and go as the event goes round (utils/events.ts 12.4 lines 41-48): each registered as it
+        // began is called once, with the player as this; one taken off by itself or by another is off for good, one put on is called from the next.
+        const t = await setup({ items: {} });
+        const events = t.deps.events, player = t.player, calls = [];
+        const once = function (e, info) { calls.push(['once', this === player, e.type, info.n].join()); events.off(player, 'playbackstop', once); };
+        const late = () => calls.push('late');
+        const last = () => calls.push('last');
+        const puts = () => { calls.push('puts'); events.on(player, 'playbackstop', late); events.off(player, 'playbackstop', puts); events.off(player, 'playbackstop', last); };
+        [once, puts, nowPlayingThrows, last].forEach(fn => events.on(player, 'playbackstop', fn));
+        events.trigger(player, 'playbackstop', [{ n: 1 }]);
+        const first = calls.splice(0).join(' ');
+        events.trigger(player, 'playbackstop', [{ n: 2 }]);
+        await turns();
+        check('playbackstop guard: listeners put on and taken off as the event goes round, as with Jellyfin\'s own', first === 'once,true,playbackstop,1 puts last'
+            && calls.join(' ') === 'late', { first, second: calls.join(' ') });
+        t.errors.length = 0;
+        done(t, 'playbackstop guard, listeners that come and go');
+    }
+    {
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A } });
         await t.pm.play({ items: [A] });
