@@ -100,6 +100,7 @@
             // put in its place isn't told from one grown).
             var fileSize = null;
             var began = null; // following: the last entry's offset when it began; what is past it was written since
+            var answered = 0; // the latest list asked for (asking) that was read, or failed
             var timer = null;
             var searchTimer = null;
             var asking = 0; // the latest request: answers to older ones are dropped
@@ -338,11 +339,13 @@
             function load() {
                 var mine = ++asking, asked = url();
                 if (!q('sciFile').value) {
+                    answered = mine;
                     nothing('', 'No log files.');
                     return Promise.resolve();
                 }
                 return ApiClient.getJSON(asked).then(function (r) {
                     if (mine !== asking) { return; }
+                    answered = mine;
                     entries = mark(list(r && r.Entries));
                     more = !!(r && r.More);
                     cut = !!(r && r.Cut);
@@ -354,6 +357,7 @@
                     draw();
                 }, function () {
                     if (mine !== asking) { return; }
+                    answered = mine;
                     nothing('<p class="sciError">Couldn\'t read the log.</p>', '');
                 });
             }
@@ -383,7 +387,8 @@
                 if (!visible || !q('sciFollow').checked || !document.body.contains(page)) { return; }
                 timer = setTimeout(function () {
                     if (!visible || !q('sciFollow').checked || !document.body.contains(page)) { return; }
-                    if (document.hidden) { follow(); return; }
+                    // Another list being read (a file picked, say): the one shown isn't followed any more, nor is its newest file.
+                    if (document.hidden || answered !== asking) { follow(); return; }
                     // No list (its read failed): read it again, then go on from there.
                     if (followFrom == null) { load().then(follow, follow); return; }
                     if (began == null) { began = followFrom; }
@@ -484,6 +489,7 @@
             page.addEventListener('pagehide', function () { visible = false; began = null; clearTimeout(timer); clearTimeout(searchTimer); });
 
             q('sciFile').addEventListener('change', function () {
+                began = null; // another file: following begins again in it
                 if (!canFollow()) { q('sciFollow').checked = false; }
                 reload();
             });

@@ -6,7 +6,7 @@ namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 /// <summary>How a scheduled restart waits.</summary>
 public enum PlanMode
 {
-    /// <summary>Until nothing is playing and no scheduled task is running, for <see cref="RestartPlan.IdleFor"/>.</summary>
+    /// <summary>Until nothing is playing or being recorded and no scheduled task is running, for <see cref="RestartPlan.IdleFor"/>.</summary>
     Idle,
 
     /// <summary>A number of minutes, warning everyone first.</summary>

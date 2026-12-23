@@ -1,11 +1,15 @@
 // ---------------- Putting settings back from a copy
 // What of a copy can be put back (SettingsPutBackRules), the request and what a stop does with it (SettingsPutBackService,
 // called by SettingsBackupService as Jellyfin stops), and the endpoints. After Backups.cs, with its data folder and server.
+using System.Reflection;
 using System.Text;
 using System.Xml.Linq;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Api;
 using Jellyfin.Plugin.ServerControlInterface.Backups;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Model.Configuration;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -25,6 +29,8 @@ static class PutBack
             Rules(check);
             Libraries(check);
             Folders(check);
+            Unread(check);
+            await Running(check, Path.Combine(root, "running"));
             await AtTheStop(check, Path.Combine(root, "stop"));
             await TurnedOff(check, Path.Combine(root, "off"));
             await Refused(check, Path.Combine(root, "refused"));
@@ -110,7 +116,7 @@ static class PutBack
     // The folders Jellyfin needs to start (12.4's BaseConfigurationManager.cs:228-231, ServerConfigurationManager.cs:74-80, Program.cs:199).
     private static void Folders(Action<string, bool, string?> check)
     {
-        foreach (var (path, element) in new[] { (General, "CachePath"), (General, "MetadataPath"), ("config/encoding.xml", "TranscodingTempPath") })
+        foreach (var (path, element) in new[] { (General, "CachePath"), (General, "MetadataPath"), ("config/encoding.xml", "TranscodingTempPath"), ("config/encoding.xml", "EncoderAppPath") })
         {
             var copy = new SettingsBackupManifest { Files = [new() { Path = path }] };
             var then = Bytes(Naming(element, "/then"));
@@ -126,6 +132,51 @@ static class PutBack
             var same = SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]> { [path] = then }, new SettingsNow(string.Empty, [], [], new() { [path] = then }))[0];
             check($"put back: {element} the same: nothing to name", same.OtherFolders.Count == 0 && same.Same, string.Join(",", same.OtherFolders));
         }
+
+        // With the file lost, the ffmpeg in use is the one Jellyfin runs with: the copy's may have gone, or work no more, and
+        // Jellyfin may find none without the one chosen (MediaEncoder.cs:179-207).
+        const string Lost = "config/encoding.xml";
+        var running = new SettingsNow(string.Empty, [], [], new()) { Ffmpeg = "/opt/ffmpeg7/ffmpeg" };
+        foreach (var chosen in new[] { Environment.ProcessPath!, "/opt/ffmpeg7/ffmpeg" }) // one that is there, but isn't ffmpeg; the same
+        {
+            var then = Bytes(Naming("EncoderAppPath", chosen));
+            var choice = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Lost }] }, new Dictionary<string, byte[]> { [Lost] = then }, running)[0];
+            check($"put back: with the file lost, the ffmpeg Jellyfin runs with stays, not {chosen} of the copy",
+                XDocument.Parse(Encoding.UTF8.GetString(SettingsPutBackRules.Content(Lost, then, running))).Root!.Element("EncoderAppPath")?.Value == running.Ffmpeg
+                && string.Join(",", choice.OtherFolders) == (chosen == running.Ffmpeg ? string.Empty : chosen), string.Join(",", choice.OtherFolders));
+        }
+
+        // What Jellyfin found ffmpeg at, which it writes as it starts (12.4's MediaEncoder.cs:212-215): never the copy's, and nothing to say of it.
+        const string Encoding12 = "config/encoding.xml";
+        var found = Bytes(Naming("EncoderAppPathDisplay", "/then"));
+        var today = new SettingsNow(string.Empty, [], [], new() { [Encoding12] = Bytes(Naming("EncoderAppPathDisplay", "/now")) });
+        var transcoding = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Encoding12 }] }, new Dictionary<string, byte[]> { [Encoding12] = found }, today)[0];
+        check("put back: where Jellyfin found ffmpeg stays as it is now, and is neither named nor a change",
+            Encoding.UTF8.GetString(SettingsPutBackRules.Content(Encoding12, found, today)).Contains("/now", StringComparison.Ordinal) && transcoding.Same && transcoding.OtherFolders.Count == 0, string.Join(",", transcoding.OtherFolders) + " " + transcoding.Same);
+    }
+
+    // The ffmpeg Jellyfin runs with is asked of its settings in memory.
+    private static async Task Running(Action<string, bool, string?> check, string root)
+    {
+        var service = new SettingsPutBackService(TwoCopies.PathsIn(root), Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersionString" ? "12.4.0" : null), Services.NoPlugins,
+            Fake<IServerConfigurationManager>.Of((m, a) => m.Name == "GetConfiguration" && (string)a![0]! == "encoding" ? new EncodingOptions { EncoderAppPath = "/opt/ffmpeg7/ffmpeg" } : null), NullLogger<SettingsPutBackService>.Instance);
+        var now = await (Task<SettingsNow>)typeof(SettingsPutBackService).GetMethod("NowAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(service, [CancellationToken.None])!;
+        check("put back: the ffmpeg in use is the one of the settings Jellyfin runs with", now.Ffmpeg == "/opt/ffmpeg7/ffmpeg", now.Ffmpeg);
+    }
+
+    // A control character saved in a setting: Jellyfin can't read the file again, and starts it afresh (12.4's
+    // ConfigurationHelper.cs:27-37). This plugin reads its own all the same.
+    private static void Unread(Action<string, bool, string?> check)
+    {
+        const string Own = "plugins/configurations/Jellyfin.Plugin.ServerControlInterface.xml";
+        var bad = Bytes("<A><B>&#x1B;</B></A>");
+        var then = new[] { "config/network.xml", Films, DogEar, Own }.ToDictionary(p => p, _ => bad);
+        SettingsBackupPlugin Ran(string name) => new() { Id = Guid.NewGuid(), Name = name, Version = "1.0", File = $"Jellyfin.Plugin.{name}.xml" };
+        List<SettingsBackupPlugin> plugins = [Ran("DogEar"), Ran("ServerControlInterface")];
+        var copy = new SettingsBackupManifest { Plugins = [.. plugins], Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
+        var told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, ["Films"], new())));
+        check("put back: not a file Jellyfin can't read, which it would write its defaults over; this plugin's own, which it reads, all the same",
+            told == "Networking!unread, Library Films!unread, DogEar!unread, ServerControlInterface~", told);
     }
 
     private static void Libraries(Action<string, bool, string?> check)
@@ -146,8 +197,9 @@ static class PutBack
                 && SettingsFiles.IsWhole(".xml", Bytes(written)), written);
         }
 
-        var moved = Then.Replace("/old", "/a", StringComparison.Ordinal).Replace("\n  ", " ", StringComparison.Ordinal);
-        bool Same(string now) => SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]> { [Films] = Bytes(Then) }, Now(now))[0].Same;
+        var readable = Then.Replace("&#x1B;", string.Empty, StringComparison.Ordinal);
+        var moved = readable.Replace("/old", "/a", StringComparison.Ordinal).Replace("\n  ", " ", StringComparison.Ordinal);
+        bool Same(string now) => SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]> { [Films] = Bytes(readable) }, Now(now))[0].Same;
         check("put back: a library whose folders alone changed is the same as now", Same(moved) && !Same(moved.Replace("false", "true", StringComparison.Ordinal)) && !Same(moved.Replace("<string> </string>", "<string></string>", StringComparison.Ordinal)), null);
     }
 
@@ -198,9 +250,9 @@ static class PutBack
         await next.Stop();
         check("put back: once: the stop after it leaves the settings alone", Read(root, General).Contains("Attic", StringComparison.Ordinal) && Backups.Store(root).List()[0].Kind == "stop", null);
         next = new Backups.Server(root);
-        await next.PutBack.AskAsync(newest.Id, [General], null, default);
+        var undo = await next.PutBack.AskAsync(newest.Id, [General], null, default);
         await next.Stop();
-        check("put back: the copy made before it undoes it", Read(root, General).Contains("Den", StringComparison.Ordinal), null);
+        check("put back: the copy made before it undoes it", Read(root, General).Contains("Den", StringComparison.Ordinal), undo + " " + Told(next.PutBack.Current()) + " " + string.Join("|", next.Lines));
     }
 
     private static async Task TurnedOff(Action<string, bool, string?> check, string root)
@@ -370,6 +422,19 @@ static class PutBack
         Backups.Put(root, General, Backups.System12.Replace("Home", "Later", StringComparison.Ordinal));
         told = await Start();
         check("put back: ...looked at once: what is changed later is an administrator's", told == "done: General back, Library Films back, DogEar failed changed", told);
+
+        // Jellyfin stops before the look is done (a slow drive): by then the changes are an administrator's, and the next
+        // start may have a request of its own in the file.
+        await server.PutBack.AskAsync(id, [General], null, default);
+        await server.Stop();
+        Backups.Put(root, General, Backups.System12.Replace("Home", "Later", StringComparison.Ordinal));
+        var stopping = new CancellationToken(true);
+        server = new Backups.Server(root, stopping);
+        await server.PutBack.Started(stopping);
+        check("put back: ...and not once Jellyfin stops", Told(server.PutBack.Current()) == "done: General back", Told(server.PutBack.Current()));
+        await server.Stop();
+        told = await Start();
+        check("put back: ...nor at the start after that", told == "done: General back", told);
     }
 
     // Jellyfin's data on a full disk, its configuration on another: the files can be written, but not what became of them.

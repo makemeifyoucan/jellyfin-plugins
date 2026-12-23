@@ -161,12 +161,10 @@ public static class SettingsFiles
         {
             if (string.Equals(extension, ".xml", StringComparison.OrdinalIgnoreCase))
             {
-                using var reader = XmlReader.Create(new MemoryStream(bytes), Xml);
-                while (reader.Read())
-                {
-                }
+                return ReadsToEnd(bytes, Xml);
             }
-            else if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase) || string.Equals(extension, ".js", StringComparison.OrdinalIgnoreCase))
+
+            if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase) || string.Equals(extension, ".js", StringComparison.OrdinalIgnoreCase))
             {
                 // A file saved by an editor can start with a byte order mark, which the parser refuses.
                 var start = bytes.AsSpan().StartsWith("\uFEFF"u8) ? 3 : 0;
@@ -179,7 +177,25 @@ public static class SettingsFiles
 
             return true;
         }
-        catch (Exception ex) when (ex is XmlException or JsonException)
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Whether a reader with these settings reads an XML file to its end.</summary>
+    internal static bool ReadsToEnd(byte[] bytes, XmlReaderSettings settings)
+    {
+        try
+        {
+            using var reader = XmlReader.Create(new MemoryStream(bytes), settings);
+            while (reader.Read())
+            {
+            }
+
+            return true;
+        }
+        catch (XmlException)
         {
             return false;
         }

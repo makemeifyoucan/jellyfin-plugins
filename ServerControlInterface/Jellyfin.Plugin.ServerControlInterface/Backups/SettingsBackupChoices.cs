@@ -32,6 +32,9 @@ public sealed class SettingsBackupChoice
     /// <summary>What the copy holds of it isn't what was copied.</summary>
     public const string Damaged = "damaged";
 
+    /// <summary>Jellyfin can't read the copy's file, and would write its defaults over it.</summary>
+    public const string Unread = "unread";
+
     public string Name { get; set; } = string.Empty;
 
     /// <summary>Gets or sets its files, by their paths in the copy.</summary>
@@ -46,7 +49,7 @@ public sealed class SettingsBackupChoice
     /// <summary>Gets or sets a value indicating whether the server has files of it now that the copy doesn't: they stay (a task's times get a file once they are changed).</summary>
     public bool Keeps { get; set; }
 
-    /// <summary>Gets or sets the folders the copy names for it where the server uses others now, which stay (<see cref="SettingsPutBackRules.Content"/>).</summary>
+    /// <summary>Gets or sets the folders (and the ffmpeg) the copy names for it where the server uses others now, which stay (<see cref="SettingsPutBackRules.Content"/>).</summary>
     public List<string> OtherFolders { get; set; } = new();
 
     /// <summary>Gets or sets a value indicating whether the server's address or port can change with it.</summary>

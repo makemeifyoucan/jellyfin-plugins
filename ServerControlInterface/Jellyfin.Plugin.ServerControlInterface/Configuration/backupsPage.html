@@ -77,6 +77,7 @@
         (function () {
             var page = document.querySelector('#SciBackupsPage');
             var report = null;
+            var chosen = 0; // the latest Put back… pressed: an older one's answer opens no form
             var asked = 0; // the latest request for the copies: an older one still out isn't drawn
             // The form that is open: { id: its copy, parts: what of it can be put back (none for a Delete form), ticked: which of
             // those are, by their place in the list }.
@@ -159,6 +160,8 @@
 
             // ---------------- Putting back
 
+            var UNREAD = 'a control character in it keeps Jellyfin from reading it, and it would start from its defaults';
+
             // Why a part can't be put back, after its name.
             function because(why, parts) {
                 switch (why) {
@@ -166,6 +169,7 @@
                     case 'never': return 'has to match the server\'s database';
                     case 'gone': return 'not on this server now';
                     case 'setup': return 'from before Jellyfin\'s first setup was finished';
+                    case 'unread': return UNREAD;
                     default: return 'damaged in this copy';
                 }
             }
@@ -173,7 +177,7 @@
             function box(p, i, ticked) {
                 var notes = [p.Same ? 'Same as now' : 'Changed since'];
                 if (p.VersionNow) { notes.push('from version ' + p.Version + '; ' + p.VersionNow + ' is installed now'); }
-                if (list(p.OtherFolders).length) { notes.push('the folders in use now stay, not this copy\'s (' + p.OtherFolders.join(', ') + ')'); }
+                if (list(p.OtherFolders).length) { notes.push('the paths in use now stay, not this copy\'s (' + p.OtherFolders.join(', ') + ')'); }
                 if (p.Keeps) { notes.push('what this copy doesn\'t have of it stays as it is now'); }
                 if (p.MovesServer) { notes.push('the server\'s address or port may change'); }
                 return '<div class="checkboxContainer checkboxContainer-withDescription"><label><input is="emby-checkbox" type="checkbox" data-part="' + i + '"' + (ticked[i] ? ' checked' : '') + '><span>' + esc(p.Name) + '</span></label>' +
@@ -233,6 +237,7 @@
                     case 'changed': return 'it was, but was changed again before Jellyfin was up';
                     case 'version': return 'Jellyfin was updated first';
                     case 'gone': return 'no longer on this server';
+                    case 'unread': return UNREAD;
                     default: return 'the copy is damaged or gone';
                 }
             }
@@ -251,6 +256,9 @@
                 notice();
             }
 
+            // No status, or a proxy's that had no answer (502, 504, Cloudflare's 520 and on): the server may have done it.
+            function noAnswer(e) { return !(e && e.status) || e.status > 500; }
+
             function say(text, failed) {
                 q('sciResult').textContent = text;
                 q('sciResult').className = failed ? 'sciError' : '';
@@ -268,12 +276,18 @@
                 }
             }
 
-            function load() {
+            // The copies read and drawn. Not read, those drawn stay (and what waits, with its Cancel), and missed is said.
+            function read(missed) {
                 var mine = ++asked;
                 return ApiClient.getJSON(url()).then(function (r) { show(mine, r); }, function () {
-                    show(mine, null);
-                    if (mine === asked) { say('Couldn\'t get the copies from the server. Open this page again to retry.', true); }
+                    if (mine === asked) { say(missed, true); }
                 });
+            }
+
+            // What a change came to: said, then the copies read again.
+            function settle(text, failed) {
+                say(text, failed);
+                return read(text + ' The copies couldn\'t be read again: open this page again to see them as they are now.');
             }
 
             // ---------------- The buttons
@@ -283,11 +297,11 @@
                 say('Copying the settings…');
                 ApiClient.ajax({ type: 'POST', url: url(), dataType: 'json' }).then(function (r) {
                     // Asked for again meanwhile (a copy deleted): that answer may be from before this copy.
-                    return mine === asked ? show(mine, r) : load();
-                }).then(function () {
-                    if (report) { say('Copied. The new copy is at the top.'); }
+                    if (mine !== asked) { return settle('Copied.'); }
+                    say('Copied. The new copy is at the top.');
+                    show(mine, r);
                 }, function (e) {
-                    say(e && e.status === 500 ? 'The settings weren\'t copied. The server\'s log says why.' : 'No answer from the server. Open this page again to see whether it made the copy.', true);
+                    return settle(noAnswer(e) ? 'No answer from the server: there may or may not be a new copy.' : 'The settings weren\'t copied. The server\'s log says why.', true);
                 }).then(done);
             });
 
@@ -310,49 +324,56 @@
                     link.remove();
                     setTimeout(function () { URL.revokeObjectURL(at); }, 60000); // the browser reads it after the click
                 }).catch(function (e) {
-                    say(e && e.status === 404 ? 'That copy is gone.' : 'The copy wasn\'t downloaded. Try again.', true);
-                    if (e && e.status === 404) { return load(); }
+                    if (e && e.status === 404) { return settle('That copy is gone.', true); }
+                    say('The copy wasn\'t downloaded. Try again.', true);
                 }).then(done);
             }
 
             function remove(c) {
                 var buttons = q('sciCopies').querySelectorAll('[data-deleteform] button');
                 [].forEach.call(buttons, function (b) { b.disabled = true; });
-                ApiClient.ajax({ type: 'DELETE', url: url(c.Id) }).then(function () { return 404; }, function (e) { return e && e.status; }).then(function (status) {
-                    form = null;
-                    if (status === 404) { // gone, now or before
-                        say('Deleted the copy made ' + made(c) + '.');
-                    } else {
-                        say('The copy wasn\'t deleted' + (status === 409 ? ': something waits to be put back from it. Restart Jellyfin or cancel that first.' : '. Try again.'), true);
-                    }
-                    q('sciResult').focus({ preventScroll: true });
-                    return load();
+                var from = form;
+                ApiClient.ajax({ type: 'DELETE', url: url(c.Id) }).then(function () { return { status: 404 }; }, function (e) { return e; }).then(function (e) {
+                    answered(from);
+                    return e && e.status === 404 ? settle('Deleted the copy made ' + made(c) + '.') // gone, now or before
+                        : settle(noAnswer(e) ? 'No answer from the server: the copy may or may not be gone.'
+                            : 'The copy wasn\'t deleted' + (e.status === 409 ? ': something waits to be put back from it. Restart Jellyfin or cancel that first.' : '. Try again.'), true);
                 });
             }
 
-            // Opens a copy's Put back form, once the server has said what it holds.
+            // A form's request answered: the form goes, the focus on what was said. Another opened since stays as it is.
+            function answered(from) {
+                if (form !== from) { return; }
+                form = null;
+                draw();
+                q('sciResult').focus({ preventScroll: true });
+            }
+
+            // Opens a copy's Put back form, once the server has said what it holds: unless another form was opened, or asked for,
+            // since.
             function choose(id, button) {
                 if (waits()) {
                     say('Something waits to be put back already. Restart Jellyfin or cancel that first.', true);
                     return;
                 }
-                var done = busy(button);
+                var done = busy(button), from = form, mine = ++chosen;
+                var late = function () { return (form && form !== from) || mine !== chosen || waits(); };
                 say('');
                 ApiClient.getJSON(url(id, '/Parts')).then(function (r) {
                     done();
-                    if (!copy(id)) { return; }
+                    if (!copy(id) || late()) { return; }
                     form = { id: id, parts: r, ticked: {} };
                     draw();
                     q('sciCopies').querySelector('[data-putbackform] input, [data-putbackform] button').focus();
                 }, function (e) {
                     done();
-                    say(e && e.status === 404 ? 'That copy is gone, or damaged.' : 'Couldn\'t read the copy. Try again.', true);
-                    if (e && e.status === 404) { return load(); }
+                    if (e && e.status === 404) { return settle('That copy is gone, or damaged.', true); }
+                    if (!late()) { say('Couldn\'t read the copy. Try again.', true); }
                 });
             }
 
             function putBack() {
-                var files = [], id = form.id;
+                var files = [], from = form;
                 list(form.parts.Parts).forEach(function (p, i) { if (form.ticked[i]) { files = files.concat(p.Files); } });
                 if (!files.length) {
                     say('Tick what to put back first.', true);
@@ -360,17 +381,18 @@
                 }
                 var mine = ++asked;
                 [].forEach.call(q('sciCopies').querySelectorAll('[data-putbackform] button'), function (b) { b.disabled = true; });
-                ApiClient.ajax({ type: 'POST', url: url(id, '/PutBack'), data: JSON.stringify(files), contentType: 'application/json', dataType: 'json' }).then(function (r) {
-                    form = null;
-                    say('Nothing has changed yet: it is put back when Jellyfin restarts.');
-                    return mine === asked ? show(mine, r) : load();
+                ApiClient.ajax({ type: 'POST', url: url(from.id, '/PutBack'), data: JSON.stringify(files), contentType: 'application/json', dataType: 'json' }).then(function (r) {
+                    var words = 'Nothing has changed yet: it is put back when Jellyfin restarts.';
+                    answered(from);
+                    if (mine !== asked) { return settle(words); }
+                    say(words);
+                    show(mine, r);
                 }, function (e) {
                     var status = e && e.status;
-                    form = null;
-                    say(status === 409 ? 'Something waits to be put back already.' : status === 404 ? 'That copy is gone, or damaged.' : status === 400 ? 'The server changed meanwhile, and not all of that can be put back now. Open the form again.'
+                    answered(from);
+                    return settle(noAnswer(e) ? 'No answer from the server: it may or may not have taken that.' : status === 409 ? 'Something waits to be put back already.' : status === 404 ? 'That copy is gone, or damaged.' : status === 400 ? 'The server changed meanwhile, and not all of that can be put back now. Open the form again.'
                         : 'It wasn\'t taken down. Try again.', true);
-                    return load();
-                }).then(function () { q('sciResult').focus({ preventScroll: true }); });
+                });
             }
 
             q('sciCopies').addEventListener('click', function (e) {
@@ -394,12 +416,10 @@
             q('sciForget').addEventListener('click', function () {
                 var done = busy(q('sciForget')), waiting = waits();
                 ApiClient.ajax({ type: 'DELETE', url: url('PutBack', '/' + report.PutBack.Id + '?done=' + !waiting) }).then(function () {
-                    say(waiting ? 'Cancelled. Nothing more is put back.' : '');
-                    return load();
+                    return settle(waiting ? 'Cancelled. Nothing more is put back.' : '');
                 }, function (e) {
-                    var old = e && e.status === 409; // this page's: Jellyfin restarted, or another administrator was first
-                    say(old ? 'That had changed on the server. This is how it is now.' : 'The server didn\'t take that. Try again.', true);
-                    if (old) { return load(); }
+                    // 409: this page's was old: Jellyfin restarted, or another administrator was first.
+                    return settle(noAnswer(e) ? 'No answer from the server: it may or may not have taken that.' : e.status === 409 ? 'That had changed on the server.' : 'The server didn\'t take that. Try again.', true);
                 }).then(function () {
                     done();
                     if (q('sciWaiting').classList.contains('hide')) { q('sciResult').focus({ preventScroll: true }); }
@@ -416,7 +436,7 @@
                         say('Restarting now.');
                     }, function (r) {
                         // As on the Updates page: 409, a restart already under way or Jellyfin shutting down; no status, no answer.
-                        say(!(r && r.status) || r.status > 500 ? 'The server didn\'t answer: it may be restarting. If it isn\'t, try again.'
+                        say(noAnswer(r) ? 'The server didn\'t answer: it may be restarting. If it isn\'t, try again.'
                             : r.status === 409 ? 'Jellyfin is already restarting or shutting down.' : 'Jellyfin didn\'t restart. Try again.', true);
                     });
                 }
@@ -425,7 +445,7 @@
             page.addEventListener('pageshow', function () {
                 say('');
                 Dashboard.showLoadingMsg();
-                load().then(function () { Dashboard.hideLoadingMsg(); });
+                read('Couldn\'t get the copies from the server. Open this page again to retry.').then(function () { Dashboard.hideLoadingMsg(); });
             });
         })();
     </script>

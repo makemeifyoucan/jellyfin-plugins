@@ -87,7 +87,7 @@ async function updateChecks(page, device) {
         await page.screenshot({ path: path.join(out, 'phone-updates.png'), fullPage: true });
         return;
     }
-    check('desktop: the older plugin has an update, from its repository', /From Will/.test(await row.textContent()), await row.textContent());
+    check('desktop: the older plugin has an update, from its repository', /From Test repository/.test(await row.textContent()), await row.textContent());
     await row.locator('summary').click();
     await page.screenshot({ path: path.join(out, 'desktop-updates.png'), fullPage: true });
     await row.locator('[data-update]').click();
@@ -149,7 +149,7 @@ async function slowChecks(page, token, probe) {
     if (there) { console.log(`${PROBE} is installed already: the update isn't checked`); }
     let browser;
     try {
-        await api('POST', '/Repositories', { token, body: [{ Name: 'Will', Url: MANIFEST, Enabled: true }, { Name: 'No such repository', Url: GONE, Enabled: true }] });
+        await api('POST', '/Repositories', { token, body: [{ Name: 'Test repository', Url: MANIFEST, Enabled: true }, { Name: 'No such repository', Url: GONE, Enabled: true }] });
         const probe = there ? (await api('GET', '/Packages', { token })).find(p => p.name === PROBE) : (await installOlderProbe(api, token)).probe;
         browser = await chromium.launch();
         for (const [device, options] of DEVICES) {
