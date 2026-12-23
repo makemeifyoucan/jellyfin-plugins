@@ -106,7 +106,7 @@ public static class MaintenanceRules
     public static bool Passes(bool signedIn, bool privileged, string? deviceId, Guid userId, Guid? streamItem, IReadOnlyCollection<FinishingDevice> finishing)
         => !signedIn || privileged
             || (userId != Guid.Empty && finishing.Any(f => f.UserId == userId
-                && ((!string.IsNullOrEmpty(deviceId) && f.DeviceId == deviceId) || (streamItem is { } item && f.ItemId == item.ToString("N")))));
+                && (f.DeviceId == deviceId || (streamItem is { } item && f.ItemId == item.ToString("N")))));
 
     /// <summary>
     /// The item whose stream, its parts or its subtitles a request reads (/Videos/{id}/… or /Audio/{id}/…), or null for any

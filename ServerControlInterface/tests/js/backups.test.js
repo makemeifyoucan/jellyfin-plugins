@@ -343,11 +343,10 @@ run(async () => {
         const { doc, shown, button, text, errors, close } = await open(some);
         const form = () => doc.querySelector('[data-putbackform]');
         shown.parts = PARTS;
-        for (const refuse of [null, 500]) {
-            shown.list = refuse ? shown.list : without(some, 'e');
+        shown.list = without(some, 'e');
+        for (const [refuse, first, words] of [[null, 'e', /^Deleted/], [500, 'd', /wasn't deleted/]]) {
             shown.hold = true;
             shown.refuse = refuse;
-            const first = refuse ? 'd' : 'e';
             button('delete', first).click();
             doc.querySelector('[data-deleteform] [type="submit"]').click();
             await wait(5);
@@ -363,7 +362,7 @@ run(async () => {
             shown.holdList = shown.hold = false;
             shown.releaseList();
             await wait(10);
-            check('a copy\'s answer (' + (refuse || 'deleted') + ') leaves the form opened since on another as it is', still && !!form() && form().querySelector('input').checked && (refuse ? /wasn't deleted/ : /^Deleted/).test(text('sciResult')), still + ' ' + text('sciResult'));
+            check('a copy\'s answer (' + (refuse || 'deleted') + ') leaves the form opened since on another as it is', still && !!form() && form().querySelector('input').checked && words.test(text('sciResult')), still + ' ' + text('sciResult'));
             if (form()) { form().querySelector('[data-keep]').click(); }
         }
         // Refused, its own form goes at once, not when the list comes.

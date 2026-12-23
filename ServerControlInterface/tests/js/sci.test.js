@@ -6,12 +6,11 @@ const fs = require('fs');
 const path = require('path');
 const { JSDOM, ResourceLoader, VirtualConsole } = require('jsdom');
 const { checks } = require('../../../tools/checks');
-const { loseFocus } = require('./pages');
+const { wait, loseFocus } = require('./pages');
 
 const code = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
 
 const { check, run } = checks();
-const wait = ms => new Promise(r => setTimeout(r, ms));
 async function until(fn, ms = 2000) {
     const end = Date.now() + ms;
     while (Date.now() < end) {
@@ -138,8 +137,7 @@ function respond(status, body, headers) {
 
 // The headers come, the body never does, until the request is given up.
 function headersOnly(init) {
-    return Promise.resolve({ ok: true, status: 200, headers: { get: () => null },
-        json: () => new Promise((resolve, reject) => { init.signal.addEventListener('abort', () => reject(new Error('aborted'))); }) });
+    return respond(200, {}).then(r => Object.assign(r, { json: () => new Promise((resolve, reject) => { init.signal.addEventListener('abort', () => reject(new Error('aborted'))); }) }));
 }
 
 // jellyfin-web's own fetch, as jsdom has none: the fake server.

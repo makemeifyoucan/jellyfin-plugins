@@ -201,7 +201,8 @@
             nativeFetch(base + path, init).then(function (r) {
                 var body = r.json();
                 var whole = function () {
-                    resolve({ ok: r.ok, status: r.status, headers: r.headers, json: function () { return body; } });
+                    r.json = function () { return body; };
+                    resolve(r);
                 };
                 return body.then(whole, whole); // no JSON in it (a proxy's page, a 204): whoever reads it hears so
             }).then(null, reject).then(function () {
@@ -269,8 +270,11 @@
         var whole = function (address) { // one way of writing it: http://srv:80 is http://srv
             return new URL(address, location.href).href.replace(/^ws/, 'http').toLowerCase();
         };
-        return !elsewhere() && (whole(url).indexOf(whole(base)) === 0 ||
-            (!!OPT.server && signedInServer() === OPT.server && whole(url).indexOf(whole(client().serverAddress().replace(/\/*$/, '/'))) === 0));
+        if (elsewhere()) {
+            return false;
+        }
+        return whole(url).indexOf(whole(base)) === 0 ||
+            (!!OPT.server && !!signedInServer() && whole(url).indexOf(whole(client().serverAddress().replace(/\/*$/, '/'))) === 0);
     }
 
     // The id of the server jellyfin-web's client is for, or '' while it has none.
@@ -356,6 +360,12 @@
         var bar = document.querySelector('.nowPlayingBar');
         el.classList.toggle('sciAbovePlayer', !!(bar && !bar.classList.contains('hide') && bar.offsetParent !== null));
         return el;
+    }
+
+    // No control has the focus: the one that had it is gone, or was disabled.
+    function focusLost() {
+        var a = document.activeElement;
+        return !a || a === document.body;
     }
 
     // The card is a live region: rewritten only when what it says changes (a screen reader reads each).
@@ -1362,11 +1372,10 @@
             }
             return html;
         }
-        if (mon.phase === 'norestart' && !mon.oldBoot) {
-            return '<p>This page can\'t tell whether it restarted: it had no answer from the server before the ' + mon.kind + ' was asked for. Reload the page to go on with the server as it is now.</p>';
-        }
         if (mon.phase === 'norestart') {
-            return '<p>The server answered all along as the same start, so the ' + mon.kind + ' didn\'t happen. Try again, or check the server\'s log.</p>';
+            return '<p>' + (mon.oldBoot
+                ? 'The server answered all along as the same start, so the ' + mon.kind + ' didn\'t happen. Try again, or check the server\'s log.'
+                : 'This page can\'t tell whether it restarted: it had no answer from the server before the ' + mon.kind + ' was asked for. Reload the page to go on with the server as it is now.') + '</p>';
         }
         if (mon.phase === 'reconnected') {
             return '<p class="sciMuted">The server didn\'t restart.</p>';
@@ -1489,8 +1498,7 @@
     // focus has moved on (while the server answered).
     function keepFocus(b) {
         var card = document.getElementById('sciCard');
-        var a = document.activeElement;
-        if (!card || card.contains(b) || (a && a !== document.body)) {
+        if (!card || card.contains(b) || !focusLost()) {
             return;
         }
         var next = card.querySelector('[data-sci="alertsSeen"]') || card.querySelector('[data-sci="done"]');
@@ -1503,8 +1511,7 @@
 
     // A button disabled while the server answers loses the focus it had: back to it, unless something else has it since.
     function giveFocus(b, had) {
-        var a = document.activeElement;
-        if (had && (!a || a === document.body)) {
+        if (had && focusLost()) {
             b.focus();
         }
     }
