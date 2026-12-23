@@ -829,9 +829,12 @@ async function speedChanges(fixes, opts = {}) {
 // elements (tools/fake-jellyfin.js and tools/fake-jellyfin-players.js say what they follow, and what they leave out),
 // in place of a playbackManager written for one fix: the page's media and Web Audio are the fake's, the script meets
 // playbackManager as a browser's page hands it out (Events.on). opts.tv: a TV's audio player (no fade); opts.players:
-// the list, from { audio, video, another } (both by default; another(id): another plugin's player); opts.pm: options for the fake playbackManager; opts.made(pm, {
-// audio, video }): before the script meets playbackManager (a Jellyfin that differs: its methods wrapped under the
-// fix's). Every media element lasts 180 s, as a songItem.
+// the list, from { audio, video, another } (both by default; another(id, kind): another plugin's player, with the
+// body of Jellyfin's audio player or, kind 'video', its video player); opts.pm: options for the fake playbackManager;
+// opts.profile: the device's profile (DIRECT_PLAY by default); opts.made(pm, { audio, video }): before the script
+// meets playbackManager (a Jellyfin that differs: its methods wrapped under the fix's). t.atPlay: a function to run,
+// once, as playbackManager next hands a player a stream (the stream set on the player, its element not yet touched).
+// Every media element lasts 180 s, as a songItem.
 const songItem = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 1800000000, Container: 'mp3', AudioCodec: 'mp3' });
 const filmItem = id => ({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 6000000000, Container: 'mp4' });
 const DIRECT_PLAY = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
@@ -842,11 +845,14 @@ async function jellyfinPlayback(fixes, opts = {}) {
         media.defaultDuration = 180;
         eventsOf(win);
     } });
-    const w = s.w, deps = makeDeps(w, null, { profile: DIRECT_PLAY });
+    const w = s.w, deps = makeDeps(w, null, { profile: opts.profile || DIRECT_PLAY });
     const audio = makeHtmlAudioPlayer(w, deps, { tv: opts.tv }), video = makeHtmlVideoPlayer(w, deps);
-    // another plugin's player, for a list: the audio player's body under another id
-    const another = id => Object.assign(makeHtmlAudioPlayer(w, deps), { id, name: 'Other Player' });
+    const another = (id, kind) => Object.assign((kind === 'video' ? makeHtmlVideoPlayer : makeHtmlAudioPlayer)(w, deps), { id, name: 'Other Player' });
     const players = opts.players ? opts.players({ audio, video, another }) : [audio, video];
+    players.forEach(player => {
+        const play = player.play;
+        player.play = function () { const during = s.atPlay; s.atPlay = null; if (during) { during(); } return play.apply(this, arguments); };
+    });
     const pm = makePlaybackManager(w, null, Object.assign({ players, errorDelay: 0 }, opts.pm));
     deps.playbackManager = pm;
     if (opts.made) { opts.made(pm, { audio, video }); }
@@ -7333,12 +7339,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
                 other.canPlayItem = () => other.takes;
                 return [other, p.audio, p.video];
             },
-            made: (pm, p) => {
-                // The player's play, a stream set on it by then: whileLoading, once, as it is called.
-                [other, p.audio, p.video].forEach(player => {
-                    const play = player.play;
-                    player.play = function () { const during = t.whileLoading; t.whileLoading = null; if (during) { during(pm); } return play.apply(this, arguments); };
-                });
+            made: pm => {
                 if (opts.keeps) {
                     const queue = pm._playQueueManager, setPlaylist = queue.setPlaylist;
                     queue.setPlaylist = function () { const kept = this.getRepeatMode(); setPlaylist.apply(this, arguments); this._repeatMode = kept; };
@@ -7364,7 +7365,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
     const replay = async (t, items, during, o = {}) => {
         const before = t.starts();
         t.other.takes = !!o.other;
-        t.whileLoading = during || null;
+        t.atPlay = during ? () => during(t.pm) : null;
         if (o.fail) { t.pm.hold('playbackInfo'); }
         t.pm.play(Object.assign({ items, startIndex: Math.min(2, items.length - 1) }, o.version ? { mediaSourceId: 'version2' } : {})).catch(() => {});
         if (o.fail) {
@@ -8072,220 +8073,246 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
 
     // ================================================================ stream-position (#8725)
-    // playbackManager reads the position as floor(10000 * player.currentTime()) + the stream's transcoding offset; while
-    // a reload loads, the video element is at 0 (and the offset is the old stream's or the new one's, 0 for HLS). The player
-    // is jellyfin-web's video player with its <video class="htmlvideoplayer"> (opts.player: its parts changed;
-    // opts.videoClass: its element's class).
-    async function streamChanges(fixes, startOffset = 0, opts = {}) {
-        let clock = 7000000;
-        const player = Object.assign({ id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, ms: 506000 - startOffset / 10000, currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; }, play: () => Promise.resolve() }, opts.player);
-        const pm = fakePm({
-            offset: startOffset, reads: [], item: 'film1',
-            getCurrentPlayer: () => player,
-            getPlayerState(p) { return { NowPlayingItem: { Id: this.item }, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) + this.offset } }; },
-            seek(ticks) { this.sought = ticks; },
-            changeStream(p) { this.reads.push(this.getPlayerState(p).PlayState.PositionTicks); }, // changeStream(player, getCurrentTicks(player), ...)
-            setMaxStreamingBitrate(o, p) { this.changeStream(p || player); },
-            setAudioStreamIndex(i, p) { this.changeStream(p || player); },
-            setSubtitleStreamIndex(i, p) { this.changeStream(p || player); }
+    // jellyfin-web 12.4's playbackManager and video player (jellyfinPlayback) with a film the server transcodes, at 8:26.
+    // playbackManager reads the position as floor(10000 * player.currentTime()) + the stream's transcoding offset. A
+    // change of quality, audio track or burned-in subtitles asks the server (reload(): its answer), then hands the
+    // player the item's new stream (setSrcIntoPlayer: resetSubtitleOffset false), and the video element, back at 0,
+    // loads it until plays(). Over HLS a stream's offset is 0, so a change during the reload reads 0:00; opts.http: a
+    // transcode that isn't HLS, whose offset is where it starts (opts.start, in ticks), so that Jellyfin's own reading
+    // is right once the element is back at 0. Tracks: audio 1 and 2, subtitles 3 (text, beside the stream: no reload)
+    // and 4 (burned in). opts.other: the film plays in another plugin's player, with a video element of its own.
+    // reads(): the position of each change of stream, in order.
+    const AT_826 = 5060000000;
+    const TRACKS = [{ Type: 'Video', Index: 0, Codec: 'h264' }, { Type: 'Audio', Index: 1, Codec: 'aac', IsDefault: true }, { Type: 'Audio', Index: 2, Codec: 'aac' },
+        { Type: 'Subtitle', Index: 3, Codec: 'srt', DeliveryMethod: 'External', IsExternal: true }, { Type: 'Subtitle', Index: 4, Codec: 'pgssub', DeliveryMethod: 'Encode' }];
+    const transcoded = id => Object.assign(filmItem(id), { Container: 'mkv', MediaStreams: TRACKS, DefaultAudioStreamIndex: 1 });
+    const HTTP_TS = { DirectPlayProfiles: [], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'http', VideoCodec: 'h264', AudioCodec: 'aac' }] };
+    async function streamChanges(fixes, opts = {}) {
+        const t = await jellyfinPlayback(fixes, {
+            pm: { hold: ['changeInfo'] }, profile: opts.http ? HTTP_TS : null,
+            players: p => (opts.other ? [p.another('otherplayer', 'video')] : [p.audio, p.video])
         });
-        const s = await setup(fixes, { before: win => { win.Date.now = () => clock; win.Events = jellyfinEvents(); win.document.body.innerHTML = '<video class="' + (opts.videoClass || 'htmlvideoplayer') + '"></video>'; } });
-        s.w.Events.on(pm, 'playerchange', () => {});
-        const video = s.doc.querySelector('video');
-        const media = type => video.dispatchEvent(new s.w.Event(type));
-        // setSrcIntoPlayer handing the player a stream: the item's new one (a change's reload: resetSubtitleOffset false), or
-        // a new item's first; then it loads, the element back at 0.
-        const play = streamInfo => { player.play(streamInfo); media('loadstart'); player.ms = 0; };
-        const reload = () => play({ resetSubtitleOffset: false });
-        const start = () => play({});
-        return Object.assign(s, { pm, player, media, reload, start, tick: ms => { clock += ms; } });
+        let loads = false; // whether a stream loads at once
+        t.media.defaultDuration = undefined;
+        t.media.durations = () => (loads ? 600 : undefined);
+        if (opts.http) { t.media.seekables = () => []; } // a progressive transcode: no seeking in the element
+        const player = t.pm.getPlayers().find(p => p.canPlayMediaType('Video')), start = opts.start || 0;
+        loads = true;
+        t.pm.play({ items: [transcoded('film1')], startPositionTicks: start });
+        await t.started(0);
+        loads = false;
+        const video = t.doc.querySelector('video');
+        if (opts.other) { video.className = 'otherPlayerVideo'; }
+        t.media.advance(video, (AT_826 - start) / 10000000 - video.currentTime);
+        // change(fn): a change made, as far as playbackManager's question to the server; reload(): the server answers
+        // the oldest one, and the player has its stream, the element back at 0 and loading; plays(): the element plays.
+        const change = async fn => { fn(); await wait(0); };
+        const reload = async () => {
+            const before = t.pm.streamInfos.length;
+            t.pm.release('changeInfo');
+            await until(() => t.pm.streamInfos.length > before);
+            await settle();
+        };
+        const plays = async () => { t.media.metadata(video, 600); await settle(); };
+        const ownTime = () => Object.getPrototypeOf(player).currentTime.call(player);
+        const position = () => t.pm.getPlayerState(player).PlayState.PositionTicks;
+        return Object.assign(t, { player, video: player, elem: video, change, reload, plays, ownTime, position, reads: () => t.pm.changes.map(c => c.ticks) });
     }
+    const bitrate = t => t.change(() => t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }));
+    const audioTrack = t => t.change(() => t.pm.setAudioStreamIndex(2));
+    const subtitles = (t, index) => t.change(() => t.pm.setSubtitleStreamIndex(index));
     test('stream-position', async check => {
         const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
-        check('0.15 stream-position: a second change while the new stream loads reloads at 8:26, not 0:00', t.pm.reads.length === 2 && t.pm.reads[0] === 5060000000 && t.pm.reads[1] === 5060000000, t.pm.reads.join());
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t);
+        check('0.15 stream-position: a second change while the new stream loads reloads at 8:26, not 0:00', t.reads().length === 2 && t.reads()[0] === AT_826 && t.reads()[1] === AT_826, t.reads().join());
         check('0.15 stream-position: counted, with what Jellyfin read', appliedCount(t.w, 'stream-position') === 1 && /kept 8:26 \(Jellyfin read 0:00\)/.test(logDetail(t.w, 0)), t.w.__webClientFixes.log.map(l => l.detail).join());
-        t.reload();
-        t.pm.setSubtitleStreamIndex(1);
-        check('0.15 stream-position: and a third', t.pm.reads[2] === 5060000000, t.pm.reads.join());
-        t.reload(); // the third change's reload
-        t.pm.offset = 5060000000; // the new stream started at the kept position
-        t.media('playing');
-        check('0.15 stream-position: once the last reload plays, the player\'s own time again', t.player.currentTime() === 0 && !t.player.__wcfCurrentTime && t.pm.getPlayerState(t.player).PlayState.PositionTicks === 5060000000);
+        await t.reload();
+        await subtitles(t, 4);
+        check('0.15 stream-position: and a third', t.reads()[2] === AT_826, t.reads().join());
+        await t.reload(); // the third change's reload
+        await t.plays(); // the new stream, from the kept position
+        check('0.15 stream-position: once the last reload plays, the player\'s own time again', t.player.currentTime() === t.ownTime() && !t.player.__wcfCurrentTime && t.position() === AT_826, `${t.player.currentTime()} ${t.position()}`);
     });
     test('stream-position', async check => {
         // Another script wrapping the player's currentTime while a reload runs (after this fix's wrapper went on).
         const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t);
         const under = t.player.currentTime;
         let heard = 0;
         const theirs = function () { heard++; return under.apply(this, arguments); };
         t.player.currentTime = theirs;
-        t.reload();
-        t.pm.offset = 5060000000;
-        t.media('playing');
-        check('stream-position: a wrapper put over the player\'s currentTime during a reload stays once it plays, reading the player\'s own time', t.pm.reads[1] === 5060000000 && t.player.currentTime === theirs && t.player.currentTime() === 0 && heard === 1, t.pm.reads.join() + ' ' + heard);
+        await t.reload();
+        await t.plays();
+        check('stream-position: a wrapper put over the player\'s currentTime during a reload stays once it plays, reading the player\'s own time', t.reads()[1] === AT_826 && t.player.currentTime === theirs && t.player.currentTime() === t.ownTime() && heard > 0, t.reads().join() + ' ' + heard);
     });
     test('stream-position', async check => {
-        // A player whose currentTime is its class's (htmlVideoPlayer's): the class's again once the reload plays.
-        class Player { currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; } }
+        // The player's currentTime is its class's (htmlVideoPlayer's): the class's again once the reload plays. And one
+        // of the player's own (another script's, put on before): that one again.
+        const [classes, own] = await Promise.all([1, 2].map(() => streamChanges(['stream-position'])));
+        const proto = Object.getPrototypeOf(own.player), theirs = function () { return proto.currentTime.apply(this, arguments); };
+        own.player.currentTime = theirs;
+        for (const t of [classes, own]) {
+            await bitrate(t);
+            await t.reload();
+            await audioTrack(t);
+            t.wrapped = Object.prototype.hasOwnProperty.call(t.player, 'currentTime') && t.player.currentTime !== theirs;
+            await t.reload();
+            await t.plays();
+        }
+        check('stream-position: a class\'s currentTime: wrapped on the player during the reload, the class\'s again after', classes.reads()[1] === AT_826 && classes.wrapped && !Object.prototype.hasOwnProperty.call(classes.player, 'currentTime'), classes.reads().join());
+        check('stream-position: a currentTime of the player\'s own: wrapped during the reload, the player\'s own again after', own.reads()[1] === AT_826 && own.wrapped && own.player.currentTime === theirs, own.reads().join());
+    });
+    test('stream-position', async check => {
+        // A transcode that isn't HLS, begun at 5:00: its offset is where it starts, and the new stream's is where the
+        // change was made, so with the element back at 0 Jellyfin's own reading is right.
+        const t = await streamChanges(['stream-position'], { http: true, start: 3000000000 });
+        await bitrate(t);
+        await t.reload();
+        await bitrate(t);
+        check('0.15 stream-position: a stream that isn\'t HLS, begun at 5:00: Jellyfin reads 8:26 itself during the reload, untouched', t.reads()[1] === AT_826 && !appliedCount(t.w, 'stream-position'), t.reads().join());
+    });
+    test('stream-position', async check => {
         const t = await streamChanges(['stream-position']);
-        Object.setPrototypeOf(t.player, Player.prototype);
-        delete t.player.currentTime; // the helper gave it its own
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
-        const wrapped = Object.prototype.hasOwnProperty.call(t.player, 'currentTime');
-        t.reload();
-        t.pm.offset = 5060000000;
-        t.media('playing');
-        check('stream-position: a class\'s currentTime: wrapped on the player during the reload, the class\'s again after', t.pm.reads[1] === 5060000000 && wrapped && !Object.prototype.hasOwnProperty.call(t.player, 'currentTime') && t.player.currentTime === Player.prototype.currentTime, t.pm.reads.join());
-    });
-    test('stream-position', async check => {
-        const t = await streamChanges(['stream-position'], 3000000000); // the current stream itself started at 5:00
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
-        check('0.15 stream-position: with an old offset of 5:00 Jellyfin would read 5:00; it reads 8:26', t.pm.reads[1] === 5060000000, t.pm.reads.join());
-    });
-    test('stream-position', async check => {
-        const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.pm.setAudioStreamIndex(2); // before the reload began: Jellyfin's position is still right
-        check('0.15 stream-position: two changes before the reload starts: Jellyfin\'s own position, untouched', t.pm.reads[1] === 5060000000 && !appliedCount(t.w, 'stream-position'));
+        await bitrate(t);
+        await audioTrack(t); // before the reload began: Jellyfin's position is still right
+        check('0.15 stream-position: two changes before the reload starts: Jellyfin\'s own position, untouched', t.reads()[1] === AT_826 && !appliedCount(t.w, 'stream-position'));
     });
     test('stream-position', async check => {
         const t = await streamChanges([]);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
-        check('0.15 stream-position: off: the second change reloads at 0:00 (the bug the fix is for)', t.pm.reads[1] === 0, t.pm.reads.join());
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t);
+        check('0.15 stream-position: off: the second change reloads at 0:00 (the bug the fix is for)', t.reads()[1] === 0, t.reads().join());
     });
     test('stream-position', async check => {
         // Another plugin's player, with a video element of its own, changing its stream again while that reloads: left to
         // Jellyfin (0:00, as the bug has it), nothing kept, answered, counted or judged.
-        const runs = await Promise.all(['f=stream-position', 'f=&c=stream-position'].map(f => streamChanges(f, 0, { player: { id: 'otherplayer', name: 'Other Player' }, videoClass: 'otherPlayerVideo' })));
+        const runs = await Promise.all(['f=stream-position', 'f=&c=stream-position'].map(f => streamChanges(f, { other: true })));
         for (const t of runs) {
-            t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-            t.reload();
-            t.pm.setAudioStreamIndex(2);
+            await bitrate(t);
+            await t.reload();
+            await audioTrack(t);
         }
         await wait(30);
-        check('stream-position: another plugin\'s player: its second change during the reload read as Jellyfin reads it, nothing done or told', runs.every(t => t.pm.reads.join() === '5060000000,0' && !t.player.__wcfCurrentTime && !appliedCount(t.w, 'stream-position') && !checks(t.posts).length), runs.map(t => t.pm.reads.join() + ' ' + checksOf(t)).join(' | '));
+        check('stream-position: another plugin\'s player: its second change during the reload read as Jellyfin reads it, nothing done or told', runs.every(t => t.reads().join() === AT_826 + ',0' && !t.player.__wcfCurrentTime && !appliedCount(t.w, 'stream-position') && !checks(t.posts).length), runs.map(t => t.reads().join() + ' ' + checksOf(t)).join(' | '));
     });
     test('stream-position', async check => {
         // Another plugin's video element starting to load while a change of Jellyfin's video player waits for its reload:
         // not that reload (Jellyfin's element plays on), so a second change is Jellyfin's as it is, and says nothing.
         const t = await streamChanges('f=&c=stream-position');
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        await bitrate(t);
         const theirs = t.doc.body.appendChild(t.doc.createElement('video'));
         theirs.className = 'otherPlayerVideo';
         theirs.dispatchEvent(new t.w.Event('loadstart'));
-        t.pm.setAudioStreamIndex(2);
+        await audioTrack(t);
         await wait(30);
-        check('stream-position check: another plugin\'s video loading isn\'t Jellyfin\'s reload: nothing judged', t.pm.reads.join() === '5060000000,5060000000' && !checks(t.posts).length && !appliedCount(t.w, 'stream-position'), checksOf(t));
+        check('stream-position check: another plugin\'s video loading isn\'t Jellyfin\'s reload: nothing judged', t.reads().join() === AT_826 + ',' + AT_826 && !checks(t.posts).length && !appliedCount(t.w, 'stream-position'), checksOf(t));
     });
     // A kept position applies only to its own change's reload (bug review). Each case: the later change during a reload
-    // reads what Jellyfin reads (0:00 here), as there is nothing right to keep.
+    // reads what Jellyfin reads, as there is nothing right to keep.
     test('stream-position', async check => {
-        // A change that reloads nothing (a text subtitle), then 20 s later a reload of the same video for another reason.
+        // A change that reloads nothing (a text subtitle), then 20 s later a reload of the same video for another reason
+        // (the element failing: playbackManager's retry).
         const t = await streamChanges(['stream-position']);
-        t.pm.setSubtitleStreamIndex(3);
-        t.tick(20000);
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
-        check('0.15 stream-position: a change that reloaded nothing doesn\'t hand its position to a later reload', t.pm.reads[1] === 0 && !appliedCount(t.w, 'stream-position'), t.pm.reads.join());
+        await subtitles(t, 3);
+        await wait(20000);
+        t.media.fail(t.elem, 3);
+        await wait(10);
+        const retry = t.reads().length === 1;
+        await t.reload();
+        await audioTrack(t);
+        check('0.15 stream-position: a change that reloaded nothing doesn\'t hand its position to a later reload', retry && t.reads()[1] === 0 && !appliedCount(t.w, 'stream-position'), t.reads().join());
     });
     test('stream-position', async check => {
         // A change at 8:26 in one video, then the next video starting within seconds.
         const t = await streamChanges(['stream-position']);
-        t.pm.setSubtitleStreamIndex(3);
-        t.tick(3000);
-        t.pm.item = 'film2';
-        t.start();
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
-        check('0.15 stream-position: another video\'s reload doesn\'t take the kept position', t.pm.reads[1] === 0 && !appliedCount(t.w, 'stream-position'), t.pm.reads.join());
+        await subtitles(t, 3);
+        await wait(3000);
+        const before = t.pm.streamInfos.length;
+        t.pm.play({ items: [transcoded('film2')], startPositionTicks: 1 }); // (a start position: no intros asked for)
+        await until(() => t.pm.streamInfos.length > before);
+        await settle();
+        await bitrate(t);
+        check('0.15 stream-position: another video\'s reload doesn\'t take the kept position', t.pm.streamInfos[before].item.Id === 'film2' && t.reads().join() === '0' && !appliedCount(t.w, 'stream-position'), t.reads().join());
     });
     test('stream-position', async check => {
-        // A change, then a seek elsewhere before it settles: the seek's position wins over the kept one.
-        const t = await streamChanges(['stream-position']);
-        t.pm.setSubtitleStreamIndex(3);
-        t.pm.seek(9000000000);
-        t.reload();
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
-        check('0.15 stream-position: a seek drops the kept position', t.pm.sought === 9000000000 && t.pm.reads[1] === 0 && !appliedCount(t.w, 'stream-position'), t.pm.reads.join());
+        // A change, then a seek elsewhere before it settles: the seek's position wins over the kept one. A transcode
+        // that isn't HLS: the seek reloads it, from 5:00, which Jellyfin reads itself during that reload.
+        const t = await streamChanges(['stream-position'], { http: true });
+        await subtitles(t, 3);
+        await t.change(() => t.pm.seek(3000000000));
+        await t.reload();
+        await bitrate(t);
+        check('0.15 stream-position: a seek drops the kept position', t.reads().join() === '3000000000,3000000000' && !appliedCount(t.w, 'stream-position'), t.reads().join());
     });
     test('stream-position', async check => {
-        // A change on a stream that started at 5:00: playbackManager hands the player the new stream (offset 0, HLS)
-        // before the element lets go of the old one, still at 3:26.
-        const t = await streamChanges(['stream-position'], 3000000000);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.pm.offset = 0;
-        t.player.play({ resetSubtitleOffset: false });
-        t.pm.setAudioStreamIndex(2);
-        check('stream-position: a change as the reload is handed its stream, the element not yet reset, reloads at 8:26, not 3:26', t.pm.reads[1] === 5060000000, t.pm.reads.join());
+        // A change on a stream that isn't HLS and started at 5:00: playbackManager hands the player the new stream (its
+        // offset 8:26) before the element lets go of the old one, still at 3:26.
+        const t = await streamChanges(['stream-position'], { http: true, start: 3000000000 });
+        await bitrate(t);
+        t.atPlay = () => t.pm.setAudioStreamIndex(2);
+        await t.reload();
+        check('stream-position: a change as the reload is handed its stream, the element not yet reset, reloads at 8:26, not 11:52', t.reads()[1] === AT_826 && appliedCount(t.w, 'stream-position') === 1 && /Jellyfin read 11:52/.test(logDetail(t.w, 0)), t.reads().join() + ' ' + logDetail(t.w, 0));
     });
     test('stream-position', async check => {
         // A slow server: the reload starts 10 s after the change, still the change's own.
         const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.tick(10000);
-        t.reload();
-        t.tick(20000); // the new stream takes its time
-        t.pm.setAudioStreamIndex(2);
-        check('0.15 stream-position: a reload that starts 10 s after its change still keeps the position', t.pm.reads[1] === 5060000000, t.pm.reads.join());
+        await bitrate(t);
+        await wait(10000);
+        await t.reload();
+        await wait(20000); // the new stream takes its time
+        await audioTrack(t);
+        check('0.15 stream-position: a reload that starts 10 s after its change still keeps the position', t.reads()[1] === AT_826, t.reads().join());
     });
     test('stream-position', async check => {
         // The first reload starts playing before the second change's reload has started loading (playbackManager asks
         // the server first); a third change during that second reload (bug review).
         const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2); // during the first reload: answered from 8:26
-        t.player.ms = 506000; // the first reload plays, at 8:26
-        t.media('playing');
-        check('0.15 stream-position: a reload playing while a later change\'s is still to come: the player\'s own time meanwhile', t.player.currentTime() === 506000, String(t.player.currentTime()));
-        t.reload(); // the second change's reload: the element back at 0
-        t.pm.setSubtitleStreamIndex(1);
-        check('0.15 stream-position: a third change during the second reload still reloads at 8:26, not 0:00', t.pm.reads.length === 3 && t.pm.reads[2] === 5060000000, t.pm.reads.join());
-        t.reload();
-        t.media('playing');
-        check('0.15 stream-position: ...and once the last one plays, the kept position is let go', !t.player.__wcfCurrentTime && t.player.currentTime() === 0);
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t); // during the first reload: answered from 8:26
+        await t.plays(); // the first reload plays, at 8:26
+        check('0.15 stream-position: a reload playing while a later change\'s is still to come: the player\'s own time meanwhile', t.player.currentTime() === t.ownTime() && t.position() === AT_826, String(t.player.currentTime()));
+        await t.reload(); // the second change's reload: the element back at 0
+        await subtitles(t, 4);
+        check('0.15 stream-position: a third change during the second reload still reloads at 8:26, not 0:00', t.reads().length === 3 && t.reads()[2] === AT_826, t.reads().join());
+        await t.reload();
+        await t.plays();
+        check('0.15 stream-position: ...and once the last one plays, the kept position is let go', !t.player.__wcfCurrentTime && t.position() === AT_826);
     });
     test('stream-position', async check => {
         // A change during a reload that reloads nothing (a text subtitle): no reload of its own comes, and 20 s on, a
         // change reads Jellyfin's own position again.
         const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setSubtitleStreamIndex(3);
-        t.player.ms = 506000;
-        t.media('playing');
-        t.tick(20000);
-        t.player.ms = 526000; // played on for 20 s
-        t.pm.setAudioStreamIndex(2);
-        check('0.15 stream-position: a change that reloaded nothing leaves no kept position behind', t.pm.reads[2] === 5260000000 && !t.player.__wcfCurrentTime, t.pm.reads.join());
+        await bitrate(t);
+        await t.reload();
+        await subtitles(t, 3);
+        await t.plays();
+        await wait(20000);
+        t.media.advance(t.elem, 20); // played on for 20 s
+        await audioTrack(t);
+        check('0.15 stream-position: a change that reloaded nothing leaves no kept position behind', t.reads()[1] === AT_826 + 200000000 && !t.player.__wcfCurrentTime, t.reads().join());
     });
     test('stream-position', async check => {
         const t = await streamChanges('f=&c=stream-position');
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t);
         await wait(20);
-        check('0.15 stream-position check: Jellyfin reading 0:00 during the reload is the bug (and repaired)', checks(t.posts).includes('stream-position:bug') && t.pm.reads[1] === 5060000000, checksOf(t));
+        check('0.15 stream-position check: Jellyfin reading 0:00 during the reload is the bug (and repaired)', checks(t.posts).includes('stream-position:bug') && t.reads()[1] === AT_826, checksOf(t));
     });
     test('stream-position', async check => {
-        const t = await streamChanges('f=&c=stream-position');
-        t.pm.getPlayerState = function () { return { PlayState: { PositionTicks: 5060000000 } }; }; // a Jellyfin that keeps the position itself
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
+        // A stream that isn't HLS: Jellyfin's own reading during the reload is right (its offset where the change was).
+        const t = await streamChanges('f=&c=stream-position', { http: true });
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t);
         await wait(20);
-        check('0.15 stream-position check: Jellyfin keeping the position itself is a clean pass', checks(t.posts).includes('stream-position:clean') && !checks(t.posts).includes('stream-position:bug'), checksOf(t));
+        check('0.15 stream-position check: Jellyfin keeping the position itself is a clean pass', checks(t.posts).includes('stream-position:clean') && !checks(t.posts).includes('stream-position:bug') && t.reads()[1] === AT_826, checksOf(t));
     });
 
     // ================================================================ stream-speed (not reported; jellyfin-android #1023 is the app's own player's)
