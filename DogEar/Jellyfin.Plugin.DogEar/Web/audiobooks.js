@@ -1968,6 +1968,7 @@
                 setTimeout(function () {
                     if (remote === to && to.asked === asked && !(to.last && normId(to.last.book) === asked)) {
                         toast('The book didn\'t start on ' + name);
+                        bookChanged(bookId); // it may have changed since this page loaded it (a chapter gone)
                     }
                 }, 15000);
                 return true;
@@ -1977,6 +1978,7 @@
                 return false;
             });
         }
+        var before = planPending() ? state.planned : null;
         var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null, auto: !!opts.auto }; // see planPending
         // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
         var chosen = here && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
@@ -1984,9 +1986,7 @@
             : here && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks)
                 : here && opts.fromStart ? { file: 0, pos: 0 } : null;
         if (there) {
-            state.fileIndex = there.file;
-            state.pos = there.pos;
-            planned.placed = true;
+            showPicked(planned, there, before);
         }
         var pm = localPlayer();
         var q = playQuery(opts, !!pm);
@@ -2023,6 +2023,24 @@
         });
     }
 
+    // The book shown at the place a start goes to (there), before the server's answer. planned.from is the place it was
+    // at: the one before the start this one overtakes (before), if that one had moved it too and wasn't answered.
+    function showPicked(planned, there, before) {
+        planned.from = before && before.from && before.book === planned.book && !before.file ? before.from
+            : { file: state.fileIndex, pos: state.pos };
+        state.fileIndex = there.file;
+        state.pos = there.pos;
+        planned.placed = true;
+    }
+
+    // Back at that place, for a start refused.
+    function unshowPicked(planned) {
+        if (planned.from && state.detail && normId(state.detail.Book.Id) === planned.book) {
+            state.fileIndex = planned.from.file;
+            state.pos = planned.from.pos;
+        }
+    }
+
     // The server's answer to a start playBook asked for (start: its record planned, opts, the local player pm or none,
     // send, the book's details on their way, pressedAt, overtaken): played here, or the error told. Its promise tells
     // whether the start was sent, as playBook's does (bookEnded).
@@ -2035,9 +2053,15 @@
             planned.at = 0; // nothing to wait for: where the player is counts again
             tickSoon();
             if (plan && plan.Error) {
-                toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.' : 'Could not start playback: ' + plan.Error);
+                toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.'
+                    : plan.Error === 'chapters-changed' ? 'The book\'s chapters have changed. Please pick one again.'
+                        : 'Could not start playback: ' + plan.Error);
                 diag('play error', plan.Error);
                 sendDiagnostics('play error: ' + plan.Error);
+                if (plan.Error === 'chapters-changed') {
+                    unshowPicked(planned); // that chapter is gone
+                    bookChanged(plan.BookId);
+                }
             } else {
                 toast('Could not start playback'); // an answer with no files (DogEar's server always names them)
             }
@@ -4737,7 +4761,8 @@
 
     // The focus back on what opened a closing dialog (TV layout: takeFocus); when that was drawn again meanwhile, on
     // the same thing in the nearest of its containers still on the page.
-    function giveFocusBack(d) {
+    // still: without scrolling to it.
+    function giveFocusBack(d, still) {
         var to = d.opener;
         if (to && !to.isConnected) {
             // What it is: its key, inside its card or row's (the removed markup still holds both).
@@ -4747,7 +4772,7 @@
             to = key && host && host.querySelector(key);
         }
         if (to && to !== document.body) {
-            to.focus();
+            to.focus({ preventScroll: !!still });
         }
         d.opener = d.openerIn = null;
     }
@@ -6076,6 +6101,8 @@
             ]) +
             listSection('Chapters', chapterRowsHtml(d), 'abp-chapters') +
             (d.Bookmarks.length ? listSection('Bookmarks', bookmarkRowsHtml(d), 'abp-bookmarks') : '');
+        // Drawn again, the page keeps the focus where it was: a TV remote or the keyboard goes on from there.
+        var had = document.activeElement, focus = { opener: s.el.contains(had) ? had : null, openerIn: [s.el] };
         s.el.innerHTML = detailTopHtml({
             backdrop: imageUrl(b, 800),
             image: detailImageHtml(b),
@@ -6092,6 +6119,7 @@
                 (people.length ? '<div class="verticalSection detailVerticalSection emby-scroller-container abp-people">' +
                     rowHtml(L('People', 'People'), people.map(personCardHtml).join(''), { inPage: true }) + '</div>' : '')
         });
+        giveFocusBack(focus, true);
         var peopleRow = s.el.querySelector('.abp-people');
         if (peopleRow) {
             wireRow(peopleRow);

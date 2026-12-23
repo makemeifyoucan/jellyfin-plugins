@@ -56,6 +56,11 @@ public sealed class PlaybackController : DogEarControllerBase
         }
 
         var plan = Books.BuildPlan(book!, user!, chapterIndex, bookPositionTicks, fromStart);
+        if (plan.Error is not null)
+        {
+            return Ok(plan); // nothing to start: the page says why
+        }
+
         if (!deliver)
         {
             // The page starts playback itself, in DogEar's player: only the plan is needed.
