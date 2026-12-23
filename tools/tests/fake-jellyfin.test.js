@@ -21,7 +21,6 @@
 //     player does itself; a seek that changes the stream; a play that fails; an item the player does not take; a next item the player does not
 //     take; the public methods with no current player; the waits of a play; a player attached later; a player that
 //     pm.attach replaced; a player that pm.attach replaced inside a handler
-//   The stand-in for the Android app's video player (options.videoPlayer)
 //   A list of players (options.players):
 //     the order by priority; the player for an item; from one player to another and back; a queue across two players; a
 //     next item nobody takes; a next item the list does not model, and a Book next; a first item nobody takes; a play
@@ -162,7 +161,6 @@ function traced(pm, Events, log, tags) {
     record(pm.nativeSeeks, ticks => `pm asks the player to seek to ${ticks}`);
     record(pm.changes, c => `pm changes the stream at ${c.ticks}${Object.keys(c.params).length ? ' ' + JSON.stringify(c.params) : ''}`);
     record(pm.failedPlays, f => `a play fails inside playInternal: ${f.itemId}`);
-    record(pm.videoPlays, id => `the video player plays ${id}`);
 }
 
 // A page: its window, its trace, and stand-ins made under a tag (add), each with its own 'playbackstart' and
@@ -826,33 +824,6 @@ async function aPlayerReplacedInAHandler() {
         'next destroy',
         'pm playerchange: none, was pin',
         '(current: none; queue: empty at -1)'
-    ]);
-}
-
-// ---- the Android app's video player (options.videoPlayer)
-
-// It takes Video items, manages its own playlist and never becomes current: after a video over a playing item, the
-// player that was stopped and destroyed for it is still the current one.
-async function theVideoPlayer() {
-    const t = setup({ videoPlayer: { name: 'ExoPlayer' } });
-    await t.pm.play({ items: [video('v1')] });
-    await turns();
-    pinned('the video player: a video with no current player', t.since(), [
-        'the video player plays v1',
-        '(current: none; queue: v1 at 0)'
-    ]);
-    await t.pm.play({ items: [book('b1')] });
-    await turns();
-    t.since();
-    await t.pm.play({ items: [video('v2')] });
-    await turns();
-    pinned('the video player: a video over a playing item', t.since(), [
-        'pin stop(true)',
-        'pin destroy',
-        'report stopped: b1 at 0, changing',
-        'pm playbackstop: pin, b1, next v2',
-        'the video player plays v2',
-        '(current: pin; queue: v2 at 0)'
     ]);
 }
 
@@ -1862,13 +1833,11 @@ async function whatIsRefused() {
         made(a, { players: [] }),
         made(undefined, { players: [] }),
         made(null, { players: { a } }),
-        made(null, { players: [], videoPlayer: { name: 'ExoPlayer' } }),
         made(null, { players: [a, a] })
     ], [
         'with options.players the second argument must be null',
         'with options.players the second argument must be null',
         'options.players must be an array',
-        'options.videoPlayer cannot be used with options.players',
         'not modelled: a player listed twice (a)'
     ]);
     check('a list: a list that is refused leaves its players as they were',
@@ -2356,7 +2325,6 @@ async function theGatesNames() {
 const SECTIONS = [aPlay, tracksWithoutAList, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
     anItemThePlayerDoesNotTake, aNextItemThePlayerDoesNotTake, methodsWithNoCurrentPlayer, theWaitsOfAPlay, aPlayerAttachedLater,
     aReplacedPlayersEvents, aPlayerReplacedInAHandler,
-    theVideoPlayer,
     theOrderByPriority, thePlayerForAnItem, fromOnePlayerToAnother, aQueueAcrossTwoPlayers, aNextItemNobodyTakes, aNextItemNotModelled,
     aFirstItemNobodyTakes,
     aPlayRejectedOnItsWay, aListedPlayersErrors, aStopFromAPlayerNotCurrent, theProgressTick, aChangeToTheQueue, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData, theManagersOtherCalls,
