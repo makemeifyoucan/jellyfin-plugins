@@ -17,8 +17,8 @@
 // Map of the sections, in order:
 //   shared helpers (turns, thrown and rejected, the items, the stand-in player, the trace, the pages, pinned, called)
 //   One player (the second argument):
-//     a play; stop(); a queue of two played through; a play over a playing item; a seek the player does itself; a seek
-//     that changes the stream; a play that fails; an item the player does not take; a next item the player does not
+//     a play; the tracks an item names; stop(); a queue of two played through; a play over a playing item; a seek the
+//     player does itself; a seek that changes the stream; a play that fails; an item the player does not take; a next item the player does not
 //     take; the public methods with no current player; the waits of a play; a player attached later; a player that
 //     pm.attach replaced; a player that pm.attach replaced inside a handler
 //   The stand-ins (options.jellyfinPlayer, options.videoPlayer):
@@ -82,6 +82,7 @@ function standIn(window, Events, log, tag, more) {
     const p = {
         name: 'Pin Player', id: 'pinplayer', ms: 0, length: 600, volume: 100, muted: false, isPaused: false, rate: 1, src: null,
         failing: null, canSeek: true, noProfile: false,
+        useServerPlaybackInfoForAudio: true, // as DogEar's player: an audio item is asked of the server too
         canPlayMediaType: type => type === 'Audio',
         canPlayItem: item => !item.notMine,
         getDeviceProfile(item, options) {
@@ -269,6 +270,18 @@ async function aPlay() {
         'b1 6000000000',
         'b1'
     ]);
+}
+
+// ---- a play: the tracks an item names
+
+// Without a list the server's answer has made-up streams, whatever the item says of its own (with one: pickTracks).
+async function tracksWithoutAList() {
+    const t = setup();
+    await t.pm.play({ items: [book('b1', { MediaStreams: [{ Type: 'Audio', Codec: 'flac', Index: 4 }], DefaultAudioStreamIndex: 4, DefaultSubtitleStreamIndex: 2, Bitrate: 9e9 })] });
+    await turns();
+    const { method, source } = t.pm.playbackInfos[0];
+    pinned("a play: an item's own tracks are not read", [method, source.MediaStreams, source.DefaultAudioStreamIndex, 'DefaultSubtitleStreamIndex' in source],
+        ['DirectPlay', [{ Type: 'Audio', Codec: 'aac', Index: 0 }], 0, false]);
 }
 
 // ---- stop()
@@ -519,7 +532,9 @@ async function aNextItemThePlayerDoesNotTake() {
 // where 12.4's do nothing (1117, 1136); getVolume returns nothing, where 12.4's returns 1 (1198).
 // Each as a line: what it returned, or what it threw (an Error's message; of another kind, its name, as its message
 // is Node's own wording). An item or a media source in what it returned is written as its id.
-const byId = (key, value) => (value && typeof value === 'object' && value.Id ? '<' + value.Id + '>' : value);
+// (and the moment a play started, which moves with the clock, as <now>, and an entry's id, one of the page's count)
+const byId = (key, value) => (key === 'PlaybackStartTimeTicks' && value ? '<now>' : key === 'PlaylistItemId' ? '<entry>'
+    : value && typeof value === 'object' && value.Id ? '<' + value.Id + '>' : value);
 function called(pm, name, ...args) {
     try {
         const value = pm[name](...args);
@@ -1709,7 +1724,7 @@ async function theListsMethods() {
     ]);
     let t = await playing();
     pinned('a list: the public methods with a current player', listMethods(t.pm), [
-        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":50000000,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":"DirectPlay","PlaySessionId":"","MediaSourceId":"b1","CanSeek":true},"NowPlayingItem":"<b1>","MediaSource":"<b1>"}',
+        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":50000000,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":"DirectPlay","PlaySessionId":"","MediaSourceId":"b1","CanSeek":true,"RepeatMode":"RepeatNone","ShuffleMode":"Sorted","MaxStreamingBitrate":140000000,"PlaybackStartTimeTicks":"<now>","SecondarySubtitleStreamIndex":-1,"PlaylistItemId":"<entry>"},"NowPlayingItem":"<b1>","MediaSource":"<b1>"}',
         'currentItem: throws "player cannot be null"',
         'currentMediaSource: throws "player cannot be null"',
         'playMethod: throws "player cannot be null"',
@@ -1770,7 +1785,7 @@ async function theListsMethods() {
     ]);
     t = await playing();
     pinned('a list: the public methods with another player given', listMethods(t.pm, t.by.video), [
-        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":0,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":null,"PlaySessionId":null},"MediaSource":null}',
+        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":0,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":null,"PlaySessionId":null,"RepeatMode":"RepeatNone","ShuffleMode":"Sorted","MaxStreamingBitrate":1500000,"PlaybackStartTimeTicks":null,"PlaylistItemId":"<entry>"},"MediaSource":null}',
         'currentItem: null',
         'currentMediaSource: null',
         'playMethod: null',
@@ -1816,7 +1831,7 @@ async function theListsMethods() {
     // header lists which is which)
     t = await playing();
     pinned('a list: the public methods with a null given', listMethods(t.pm, null), [
-        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":50000000,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":"DirectPlay","PlaySessionId":"","MediaSourceId":"b1","CanSeek":true},"NowPlayingItem":"<b1>","MediaSource":"<b1>"}',
+        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":50000000,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":"DirectPlay","PlaySessionId":"","MediaSourceId":"b1","CanSeek":true,"RepeatMode":"RepeatNone","ShuffleMode":"Sorted","MaxStreamingBitrate":140000000,"PlaybackStartTimeTicks":"<now>","SecondarySubtitleStreamIndex":-1,"PlaylistItemId":"<entry>"},"NowPlayingItem":"<b1>","MediaSource":"<b1>"}',
         'currentItem: throws "player cannot be null"',
         'currentMediaSource: throws "player cannot be null"',
         'playMethod: throws "player cannot be null"',
@@ -2011,9 +2026,14 @@ async function aPlayerNotInTheListGiven() {
             'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates', 'getPlaybackRate', 'getVolume',
             'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks', 'currentTime', 'duration',
             'getCurrentPlaylistIndex', 'getRepeatMode', 'nextTrack', 'previousTrack', 'stop', 'paused', 'pause', 'unpause',
-            'playPause', 'fastForward', 'rewind'],
+            'playPause', 'fastForward', 'rewind', 'audioTracks', 'subtitleTracks', 'getSubtitleStream', 'getAudioStreamIndex',
+            'getSubtitleStreamIndex', 'getSecondarySubtitleStreamIndex', 'getMaxStreamingBitrate',
+            'enableAutomaticBitrateDetection', 'playSessionId', 'playbackStartTime', 'getCurrentPlaylistItemId',
+            'playerHasSecondarySubtitleSupport'],
         ['isPlayingMediaType', 'setPlaybackRate', 'setVolume', 'setMute', 'seek', 'seekRelative', 'seekPercent', 'seekMs',
-            'setCurrentPlaylistItem', 'removeFromPlaylist', 'queue', 'queueNext', 'setRepeatMode'],
+            'setCurrentPlaylistItem', 'removeFromPlaylist', 'queue', 'queueNext', 'setRepeatMode',
+            'setAudioStreamIndex', 'setSubtitleStreamIndex', 'setSecondarySubtitleStreamIndex', 'setMaxStreamingBitrate',
+            'trackHasSecondarySubtitleSupport'],
         ['movePlaylistItem']];
     const refused = 'not modelled: a player that is not in the list (stray)';
     const answers = [];
@@ -2034,7 +2054,7 @@ async function aPlayerNotInTheListGiven() {
         `pause(the listed player): ${thrown(() => t.pm.pause(t.by.audio))}`);
     await turns();
     pinned('a list: a player that is not in the list, given to a method, is refused', answers.concat(t.since()), [
-        '43 methods: not modelled: a player that is not in the list (stray)',
+        '60 methods: not modelled: a player that is not in the list (stray)',
         'the other methods: setActivePlayer,trySetActivePlayer,getPlayerInfo,hold,unhold,held,release,attach,jellyfinEnded,play,getCurrentPlayer,progress,getPlayers',
         "nextTrack(another device's): not modelled: another device's player (Chromecast)",
         "seek(ticks, another device's): not modelled: another device's player (Chromecast)",
@@ -2262,7 +2282,7 @@ async function aVideoInTheServer() {
     pinned('a list: a video the profile does not take (mkv, hevc), transcoded over HLS from /videos/',
         await played(Object.assign(video('v2'), { Container: 'mkv', VideoCodec: 'hevc' }), VIDEO_PROFILE, 300000000), [
             'http://srv/videos/v2/master.m3u8?DeviceId=dev1&MediaSourceId=v2&PlaySessionId=ps1&api_key=token&AudioCodec=aac'
-                + '&VideoCodec=h264&TranscodingContainer=ts&TranscodingProtocol=hls&StartTimeTicks=300000000&TranscodeReasons=ContainerNotSupported',
+                + '&VideoCodec=h264&TranscodingContainer=ts&TranscodingProtocol=hls&StartTimeTicks=300000000&AudioStreamIndex=1&TranscodeReasons=ContainerNotSupported',
             'application/x-mpegURL',
             'Transcode',
             '0',
@@ -2273,7 +2293,7 @@ async function aVideoInTheServer() {
     pinned('a list: a video transcoded over http: stream.<container> from /videos/, its mime type getMimeType\'s, the offset the start',
         await played(video('v3'), progressive, 300000000), [
             'http://srv/videos/v3/stream.mkv?DeviceId=dev1&MediaSourceId=v3&PlaySessionId=ps1&api_key=token&AudioCodec=opus'
-                + '&VideoCodec=hevc&TranscodingContainer=mkv&TranscodingProtocol=http&StartTimeTicks=300000000&TranscodeReasons=ContainerNotSupported',
+                + '&VideoCodec=hevc&TranscodingContainer=mkv&TranscodingProtocol=http&StartTimeTicks=300000000&AudioStreamIndex=1&TranscodeReasons=ContainerNotSupported',
             'video/x-matroska',
             'Transcode',
             '300000000',
@@ -2282,7 +2302,7 @@ async function aVideoInTheServer() {
         ]);
     pinned('a list: a video under a profile with no Video transcoding profile: ts, h264 and aac over HLS',
         (await played(Object.assign(video('v4'), { Container: 'avi' }), PROFILE))[0], 'http://srv/videos/v4/master.m3u8?DeviceId=dev1&MediaSourceId=v4'
-            + '&PlaySessionId=ps1&api_key=token&AudioCodec=aac&VideoCodec=h264&TranscodingContainer=ts&TranscodingProtocol=hls&StartTimeTicks=0'
+            + '&PlaySessionId=ps1&api_key=token&AudioCodec=aac&VideoCodec=h264&TranscodingContainer=ts&TranscodingProtocol=hls&StartTimeTicks=0&AudioStreamIndex=1'
             + '&TranscodeReasons=ContainerNotSupported');
     pinned('a list: a book under the video profile, answered as before (a play\'s pin)', await played(book('b1'), VIDEO_PROFILE), [
         'http://srv/Audio/b1/stream.m4b?Static=true&mediaSourceId=b1&deviceId=dev1&ApiKey=token&Tag=etagb1',
@@ -2290,7 +2310,7 @@ async function aVideoInTheServer() {
         'DirectPlay',
         '0',
         '[{"Type":"Audio","Codec":"aac","Index":0}]',
-        '0'
+        'undefined' // the server names no track of an audio item (StreamBuilder.cs 78-225)
     ]);
 }
 
@@ -2414,7 +2434,7 @@ async function theGatesNames() {
 
 // ---- the run
 
-const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
+const SECTIONS = [aPlay, tracksWithoutAList, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
     anItemThePlayerDoesNotTake, aNextItemThePlayerDoesNotTake, methodsWithNoCurrentPlayer, theWaitsOfAPlay, aPlayerAttachedLater,
     aReplacedPlayersEvents, aPlayerReplacedInAHandler,
     jellyfinsOwnPlayer, theVideoPlayer,

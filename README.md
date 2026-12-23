@@ -244,10 +244,11 @@ from `tools/checks.js` (`const { check, run } = require('../../../tools/checks')
 ... })`): each FAIL detail on its line, a stray promise rejection or a run that stops early as a FAIL naming where
 (`onPass`, `onRejection` and `pageErrors`, which counts a rejection as the open page's error, are in its header). A
 suite of a script that plays media can take the browser's media elements and jellyfin-web 12.4's playbackManager from
-`tools/fake-jellyfin.js` (its header says how), with a list of
-players (`options.players`), named gates that hold a server round trip (`options.hold`, `pm.release`), and Jellyfin's
-own audio and video players, written from 12.4, from `tools/fake-jellyfin-players.js` (`makeHtmlAudioPlayer`,
-`makeHtmlVideoPlayer`; its header says what each leaves out). `build.sh` and
+`tools/fake-jellyfin.js` (its header says how), with a list of players (`options.players`; with it, the queue, the
+tracks and quality of a stream, and the plugins asked before a play are 12.4's too), named gates that hold a server
+round trip (`options.hold`, `pm.release`), and Jellyfin's own audio and video players, written from 12.4, from
+`tools/fake-jellyfin-players.js` (`makeHtmlAudioPlayer`, `makeHtmlVideoPlayer`; its header says what each leaves out),
+which play HLS through a stand-in for hls.js where a test gives them one (`tools/fake-hls.js`). `build.sh` and
 `tools/package.py` find it by its `build.yaml`. Its project embeds its device scripts (`<EmbeddedResource
 Include="Web\x.js" />`), which the build strips, and it sends each resource as it is (*Build*). Add the project to the
 solution with `dotnet sln jellyfin-plugins.sln add <Folder>/Jellyfin.Plugin.<Name>` and a row to the table above. Its
