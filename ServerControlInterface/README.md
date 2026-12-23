@@ -26,13 +26,13 @@ out another way, they stay where Jellyfin puts every plugin's pages, under Plugi
 ## The Restart dialog
 
 The dashboard's **Restart** button opens this dialog in place of Jellyfin's "Are you sure?". First it shows what a
-restart would interrupt: who is watching what (and whether it is transcoding), which scheduled tasks are running, and
-which plugins are waiting for the restart. Then you pick when:
+restart would interrupt: who is watching what (and whether it is transcoding), which scheduled tasks and Live TV
+recordings are running, and which plugins are waiting for the restart. Then you pick when:
 
 | When | What happens |
 |---|---|
 | **Now** | Restarts straight away. With someone watching, the button says how many streams it stops. |
-| **When nobody is watching** | Waits until nothing has played and no task has run for 30 seconds, then restarts. |
+| **When nobody is watching** | Waits until nothing has played, no task has run and Live TV has recorded nothing for 30 seconds, then restarts. |
 | **In a few minutes, warning viewers** | Shows "Jellyfin restarts in 5 minutes." and your message on every screen, again a minute before, then restarts. |
 | **At a set time** | Restarts at that time today, or tomorrow if it has passed. Viewers are warned 5 minutes before, and again a minute before. |
 
@@ -240,11 +240,12 @@ with why. A task or a plugin that saves its settings even later writes over them
 - **A library** gets its options back, not its folders: it keeps those it has today. A library deleted since isn't made
   again.
 - **Networking** can change the server's address or port: make sure you can still reach it.
-- **Never:** the database engine's settings, which must match the database, and General settings from before Jellyfin's
-  first setup was finished, which would open the setup again to anyone.
-- **Not the folders you chose** for Jellyfin's cache and metadata (in General) and for transcoding (in Transcoding): those
-  in use now stay, since Jellyfin may not start with one that has gone. When the copy has others the form names them, to
-  set on the dashboard, which tries a folder first.
+- **Never:** the database engine's settings, which must match the database, General settings from before Jellyfin's
+  first setup was finished, which would open the setup again to anyone, and a file with a control character in it (pasted
+  into a setting, say), which Jellyfin can't read and would replace with its defaults.
+- **Not the folders you chose** for Jellyfin's cache and metadata (in General) and for transcoding, nor the ffmpeg set in
+  `encoding.xml` (both in Transcoding): those in use now stay, since Jellyfin may not start with one that has gone. When
+  the copy has others the form names them. The dashboard sets a folder, and tries it first.
 - Nothing is deleted: a setting that had no file when the copy was made (one never changed from Jellyfin's default) stays
   as it is now.
 - One copy at a time: restart or cancel before asking for something from another. The copy something waits for isn't

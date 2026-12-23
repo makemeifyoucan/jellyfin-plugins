@@ -12,7 +12,12 @@ namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 public static class SettingsPutBackRules
 {
     private const string OptionsFile = "/options.xml";
+
+    // This plugin's own settings, read without that check (Plugin.LoadSettings).
+    private static readonly string Own = SettingsFiles.PluginsPrefix + typeof(Plugin).Assembly.GetName().Name + ".xml";
+
     private const string General = SettingsFiles.ConfigPrefix + "system.xml";
+    private const string FoundAt = "EncoderAppPathDisplay"; // MediaEncoder.cs:212-215 in 12.4
 
     /// <summary>
     /// The parts of a copy, each with why it can't be put back or whether it would change anything. Of a library, only its
@@ -80,11 +85,12 @@ public static class SettingsPutBackRules
 
     // The elements of a file that name folders on this server. Of Jellyfin's own, those it makes as it starts, or doesn't
     // start when it can't, or when one holds another (12.4's BaseConfigurationManager.cs:228-231, ServerConfigurationManager.cs:74-80,
-    // Program.cs:199, BaseApplicationPaths.cs:129-145): the dashboard tries a new one first, a file put back wouldn't be.
+    // Program.cs:199, BaseApplicationPaths.cs:129-145): the dashboard tries a new one first, a file put back wouldn't be. Nor
+    // does it start without the ffmpeg chosen (ApplicationHost.cs:429-434), and where it found one it writes itself (FoundAt).
     private static string[] FoldersIn(string path) => path switch
     {
         General => ["CachePath", "MetadataPath"],
-        SettingsFiles.ConfigPrefix + "encoding.xml" => ["TranscodingTempPath"],
+        SettingsFiles.ConfigPrefix + "encoding.xml" => ["TranscodingTempPath", "EncoderAppPath", FoundAt],
         _ => IsLibrary(path) ? ["PathInfos"] : []
     };
 
@@ -104,7 +110,7 @@ public static class SettingsPutBackRules
     private static IEnumerable<XElement> FoldersNow(string path, SettingsNow now)
         => IsLibrary(path) ? [LibraryFolders(path, now)] : now.Files.TryGetValue(path, out var bytes) ? Folders(path, Load(bytes).Root!) : []; // whole XML, as above
 
-    // The folders of Jellyfin's own that a copy's file names where the server uses others now.
+    // The folders of Jellyfin's own (and the ffmpeg chosen) that a copy's file names where the server uses others now.
     private static IEnumerable<string> OtherFolders(string path, byte[] then, SettingsNow now)
     {
         if (IsLibrary(path) || FoldersIn(path).Length == 0)
@@ -113,7 +119,7 @@ public static class SettingsPutBackRules
         }
 
         var today = FoldersNow(path, now).ToList();
-        return Folders(path, Load(then).Root!).Where(f => !string.IsNullOrWhiteSpace(f.Value) && f.Value != today.Find(t => t.Name == f.Name)?.Value).Select(f => f.Value);
+        return Folders(path, Load(then).Root!).Where(f => f.Name != FoundAt && !string.IsNullOrWhiteSpace(f.Value) && f.Value != today.Find(t => t.Name == f.Name)?.Value).Select(f => f.Value);
     }
 
     /// <summary>Why a file of a copy can't be put back (<see cref="SettingsBackupChoice.Blocked"/>), or null when it can.</summary>
@@ -139,6 +145,11 @@ public static class SettingsPutBackRules
         if (!then.TryGetValue(path, out var bytes))
         {
             return SettingsBackupChoice.Damaged;
+        }
+
+        if (path.EndsWith(".xml", StringComparison.Ordinal) && path != Own && !JellyfinReads(bytes))
+        {
+            return SettingsBackupChoice.Unread;
         }
 
         return path == General && Load(bytes).Root?.Element("IsStartupWizardCompleted")?.Value != "true" ? SettingsBackupChoice.BeforeSetup : null;
@@ -176,6 +187,25 @@ public static class SettingsPutBackRules
     private static bool IsPlugin(string path) => path.StartsWith(SettingsFiles.PluginsPrefix, StringComparison.Ordinal);
 
     private static bool IsLibrary(string path) => path.StartsWith(SettingsFiles.LibrariesPrefix, StringComparison.Ordinal);
+
+    // Whether Jellyfin can read a whole XML file: not with a control character in it, which it saves all the same (12.4's
+    // MyXmlSerializer.cs:46-53). Its settings, and any plugin's, then start from their defaults (ConfigurationHelper.cs:27-37).
+    private static bool JellyfinReads(byte[] bytes)
+    {
+        try
+        {
+            using var reader = XmlReader.Create(new MemoryStream(bytes));
+            while (reader.Read())
+            {
+            }
+
+            return true;
+        }
+        catch (XmlException)
+        {
+            return false;
+        }
+    }
 
     // As SettingsFiles.IsWhole reads it.
     private static XDocument Load(byte[] bytes)

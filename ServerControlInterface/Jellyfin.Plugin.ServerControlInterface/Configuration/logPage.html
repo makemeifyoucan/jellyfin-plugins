@@ -484,6 +484,7 @@
             page.addEventListener('pagehide', function () { visible = false; began = null; clearTimeout(timer); clearTimeout(searchTimer); });
 
             q('sciFile').addEventListener('change', function () {
+                began = null; // another file: following begins again in it
                 if (!canFollow()) { q('sciFollow').checked = false; }
                 reload();
             });

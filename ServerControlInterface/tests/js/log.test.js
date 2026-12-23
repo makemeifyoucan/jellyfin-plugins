@@ -219,6 +219,27 @@ run(async () => {
         close();
     }
     {
+        // Another file picked while following: following begins again in it, so what was in it before isn't marked as new.
+        const server = makeServer();
+        server.files = ['a.log', 'b.log'].map(Name => ({ Name, Size: 5000, ModifiedUtc: new Date().toISOString(), Kind: 'server' })); // named one's own way
+        const logs = { 'a.log': [entry(20, 'Information', 'In a')], 'b.log': [entry(1000, 'Error', 'In b'), entry(2000, 'Error', 'Also in b')] };
+        const read = server.read;
+        server.read = function (u) { this.log = logs[u.searchParams.get('file')] || this.log; return read.call(this, u); };
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(100); // following has begun in it
+        doc.querySelector('#sciFile').value = 'b.log';
+        doc.querySelector('#sciFile').dispatchEvent(new w.Event('change'));
+        await until(() => rows().length === 2);
+        const marked = () => rows().map(r => r.querySelector('.sciMessage').textContent + (r.classList.contains('sciNew') ? '*' : '')).join('|');
+        const before = marked();
+        logs['b.log'].push(entry(3000, 'Error', 'New in b'));
+        await until(() => /New in b/.test(marked()));
+        check('follow, another file picked: only what is written after that is marked', doc.querySelector('#sciFollow').checked && before === 'Also in b|In b' && marked() === 'New in b*|Also in b|In b' && errors.length === 0, before + ' / ' + marked());
+        close();
+    }
+    {
         // The followed file cut back in place (copied away and emptied, or replaced by a shorter one): the server answers
         // nothing from past its end, and the list is read again, so none of the gone entries stays on the page.
         const server = makeServer();

@@ -25,6 +25,7 @@ static class PutBack
             Rules(check);
             Libraries(check);
             Folders(check);
+            Unread(check);
             await AtTheStop(check, Path.Combine(root, "stop"));
             await TurnedOff(check, Path.Combine(root, "off"));
             await Refused(check, Path.Combine(root, "refused"));
@@ -110,7 +111,7 @@ static class PutBack
     // The folders Jellyfin needs to start (12.4's BaseConfigurationManager.cs:228-231, ServerConfigurationManager.cs:74-80, Program.cs:199).
     private static void Folders(Action<string, bool, string?> check)
     {
-        foreach (var (path, element) in new[] { (General, "CachePath"), (General, "MetadataPath"), ("config/encoding.xml", "TranscodingTempPath") })
+        foreach (var (path, element) in new[] { (General, "CachePath"), (General, "MetadataPath"), ("config/encoding.xml", "TranscodingTempPath"), ("config/encoding.xml", "EncoderAppPath") })
         {
             var copy = new SettingsBackupManifest { Files = [new() { Path = path }] };
             var then = Bytes(Naming(element, "/then"));
@@ -126,6 +127,29 @@ static class PutBack
             var same = SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]> { [path] = then }, new SettingsNow(string.Empty, [], [], new() { [path] = then }))[0];
             check($"put back: {element} the same: nothing to name", same.OtherFolders.Count == 0 && same.Same, string.Join(",", same.OtherFolders));
         }
+
+        // What Jellyfin found ffmpeg at, which it writes as it starts (12.4's MediaEncoder.cs:212-215): never the copy's, and nothing to say of it.
+        const string Encoding12 = "config/encoding.xml";
+        var found = Bytes(Naming("EncoderAppPathDisplay", "/then"));
+        var today = new SettingsNow(string.Empty, [], [], new() { [Encoding12] = Bytes(Naming("EncoderAppPathDisplay", "/now")) });
+        var transcoding = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Encoding12 }] }, new Dictionary<string, byte[]> { [Encoding12] = found }, today)[0];
+        check("put back: where Jellyfin found ffmpeg stays as it is now, and is neither named nor a change",
+            Encoding.UTF8.GetString(SettingsPutBackRules.Content(Encoding12, found, today)).Contains("/now", StringComparison.Ordinal) && transcoding.Same && transcoding.OtherFolders.Count == 0, string.Join(",", transcoding.OtherFolders) + " " + transcoding.Same);
+    }
+
+    // A control character saved in a setting: Jellyfin can't read the file again, and starts it afresh (12.4's
+    // ConfigurationHelper.cs:27-37). This plugin reads its own all the same.
+    private static void Unread(Action<string, bool, string?> check)
+    {
+        const string Own = "plugins/configurations/Jellyfin.Plugin.ServerControlInterface.xml";
+        var bad = Bytes("<A><B>&#x1B;</B></A>");
+        var then = new[] { "config/network.xml", Films, DogEar, Own }.ToDictionary(p => p, _ => bad);
+        SettingsBackupPlugin Ran(string name) => new() { Id = Guid.NewGuid(), Name = name, Version = "1.0", File = $"Jellyfin.Plugin.{name}.xml" };
+        List<SettingsBackupPlugin> plugins = [Ran("DogEar"), Ran("ServerControlInterface")];
+        var copy = new SettingsBackupManifest { Plugins = [.. plugins], Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
+        var told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, ["Films"], new())));
+        check("put back: not a file Jellyfin can't read, which it would write its defaults over; this plugin's own, which it reads, all the same",
+            told == "Networking!unread, Library Films!unread, DogEar!unread, ServerControlInterface~", told);
     }
 
     private static void Libraries(Action<string, bool, string?> check)
@@ -146,8 +170,9 @@ static class PutBack
                 && SettingsFiles.IsWhole(".xml", Bytes(written)), written);
         }
 
-        var moved = Then.Replace("/old", "/a", StringComparison.Ordinal).Replace("\n  ", " ", StringComparison.Ordinal);
-        bool Same(string now) => SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]> { [Films] = Bytes(Then) }, Now(now))[0].Same;
+        var readable = Then.Replace("&#x1B;", string.Empty, StringComparison.Ordinal);
+        var moved = readable.Replace("/old", "/a", StringComparison.Ordinal).Replace("\n  ", " ", StringComparison.Ordinal);
+        bool Same(string now) => SettingsPutBackRules.Choices(copy, new Dictionary<string, byte[]> { [Films] = Bytes(readable) }, Now(now))[0].Same;
         check("put back: a library whose folders alone changed is the same as now", Same(moved) && !Same(moved.Replace("false", "true", StringComparison.Ordinal)) && !Same(moved.Replace("<string> </string>", "<string></string>", StringComparison.Ordinal)), null);
     }
 

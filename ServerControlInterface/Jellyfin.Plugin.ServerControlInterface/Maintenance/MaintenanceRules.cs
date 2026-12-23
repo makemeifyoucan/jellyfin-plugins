@@ -126,17 +126,23 @@ public static class MaintenanceRules
     /// Follows the finishing devices: one still on its item stays (seen now), one on another item is done, and one
     /// showing nothing is done after <see cref="FinishGrace"/>. Returns the ones that are done, removed from the list.
     /// </summary>
-    public static List<FinishingDevice> Prune(List<FinishingDevice> finishing, IReadOnlyDictionary<string, string?> playingByDevice, DateTime nowUtc)
+    /// <param name="finishing">The devices let finish.</param>
+    /// <param name="playing">
+    /// What each session plays. Two viewers can have one on the same device, and one viewer two (Jellyfin tells them apart by
+    /// client, device and user: 12.4's SessionManager.cs:481-482).
+    /// </param>
+    /// <param name="nowUtc">The time now.</param>
+    public static List<FinishingDevice> Prune(List<FinishingDevice> finishing, IReadOnlyCollection<(string DeviceId, Guid UserId, string ItemId)> playing, DateTime nowUtc)
     {
         var done = new List<FinishingDevice>();
         foreach (var f in finishing.ToList())
         {
-            playingByDevice.TryGetValue(f.DeviceId, out var item);
-            if (item is not null && item == f.ItemId)
+            var items = playing.Where(p => p.DeviceId == f.DeviceId && p.UserId == f.UserId).Select(p => p.ItemId).ToList();
+            if (items.Contains(f.ItemId))
             {
                 f.LastSeenUtc = nowUtc;
             }
-            else if (item is not null || nowUtc - f.LastSeenUtc >= FinishGrace)
+            else if (items.Count > 0 || nowUtc - f.LastSeenUtc >= FinishGrace)
             {
                 finishing.Remove(f);
                 done.Add(f);

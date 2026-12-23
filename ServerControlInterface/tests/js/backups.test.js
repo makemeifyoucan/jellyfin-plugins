@@ -61,6 +61,7 @@ async function open(first) {
             const parts = /Backups\/(\w+)\/Parts$/.exec(url);
             if (parts) {
                 shown.asked.push(parts[1]);
+                if (shown.holdParts) { await new Promise(r => { shown.releaseParts = r; }); }
                 if (typeof shown.parts === 'number') { throw { status: shown.parts }; }
                 return clone(shown.parts);
             }
@@ -220,7 +221,7 @@ run(async () => {
             boxes().length === 7 && boxes().every(b => !b.checked) && doc.activeElement === boxes()[0] && shown.calls.length === 0, form().textContent);
         const lines = [...form().querySelectorAll('.checkboxContainer')].map(c => c.querySelector('label').textContent + ': ' + c.querySelector('.fieldDescription').textContent);
         check('each part: changed since or the same as now, the network\'s warning, a plugin\'s two versions', lines.join('\n') === [
-            'General: Changed since', 'Networking: Same as now · the server\'s address or port may change', 'Transcoding: Same as now · the folders in use now stay, not this copy\'s (/old <i>)', 'Library <u>Films: Changed since', 'DogEar: Changed since · from version 0.10.0.0; 0.11.0.0 is installed now', 'Trakt: Same as now', 'Scheduled tasks: Changed since · what this copy doesn\'t have of it stays as it is now'].join('\n') && !form().querySelector('u'), lines.join('\n'));
+            'General: Changed since', 'Networking: Same as now · the server\'s address or port may change', 'Transcoding: Same as now · the paths in use now stay, not this copy\'s (/old <i>)', 'Library <u>Films: Changed since', 'DogEar: Changed since · from version 0.10.0.0; 0.11.0.0 is installed now', 'Trakt: Same as now', 'Scheduled tasks: Changed since · what this copy doesn\'t have of it stays as it is now'].join('\n') && !form().querySelector('u'), lines.join('\n'));
         check('what can\'t be put back, and why', [...form().querySelectorAll('.secondaryText')].map(p => p.textContent).join('\n') === [
             'Can\'t be put back: Database engine (has to match the server\'s database)', 'Can\'t be put back: Library Old, Gone <i> (not on this server now)'].join('\n'), form().textContent);
         form().querySelector('[type="submit"]').click();
@@ -284,11 +285,50 @@ run(async () => {
             check('Put back… of a copy the server can\'t read (' + status + '): said, no form', !form() && doc.querySelector('#sciResult').className === 'sciError');
             await wait(5);
         }
-        shown.parts = Object.assign({}, PARTS, { ServerVersionNow: '12.5.0', Parts: [{ Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: 'version' }, { Name: 'Branding', Files: ['config/branding.xml'], Same: false, Blocked: 'version' }] });
+        shown.parts = Object.assign({}, PARTS, { ServerVersionNow: '12.5.0', Parts: [{ Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: 'version' }, { Name: 'Branding', Files: ['config/branding.xml'], Same: false, Blocked: 'version' }, { Name: 'Trakt', Files: ['plugins/configurations/Trakt.xml'], Same: false, Blocked: 'unread' }] });
         button('putback', 'f').click();
         await until(form);
-        check('a copy of which nothing can be put back: said, why, no button to', /^Nothing in the copy made .* can be put back\./.test(form().textContent) && /General, Branding \(this copy is from Jellyfin 12\.4\.0, and 12\.5\.0 runs now\)/.test(form().textContent) && !form().querySelector('[type="submit"]') && doc.activeElement.textContent === 'Close', form().textContent);
+        check('a copy of which nothing can be put back: said, why, no button to', /^Nothing in the copy made .* can be put back\./.test(form().textContent) && /General, Branding \(this copy is from Jellyfin 12\.4\.0, and 12\.5\.0 runs now\)/.test(form().textContent) && /Trakt \(a control character in it keeps Jellyfin from reading it/.test(form().textContent) && !form().querySelector('[type="submit"]') && doc.activeElement.textContent === 'Close', form().textContent);
         check('Put back: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // One copy's Put back… answered late, once another form was opened, or asked for: it doesn't take its place.
+        const { doc, shown, button, errors, close } = await open(some);
+        const form = () => doc.querySelector('[data-putbackform]');
+        const at = f => f ? f.closest('tr').previousElementSibling.querySelector('[data-putback]').getAttribute('data-putback') : 'none';
+        shown.parts = PARTS;
+        shown.holdParts = true;
+        button('putback', 'e').click();
+        await wait(5);
+        const late = shown.releaseParts;
+        shown.holdParts = false;
+        button('putback', 'f').click();
+        await until(form);
+        const box = form().querySelector('input');
+        box.click();
+        late();
+        await wait(10);
+        check('Put back… answered after another copy\'s form opened: that one stays, with its ticks', at(form()) === 'f' && form().querySelector('input').checked && !button('putback', 'e').disabled, at(form()));
+        form().querySelector('[data-keep]').click();
+        shown.holdParts = true;
+        button('putback', 'e').click();
+        await wait(5);
+        const first = shown.releaseParts;
+        button('putback', 'f').click();
+        await wait(5);
+        shown.releaseParts();
+        await until(form);
+        first();
+        await wait(10);
+        const second = at(form());
+        form().querySelector('[data-keep]').click();
+        button('putback', 'e').click();
+        await wait(5);
+        button('delete', 'f').click();
+        shown.releaseParts();
+        await wait(10);
+        check('Put back… answered after a later one, or a Delete… form: they stay', second === 'f' && !form() && at(doc.querySelector('[data-deleteform]')) === 'f' && errors.length === 0, second + ' ' + at(doc.querySelector('[data-deleteform]')) + errors.join());
         close();
     }
     {

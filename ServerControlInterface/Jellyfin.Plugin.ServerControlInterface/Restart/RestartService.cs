@@ -8,7 +8,9 @@ using Jellyfin.Plugin.ServerControlInterface.Sessions;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.LiveTv;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -30,6 +32,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private readonly ITaskManager _tasks;
     private readonly IPluginManager _plugins;
     private readonly IHostApplicationLifetime _lifetime;
+    private readonly ILiveTvService? _recorder; // Jellyfin's own (12.4's DefaultLiveTvService.cs:32): another's records without Jellyfin
     private readonly ILogger<RestartService> _logger;
     private readonly object _lock = new();
     private Timer? _timer;
@@ -49,6 +52,7 @@ public sealed class RestartService : IHostedService, IDisposable
         IPluginManager plugins,
         IApplicationPaths paths,
         IHostApplicationLifetime lifetime,
+        IEnumerable<ILiveTvService> liveTv,
         ILogger<RestartService> logger)
     {
         _system = system;
@@ -57,6 +61,7 @@ public sealed class RestartService : IHostedService, IDisposable
         _tasks = tasks;
         _plugins = plugins;
         _lifetime = lifetime;
+        _recorder = liveTv.FirstOrDefault(s => s.Name == "Emby");
         _logger = logger;
         History = new RestartHistory(Plugin.StateFolder(paths), logger);
     }
@@ -232,8 +237,7 @@ public sealed class RestartService : IHostedService, IDisposable
                 Paused = s.PlayState?.IsPaused == true,
                 Transcoding = SessionsService.Conversion(s.TranscodingInfo) is not null
             }).ToList(),
-            Tasks = _tasks.ScheduledTasks.Where(t => t.State == TaskState.Running)
-                .Select(t => new TaskLine { Name = t.Name, Progress = t.CurrentProgress }).ToList(),
+            Tasks = Running(),
             Plan = PlanLine.From(Plan),
             TypicalSeconds = History.TypicalSeconds,
             History = History.Entries.Reverse().Take(10).Select(HistoryLine.From).ToList(),
@@ -254,6 +258,22 @@ public sealed class RestartService : IHostedService, IDisposable
     }
 
     private IEnumerable<SessionInfo> Playing() => _sessions.Sessions.Where(s => s.NowPlayingItem is not null);
+
+    // The scheduled tasks running, and Jellyfin's own Live TV recordings under way: a restart cuts those off
+    // (12.4's RecordingsManager.cs:437-440), and Jellyfin has them neither as a task nor as a stream.
+    private List<TaskLine> Running()
+    {
+        var running = _tasks.ScheduledTasks.Where(t => t.State == TaskState.Running)
+            .Select(t => new TaskLine { Name = t.Name, Progress = t.CurrentProgress }).ToList();
+        if (_recorder is not null)
+        {
+            // Not a wait: it answers from memory (12.4's DefaultLiveTvService.cs:392-403).
+            running.AddRange(_recorder.GetTimersAsync(CancellationToken.None).GetAwaiter().GetResult()
+                .Where(t => t.Status == RecordingStatus.InProgress).Select(t => new TaskLine { Name = "Recording " + t.Name }));
+        }
+
+        return running;
+    }
 
     private void OnTick()
     {
@@ -292,7 +312,7 @@ public sealed class RestartService : IHostedService, IDisposable
             // plan that lands while they are read leaves nothing to do from this one, and a Cancel after it finds the
             // restart under way (or the warning on its way).
             var anyonePlaying = Playing().Any();
-            var taskRunning = _tasks.ScheduledTasks.Any(t => t.State == TaskState.Running);
+            var taskRunning = Running().Count > 0;
             var how = plan.Mode.ToString().ToLowerInvariant();
             PlanStep step;
             lock (_lock)

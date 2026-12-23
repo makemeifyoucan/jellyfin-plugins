@@ -272,8 +272,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 }
                 else if (_state.Finishing.Count > 0)
                 {
-                    var playing = _sessions.Sessions.Where(s => !string.IsNullOrEmpty(s.DeviceId))
-                        .GroupBy(s => s.DeviceId).ToDictionary(g => g.Key, g => g.Select(s => s.NowPlayingItem?.Id.ToString("N")).FirstOrDefault(i => i is not null));
+                    var playing = _sessions.Sessions.Where(s => s.NowPlayingItem is not null).Select(s => (s.DeviceId, s.UserId, s.NowPlayingItem.Id.ToString("N"))).ToList();
                     var done = MaintenanceRules.Prune(_state.Finishing, playing, DateTime.UtcNow);
                     if (done.Count > 0)
                     {

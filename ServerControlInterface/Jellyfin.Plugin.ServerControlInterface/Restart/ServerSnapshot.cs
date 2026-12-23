@@ -23,6 +23,7 @@ public sealed class ServerSnapshot
 
     public List<StreamLine> Streams { get; set; } = new();
 
+    /// <summary>Gets or sets the scheduled tasks running, and the Live TV recordings under way.</summary>
     public List<TaskLine> Tasks { get; set; } = new();
 
     public PlanLine? Plan { get; set; }

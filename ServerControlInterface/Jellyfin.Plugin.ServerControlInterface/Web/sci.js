@@ -312,8 +312,12 @@
         return !!(mon && ACTIVE[mon.phase]);
     }
 
-    // While no restart is followed: an old one (a restart slept through) would take the next, still stopping, for back.
+    // The start the server runs. Another than the one known is a restart this page missed (the computer asleep), told now.
+    // Kept current all the same (with the card off, say): an old one would take the next restart, still stopping, for back.
     function sawBoot(id) {
+        if (id && id !== knownBoot && knownBoot && !following()) {
+            follow('lost');
+        }
         if (id && !following()) {
             knownBoot = id;
         }
@@ -697,7 +701,9 @@
             return;
         }
         look().then(function (answer) {
-            if (answer === 'offline' || answer === 'starting') {
+            // Up without the plugin that was there, or a start not ready yet: another start too (as sawBoot finds one).
+            if (answer === 'offline' || answer === 'starting'
+                || (answer && (answer.without ? knownBoot : answer.ready === false && answer.bootId !== knownBoot))) {
                 follow('lost');
             } else if (answer) {
                 sawBoot(answer.bootId);
@@ -905,7 +911,7 @@
         mon.seconds = (mon.backAt - mon.startedAt) / 1000;
         mon.newBoot = ping.bootId || null;
         mon.without = !!ping.without;
-        knownBoot = ping.bootId || knownBoot;
+        knownBoot = ping.bootId || null; // none without this plugin: the next start isn't told from this one
         cardHidden = false; // a hidden card shows again: the reload's countdown, with Stay, or the report
         if (mon.kind === 'lost') {
             // A dropped connection that was a restart after all: the dialog follow() left goes, as for one announced.
@@ -1518,6 +1524,23 @@
         }
     }
 
+    // Cancels the planned restart. Fails when it may still come.
+    function cancelPlan() {
+        return api('ServerControlInterface/Restart', { method: 'DELETE' }).then(function (r) {
+            if (r.ok) {
+                return null;
+            }
+            if (r.status !== 404) {
+                throw new Error();
+            }
+            return look().then(function (answer) { // no plan left to cancel, or a proxy's 404, with Jellyfin still to restart
+                if (!answer || typeof answer !== 'object') {
+                    throw new Error();
+                }
+            });
+        });
+    }
+
     function onCardClick(e) {
         var b = closest(e.target, '[data-sci]');
         if (!b) {
@@ -1554,10 +1577,7 @@
             }
         } else if (what === 'cancelPlan') {
             b.disabled = true;
-            api('ServerControlInterface/Restart', { method: 'DELETE' }).then(function (r) {
-                if (!r.ok && r.status !== 404) { // 404: no plan left to cancel
-                    throw new Error();
-                }
+            cancelPlan().then(function () {
                 // A look sent before this answer may have been read before the cancel (the server takes requests in
                 // any order): one sent now is the latest, so none of those is kept, and it shows what came since
                 // (another administrator's plan, say), as for a plan made from the dialog.
@@ -1718,7 +1738,7 @@
     // Each choice, its words, and what it does where that never changes (updateDialog writes the others).
     var MODES = [
         ['now', 'Now', ''],
-        ['idle', 'When nobody is watching', 'Waits until nothing is playing and no task is running, then restarts. The server keeps it: this page can close.'],
+        ['idle', 'When nobody is watching', 'Waits until nothing is playing or recording and no task is running, then restarts. The server keeps it: this page can close.'],
         ['countdown', 'In a few minutes, warning viewers', 'Shows the countdown on every screen now, and again a minute before.'],
         ['at', 'At a set time', '']
     ];
@@ -2138,7 +2158,10 @@
             }, sendFailed(d, 'Shut down'));
             return;
         }
-        var body = { Mode: d.mode, Message: d.part.message.value };
+        var body = { Mode: d.mode };
+        if (d.wrote || d.status) {
+            body.Message = d.part.message.value; // else the settings' message isn't in the box yet: the server puts it
+        }
         if (d.mode === 'countdown') {
             body.Minutes = dialogMinutes(d);
         } else if (d.mode === 'at') {
@@ -2167,18 +2190,27 @@
 
     // The endpoint's refusal, in the dialog; verb: what Jellyfin's own button does instead.
     function sendFailed(d, verb) {
+        // No answer, or a proxy's that had none (a 404, 502, 504, Cloudflare's 520 and on): the server may have taken it all
+        // the same. What it says now is asked for, and shown above (a restart scheduled after all, say).
+        var noAnswer = function () {
+            dialogFail(d, 'No answer came back, so the server may or may not have taken it. See above what it says now.');
+            if (dialog === d) {
+                fillDialog(d);
+            }
+        };
         return function (e) {
             var code = e && e.status;
             if (code === 404) {
-                OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
-                dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.');
+                look().then(function (answer) {
+                    if (!(answer && answer.without)) {
+                        noAnswer();
+                        return;
+                    }
+                    OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
+                    dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.');
+                });
             } else if (!code || code > 500) {
-                // No answer, or a proxy's that had none (502, 504, Cloudflare's 520 and on): the server may have taken it all the same. What it says now is
-                // asked for, and shown above (a restart scheduled after all, say).
-                dialogFail(d, 'No answer came back, so the server may or may not have taken it. See above what it says now.');
-                if (dialog === d) {
-                    fillDialog(d);
-                }
+                noAnswer();
             } else {
                 dialogFail(d, 'The server didn\'t accept it (HTTP ' + code + '). Nothing was changed.');
             }
@@ -2245,9 +2277,12 @@
         var home = pages.length === MENU_PAGES && linksIn('server').filter(function (a) { return a.getAttribute('href') === '#/dashboard'; })[0];
         var row = home && closest(home, 'li');
         var menu = document.getElementById('sciMenu');
-        if (!row) { // not drawn yet, laid out another way, or this plugin just uninstalled
+        if (!row) { // not drawn yet, laid out another way, updated to more pages, or this plugin just uninstalled
             if (menu) {
                 menu.remove();
+            }
+            if (pages.length >= MENU_PAGES) { // fewer: what an uninstall left over, which stays hidden
+                listed.forEach(function (a) { a.style.display = ''; });
             }
             return;
         }

@@ -12,7 +12,9 @@ using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
@@ -79,13 +81,16 @@ static class MaintenanceGate
         playing.UserId = viewer.Id;
         var sessions = Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? new[] { playing } : null);
 
+        // Jellyfin's Base URL, as it was when it started.
+        var settings = new NetworkConfiguration { BaseUrl = "/jellyfin" };
+        var network = Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? settings : null);
         var web = Path.Combine(root, "web");
         Directory.CreateDirectory(web);
         File.WriteAllText(Path.Combine(web, "index.html"), "<!DOCTYPE html><html><head></head><body></body></html>");
         var thrown = new List<string>();
         var caught = new List<string>();
         var (app, baseUrl) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly],
-            services => services.AddSingleton(auth).AddSingleton(users).AddSingleton(sessions).AddSingleton<IStartupFilter>(Catches(caught)).AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin())),
+            services => services.AddSingleton(network).AddSingleton(auth).AddSingleton(users).AddSingleton(sessions).AddSingleton<IStartupFilter>(Catches(caught)).AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin())),
             services => services.AddSingleton<IStartupFilter>(Throws(thrown)));
         try
         {
@@ -95,6 +100,10 @@ static class MaintenanceGate
             await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
             await MoreGateChecks(check, http, baseUrl, () => lookups, thrown, caught);
             await SignInChecks(check, http, baseUrl, viewer.Id, admin.Id, () => blankLookups);
+            settings.BaseUrl = string.Empty; // changed since: Jellyfin serves under the old one until it restarts
+            var info = await Request(http, HttpMethod.Get, baseUrl + "/jellyfin/System/Info", "viewer");
+            var items = await Request(http, HttpMethod.Get, baseUrl + "/jellyfin/UserViews", "viewer");
+            check("gate: the Base URL Jellyfin started with counts, also once another is saved (a page loaded meanwhile would lose its sign-in)", LetBy(info) && Refused(items), Seen(info) + " " + Seen(items));
             await maintenance.TurnOffAsync("admin", Guid.Empty);
             await ModeChecks(check, maintenance, http, baseUrl);
         }

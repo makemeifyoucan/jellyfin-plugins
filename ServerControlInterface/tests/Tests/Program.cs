@@ -641,12 +641,12 @@ Check("maint: the item of a stream: a read under /Videos/{id}/ or /Audio/{id}/, 
     MaintenanceRules.StreamItem("GET", $"/videos/{someUser}/hls1/main/0.ts") == someUser && MaintenanceRules.StreamItem("HEAD", $"/Audio/{someUser:N}/universal") == someUser
     && MaintenanceRules.StreamItem("POST", $"/Videos/{someUser}/AlternateSources") is null && MaintenanceRules.StreamItem("GET", $"/Items/{someUser}/PlaybackInfo") is null && MaintenanceRules.StreamItem("GET", "/Videos") is null
     && MaintenanceRules.StreamItem("GET", "/Videos/x/stream") is null);
-var playing = new Dictionary<string, string?> { ["tv"] = "pilot" };
+(string, Guid, string)[] playing = [("tv", someUser, "pilot")];
 Check("maint: still on its item, kept and seen", MaintenanceRules.Prune(finishing, playing, t0.AddMinutes(30)).Count == 0 && finishing[0].LastSeenUtc == t0.AddMinutes(30));
-Check("maint: paused or between, kept within the grace", MaintenanceRules.Prune(finishing, new Dictionary<string, string?>(), t0.AddMinutes(31)).Count == 0 && finishing.Count == 1);
-Check("maint: nothing for 2 minutes, done", MaintenanceRules.Prune(finishing, new Dictionary<string, string?> { ["tv"] = null }, t0.AddMinutes(32)).Count == 1 && finishing.Count == 0);
-var binge = new List<FinishingDevice> { new() { DeviceId = "tv", ItemId = "pilot", LastSeenUtc = t0 } };
-Check("maint: the next episode ends its pass", MaintenanceRules.Prune(binge, new Dictionary<string, string?> { ["tv"] = "episode2" }, t0.AddSeconds(10)).Single().ItemId == "pilot" && binge.Count == 0);
+Check("maint: paused or between, kept within the grace", MaintenanceRules.Prune(finishing, [], t0.AddMinutes(31)).Count == 0 && finishing.Count == 1);
+Check("maint: nothing for 2 minutes, done", MaintenanceRules.Prune(finishing, [], t0.AddMinutes(32)).Count == 1 && finishing.Count == 0);
+var binge = new List<FinishingDevice> { new() { DeviceId = "tv", UserId = someUser, ItemId = "pilot", LastSeenUtc = t0 } };
+Check("maint: the next episode ends its pass", MaintenanceRules.Prune(binge, [("tv", someUser, "episode2")], t0.AddSeconds(10)).Single().ItemId == "pilot" && binge.Count == 0);
 Check("maint: turns off at its time", MaintenanceRules.Expired(new MaintenanceState { On = true, UntilUtc = t0 }, t0) && !MaintenanceRules.Expired(new MaintenanceState { On = true, UntilUtc = t0 }, t0.AddSeconds(-1))
     && !MaintenanceRules.Expired(new MaintenanceState { On = true }, t0.AddYears(1)) && !MaintenanceRules.Expired(new MaintenanceState { On = false, UntilUtc = t0 }, t0));
 Check("maint: message trimmed, cut, or the default", MaintenanceRules.CleanMessage("  Back at 9  ") == "Back at 9" && MaintenanceRules.CleanMessage(" ") == MaintenanceRules.DefaultMessage

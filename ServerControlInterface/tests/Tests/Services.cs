@@ -25,6 +25,7 @@ using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
@@ -32,6 +33,7 @@ using MediaBrowser.Model.Activity;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.LiveTv;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Session;
 using MediaBrowser.Model.System;
@@ -70,6 +72,8 @@ static class Services
             await StreamChecks(check, Path.Combine(root, "streams"));
             await MessageChecks(check, Path.Combine(root, "messages"));
             PlanTickChecks(check, Path.Combine(root, "plan-ticks"));
+            RecordingChecks(check, Path.Combine(root, "recording"));
+            await SharedDeviceChecks(check, Path.Combine(root, "shared-device"));
             ReadyTickChecks(check, Path.Combine(root, "ready-ticks"));
             await MaintenanceTickChecks(check, Path.Combine(root, "maintenance-ticks"));
             await RestartOnceChecks(check, Path.Combine(root, "restart-once"));
@@ -151,6 +155,26 @@ static class Services
         check("maint: ...and with no message stored, viewers get the default one: on the maintenance screen, and in a refusal",
             screen == MaintenanceRules.DefaultMessage && viewer.Response.StatusCode == StatusCodes.Status403Forbidden && refused == MaintenanceRules.DefaultMessage,
             $"screen: \"{screen}\", refusal: {viewer.Response.StatusCode} \"{refused}\"");
+    }
+
+    // Two viewers' sessions on one device (one went away without a word, or two apps with one id): each finishes its own item.
+    private static async Task SharedDeviceChecks(Action<string, bool, string?> check, string root)
+    {
+        SessionInfo[] both = [Playing("one"), Playing("two")];
+        foreach (var session in both)
+        {
+            (session.DeviceId, session.UserId) = ("shared", Guid.NewGuid());
+        }
+
+        var maintenance = Maintenance(TwoCopies.PathsIn(root), Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? both : null));
+        await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
+        var tick = Private(maintenance, "Tick");
+        tick();
+        var let = maintenance.Line().Finishing.Count;
+        both[1].NowPlayingItem = new BaseItemDto { Id = Guid.NewGuid(), Name = "Next" };
+        tick();
+        check("maint: two viewers on one device id each finish their item; one that moves on is done, the other isn't",
+            let == 2 && maintenance.Line().Finishing.Count == 1, $"{let} {string.Join(",", maintenance.Line().Finishing)}");
     }
 
     // The state can't be saved (here a folder stands where the file goes): maintenance mode still comes on and off, and it
@@ -937,6 +961,35 @@ static class Services
         check("restart: a plan whose time passed hours ago is dropped, not done", slept.Plan is null && again, $"plan: {slept.Plan?.Mode.ToString() ?? "none"}, a restart now taken after it: {again}");
     }
 
+    // A Live TV recording under way, of Jellyfin's own: neither a stream nor a task, and a restart would cut it off. Another
+    // recorder's goes on without Jellyfin.
+    private static void RecordingChecks(Action<string, bool, string?> check, string root)
+    {
+        TimerInfo[] timers = [new() { Name = "The News", Status = RecordingStatus.InProgress }, new() { Name = "Tomorrow", Status = RecordingStatus.New }];
+        ILiveTvService Recorder(string name, params TimerInfo[] its) => Fake<ILiveTvService>.Of((m, _) => m.Name switch
+        {
+            "get_Name" => name,
+            nameof(ILiveTvService.GetTimersAsync) => Task.FromResult<IEnumerable<TimerInfo>>(its),
+            _ => null
+        });
+        var restart = Restart(TwoCopies.PathsIn(root), NoPlugins, true, liveTv: [Recorder("Another", new TimerInfo { Name = "Elsewhere", Status = RecordingStatus.InProgress }), Recorder("Emby", timers)]);
+        var tick = Private(restart, "OnTick");
+        void Look()
+        {
+            typeof(RestartService).GetField("_lastPlanCheck", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(restart, DateTime.MinValue);
+            tick();
+        }
+
+        restart.Schedule(RestartPlan.Idle(DateTime.UtcNow, "admin"));
+        Look();
+        var waits = restart.Plan?.IdleSinceUtc is null;
+        var told = string.Join(",", restart.Snapshot().Tasks.Select(t => t.Name));
+        timers[0].Status = RecordingStatus.Completed;
+        Look();
+        check("restart: when nobody is watching waits for Jellyfin's own recording under way, and the dialog names it",
+            waits && told == "Recording The News" && restart.Plan?.IdleSinceUtc is not null && restart.Snapshot().Tasks.Count == 0, $"{waits} {told} {restart.Plan?.IdleSinceUtc}");
+    }
+
     // Two checks at once as the server becomes ready (a first one slow on its disk runs past the next): the second runs
     // whole while the first asks whether Jellyfin has started. The start is noted once: a restart, not a crash too (the
     // second to take the stop record would find it gone).
@@ -1244,10 +1297,10 @@ static class Services
             logged is null ? NullLogger<MaintenanceService>.Instance : new Lines<MaintenanceService>(logged));
 
     // A server that has started, or is still starting, as `started` says.
-    internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, ISystemManager? system = null) =>
-        Restart(paths, plugins, Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null), sessions, system);
+    internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null) =>
+        Restart(paths, plugins, Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null), sessions, system, liveTv);
 
-    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null, ISystemManager? system = null) => new(
+    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null) => new(
         system ?? Fake<ISystemManager>.Of((_, _) => null),
         host,
         sessions ?? NoSessions,
@@ -1255,6 +1308,7 @@ static class Services
         plugins,
         paths,
         Fake<IHostApplicationLifetime>.Of((_, _) => null),
+        liveTv ?? [],
         NullLogger<RestartService>.Instance);
 
     // Jellyfin started (core startup completed) unless said otherwise.

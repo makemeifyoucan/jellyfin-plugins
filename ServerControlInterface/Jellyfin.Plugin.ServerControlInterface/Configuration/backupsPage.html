@@ -77,6 +77,7 @@
         (function () {
             var page = document.querySelector('#SciBackupsPage');
             var report = null;
+            var chosen = 0; // the latest Put back… pressed: an older one's answer opens no form
             var asked = 0; // the latest request for the copies: an older one still out isn't drawn
             // The form that is open: { id: its copy, parts: what of it can be put back (none for a Delete form), ticked: which of
             // those are, by their place in the list }.
@@ -159,6 +160,8 @@
 
             // ---------------- Putting back
 
+            var UNREAD = 'a control character in it keeps Jellyfin from reading it, and it would start from its defaults';
+
             // Why a part can't be put back, after its name.
             function because(why, parts) {
                 switch (why) {
@@ -166,6 +169,7 @@
                     case 'never': return 'has to match the server\'s database';
                     case 'gone': return 'not on this server now';
                     case 'setup': return 'from before Jellyfin\'s first setup was finished';
+                    case 'unread': return UNREAD;
                     default: return 'damaged in this copy';
                 }
             }
@@ -173,7 +177,7 @@
             function box(p, i, ticked) {
                 var notes = [p.Same ? 'Same as now' : 'Changed since'];
                 if (p.VersionNow) { notes.push('from version ' + p.Version + '; ' + p.VersionNow + ' is installed now'); }
-                if (list(p.OtherFolders).length) { notes.push('the folders in use now stay, not this copy\'s (' + p.OtherFolders.join(', ') + ')'); }
+                if (list(p.OtherFolders).length) { notes.push('the paths in use now stay, not this copy\'s (' + p.OtherFolders.join(', ') + ')'); }
                 if (p.Keeps) { notes.push('what this copy doesn\'t have of it stays as it is now'); }
                 if (p.MovesServer) { notes.push('the server\'s address or port may change'); }
                 return '<div class="checkboxContainer checkboxContainer-withDescription"><label><input is="emby-checkbox" type="checkbox" data-part="' + i + '"' + (ticked[i] ? ' checked' : '') + '><span>' + esc(p.Name) + '</span></label>' +
@@ -233,6 +237,7 @@
                     case 'changed': return 'it was, but was changed again before Jellyfin was up';
                     case 'version': return 'Jellyfin was updated first';
                     case 'gone': return 'no longer on this server';
+                    case 'unread': return UNREAD;
                     default: return 'the copy is damaged or gone';
                 }
             }
@@ -344,17 +349,18 @@
                 q('sciResult').focus({ preventScroll: true });
             }
 
-            // Opens a copy's Put back form, once the server has said what it holds.
+            // Opens a copy's Put back form, once the server has said what it holds: unless another form was opened, or asked for,
+            // since.
             function choose(id, button) {
                 if (waits()) {
                     say('Something waits to be put back already. Restart Jellyfin or cancel that first.', true);
                     return;
                 }
-                var done = busy(button);
+                var done = busy(button), from = form, mine = ++chosen;
                 say('');
                 ApiClient.getJSON(url(id, '/Parts')).then(function (r) {
                     done();
-                    if (!copy(id)) { return; }
+                    if (!copy(id) || form !== from || mine !== chosen) { return; }
                     form = { id: id, parts: r, ticked: {} };
                     draw();
                     q('sciCopies').querySelector('[data-putbackform] input, [data-putbackform] button').focus();
