@@ -1,7 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Storage;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
@@ -35,8 +35,8 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     // What each session plays, from its Start to its Stop. An entry goes with its session.
     private readonly ConditionalWeakTable<SessionInfo, Play> _plays = new();
 
-    // Each session's last few Stops of an item it wasn't known to play: late ones, and any handled before its own Start.
-    private readonly ConditionalWeakTable<SessionInfo, List<OtherStop>> _otherStops = new();
+    // Stops of an item its session wasn't known to play: late ones, and any handled moments before its own Start.
+    private readonly ExpiringCache<(SessionInfo Session, Guid? Item, string? PlayId), bool> _otherStops = new(TimeSpan.FromSeconds(30), 1000);
 
     private readonly object _lock = new();
     private readonly ILogger<LateStopRepair> _logger;
@@ -64,8 +64,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         lock (_lock)
         {
             Unfollow(session, eventArgs.Item);
-            var stopped = _otherStops.GetOrCreateValue(session).Remove(new OtherStop(eventArgs.Item?.Id, eventArgs.PlaySessionId));
-            if (eventArgs.Item is { } item && !stopped)
+            if (eventArgs.Item is { } item && !_otherStops.TryTake((session, item.Id, eventArgs.PlaySessionId)))
             {
                 var play = new Play(item, eventArgs.PlaySessionId);
                 play.Remember(session);
@@ -85,12 +84,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
 
         lock (_lock)
         {
-            if (!_plays.TryGetValue(session, out var play))
-            {
-                return Task.CompletedTask;
-            }
-
-            if (eventArgs.Item?.Id == play.Item.Id)
+            if (_plays.TryGetValue(session, out var play) && play.Item.Id == eventArgs.Item?.Id)
             {
                 play.Remember(session);
             }
@@ -119,13 +113,11 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
                 return Task.CompletedTask;
             }
 
-            var others = _otherStops.GetOrCreateValue(session);
-            others.Add(new OtherStop(eventArgs.Item?.Id, eventArgs.PlaySessionId));
-            others.RemoveRange(0, Math.Max(0, others.Count - 8));
+            _otherStops.Set((session, eventArgs.Item?.Id, eventArgs.PlaySessionId), true);
             if (play is not null && session.NowPlayingItem is null && IsLate(eventArgs) && (eventArgs.Item is AudioBook || play.Item is AudioBook) && play.PutBack(session))
             {
                 _logger.LogDebug("The late stop of {Before} cleared {Item} from the session of {Device}: put back", eventArgs.Item?.Name, play.Item.Name, session.DeviceName);
-                _ = TakeAwayUnlessReportedAsync(session, play, session.LastPlaybackCheckIn);
+                _ = TakeAwayUnlessReportedAsync(session, play);
             }
         }
 
@@ -136,7 +128,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     private static bool IsLate(PlaybackStopEventArgs stop) => !string.IsNullOrEmpty(stop.PlaySessionId);
 
     // Jellyfin handles a request some milliseconds before its consumers. A late Stop between the two puts back an item that
-    // no longer plays, so it goes again here, unless it is the one that plays now.
+    // no longer plays, so it is taken away again here, unless it is the one that plays now.
     private void Unfollow(SessionInfo session, BaseItem? playing)
     {
         if (_plays.Remove(session, out var play) && play.Item.Id != playing?.Id)
@@ -147,8 +139,9 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
 
     // Jellyfin notes when each Start and each report of the app came, not its own ticks between them (SessionManager.cs
     // lines 433-436): the time its idle check goes by.
-    private async Task TakeAwayUnlessReportedAsync(SessionInfo session, Play play, DateTime lastReport)
+    private async Task TakeAwayUnlessReportedAsync(SessionInfo session, Play play)
     {
+        var lastReport = session.LastPlaybackCheckIn;
         await Task.Delay(ReportLimit).ConfigureAwait(false);
         lock (_lock)
         {
@@ -158,8 +151,6 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             }
         }
     }
-
-    private sealed record OtherStop(Guid? ItemId, string? PlayId);
 
     /// <summary>An item that started, and what its session showed of it last.</summary>
     private sealed class Play
@@ -192,7 +183,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             }
         }
 
-        /// <summary>Shows it again. False when the session never showed it as its Start or a report was handled.</summary>
+        /// <summary>Shows it again. False when no Start or report found the session showing it.</summary>
         public bool PutBack(SessionInfo session)
         {
             if (_shown is null)
