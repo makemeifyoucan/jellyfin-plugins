@@ -4321,12 +4321,12 @@
         part.show = function (answer) {
             if (box.isConnected && answer !== shown) {
                 shown = later[key] = answer;
-                var kept = keepFocus(s.el);
-                var fresh = box.cloneNode(false); // draw adds listeners to it
-                box.replaceWith(fresh);
-                box = fresh;
-                draw(box, JSON.parse(answer));
-                kept();
+                redraw(s.el, function () {
+                    var fresh = box.cloneNode(false); // draw adds listeners to it
+                    box.replaceWith(fresh);
+                    box = fresh;
+                    draw(box, JSON.parse(answer));
+                });
             }
         };
         if (later[key]) {
@@ -4358,7 +4358,7 @@
     }
 
     // What a node of DogEar's markup is, as a selector: the data attributes its cards, rows and buttons are keyed with.
-    // For finding the same thing again after its markup was drawn again (the focus put back: keepRowPlace, giveFocusBack, keepFocus).
+    // For finding the same thing again after its markup was drawn again (the focus put back: keepRowPlace, giveFocusBack, redraw).
     function keyOf(node) {
         return ['data-book', 'data-series', 'data-chapter', 'data-bm', 'data-card-act', 'data-act', 'data-chapter-menu', 'data-mark', 'data-scroll', 'data-group', 'data-open-book'].map(function (a) {
             return node.hasAttribute(a) ? '[' + a + '="' + node.getAttribute(a).replace(/["\\]/g, '\\$&') + '"]' : '';
@@ -4714,11 +4714,8 @@
         return newestLoad(s, request).then(function (data) {
             spinner(false);
             if (!s.closed) {
-                var kept = keepFocus(s.el);
-                draw(s, data);
-                kept();
+                redraw(s.el, function () { draw(s, data); }, s);
                 toPlace(s);
-                focusPage(s);
             }
         }, function (err) {
             spinner(false);
@@ -4842,8 +4839,16 @@
 
     // The first control showing in box that isn't a dialog header's Back; with no other, that one.
     function firstControl(box) {
-        var list = Array.prototype.filter.call(box.querySelectorAll('button:not(:disabled), input:not([type="range"]):not([type="file"]):not(:disabled), textarea, select, a[href], .focusable'), isShown);
-        return list.filter(function (x) { return !x.classList.contains('btnCancel'); })[0] || list[0];
+        var list = box.querySelectorAll('button:not(:disabled), input:not([type="range"]):not([type="file"]):not(:disabled), textarea, select, a[href], .focusable'), back = null;
+        for (var i = 0; i < list.length; i++) {
+            if (isShown(list[i])) {
+                if (!list[i].classList.contains('btnCancel')) {
+                    return list[i];
+                }
+                back = back || list[i];
+            }
+        }
+        return back;
     }
 
     // The focus back on what opened a closing dialog or page (TV layout: noteOpener); when that was drawn again
@@ -4868,19 +4873,21 @@
         return (keyed && keyed !== node ? keyOf(keyed) + ' ' : '') + keyOf(node);
     }
 
-    // Markup in box about to be drawn again: the function returned puts the focus back on the same thing in the new
-    // markup, where a TV remote or the keyboard goes on from. A book can be in it twice (two narrators' groups): the same
-    // one of them, else the first.
-    function keepFocus(box) {
+    // Draws the markup in box again, and puts the focus back on the same thing in it, where a TV remote or the keyboard
+    // goes on from. A book can be in it twice (two narrators' groups): the same one of them, else the first.
+    // s: the page box is in, which takes the focus if nothing has it then (focusPage).
+    function redraw(box, draw, s) {
         var had = document.activeElement;
         var key = had && had !== box && box.contains(had) ? keyPath(had) : '';
         var at = key ? Array.prototype.indexOf.call(box.querySelectorAll(key), had) : 0;
-        return function () {
-            var list = key && !had.isConnected ? box.querySelectorAll(key) : [], to = list[at] || list[0];
-            if (to) {
-                to.focus({ preventScroll: true });
-            }
-        };
+        draw();
+        var list = key && !had.isConnected ? box.querySelectorAll(key) : [], to = list[at] || list[0];
+        if (to) {
+            to.focus({ preventScroll: true });
+        }
+        if (s) {
+            focusPage(s);
+        }
     }
 
     // TV layout: a page that has drawn takes the focus when nothing has it (what opened it is hidden under it), as
@@ -5139,39 +5146,48 @@
         return !!t && t.tagName !== 'SELECT' && !t.isContentEditable && spaceTypes(t) && t.value !== t.defaultValue && !!t.closest('.abp-ui');
     }
 
-    // A TV remote's Back, by the key codes jellyfin-web takes for one (keyboardNavigation.js 12.4: 461 LG, 10009 Samsung,
-    // 196 a gamepad's B, and Backspace on Hisense's VIDAA). With home under DogEar's page, Jellyfin's Back leaves the app
-    // (inputManager.js 112-118, appRouter.js 124-130).
-    function isBack(e) {
-        return e.key === 'Escape' || [461, 10009, 196].indexOf(e.keyCode) >= 0 ||
-            (e.keyCode === 8 && /hisense/i.test(navigator.userAgent) && /vidaa/i.test(navigator.userAgent));
+    // Escape, or a remote's Back. Returns true when it was DogEar's.
+    function goBack(field) {
+        if (!typedIn(field)) {
+            return closeTop();
+        }
+        field.blur();
+        // A remote with the focus on nothing goes to the page's header: to the dialog's Back, or the library's Search.
+        var next = isTvLayout() && field.closest('.abp-ui').querySelector('.btnCancel, [data-act="search"]');
+        if (next) {
+            next.focus();
+        }
+        return true;
     }
 
     document.addEventListener('keydown', function (e) {
-        if (!isBack(e)) {
-            return;
-        }
-        if (typedIn(e.target)) {
-            e.preventDefault();
-            e.stopPropagation();
-            e.target.blur();
-            // A remote with the focus on nothing goes to the page's header: to the dialog's Back, or the library's Search.
-            var next = isTvLayout() && e.target.closest('.abp-ui').querySelector('.btnCancel, [data-act="search"]');
-            if (next) {
-                next.focus();
-            }
-            return;
-        }
-        if (closeTop()) {
+        if (e.key === 'Escape' && goBack(e.target)) {
             e.preventDefault(); // Jellyfin's TV layout would go back as well
             e.stopPropagation();
         }
     }, true);
 
+    // A TV remote's Back (each maker's key: keyboardNavigation.js 12.4) and one sent by a remote control reach
+    // jellyfin-web as its 'back' command, told to whoever listens before it is carried out (inputManager.js 54-91), as
+    // to its own dialogs. With home under DogEar's page, carried out it leaves the app (inputManager.js 112-118,
+    // appRouter.js 124-130). Listened for through its inputManager, which tells nobody while it counts no listener.
+    function hookBack() {
+        var input = jellyfin('inputManager');
+        if (input && typeof input.on === 'function' && !hookBack.done) {
+            hookBack.done = true;
+            input.on(document, function (e) {
+                if (e.detail.command === 'back' && goBack(document.activeElement)) {
+                    e.preventDefault();
+                }
+            });
+        }
+    }
+
     // As each of DogEar's screens and dialogs opens, at each route, once the settings come and each second of a shown
     // page: the app's NavigationHelper can come after this script starts, and a screen opened before it was hooked would
     // leave the app at the back button.
     function hookAndroid() {
+        hookBack();
         var nav = window.NavigationHelper;
         // The Android app sends its back button / side swipe to NavigationHelper.goBack(), which exits the app when
         // Jellyfin's router is on a start page. Close our screens first.
@@ -6103,10 +6119,12 @@
         if (!container || !row) {
             return;
         }
-        // The TV layout's titles aren't links (favorites.js 12.4, 291-292): there, the section named Books.
-        var anchor = container.querySelector('a[href*="type=Book&"]') || (isTvLayout() && Array.prototype.filter.call(container.querySelectorAll('.sectionTitle'), function (t) {
-            return !row.contains(t) && t.textContent.trim() === L('Books', 'Books');
-        })[0]);
+        var anchor = container.querySelector('a[href*="type=Book&"]');
+        if (!anchor && isTvLayout()) {
+            // The TV layout's titles aren't links (favorites.js 12.4, 303-307): the section named Books.
+            var name = L('Books', 'Books');
+            anchor = Array.prototype.filter.call(container.querySelectorAll('.sectionTitle'), function (t) { return t.textContent.trim() === name && !row.contains(t); })[0];
+        }
         while (anchor && anchor.parentNode !== container) {
             anchor = anchor.parentNode;
         }
@@ -6680,7 +6698,6 @@
             st.withPeople = st.withPeople || st.narrators;
             drawBrowser(s);
             toPlace(s);
-            focusPage(s);
         }, function (err) {
             if (s.closed) {
                 return;
@@ -6701,9 +6718,12 @@
     // ---- drawing its groups, and the page's clicks
 
     function drawBrowser(s) {
-        if (s.closed) {
-            return; // typing or a menu's answer as the page closed
+        if (!s.closed) { // closed: typing or a menu's answer came late
+            redraw(s.el, function () { drawGroups(s); }, s);
         }
+    }
+
+    function drawGroups(s) {
         var st = s.view, wrap = s.el.querySelector('.abp-groups');
         var qtext = searchText(st);
         if (store('browser.group') !== st.group) {
@@ -6757,7 +6777,6 @@
         st.groups = groups;
         var collapsed = {};
         collapsedNow(st).forEach(function (k) { collapsed['g' + k] = true; });
-        var kept = keepFocus(wrap);
         wrap.innerHTML = order.map(function (k) {
             var shut = collapsed['g' + k] === true;
             return '<div class="verticalSection abp-group' + (shut ? ' abp-collapsed' : '') + '">' +
@@ -6768,7 +6787,6 @@
                     '</button></div>' +
                 '<div class="itemsContainer vertical-wrap padded-left padded-right abp-grid">' + (shut ? '' : gridCards(groups[k])) + '</div></div>';
         }).join('');
-        kept();
     }
 
     function setGroupOpen(s, btn, open) {
@@ -6965,10 +6983,7 @@
 
     function buildPlayer(s) {
         if (state.detail) {
-            var kept = keepFocus(s.el);
-            drawPlayer(s, state.detail);
-            kept();
-            focusPage(s);
+            redraw(s.el, function () { drawPlayer(s, state.detail); }, s);
         }
     }
 
@@ -7242,9 +7257,7 @@
         list.__abpKey = key;
         list.__abpOf = d;
         // Pressing OK on a chapter (which changes the current chapter) would leave a TV remote nowhere.
-        var kept = keepFocus(list);
-        list.innerHTML = chapterRowsHtml(d);
-        kept();
+        redraw(list, function () { list.innerHTML = chapterRowsHtml(d); });
     }
 
     function onPlayerClick(s, e) {

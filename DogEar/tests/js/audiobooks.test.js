@@ -9780,41 +9780,44 @@ run(async () => {
         w.close();
     }
 
-    // ---------------- a TV remote's Back (dogear-tv-remote-gaps): LG's 461, Samsung's 10009, a gamepad's 196 and, on
-    // Hisense's VIDAA, Backspace close DogEar's top page or dialog, as Escape does. jellyfin-web's own listener
-    // (keyboardNavigation.js 12.4, on window) took them and left the app, home being under the page.
-    for (const [keyCode, key, ua] of [[461, 'GoBack'], [10009, 'XF86Back'], [196, 'GamepadB'], [8, 'Backspace', 'Mozilla/5.0 (Linux) Hisense VIDAA/6.0'], [8, 'Backspace']]) {
-        const { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv' });
-        if (ua) Object.defineProperty(w.navigator, 'userAgent', { value: ua, configurable: true });
-        const name = 'TV Back (' + keyCode + (ua ? ', VIDAA' : '') + '): ';
-        let jellyfins = 0;
-        w.addEventListener('keydown', () => { jellyfins++; });
-        const back = async () => { doc.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true })); await wait(250); };
-        const pages = () => doc.querySelectorAll('.abp-page').length;
+    // jellyfin-web's inputManager (inputManager.js 12.4, 24-28 and 54-118): a TV remote's Back, whichever its key, and a
+    // remote control's come to handleCommand('back'), which tells the listeners and, unless one takes it, goes back or,
+    // on home, leaves the app (exits, here).
+    const inputManager = () => {
+        const im = { listeners: 0, exits: 0,
+            on(scope, fn) { im.listeners++; scope.addEventListener('command', fn); },
+            back(w) {
+                const at = w.document.activeElement;
+                if (!im.listeners || at.dispatchEvent(new w.CustomEvent('command', { detail: { command: 'back' }, bubbles: true, cancelable: true }))) im.exits++;
+            } };
+        return im;
+    };
+
+    // ---------------- a TV remote's Back (dogear-tv-remote-gaps) closes DogEar's top page or dialog, as Escape does:
+    // jellyfin-web, told nothing, left the app, home being under the page
+    {
+        const im = inputManager(), { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv', __deps: { inputManager: im } });
+        const back = async () => { im.back(w); await wait(250); };
+        const now = () => ({ pages: doc.querySelectorAll('.abp-page').length, menu: !!doc.querySelector('.abp-menu'), exits: im.exits });
         await wait(900);
         doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"]').click();
         await wait(300);
-        if (keyCode === 8 && !ua) {
-            await back();
-            check(name + 'not a Back anywhere else: the page stays', pages() === 1 && jellyfins === 1, { pages: pages(), jellyfins });
-            w.close();
-            continue;
-        }
         doc.querySelector('.abp-book [data-act="more"]').click();
         await wait(50);
         await back();
-        check(name + 'closes the menu alone', !doc.querySelector('.abp-menu') && pages() === 1 && jellyfins === 0, { pages: pages(), jellyfins });
+        check('TV Back: closes the menu alone', now().pages === 1 && !now().menu && now().exits === 0, now());
         await back();
-        check(name + 'closes the page, jellyfin-web not told', pages() === 0 && jellyfins === 0, { pages: pages(), jellyfins });
+        check('TV Back: closes the page, Jellyfin stays', now().pages === 0 && now().exits === 0, now());
         await back();
-        check(name + 'with nothing of DogEar\'s open it is jellyfin-web\'s', jellyfins === 1, jellyfins);
+        check('TV Back: with nothing of DogEar\'s open it is jellyfin-web\'s', now().exits === 1, now());
+        check('TV Back: listened for once', im.listeners === 1, im.listeners);
         w.close();
     }
 
     // ---------------- ... Back in a field typed in leaves the field, as Escape does, for the dialog's own Back button: a
     // remote with the focus on nothing goes to the page's header
     for (const tv of [true, false]) {
-        const { w, doc } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '' });
+        const im = inputManager(), { w, doc } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '', __deps: { inputManager: im } });
         const name = 'Back in a field typed in (' + (tv ? 'TV' : 'mouse') + '): ';
         await wait(900);
         doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
@@ -9826,7 +9829,7 @@ run(async () => {
         const form = doc.querySelector('.abp-dialog.formDialog'), field = form.querySelector('input[type="text"], input:not([type])');
         field.focus();
         field.value += ' x';
-        field.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'GoBack', keyCode: 461, bubbles: true, cancelable: true }));
+        im.back(w);
         await wait(250);
         check(name + 'the form stays, the focus out of the field', form.isConnected && doc.activeElement === (tv ? form.querySelector('.btnCancel') : doc.body), doc.activeElement.outerHTML.slice(0, 100));
         w.close();
@@ -9879,7 +9882,7 @@ run(async () => {
         await back();
         const ra = doc.querySelector('.abp-shelf-ra');
         check(name + 'the card gone from its row meanwhile: the row has it', !ra.querySelector('[data-book="book2"]') && ra.contains(doc.activeElement), on());
-        // The library page: its first card. The listening stats: the first day.
+        // The library page: its first card. The listening stats: a day of the chart.
         await press(ra.querySelector('[data-act="browse"]'));
         const browser = doc.querySelector('.abp-browser');
         check(name + 'the library page opened: its first card has it', doc.activeElement === browser.querySelector('.abp-card'), on());
@@ -9901,7 +9904,7 @@ run(async () => {
     }
 
     // ---------------- a page drawn again keeps the focus where it was (dogear-tv-remote-gaps): the library page (the same
-    // book in two groups: the same one of them, and a group's title), the series page and the stats page
+    // book in two groups: the same one of them, and a group's title) and the series page
     {
         const { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv' });
         await wait(900);
@@ -9927,6 +9930,15 @@ run(async () => {
         const browser = doc.querySelector('.abp-browser');
         await redrawn('a card of the library page', () => [...browser.querySelectorAll('.abp-card')].pop());
         await redrawn('a group\'s title of the library page', () => [...browser.querySelectorAll('.abp-group-title')].pop());
+        // Nothing left to show, from the focused card's own redraw (its search typed before): the toolbar has it.
+        browser.querySelector('.abp-filter').value = 'no such book';
+        browser.querySelector('.abp-filter').dispatchEvent(new w.Event('input', { bubbles: true }));
+        browser.querySelector('.abp-card').focus();
+        await wait(400);
+        check('page drawn again: the library page with nothing to show: its toolbar has the focus', !browser.querySelector('.abp-card') && !!doc.activeElement.closest('.abp-toolbar'), on());
+        browser.querySelector('.abp-filter').value = '';
+        browser.querySelector('.abp-filter').dispatchEvent(new w.Event('input', { bubbles: true }));
+        await wait(400);
         await press(browser.querySelector('.abp-card[data-book="book2"]'));
         await press(doc.querySelector('.abp-book [data-act="series"]'));
         await redrawn('a card of the series page', () => [...doc.querySelectorAll('.abp-series .abp-card')].pop());
