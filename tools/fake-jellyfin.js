@@ -1579,7 +1579,7 @@ function makePlaybackManager(window, player, options) {
         }
         const item = nextItem.item;
         if (!listed) {
-            return takes(item, item.playOptions) ? player : null;
+            return takes(item, playOptionsOf(item)) ? player : null;
         }
         let refused = unmodelled(item), p = null;
         if (!refused) {

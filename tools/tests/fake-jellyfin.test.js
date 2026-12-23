@@ -506,6 +506,15 @@ async function aNextItemThePlayerDoesNotTake() {
         'pm playerchange: none, was pin',
         '(current: none; queue: b1,v1 at 0)'
     ]);
+    // Asked with the options a next item plays with, fullscreen (3583, 1034-1038), it takes one it plays only that way.
+    const f = setup();
+    f.player.canPlayItem = (item, playOptions) => playOptions.fullscreen;
+    await f.pm.play({ items: [book('b1'), book('b2')] });
+    await turns();
+    f.player.ms = 600000;
+    f.player.unload();
+    await turns();
+    check('a playing item ends, and the player takes the next only in fullscreen: it plays', f.pm.streamInfos.map(i => i.item.Id).join() === 'b1,b2', f.pm.streamInfos.map(i => i.item.Id));
 }
 
 // ---- the public methods with no current player
