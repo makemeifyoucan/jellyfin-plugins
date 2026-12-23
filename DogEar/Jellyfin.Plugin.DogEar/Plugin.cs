@@ -30,15 +30,15 @@ namespace Jellyfin.Plugin.DogEar;
 /// the one server. The copy Jellyfin's plugin manager gives for <see cref="PluginGuid"/> (the settings page and its API
 /// use it) is the one that acts; the other stands aside (<see cref="StandsAside"/>): its page edit passes every request
 /// on untouched, its controllers are left out of routing, its hosted services start nothing, it doesn't follow
-/// Jellyfin's user data saves, its scheduled tasks are hidden and do nothing, its metadata provider, Audible id and
-/// Audible link offer nothing, and it offers no page. Each of those looks at <see cref="StandsAside"/> itself:
-/// <see cref="Config"/> gives every copy the settings in the file, since settings switched off would undo things (the
-/// Recently Added exclusions) rather than leave them alone. The plugin manager gives the first copy in its list with an
-/// instance (`PluginManager.cs:310`), a list sorted oldest version first (`PluginManager.cs:810`), so the newer copy,
-/// the one that ran before the older version was installed, is the one that stands aside: from this version on,
-/// installing an older one over it is safe. Its warning says how to keep either version (delete the other copy's
-/// folder while Jellyfin is stopped): the dashboard lists and uninstalls only one copy (jellyfin-web
-/// `src/apps/dashboard/features/plugins/api/pluginInfo.ts:8`).
+/// Jellyfin's user data saves, it puts back no item a late Stop cleared, its scheduled tasks are hidden and do
+/// nothing, its metadata provider, Audible id and Audible link offer nothing, and it offers no page. Each of those
+/// looks at <see cref="StandsAside"/> itself: <see cref="Config"/> gives every copy the settings in the file, since
+/// settings switched off would undo things (the Recently Added exclusions) rather than leave them alone. The plugin
+/// manager gives the first copy in its list with an instance (`PluginManager.cs:310`), a list sorted oldest version
+/// first (`PluginManager.cs:810`), so the newer copy, the one that ran before the older version was installed, is the
+/// one that stands aside: from this version on, installing an older one over it is safe. Its warning says how to keep
+/// either version (delete the other copy's folder while Jellyfin is stopped): the dashboard lists and uninstalls only
+/// one copy (jellyfin-web `src/apps/dashboard/features/plugins/api/pluginInfo.ts:8`).
 /// </para>
 /// <para>
 /// The plugin reads and writes its settings file itself, with its own serializer, and never through Jellyfin's:
