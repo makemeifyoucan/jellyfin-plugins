@@ -4,7 +4,7 @@
  * function, for tests that need Jellyfin's players under the fake playbackManager (options.players):
  *
  *   makeHtmlAudioPlayer(window, deps, options): src/plugins/htmlAudioPlayer/plugin.js
- *   makeHtmlVideoPlayer(window, deps): src/plugins/htmlVideoPlayer/plugin.js
+ *   makeHtmlVideoPlayer(window, deps, options): src/plugins/htmlVideoPlayer/plugin.js
  *
  * on the media helper's functions (src/components/htmlMediaHelper.js), on their element paths. Comments cite those files
  * at v12.4: A for the audio player, V for the video player, H for the helper. Each player runs on the page's media
@@ -15,19 +15,32 @@
  * names (physicalvolumecontrol, htmlvideoautoplay). What 12.4's constructor or class fields set is the player's own
  * property; every other method is on the player's prototype, as on 12.4's class.
  *
- * What a player is: a desktop browser that isn't Safari, without hls.js (no window.MediaSource: H 42-54). Of 12.4's
- * browser object a player knows only tv (options.tv: no fade, A 47-51); every other test of it answers no. So a stream
- * always takes the element's own path, without the HEAD request 12.4 sends first where hls.js may play (A 63-88), and
- * the parts only such browsers reach behave as there: no hls.js (A 53-88, A 177-198), no audio session type
- * (A 173-175), no Safari gain (A 148-151). The audio player's normalization runs as 12.4's (A 117-155, A 302-318), by
+ * What a player is: a desktop browser that isn't Safari, without hls.js (no window.MediaSource: H 42-54) unless a test
+ * gives it one. Of 12.4's browser object a player knows only tv (options.tv: no fade, A 47-51); every other test of it
+ * answers no. So a stream takes the element's own path, without the HEAD request 12.4 sends first where hls.js may play
+ * (A 63-88), and the parts only other browsers reach behave as there: no audio session type (A 173-175), no Safari gain
+ * (A 148-151).
+ *
+ * options.hls (tools/fake-hls.js's makeHls(window)), both players: a browser with window.MediaSource that plays no HLS
+ * itself (H 58-77: Firefox, Chrome before 141), where hls.js plays an HLS stream. The class is loaded a timer later, as
+ * the page imports it (A 53-61, V 122-130). The video player gives hls.js a stream whose media source is HLS
+ * (V 647-648). The audio player gives it one whose address has .m3u8 in it; for any other address it first sends a HEAD
+ * request for the content type (A 63-88), and only then sets the element's source: options.head(url), a promise of the
+ * type (a rejection: the request failed), by default 'audio/mpeg' a timer later. Until it answers the player has its
+ * element but no source, and stop() finds nothing to stop. hls.js's errors are handled as 12.4 does (H 270-336).
+ * The audio player's normalization runs as 12.4's (A 117-155, A 302-318), by
  * options.normalization ('TrackGain' by default, as userSettings; 'AlbumGain'; 'Off'). The CORS credentials setting is
  * off (A 201, V 654: config.json's includeCorsCredentials), and deps.appHost always has getDeviceProfile, so the
- * default profile (A 12-14, V 1940) is never reached. The helper's three destroy functions (H 221-260), which find
- * nothing to destroy without hls.js, flv.js or a cast player, are left out. Methods left out are absent, so that a test
+ * default profile (A 12-14, V 1940) is never reached. The helper's destroyFlvPlayer and destroyCastPlayer (H 221-260),
+ * which find nothing to destroy without flv.js or a cast player, are left out. Methods left out are absent, so that a test
  * that calls one fails at once: AirPlay's (A 422-424, A 567-592) and those listed below. supports() answers from 12.4's
  * list: PlaybackRate when an audio element's playbackRate is a number, and AirPlay only in Safari (A 605-618).
  *
- * The video player leaves out subtitles and tracks, aspect ratio, picture in picture, brightness and AirPlay (absent
+ * The video player's tracks: canSetAudioStreamIndex, setAudioStreamIndex, setSubtitleStreamIndex and
+ * setSecondarySubtitleStreamIndex, by 12.4's rules but with nothing shown (V 668-674, 877-934, 2016-2023): the element
+ * has audioTracks only where a test gives it some, as in browsers. The tracks a play starts with (V 1076-1096) aren't set.
+ *
+ * The video player leaves out subtitles' display, aspect ratio, picture in picture, brightness and AirPlay (absent
  * methods); the browser's fullscreen mode, the zoom animation, the stylesheet import, the loading indicator, the
  * backdrop transparency, the click and double-click handlers and the OSD page (calls dropped); and the check for a
  * video without a picture (ensureValidVideo, V 1148-1162), which on the fake element (no picture size) would report
@@ -110,14 +123,100 @@ function mediaHelper(deps, Events) {
             return window.Promise.reject();
         }
     };
-    // H 342-360, without the three destroy functions (H 347-349)
+    // H 342-360, without destroyFlvPlayer and destroyCastPlayer (H 348-349)
     h.onEndedInternal = (instance, elem, onErrorFn) => {
         elem.removeEventListener('error', onErrorFn);
         h.resetSrc(elem);
+        h.destroyHls(instance);
         Events.trigger(instance, 'stopped', [{ src: instance._currentSrc }]);
         instance._currentTime = null;
         instance._currentSrc = null;
         instance._currentPlayOptions = null;
+    };
+    h.destroyHls = instance => { // destroyHlsPlayer, H 234-245
+        const hls = instance._hlsPlayer;
+        if (hls) {
+            hls.destroy();
+            instance._hlsPlayer = null;
+        }
+    };
+    // requireHlsPlayer (A 53-61, V 122-130), then new Hls, loadSource and attachMedia (A 179-196, V 554-585): the player
+    // has its source as soon as hls.js has it (setSrc). The promise settles as bindEventsToHlsPlayer has it (H 262-339).
+    h.playWithHls = (window, instance, Hls, elem, url, config, onErrorFn, setSrc) => new window.Promise((resolve, reject) => {
+        window.setTimeout(() => {
+            window.Hls = Hls;
+            // the CORS credentials setting, a turn later
+            window.Promise.resolve(false).then(() => {
+                const hls = new Hls(config);
+                hls.loadSource(url);
+                hls.attachMedia(elem);
+                bindHls(window, instance, Hls, hls, elem, onErrorFn, resolve, reject);
+                instance._hlsPlayer = hls;
+                setSrc();
+            });
+        }, 0);
+    });
+    function bindHls(window, instance, Hls, hls, elem, onErrorFn, resolve, reject) { // H 262-339
+        // The first error is the play's rejection, the next ones are the player's 'error'. As in 12.4 that holds once the
+        // play has begun too, where the first is lost: a promise that has resolved is rejected.
+        const failed = (type, given) => {
+            if (reject) {
+                reject(given);
+                reject = null;
+            } else {
+                h.onErrorInternal(instance, type);
+            }
+        };
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            h.playWithPromise(window, elem, onErrorFn).then(resolve, () => {
+                if (reject) {
+                    reject();
+                    reject = null;
+                }
+            });
+        });
+        hls.on(Hls.Events.ERROR, (event, data) => {
+            const code = data.response && data.response.code, network = data.type === Hls.ErrorTypes.NETWORK_ERROR;
+            if (network && code >= 400) {
+                hls.destroy();
+                failed('SERVER_ERROR', 'SERVER_ERROR');
+            } else if (!data.fatal) {
+                return;
+            } else if (network && code === 0) {
+                hls.destroy();
+                failed('NETWORK_ERROR', 'NETWORK_ERROR');
+            } else if (network) {
+                hls.startLoad();
+            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                h.recoverHls(window, instance, reject);
+                reject = null;
+            } else {
+                hls.destroy();
+                failed('FATAL_HLS_ERROR');
+            }
+        });
+    }
+    // handleHlsJsMediaError (H 73-110): a recovery, then one with the audio codec swapped, each at most every 3 s (the
+    // times are a page's in 12.4, a player's here), then the error.
+    let recovered = null, swapped = null;
+    h.recoverHls = (window, instance, reject) => {
+        const hls = instance._hlsPlayer;
+        if (!hls) {
+            return;
+        }
+        const now = window.performance.now();
+        if (!recovered || now - recovered > 3000) {
+            recovered = now;
+            hls.recoverMediaError();
+        } else if (!swapped || now - swapped > 3000) {
+            swapped = now;
+            hls.swapAudioCodec();
+            hls.recoverMediaError();
+        } else if (reject) {
+            reject();
+        } else {
+            h.onErrorInternal(instance, 'FATAL_HLS_ERROR');
+        }
     };
     h.getBufferedRanges = (instance, elem) => { // H 362-394
         const ranges = [];
@@ -140,8 +239,16 @@ function mediaHelper(deps, Events) {
 }
 
 // The element error codes a player handles (A 367-403, V 1193-1233): MEDIA_ERR_ABORTED and an unknown code are
-// dropped; HLS decoding errors are hls.js's, absent here.
+// dropped; a decoding error with hls.js is its to recover from.
 const ERROR_TYPES = { 2: 'NETWORK_ERROR', 3: 'MEDIA_DECODE_ERROR', 4: 'MEDIA_NOT_SUPPORTED' };
+function elementError(window, h, instance, elem) {
+    const code = elem.error ? (elem.error.code || 0) : 0;
+    if (code === 3 && instance._hlsPlayer) {
+        h.recoverHls(window, instance);
+    } else if (ERROR_TYPES[code]) {
+        h.onErrorInternal(instance, ERROR_TYPES[code]);
+    }
+}
 
 // ---- the audio player (A)
 
@@ -152,6 +259,8 @@ function makeHtmlAudioPlayer(window, deps, options) {
     const tv = !!(options && options.tv);
     // userSettings.selectAudioNormalization() (userSettings.js 218-224): 'TrackGain' by default, 'AlbumGain' or 'Off'
     const normalization = (options && options.normalization) || 'TrackGain';
+    const Hls = options && options.hls;
+    const head = (options && options.head) || (() => new window.Promise(resolve => window.setTimeout(() => resolve('audio/mpeg'), 0)));
     let fadeTimeout = null, supportedFeatures = null;
 
     // A 17-37: the volume down by 0.15 at once, and again every 100 ms until it is 0
@@ -223,19 +332,35 @@ function makeHtmlAudioPlayer(window, deps, options) {
         if (seconds) {
             val += '#t=' + seconds;
         }
+        h.destroyHls(self); // A 163
         self._currentPlayOptions = playOptions;
         const crossOrigin = h.getCrossOriginValue(playOptions.mediaSource);
         if (crossOrigin) {
             elem.crossOrigin = crossOrigin;
         }
-        // enableHlsPlayer rejects where hls.js isn't used (A 63-66), so the plain path runs a turn later (A 176, A 198)
-        return window.Promise.reject().then(null, () => {
+        // where hls.js isn't used (A 63-66) the plain path runs a turn later (A 176, A 198)
+        return playsHls(val).then(() => h.playWithHls(window, self, Hls, elem, val, {}, onError, () => { self._currentSrc = val; }), () => {
             elem.autoplay = true;
             // A 201: the CORS credentials setting is off, read a turn later (webSettings.js getIncludeCorsCredentials)
             return window.Promise.resolve(false).then(() => h.applySrc(window, elem, val)).then(() => {
                 self._currentSrc = val;
                 return h.playWithPromise(window, elem, onError);
             });
+        });
+    }
+
+    // enableHlsPlayer (A 63-88): resolves for hls.js, rejects for the element
+    function playsHls(url) {
+        if (!Hls) {
+            return window.Promise.reject();
+        }
+        if (url.indexOf('.m3u8') !== -1) {
+            return window.Promise.resolve();
+        }
+        return window.Promise.resolve().then(() => head(url)).then(type => {
+            if (!['application/vnd.apple.mpegurl', 'application/x-mpegurl'].includes((type || '').toLowerCase())) {
+                throw new Error('not HLS');
+            }
         });
     }
 
@@ -361,10 +486,7 @@ function makeHtmlAudioPlayer(window, deps, options) {
         Events.trigger(self, 'waiting');
     }
     function onError() {
-        const type = ERROR_TYPES[this.error ? (this.error.code || 0) : 0];
-        if (type) {
-            h.onErrorInternal(self, type);
-        }
+        elementError(window, h, self, this);
     }
 
     // The small methods, A 406-420 and A 426-565
@@ -459,13 +581,14 @@ function makeHtmlAudioPlayer(window, deps, options) {
 
 // V's browser tests answer no (no Safari, no webOS, no CSS animation, no fullscreen API): a fullscreen play adds
 // videoPlayerContainer-onTop and hide-scroll and nothing else.
-function makeHtmlVideoPlayer(window, deps) {
+function makeHtmlVideoPlayer(window, deps, options) {
     const document = window.document;
     const Events = eventsOf(window);
     const h = mediaHelper(deps, Events);
     // V 323, V 335 and the other private fields: variables here, never on the player
     let mediaElement = null, videoDialog = null, currentSrc = null, started = false, currentTime = null;
     let supportedFeatures = null;
+    const Hls = options && options.hls;
 
     // own: the fields and the handlers (V 241-255, V 1012-1233); every method, play, stop and destroy too, on proto
     const proto = {};
@@ -486,7 +609,8 @@ function makeHtmlVideoPlayer(window, deps) {
             .then(elem => window.Promise.resolve().then(() => setCurrentSrc(elem, playOptions)));
     };
 
-    // V 593-666, the plain element path (V 651-665): no hls.js, tracks or CORS credentials setting; flv.js refused
+    // V 593-666: hls.js (V 552-588) or the plain element path (V 651-665); no tracks or CORS credentials setting; flv.js
+    // refused
     function setCurrentSrc(elem, playOptions) {
         elem.removeEventListener('error', onError);
         let val = playOptions.url;
@@ -494,10 +618,15 @@ function makeHtmlVideoPlayer(window, deps) {
         if (seconds) {
             val += '#t=' + seconds;
         }
+        h.destroyHls(self); // V 605
         self._currentPlayOptions = playOptions;
         const crossOrigin = h.getCrossOriginValue(playOptions.mediaSource);
         if (crossOrigin) {
             elem.crossOrigin = crossOrigin;
+        }
+        // isHls (utils/mediaSource.ts)
+        if (Hls && [playOptions.mediaSource.TranscodingSubProtocol, playOptions.mediaSource.Container].some(v => (v || '').toUpperCase() === 'HLS')) {
+            return h.playWithHls(window, self, Hls, elem, val, { startPosition: seconds }, onError, () => { currentSrc = val; });
         }
         if (playOptions.playMethod !== 'Transcode' && (playOptions.mediaSource.Container || '').toUpperCase() === 'FLV') {
             return window.Promise.reject(new Error('flv.js is not modelled (V 649-650)'));
@@ -528,6 +657,7 @@ function makeHtmlVideoPlayer(window, deps) {
 
     // V 963-1006: the element and its container leave the page
     proto.destroy = function () {
+        h.destroyHls(self); // V 966
         document.body.classList.remove('hide-scroll');
         const videoElement = mediaElement;
         if (videoElement) {
@@ -624,14 +754,27 @@ function makeHtmlVideoPlayer(window, deps) {
         Events.trigger(self, 'waiting');
     }
     function onError(e) {
-        const elem = e.target;
-        const type = ERROR_TYPES[elem.error ? (elem.error.code || 0) : 0];
-        if (type) {
-            h.onErrorInternal(self, type);
-        }
+        elementError(window, h, self, e.target);
     }
 
     Object.assign(self, { onEnded, onTimeUpdate, onVolumeChange, onPlaying, onPlay, onPause, onWaiting, onError });
+
+    // The tracks. The subtitles' two setters (V 668-674) read the media source of the play first (setCurrentTrackElement,
+    // V 1741-1744): with nothing loaded they throw. What they show isn't modelled.
+    proto.setSubtitleStreamIndex = () => { void self._currentPlayOptions.mediaSource.MediaStreams.length; };
+    proto.setSecondarySubtitleStreamIndex = () => { void self._currentPlayOptions.mediaSource.MediaStreams.length; };
+    proto.canSetAudioStreamIndex = () => !!(mediaElement && mediaElement.audioTracks); // V 2016-2023
+    // V 896-934: with two audio streams the element may play, the one given is the only one enabled. getSupportedAudioStreams
+    // (V 882-893) has no device profile here, so every stream counts.
+    proto.setAudioStreamIndex = function (index) {
+        const streams = self._currentPlayOptions.mediaSource.MediaStreams.filter(s => s.Type === 'Audio');
+        if (streams.length < 2) {
+            return;
+        }
+        // an index that is none of them: 12.4's loop ends on the last
+        const found = streams.findIndex(s => s.Index === index), at = found === -1 ? streams.length - 1 : found;
+        Array.from((mediaElement && mediaElement.audioTracks) || []).forEach((track, i) => { track.enabled = i === at; });
+    };
 
     // The small methods, V 1907-2310
     proto.canPlayMediaType = mediaType => (mediaType || '').toLowerCase() === 'video';

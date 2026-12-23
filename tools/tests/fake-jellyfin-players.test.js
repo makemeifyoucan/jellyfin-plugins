@@ -15,6 +15,9 @@
 //   The video player: stop(false) twice; stop(true) destroys; a fullscreen play and one that is not; the saved volume;
 //   what it supports; both players under the fake playbackManager
 //   Both players: what is their own. The audio player: normalization. The video player: an FLV
+//   A browser with MediaSource (options.hls): the audio player's HEAD request; one that a stop overtakes; HLS on both
+//   players; a stop before the playlist; hls.js's errors, and its recoveries; under the fake playbackManager
+//   The video player: its tracks
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -22,6 +25,7 @@ const { JSDOM } = require('jsdom');
 const { checks } = require('../checks');
 const { installFakeMedia, makeDeps, eventsOf, makePlaybackManager } = require('../fake-jellyfin');
 const { makeHtmlAudioPlayer, makeHtmlVideoPlayer } = require('../fake-jellyfin-players');
+const { makeHls } = require('../fake-hls');
 
 // A passing check is progress for the clock (tools/checks.js says why).
 const { check, run } = checks({ onPass: () => virtualClock.progress() });
@@ -38,7 +42,7 @@ const PROFILE = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioC
     { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
 
 // A page with the fake media, deps (a saved volume, the device's features, a profile) and the audio player (the video
-// player with video). The trace holds the element's events, each with its volume, and the player's events, in the
+// player with video), in a browser with MediaSource with options.mse (Hls: its hls.js). The trace holds the element's events, each with its volume, and the player's events, in the
 // order they come.
 function page(extra, options, video) {
     const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
@@ -46,7 +50,9 @@ function page(extra, options, video) {
     const media = installFakeMedia(window);
     media.defaultDuration = 180;
     const deps = makeDeps(window, null, Object.assign({ profile: PROFILE }, extra));
-    const player = video ? makeHtmlVideoPlayer(window, deps) : makeHtmlAudioPlayer(window, deps, options);
+    const Hls = options && options.mse ? makeHls(window) : null;
+    const given = Object.assign({ hls: Hls }, options);
+    const player = video ? makeHtmlVideoPlayer(window, deps, given) : makeHtmlAudioPlayer(window, deps, given);
     const Events = eventsOf(window);
     const trace = [];
     media.onevent = (el, type) => trace.push(`element ${type}${type === 'volumechange' ? ' ' + el.volume.toFixed(2) : ''}`);
@@ -55,12 +61,12 @@ function page(extra, options, video) {
     }
     const since = () => trace.splice(0);
     const document = window.document;
-    return { window, media, deps, player, Events, since, document,
+    return { window, media, deps, player, Events, since, document, Hls,
         element: () => document.querySelector(video ? 'video' : '.mediaPlayerAudio'),
         container: () => document.querySelector('.videoPlayerContainer') };
 }
 
-const videoPage = extra => page(extra, null, true);
+const videoPage = (extra, options) => page(extra, options, true);
 
 // The stream info playbackManager gives a player (createStreamInfo), for a direct play from the server.
 const streamInfo = (id, more) => Object.assign({
@@ -475,11 +481,233 @@ async function videoFlv() {
         [flv, setFirst, transcoded], ['flv.js is not modelled (V 649-650)', [true, 'anonymous'], 'played']);
 }
 
+// ---- a browser with MediaSource: the audio player's HEAD request
+
+// A 63-88 and 176-210: a HEAD for the address first (with its #t=), then the element's own path, its source set only
+// once the request has answered; a failed one goes the same way; an answer that says HLS goes to hls.js. An address with
+// .m3u8 in it is asked for nothing.
+async function theHeadRequest() {
+    const asked = [];
+    let answer;
+    const t = page(null, { mse: true, head: url => { asked.push(url); return new Promise((resolve, reject) => { answer = { resolve, reject }; }); } });
+    const play = async (info, how) => {
+        const played = t.player.play(info);
+        await turns();
+        const waiting = t.element().getAttribute('src');
+        how();
+        await turns();
+        await played;
+        return [waiting, t.element().getAttribute('src'), t.player.currentSrc()];
+    };
+    const url = 'http://srv/Audio/s1/stream.mp3?Static=true#t=30';
+    pinned('audio, MediaSource: a HEAD first, the source after it', [await play(streamInfo('s1', { playerStartPositionTicks: 300000000 }), () => answer.resolve('audio/mpeg')), asked],
+        [[null, url, url], [url]]);
+    await t.player.stop(false);
+    pinned('audio, MediaSource: a HEAD that fails', (await play(streamInfo('s2'), () => answer.reject(new Error('503'))))[1], 'http://srv/Audio/s2/stream.mp3?Static=true');
+    await t.player.stop(false);
+    pinned('audio, MediaSource: a HEAD that says HLS', (await play(streamInfo('s3'), () => answer.resolve('Application/x-mpegURL'))).slice(1),
+        ['blob:http://srv/Audio/s3/stream.mp3?Static=true', 'http://srv/Audio/s3/stream.mp3?Static=true']);
+    const requests = asked.length;
+    await t.player.play(streamInfo('s4', { url: 'http://srv/audio/s4/master.m3u8?a=1' }));
+    pinned('audio, MediaSource: an .m3u8 address: no HEAD, hls.js', [asked.length - requests, t.element().getAttribute('src'), t.Hls.instances.length], [0, 'blob:http://srv/audio/s4/master.m3u8?a=1', 2]);
+    const plain = page(null, { head: () => { throw new Error('asked'); } });
+    await plain.player.play(streamInfo('s1'));
+    pinned('audio, no MediaSource: no HEAD', plain.element().getAttribute('src'), 'http://srv/Audio/s1/stream.mp3?Static=true');
+    const own = page(null, { mse: true }); // the request's own answer: not HLS, a timer later
+    await own.player.play(streamInfo('s1'));
+    pinned('audio, MediaSource: a HEAD that no test answers', [own.element().getAttribute('src'), own.Hls.instances.length], ['http://srv/Audio/s1/stream.mp3?Static=true', 0]);
+}
+
+// ---- a browser with MediaSource: a stop during the HEAD request
+
+// The player holds no source yet, so stop() finds nothing to stop (A 215-233), and the song plays once the request answers.
+async function aStopDuringTheHead() {
+    let answer;
+    const t = page(null, { mse: true, head: () => new Promise(resolve => { answer = resolve; }) });
+    const played = t.player.play(streamInfo('s1'));
+    await turns();
+    await t.player.stop(true);
+    await turns();
+    const stopped = t.since();
+    answer('audio/mpeg');
+    await turns();
+    await played;
+    pinned('audio, MediaSource: a stop during the HEAD stops nothing', [stopped.filter(l => l === 'player stopped').length, t.element().paused, t.player.currentSrc()],
+        [0, false, 'http://srv/Audio/s1/stream.mp3?Static=true']);
+}
+
+// ---- a browser with MediaSource: HLS on both players
+
+const HLS = { url: 'http://srv/videos/v1/master.m3u8?a=1', playMethod: 'Transcode', mediaSource: { Id: 'v1', TranscodingSubProtocol: 'hls', MediaStreams: [] } };
+
+// V 647-648 and 552-588: hls.js takes the stream, the play begins as the playlist is parsed; a stop resets the element,
+// destroys hls.js, then says 'stopped' (H 342-360); the next play destroys the one before (V 605, A 163).
+async function hlsPlays() {
+    const t = videoPage(null, { mse: true });
+    t.Hls.hold = true;
+    let played = null;
+    t.player.play(videoInfo('v1', Object.assign({ playerStartPositionTicks: 50000000 }, HLS))).then(() => { played = true; });
+    await turns();
+    const hls = t.Hls.instances[0];
+    const waiting = [played, t.element().getAttribute('src'), t.player.currentSrc(), hls.config.startPosition, t.element().paused];
+    hls.manifest();
+    await turns();
+    pinned('video, HLS: hls.js, the play as the playlist is parsed', [waiting, played, t.element().paused],
+        [[null, 'blob:http://srv/videos/v1/master.m3u8?a=1#t=5', 'http://srv/videos/v1/master.m3u8?a=1#t=5', 5, true], true, false]);
+    let atStopped;
+    t.Events.on(t.player, 'stopped', () => { atStopped = [hls.destroyed, t.player._hlsPlayer]; });
+    await t.player.stop(false);
+    pinned('video, HLS: hls.js is destroyed before \'stopped\'', atStopped, [true, null]);
+    t.Hls.hold = false;
+    await t.player.play(videoInfo('v1', HLS));
+    await t.player.play(videoInfo('v2'));
+    pinned('video, HLS: the next play destroys it, and an mp4 plays itself', [t.Hls.instances.map(h => h.destroyed), t.element().getAttribute('src')], [[true, true], 'http://srv/Videos/v2/stream.mp4?Static=true']);
+    await t.player.play(videoInfo('v1', HLS));
+    t.player.destroy();
+    pinned('video, HLS: destroy() destroys it', [t.Hls.instances[2].destroyed, t.player._hlsPlayer], [true, null]);
+    const plain = videoPage();
+    await plain.player.play(videoInfo('v1', HLS));
+    pinned('video, no MediaSource: the element plays the playlist', plain.element().getAttribute('src'), HLS.url);
+    const container = videoPage(null, { mse: true });
+    await container.player.play(videoInfo('v1', { url: 'http://tv/live', mediaSource: { Id: 'v1', Container: 'HLS' } }));
+    pinned('video: a source whose container is HLS', container.Hls.instances.length, 1);
+}
+
+// ---- a browser with MediaSource: a stop before the playlist
+
+// The destroyed hls.js reports nothing more: the play never settles.
+async function aStopBeforeThePlaylist() {
+    const t = videoPage(null, { mse: true });
+    t.Hls.hold = true;
+    let settled = false;
+    t.player.play(videoInfo('v1', HLS)).then(() => { settled = true; }, () => { settled = true; });
+    await turns();
+    t.since();
+    await t.player.stop(false);
+    t.Hls.instances[0].manifest();
+    t.Hls.instances[0].fail({ type: 'networkError', fatal: true, response: { code: 0 } });
+    await turns();
+    pinned('video, HLS: a stop before the playlist: \'stopped\', and the play never settles', [settled, t.since().filter(l => l.startsWith('player')), t.element().paused],
+        [false, ['player stopped'], true]);
+}
+
+// ---- a browser with MediaSource: hls.js's errors
+
+// H 270-336. Before the start the first is the play's rejection. After it too: 12.4 never drops its reject once the play
+// has begun, so the first error is lost, and only the next reaches the player's 'error'.
+async function hlsErrors() {
+    const http = { type: 'networkError', response: { code: 503 } };
+    const before = async data => {
+        const t = page(null, { mse: true });
+        t.Hls.hold = true;
+        let outcome = 'waiting';
+        t.player.play(streamInfo('s1', { url: HLS.url })).then(() => { outcome = 'played'; }, e => { outcome = `rejected with ${e}`; });
+        await turns();
+        const hls = t.Hls.instances[0];
+        hls.fail(data);
+        await turns();
+        return [outcome, hls.destroyed, hls.calls.join()];
+    };
+    pinned('HLS: an error before the start', [await before(http), await before({ type: 'networkError', fatal: true, response: { code: 0 } }),
+        await before({ type: 'networkError', fatal: true }), await before({ type: 'otherError', fatal: true }), await before({ type: 'otherError', fatal: false })], [
+        ['rejected with SERVER_ERROR', true, ''], ['rejected with NETWORK_ERROR', true, ''], ['waiting', false, 'startLoad'],
+        ['rejected with undefined', true, ''], ['waiting', false, '']]);
+    const t = page(null, { mse: true });
+    const errors = [];
+    t.Events.on(t.player, 'error', (e, info) => errors.push(info.type));
+    await playing(t, { url: HLS.url });
+    const hls = t.Hls.instances[0];
+    hls.destroy = () => {}; // it goes on reporting, to see both
+    hls.fail(http);
+    const first = errors.length;
+    hls.fail(http);
+    hls.fail({ type: 'networkError', fatal: true, response: { code: 0 } });
+    hls.fail({ type: 'otherError', fatal: true });
+    pinned('HLS: errors after the start: the first is lost', [first, errors], [0, ['SERVER_ERROR', 'NETWORK_ERROR', 'FATAL_HLS_ERROR']]);
+}
+
+// ---- a browser with MediaSource: hls.js's recoveries
+
+// H 77-110, A 379-390: a media error, hls.js's own or the element's decoding error, is recovered from; within 3 s, with
+// the audio codec swapped; again within 3 s, it is the player's 'error'.
+async function hlsRecoveries() {
+    const t = page(null, { mse: true });
+    const errors = [];
+    t.Events.on(t.player, 'error', (e, info) => errors.push(info.type));
+    await playing(t, { url: HLS.url });
+    const hls = t.Hls.instances[0], media = { type: 'mediaError', fatal: true };
+    hls.fail(media);
+    const one = hls.calls.splice(0);
+    t.media.fail(t.element(), 3);
+    const two = hls.calls.splice(0);
+    hls.fail(media);
+    const three = [hls.calls.splice(0), errors.splice(0)];
+    await sleep(3100);
+    hls.fail(media);
+    pinned('HLS: a media error recovered from, twice', [one, two, three, hls.calls, errors],
+        [['recoverMediaError'], ['swapAudioCodec', 'recoverMediaError'], [[], ['FATAL_HLS_ERROR']], ['recoverMediaError'], []]);
+    const plain = page();
+    await playing(plain);
+    plain.media.fail(plain.element(), 3);
+    pinned('no hls.js: a decoding error is the player\'s', plain.since().filter(l => l.startsWith('player error')), ['player error MEDIA_DECODE_ERROR']);
+}
+
+// ---- a browser with MediaSource: under the fake playbackManager
+
+// A limit under the film's bitrate makes the server transcode over HLS: the stream changes to hls.js's, no stop heard.
+async function hlsUnderTheManager() {
+    const window = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' }).window;
+    const media = installFakeMedia(window);
+    media.defaultDuration = 600;
+    const Hls = makeHls(window), video = makeHtmlVideoPlayer(window, makeDeps(window, null, { profile: PROFILE }), { hls: Hls });
+    const pm = makePlaybackManager(window, null, { players: [video], errorDelay: 0 });
+    await pm.play({ items: [movie('v1')] });
+    await turns();
+    const direct = [pm.playMethod(video), Hls.instances.length];
+    media.advance(window.document.querySelector('video'), 60);
+    pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 3000000 });
+    await turns(40);
+    pinned('video under the manager: a limit changes the stream to HLS', [direct, pm.playMethod(video), Hls.instances.length, video._hlsPlayer === Hls.instances[0], pm.changes[0].ticks, pm.stops.length, pm.isPlaying()],
+        [['DirectPlay', 0], 'Transcode', 1, true, 600000000, 0, true]);
+}
+
+// ---- the video player: its tracks
+
+// V 2016-2023 and 896-934: the element's audioTracks, which only some browsers have. V 668-674, 1741-1744: the subtitles'
+// setters read the play's media source.
+async function videoTracks() {
+    const t = videoPage();
+    const none = t.player.canSetAudioStreamIndex();
+    const mediaSource = { Id: 'v1', MediaStreams: [{ Type: 'Video', Index: 0 }, { Type: 'Audio', Index: 1 }, { Type: 'Audio', Index: 2 }, { Type: 'Audio', Index: 4 }] };
+    await t.player.play(videoInfo('v1', { mediaSource }));
+    const plain = t.player.canSetAudioStreamIndex();
+    t.player.setAudioStreamIndex(2); // no audioTracks: nothing to do
+    t.element().audioTracks = [{ enabled: true }, { enabled: false }, { enabled: false }];
+    const enabled = index => { t.player.setAudioStreamIndex(index); return t.element().audioTracks.map(a => a.enabled); };
+    pinned('video: an audio track, by its place among the audio streams (12.4: an unknown one is the last)', [none, plain, t.player.canSetAudioStreamIndex(), enabled(2), enabled(1), enabled(9)],
+        [false, false, true, [false, true, false], [true, false, false], [false, false, true]]);
+    mediaSource.MediaStreams.length = 2;
+    pinned('video: one audio stream: left to the element', enabled(1), [false, false, true]);
+    t.player.setSubtitleStreamIndex(-1);
+    t.player.setSecondarySubtitleStreamIndex(-1);
+    await t.player.stop(false);
+    const after = ['setSubtitleStreamIndex', 'setSecondarySubtitleStreamIndex'].map(name => {
+        try {
+            t.player[name](-1);
+            return 'nothing thrown';
+        } catch (e) {
+            return e.name;
+        }
+    });
+    pinned('video: subtitles set with nothing loaded: 12.4\'s TypeError', after, ['TypeError', 'TypeError']);
+}
+
 // ---- the run
 
 const SECTIONS = [stopTrueFades, nothingPassedOnWhileFading, aFadeCutShort, destroyBeforeAnyPlay, noFadeOnATv, aStartPosition,
     aRefusedPlay, theElementsErrors, thePagesOwnElement, underTheManager, videoStopFalseTwice, videoStopTrueDestroys,
-    videoFullscreenOrNot, videoSavedVolume, videoSupports, bothPlayersUnderTheManager, whatIsTheirOwn, normalization, videoFlv];
+    videoFullscreenOrNot, videoSavedVolume, videoSupports, bothPlayersUnderTheManager, whatIsTheirOwn, normalization, videoFlv,
+    theHeadRequest, aStopDuringTheHead, hlsPlays, aStopBeforeThePlaylist, hlsErrors, hlsRecoveries, hlsUnderTheManager, videoTracks];
 
 run(async () => {
     for (const section of SECTIONS) {
