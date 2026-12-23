@@ -381,6 +381,12 @@ var phmCh = svc.GetChapters(phmBook, out var emb);
 Check("embedded chapters", emb && phmCh.Count == 4 && phmCh[3].DurationTicks == TimeSpan.FromMinutes(840).Ticks, phmCh.Count.ToString());
 var mistCh = svc.GetChapters(mist, out var emb2);
 Check("file chapters", !emb2 && mistCh.Count == 3 && mistCh[2].BookStartTicks == TimeSpan.FromMinutes(40).Ticks);
+// A file Jellyfin has no name for, among files with names of their own: its chapter still has a title.
+var namelessFiles = new[] { Ab(mistFolder.Path + "/First.mp3", 10), Ab(mistFolder.Path + "/x.mp3", 10), Ab(mistFolder.Path + "/Third.mp3", 10) };
+namelessFiles[1].Name = null;
+var nameless = new Book { Key = "nameless", Id = Guid.NewGuid(), LibraryId = libId, Representative = namelessFiles[0], Files = namelessFiles, Title = "Nameless", FolderTitle = "Nameless", DateAdded = DateTime.UtcNow };
+var namelessTitles = svc.GetChapters(nameless, out _).Select(c => c.Title).ToArray();
+Check("file chapters: a file with no name has its place as its title", namelessTitles is ["First", "Part 2", "Third"], string.Join("|", namelessTitles));
 
 // ---------- progress tracking via playback events
 // A start's or a stop's event stands for its request too, which reached Jellyfin just before (Arrivals): `arrived`

@@ -116,14 +116,10 @@ public sealed partial class BookService
                 {
                     title = book.Title;
                 }
-                else if (namesAreUseless)
-                {
-                    var fileTitle = Path.GetFileNameWithoutExtension(file.Path);
-                    title = string.IsNullOrWhiteSpace(fileTitle) ? "Part " + (fi + 1).ToString(CultureInfo.InvariantCulture) : fileTitle;
-                }
                 else
                 {
-                    title = file.Name!;
+                    var fileTitle = namesAreUseless ? Path.GetFileNameWithoutExtension(file.Path) : file.Name;
+                    title = string.IsNullOrWhiteSpace(fileTitle) ? "Part " + (fi + 1).ToString(CultureInfo.InvariantCulture) : fileTitle;
                 }
 
                 list.Add(new ChapterDto
