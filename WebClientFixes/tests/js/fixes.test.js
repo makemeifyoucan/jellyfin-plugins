@@ -7419,17 +7419,25 @@ async function jellyfinPlayback(fixes, opts = {}) {
         other.streamInfo = { item: songItem('b'), resetSubtitleOffset: true };
         await replay(t, tracks('a', 'b', 'c', 'd'));
         check('repeat-mode: another plugin\'s player holding a hung stream of one of the items: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 3, pm.getRepeatMode());
-        // Round 5: Jellyfin's player holding a hung stream of one of the items, and the play going to another plugin's
-        // player with an item that has versions (its stream holds a copy of the play's item): left alone. The hung
-        // stream is in Jellyfin's video player, which isn't current (a stop empties the current one), and the other
-        // player asks the server about a song as DogEar's does, which is what gets a version its copy.
-        t.video.streamInfo = { item: songItem('c'), resetSubtitleOffset: true };
-        other.useServerPlaybackInfoForAudio = true;
+        // Round 5: a play of another version of its item (mediaSourceId), into another plugin's player: left alone.
+        // What the check needs built, each part asserted below:
+        // - the stream that play makes holds a copy of the item, not the item (the other player asks the server about
+        //   a song, as DogEar's does: without that a song gets no copy);
+        // - Jellyfin's video player holds a stream that never started, of the very item the play starts with (the
+        //   video player because it isn't current: a stop empties the current one).
+        // So the fix has to know the copy for this play's stream, and must not take the hung one for it.
         const played = tracks('a', 'b', 'c', 'd');
+        t.video.streamInfo = { item: played[2], resetSubtitleOffset: true }; // the very item the play starts with
+        other.useServerPlaybackInfoForAudio = true;
         let hung = false;
         await replay(t, played, () => { hung = !!t.video.streamInfo && !t.video.streamInfo.started; }, { other: true, version: true });
         check('repeat-mode: a play of an item with versions into another plugin\'s player: left alone', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 3 &&
             hung && other.streamInfo.item !== played[2] && other.streamInfo.item.Id === 'c', `${pm.getRepeatMode()} ${hung} ${other.streamInfo.item === played[2]}`);
+        // The same in Jellyfin's own player (a film's other version: its stream holds a copy too): kept.
+        const films = await repeatPage(['repeat-mode'], 'RepeatAll', { queue: [filmItem('movie')] }), film = filmItem('movie');
+        await replay(films, [film], null, { version: true });
+        check('repeat-mode: a play of an item with versions in Jellyfin\'s own player: kept', films.pm.getRepeatMode() === 'RepeatAll' && appliedCount(films.w, 'repeat-mode') === 1 && films.video.streamInfo.item !== film,
+            `${films.pm.getRepeatMode()} ${films.video.streamInfo.item === film}`);
     });
     test('repeat-mode', async check => {
         // Round 6: a movie queued after its pre-roll (cinema mode), played again: the stream starts with the intro, which
@@ -8380,10 +8388,13 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('stream-speed: a speed picked while it reloads stays (1.25x, 1x), and so does SyncPlay\'s: nothing set, nothing judged', runs.map(t => t.rate()).join() === '1.25,1,1.07' && runs.every(t => t.sets.length === 1 && !checks(t.posts).length), runs.map(t => t.rate() + ' ' + checks(t.posts)).join(' | '));
     });
     test('stream-speed', async check => {
-        // The next item (playbackManager's play of its first stream: the video page sets the speed at its
-        // playbackstart), also while a reload still loads.
-        const runs = await Promise.all([speedChanges(['stream-speed']), speedChanges(['stream-speed'])]);
-        const [next, during] = runs;
+        // The next item: playbackManager's play of its first stream, whose speed the video page sets at its
+        // playbackstart. Three runs, the next item's answer from the server a round trip away in each (nextItem):
+        // - next: nothing reloading;
+        // - during: a reload still loading, the fix on. It looks at the reload at once, before the next item is there;
+        // - looking: the same, checking. It looks a second later, after the next item's own play.
+        const runs = await Promise.all([speedChanges(['stream-speed']), speedChanges(['stream-speed']), speedChanges('f=&c=stream-speed')]);
+        const [next, during, looking] = runs;
         const nextItem = async t => {
             const before = t.pm.streamInfos.length;
             // The server's answer for the next item held past the stop of the one before, as a real round trip is:
@@ -8401,6 +8412,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await nextItem(next);
         await during.changes();
         await nextItem(during);
+        // Checking, the fix looks a second after the reload plays: the next item's own play comes first, and takes the look away.
+        await looking.changes();
+        await nextItem(looking);
+        await wait(1100);
         const last = t => t.pm.streamInfos[t.pm.streamInfos.length - 1].item.Id;
         check('stream-speed: the next item: left to Jellyfin', last(next) === 'film2' && next.rate() === 1 && !next.sets.length, `${next.rate()} ${next.sets}`);
         // Known (wcf-stream-speed-next-during-reload): the reload's play, cut off by the next item's stop, still
@@ -8408,6 +8423,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // it on the stopped player: 1x there, set to 1.5x and counted as the bug. The next item then loads at 1x.
         check('stream-speed: the next item as a reload still loads: it plays at Jellyfin\'s speed, after the reload cut off was judged on the stopped player (set and counted once)',
             last(during) === 'film2' && during.rate() === 1 && during.sets.join() === '1.5' && appliedCount(during.w, 'stream-speed') === 1, `${during.rate()} ${during.sets} ${appliedDetails(during.w, 'stream-speed')}`);
+        check('stream-speed check: the next item as a reload still loads, begun before the look at that reload: nothing judged, nothing set', last(looking) === 'film2' && !looking.sets.length && !checks(looking.posts).length && !appliedCount(looking.w, 'stream-speed'),
+            `${looking.rate()} ${looking.sets} ${checksOf(looking)}`);
     });
     test('stream-speed', async check => {
         // Reloads in a row: one begun once the one before plays (at 1.5x again), one begun while it still loads (at 1x:
