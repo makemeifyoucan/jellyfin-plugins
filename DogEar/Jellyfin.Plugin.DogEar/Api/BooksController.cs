@@ -111,16 +111,14 @@ public sealed class BooksController : DogEarControllerBase
     [HttpGet("Books/{id}")]
     public ActionResult<BookDetailDto> GetBook([FromRoute] Guid id)
     {
-        var (user, book, error) = Resolve(id, out var libraries);
-        return error ?? Ok(Books.ToDetail(book!, user!, libraries));
+        return TryResolve(id, out var user, out var book, out var error, out var libraries) ? Ok(Books.ToDetail(book, user, libraries)) : error;
     }
 
     /// <summary>Maps any item id (chapter file, book folder, disc folder) to its book id. 404 when it isn't part of an audiobook.</summary>
     [HttpGet("Resolve/{itemId}")]
     public ActionResult<BookSummaryDto> ResolveItem([FromRoute] Guid itemId)
     {
-        var (user, book, error) = Resolve(itemId);
-        return error ?? Ok(Books.ToSummary(book!, user!));
+        return TryResolve(itemId, out var user, out var book, out var error) ? Ok(Books.ToSummary(book, user)) : error;
     }
 
     /// <summary>
@@ -280,13 +278,12 @@ public sealed class BooksController : DogEarControllerBase
     [HttpPost("Books/{id}/Position")]
     public ActionResult SetPosition([FromRoute] Guid id, [FromBody] PositionRequest request)
     {
-        var (user, book, error) = Resolve(id);
-        if ((error ?? WhileHeld()) is { } refused)
+        if (!TryResolve(id, out var user, out var book, out var error) || (error = WhileHeld()) is not null)
         {
-            return refused;
+            return error;
         }
 
-        return Books.SetPosition(book!, user!, request.BookPositionTicks)
+        return Books.SetPosition(book, user, request.BookPositionTicks)
             ? NoContent()
             : Conflict("Jellyfin hasn't read how long this book's files are yet: try again after a library scan.");
     }
@@ -298,27 +295,25 @@ public sealed class BooksController : DogEarControllerBase
     [HttpPost("Books/{id}/Finished")]
     public ActionResult MarkFinished([FromRoute] Guid id, [FromQuery] bool played = false)
     {
-        var (user, book, error) = Resolve(id);
         // The player's own finish is playback, never held: the player ignores its failure, so a 503 would lose that listen.
-        if ((error ?? (played ? null : WhileHeld())) is { } refused)
+        if (!TryResolve(id, out var user, out var book, out var error) || (error = played ? null : WhileHeld()) is not null)
         {
-            return refused;
+            return error;
         }
 
-        Books.MarkFinished(book!, user!, byHand: !played);
+        Books.MarkFinished(book, user, byHand: !played);
         return NoContent();
     }
 
     [HttpDelete("Books/{id}/Progress")]
     public ActionResult ResetProgress([FromRoute] Guid id)
     {
-        var (user, book, error) = Resolve(id);
-        if ((error ?? WhileHeld()) is { } refused)
+        if (!TryResolve(id, out var user, out var book, out var error) || (error = WhileHeld()) is not null)
         {
-            return refused;
+            return error;
         }
 
-        Books.MarkUnplayed(book!, user!);
+        Books.MarkUnplayed(book, user);
         return NoContent();
     }
 
@@ -326,8 +321,7 @@ public sealed class BooksController : DogEarControllerBase
     [HttpPost("Books/{id}/Settings")]
     public ActionResult SaveSettings([FromRoute] Guid id, [FromBody] BookSettingsRequest request)
     {
-        var (user, book, error) = Resolve(id);
-        if (error is not null)
+        if (!TryResolve(id, out var user, out var book, out var error))
         {
             return error;
         }
@@ -349,7 +343,7 @@ public sealed class BooksController : DogEarControllerBase
             return BadRequest("The bedtime hour is 0 to 23, or -1 for none.");
         }
 
-        Books.Store.SaveSettings(user!.Id, book!.Id, request.Speed, request.DefaultSpeed, request.Boost, book.KeyAt(0));
+        Books.Store.SaveSettings(user.Id, book.Id, request.Speed, request.DefaultSpeed, request.Boost, book.KeyAt(0));
         if (request.SleepTimer is not null || request.BedtimeHour is not null)
         {
             Books.Store.SaveSleep(user.Id, request.SleepTimer, request.BedtimeHour);
@@ -361,15 +355,14 @@ public sealed class BooksController : DogEarControllerBase
     [HttpPost("Books/{id}/Bookmarks")]
     public ActionResult<BookmarkDto> AddBookmark([FromRoute] Guid id, [FromBody] BookmarkRequest request)
     {
-        var (user, book, error) = Resolve(id);
-        if (error is not null)
+        if (!TryResolve(id, out var user, out var book, out var error))
         {
             return error;
         }
 
-        var fi = Math.Clamp(request.FileIndex, 0, book!.Files.Count - 1);
+        var fi = Math.Clamp(request.FileIndex, 0, book.Files.Count - 1);
         var at = book.Files[fi].RunTimeTicks is > 0 and var length ? Math.Min(request.PositionTicks, length) : request.PositionTicks;
-        var bm = Books.Store.AddBookmark(user!.Id, book.Id, fi, at, request.Note, book.KeyAt(fi));
+        var bm = Books.Store.AddBookmark(user.Id, book.Id, fi, at, request.Note, book.KeyAt(fi));
         if (bm is null)
         {
             return Conflict("This book already has " + Playback.ProgressStore.MaxBookmarksPerBook + " bookmarks.");
@@ -381,13 +374,12 @@ public sealed class BooksController : DogEarControllerBase
     [HttpDelete("Books/{id}/Bookmarks/{bookmarkId}")]
     public ActionResult DeleteBookmark([FromRoute] Guid id, [FromRoute] string bookmarkId)
     {
-        var (user, book, error) = Resolve(id);
-        if (error is not null)
+        if (!TryResolve(id, out var user, out var book, out var error))
         {
             return error;
         }
 
-        return Books.Store.DeleteBookmark(user!.Id, book!.Id, bookmarkId) ? NoContent() : NotFound();
+        return Books.Store.DeleteBookmark(user.Id, book.Id, bookmarkId) ? NoContent() : NotFound();
     }
 
     private static bool Contains(string? haystack, string needle) =>

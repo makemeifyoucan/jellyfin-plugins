@@ -87,10 +87,9 @@ public sealed class ToolsController : DogEarControllerBase
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CombineRequest? request,
         CancellationToken ct)
     {
-        var (_, book, error) = Resolve(id);
-        if ((error ?? WhileHeld()) is { } refused)
+        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
         {
-            return refused;
+            return error;
         }
 
         request ??= new CombineRequest();
@@ -99,12 +98,12 @@ public sealed class ToolsController : DogEarControllerBase
             return BadRequest(new CombineStatusDto { State = "failed", Message = "The format is aac, opus or mp3." });
         }
 
-        if (await _combiner.StartAsync(book!, request.OneFile, format, ct).ConfigureAwait(false) is { } why)
+        if (await _combiner.StartAsync(book, request.OneFile, format, ct).ConfigureAwait(false) is { } why)
         {
             return BadRequest(new CombineStatusDto { State = "failed", Message = why });
         }
 
-        return await InfoAsync(book!, ct).ConfigureAwait(false);
+        return await InfoAsync(book, ct).ConfigureAwait(false);
     }
 
     /// <summary>Whether the book can be combined or converted, its files' codecs, the progress of a running job, and any originals kept aside.</summary>
@@ -112,8 +111,7 @@ public sealed class ToolsController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<CombineStatusDto>> GetCombine([FromRoute] Guid id, CancellationToken ct)
     {
-        var (_, book, error) = Resolve(id);
-        return error is not null ? error : await InfoAsync(book!, ct).ConfigureAwait(false);
+        return TryResolve(id, out _, out var book, out var error) ? await InfoAsync(book, ct).ConfigureAwait(false) : error;
     }
 
     private async Task<CombineStatusDto> InfoAsync(Book book, CancellationToken ct)
@@ -148,16 +146,15 @@ public sealed class ToolsController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult DeleteOriginals([FromRoute] Guid id)
     {
-        var (_, book, error) = Resolve(id);
-        if ((error ?? WhileHeld()) is { } refused)
+        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
         {
-            return refused;
+            return error;
         }
 
         // The reason goes to the page, which shows it (audiobooks.js toastWhy): a bare 404 left the admin guessing
         // (dogear-page-server-reasons).
         // A JSON Message: shown whatever its length (a stuck change's reason holds paths).
-        if (_combiner.DeleteOriginals(book!) is not { } why)
+        if (_combiner.DeleteOriginals(book) is not { } why)
         {
             return NoContent();
         }

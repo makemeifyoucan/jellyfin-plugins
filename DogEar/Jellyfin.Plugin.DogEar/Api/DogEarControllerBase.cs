@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Library;
@@ -39,7 +40,11 @@ public abstract class DogEarControllerBase : ControllerBase
     protected User? CurrentUser() =>
         Guid.TryParse(User.FindFirst(UserIdClaim)?.Value, out var id) ? Users.GetUserById(id) : null;
 
-    protected (User? User, Book? Book, ActionResult? Error) Resolve(Guid id) => Resolve(id, out _);
+    /// <summary>
+    /// The calling user and the book with this id, when it is one they may open; false with the answer that refuses it otherwise.
+    /// </summary>
+    protected bool TryResolve(Guid id, [NotNullWhen(true)] out User? user, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error) =>
+        TryResolve(id, out user, out book, out error, out _);
 
     /// <summary>
     /// A 503 for a request that would act outside DogEar's own files while it holds its work (Storage.DataHold), before
@@ -52,34 +57,41 @@ public abstract class DogEarControllerBase : ControllerBase
         : null;
 
     /// <summary>
-    /// As <see cref="Resolve(Guid)"/>, with the user's library ids the book was checked against (null when there was no
-    /// book to check), so a caller that checks more of the user's books doesn't list them again.
+    /// As the other, with the user's library ids the book was checked against, so a caller that checks more of the user's
+    /// books doesn't list them again.
     /// </summary>
-    protected (User? User, Book? Book, ActionResult? Error) Resolve(Guid id, out HashSet<Guid>? libraries)
+    protected bool TryResolve(
+        Guid id,
+        [NotNullWhen(true)] out User? user,
+        [NotNullWhen(true)] out Book? book,
+        [NotNullWhen(false)] out ActionResult? error,
+        [NotNullWhen(true)] out HashSet<Guid>? libraries)
     {
-        libraries = null;
-        var user = CurrentUser();
+        (book, libraries) = (null, null);
+        user = CurrentUser();
         if (user is null)
         {
-            return (null, null, Unauthorized());
+            error = Unauthorized();
+            return false;
         }
 
         try
         {
-            var book = Books.Index.FindListed(id);
-            if (book is null)
+            var found = Books.Index.FindListed(id);
+            if (found is not null && Books.GetUserLibraryIds(user) is var ids && Books.CanAccess(found, user, ids))
             {
-                return (user, null, NotFound());
+                (book, libraries, error) = (found, ids, null);
+                return true;
             }
 
-            libraries = Books.GetUserLibraryIds(user);
-            return Books.CanAccess(book, user, libraries) ? (user, book, null) : (user, null, NotFound());
+            error = NotFound();
         }
         catch (LibrariesUnreadableException)
         {
-            libraries = null;
-            return (user, null, LibrariesUnreadable());
+            error = LibrariesUnreadable();
         }
+
+        return false;
     }
 
     /// <summary>

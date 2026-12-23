@@ -30,21 +30,19 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult<EditInfoDto> GetEdit([FromRoute] Guid id)
     {
-        var (_, book, error) = Resolve(id);
-        return error ?? Ok(Books.GetEditInfo(book!));
+        return TryResolve(id, out _, out var book, out var error) ? Ok(Books.GetEditInfo(book)) : error;
     }
 
     [HttpPost("Books/{id}/Edit")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult> SaveEdit([FromRoute] Guid id, [FromBody] EditRequest request, CancellationToken ct)
     {
-        var (_, book, error) = Resolve(id);
-        if ((error ?? WhileHeld()) is { } refused)
+        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
         {
-            return refused;
+            return error;
         }
 
-        await Books.EditAsync(book!, request, ct).ConfigureAwait(false);
+        await Books.EditAsync(book, request, ct).ConfigureAwait(false);
         return Saved();
     }
 
@@ -53,13 +51,12 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult SaveChapters([FromRoute] Guid id, [FromBody] ChaptersEditRequest request)
     {
-        var (_, book, error) = Resolve(id);
-        if ((error ?? WhileHeld()) is { } refused)
+        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
         {
-            return refused;
+            return error;
         }
 
-        return Books.EditChapters(book!, request.Chapters ?? new List<ChapterEditDto>()) is { } why ? BadRequest(why) : Saved();
+        return Books.EditChapters(book, request.Chapters ?? new List<ChapterEditDto>()) is { } why ? BadRequest(why) : Saved();
     }
 
     /// <summary>Uploads a cover: send the bytes of a JPEG, PNG, GIF or WebP image as the body.</summary>
@@ -68,26 +65,24 @@ public sealed class EditController : DogEarControllerBase
     [RequestSizeLimit(25_000_000)]
     public async Task<ActionResult> UploadImage([FromRoute] Guid id, CancellationToken ct)
     {
-        var (_, book, error) = Resolve(id);
-        if ((error ?? WhileHeld()) is { } refused)
+        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
         {
-            return refused;
+            return error;
         }
 
         // Streamed to the cover's kept copy as it arrives (the size limit applies while reading). Its first bytes say
         // whether it is an image, and of which type. The Content-Type isn't read: a browser names a picked file by its
         // extension (an image named cover.bin isn't an image to it), and any client can name an image over text.
-        return await Books.SaveCoverAsync(book!, Request.Body, ct).ConfigureAwait(false) ? Saved() : BadRequest("Send a JPEG, PNG, GIF or WebP image");
+        return await Books.SaveCoverAsync(book, Request.Body, ct).ConfigureAwait(false) ? Saved() : BadRequest("Send a JPEG, PNG, GIF or WebP image");
     }
 
     [HttpPost("Books/{id}/ImageUrl")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult> ImageFromUrl([FromRoute] Guid id, [FromBody] ImageUrlRequest request, CancellationToken ct)
     {
-        var (_, book, error) = Resolve(id);
-        if ((error ?? WhileHeld()) is { } refused)
+        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
         {
-            return refused;
+            return error;
         }
 
         if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
@@ -97,7 +92,7 @@ public sealed class EditController : DogEarControllerBase
 
         try
         {
-            await Books.SaveCoverFromUrlAsync(book!, uri.ToString(), ct).ConfigureAwait(false);
+            await Books.SaveCoverFromUrlAsync(book, uri.ToString(), ct).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {
@@ -116,16 +111,15 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<IEnumerable<SearchResultDto>>> SearchMetadata([FromRoute] Guid id, [FromQuery] string? title, [FromQuery] string? author, CancellationToken ct)
     {
-        var (_, book, error) = Resolve(id);
-        if ((error ?? WhileHeld(lookup: true)) is { } refused)
+        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld(lookup: true)) is not null)
         {
-            return refused;
+            return error;
         }
 
         DownHosts.AskAgain(); // an admin waits for this one
         var results = await _metadata.SearchAsync(
-            string.IsNullOrWhiteSpace(title) ? book!.Title : title,
-            string.IsNullOrWhiteSpace(author) ? book!.Author : author,
+            string.IsNullOrWhiteSpace(title) ? book.Title : title,
+            string.IsNullOrWhiteSpace(author) ? book.Author : author,
             ct).ConfigureAwait(false);
 
         return Ok(results.Take(25).Select(c => new SearchResultDto
@@ -150,10 +144,9 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult> ApplyMetadata([FromRoute] Guid id, [FromBody] MatchRequest request, CancellationToken ct)
     {
-        var (_, book, error) = Resolve(id);
-        if ((error ?? WhileHeld(lookup: true)) is { } refused)
+        if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld(lookup: true)) is not null)
         {
-            return refused;
+            return error;
         }
 
         DownHosts.AskAgain();
@@ -170,7 +163,7 @@ public sealed class EditController : DogEarControllerBase
         // could land over a cover uploaded since, and the upload's kept copy be forgotten below. The match is then saved
         // without its cover. The stored edits are forgotten in the same write, so a cover uploaded right after it keeps
         // its record and copy.
-        await _metadata.ApplyAsync(book!.Representative, c, ApplyMode.Replace, CancellationToken.None, coverCt: ct,
+        await _metadata.ApplyAsync(book.Representative, c, ApplyMode.Replace, CancellationToken.None, coverCt: ct,
             saved: (_, coverSaved) => Books.ForgetItemEdits(book, coverReplaced: coverSaved)).ConfigureAwait(false);
         Books.Index.Invalidate();
         return Saved();
