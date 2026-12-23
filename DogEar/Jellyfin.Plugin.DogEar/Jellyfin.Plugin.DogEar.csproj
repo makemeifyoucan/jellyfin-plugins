@@ -36,8 +36,8 @@
   <ItemGroup>
     <None Remove="Configuration\configPage.html;Web\player.js;Web\audiobooks.js;Web\audiobooks.css;Web\jellyfin-fallback.css" />
     <EmbeddedResource Include="Configuration\configPage.html" />
-    <EmbeddedResource Include="Web\player.js" Strip="true" />
-    <EmbeddedResource Include="Web\audiobooks.js" Strip="true" />
+    <EmbeddedResource Include="Web\player.js" />
+    <EmbeddedResource Include="Web\audiobooks.js" />
     <EmbeddedResource Include="Web\audiobooks.css" />
     <EmbeddedResource Include="Web\jellyfin-fallback.css" />
   </ItemGroup>
