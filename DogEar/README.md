@@ -101,9 +101,11 @@ Nothing in Jellyfin itself is changed. The server adds the player script to the 
 
 ## Install
 
-**From the plugin repository (recommended).** In Jellyfin, open Dashboard › Plugins › Repositories. Add a repository
-with any name and the URL `https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`.
-Then open the Catalog, install **DogEar** and restart Jellyfin. Later versions show up there as updates.
+**From the plugin repository (recommended).** In Jellyfin, open Dashboard › Plugins › Manage Repositories. Add a
+repository with any name and the URL
+`https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`. Then install **DogEar** on the
+Plugins page (under *Available*) and restart Jellyfin. It doesn't update by itself: install a newer version from
+DogEar's own page there, under *Revision History*, then restart Jellyfin.
 
 **By hand.** Download `dogear_<version>.zip` from the repository's Releases page. Unzip it into a new folder called
 `DogEar_<version>` in Jellyfin's `plugins` folder, and restart Jellyfin. The `plugins` folder is in Jellyfin's
