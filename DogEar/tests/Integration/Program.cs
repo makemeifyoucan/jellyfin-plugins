@@ -1177,7 +1177,7 @@ Check("folder play from file 1 never heard with DogEar: the start's event 15 s a
     heldLateEvent && JumpedTo(1), $"{heldLateEvent} {sentPlay.Count} {svc.GetResume(mist, user).FileIndex}");
 // File 1 marked played in Jellyfin, with no record of DogEar's, dated after the places in files 2 and 3: here by Jellyfin's
 // idle Stop with no position, which marks it played and dates it (SessionManager.cs 12.4 lines 1193-1201) though no one
-// listened. The started file's Jellyfin date never counts, played or not (Will, 21 Dec): the jump goes to file 3's place.
+// listened. The started file's Jellyfin date never counts, played or not (decided 21 Dec): the jump goes to file 3's place.
 store.Remove(user.Id, new[] { ch[0].Id });
 store.Set(user.Id, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false, heardUtc: DateTime.UtcNow.AddDays(-8));
 store.Set(user.Id, ch[2].Id, TimeSpan.FromMinutes(5).Ticks, false, heardUtc: DateTime.UtcNow.AddDays(-7));
