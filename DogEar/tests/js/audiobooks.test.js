@@ -42,6 +42,11 @@ const setHidden = (doc, hidden, quiet) => {
         doc.dispatchEvent(new doc.defaultView.Event('visibilitychange'));
     }
 };
+// The page's clock set back by ms (a phone correcting its time).
+const setClockBack = (w, ms) => {
+    const now = w.Date.now;
+    w.Date.now = () => now() - ms;
+};
 // Counts the calls of obj[name] from now on (only those whose arguments match, when given): the count, as a function.
 const countCalls = (obj, name, match = () => true) => {
     let n = 0;
@@ -7990,9 +7995,9 @@ run(async () => {
             finished(t.calls) === 1 && !nextStarted(t.calls) && !t.pm.jellyfinPlays.length && !t.hub.item(), queueNow(t));
         t.w.close();
     }
-    {
+    for (const back of [0, 3600000]) {
         // ...that start held past the wait (8 s), with no Stop: the book ends only then, with nothing put back: it is
-        // finished, and the next book of the series starts.
+        // finished, and the next book of the series starts. The same with the device's clock set back an hour meanwhile.
         const ids = SPLIT_IDS;
         const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[0], at: 60 });
         const release = gateNext(t.deps, ids[1]);
@@ -8001,10 +8006,11 @@ run(async () => {
         await wait(300);
         t.doc.querySelector('.abp-player [data-act="next"]').click();
         await wait(4000);
+        setClockBack(t.w, back);
         const early = finished(t.calls) === 0 && !nextStarted(t.calls);
         await waitFor(() => finished(t.calls) !== 0 || nextStarted(t.calls) > 0, 6000);
         await wait(300);
-        check('...then that start held past the wait (8 s), no Stop: only then the book finished (once), and the next book of the series starts',
+        check('...then that start held past the wait (8 s), no Stop' + (back ? ', the clock set back an hour meanwhile' : '') + ': only then the book finished (once), and the next book of the series starts',
             early && finished(t.calls) === 1 && nextStarted(t.calls) === 1 && !songPlays(t), Object.assign({ early }, queueNow(t)));
         release();
         await wait(300);
@@ -11163,16 +11169,16 @@ run(async () => {
         t.w.close();
     }
     {
-        // ...and the device's clock set back a little meanwhile (a phone correcting its time): the wait goes on by as
-        // much, and the book still ends.
-        const t = await creditsBeforeAnswer('never', { before: t => {
-            const real = t.w.Date.now;
-            setTimeout(() => { t.w.Date.now = () => real() - 500; }, 5000);
-        } });
-        await waitFor(() => songPlays(t) || nextStarted(t.calls) > 0, 25000);
-        await wait(300);
-        check('...the clock set back half a second meanwhile: the book finished (once) and the song all the same', songOnly(t), queueNow(t));
-        t.w.close();
+        // ...and the device's clock set back meanwhile (a phone correcting its time): the book ends after the same 20 s.
+        for (const [by, ms] of [['half a second', 500], ['an hour', 3600000]]) {
+            const t = await creditsBeforeAnswer('never');
+            await wait(5000);
+            setClockBack(t.w, ms);
+            await waitFor(() => songPlays(t) || nextStarted(t.calls) > 0, 16000);
+            await wait(300);
+            check(`...the clock set back ${by} meanwhile: the book finished (once) and the song all the same`, songOnly(t), queueNow(t));
+            t.w.close();
+        }
     }
 
     // ---------------- fix 2: a credits chapter picked while a start is on its way, then a skip within it

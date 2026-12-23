@@ -1756,7 +1756,8 @@
                 return; // already waiting (a second Next into them)
             }
             planned.creditsWait = true;
-            queueBackOrStop(planned.answer.then(null, function () {}), planned.at + PLAN_MS).then(function () {
+            queueBackOrStop(planned.answer.then(null, function () {}), PLAN_MS - waited(planned, 'at')).then(function (came) {
+                planned.over = planned.over || came === false; // whatever the clock says (planPending)
                 if (state.planned === planned && detailIs(d.Book.Id)) {
                     return overtakenBy(planned) ? bookEnded(true) : creditsEnd(d);
                 }
@@ -1768,7 +1769,7 @@
             return;
         }
         var pm = localPlayer();
-        (back ? queueBackOrStop(back, asked + START_MS) : Promise.resolve(true)).then(function (inQueue) {
+        (back ? queueBackOrStop(back, START_MS) : Promise.resolve(true)).then(function (inQueue) {
             return inQueue ? queuedAfterBook() : null;
         }).then(function (entry) {
             if (!detailIs(d.Book.Id) || endHandled(d) || state.planned !== planned) {
@@ -1786,21 +1787,14 @@
     }
 
     // creditsEnd's wait for a start's answer or put-back (back: a promise of whether what was queued is in the queue
-    // again): false at a Stop, which can leave that promise unsettled for good (hub.stopAsked), or at `until`. The first
-    // of the three settles it; the others then change nothing. A locked phone's book ends at its credits too: the
-    // timer isn't put off on a hidden page.
+    // again): false at a Stop, which can leave that promise unsettled for good (hub.stopAsked), or after `ms`, however
+    // the clock is set meanwhile. The first of the three settles it; the others then change nothing. A locked phone's
+    // book ends at its credits too: the timer isn't put off on a hidden page.
     var creditsWaits = []; // the waits a Stop ends
-    function queueBackOrStop(back, until) {
+    function queueBackOrStop(back, ms) {
         return new Promise(function (resolve) {
             creditsWaits.push(resolve);
-            (function wait() { // again should the clock have been set back: creditsEnd goes by the time too (planPending)
-                var left = until - Date.now();
-                if (left > 0) {
-                    setTimeout(wait, left);
-                } else {
-                    resolve(false);
-                }
-            })();
+            setTimeout(resolve, ms, false);
             back.then(resolve);
         });
     }
