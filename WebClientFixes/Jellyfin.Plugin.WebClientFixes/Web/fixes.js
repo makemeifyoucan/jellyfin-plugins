@@ -7219,7 +7219,9 @@
     // 1. An ask to play (playbackManager's play, nextTrack, previousTrack, setCurrentPlaylistItem) sets pauseWanted to
     //    no, and pausedBefore to whether the current player is paused when it has an item in hand (below), to no when
     //    none is current or it isn't one of Jellyfin's two web players, and leaves it otherwise. A nextTrack while the
-    //    current player's stream has ended changes neither: it is Jellyfin's own, after an item's end (3599).
+    //    current player's stream has ended changes neither: it is Jellyfin's own, after an item's end (3599). The
+    //    user's Next looks the same there (pressed in that gap, or after a video's end with next-episode auto-play
+    //    off, where Jellyfin never moves on), so it keeps a Pause pressed since that end too: a known limit.
     // 2. An item ending with another to follow (playbackstop naming a next item with an Id, the stopped player's stream
     //    marked ended, 3569) sets pauseWanted to no and pausedBefore to yes. A pick's own playbackstop isn't that: the
     //    old stream is cleared before it (3635, 3643). Nor is the second, late one, whose next item is the queue's
