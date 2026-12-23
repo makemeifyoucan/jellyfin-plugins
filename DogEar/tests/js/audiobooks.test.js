@@ -405,9 +405,8 @@ async function setup(hash, overrides) {
             made(pm, deps);
         }
         if (withOwn) {
-            own = ownPlayers(w, deps, media);
-            pm.attach(own.audio);
-            pm.attach(own.video);
+            own = ownPlayers(w, deps, media, withOwn === 'android');
+            own.all.forEach(p => pm.attach(p));
         }
         player = new Player(deps);
         pm.attach(player);
@@ -7726,7 +7725,7 @@ run(async () => {
     const SONG = 'ffff0000ffff0000ffff0000ffff0000';
     const queuedAfterBook = async (next, opts = {}) => {
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, PLAY_CREDITS),
-            __own: !opts.videoPlayer, __pm: { videoPlayer: !!opts.videoPlayer, nextEpisodeAutoPlay: !opts.noAutoPlay } }));
+            __own: opts.own || true, __pm: { nextEpisodeAutoPlay: !opts.noAutoPlay } }));
         t.next = typeof next === 'string' ? t.itemFor(next) : next;
         await t.pm.play({ items: [t.itemFor(CRED), t.next], startIndex: 0, startPositionTicks: 29 * MIN });
         await turns();
@@ -7748,19 +7747,32 @@ run(async () => {
         && t.calls.some(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book2');
     const FILM = { Id: 'eeee0000eeee0000eeee0000eeee0000', Name: 'A film', Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 90 * MIN };
     {
-        // A video (the Android app's own video player; in a browser, Jellyfin's video player): DogEar's player is done.
-        const t = await queuedAfterBook(FILM, { videoPlayer: true });
-        await waitFor(() => t.pm.videoPlays.length > 0);
+        // A video: DogEar's player is done. In a browser Jellyfin's video player plays it.
+        const t = await queuedAfterBook(FILM);
+        await waitFor(() => t.own.plays.length > 0);
         check('a video queued after the book: its end marks it finished (once), the next book isn\'t started over the video', finishedOnly(t) && entryStops(t) === 1, outcome(t));
-        check('...and the video plays, the book no longer shown as playing', t.pm.videoPlays.join() === t.next.Id && !t.doc.querySelector('.nowPlayingBarInfoContainer').title, t.pm.videoPlays);
+        check('...and the video plays, the book no longer shown as playing', t.own.plays.join() === t.next.Id && t.pm.getCurrentPlayer() === t.own.video
+            && !t.doc.querySelector('.nowPlayingBarInfoContainer').title, t.own.plays);
+        t.w.close();
+    }
+    {
+        // In the Android app Jellyfin gives the video up (its own video player is given no items for one the queue goes on
+        // to: `playbackmanager.js` 12.4 lines 2714 and 2493): the book is finished all the same, and nothing plays.
+        const t = await queuedAfterBook(FILM, { own: 'android' });
+        await waitFor(() => t.pm.failedPlays.length > 0);
+        await wait(500);
+        check('a video queued after the book in the Android app, which Jellyfin gives up: the book finished (once), the next book not started', finishedOnly(t) && entryStops(t) === 1, outcome(t));
+        check('...and nothing plays, the book no longer shown as playing', t.pm.failedPlays.map(f => f.itemId).join() === t.next.Id && !t.own.exo.loads.length
+            && !t.own.plays.length && !t.pm.getCurrentPlayer() && !t.hub.item() && !t.doc.querySelector('.nowPlayingBarInfoContainer').title,
+        { failed: t.pm.failedPlays, loads: t.own.exo.loads, plays: t.own.plays });
         t.w.close();
     }
     {
         // The same with Jellyfin's "Play next episode automatically" off: Jellyfin doesn't go on to the video, and DogEar
         // doesn't start the next book of the series either (what comes after the book was the listener's choice).
-        const t = await queuedAfterBook(FILM, { videoPlayer: true, noAutoPlay: true });
+        const t = await queuedAfterBook(FILM, { noAutoPlay: true });
         await wait(500);
-        check('a video queued after the book, Jellyfin\'s next episode auto-play off: the book finished (once), nothing started', finishedOnly(t) && t.pm.videoPlays.length === 0, outcome(t));
+        check('a video queued after the book, Jellyfin\'s next episode auto-play off: the book finished (once), nothing started', finishedOnly(t) && !t.own.plays.length && !t.pm.failedPlays.length, outcome(t));
         t.w.close();
     }
     {
