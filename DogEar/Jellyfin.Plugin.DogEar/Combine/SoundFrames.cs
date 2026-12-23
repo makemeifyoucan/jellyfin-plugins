@@ -98,7 +98,7 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
                 {
                     EndGap(true);
                     var end = file.Position - (count - at) + tag;
-                    if (!await StartsAtAsync(file, end, ct).ConfigureAwait(false))
+                    if (!await EndsAtAsync(file, end - tag, end, ct).ConfigureAwait(false))
                     {
                         inTag = tag;
                     }
@@ -142,19 +142,42 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
         }
     }
 
-    // Whether sound or a tag starts at a place in the file, or the file ends there: a tag that says it ends there is right.
-    private static async Task<bool> StartsAtAsync(FileStream file, long place, CancellationToken ct)
+    // Whether a tag ends where it says: sound or a tag starts there, or the file ends. Not when sound runs up to there from
+    // inside the tag: its size is wrong then, and falls on a later frame by chance.
+    private static async Task<bool> EndsAtAsync(FileStream file, long start, long end, CancellationToken ct)
     {
-        if (place >= file.Length)
+        if (end >= file.Length)
         {
-            return place == file.Length;
+            return end == file.Length;
         }
 
-        var (back, there) = (file.Position, new byte[Ahead]);
-        file.Position = place;
-        var count = await file.ReadAtLeastAsync(there, there.Length, false, ct).ConfigureAwait(false);
+        var (back, bytes) = (file.Position, new byte[2 * Ahead]);
+        var inside = (int)Math.Min(end - start, Ahead);
+        file.Position = end - inside;
+        var count = await file.ReadAtLeastAsync(bytes, bytes.Length, false, ct).ConfigureAwait(false);
         file.Position = back;
-        return Tag(there.AsSpan(0, count)) > 0 || Runs(there.AsSpan(0, count), 1);
+        return Tag(bytes.AsSpan(inside, count - inside)) > 0
+            || (Runs(bytes.AsSpan(inside, count - inside), 1) && !RunsUpTo(bytes.AsSpan(0, count), inside));
+    }
+
+    // Whether a run of frames gets to a place, the first of them RunInTag frames before it or more.
+    private static bool RunsUpTo(ReadOnlySpan<byte> bytes, int place)
+    {
+        for (var first = 0; first < place; first++)
+        {
+            var (at, frames) = (first, 0);
+            while (at < place && Frame(bytes[at..]).Length is > 0 and var length && at + length <= place && Alike(bytes[at..], bytes[(at + length)..]))
+            {
+                (at, frames) = (at + length, frames + 1);
+            }
+
+            if (at == place && frames >= RunInTag)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Whether a frame starts here with as many more of its kind right after it: a header is a few bits, which noise has by
@@ -187,8 +210,9 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
     }
 
     // Whether the second is a frame of the first's kind: its MPEG version, layer and sample rate (and AAC's profile).
+    // Not whether it has a checksum: an mp3's first frame, which states the length, can have none where the others do.
     private static bool Alike(ReadOnlySpan<byte> frame, ReadOnlySpan<byte> next) =>
-        Frame(next).Length > 0 && next[1] == frame[1] && ((next[2] ^ frame[2]) & (IsAac(frame) ? 0xFC : 0x0C)) == 0;
+        Frame(next).Length > 0 && ((next[1] ^ frame[1]) & 0xFE) == 0 && ((next[2] ^ frame[2]) & (IsAac(frame) ? 0xFC : 0x0C)) == 0;
 
     // Of a header's 11 or 12 bits set, the two after the MPEG version: 0 in AAC's (ADTS), the layer in the others'.
     private static bool IsAac(ReadOnlySpan<byte> head) => (head[1] & 0xF6) == 0xF0;

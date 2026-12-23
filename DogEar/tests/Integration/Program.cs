@@ -2398,6 +2398,14 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         return tag;
     }
 
+    // Where each frame of an mp3 without tags starts, at the tests' 64 kbit/s and 44.1 kHz.
+    static List<int> FrameStarts(byte[] sound)
+    {
+        var starts = new List<int>();
+        for (var at = 0; at + 4 < sound.Length; at += 208 + ((sound[at + 2] >> 1) & 1)) { starts.Add(at); }
+        return starts;
+    }
+
     // Healthy, whatever it looks like: many files joined, each cut within a frame, with small tags (counted in the bit rate
     // before) that ffmpeg takes a frame or two with; and a cover longer than its tag says.
     foreach (var (kind, times, ext, encode, change) in new (string, int, string, string[], Func<byte[], byte[]>)[]
@@ -2407,6 +2415,7 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         ("an mp3 joined from 40, no tags", 40, ".mp3", plainMp3, b => Joined(40, b[(10 + b[9])..^70])),
         ("an .aac file joined from 40, no tags", 40, ".aac", plainAac, b => Joined(40, b[..^70])),
         ("an mp3 joined by a tag cut short", 2, ".mp3", plainMp3, b => b.Concat(NoiseTag(100_000)[..5000]).Concat(b[(10 + b[9])..]).ToArray()),
+        ("an mp3 joined by a tag cut short, whose size ends on a frame", 2, ".mp3", plainMp3, b => b.Concat(NoiseTag(5000 + FrameStarts(b[(10 + b[9])..])[50])[..5000]).Concat(b[(10 + b[9])..]).ToArray()),
         ("an mp3 joined from 3 by a tag of far too big a size", 3, ".mp3", plainMp3, b => b.Concat(vastTag).Concat(b).Concat(b).ToArray()),
         ("an mp3 joined from 40 of two sample rates", 40, ".mp3", plainMp3, b => Joined(20, b[(10 + b[9])..], half[(10 + half[9])..])),
         ("an mp3 whose tag holds a clip of sound", 1, ".mp3", plainMp3, b => TagWith(200_000, b[(10 + b[9])..8_000], 190_000).Concat(b[(10 + b[9])..]).ToArray()),
@@ -2459,6 +2468,17 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         var (three, one) = (await SoundFrames.ReadAsync(stating, sound, default), await SoundFrames.ReadAsync(unstated, plain, default));
         Check("sound frames: a frame that states an mp3's length isn't sound", three is { LostBytes: 0 } && one is not null && Math.Abs(three.Seconds - (3 * one.Seconds)) < 0.001 && sound.ToArray().SequenceEqual(Joined(3, plain.ToArray())), $"{three} {one}");
     }
+
+    // The same where the sound's frames have a checksum and the one that states the length has none.
+    var sums = await File.ReadAllBytesAsync(unstated);
+    sums = sums[(10 + sums[9])..];
+    foreach (var at in FrameStarts(sums)) { sums[at + 1] &= 0xFE; }
+    var states = sums[..FrameStarts(sums)[1]];
+    states[1] |= 1;
+    System.Text.Encoding.ASCII.GetBytes("Info").CopyTo(states, 4 + 17);
+    await File.WriteAllBytesAsync(stating, Joined(3, states, sums));
+    var summed = await SoundFrames.ReadAsync(stating, Stream.Null, default);
+    Check("sound frames: with checksums, but for the frame that states the length: nothing lost", summed is { LostBytes: 0 } && summed.Bytes == 3 * sums.Length, $"{3 * sums.Length} {summed}");
 
     // ffmpeg ends part way through a bare file: its own reason, not the whole file again after the part it gave.
     if (!OperatingSystem.IsWindows())
