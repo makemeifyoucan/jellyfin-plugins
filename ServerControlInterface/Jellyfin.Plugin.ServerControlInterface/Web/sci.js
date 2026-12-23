@@ -324,7 +324,7 @@
             if (dialog && !(dialog.status && dialog.status.BootId !== id)) {
                 return;
             }
-            follow('lost');
+            follow('lost', knownBoot);
         }
         if (!following()) {
             knownBoot = id; // with the card off, say
@@ -723,7 +723,8 @@
 
     // -------------------------------- its stages
 
-    function follow(kind) {
+    // from: the start it began from, when that isn't the one running now (sawBoot's: over already).
+    function follow(kind, from) {
         // A restart or shutdown under way: a held request has nothing left to decide, with the card or without. Not a
         // dropped connection, which may be no restart (a moment without Wi-Fi): the dialog and the request it holds stay.
         if (kind !== 'lost') {
@@ -748,7 +749,7 @@
         mon = {
             kind: kind,
             startedAt: Date.now(),
-            oldBoot: kind === 'lost' ? knownBoot : bootNow, // an older one would take this restart, still stopping, for back
+            oldBoot: from || bootNow,
             phase: kind === 'lost' ? 'offline' : 'stopping',
             wentDown: kind === 'lost',
             typical: typical || null,

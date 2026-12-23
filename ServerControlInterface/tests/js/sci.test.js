@@ -1016,7 +1016,15 @@ run(async () => {
         await wait(50);
         check('dialog: opened after a restart the page missed: it stays, and nothing reloads under it',
             !!t.dialog() && !t.card(), (t.dialog() ? 'open' : 'closed') + ' ' + (t.card() && t.card().textContent));
+        t.server.state = 'down';
+        new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost the connection/.test(t.card().textContent));
+        t.server.state = 'up';
+        await until(() => t.card() && !/Lost the connection/.test(t.card().textContent));
+        check('dialog: ...also when the connection drops for a moment meanwhile: no restart', !!t.dialog() && !!t.card() && /Connected again/.test(t.card().textContent), !!t.dialog() + ' ' + (t.card() && t.card().textContent));
+        if (!t.dialog()) { t.w.ServerControlInterface.openRestartDialog(); }
         t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        await wait(3100); // that card goes by itself
         await t.w.ServerControlInterface.refresh();
         await until(() => t.card() && /is back/.test(t.card().textContent), 500);
         check('dialog: ...closed, the restart is told', !!t.card() && /Jellyfin is back/.test(t.card().textContent), t.card() && t.card().textContent);

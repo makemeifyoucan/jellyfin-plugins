@@ -218,7 +218,7 @@ run(async () => {
             /^2 entries\./.test(doc.querySelector('#sciSummary').textContent) && errors.length === 0, doc.querySelector('#sciSummary').textContent);
         close();
     }
-    {
+    for (const slow of [0, 100]) { // its answer slower than the next follow, too
         // Another file picked while following: following begins again in it, so what was in it before isn't marked as new.
         const server = makeServer();
         server.files = ['a.log', 'b.log'].map(Name => ({ Name, Size: 5000, ModifiedUtc: new Date().toISOString(), Kind: 'server' })); // named one's own way
@@ -229,6 +229,7 @@ run(async () => {
         doc.querySelector('#sciFollow').checked = true;
         doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
         await wait(100); // following has begun in it
+        server.delay = u => u.searchParams.get('file') === 'b.log' && !u.searchParams.has('after') ? slow : 0;
         doc.querySelector('#sciFile').value = 'b.log';
         doc.querySelector('#sciFile').dispatchEvent(new w.Event('change'));
         await until(() => rows().length === 2);
@@ -236,7 +237,7 @@ run(async () => {
         const before = marked();
         logs['b.log'].push(entry(3000, 'Error', 'New in b'));
         await until(() => /New in b/.test(marked()));
-        check('follow, another file picked: only what is written after that is marked', doc.querySelector('#sciFollow').checked && before === 'Also in b|In b' && marked() === 'New in b*|Also in b|In b' && errors.length === 0, before + ' / ' + marked());
+        check('follow, another file picked (' + slow + ' ms to read): only what is written after that is marked', doc.querySelector('#sciFollow').checked && before === 'Also in b|In b' && marked() === 'New in b*|Also in b|In b' && errors.length === 0, before + ' / ' + marked());
         close();
     }
     {
