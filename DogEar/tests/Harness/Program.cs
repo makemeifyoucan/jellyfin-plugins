@@ -567,7 +567,7 @@ var wrongGzip = WrongAnswers(ClientController.AcceptsGzip, ("gzip, deflate", tru
 Check("Accept-Encoding: gzip taken by name or else \"*\", with a q above 0; a coding named outranks \"*\" wherever it is", wrongGzip.Length == 0, wrongGzip);
 
 // A file as DogEar sends it, before compression: the embedded resource, which the build stripped of its comments for
-// the scripts (tools/check-embedded.js checks that in every build); a style sheet as it is.
+// the scripts (build.sh checks that before this suite: tools/check-embedded.js); a style sheet as it is.
 byte[] AsSent(string name)
 {
     using var stream = typeof(ClientController).Assembly.GetManifestResourceStream("Jellyfin.Plugin.DogEar.Web." + name)
@@ -579,10 +579,8 @@ byte[] AsSent(string name)
 
 // The checks below need the four web files ClientController serves: a plugin built without one (the build's strip step
 // lost or renamed it) fails here, and the suite stops with its count.
-const string WebPrefix = "Jellyfin.Plugin.DogEar.Web.";
-var webResources = typeof(ClientController).Assembly.GetManifestResourceNames().Where(n => n.StartsWith(WebPrefix, StringComparison.Ordinal))
-    .Select(n => n[WebPrefix.Length..]).Order(StringComparer.Ordinal).ToArray();
-var webMissing = new[] { "player.js", "audiobooks.js", "audiobooks.css", "jellyfin-fallback.css" }.Except(webResources).ToArray();
+var webMissing = new[] { "player.js", "audiobooks.js", "audiobooks.css", "jellyfin-fallback.css" }
+    .Where(n => typeof(ClientController).Assembly.GetManifestResourceInfo("Jellyfin.Plugin.DogEar.Web." + n) is null).ToArray();
 Check("the plugin holds the web files ClientController serves", webMissing.Length == 0, "missing " + string.Join(", ", webMissing));
 if (webMissing.Length > 0)
 {
