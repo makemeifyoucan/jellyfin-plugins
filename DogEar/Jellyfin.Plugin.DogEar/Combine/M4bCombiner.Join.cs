@@ -30,7 +30,7 @@ public sealed partial class M4bCombiner
     // holds would lose audio or play garbled, at their full length. A .aac file has no such header, so beside an .m4a the
     // copy is broken too (ffmpeg fails, or gives the new file a wrong length).
     private static string JoinKind(ProbeInfo p) => p.Codec == "mp3"
-        ? p.Codec + "|" + p.Channels // each frame carries its own header; but see SidesOf for mono beside stereo
+        ? p.Codec // each frame carries its own header
         : string.Join('|', p.Codec, p.Profile, p.SampleRate, p.Channels, p.Bits, p.Codebooks, p.HasHeader);
 
     /// <summary>
@@ -60,7 +60,7 @@ public sealed partial class M4bCombiner
                 probe = probe with { BitRate = (long)(bytes * 8 / seconds) };
             }
 
-            return probe with { DurationSeconds = seconds };
+            return probe with { DurationSeconds = seconds, Measured = true };
         }, ct).ConfigureAwait(false);
         return all.ToList();
     }
@@ -103,12 +103,12 @@ public sealed partial class M4bCombiner
     }
 
     // The filter that puts one channel on both sides as loud as it was: "-ac 2" alone makes it 3 dB quieter than the stereo
-    // beside it (libswresample rematrix.c, M_SQRT1_2). By the channels' names, as a file joined from others can go from
-    // mono (FC) to stereo (FL, FR) or back part way; any other layout is made stereo first. A file's one channel with
-    // another name (left, say) goes by its place.
-    private static string SidesOf(ProbeInfo probe) => probe.Channels == 1 && probe.Layout != "mono"
-        ? "pan=stereo|c0=c0|c1=c0"
-        : "aformat=channel_layouts=mono|stereo,pan=stereo|FL=FL+FC|FR=FR+FC";
+    // beside it (libswresample rematrix.c, M_SQRT1_2). By the channels' names, as a file joined from others, or ffmpeg's list
+    // of mp3s, can go from mono (FC) to stereo (FL, FR) or back part way; any other layout is made stereo first.
+    private const string BothSides = "aformat=channel_layouts=mono|stereo,pan=stereo|FL=FL+FC|FR=FR+FC";
+
+    // A file's one channel with another name (left, say) goes by its place.
+    private static string SidesOf(ProbeInfo probe) => probe.Channels == 1 && probe.Layout != "mono" ? "pan=stereo|c0=c0|c1=c0" : BothSides;
 
     // The raw audio, as ffmpeg's arguments before the decoders' output and the encoder's input.
     private static string[] RawArgs(int rate, int channels) => new[]

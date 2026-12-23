@@ -99,16 +99,16 @@ public sealed partial class M4bCombiner
         // over twice as long for nothing at these bitrates.
         var rate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
         // A guessed length would put the chapters wrong, and the files after it in ffmpeg's list. A file left as it is needs none.
-        bool Measured(ProbeInfo p) => mixed || (p.StatedSeconds is null && (oneFile || p.Codec != format.Codec));
-        if (probes.Any(Measured))
+        bool ToMeasure(ProbeInfo p) => mixed || (p.StatedSeconds is null && (oneFile || p.Codec != format.Codec));
+        if (mixed || probes.Any(p => p.Codec != format.Codec))
         {
-            if (mixed || !oneFile)
-            {
-                NeedsEncoder(format); // before the wait: these are always encoded
-            }
+            NeedsEncoder(format); // before the wait
+        }
 
+        if (probes.Any(ToMeasure))
+        {
             status.Message = "Measuring the files";
-            probes = await MeasureAsync(book, probes, Measured, rate, ChannelsOf(probes), ct).ConfigureAwait(false);
+            probes = await MeasureAsync(book, probes, ToMeasure, rate, ChannelsOf(probes), ct).ConfigureAwait(false);
         }
 
         var outputs = Plan(book, oneFile, format, probes, mixed ? rate : null);
@@ -201,7 +201,7 @@ public sealed partial class M4bCombiner
         job.Migration = Guid.NewGuid();
         job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
         NoteJob(job);
-        RecordMigration(book, newPaths, job.Migration, oneFile && outputs[0].Measured ? outputs[0].StartOf : book.StartOf);
+        RecordMigration(book, newPaths, job.Migration, oneFile && outputs[0].Sources.Any(p => p.Measured) ? outputs[0].StartOf : book.StartOf);
         var moved = new List<(string From, string To)>();
         var placed = new List<string>();
         try
@@ -258,8 +258,8 @@ public sealed partial class M4bCombiner
             var source = book.Files[i].Path;
             var dir = Path.GetDirectoryName(source)!; // ! : a file's path always has a folder
             var stem = WithoutFormatName(Path.GetFileNameWithoutExtension(source));
-            var number = book.Files.Count > 1 ? " " + (i + 1).ToString(CultureInfo.InvariantCulture) : string.Empty;
-            var final = FreeName(dir, FittingStem(stem, number, format), format.Name, format.Extension, claimed);
+            // Files often differ only at their ends: with its number, a cut name stays apart, and in the book's order.
+            var final = FreeName(dir, stem, format.Name, format.Extension, claimed, book.Files.Count > 1 ? " " + (i + 1).ToString(CultureInfo.InvariantCulture) : string.Empty);
             var own = chapters.Where(c => c.FileIndex == i).ToList();
             var title = book.Files.Count == 1 ? null : own.Count == 1 ? own[0].Title : book.Files[i].Name ?? stem;
             var tags = Tags(book, format, title);
@@ -277,8 +277,8 @@ public sealed partial class M4bCombiner
         {
             var sources = inputs.Select(i => probes[i]).ToList();
             var first = sources[0];
-            // Files that needn't be decoded on their own are of one JoinKind, in which only mp3s can differ in this.
-            var copy = decodeRate is null && first.Codec == format.Codec && sources.All(p => p.SampleRate == first.SampleRate);
+            // Files that needn't be decoded on their own are of one JoinKind, in which only mp3s can differ in these two.
+            var copy = decodeRate is null && first.Codec == format.Codec && sources.All(p => p.SampleRate == first.SampleRate && p.Channels == first.Channels);
             var channels = ChannelsOf(sources);
             return new Output(
                 inputs,
@@ -296,9 +296,16 @@ public sealed partial class M4bCombiner
     }
 
     // stem + extension in dir, else "stem (suffix)" + extension, claimed for this job; a name is taken by any file or folder
-    // already there (the sources included) and by another new file of this job.
-    private static string FreeName(string dir, string stem, string suffix, string extension, HashSet<string> claimed)
+    // already there (the sources included) and by another new file of this job. Linux takes 255 bytes a name: a stem that
+    // wouldn't fit, with the partial file's ending too, is cut, and ends with cutEnd.
+    private static string FreeName(string dir, string stem, string suffix, string extension, HashSet<string> claimed, string cutEnd = "")
     {
+        var room = 255 - Encoding.UTF8.GetByteCount(" (" + suffix + ")" + extension + PartialExtension);
+        if (Encoding.UTF8.GetByteCount(stem) > room)
+        {
+            stem = TextCut.Utf8(stem, room - cutEnd.Length).TrimEnd() + cutEnd;
+        }
+
         foreach (var name in new[] { stem + extension, stem + " (" + suffix + ")" + extension })
         {
             var path = Path.Combine(dir, name);
@@ -309,15 +316,6 @@ public sealed partial class M4bCombiner
         }
 
         throw new InvalidOperationException(stem + " (" + suffix + ")" + extension + " is already there; rename or remove it first.");
-    }
-
-    // The name a converted file keeps, cut when the new file's longest name (FreeName's suffix, the partial file's ending)
-    // would pass the 255 bytes Linux takes. Files often differ only at their ends, so a cut name ends with the file's
-    // number: they stay apart, and in the book's order.
-    private static string FittingStem(string stem, string number, AudioFormat format)
-    {
-        var room = 255 - Encoding.UTF8.GetByteCount(" (" + format.Name + ")" + format.Extension + PartialExtension);
-        return Encoding.UTF8.GetByteCount(stem) <= room ? stem : TextCut.Utf8(stem, room - number.Length).TrimEnd() + number;
     }
 
     // "Book (Opus)" converted again becomes "Book.mp3", not "Book (Opus) (MP3).mp3".
@@ -419,7 +417,7 @@ public sealed partial class M4bCombiner
         else
         {
             var listFile = Path.Combine(work, "files.txt");
-            await File.WriteAllTextAsync(listFile, FfTools.ConcatList(o.Inputs.Select(i => book.Files[i].Path), n => o.Sources[n].StatedSeconds is null ? o.Sources[n].DurationSeconds : null), ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(listFile, FfTools.ConcatList(o.Inputs.Zip(o.Sources, (i, p) => (book.Files[i].Path, p.Measured ? p.DurationSeconds : (double?)null))), ct).ConfigureAwait(false);
             args.AddRange(new[] { "-f", "concat", "-safe", "0", "-i", listFile });
         }
 
@@ -433,6 +431,11 @@ public sealed partial class M4bCombiner
         if (cover is not null)
         {
             args.AddRange(new[] { "-map", "2:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic" });
+        }
+
+        if (o.DecodeRate is null && !o.Copy && o.Channels == 2)
+        {
+            args.AddRange(new[] { "-af", BothSides }); // DecodeAsync has done it for the others
         }
 
         args.AddRange(format.AudioArgs(o.Copy, o.Kbps, o.Channels));
@@ -621,9 +624,6 @@ public sealed partial class M4bCombiner
         IReadOnlyList<ProbeInfo> Sources,
         int? DecodeRate)
     {
-        /// <summary>Gets a value indicating whether any of its files was measured, so Jellyfin's lengths may be wrong too.</summary>
-        public bool Measured => DecodeRate is not null || Sources.Any(p => p.StatedSeconds is null);
-
         /// <summary>Where a file starts in the new file.</summary>
         public long StartOf(int index) => TimeSpan.FromSeconds(Sources.Take(index).Sum(p => p.DurationSeconds)).Ticks;
     }

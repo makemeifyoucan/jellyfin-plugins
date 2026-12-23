@@ -97,16 +97,16 @@ public static class FfTools
     }
 
     /// <summary>
-    /// The concat demuxer's list file. <paramref name="seconds"/>: a file's length where ffmpeg would guess it wrong, and
-    /// start the next file by the guess.
+    /// The concat demuxer's list file. Seconds: a file's length where ffmpeg would guess it wrong, and start the next file by
+    /// the guess.
     /// </summary>
-    public static string ConcatList(IEnumerable<string> files, Func<int, double?>? seconds = null)
+    public static string ConcatList(IEnumerable<(string Path, double? Seconds)> files)
     {
         var sb = new StringBuilder("ffconcat version 1.0\n");
-        foreach (var (i, f) in files.Index())
+        foreach (var (path, seconds) in files)
         {
-            sb.Append("file '").Append(f.Replace("'", "'\\''", StringComparison.Ordinal)).Append("'\n");
-            if (seconds?.Invoke(i) is { } length)
+            sb.Append("file '").Append(path.Replace("'", "'\\''", StringComparison.Ordinal)).Append("'\n");
+            if (seconds is { } length)
             {
                 sb.Append("duration ").Append(length.ToString("0.000000", CultureInfo.InvariantCulture)).Append('\n');
             }
