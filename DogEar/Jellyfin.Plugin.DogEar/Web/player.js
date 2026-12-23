@@ -1925,7 +1925,7 @@
         }
 
         // Whether a play() is jellyfin-web's change of the stream playing (changeStream): the one play whose streamInfo
-        // has resetSubtitleOffset set to false (playbackmanager.js:1766).
+        // has resetSubtitleOffset set to false (playbackmanager.js:1766 at 12.4).
         function streamChange(streamInfo) {
             return streamInfo.resetSubtitleOffset === false;
         }
@@ -2027,9 +2027,9 @@
         // Phone layout: when playback stops while Now Playing is open, its 'playbackstop' listener on the player throws
         // (`remotecontrol.js` onPlaybackStopped calls updatePlayerState with no item, which tests item !== null, true
         // for undefined, then reads item.Type: 12.4 lines 566 and 289-290). Events.trigger calls listeners in a plain
-        // loop (`utils/events.ts` trigger, line 41), so the throw escapes into playbackManager's stop handling, which
-        // fired it: playbackManager's own 'playbackstop' never goes out, this player stays current, and the now-playing
-        // bar comes back with the old book and a play button that does nothing; Now Playing's own step back
+        // loop (`utils/events.ts` 12.4 trigger, line 41), so the throw escapes into playbackManager's stop handling,
+        // which fired it: playbackManager's own 'playbackstop' never goes out, this player stays current, and the
+        // now-playing bar comes back with the old book and a play button that does nothing; Now Playing's own step back
         // (`remotecontrol.js` line 567) is skipped too. Here the 'playbackstop' events of this player (its own, and
         // playbackManager's naming it) are passed on with each listener guarded (a failure is still thrown, on its own,
         // for the console), and when one failed and none went back, with nothing to play next and Now Playing open, the
@@ -2342,11 +2342,11 @@
     // with nothing but a console warning (webSettings.getConfig, for any failure of the request or of its JSON). Seen in
     // the Android app: books then played in Jellyfin's own audio player, with nothing of DogEar's on Now Playing. So the
     // player adds itself when it's left out. jellyfin-web's pluginManager is the object its 'registered' events are
-    // triggered on (Events.trigger), and window.Events is set as its script runs, before it loads its plugins (index.ts
-    // init, a few requests ahead). It asks for every name on its list at once, a plugin on window (this one) a turn later
-    // (pluginManager.loadPlugin), before any is registered: a player not asked for once a plugin is registered isn't on
-    // the list. It is then loaded the way jellyfin-web loads its own, by name, with the same parts. hub.added says why,
-    // for DogEar's diagnostics.
+    // triggered on (Events.trigger), and window.Events is set as its script runs, before it loads its plugins
+    // (index.jsx 12.4 init, a few requests ahead). It asks for every name on its list at once, a plugin on window (this
+    // one) a turn later (pluginManager.loadPlugin), before any is registered: a player not asked for once a plugin is
+    // registered isn't on the list. It is then loaded the way jellyfin-web loads its own, by name, with the same parts.
+    // hub.added says why, for DogEar's diagnostics.
     var LOOK_FOR_MS = 60000; // how long window.Events is looked for
     lookForEvents();
 

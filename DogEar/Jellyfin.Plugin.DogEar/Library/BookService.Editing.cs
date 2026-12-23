@@ -132,9 +132,9 @@ public sealed partial class BookService
 
     // Runs once the edit is saved with the plugin (EditAsync, ReapplyAsync), on the item as Jellyfin has it then
     // (ItemWrites), so the item gets all of it, as Jellyfin's own item edit saves it
-    // (`Jellyfin.Api/Controllers/ItemUpdateController.cs:109`). A request cut off part way would stop it at the people,
-    // whose save honours the token (`Emby.Server.Implementations/Library/LibraryManager.cs:3747`), with the item changed
-    // in memory only and nothing locked.
+    // (12.4, `Jellyfin.Api/Controllers/ItemUpdateController.cs:109`). A request cut off part way would stop it at the
+    // people, whose save honours the token (`Emby.Server.Implementations/Library/LibraryManager.cs:3747`), with the
+    // item changed in memory only and nothing locked.
     // The author and the series the edit keeps only where they differ from the folders' (Edited) are written as the book
     // shows them: the folders' (or the files' tags') when not kept, so the item keeps them. A title it doesn't keep is
     // unedited: left alone, the item, and Jellyfin's own pages, would go on showing one an edit has emptied.
@@ -455,7 +455,7 @@ public sealed partial class BookService
     /// (<see cref="ItemWrites"/>), with <paramref name="record"/> (the plugin's record of the cover) in the same write: a
     /// scheduled scan that asks whether to keep an admin's cover sees both or neither. Jellyfin writes it and the item
     /// is saved whatever happens to the request, as Jellyfin's own image upload does
-    /// (`Jellyfin.Api/Controllers/ImageController.cs:379-380`): Jellyfin writes the image over the cover's file
+    /// (12.4, `Jellyfin.Api/Controllers/ImageController.cs:379-380`): Jellyfin writes the image over the cover's file
     /// (`MediaBrowser.Providers/Manager/ImageSaver.cs:293`, `:303`), so cut off part way, the book could keep a cut
     /// cover file, and cut off after it, a new cover in memory only. <paramref name="wanted"/>, asked first in the
     /// write: whether the cover is still to be written (one put back from the stored edit: whether it still names it).

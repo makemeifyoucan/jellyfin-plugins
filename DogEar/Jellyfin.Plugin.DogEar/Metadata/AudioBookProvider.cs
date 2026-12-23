@@ -192,9 +192,9 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     /// <summary>
     /// Jellyfin's own image refresh downloads a cover offered above through this: as the plugin's other cover downloads,
     /// as an image, with Jellyfin's client and the sources' timeout (<see cref="CoverDownloader"/>). A timeout reaches
-    /// Jellyfin as a TaskCanceledException, which its ItemImageProvider rethrows (`ItemImageProvider.cs:336-338`), as it
-    /// does for every remote image provider's: the refresh then saves nothing, so a host that has just timed out twice is
-    /// asked all the same, and each book waits for one that is down.
+    /// Jellyfin as a TaskCanceledException, which its ItemImageProvider rethrows (12.4,
+    /// `ItemImageProvider.cs:336-338`), as it does for every remote image provider's: the refresh then saves nothing,
+    /// so a host that has just timed out twice is asked all the same, and each book waits for one that is down.
     /// </summary>
     public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)
     {

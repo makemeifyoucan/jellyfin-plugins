@@ -1095,7 +1095,7 @@
         tickSoon();
     });
 
-    // Jellyfin's own word on playback, sent as the player stops: whether something plays next (playbackmanager.js,
+    // Jellyfin's own word on playback, sent as the player stops: whether something plays next (playbackmanager.js 12.4,
     // onPlaybackStopped and onPlaybackChanging). Something DogEar's player plays (the book's next file, or an item that
     // replaces the playing one) is a switch: look waits for it while player.js says the change is under way, and looks
     // again as it starts or fails (a Stop before the book's next file plays comes as a stop: player.js has jellyfin-web
@@ -1112,8 +1112,8 @@
             upNextQueue = null; // a play can replace Jellyfin's queue without a word to the player (see upNextFree)
             stopDropped();
         });
-        // Jellyfin's choice of device (its cast menu, autocast.js at sign-in, the device controlled from here gone): the
-        // device controlled from here follows at once, hidden page or not.
+        // Jellyfin's choice of device (its cast menu, autocast.js 12.4 at sign-in, the device controlled from here
+        // gone): the device controlled from here follows at once, hidden page or not.
         onEvents(pm, ['playerchange'], function () {
             if (cfg) {
                 watchRemote();
@@ -1673,7 +1673,7 @@
 
     // What Jellyfin's queue on this device plays after the book, once the book's files still to come have played: the
     // first entry after the one playing that isn't one of them (queuedAfter), in the order its queue goes on
-    // (playqueuemanager.js, getNextItemInfo: the queue's order, shuffled or not, round to its start on repeat all;
+    // (playqueuemanager.js 12.4, getNextItemInfo: the queue's order, shuffled or not, round to its start on repeat all;
     // repeat one plays the file again), or null. Read only at the moments it matters (upNextFree, creditsEnd).
     function queuedAfterBook() {
         var pm = localPlayer();
@@ -1848,10 +1848,10 @@
         }
         var c = client();
         // The SDK reconnects on its own: a socket of jellyfin-apiclient's beside it could take this device's commands
-        // from the server, which sends them to one socket (WebSocketController.cs 98-128), unheard.
+        // from the server, which sends them to one socket (WebSocketController.cs 12.4 lines 98-128), unheard.
         var ws = sdkSocket(c), s = ws && ws.socket;
         if (ws) {
-            // After a long outage the SDK waits up to 5 min between tries (websocket-service.js calculateBackoffDelay):
+            // After a long outage the SDK waits up to 5 min between tries (websocket-service.js of its 1.0.2):
             // its socket closed, not still connecting, it tries now (Api.update, then updateUrl).
             if (s && s.readyState === 3 && c.accessToken()) {
                 safely('reconnect', function () { c._sdk.update({ accessToken: c.accessToken() }); });
@@ -2281,7 +2281,7 @@
                 // Each entry kept goes after the book's file it goes after (at the end if that file is no longer in the
                 // queue), placed from the front: the rest keep their order, so each of them is in place when reached,
                 // and an entry kept is moved to the next place (a move to where it is already does nothing:
-                // playqueuemanager.js movePlaylistItem, 'noop').
+                // playqueuemanager.js 12.4 movePlaylistItem, 'noop').
                 var byFile = {}, i = 0;
                 kept.forEach(function (k) {
                     (byFile[k.after] = byFile[k.after] || []).push(k.entry);
@@ -3718,8 +3718,8 @@
             return Promise.resolve(mySession);
         }
         return request(function () { return c.getSessions({ DeviceId: c.deviceId() }); }).then(function (list) {
-            // This user's: an admin is given every user's session on this device (SessionManager.cs:2154-2158), and
-            // an answer for the last user (signed out since) isn't kept.
+            // This user's: an admin is given every user's session on this device (SessionManager.cs 12.4 lines
+            // 2154-2158), and an answer for the last user (signed out since) isn't kept.
             var mine = (Array.isArray(list) ? list : []).filter(function (s) { return normId(s.UserId) === forUser; })[0];
             if (knownUser !== forUser) {
                 return null;
@@ -3933,8 +3933,8 @@
     // playing there, its position and pause, and when the device last reported them. Between the device's reports
     // Jellyfin 12's server moves the position on itself, at normal speed in whole seconds: only a new report (its time,
     // LastPlaybackCheckIn) is news; without that time, any new position is. Right after a switch the session player
-    // still holds the last device's data, until the server's next report (sessionPlayer/plugin.js 156-168, 303-305):
-    // another session's data is none.
+    // still holds the last device's data, until the server's next report (sessionPlayer/plugin.js 12.4 lines 156-168,
+    // 303-305): another session's data is none.
     function remoteSession() {
         var pm = localPlayer(), player = pm && currentPlayer(pm), s = null;
         try {
@@ -4213,10 +4213,10 @@
         return document.documentElement.classList.contains('layout-tv');
     }
 
-    // The first match that isn't in a page Jellyfin keeps hidden (viewContainer.js, beforeAnimate and afterAnimate, 169
-    // and 177: every page but the one showing gets 'hide'), nor in a tab that isn't showing. It asks the browser for no
-    // layout (offsetParent and getClientRects would have it lay the page out first), so it is cheap enough for every
-    // DOM change and timer tick.
+    // The first match that isn't in a page Jellyfin keeps hidden (viewContainer.js 12.4, beforeAnimate and
+    // afterAnimate, 169 and 177: every page but the one showing gets 'hide'), nor in a tab that isn't showing. It asks
+    // the browser for no layout (offsetParent and getClientRects would have it lay the page out first), so it is cheap
+    // enough for every DOM change and timer tick.
     function shown(selector) {
         var list = document.querySelectorAll(selector);
         for (var i = 0; i < list.length; i++) {
@@ -4801,7 +4801,8 @@
     // 135: focusManager.focus(activeElement) on close, in the TV layout only). Left on the button behind the backdrop,
     // the arrows moved among the page's controls under the menu, and after a pick the focus fell to <body>. The dialog
     // is a focuscontainer, so with the focus inside it Jellyfin's arrows stay there. The first control that isn't the
-    // header's Back, as focusManager's autoFocus skips nothing else (focusManager.js 47-54); with none, the dialog.
+    // header's Back, as focusManager's autoFocus skips nothing else (focusManager.js 12.4 lines 47-54); with none, the
+    // dialog.
     function takeFocus(d) {
         if (!isTvLayout()) {
             return;
@@ -5967,8 +5968,8 @@
 
     // The container for rows that have their books but aren't on the page (home showing for the first time, or Jellyfin
     // rebuilding its sections), on every DOM change. Jellyfin fills the container with its slots and names it in one
-    // step (homesections.js loadSections), so the rows can go up with them. records: the DOM changes; only one that added
-    // something can have brought the container.
+    // step (homesections.js 12.4 loadSections), so the rows can go up with them. records: the DOM changes; only one
+    // that added something can have brought the container.
     function shelfWaiting(records) {
         var waiting = HOME_ROWS.some(function (key) {
             var row = shelves[key];
@@ -8124,7 +8125,8 @@
 
     // Jellyfin's own Continue Listening row lists individual chapter files; ours replaces it. Its section has no class
     // of its own (homesections.js at 12.4 names sections by their place), only its row's data-monitor
-    // (sections/resume.ts:18): an engine with no :has() (old TVs, Chrome before 105) hides it by script (hideNativeRows).
+    // (sections/resume.ts:18 at 12.4): an engine with no :has() (old TVs, Chrome before 105) hides it by script
+    // (hideNativeRows).
     var NATIVE_ROWS = '.itemsContainer[data-monitor="audioplayback,markplayed"]', rowsByScript = false;
     function nativeRowsCss() {
         if (cfg.HideNativeContinueListening) {
@@ -8253,7 +8255,7 @@
         watchers = {};
         reported = { key: null, at: 0, owed: false };
         observed = null;
-        mySession = null; // Jellyfin 12's session key holds the user (SessionManager.cs:481-482): theirs is another
+        mySession = null; // a session's key holds the user (SessionManager.cs:481-482 at 12.4): theirs is another
         if (remote) {
             // Signed out and in between two of watchRemote's looks, which see Jellyfin's same choice of device: the last
             // user's control of it and its book go. No bye: the new user's token would send it for the last user's watch.
@@ -8575,7 +8577,7 @@
 
     // Back from the browser's cache (pageshow, persisted): caught up unless a visibilitychange did since the browser's
     // pagehide. Not jellyfin-web's own pagehide, which it sends from the page it leaves at every page change
-    // (viewManager.js:95, dispatchViewEvent, bubbling up to window).
+    // (viewManager.js:95 at 12.4, dispatchViewEvent, bubbling up to window).
     function watchCacheRestore() {
         window.addEventListener('pagehide', function (e) {
             if (!(window.CustomEvent && e instanceof window.CustomEvent)) {

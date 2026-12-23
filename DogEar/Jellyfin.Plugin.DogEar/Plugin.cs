@@ -250,9 +250,9 @@ public partial class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDi
     }
 
     // Says once that this copy stands aside, and how to keep either version. At its next restart Jellyfin keeps the
-    // newest copy of a name and deletes the others' folders (`PluginManager.cs:813-834`); of two of one version, either.
-    // The copy that stands aside is the newer one as Jellyfin orders them (see the remarks), but the warning doesn't
-    // count on it: following it must never delete the version someone meant to keep.
+    // newest copy of a name and deletes the others' folders (12.4, `PluginManager.cs:813-834`); of two of one version,
+    // either. The copy that stands aside is the newer one as Jellyfin orders them (see the remarks), but the warning
+    // doesn't count on it: following it must never delete the version someone meant to keep.
     private void WarnStandingAside(LocalPlugin running)
     {
         var own = OwnVersion();

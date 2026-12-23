@@ -244,8 +244,8 @@ function wrapTrigger(Events, keepMarks) {
     Events.trigger = wrapper;
     return wrapper;
 }
-// jellyfin-web's start, as far as its plugins go (index.ts init and loadPlugins, pluginManager.loadPlugin): player.js is
-// on the page first; window.Events is set as jellyfin-web's script runs (its load event comes after); then, a few
+// jellyfin-web's start, as far as its plugins go (index.jsx init and loadPlugins, pluginManager.loadPlugin): player.js
+// is on the page first; window.Events is set as jellyfin-web's script runs (its load event comes after); then, a few
 // requests later, every name on the plugin list is loaded at once, each from window, made with jellyfin-web's parts and
 // registered ('registered' triggered on pluginManager). OtherPlugin stands for the rest (the Android app's are on window
 // too). o: config (the server's answer to a request, see answerRequests: config.json without the player by default),
@@ -268,7 +268,7 @@ async function startLikeJellyfin(list, o = {}) {
         await new Promise(r => setTimeout(r, o.eventsLate)); // jellyfin-web's script added this long after (the Android app)
     }
     if (!Events) {
-        Events = eventsOf(w); // as jellyfin-web's script runs (index.ts init)
+        Events = eventsOf(w); // as jellyfin-web's script runs (index.jsx init)
         chain = followTrigger(Events);
         if (o.wrapFirst) {
             beneath = wrapTrigger(Events, false);
