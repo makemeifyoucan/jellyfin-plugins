@@ -357,7 +357,7 @@
                     return;
                 }
                 var done = busy(button), from = form, mine = ++chosen;
-                var late = function () { return (form && form !== from) || mine !== chosen; };
+                var late = function () { return (form && form !== from) || mine !== chosen || waits(); };
                 say('');
                 ApiClient.getJSON(url(id, '/Parts')).then(function (r) {
                     done();

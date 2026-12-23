@@ -17,6 +17,7 @@ public static class SettingsPutBackRules
     private static readonly string Own = SettingsFiles.PluginsPrefix + typeof(Plugin).Assembly.GetName().Name + ".xml";
 
     private const string General = SettingsFiles.ConfigPrefix + "system.xml";
+    private const string Transcoding = SettingsFiles.ConfigPrefix + "encoding.xml";
     private const string Ffmpeg = "EncoderAppPath";
     private const string FoundAt = "EncoderAppPathDisplay"; // MediaEncoder.cs:212-215 in 12.4
 
@@ -73,9 +74,8 @@ public static class SettingsPutBackRules
         }
 
         var options = Load(then);
-        var stay = FoldersNow(path, options.Root!, now).ToList();
         Folders(path, options.Root!).Remove(); // a copy's file is whole XML, which has a root
-        options.Root!.Add(stay);
+        options.Root!.Add(FoldersNow(path, now));
         using var stream = new MemoryStream();
         using (var writer = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true, CheckCharacters = false }))
         {
@@ -92,7 +92,7 @@ public static class SettingsPutBackRules
     private static string[] FoldersIn(string path) => path switch
     {
         General => ["CachePath", "MetadataPath"],
-        SettingsFiles.ConfigPrefix + "encoding.xml" => ["TranscodingTempPath", Ffmpeg, FoundAt],
+        Transcoding => ["TranscodingTempPath", Ffmpeg, FoundAt],
         _ => IsLibrary(path) ? ["PathInfos"] : []
     };
 
@@ -108,12 +108,12 @@ public static class SettingsPutBackRules
 
     private static IEnumerable<XElement> Folders(string path, XElement root) => root.Elements().Where(e => FoldersIn(path).Contains(e.Name.LocalName));
 
-    // The folders a file names, as the server uses them now. Of Jellyfin's own none when the file is lost, but for the copy's
-    // ffmpeg while it is there: the folders have defaults that work, and the server may have no other ffmpeg.
-    private static IEnumerable<XElement> FoldersNow(string path, XElement then, SettingsNow now)
+    // The folders a file names, as the server uses them now. With the file lost, none of Jellyfin's own (their defaults work),
+    // but the ffmpeg chosen: there may be no other.
+    private static IEnumerable<XElement> FoldersNow(string path, SettingsNow now)
         => IsLibrary(path) ? [LibraryFolders(path, now)]
             : now.Files.TryGetValue(path, out var bytes) ? Folders(path, Load(bytes).Root!) // whole XML, as above
-            : Folders(path, then).Where(e => e.Name == Ffmpeg && File.Exists(e.Value));
+            : path == Transcoding && !string.IsNullOrEmpty(now.Ffmpeg) ? [new XElement(Ffmpeg, now.Ffmpeg)] : [];
 
     // The folders of Jellyfin's own (and the ffmpeg chosen) that a copy's file names where the server uses others now.
     private static IEnumerable<string> OtherFolders(string path, byte[] then, SettingsNow now)
@@ -123,9 +123,8 @@ public static class SettingsPutBackRules
             return [];
         }
 
-        var copied = Load(then).Root!;
-        var today = FoldersNow(path, copied, now).ToList();
-        return Folders(path, copied).Where(f => f.Name != FoundAt && !string.IsNullOrWhiteSpace(f.Value) && f.Value != today.Find(t => t.Name == f.Name)?.Value).Select(f => f.Value);
+        var today = FoldersNow(path, now).ToList();
+        return Folders(path, Load(then).Root!).Where(f => f.Name != FoundAt && !string.IsNullOrWhiteSpace(f.Value) && f.Value != today.Find(t => t.Name == f.Name)?.Value).Select(f => f.Value);
     }
 
     /// <summary>Why a file of a copy can't be put back (<see cref="SettingsBackupChoice.Blocked"/>), or null when it can.</summary>

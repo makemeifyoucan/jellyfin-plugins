@@ -341,7 +341,23 @@ run(async () => {
         shown.releaseParts();
         await wait(10);
         check('Put back… answered after another copy\'s form was closed: its form opens', at(form()) === 'e', at(form()));
-        if (form()) { form().querySelector('[data-keep]').click(); }
+        shown.holdParts = false;
+        form().querySelector('input').click();
+        shown.hold = true;
+        form().querySelector('[type="submit"]').click();
+        await wait(5);
+        shown.holdParts = true;
+        button('putback', 'f').click(); // its form sent, and not answered yet
+        await wait(5);
+        shown.list = Object.assign({}, some, { PutBack: request() });
+        shown.release();
+        await wait(10);
+        shown.releaseParts();
+        await wait(10);
+        check('Put back… answered once something waits to be put back: no form, and what was said stays', !form() && /put back when Jellyfin restarts/.test(doc.querySelector('#sciResult').textContent), at(form()) + ' ' + doc.querySelector('#sciResult').textContent);
+        shown.hold = false;
+        shown.list = clone(some);
+        await wait(5);
         button('putback', 'e').click();
         await wait(5);
         button('delete', 'f').click();

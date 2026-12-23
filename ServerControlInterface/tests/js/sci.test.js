@@ -1012,9 +1012,48 @@ run(async () => {
         t.w.ServerControlInterface.openRestartDialog();
         await until(() => t.dialog() && /Nobody is watching/.test(t.dialog().textContent), 500);
         await wait(150);
+        await t.w.ServerControlInterface.refresh();
+        await wait(50);
         check('dialog: opened after a restart the page missed: it stays, and nothing reloads under it',
-            !!t.dialog() && !t.card() && t.w.ServerControlInterface.state().knownBoot === 'boot-2', (t.dialog() ? 'open' : 'closed') + ' ' + (t.card() && t.card().textContent));
+            !!t.dialog() && !t.card(), (t.dialog() ? 'open' : 'closed') + ' ' + (t.card() && t.card().textContent));
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        await t.w.ServerControlInterface.refresh();
+        await until(() => t.card() && /is back/.test(t.card().textContent), 500);
+        check('dialog: ...closed, the restart is told', !!t.card() && /Jellyfin is back/.test(t.card().textContent), t.card() && t.card().textContent);
         await shut(t);
+    }
+    {
+        // ...and a restart asked from it is followed from the start that runs, not back while that one still answers.
+        const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
+        t.server.boot = 'boot-2';
+        t.w.ServerControlInterface.openRestartDialog('now');
+        await until(() => t.dialog() && /Nobody is watching/.test(t.dialog().textContent), 500);
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.card(), 500);
+        await wait(100);
+        check('dialog: ...a restart asked from it isn\'t back while that start still answers', !!t.card() && /Jellyfin is restarting/.test(t.card().textContent), t.card() && t.card().textContent);
+        await shut(t);
+    }
+    {
+        // A dialog whose first look failed, and one opened before the restart: told all the same.
+        for (const failing of [true, false]) {
+            const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
+            if (failing) { t.server.statusStatus = 500; }
+            t.w.ServerControlInterface.openRestartDialog();
+            await wait(100);
+            t.server.statusStatus = 0;
+            t.server.boot = 'boot-2';
+            await t.w.ServerControlInterface.refresh();
+            await wait(100);
+            if (failing) {
+                t.click(t.dialog().querySelector('[data-act="cancel"]'));
+                await t.w.ServerControlInterface.refresh();
+            }
+            await until(() => t.card() && /is back/.test(t.card().textContent), 500);
+            check('dialog: ' + (failing ? 'its first look failed: a restart missed is told once it closes' : 'opened before the restart: it goes, and the restart is told'),
+                !t.dialog() && !!t.card() && /Jellyfin is back/.test(t.card().textContent), !!t.dialog() + ' ' + (t.card() && t.card().textContent));
+            await shut(t);
+        }
     }
     {
         // ...the new start not ready yet, or without this plugin; with the card off, only the start it knows moves on.

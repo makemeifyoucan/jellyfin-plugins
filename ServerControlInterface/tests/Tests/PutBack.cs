@@ -1,11 +1,15 @@
 // ---------------- Putting settings back from a copy
 // What of a copy can be put back (SettingsPutBackRules), the request and what a stop does with it (SettingsPutBackService,
 // called by SettingsBackupService as Jellyfin stops), and the endpoints. After Backups.cs, with its data folder and server.
+using System.Reflection;
 using System.Text;
 using System.Xml.Linq;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Api;
 using Jellyfin.Plugin.ServerControlInterface.Backups;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Model.Configuration;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -26,6 +30,7 @@ static class PutBack
             Libraries(check);
             Folders(check);
             Unread(check);
+            await Running(check, Path.Combine(root, "running"));
             await AtTheStop(check, Path.Combine(root, "stop"));
             await TurnedOff(check, Path.Combine(root, "off"));
             await Refused(check, Path.Combine(root, "refused"));
@@ -128,14 +133,18 @@ static class PutBack
             check($"put back: {element} the same: nothing to name", same.OtherFolders.Count == 0 && same.Same, string.Join(",", same.OtherFolders));
         }
 
-        // With the file lost, there is no ffmpeg in use to keep, and Jellyfin may have none without the one chosen
-        // (MediaEncoder.cs:179-207): the copy's then, when it is there.
+        // With the file lost, the ffmpeg in use is the one Jellyfin runs with: the copy's may have gone, or work no more, and
+        // Jellyfin may find none without the one chosen (MediaEncoder.cs:179-207).
         const string Lost = "config/encoding.xml";
-        var none = new SettingsNow(string.Empty, [], [], new());
-        var there = Bytes(Naming("EncoderAppPath", Environment.ProcessPath!));
-        var only = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Lost }] }, new Dictionary<string, byte[]> { [Lost] = there }, none)[0];
-        check("put back: the ffmpeg chosen comes back with a lost file when it is still there, and isn't named as left out",
-            XDocument.Parse(Encoding.UTF8.GetString(SettingsPutBackRules.Content(Lost, there, none))).Root!.Element("EncoderAppPath")?.Value == Environment.ProcessPath && only.OtherFolders.Count == 0, string.Join(",", only.OtherFolders));
+        var running = new SettingsNow(string.Empty, [], [], new()) { Ffmpeg = "/opt/ffmpeg7/ffmpeg" };
+        foreach (var chosen in new[] { Environment.ProcessPath!, "/opt/ffmpeg7/ffmpeg" }) // one that is there, but isn't ffmpeg; the same
+        {
+            var then = Bytes(Naming("EncoderAppPath", chosen));
+            var choice = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Lost }] }, new Dictionary<string, byte[]> { [Lost] = then }, running)[0];
+            check($"put back: with the file lost, the ffmpeg Jellyfin runs with stays, not {chosen} of the copy",
+                XDocument.Parse(Encoding.UTF8.GetString(SettingsPutBackRules.Content(Lost, then, running))).Root!.Element("EncoderAppPath")?.Value == running.Ffmpeg
+                && string.Join(",", choice.OtherFolders) == (chosen == running.Ffmpeg ? string.Empty : chosen), string.Join(",", choice.OtherFolders));
+        }
 
         // What Jellyfin found ffmpeg at, which it writes as it starts (12.4's MediaEncoder.cs:212-215): never the copy's, and nothing to say of it.
         const string Encoding12 = "config/encoding.xml";
@@ -144,6 +153,15 @@ static class PutBack
         var transcoding = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Encoding12 }] }, new Dictionary<string, byte[]> { [Encoding12] = found }, today)[0];
         check("put back: where Jellyfin found ffmpeg stays as it is now, and is neither named nor a change",
             Encoding.UTF8.GetString(SettingsPutBackRules.Content(Encoding12, found, today)).Contains("/now", StringComparison.Ordinal) && transcoding.Same && transcoding.OtherFolders.Count == 0, string.Join(",", transcoding.OtherFolders) + " " + transcoding.Same);
+    }
+
+    // The ffmpeg Jellyfin runs with is asked of its settings in memory.
+    private static async Task Running(Action<string, bool, string?> check, string root)
+    {
+        var service = new SettingsPutBackService(TwoCopies.PathsIn(root), Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersionString" ? "12.4.0" : null), Services.NoPlugins,
+            Fake<IServerConfigurationManager>.Of((m, a) => m.Name == "GetConfiguration" && (string)a![0]! == "encoding" ? new EncodingOptions { EncoderAppPath = "/opt/ffmpeg7/ffmpeg" } : null), NullLogger<SettingsPutBackService>.Instance);
+        var now = await (Task<SettingsNow>)typeof(SettingsPutBackService).GetMethod("NowAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(service, [CancellationToken.None])!;
+        check("put back: the ffmpeg in use is the one of the settings Jellyfin runs with", now.Ffmpeg == "/opt/ffmpeg7/ffmpeg", now.Ffmpeg);
     }
 
     // A control character saved in a setting: Jellyfin can't read the file again, and starts it afresh (12.4's

@@ -96,7 +96,8 @@
 
     var admin = null; // true, false, or null: not known yet
     var adminFor = null; // the user it was found for
-    var knownBoot = null;
+    var knownBoot = null; // the start this page was last told of
+    var bootNow = null; // the start the server runs, as last heard
     var status = null; // the latest /Status
     var statusAt = 0; // when it was last asked for, answered or not (the alerts' look every few minutes)
     var statusAsked = 0; // loadStatus's latest request: only its answer is kept
@@ -313,17 +314,20 @@
     }
 
     // The start the server runs. Another than the one known is a restart this page missed (the computer asleep), told now.
-    // Kept current all the same (with the card off, say): an old one would take the next restart, still stopping, for back.
-    // Not told over a dialog still waiting for its first look: opened on this start, it would go, and the page reload.
+    // Not over a dialog opened since (the card's end closes it and reloads the page): by the first look after it closes.
     function sawBoot(id) {
         if (!id || following()) {
             return;
         }
-        if (knownBoot && id !== knownBoot && !(dialog && !dialog.status)) {
+        bootNow = id;
+        if (knownBoot && id !== knownBoot) {
+            if (dialog && !(dialog.status && dialog.status.BootId !== id)) {
+                return;
+            }
             follow('lost');
         }
         if (!following()) {
-            knownBoot = id;
+            knownBoot = id; // with the card off, say
         }
     }
 
@@ -744,7 +748,7 @@
         mon = {
             kind: kind,
             startedAt: Date.now(),
-            oldBoot: knownBoot,
+            oldBoot: kind === 'lost' ? knownBoot : bootNow, // an older one would take this restart, still stopping, for back
             phase: kind === 'lost' ? 'offline' : 'stopping',
             wentDown: kind === 'lost',
             typical: typical || null,
@@ -916,7 +920,7 @@
         mon.seconds = mon.kind === 'lost' && !mon.seenDown ? null : (mon.backAt - mon.startedAt) / 1000;
         mon.newBoot = ping.bootId || null;
         mon.without = !!ping.without;
-        knownBoot = ping.bootId || null; // none without this plugin: the next start isn't told from this one
+        knownBoot = bootNow = ping.bootId || null; // none without this plugin: the next start isn't told from this one
         cardHidden = false; // a hidden card shows again: the reload's countdown, with Stay, or the report
         if (mon.kind === 'lost') {
             // A dropped connection that was a restart after all: the dialog follow() left goes, as for one announced.

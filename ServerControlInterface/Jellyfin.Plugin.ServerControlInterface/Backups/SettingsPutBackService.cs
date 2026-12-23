@@ -4,8 +4,10 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Model.Plugins;
 using Microsoft.Extensions.Logging;
@@ -21,17 +23,19 @@ public sealed class SettingsPutBackService
     private readonly IServerApplicationPaths _paths;
     private readonly IServerApplicationHost _host;
     private readonly IPluginManager _plugins;
+    private readonly IServerConfigurationManager _config;
     private readonly ILogger<SettingsPutBackService> _logger;
     private readonly SettingsBackupStore _store;
     private readonly string _file;
     private readonly object _lock = new(); // the request's file: read and written in one turn
     private string? _asked; // the request made since this start: any other that waits has seen a stop, or a crash
 
-    public SettingsPutBackService(IServerApplicationPaths paths, IServerApplicationHost host, IPluginManager plugins, ILogger<SettingsPutBackService> logger)
+    public SettingsPutBackService(IServerApplicationPaths paths, IServerApplicationHost host, IPluginManager plugins, IServerConfigurationManager config, ILogger<SettingsPutBackService> logger)
     {
         _paths = paths;
         _host = host;
         _plugins = plugins;
+        _config = config;
         _logger = logger;
         var folder = SettingsBackupService.FolderIn(paths);
         _store = new SettingsBackupStore(folder, logger);
@@ -320,6 +324,9 @@ public sealed class SettingsPutBackService
             })
             .ToList();
         var (files, _) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
-        return new SettingsNow(_host.ApplicationVersionString, plugins, SettingsFiles.Libraries(_paths).ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal));
+        return new SettingsNow(_host.ApplicationVersionString, plugins, SettingsFiles.Libraries(_paths).ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal))
+        {
+            Ffmpeg = _config.GetEncodingOptions().EncoderAppPath
+        };
     }
 }
