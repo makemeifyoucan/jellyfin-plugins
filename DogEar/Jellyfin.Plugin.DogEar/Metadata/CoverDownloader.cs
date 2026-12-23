@@ -16,7 +16,7 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// Makes the image at an address an item's cover in Jellyfin (a match's cover, or one an admin gave by address),
 /// downloaded here under the caller's token. Jellyfin's own download of an address
 /// (<c>IProviderManager.SaveImage(item, url, …)</c>) doesn't fit: its default client sets no timeout, so a host that
-/// doesn't answer holds a scan for HttpClient's 100 s per book (`Jellyfin.Server/Startup.cs:101-108`,
+/// doesn't answer holds a scan for HttpClient's 100 s per book (12.4, `Jellyfin.Server/Startup.cs:101-108`,
 /// `MediaBrowser.Providers/Manager/ProviderManager.cs:212-213`), and one token stops both the download and the write:
 /// given none, so that the write isn't cut off, the download goes on after its request is cut off too, and can land
 /// over a cover set since. The download still goes through that same client of Jellyfin's, so a cover connects as the
@@ -59,7 +59,7 @@ public sealed class CoverDownloader
     public async Task<HttpResponseMessage> GetImageAsync(string url, CancellationToken ct)
     {
         // Not disposed here: the answer carries it, and Jellyfin's refresh reads the address back from it
-        // (`MediaBrowser.Providers/Manager/ItemImageProvider.cs:599`); a GET holds nothing to free.
+        // (`MediaBrowser.Providers/Manager/ItemImageProvider.cs:599`, 12.4); a GET holds nothing to free.
         var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
         request.Headers.Accept.ParseAdd("image/*");
         return await SourceBase.SendAsync(_http, request, ct).ConfigureAwait(false);
@@ -75,8 +75,8 @@ public sealed class CoverDownloader
         using var response = await GetImageAsync(url, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
 
-        // The type as Jellyfin takes it (`MediaBrowser.Providers/Manager/ProviderManager.cs:217-240`): the answer's, or
-        // the address's when the answer gives none or a generic one.
+        // The type as Jellyfin takes it (`MediaBrowser.Providers/Manager/ProviderManager.cs:217-240`, 12.4): the
+        // answer's, or the address's when the answer gives none or a generic one.
         var mimeType = response.Content.Headers.ContentType?.MediaType;
         if (string.IsNullOrEmpty(mimeType) || mimeType.Equals(MediaTypeNames.Application.Octet, StringComparison.OrdinalIgnoreCase))
         {

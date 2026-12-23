@@ -6,11 +6,6 @@ using System.Text.RegularExpressions;
 namespace Jellyfin.Plugin.DogEar.Library;
 
 /// <summary>
-/// A chapter read from a side-car file.
-/// </summary>
-public sealed record ParsedChapter(long StartTicks, string Title);
-
-/// <summary>
 /// Reads chapter markers from <c>.cue</c> sheets and simple <c>chapters.txt</c> files
 /// (one "HH:MM:SS(.mmm) Title" per line, the format mp4chaps / Audible exports use).
 /// </summary>

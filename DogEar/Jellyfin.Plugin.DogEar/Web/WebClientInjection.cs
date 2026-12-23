@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.DogEar.Web;
@@ -176,24 +177,7 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             return;
         }
 
-        // The plain, full body is needed to edit it. What the device asked for is answered on the edited file: its
-        // If-None-Match below, its Accept-Encoding by Jellyfin's compression around this. A plugin wrapping this one the
-        // same way has taken these off already: then the file goes to it plain and in full, and it decides.
-        var acceptEncoding = context.Request.Headers.AcceptEncoding;
-        var ifNoneMatch = context.Request.Headers.IfNoneMatch.ToString();
-        context.Request.Headers.Remove("Accept-Encoding");
-        context.Request.Headers.Remove("If-None-Match");
-        context.Request.Headers.Remove("If-Modified-Since");
-
-        // A part of the unedited file would be no part of the edited one (Jellyfin's static files answer Range with a 206
-        // of the file): the whole file goes out, as RFC 9110 lets a server do. If-Unmodified-Since, which static files
-        // check against the file's date: the edited file has no Last-Modified, so it is ignored (RFC 9110 13.1.4).
-        // If-Match stays, as in Server Control Interface: no tag compared strongly matches the edited file's weak one, and
-        // static files' 412 says so for any tag but the unedited file's own, which no device is sent ("*" passes).
-        context.Request.Headers.Remove("Range");
-        context.Request.Headers.Remove("If-Range");
-        context.Request.Headers.Remove("If-Unmodified-Since");
-
+        var (acceptEncoding, ifNoneMatch) = AskForWhole(context.Request);
         var original = context.Response.Body;
         var buffer = new MemoryStream();
         await using (buffer.ConfigureAwait(false))
@@ -213,26 +197,7 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
                 }
             }
 
-            byte[]? edited = null;
-            try
-            {
-                var contentType = context.Response.ContentType ?? string.Empty;
-                if (context.Response.StatusCode == StatusCodes.Status200OK
-                    && contentType.Contains(target == Target.Index ? "text/html" : "json", StringComparison.OrdinalIgnoreCase)
-                    && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
-                {
-                    var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-                    var version = Plugin.AssemblyVersion ?? "1";
-                    edited = Encoding.UTF8.GetBytes(target == Target.Index ? Inject(text, version) : InjectConfig(text));
-                }
-            }
-            catch (Exception ex)
-            {
-                // Only our own edit failed: the page goes out as Jellyfin made it.
-                _logger.LogError(ex, "DogEar: failed to add the web player to {Path}", Api.LogText.Clean(context.Request.Path.Value, 200));
-                edited = null;
-            }
-
+            var edited = Edited(context, buffer, target);
             if (edited is null)
             {
                 buffer.Position = 0;
@@ -240,29 +205,81 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
                 return;
             }
 
-            // Jellyfin's Cache-Control stays: devices ask on every load, and get a 304 while the file is the one they have.
-            var headers = context.Response.Headers;
-            var etag = EntityTag(edited);
-            headers.Remove("Last-Modified");
-            headers.Remove("Accept-Ranges");
-            headers.ETag = etag;
-            // Matched as a token: a header name that only holds the text (X-Accept-Encoding-Hint) isn't it.
-            if (!headers.GetCommaSeparatedValues("Vary").Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase))
-            {
-                headers.Append("Vary", "Accept-Encoding");
-            }
-
-            if (NoneMatchHas(ifNoneMatch, etag))
-            {
-                context.Response.StatusCode = StatusCodes.Status304NotModified;
-                context.Response.ContentLength = null;
-                context.Response.ContentType = null;
-                return;
-            }
-
-            context.Response.ContentLength = edited.Length; // dropped by Jellyfin's compression if it compresses
-            await original.WriteAsync(edited, context.RequestAborted).ConfigureAwait(false);
+            await SendEditedAsync(context, original, edited, ifNoneMatch).ConfigureAwait(false);
         }
+    }
+
+    // Asks the rest of the pipeline for the whole, plain file, and gives what the device asked for (see InjectAsync).
+    private static (StringValues AcceptEncoding, string IfNoneMatch) AskForWhole(HttpRequest request)
+    {
+        // The plain, full body is needed to edit it. What the device asked for is answered on the edited file: its
+        // If-None-Match in SendEditedAsync, its Accept-Encoding by Jellyfin's compression around this. A plugin wrapping this one the
+        // same way has taken these off already: then the file goes to it plain and in full, and it decides.
+        var acceptEncoding = request.Headers.AcceptEncoding;
+        var ifNoneMatch = request.Headers.IfNoneMatch.ToString();
+        request.Headers.Remove("Accept-Encoding");
+        request.Headers.Remove("If-None-Match");
+        request.Headers.Remove("If-Modified-Since");
+
+        // A part of the unedited file would be no part of the edited one (Jellyfin's static files answer Range with a 206
+        // of the file): the whole file goes out, as RFC 9110 lets a server do. If-Unmodified-Since, which static files
+        // check against the file's date: the edited file has no Last-Modified, so it is ignored (RFC 9110 13.1.4).
+        // If-Match stays, as in Server Control Interface: no tag compared strongly matches the edited file's weak one, and
+        // static files' 412 says so for any tag but the unedited file's own, which no device is sent ("*" passes).
+        request.Headers.Remove("Range");
+        request.Headers.Remove("If-Range");
+        request.Headers.Remove("If-Unmodified-Since");
+        return (acceptEncoding, ifNoneMatch);
+    }
+
+    // The file with DogEar added; null when it isn't one to edit after all (an error, another type), or the edit failed.
+    private byte[]? Edited(HttpContext context, MemoryStream buffer, Target target)
+    {
+        try
+        {
+            var contentType = context.Response.ContentType ?? string.Empty;
+            if (context.Response.StatusCode == StatusCodes.Status200OK
+                && contentType.Contains(target == Target.Index ? "text/html" : "json", StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
+            {
+                var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+                var version = Plugin.AssemblyVersion ?? "1";
+                return Encoding.UTF8.GetBytes(target == Target.Index ? Inject(text, version) : InjectConfig(text));
+            }
+        }
+        catch (Exception ex)
+        {
+            // Only our own edit failed: the page goes out as Jellyfin made it.
+            _logger.LogError(ex, "DogEar: failed to add the web player to {Path}", Api.LogText.Clean(context.Request.Path.Value, 200));
+        }
+
+        return null;
+    }
+
+    private static async Task SendEditedAsync(HttpContext context, Stream original, byte[] edited, string ifNoneMatch)
+    {
+        // Jellyfin's Cache-Control stays: devices ask on every load, and get a 304 while the file is the one they have.
+        var headers = context.Response.Headers;
+        var etag = EntityTag(edited);
+        headers.Remove("Last-Modified");
+        headers.Remove("Accept-Ranges");
+        headers.ETag = etag;
+        // Matched as a token: a header name that only holds the text (X-Accept-Encoding-Hint) isn't it.
+        if (!headers.GetCommaSeparatedValues("Vary").Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase))
+        {
+            headers.Append("Vary", "Accept-Encoding");
+        }
+
+        if (NoneMatchHas(ifNoneMatch, etag))
+        {
+            context.Response.StatusCode = StatusCodes.Status304NotModified;
+            context.Response.ContentLength = null;
+            context.Response.ContentType = null;
+            return;
+        }
+
+        context.Response.ContentLength = edited.Length; // dropped by Jellyfin's compression if it compresses
+        await original.WriteAsync(edited, context.RequestAborted).ConfigureAwait(false);
     }
 
     private enum Target

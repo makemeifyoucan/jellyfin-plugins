@@ -45,50 +45,20 @@ public static class ResumeCalculator
             return result;
         }
 
-        var lastIndex = -1;
-        DateTime? lastTime = null;
-        long lastPos = 0;
-        var lastFinished = false;
-        var finishedCount = 0;
+        var last = LastHeard(files);
+        result.LastActivityUtc = Known(last.Time);
 
-        for (var i = 0; i < files.Count; i++)
-        {
-            Effective(files[i], out var pos, out var finished, out var time);
-            if (finished)
-            {
-                finishedCount++;
-            }
-
-            if (time.HasValue && (!lastTime.HasValue || time.Value >= lastTime.Value))
-            {
-                lastTime = time;
-                lastIndex = i;
-                lastPos = pos;
-                lastFinished = finished;
-            }
-        }
-
-        result.LastActivityUtc = Known(lastTime);
-
-        if (finishedCount == files.Count)
-        {
-            return Finished();
-        }
-
-        if (lastIndex < 0)
+        if (last.Index < 0)
         {
             return result; // never played
         }
 
         result.IsStarted = true;
-        var runtime = files[lastIndex].RuntimeTicks;
-        var atEnd = lastFinished || AtEnd(lastPos, runtime);
-
-        if (atEnd)
+        if (last.Finished || AtEnd(last.Pos, files[last.Index].RuntimeTicks))
         {
             // Move to the next file that isn't finished.
             var next = -1;
-            for (var i = lastIndex + 1; i < files.Count; i++)
+            for (var i = last.Index + 1; i < files.Count; i++)
             {
                 Effective(files[i], out _, out var fin, out _);
                 if (!fin)
@@ -108,8 +78,8 @@ public static class ResumeCalculator
         }
         else
         {
-            result.FileIndex = lastIndex;
-            result.PositionTicks = Math.Max(0, lastPos);
+            result.FileIndex = last.Index;
+            result.PositionTicks = Math.Max(0, last.Pos);
         }
 
         long before = 0;
@@ -130,6 +100,23 @@ public static class ResumeCalculator
             result.BookPositionTicks = total;
             return result;
         }
+    }
+
+    // The file heard last (the later one of two heard at the same time; Index -1: none was heard).
+    // A finished file always counts as heard (Effective).
+    private static (int Index, long Pos, bool Finished, DateTime? Time) LastHeard(IReadOnlyList<FileProgressInput> files)
+    {
+        (int Index, long Pos, bool Finished, DateTime? Time) last = (-1, 0, false, null);
+        for (var i = 0; i < files.Count; i++)
+        {
+            Effective(files[i], out var pos, out var finished, out var time);
+            if (time.HasValue && (!last.Time.HasValue || time.Value >= last.Time.Value))
+            {
+                last = (i, pos, finished, time);
+            }
+        }
+
+        return last;
     }
 
     /// <summary>

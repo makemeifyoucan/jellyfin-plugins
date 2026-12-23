@@ -94,29 +94,14 @@ public sealed partial class PlaybackMonitor
                 CountListening(e, user, ref book, stoppedAt, paused: true, stopped: true);
             }
 
-            if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
-                && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(e.PlaySessionId))
+            if (StopOfPlayBefore(e, user, ref book))
             {
-                // With the play before's id not known, this may be the new play's own Stop: after a stream change no report
-                // told of, or in another file stopped as it loads, which reports no start (playbackmanager.js v12.4 lines
-                // 2768-2770, 3571). Nothing tells the two apart, so Jellyfin's copy, maybe the listener's place, is left.
-                // Known limit: if it was the play before's, its place is back where the plugin has no record of the file.
-                if (startOver.Before is not null)
-                {
-                    _books.PutBackJellyfinCopy(user, e.Item, startedOver: true);
-                }
-
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
             }
 
             var prior = _store.Get(user.Id, e.Item.Id);
 
-            // For an audiobook, Jellyfin's PlayedToCompletion means "stopped in its last MaxAudiobookResume minutes" (5 by
-            // default), not "at the end": trusted only for a stop that reports no position, or in the book's last file
-            // close to its end. Another file whose length Jellyfin measured too long (VBR) ends short of it; when the
-            // book's next file starts right after, it counts as finished then (OnPlaybackStart).
-            var finished = e.PlaybackPositionTicks is null
-                || (runtime > 0 && (ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5) || (e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id))));
+            var finished = StoppedAtEnd(e, ref book);
             if (!finished && _books.JustFinished(user.Id, e.Item.Id))
             {
                 _books.PutBackJellyfinCopy(user, e.Item);
@@ -148,6 +133,41 @@ public sealed partial class PlaybackMonitor
         }
 
         return true;
+    }
+
+    // Whether a Stop is of the play before a "Play from beginning" in this session, handled after it (_startedOver).
+    private bool StopOfPlayBefore(PlaybackStopEventArgs e, User user, ref Book? book)
+    {
+        if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
+            && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(e.PlaySessionId))
+        {
+            // With the play before's id not known, this may be the new play's own Stop: after a stream change no report
+            // told of, or in another file stopped as it loads, which reports no start (playbackmanager.js v12.4 lines
+            // 2768-2770, 3571). Nothing tells the two apart, so Jellyfin's copy, maybe the listener's place, is left.
+            // Known limit: if it was the play before's, its place is back where the plugin has no record of the file.
+            if (startOver.Before is not null)
+            {
+                _books.PutBackJellyfinCopy(user, e.Item, startedOver: true);
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    // Whether a Stop leaves its file finished.
+    private bool StoppedAtEnd(PlaybackStopEventArgs e, ref Book? book)
+    {
+        var ticks = e.PlaybackPositionTicks ?? 0;
+        var runtime = e.Item.RunTimeTicks ?? 0;
+
+        // For an audiobook, Jellyfin's PlayedToCompletion means "stopped in its last MaxAudiobookResume minutes" (5 by
+        // default), not "at the end": trusted only for a stop that reports no position, or in the book's last file
+        // close to its end. Another file whose length Jellyfin measured too long (VBR) ends short of it; when the
+        // book's next file starts right after, it counts as finished then (OnPlaybackStart).
+        return e.PlaybackPositionTicks is null
+            || (runtime > 0 && (ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5) || (e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id))));
     }
 
     // Whether a report is its stopped play's, sent before its Stop and handled after it: of the Stop's play session id

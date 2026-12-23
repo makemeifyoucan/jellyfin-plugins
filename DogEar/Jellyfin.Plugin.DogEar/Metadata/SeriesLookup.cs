@@ -91,11 +91,11 @@ public sealed class SeriesLookup
     public static Func<SeriesEntry, bool> Owns(IReadOnlyCollection<Book> books)
     {
         var asins = AsinsOf(books);
-        var numbers = books.Where(b => b.SeriesIndex is not null).Select(b => b.SeriesIndex!.Value).ToHashSet();
+        var numbers = books.Select(b => b.SeriesIndex).OfType<decimal>().ToHashSet();
         var titles = books.Select(b => TextMatch.Normalise(b.Title)).ToHashSet(StringComparer.Ordinal);
         return e => asins.Contains(e.Asin.ToUpperInvariant()) || (e.Number is { } n && numbers.Contains(n)) || titles.Contains(TextMatch.Normalise(e.Title));
     }
 
     private static HashSet<string> AsinsOf(IEnumerable<Book> books) =>
-        books.Select(b => b.Representative.GetProviderId(ProviderKeys.Audible)).Where(a => !string.IsNullOrEmpty(a)).Select(a => a!.ToUpperInvariant()).ToHashSet();
+        books.Select(b => b.Representative.GetProviderId(ProviderKeys.Audible)).OfType<string>().Where(a => a.Length > 0).Select(a => a.ToUpperInvariant()).ToHashSet();
 }
