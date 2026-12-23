@@ -29,7 +29,7 @@ public sealed class FinishingDevice
 {
     public string DeviceId { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets who is signed in on it: a stream it asks for may carry only their token (<see cref="MaintenanceRules.Passes"/>).</summary>
+    /// <summary>Gets or sets who is signed in on it: only their requests pass (<see cref="MaintenanceRules.Passes"/>).</summary>
     public Guid UserId { get; set; }
 
     /// <summary>Gets or sets the item it may finish; another item ends its pass.</summary>

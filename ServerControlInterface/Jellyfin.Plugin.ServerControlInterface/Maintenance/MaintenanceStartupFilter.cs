@@ -45,6 +45,9 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
     // rather than ask the cache whether it is empty (ConcurrentDictionary.IsEmpty takes every lock when it is).
     private volatile bool _remembers;
 
+    // As Jellyfin takes it, once, as it starts (12.4's Startup.cs:177): one saved since counts from the next start.
+    private string? _baseUrl;
+
     public MaintenanceStartupFilter(MaintenanceService maintenance, IServerConfigurationManager config, ILogger<MaintenanceStartupFilter> logger)
     {
         _maintenance = maintenance;
@@ -56,6 +59,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
     {
         return app =>
         {
+            _baseUrl = _config.GetNetworkConfiguration().BaseUrl;
             app.Use((context, rest) => !_maintenance.IsOn || Plugin.StandsAside ? Off(context, rest) : CheckAsync(context, rest)); // see the remarks on Plugin
             next(app);
         };
@@ -109,7 +113,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
     private async Task<Answer> AnswerAsync(HttpContext context)
     {
         var request = context.Request;
-        var path = MaintenanceRules.Relative((request.PathBase + request.Path).Value ?? "/", _config.GetNetworkConfiguration().BaseUrl);
+        var path = MaintenanceRules.Relative((request.PathBase + request.Path).Value ?? "/", _baseUrl);
         if (MaintenanceRules.AlwaysOpen(request.Method, path))
         {
             return Answer.Pass;
@@ -241,7 +245,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         response.StatusCode = StatusCodes.Status403Forbidden;
         response.ContentType = "text/plain; charset=utf-8";
         response.Headers.CacheControl = "no-store";
-        response.Headers[MarkHeader] = "1";
+        response.Headers[MarkHeader] = _maintenance.Mark();
         if (signedIn)
         {
             response.Headers["X-Application-Error-Code"] = "ParentalControl";

@@ -101,7 +101,7 @@ async function setUp(admin) {
 
         // The server: the viewer is refused, the way a parental schedule refuses; others aren't.
         const signInRefused = await raw('POST', '/Users/AuthenticateByName', { device: 'Fresh', body: { Username: VIEWER, Pw: VIEWER_PASSWORD } });
-        check('server: the viewer\'s sign-in is refused (403, marked)', signInRefused.status === 403 && signInRefused.headers.get('x-sci-maintenance') === '1', signInRefused.status);
+        check('server: the viewer\'s sign-in is refused (403, marked)', signInRefused.status === 403 && /^\d{18}$/.test(signInRefused.headers.get('x-sci-maintenance')), signInRefused.status);
         const adminAgain = await raw('POST', '/Users/AuthenticateByName', { device: 'Fresh admin', body: { Username: 'admin', Pw: PASSWORD } });
         check('server: an administrator still signs in', adminAgain.status === 200, adminAgain.status);
         const me = await raw('GET', '/UserViews', { device: 'Viewer TV', token: viewerToken });

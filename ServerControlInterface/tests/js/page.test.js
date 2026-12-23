@@ -657,7 +657,13 @@ run(async () => {
     }
     {
         // Cancel restart answered 404: no plan left to cancel (the card or another page cancelled it, or it ran), as wanted.
-        const { doc, shown, errors } = await open({ History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] }, { withScript: true, ajaxFails: 404 });
+        const state = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        const { doc, shown, errors } = await open(state, { withScript: true, ajaxFails: 404 });
+        doc.querySelector('#sciCancel').click();
+        await wait(20);
+        check('Cancel restart answered 404 with the plan still there (a proxy\'s): said', shown.alerts.length === 1 && /wasn't cancelled/.test(shown.alerts[0]) && shown.loading === 0, shown.alerts.join(' | '));
+        shown.alerts.length = shown.cornered = 0;
+        state.Plan = null;
         doc.querySelector('#sciCancel').click();
         await wait(20);
         check('Cancel restart answered 404 (no plan left): nothing said, the corner card follows, spinner gone', shown.alerts.length === 0 && shown.cornered === 1 &&

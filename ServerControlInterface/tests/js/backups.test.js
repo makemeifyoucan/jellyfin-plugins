@@ -51,8 +51,9 @@ const clone = x => JSON.parse(JSON.stringify(x));
 async function open(first) {
     const w = pageWindow(html, 'ServerControlBackups');
     // shown.list: what the server's list is (an Error: no answer). shown.refuse: the status the next ajax fails with (0: no
-    // answer). shown.hold: its answers wait for shown.release().
-    const shown = { list: first, loading: 0, gets: 0, calls: [], asked: [], parts: null, sent: null, refuse: null, hold: false, saved: [], freed: 0 };
+    // answer). shown.hold: its answers wait for shown.release();
+    // shown.holdList: so do the list's, for shown.releaseList(). shown.does: what the server does all the same, its answer lost.
+    const shown = { list: first, loading: 0, gets: 0, calls: [], asked: [], parts: null, sent: null, refuse: null, hold: false, saved: [], freed: 0, holdList: false, does: null };
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
     w.ApiClient = {
         getUrl: p => 'http://srv/' + p,
@@ -60,11 +61,13 @@ async function open(first) {
             const parts = /Backups\/(\w+)\/Parts$/.exec(url);
             if (parts) {
                 shown.asked.push(parts[1]);
+                if (shown.holdParts) { await new Promise(r => { shown.releaseParts = r; }); }
                 if (typeof shown.parts === 'number') { throw { status: shown.parts }; }
                 return clone(shown.parts);
             }
             if (url !== 'http://srv/ServerControlInterface/Backups') { throw new Error('asked ' + url); }
             shown.gets++;
+            if (shown.holdList) { await new Promise(r => { shown.releaseList = r; }); }
             if (shown.list instanceof Error) { throw shown.list; }
             return clone(shown.list);
         },
@@ -72,6 +75,7 @@ async function open(first) {
             shown.calls.push(o.type + ' ' + o.url.replace('http://srv/ServerControlInterface/', '') + (o.dataType ? ' ' + o.dataType : ''));
             shown.sent = o.data || null;
             if (shown.hold) { await new Promise(r => { shown.release = r; }); }
+            if (shown.does) { shown.does(); shown.does = null; }
             if (shown.refuse !== null) { throw shown.refuse ? { status: shown.refuse } : new TypeError('Failed to fetch'); }
             return o.type === 'POST' ? clone(shown.list) : { status: 200, blob: async () => new w.Blob(['PK']) };
         }
@@ -217,7 +221,7 @@ run(async () => {
             boxes().length === 7 && boxes().every(b => !b.checked) && doc.activeElement === boxes()[0] && shown.calls.length === 0, form().textContent);
         const lines = [...form().querySelectorAll('.checkboxContainer')].map(c => c.querySelector('label').textContent + ': ' + c.querySelector('.fieldDescription').textContent);
         check('each part: changed since or the same as now, the network\'s warning, a plugin\'s two versions', lines.join('\n') === [
-            'General: Changed since', 'Networking: Same as now · the server\'s address or port may change', 'Transcoding: Same as now · the folders in use now stay, not this copy\'s (/old <i>)', 'Library <u>Films: Changed since', 'DogEar: Changed since · from version 0.10.0.0; 0.11.0.0 is installed now', 'Trakt: Same as now', 'Scheduled tasks: Changed since · what this copy doesn\'t have of it stays as it is now'].join('\n') && !form().querySelector('u'), lines.join('\n'));
+            'General: Changed since', 'Networking: Same as now · the server\'s address or port may change', 'Transcoding: Same as now · the paths in use now stay, not this copy\'s (/old <i>)', 'Library <u>Films: Changed since', 'DogEar: Changed since · from version 0.10.0.0; 0.11.0.0 is installed now', 'Trakt: Same as now', 'Scheduled tasks: Changed since · what this copy doesn\'t have of it stays as it is now'].join('\n') && !form().querySelector('u'), lines.join('\n'));
         check('what can\'t be put back, and why', [...form().querySelectorAll('.secondaryText')].map(p => p.textContent).join('\n') === [
             'Can\'t be put back: Database engine (has to match the server\'s database)', 'Can\'t be put back: Library Old, Gone <i> (not on this server now)'].join('\n'), form().textContent);
         form().querySelector('[type="submit"]').click();
@@ -263,7 +267,7 @@ run(async () => {
         await until(() => waiting.classList.contains('hide'));
         await wait(5);
         check('Cancel: gone, and said', shown.calls.join() === 'DELETE Backups/PutBack/r1?done=false,DELETE Backups/PutBack/r1?done=false' && /^Cancelled/.test(text('sciResult')), shown.calls.join());
-        for (const [status, words] of [[409, /waits to be put back already/], [404, /gone, or damaged/], [400, /changed meanwhile/], [500, /Try again/], [0, /Try again/]]) {
+        for (const [status, words] of [[409, /waits to be put back already/], [404, /gone, or damaged/], [400, /changed meanwhile/], [500, /Try again/], [0, /No answer/]]) {
             button('putback', 'f').click();
             await until(form);
             boxes()[0].click();
@@ -281,11 +285,199 @@ run(async () => {
             check('Put back… of a copy the server can\'t read (' + status + '): said, no form', !form() && doc.querySelector('#sciResult').className === 'sciError');
             await wait(5);
         }
-        shown.parts = Object.assign({}, PARTS, { ServerVersionNow: '12.5.0', Parts: [{ Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: 'version' }, { Name: 'Branding', Files: ['config/branding.xml'], Same: false, Blocked: 'version' }] });
+        shown.parts = Object.assign({}, PARTS, { ServerVersionNow: '12.5.0', Parts: [{ Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: 'version' }, { Name: 'Branding', Files: ['config/branding.xml'], Same: false, Blocked: 'version' }, { Name: 'Trakt', Files: ['plugins/configurations/Trakt.xml'], Same: false, Blocked: 'unread' }] });
         button('putback', 'f').click();
         await until(form);
-        check('a copy of which nothing can be put back: said, why, no button to', /^Nothing in the copy made .* can be put back\./.test(form().textContent) && /General, Branding \(this copy is from Jellyfin 12\.4\.0, and 12\.5\.0 runs now\)/.test(form().textContent) && !form().querySelector('[type="submit"]') && doc.activeElement.textContent === 'Close', form().textContent);
+        check('a copy of which nothing can be put back: said, why, no button to', /^Nothing in the copy made .* can be put back\./.test(form().textContent) && /General, Branding \(this copy is from Jellyfin 12\.4\.0, and 12\.5\.0 runs now\)/.test(form().textContent) && /Trakt \(a control character in it keeps Jellyfin from reading it/.test(form().textContent) && !form().querySelector('[type="submit"]') && doc.activeElement.textContent === 'Close', form().textContent);
         check('Put back: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // One copy's Put back… answered late, once another form was opened, or asked for: it doesn't take its place.
+        const { doc, shown, button, errors, close } = await open(some);
+        const form = () => doc.querySelector('[data-putbackform]');
+        const at = f => f ? f.closest('tr').previousElementSibling.querySelector('[data-putback]').getAttribute('data-putback') : 'none';
+        shown.parts = PARTS;
+        shown.holdParts = true;
+        button('putback', 'e').click();
+        await wait(5);
+        const late = shown.releaseParts;
+        shown.holdParts = false;
+        button('putback', 'f').click();
+        await until(form);
+        const box = form().querySelector('input');
+        box.click();
+        late();
+        await wait(10);
+        check('Put back… answered after another copy\'s form opened: that one stays, with its ticks', at(form()) === 'f' && form().querySelector('input').checked && !button('putback', 'e').disabled, at(form()));
+        form().querySelector('[data-keep]').click();
+        shown.holdParts = true;
+        button('putback', 'e').click();
+        await wait(5);
+        const first = shown.releaseParts;
+        button('putback', 'f').click();
+        await wait(5);
+        shown.releaseParts();
+        await until(form);
+        first();
+        await wait(10);
+        const second = at(form());
+        form().querySelector('[data-keep]').click();
+        button('putback', 'e').click();
+        await wait(5);
+        const failing = shown.releaseParts;
+        shown.holdParts = false;
+        button('putback', 'f').click();
+        await until(form);
+        shown.parts = 500;
+        failing();
+        await wait(10);
+        check('Put back… that fails after a later one opened its form: nothing said', at(form()) === 'f' && !/Couldn't read/.test(doc.querySelector('#sciResult').textContent), doc.querySelector('#sciResult').textContent);
+        shown.parts = PARTS;
+        shown.holdParts = true;
+        button('putback', 'e').click();
+        await wait(5);
+        form().querySelector('[data-keep]').click();
+        shown.releaseParts();
+        await wait(10);
+        check('Put back… answered after another copy\'s form was closed: its form opens', at(form()) === 'e', at(form()));
+        shown.holdParts = false;
+        form().querySelector('input').click();
+        shown.hold = true;
+        form().querySelector('[type="submit"]').click();
+        await wait(5);
+        shown.holdParts = true;
+        button('putback', 'f').click(); // its form sent, and not answered yet
+        await wait(5);
+        shown.list = Object.assign({}, some, { PutBack: request() });
+        shown.release();
+        await wait(10);
+        shown.releaseParts();
+        await wait(10);
+        check('Put back… answered once something waits to be put back: no form, and what was said stays', !form() && /put back when Jellyfin restarts/.test(doc.querySelector('#sciResult').textContent), at(form()) + ' ' + doc.querySelector('#sciResult').textContent);
+        shown.hold = false;
+        shown.list = clone(some);
+        await wait(5);
+        button('putback', 'e').click();
+        await wait(5);
+        button('delete', 'f').click();
+        shown.releaseParts();
+        await wait(10);
+        check('Put back… answered after a later one, or a Delete… form: they stay', second === 'f' && !form() && at(doc.querySelector('[data-deleteform]')) === 'f' && errors.length === 0, second + ' ' + at(doc.querySelector('[data-deleteform]')) + errors.join());
+        close();
+    }
+    {
+        // No answer (the connection dropped, a proxy's 502 or 504), the server having done it all the same: said as it is,
+        // beside the list as the server has it now, never as refused.
+        for (const status of [0, 504]) {
+            const { doc, shown, button, text, errors, close } = await open(some);
+            const result = () => text('sciResult');
+            shown.refuse = status;
+            shown.does = () => { shown.list = without(some, 'e'); };
+            button('delete', 'e').click();
+            doc.querySelector('[data-deleteform] [type="submit"]').click();
+            await until(() => !button('delete', 'e'));
+            await wait(5);
+            check('Delete, its answer lost (' + status + '): not told as refused, and the list read again', /No answer from the server/.test(result()) && !/wasn't/.test(result()) && !button('delete', 'e'), result());
+            shown.parts = PARTS;
+            button('putback', 'f').click();
+            await until(() => doc.querySelector('[data-putbackform]'));
+            doc.querySelector('[data-putbackform] input').click();
+            shown.does = () => { shown.list = Object.assign({}, some, { PutBack: request() }); };
+            doc.querySelector('[data-putbackform] [type="submit"]').click();
+            await until(() => text('sciWaitingText'));
+            await wait(5);
+            check('Put back, its answer lost (' + status + '): not told as refused, beside what waits', /No answer from the server/.test(result()) && !/wasn't/.test(result()) && /^Waiting for a restart/.test(text('sciWaitingText')), result());
+            shown.does = () => { shown.list = some; };
+            doc.querySelector('#sciForget').click();
+            await until(() => doc.querySelector('#sciWaiting').classList.contains('hide'));
+            await wait(5);
+            check('Cancel, its answer lost (' + status + '): what waited goes, and it isn\'t told as refused', /No answer from the server/.test(result()) && !/didn't take/.test(result()) && doc.querySelector('#sciWaiting').classList.contains('hide'), result());
+            check('no answer (' + status + '): no errors', errors.length === 0, errors.join(' | '));
+            close();
+        }
+    }
+    {
+        // The connection gone for a while: neither the change nor the list after it answered. What is drawn stays (what
+        // waits, with its Cancel; the copies; a form open on another), and is said to be old, beside what was said.
+        const { doc, shown, button, text, rows, errors, close } = await open(Object.assign({}, some, { PutBack: request() }));
+        const old = () => /may or may not/.test(text('sciResult')) && /open this page again/.test(text('sciResult')) && doc.querySelector('#sciResult').className === 'sciError';
+        shown.refuse = 0;
+        const list = shown.list;
+        shown.list = new Error('down');
+        doc.querySelector('#sciForget').click();
+        await until(old);
+        check('no answer to Cancel, nor to the list: what waits stays, with Cancel, said to be old', old() && /^Waiting for a restart/.test(text('sciWaitingText')) && !doc.querySelector('#sciWaiting').classList.contains('hide') && rows().length === 7, text('sciResult'));
+        button('delete', 'e').click();
+        doc.querySelector('#sciMake').click();
+        await until(() => /new copy/.test(text('sciResult')) && old());
+        check('no answer to Back up now, nor to the list: the copies stay, and the form open', old() && rows().length === 8 && !!doc.querySelector('[data-deleteform]'), text('sciResult'));
+        doc.querySelector('[data-deleteform] [type="submit"]').click();
+        await until(() => /be gone/.test(text('sciResult')) && old());
+        check('no answer to Delete, nor to the list: the copies stay', old() && rows().length === 7, text('sciResult'));
+        shown.refuse = null;
+        shown.list = list;
+        doc.querySelector('#sciForget').click();
+        await until(() => /^Cancelled/.test(text('sciResult')));
+        await wait(5);
+        check('answering again: said plainly', !/open this page again/.test(text('sciResult')) && errors.length === 0, text('sciResult') + errors.join(' | '));
+        close();
+    }
+    {
+        // Back up now pressed before the list has come, then refused: the list all the same.
+        const { w, doc, shown, rows, text, errors, close } = await open({ Folder: FOLDER, Copies: [] });
+        shown.list = some;
+        shown.holdList = true;
+        doc.querySelector('#SciBackupsPage').dispatchEvent(new w.Event('pageshow'));
+        await wait(5);
+        shown.refuse = 500;
+        shown.holdList = false;
+        doc.querySelector('#sciMake').click();
+        shown.releaseList();
+        await until(() => rows().length === 7);
+        await wait(5);
+        check('Back up now refused before the list had come: the list, and what was said stays', rows().length === 7 && /weren't copied/.test(text('sciResult')) && errors.length === 0, rows().length + ' ' + text('sciResult') + errors.join());
+        close();
+    }
+    {
+        // One form's answer leaves another opened since: its ticks, its buttons and the focus in it.
+        const { doc, shown, button, text, errors, close } = await open(some);
+        const form = () => doc.querySelector('[data-putbackform]');
+        shown.parts = PARTS;
+        shown.list = without(some, 'e');
+        for (const [refuse, first, words] of [[null, 'e', /^Deleted/], [500, 'd', /wasn't deleted/]]) {
+            shown.hold = true;
+            shown.refuse = refuse;
+            button('delete', first).click();
+            doc.querySelector('[data-deleteform] [type="submit"]').click();
+            await wait(5);
+            button('putback', 'f').click();
+            await until(form);
+            const box = form().querySelector('input');
+            box.click();
+            box.focus();
+            shown.holdList = true; // the list's own answer later: the form is usable until then
+            shown.release();
+            await wait(10);
+            const still = !!form() && doc.activeElement === form().querySelector('input') && form().querySelector('input').checked;
+            shown.holdList = shown.hold = false;
+            shown.releaseList();
+            await wait(10);
+            check('a copy\'s answer (' + (refuse || 'deleted') + ') leaves the form opened since on another as it is', still && !!form() && form().querySelector('input').checked && words.test(text('sciResult')), still + ' ' + text('sciResult'));
+            if (form()) { form().querySelector('[data-keep]').click(); }
+        }
+        // Refused, its own form goes at once, not when the list comes.
+        shown.refuse = 500;
+        button('putback', 'f').click();
+        await until(form);
+        form().querySelector('input').click();
+        shown.holdList = true;
+        form().querySelector('[type="submit"]').click();
+        await until(() => /Try again/.test(text('sciResult')));
+        check('Put back refused: its form goes at once', !form());
+        shown.releaseList();
+        await wait(5);
+        check('forms and late answers: no errors', errors.length === 0, errors.join(' | '));
         close();
     }
     {

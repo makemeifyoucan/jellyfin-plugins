@@ -79,7 +79,7 @@
     var base = at > 0 ? src.slice(0, at) : location.origin + '/';
     var STORE = 'sci-restart';
     var PREFS = 'sci-prefs';
-    var MAINT_RETURN = 'sci-maintenance-return';
+    var MAINT_RETURN = 'sci-maintenance-return'; // '<the refusal's mark> <the page's address>'
     var MARK = 'X-Sci-Maintenance';
     var HEALTH = 'ServerControlHealth'; // the Server health page's name
     var HEALTH_PAGE = '#/configurationpage?name=' + HEALTH;
@@ -96,7 +96,8 @@
 
     var admin = null; // true, false, or null: not known yet
     var adminFor = null; // the user it was found for
-    var knownBoot = null;
+    var knownBoot = null; // the start this page was last told of
+    var bootNow = null; // the start the server runs, as last heard
     var status = null; // the latest /Status
     var statusAt = 0; // when it was last asked for, answered or not (the alerts' look every few minutes)
     var statusAsked = 0; // loadStatus's latest request: only its answer is kept
@@ -184,12 +185,13 @@
         }
     }
 
-    // A read. Given up after a while: a connection nothing answers on (a server gone without closing it, a network that
-    // drops everything) fails only after minutes, or never, and what waits for it (the card, the maintenance screen)
-    // would stand still.
+    // Given up after a while, its body too: a connection nothing answers on (a server gone without closing it, a network
+    // that drops everything) fails only after minutes, or never, and what waits for it (the card, the maintenance screen,
+    // the dialog) would stand still. A read is stopped then; a change isn't, as it may be made all the same, and is told
+    // as one without an answer (sendFailed).
     function ask(path, init) {
         return new Promise(function (resolve, reject) {
-            var stop = window.AbortController ? new AbortController() : null;
+            var stop = window.AbortController && (init.method || 'GET') === 'GET' ? new AbortController() : null;
             var late = setTimeout(function () {
                 reject(new Error('no answer'));
                 if (stop) {
@@ -197,7 +199,14 @@
                 }
             }, T.answerIn);
             init.signal = stop ? stop.signal : undefined;
-            nativeFetch(base + path, init).then(resolve, reject).then(function () {
+            nativeFetch(base + path, init).then(function (r) {
+                var body = r.json();
+                var whole = function () {
+                    r.json = function () { return body; };
+                    resolve(r);
+                };
+                return body.then(whole, whole); // no JSON in it (a proxy's page, a 204): whoever reads it hears so
+            }).then(null, reject).then(function () {
                 clearTimeout(late);
             });
         });
@@ -218,14 +227,12 @@
         if (options.body !== undefined) {
             headers['Content-Type'] = 'application/json';
         }
-        var init = {
+        return ask(path, {
             method: options.method || 'GET',
             headers: headers,
             cache: 'no-store',
             body: options.body === undefined ? undefined : JSON.stringify(options.body)
-        };
-        // A change is waited for: given up on, it might be made all the same.
-        return init.method === 'GET' ? ask(path, init) : nativeFetch(base + path, init);
+        });
     }
 
     function json(response) {
@@ -259,13 +266,21 @@
 
     // This server (the script's), not another that jellyfin-web is connected to (multiserver); ws: read as http:. In any
     // case, as Jellyfin takes its base URL. Also at the address jellyfin-web found it under: its local one, say, on a page
-    // opened at its public one (12.4's src/lib/jellyfin-apiclient/connectionManager.js:481-489).
+    // opened at its public one (12.4's src/lib/jellyfin-apiclient/connectionManager.js:481-489). Another server's address may
+    // begin with this one's (http://host/ and http://host/b/): what is under it is that one's. By the address, not by who
+    // is signed in: this server's connection opens while the client is still the one left (connectionManager.js:612).
     function ours(url) {
         var whole = function (address) { // one way of writing it: http://srv:80 is http://srv
             return new URL(address, location.href).href.replace(/^ws/, 'http').toLowerCase();
         };
-        return whole(url).indexOf(whole(base)) === 0 ||
-            (!!OPT.server && signedInServer() === OPT.server && whole(url).indexOf(whole(client().serverAddress().replace(/\/*$/, '/'))) === 0);
+        var asked = whole(url);
+        var here = whole(base);
+        var other = elsewhere();
+        var theirs = OPT.server && signedInServer() ? whole(client().serverAddress().replace(/\/*$/, '/')) : ''; // the client's server
+        if (theirs && asked.indexOf(theirs) === 0 && (!other || theirs.length > here.length)) {
+            return !other;
+        }
+        return asked.indexOf(here) === 0;
     }
 
     // The id of the server jellyfin-web's client is for, or '' while it has none.
@@ -298,10 +313,21 @@
         return !!(mon && ACTIVE[mon.phase]);
     }
 
-    // While no restart is followed: an old one (a restart slept through) would take the next, still stopping, for back.
+    // The start the server runs. Another than the one known is a restart this page missed (the computer asleep), told now.
+    // Not over a dialog opened since (the card's end closes it and reloads the page): by the first look after it closes.
     function sawBoot(id) {
-        if (id && !following()) {
-            knownBoot = id;
+        if (!id || following()) {
+            return;
+        }
+        bootNow = id;
+        if (knownBoot && id !== knownBoot) {
+            if (dialog && (!dialog.status || dialog.status.BootId === id)) {
+                return;
+            }
+            follow('lost', knownBoot);
+        }
+        if (!following()) {
+            knownBoot = id; // with the card off, say
         }
     }
 
@@ -351,6 +377,12 @@
         var bar = document.querySelector('.nowPlayingBar');
         el.classList.toggle('sciAbovePlayer', !!(bar && !bar.classList.contains('hide') && bar.offsetParent !== null));
         return el;
+    }
+
+    // No control has the focus: the one that had it is gone, or was disabled.
+    function focusLost() {
+        var a = document.activeElement;
+        return !a || a === document.body;
     }
 
     // The card is a live region: rewritten only when what it says changes (a screen reader reads each).
@@ -677,7 +709,9 @@
             return;
         }
         look().then(function (answer) {
-            if (answer === 'offline' || answer === 'starting') {
+            // Up without the plugin that was there, or a start not ready yet: another start too (as sawBoot finds one).
+            if (answer === 'offline' || answer === 'starting'
+                || (answer && (answer.without ? knownBoot : answer.ready === false && answer.bootId !== knownBoot))) {
                 follow('lost');
             } else if (answer) {
                 sawBoot(answer.bootId);
@@ -689,7 +723,8 @@
 
     // -------------------------------- its stages
 
-    function follow(kind) {
+    // from: the start it began from, when that isn't the one running now (sawBoot's: over already).
+    function follow(kind, from) {
         // A restart or shutdown under way: a held request has nothing left to decide, with the card or without. Not a
         // dropped connection, which may be no restart (a moment without Wi-Fi): the dialog and the request it holds stay.
         if (kind !== 'lost') {
@@ -714,7 +749,7 @@
         mon = {
             kind: kind,
             startedAt: Date.now(),
-            oldBoot: knownBoot,
+            oldBoot: from || bootNow,
             phase: kind === 'lost' ? 'offline' : 'stopping',
             wentDown: kind === 'lost',
             typical: typical || null,
@@ -782,7 +817,7 @@
             if (answer && typeof answer === 'object') {
                 answered(answer);
             } else {
-                mon.wentDown = true;
+                mon.wentDown = mon.seenDown = true;
                 mon.phase = answer || 'offline';
             }
             save();
@@ -805,17 +840,13 @@
             if (mon.kind === 'lost') {
                 // The connection dropped, the server didn't.
                 mon.phase = 'reconnected';
-                sawBoot(ping.bootId);
                 setTimeout(dismissIf(mon), 3000);
+                sawBoot(ping.bootId); // may tell a restart missed before, on a card of its own
             } else {
                 // A restart or shutdown not under way yet: a look that failed meanwhile was the connection's.
                 mon.wentDown = false;
                 mon.phase = 'stopping';
-                if (Date.now() - mon.startedAt > T.noRestartAfter) {
-                    // A hidden card shows again (as for back) to say so: its Done ends the restart followed.
-                    mon.phase = 'norestart';
-                    cardHidden = false;
-                }
+                giveUp();
             }
             return;
         }
@@ -834,9 +865,19 @@
             // No ids to compare (its first start unknown) and never seen down: still stopping. Not when the server is up
             // without the plugin: the start followed had it (its id is known), so this is another one, seen down or not (the
             // computer asleep meanwhile).
+            giveUp();
             return;
         }
         back(ping);
+    }
+
+    // Asked for long enough ago: it isn't coming, or, with no start to compare, may have been and gone between two looks.
+    function giveUp() {
+        if (Date.now() - mon.startedAt > T.noRestartAfter) {
+            // A hidden card shows again (as for back) to say so: its Done ends the restart followed.
+            mon.phase = 'norestart';
+            cardHidden = false;
+        }
     }
 
     function dismissIf(which) {
@@ -876,10 +917,11 @@
     function back(ping) {
         mon.phase = 'back';
         mon.backAt = Date.now();
-        mon.seconds = (mon.backAt - mon.startedAt) / 1000;
+        // Not of a restart noticed only once it was over.
+        mon.seconds = mon.kind === 'lost' && !mon.seenDown ? null : (mon.backAt - mon.startedAt) / 1000;
         mon.newBoot = ping.bootId || null;
         mon.without = !!ping.without;
-        knownBoot = ping.bootId || knownBoot;
+        knownBoot = bootNow = ping.bootId || null; // none without this plugin: the next start isn't told from this one
         cardHidden = false; // a hidden card shows again: the reload's countdown, with Stay, or the report
         if (mon.kind === 'lost') {
             // A dropped connection that was a restart after all: the dialog follow() left goes, as for one announced.
@@ -913,7 +955,9 @@
     function readReport(which) {
         return (which.without ? Promise.reject(new Error('no plugin')) : whenSignedIn().then(loadStatus)).then(function (s) {
             var latest = s.History && s.History[0];
-            if (latest && latest.Kind !== 'first') {
+            // The newest entry, once it is this start's: noted only when the server has read its plugin list
+            // (RestartService.NoteStart), after it says it is ready.
+            if (latest && latest.Kind !== 'first' && latest.ReadyUtc === s.ReadyUtc) {
                 var before = Date.parse(latest.ReadyUtc) <= which.startedAt - 60000;
                 if (before ? which.kind === 'lost' : latest.Seconds > 15 * 60) {
                     // When, not how long. It restarted before this page lost it (a computer asleep meanwhile); or its stop
@@ -1040,8 +1084,9 @@
     // Any request this server refuses for maintenance: 403, marked.
     REQUEST_HANDLERS.push({
         answered: function (request, status, header) {
-            if (status === 403 && header(MARK) && ours(request.url)) {
-                refused();
+            var mark = status === 403 && header(MARK);
+            if (mark && ours(request.url)) {
+                refused(mark);
             }
         }
     });
@@ -1050,14 +1095,18 @@
     // currently restricted"); the screen covers it, and the page it was on is kept to return to. Not for administrators,
     // nor, on the sign-in page after Sign in as an administrator, for the requests of the same sign-in still on their
     // way. Off that page (gone back, still signed in) the screen shows again. A browser never signed in has no token
-    // (undefined): the same as signed out.
-    function refused() {
-        if (maint || admin === true || (maintWaived && maintWaived.token === (token() || null) && onSignInPage())) {
+    // (undefined): the same as signed out. Nor on another server's page (multiserver), which a song of this one's can still
+    // report from.
+    // The page is kept with the refusal's mark, which is the maintenance's own: loaded again during it, the page to return
+    // to stays, and one kept in an earlier maintenance (over while the browser had the tab put away, say) gives way to
+    // this one. The sign-in page, where jellyfin-web goes under the screen, is never kept: any page before it is better.
+    function refused(mark) {
+        if (maint || admin === true || elsewhere() || (maintWaived && maintWaived.token === (token() || null) && onSignInPage())) {
             return;
         }
         try {
-            if (!sessionStorage.getItem(MAINT_RETURN) && !onSignInPage()) {
-                sessionStorage.setItem(MAINT_RETURN, location.href);
+            if (!onSignInPage() && (sessionStorage.getItem(MAINT_RETURN) || '').split(' ')[0] !== mark) {
+                sessionStorage.setItem(MAINT_RETURN, mark + ' ' + location.href);
             }
         } catch (e) { /* private mode: reloads where it is */ }
         showMaintenance();
@@ -1195,7 +1244,7 @@
     function endMaintenance() {
         var back = null;
         try {
-            back = sessionStorage.getItem(MAINT_RETURN);
+            back = (sessionStorage.getItem(MAINT_RETURN) || '').replace(/^\S* /, ''); // without its mark
             sessionStorage.removeItem(MAINT_RETURN);
         } catch (e) { /* none */ }
         closeMaintenance();
@@ -1309,7 +1358,7 @@
             case 'reconnected':
                 return 'Connected again';
             case 'norestart':
-                return 'Jellyfin didn\'t ' + (shutdown ? 'shut down' : 'restart');
+                return mon.oldBoot ? 'Jellyfin didn\'t ' + (shutdown ? 'shut down' : 'restart') : 'Jellyfin is answering';
             default:
                 return '';
         }
@@ -1342,7 +1391,9 @@
             return html;
         }
         if (mon.phase === 'norestart') {
-            return '<p>The server answered all along as the same start, so the ' + mon.kind + ' didn\'t happen. Try again, or check the server\'s log.</p>';
+            return '<p>' + (mon.oldBoot
+                ? 'The server answered all along as the same start, so the ' + mon.kind + ' didn\'t happen. Try again, or check the server\'s log.'
+                : 'This page can\'t tell whether it restarted: it had no answer from the server before the ' + mon.kind + ' was asked for. Reload the page to go on with the server as it is now.') + '</p>';
         }
         if (mon.phase === 'reconnected') {
             return '<p class="sciMuted">The server didn\'t restart.</p>';
@@ -1465,8 +1516,7 @@
     // focus has moved on (while the server answered).
     function keepFocus(b) {
         var card = document.getElementById('sciCard');
-        var a = document.activeElement;
-        if (!card || card.contains(b) || (a && a !== document.body)) {
+        if (!card || card.contains(b) || !focusLost()) {
             return;
         }
         var next = card.querySelector('[data-sci="alertsSeen"]') || card.querySelector('[data-sci="done"]');
@@ -1477,18 +1527,45 @@
         next.focus();
     }
 
+    // A button disabled while the server answers loses the focus it had: back to it, unless something else has it since.
+    function giveFocus(b, had) {
+        if (had && focusLost()) {
+            b.focus();
+        }
+    }
+
+    // Cancels the planned restart. Fails when it may still come. A 404 is the plugin's (no plan left to cancel) or a proxy's:
+    // the plan itself says which, or the plugin being gone, and its plans with it.
+    function cancelPlan() {
+        return api('ServerControlInterface/Restart', { method: 'DELETE' }).then(function (r) {
+            return r.ok ? null : r.status !== 404 ? { Plan: true } : loadStatus().catch(function () {
+                return look().then(function (answer) {
+                    return { Plan: !(answer && answer.without) };
+                });
+            });
+        }).then(function (now) {
+            if (now && now.Plan) {
+                throw new Error();
+            }
+        });
+    }
+
     function onCardClick(e) {
         var b = closest(e.target, '[data-sci]');
         if (!b) {
             return;
         }
         var what = b.getAttribute('data-sci');
+        var focused = document.activeElement === b;
         // The button says so, and the server is asked: it may have done it with only its answer lost, and the card then goes.
         var failed = function (words) {
             return function () {
                 b.disabled = false;
                 b.textContent = words;
-                loadStatus().catch(function () { /* the next look */ });
+                giveFocus(b, focused);
+                loadStatus().catch(function () { /* the next look */ }).then(function () {
+                    keepFocus(b);
+                });
             };
         };
         if (what === 'reload') {
@@ -1509,10 +1586,7 @@
             }
         } else if (what === 'cancelPlan') {
             b.disabled = true;
-            api('ServerControlInterface/Restart', { method: 'DELETE' }).then(function (r) {
-                if (!r.ok && r.status !== 404) { // 404: no plan left to cancel
-                    throw new Error();
-                }
+            cancelPlan().then(function () {
                 // A look sent before this answer may have been read before the cancel (the server takes requests in
                 // any order): one sent now is the latest, so none of those is kept, and it shows what came since
                 // (another administrator's plan, say), as for a plan made from the dialog.
@@ -1673,7 +1747,7 @@
     // Each choice, its words, and what it does where that never changes (updateDialog writes the others).
     var MODES = [
         ['now', 'Now', ''],
-        ['idle', 'When nobody is watching', 'Waits until nothing is playing and no task is running, then restarts. The server keeps it: this page can close.'],
+        ['idle', 'When nobody is watching', 'Waits until nothing is playing or recording and no task is running, then restarts. The server keeps it: this page can close.'],
         ['countdown', 'In a few minutes, warning viewers', 'Shows the countdown on every screen now, and again a minute before.'],
         ['at', 'At a set time', '']
     ];
@@ -1838,9 +1912,12 @@
     // What is happening on the server, once it answers, and the choice that suits it if none is made yet.
     function fillDialog(d) {
         var look = loadStatus();
-        d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
+        var mine = d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
+        var stale = function () {
+            return dialog !== d || mine !== d.asked; // closed, or asked again since
+        };
         look.then(function (s) {
-            if (dialog !== d) {
+            if (stale()) {
                 return;
             }
             d.status = s; // a later look may have failed, leaving the shared one older
@@ -1853,7 +1930,7 @@
             if (!d.typed) {
                 d.part.minutes.value = s.CountdownMinutes || 5;
             }
-            if (!d.part.message.value) {
+            if (!d.wrote) {
                 d.part.message.value = s.ViewerMessage || '';
             }
             // Nobody watching: now is the sensible default. Someone watching: a warning first.
@@ -1862,7 +1939,7 @@
             }
             updateDialog(d);
         }, function (e) {
-            if (dialog !== d) {
+            if (stale()) {
                 return;
             }
             d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
@@ -1984,11 +2061,11 @@
         } else if (e.key === 'Tab') {
             var f = [].slice.call(d.root.querySelectorAll('button,input,textarea,[role=radio][tabindex="0"]')).filter(function (x) { return !x.disabled && x.offsetParent !== null; });
             if (f.length) {
-                var i = f.indexOf(document.activeElement);
+                var i = f.indexOf(document.activeElement); // -1: lost, on a button disabled while the server answers
                 if (e.shiftKey && i <= 0) {
                     e.preventDefault();
                     f[f.length - 1].focus();
-                } else if (!e.shiftKey && i === f.length - 1) {
+                } else if (!e.shiftKey && (i < 0 || i === f.length - 1)) {
                     e.preventDefault();
                     f[0].focus();
                 }
@@ -1997,7 +2074,7 @@
     }
 
     // While the dialog's own request is on its way, it can't be closed: the server makes the plan either way, so its
-    // answer is shown (or its failure, which makes it closable again). Beside it, only a click that began there closes
+    // answer is shown (or its failure, or that none came: closable again). Beside it, only a click that began there closes
     // it (not a drag out of it, selecting text).
     function onDialogClick(d, e) {
         if (e.target === d.root) {
@@ -2052,6 +2129,8 @@
             d.typed = true; // kept when the settings' minutes arrive
         } else if (e.target === d.part.time) {
             d.mode = 'at';
+        } else if (e.target === d.part.message) {
+            d.wrote = true; // as it was left, empty too
         }
         updateDialog(d);
     }
@@ -2070,6 +2149,7 @@
         }
         var at = d.at; // before updateDialog, which moves a time just passed to tomorrow
         keepNotifyChoice(d);
+        d.focused = d.part.go === document.activeElement;
         d.busy = true;
         updateDialog(d);
         if (d.held && (shutdown || d.mode === 'now')) {
@@ -2087,7 +2167,10 @@
             }, sendFailed(d, 'Shut down'));
             return;
         }
-        var body = { Mode: d.mode, Message: d.part.message.value };
+        var body = { Mode: d.mode };
+        if (d.wrote || d.status) {
+            body.Message = d.part.message.value; // else the settings' message isn't in the box yet: the server puts it
+        }
         if (d.mode === 'countdown') {
             body.Minutes = dialogMinutes(d);
         } else if (d.mode === 'at') {
@@ -2116,18 +2199,27 @@
 
     // The endpoint's refusal, in the dialog; verb: what Jellyfin's own button does instead.
     function sendFailed(d, verb) {
+        // No answer, or a proxy's that had none (a 404, 502, 504, Cloudflare's 520 and on): the server may have taken it all
+        // the same. What it says now is asked for, and shown above (a restart scheduled after all, say).
+        var noAnswer = function () {
+            dialogFail(d, 'No answer came back, so the server may or may not have taken it. See above what it says now.');
+            if (dialog === d) {
+                fillDialog(d);
+            }
+        };
         return function (e) {
             var code = e && e.status;
             if (code === 404) {
-                OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
-                dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.');
+                look().then(function (answer) {
+                    if (!(answer && answer.without)) {
+                        noAnswer();
+                        return;
+                    }
+                    OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
+                    dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.');
+                });
             } else if (!code || code > 500) {
-                // No answer, or a proxy's that had none (502, 504, Cloudflare's 520 and on): the server may have taken it all the same. What it says now is
-                // asked for, and shown above (a restart scheduled after all, say).
-                dialogFail(d, 'No answer came back, so the server may or may not have taken it. See above what it says now.');
-                if (dialog === d) {
-                    fillDialog(d);
-                }
+                noAnswer();
             } else {
                 dialogFail(d, 'The server didn\'t accept it (HTTP ' + code + '). Nothing was changed.');
             }
@@ -2154,6 +2246,7 @@
         el.textContent = message;
         el.hidden = false;
         updateDialog(d);
+        giveFocus(d.part.go, d.focused);
     }
 
     // ---------------------------------------------------------------- the sidebar
@@ -2193,9 +2286,12 @@
         var home = pages.length === MENU_PAGES && linksIn('server').filter(function (a) { return a.getAttribute('href') === '#/dashboard'; })[0];
         var row = home && closest(home, 'li');
         var menu = document.getElementById('sciMenu');
-        if (!row) { // not drawn yet, laid out another way, or this plugin just uninstalled
+        if (!row) { // not drawn yet, laid out another way, updated to more pages, or this plugin just uninstalled
             if (menu) {
                 menu.remove();
+            }
+            if (pages.length >= MENU_PAGES) { // fewer: what an uninstall left over, which stays hidden
+                listed.forEach(function (a) { a.style.display = ''; });
             }
             return;
         }
@@ -2276,9 +2372,12 @@
         if (user && user === adminFor && admin !== null) {
             return Promise.resolve(admin);
         }
+        var asked = token();
         return Promise.resolve(c.getCurrentUser()).then(function (u) {
-            adminFor = user;
-            admin = !!(u && u.Policy && u.Policy.IsAdministrator);
+            if (token() === asked) { // else an earlier sign-in's
+                adminFor = user;
+                admin = !!(u && u.Policy && u.Policy.IsAdministrator);
+            }
             return admin;
         }, function () {
             return admin;

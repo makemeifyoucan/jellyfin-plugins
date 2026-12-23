@@ -24,6 +24,9 @@ public static class SessionMessages
     /// </summary>
     public static bool CanReach(SessionInfo session) => Ask(() => session.SessionControllers.Any(c => c.IsSessionActive));
 
+    /// <summary>Whether a session takes commands (Stop, Pause).</summary>
+    public static bool TakesCommands(SessionInfo session) => Ask(() => session.SupportsRemoteControl);
+
     private static bool IsActive(SessionInfo session) => Ask(() => session.IsActive);
 
     // False for a session whose connection is being disposed of (Active).

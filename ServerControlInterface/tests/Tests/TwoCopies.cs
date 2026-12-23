@@ -20,6 +20,7 @@ using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Plugins;
@@ -495,6 +496,7 @@ static class TwoCopies
         services.AddSingleton(server);
         services.AddSingleton(Fake<ISystemManager>.Of((_, _) => null));
         services.AddSingleton(Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null));
+        services.AddSingleton(Fake<IRecordingsManager>.Of((_, _) => null));
         services.AddSingleton(Services.NoSessions);
         services.AddSingleton(Fake<IUserManager>.Of((_, _) => null));
         services.AddSingleton(Fake<IActivityManager>.Of((_, _) => null));

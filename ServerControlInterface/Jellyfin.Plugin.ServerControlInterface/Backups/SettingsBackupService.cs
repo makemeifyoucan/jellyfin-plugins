@@ -59,7 +59,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        _putBack.Started();
+        _ = _putBack.Started(_lifetime.ApplicationStopping);
 
         // Begun with the stop, and waited for in StopAsync: waiting here would hold back everything else that hears of the
         // stop (Jellyfin's word to its clients, RestartService's note of when it was).
