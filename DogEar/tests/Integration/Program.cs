@@ -2360,6 +2360,8 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
     {
         ("an mp3 joined from 40", 40, ".mp3", plainMp3, b => Enumerable.Repeat(NoiseTag(900).Concat(b[..^70]).Concat("TAG".PadRight(128).Select(c => (byte)c)), 40).SelectMany(x => x).ToArray()),
         ("an .aac file joined from 40", 40, ".aac", plainAac, b => Enumerable.Repeat(NoiseTag(900).Concat(b[..^70]), 40).SelectMany(x => x).ToArray()),
+        ("an mp3 with a blank end", 1, ".mp3", plainMp3, b => b.Concat(new byte[64_000]).ToArray()),
+        ("an mp3 with a tag that only its end tells", 1, ".mp3", plainMp3, b => b.Concat(NoiseTag(20_000)[100..]).Concat("APETAGEX"u8.ToArray()).Concat(new byte[24]).ToArray()),
         ("an mp3 whose tag says too small a size", 1, ".mp3", plainMp3, b => NoiseTag(900).Concat(NoiseTag(60_000)[900..]).Concat(b).ToArray()),
     })
     {
@@ -2371,6 +2373,46 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
             Check($"sound frames: {kind}: its sound's bytes, no more", frames is { LostBytes: 0 } && frames.Bytes <= bytes.Length * times && frames.Bytes > (bytes.Length - 700) * times && Math.Abs(frames.Seconds - (4 * times)) < 0.06 * times, $"{bytes.Length} {frames}");
         });
         Check($"combine: mixed, {kind}: not taken for damaged", healthy.State == "done" && healthy.Made is { BitRate: < 72_000 }, $"{healthy.State} {healthy.Said} {healthy.Made}");
+    }
+
+    // A long mp3 (300 s at 64 kbit/s), harmed so that its frames, its stated length or ffmpeg's own reading alone don't show it.
+    var minutes = Path.Combine(work, "minutes.mp3");
+    async Task CheckLong(string kind, string[] encode, Func<byte[], byte[]> change)
+    {
+        await Make(minutes, "anoisesrc=duration=300:sample_rate=44100:amplitude=0.3,volume='if(lt(mod(t,20),1),1,0.01)':eval=frame", encode);
+        var harmed = await Changed("Long " + kind, new[] { (".mp3", mp3Tone), aac32 }, 1, async f => await File.WriteAllBytesAsync(f, change(await File.ReadAllBytesAsync(minutes))));
+        Check($"combine: mixed, {kind}: stopped, the file named, nothing changed", harmed.State == "failed" && harmed.Said.StartsWith("01 One.mp3 plays only ", StringComparison.Ordinal) && harmed.Untouched, $"{harmed.State} {harmed.Said} {harmed.Made}");
+    }
+
+    await CheckLong("an mp3 with sound its frames' headers don't show is gone", mp3Tone, b =>
+    {
+        var noise = new Random(9);
+        for (var (at, frame) = (b.AsSpan().IndexOf(new byte[] { 0xFF, 0xFB }), 0); at + 36 < b.Length; at += 208 + ((b[at + 2] >> 1) & 1), frame++)
+        {
+            if (frame is > 4000 and < 4500) { noise.NextBytes(b.AsSpan(at + 4, 32)); }
+        }
+
+        return b;
+    });
+    await CheckLong("an mp3 of a variable bit rate with many small holes", mp3NoLength, b =>
+    {
+        for (var i = 1; i < 300; i++) { b.AsSpan(b.Length / 300 * i, 512).Clear(); }
+        return b;
+    });
+    await CheckLong("an mp3 blank after its first tag", mp3Tone, b => { b.AsSpan(45, 600_000).Clear(); return b; });
+
+    // An error of ffmpeg's that isn't about the sound, in a file whose stated length (its longest track's) is a little off.
+    if (!OperatingSystem.IsWindows())
+    {
+        var talks = Path.Combine(Directory.CreateTempSubdirectory().FullName, "ffmpeg");
+        File.WriteAllText(talks, "#!/bin/sh\necho '[mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] Referenced QT chapter track not found' >&2\nexec ffmpeg \"$@\"\n");
+        File.SetUnixFileMode(talks, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using var talked = LateCombiner(DataDirWith(), Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? talks : m.Name == "get_ProbePath" ? "ffprobe" : m.Name == "SupportsEncoder" ? true : Common(m, a)));
+        var (talkBook, talkFiles) = await MixedBook("Mixed with an error about chapters", new[] { (".mka", aac), (".mp3", mp3Tone) }, 3);
+        await Remade(talkFiles[0], new[] { "-f", "lavfi", "-i", "color=size=16x16:rate=5:duration=5" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "mpeg4");
+        await talked.StartAsync(talkBook, true, AudioFormat.Aac, default);
+        var talkStatus = await Done(talkBook.Id, talked);
+        Check("combine: mixed, an error of ffmpeg's about something else isn't damage", talkStatus.State == "done", talkStatus.Message);
     }
 
     // Between one and three seconds: damage when the decoder complains too, and a length that is a little off when not.
@@ -2409,6 +2451,11 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         var sides = new[] { (await Tones(odd.Out, 1))[0], (await Tones(odd.Out, 1, channel: 1))[0] };
         Check($"combine: mixed, channels named {names}: on both sides", sides.All(AsLoud), $"{odd.State} {odd.Said} {string.Join(" ", sides)}");
     }
+
+    // A layout with no name that ffmpeg can mix: as loud as it mixes it, not one third.
+    var five = await Changed("Channels FL+FR+LFE+BL+BR", new[] { (".wav", new[] { "-af", "pan=FL+FR+LFE+BL+BR|FL=c0|FR=c0" }), aac32 }, 3, _ => Task.CompletedTask);
+    var fiveLeft = (await Tones(five.Out, 1))[0];
+    Check("combine: mixed, five channels with no name together: as loud as ffmpeg mixes them", fiveLeft.Length is > 2.8 and < 3.3 && fiveLeft.Level > 0.065, $"{five.State} {five.Said} {fiveLeft}");
 
     // Written where ffmpeg can't go back (a pipe), a .wav states no length. Jellyfin's ffmpeg reads its sound in big packets.
     var piped = await Changed("Mixed with a wav from a pipe", new[] { (".wav", new[] { "-ac", "2" }), aac32 }, 10, f => Remade(f, Array.Empty<string>(), "-c", "copy", "-seekable", "0"));

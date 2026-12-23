@@ -11,8 +11,8 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 
 /// <summary>
 /// Joining files that ffmpeg can't read as one list (<see cref="JoinKind"/>): in different formats, or in one that is always
-/// encoded again. Each file is decoded on its own to one kind of raw audio, one after the other, straight into the encoder. They are all
-/// decoded once before that, to measure them: the chapters go where the files really start, and a file cut short stops
+/// encoded again. Each file is decoded on its own to one kind of raw audio, one after the other, straight into the encoder.
+/// They are all decoded once before that, to measure them: the chapters go where the files really start, and a file cut short stops
 /// the job before anything is encoded. Of files read as one list, or converted one by one, only those that state no length
 /// are measured.
 /// </summary>
@@ -25,12 +25,15 @@ public sealed partial class M4bCombiner
     // How far off a length may be, in seconds, once the files are measured: a file's as it states it, and the new file's.
     private const double MeasuredSlack = 3;
 
-    // How much of a file may be missing, in seconds, once something else says that it is damaged: a joined file's stray bytes
-    // stay under it.
+    // The same once something says that sound is damaged: a bare file's stray bytes, or an error of ffmpeg's in decoding.
     private const double DamagedSlack = 1;
 
-    // The part of a bare file that ffmpeg may leave out: it loses a frame or two at each place where files were joined.
-    private const double SkippedPart = 0.05;
+    // What is let by for each tag of a bare file: ffmpeg loses a few frames at each place where files were joined.
+    private const double SlackPerTag = 0.2;
+
+    // ffmpeg's words for sound it couldn't decode (ffmpeg_dec.c) and for a damaged Ogg page (oggdec.c). Its other errors can be
+    // about anything in the file, its chapters say.
+    private static readonly string[] DamageErrors = { "Error submitting packet to decoder", "Decoding error", "CRC mismatch" };
 
     // Whether there are several files and ffmpeg can't read them as one list.
     private static bool Mixed(IReadOnlyList<ProbeInfo> probes) => probes.Count > 1 && probes.Any(p => p.Kind is null || p.Kind != probes[0].Kind);
@@ -53,23 +56,20 @@ public sealed partial class M4bCombiner
     private async Task<ProbeInfo> MeasureAsync(string path, ProbeInfo probe, int rate, int channels, CancellationToken ct)
     {
         var frames = probe.Bare ? await SoundFrames.ReadAsync(path, ct).ConfigureAwait(false) : null;
-        var (seconds, complained) = await DecodeAsync(path, probe, rate, channels, Stream.Null, ct).ConfigureAwait(false);
+        var (seconds, damaged) = await DecodeAsync(path, probe, rate, channels, Stream.Null, ct).ConfigureAwait(false);
 
-        // What the file holds, and what was damaged: a bare file's frames say, as ffmpeg skips some of a healthy one's
-        // (SkippedPart); of another, what is missing when ffmpeg complains.
-        var stated = probe.StatedSeconds ?? 0;
-        var holds = frames?.Seconds ?? seconds;
-        var lost = frames?.LostSeconds ?? (complained ? Math.Max(0, stated - seconds) : 0);
-        if (lost > DamagedSlack || stated - holds > MeasuredSlack || holds - seconds > Math.Max(MeasuredSlack, holds * SkippedPart))
+        // What there should be: what the file states, or what a bare one's bytes hold, its stray ones taken for sound.
+        var whole = Math.Max(probe.StatedSeconds ?? 0, frames is null ? 0 : frames.Seconds + frames.LostSeconds);
+        var slack = (damaged || frames?.LostSeconds > DamagedSlack ? DamagedSlack : MeasuredSlack) + (SlackPerTag * (frames?.Tags ?? 0));
+        if (whole - seconds > slack)
         {
-            var whole = Math.Max(stated, holds + lost);
-            throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {Math.Min(holds, seconds):0} of its {whole:0} seconds: it may be cut short or damaged. Nothing was changed.");
+            throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {seconds:0} of its {whole:0} seconds: it may be cut short or damaged. Nothing was changed.");
         }
 
         if (seconds > 0 && (frames is not null || probe.StatedSeconds is null))
         {
             var bytes = frames?.Bytes ?? await FfTools.SoundBytesAsync(_encoder.ProbePath, path, ct).ConfigureAwait(false);
-            probe = probe with { BitRate = (long)(bytes * 8 / holds) };
+            probe = probe with { BitRate = (long)(bytes * 8 / (frames?.Seconds ?? seconds)) };
         }
 
         return probe with { DurationSeconds = seconds, Measured = true };
@@ -84,8 +84,8 @@ public sealed partial class M4bCombiner
         }
     }
 
-    /// <summary>Decodes one file into <paramref name="to"/> as raw audio, and returns its length in seconds, and whether ffmpeg complained.</summary>
-    private async Task<(double Seconds, bool Complained)> DecodeAsync(string file, ProbeInfo probe, int rate, int channels, Stream to, CancellationToken ct)
+    /// <summary>Decodes one file into <paramref name="to"/> as raw audio. Returns its length, and whether ffmpeg said that some is damaged.</summary>
+    private async Task<(double Seconds, bool Damaged)> DecodeAsync(string file, ProbeInfo probe, int rate, int channels, Stream to, CancellationToken ct)
     {
         var args = new List<string> { "-hide_banner", "-nostdin", "-v", "error", "-i", file, "-map", "0:a:0" };
         if (channels == 2)
@@ -109,7 +109,7 @@ public sealed partial class M4bCombiner
             throw new InvalidOperationException($"ffmpeg could not decode {Path.GetFileName(file)}: " + LastLines(err));
         }
 
-        return (bytes / (double)(RawSampleBytes * channels) / rate, err.Length > 0);
+        return (bytes / (double)(RawSampleBytes * channels) / rate, DamageErrors.Any(e => err.Contains(e, StringComparison.Ordinal)));
     }
 
     // The filter that puts one channel on both sides as loud as it was: "-ac 2" alone makes it 3 dB quieter than the stereo
@@ -121,24 +121,27 @@ public sealed partial class M4bCombiner
     private static string SidesOf(ProbeInfo probe) =>
         probe.Channels == 1 && probe.Layout != "mono" ? "pan=stereo|c0=c0|c1=c0" : ByName(probe.Layout) ?? BothSides;
 
-    // The filter for channels that make no layout with a name, as ffprobe shows them ("2 channels (FL+FC)"), null for others:
-    // ffmpeg mixes none that has a left one without its right one (libswresample rematrix.c, sane_layout). The left ones go
-    // on the left, the right ones on the right and the others on both; all on a side that would have none.
+    // The filter for channels that ffmpeg mixes no way, null for others. ffprobe shows channels with no name together as
+    // "2 channels (FL+FC)"; those with a left one without its right one, or none in front, are refused (libswresample
+    // rematrix.c, sane_layout). The left ones go on the left, the right ones on the right and the others on both; the bass is
+    // left out, as ffmpeg does, and all go on a side that would have none.
     private static string? ByName(string layout)
     {
         var at = layout.IndexOf(" channels (", StringComparison.Ordinal);
-        if (at < 0)
+        var names = at < 0 ? Array.Empty<string>() : layout[(at + 11)..].TrimEnd(')').Split('+');
+        var heard = Enumerable.Range(0, names.Length).Where(i => !names[i].StartsWith("LFE", StringComparison.Ordinal)).ToList();
+        var paired = heard.All(i => names.Contains(names[i].Replace('L', '*').Replace('R', 'L').Replace('*', 'R')));
+        if (heard.Count == 0 || (paired && names.Any(n => n is "FL" or "FC")))
         {
             return null;
         }
 
-        var names = layout[(at + 11)..].TrimEnd(')').Split('+');
         return "pan=stereo|" + Side("FL", 'R') + "|" + Side("FR", 'L');
 
         string Side(string side, char other)
         {
-            var its = Enumerable.Range(0, names.Length).Where(i => names[i].StartsWith("LFE", StringComparison.Ordinal) || !names[i].Contains(other, StringComparison.Ordinal)).ToList();
-            its = its.Count == 0 ? Enumerable.Range(0, names.Length).ToList() : its;
+            var its = heard.Where(i => !names[i].Contains(other, StringComparison.Ordinal)).ToList();
+            its = its.Count == 0 ? heard : its;
             // Never 1: channels only put in another order are refused too.
             var gain = Math.Min(0.9999, 1.0 / its.Count).ToString("0.0000", CultureInfo.InvariantCulture);
             return side + "=" + string.Join('+', its.Select(i => $"{gain}*c{i}"));

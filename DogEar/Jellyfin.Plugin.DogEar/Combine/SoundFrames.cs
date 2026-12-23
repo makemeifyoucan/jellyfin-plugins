@@ -14,12 +14,17 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <param name="Bytes">The bytes of its frames.</param>
 /// <param name="Seconds">How long its frames play.</param>
 /// <param name="LostBytes">The bytes that are neither a frame nor a tag.</param>
-public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
+/// <param name="Tags">How many tags it has: in a file joined from others, one or two at each place.</param>
+public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes, int Tags)
 {
     private const int Buffered = 80_000;
 
     // The most looked at from one place: the longest .aac frame (13 bits) and the next one's header.
     private const int Ahead = 8192 + 16;
+
+    // Not lost sound, up to this many bytes: what lies beside a tag, or at the file's start or end. It is padding, a tag not
+    // known here, or the rest of one whose size was written wrong.
+    private const int MaxBeside = 64 * 1024;
 
     // kbit/s by a header's bit rate number, from 1: MPEG-1's layers II and III, then both of MPEG-2's.
     private static readonly int[][] BitRates =
@@ -42,7 +47,7 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
         var buffer = new byte[Buffered];
         long bytes = 0, lost = 0, gap = 0;
-        var (seconds, longest, afterTag) = (0.0, 0, false);
+        var (seconds, tags, beside) = (0.0, 0, true);
         var count = 0;
         bool last;
         do
@@ -54,19 +59,20 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
             while (at < (last ? count : count - Ahead))
             {
                 var rest = buffer.AsSpan(at, count - at);
-                if (Frame(rest) is { Length: > 0 } frame && Follows(rest, frame.Length))
+                if (Frame(rest) is { Length: > 0 } frame && (Follows(rest, frame.Length) || (rest.Length < frame.Length && gap == 0 && !beside)))
                 {
                     EndGap();
+                    beside = false;
                     var here = Math.Min(frame.Length, rest.Length); // the last one may be cut short
                     bytes += here;
                     seconds += frame.Seconds;
-                    longest = Math.Max(longest, here);
                     at += here;
                 }
                 else if (Tag(rest) is > 0 and var tag)
                 {
+                    beside = true;
                     EndGap();
-                    afterTag = true;
+                    tags++;
                     if (tag > rest.Length)
                     {
                         file.Seek(tag - rest.Length, SeekOrigin.Current);
@@ -86,29 +92,24 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
         }
         while (!last);
 
+        beside = true;
         EndGap();
-        return bytes == 0 ? null : new SoundFrames(bytes, seconds, lost);
+        return bytes == 0 ? null : new SoundFrames(bytes, seconds, lost, tags);
 
-        // Not lost: what follows a tag, as some programs wrote a tag's size wrong; and up to two frames, the ends of files
-        // joined that were each cut within a frame.
         void EndGap()
         {
-            if (!afterTag && gap > 2 * longest)
-            {
-                lost += gap;
-            }
-
-            (gap, afterTag) = (0, false);
+            lost += beside && gap <= MaxBeside ? 0 : gap;
+            gap = 0;
         }
     }
 
     // A frame's header is a few bits, which noise has by chance too: it counts when another of its kind, a tag or the file's
-    // end comes right after it.
+    // end comes right after it. (The last frame may be cut short: ReadAsync takes it when it comes right after another.)
     private static bool Follows(ReadOnlySpan<byte> rest, int length)
     {
         if (length >= rest.Length)
         {
-            return true;
+            return length == rest.Length;
         }
 
         var next = rest[length..];
