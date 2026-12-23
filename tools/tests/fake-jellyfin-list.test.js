@@ -341,6 +341,13 @@ async function theServersAnswers() {
     const t = page();
     await t.play(song('s', { Container: 'flac', AudioCodec: 'flac', DefaultAudioStreamIndex: 0 }));
     pinned('server: a song\'s transcode names no track', [t.audio.audioStreamIndex, /AudioStreamIndex/.test(t.audio.src), t.pm.playMethod(t.audio)], [undefined, false, 'Transcode']);
+    // MediaSourceInfo.cs 175-207: its codec is that of its default audio stream, else of its first
+    const codecs = async streams => {
+        await t.play(song('s', { AudioCodec: undefined, MediaStreams: streams.map(s => Object.assign({ Type: 'Audio' }, s)) }));
+        return t.pm.playMethod(t.audio);
+    };
+    pinned('server: a song direct-plays by its own streams', [await codecs([{ Codec: 'mp3' }]), await codecs([{ Codec: 'flac' }, { Codec: 'mp3' }]), await codecs([{ Codec: 'flac' }, { Codec: 'mp3', IsDefault: true }])],
+        ['DirectPlay', 'Transcode', 'DirectPlay']);
     // 408-435 and 843: the first of the container's names that the profile takes
     await t.play(film('f', { Container: 'mov,mp4,m4a,3gp,3g2,mj2' }));
     const info = t.video.infos[0];
@@ -350,6 +357,10 @@ async function theServersAnswers() {
     const hevc = page(null, { getDeviceProfile: () => Promise.resolve(chrome) });
     await hevc.play(film('f', { Container: 'mov,mp4,m4a', VideoCodec: 'hevc' }));
     pinned('server: a container of several names, by the profile that takes the film', [hevc.video.infos[0].playMethod, hevc.video.infos[0].mimeType], ['DirectPlay', 'video/mp4']);
+    // 743-748: over the limit no profile took it, so the first that takes one of its names
+    hevc.pm.setMaxStreamingBitrate({ maxBitrate: 1000000 });
+    await turns();
+    pinned('server: a container of several names, transcoded', [hevc.video.infos[1].playMethod, hevc.video.infos[1].mediaSource.Container], ['Transcode', 'mov']);
     // browserDeviceProfile.js 990-1047: only a browser that can't switch the element's tracks refuses a second one
     const able = page(null, { getDeviceProfile: () => Promise.resolve(Object.assign({}, PROFILE, { CodecProfiles: [] })) });
     const aacOnly = page(null, { getDeviceProfile: () => Promise.resolve(Object.assign({}, PROFILE, { CodecProfiles: [Object.assign({ Codec: 'aac' }, PROFILE.CodecProfiles[0])] })) });

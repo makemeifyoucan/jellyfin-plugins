@@ -1010,30 +1010,32 @@ function makePlaybackManager(window, player, options) {
         const codec = (item.AudioCodec || 'aac').toLowerCase(), videoCodec = video ? (item.VideoCodec || 'h264').toLowerCase() : null;
         const made = video ? [{ Type: 'Video', Codec: videoCodec, Index: 0 }, { Type: 'Audio', Codec: codec, Index: 1 }]
             : [{ Type: 'Audio', Codec: codec, Index: 0 }];
-        const picked = listed ? pickTracks(item, profile, q, made) : { streams: made, audio: video ? 1 : 0, direct: true, query: '' };
+        const picked = listed ? pickTracks(item, profile, q, made) : { streams: made, audio: made[made.length - 1] };
         const asked = { audioStreamIndex: q.audioStreamIndex, subtitleStreamIndex: q.subtitleStreamIndex, maxBitrate: q.maxBitrate }; // with a list
         let answer = options.answer ? options.answer(item, Object.assign({ profile, startTicks: q.startTicks, enableDirectPlay: q.enableDirectPlay, method: q.method }, asked)) : null;
         answer = typeof answer === 'string' ? { method: answer } : (answer || {});
         const canTranscode = item.SupportsTranscoding !== false;
-        const playable = directPlayable(profile, type, container, picked.codec || codec, videoCodec);
-        let method = answer.method || q.method
-            || (picked.direct && playable ? 'DirectPlay' : 'Transcode');
+        // the profile that direct-plays it, unless something bars every direct play
+        const plays = picked.barred ? null : directPlayable(profile, type, container, ((picked.audio && picked.audio.Codec) || codec).toLowerCase(), videoCodec);
+        let method = answer.method || q.method || (plays ? 'DirectPlay' : 'Transcode');
         if (q.enableDirectPlay === false && canTranscode) {
             method = 'Transcode';
         }
-        if (listed && video) { // a video's source names the one of its containers that the profile takes (SB 408-435, 843)
-            const by = playable ? [playable] : directPlays(profile, type);
+        // A video's source names one of its containers: the first that the profile direct-playing it takes, or for a
+        // transcode that any profile takes (SB 408-435, 743-748, 843).
+        if (listed && video) {
+            const by = plays && method === 'DirectPlay' ? [plays] : directPlays(profile, type);
             container = names(container).find(c => by.some(d => takesAny(d.Container, c))) || container;
         }
         const source = {
             Id: q.mediaSourceId || id, Path: item.Path || (video ? '/movies/' : '/books/') + id + '.' + container, Container: container,
             RunTimeTicks: item.RunTimeTicks, IsRemote: !!item.IsRemote, Protocol: item.IsRemote ? 'Http' : 'File', ETag: 'etag' + id,
             MediaStreams: picked.streams,
-            DefaultAudioStreamIndex: picked.audio,
+            DefaultAudioStreamIndex: picked.audio && !picked.unnamed ? picked.audio.Index : undefined,
             SupportsDirectPlay: method === 'DirectPlay', SupportsDirectStream: false, SupportsTranscoding: canTranscode
         };
-        if (picked.subtitle != null) {
-            source.DefaultSubtitleStreamIndex = picked.subtitle;
+        if (picked.subtitleIndex != null) {
+            source.DefaultSubtitleStreamIndex = picked.subtitleIndex;
         }
         if (q.mediaSourceId && q.mediaSourceId !== id) {
             source.hasAlternateVersions = true; // 3019-3021
@@ -1044,7 +1046,7 @@ function makePlaybackManager(window, player, options) {
                 + (tp.AudioCodec || tc) + (video ? '&VideoCodec=' + (tp.VideoCodec || 'h264') : '')
                 + '&TranscodingContainer=' + tc + '&TranscodingProtocol=' + protocol
                 + '&StartTimeTicks=' + (q.startTicks || 0) + (answer.copyTimestamps ? '&CopyTimestamps=true' : '')
-                + picked.query + '&TranscodeReasons=ContainerNotSupported'
+                + (listed && video ? trackQuery(picked) : '') + '&TranscodeReasons=ContainerNotSupported'
                 // MediaInfoHelper.cs (12.4) 327-335: added after the URL when the request says so (null is true)
                 + (q.allowVideoStreamCopy === false ? '&allowVideoStreamCopy=false' : '')
                 + (q.allowAudioStreamCopy === false ? '&allowAudioStreamCopy=false' : '');
@@ -1059,35 +1061,37 @@ function makePlaybackManager(window, player, options) {
         pm.playbackInfos.push(Object.assign({ itemId: id, startTicks: q.startTicks, enableDirectPlay: q.enableDirectPlay, method, source }, asked));
         return source;
     }
-    // With a list, the tracks the server picks, and what they allow (12.4's server; SB: MediaBrowser.Model/Dlna/StreamBuilder.cs, MS:
-    // MediaBrowser.Model/Dto/MediaSourceInfo.cs). The item's own streams (MediaStreams; made: a video and an audio one, or
-    // an audio one, when it has none) and defaults. A track asked for counts only when the media source is named too
-    // (MediaInfoHelper.cs 215-220); the audio one is found among the streams (MS 175-207: that index, else the default
-    // one, else the first). For an audio item it reads no track asked for and names none (SB 78-225). A direct play is out
-    // for a second audio track (MS 244-261) where the profile refuses one, as that of a browser that can't switch the
-    // element's tracks does (IsSecondaryAudio: browserDeviceProfile.js 990-1047), for subtitles to burn in (DeliveryMethod 'Encode', which the item's
-    // stream says itself here: SB 1321-1332), and for a bitrate over the quality asked for (an item without a Bitrate
-    // counts as 40 Mbps, a remote one is never over).
+    // With a list, the tracks the server picks (12.4's server; SB: MediaBrowser.Model/Dlna/StreamBuilder.cs, MS:
+    // MediaBrowser.Model/Dto/MediaSourceInfo.cs), from the item's own streams (MediaStreams; made when it has none) and
+    // defaults:
+    // - streams; audio, the stream (MS 175-207: the index asked for, else the default one, else the first); subtitleIndex,
+    //   and subtitle, its stream if there is one. A track asked for counts only when the media source is named too
+    //   (MediaInfoHelper.cs 215-220);
+    // - barred: no direct play, whatever the profile's containers and codecs. For a bitrate over the quality asked for (an
+    //   item without a Bitrate counts as 40 Mbps, a remote one is never over); for subtitles to burn in (DeliveryMethod
+    //   'Encode', which the item's stream says itself here: SB 1321-1332); for a second audio track (MS 244-261) where the
+    //   profile refuses one, as that of a browser that can't switch the element's tracks does (IsSecondaryAudio:
+    //   browserDeviceProfile.js 990-1047).
+    // For an audio item it reads no track asked for, and its answer names none (unnamed; SB 78-225).
     function pickTracks(item, profile, q, made) {
         const streams = item.MediaStreams ? item.MediaStreams.map(s => Object.assign({}, s)) : made;
+        const audios = streams.filter(s => s.Type === 'Audio');
+        const audioOf = index => audios.find(s => index != null && s.Index === index) || audios.find(s => s.IsDefault) || audios[0];
         const over = !item.IsRemote && q.maxBitrate > 0 && (item.Bitrate || 40000000) > q.maxBitrate;
         if (item.MediaType !== 'Video') {
-            return { streams, direct: !over, query: '' };
+            return { streams, audio: audioOf(null), unnamed: true, barred: over };
         }
-        const audios = streams.filter(s => s.Type === 'Audio'), named = !!q.mediaSourceId;
-        const wanted = named && q.audioStreamIndex != null ? q.audioStreamIndex : item.DefaultAudioStreamIndex;
-        const audio = audios.find(s => s.Index === wanted) || audios.find(s => s.IsDefault) || audios[0];
-        const subtitle = named && q.subtitleStreamIndex != null ? q.subtitleStreamIndex : item.DefaultSubtitleStreamIndex;
-        const shown = streams.find(s => s.Type === 'Subtitle' && s.Index === subtitle);
+        const pick = (asked, own) => (q.mediaSourceId && asked != null ? asked : own);
+        const audio = audioOf(pick(q.audioStreamIndex, item.DefaultAudioStreamIndex));
+        const subtitleIndex = pick(q.subtitleStreamIndex, item.DefaultSubtitleStreamIndex);
+        const subtitle = streams.find(s => s.Type === 'Subtitle' && s.Index === subtitleIndex);
         const second = !!audio && !audio.IsExternal && audio !== audios.find(s => !s.IsExternal) && refusesSecond(profile, audio);
-        return {
-            streams, audio: audio ? audio.Index : undefined, codec: audio && (audio.Codec || '').toLowerCase(), subtitle,
-            direct: !second && !over && !(shown && shown.DeliveryMethod === 'Encode'),
-            // StreamInfo.ToUrl (MediaBrowser.Model/Dlna/StreamInfo.cs 949-959): the subtitles unless they come beside the stream
-            query: (audio ? '&AudioStreamIndex=' + audio.Index : '')
-                + (shown && shown.DeliveryMethod !== 'External' ? '&SubtitleStreamIndex=' + shown.Index : '')
-        };
+        return { streams, audio, subtitleIndex, subtitle, barred: over || second || (!!subtitle && subtitle.DeliveryMethod === 'Encode') };
     }
+    // The tracks in a transcode's address (StreamInfo.ToUrl, MediaBrowser.Model/Dlna/StreamInfo.cs 949-959): the subtitles
+    // unless they come beside the stream.
+    const trackQuery = ({ audio, subtitle }) => (audio ? '&AudioStreamIndex=' + audio.Index : '')
+        + (subtitle && subtitle.DeliveryMethod !== 'External' ? '&SubtitleStreamIndex=' + subtitle.Index : '');
     const refusesSecond = (profile, audio) => ((profile && profile.CodecProfiles) || []).some(c => c.Type === 'VideoAudio'
         && takesAny(c.Codec, audio.Codec)
         && (c.Conditions || []).some(on => on.Property === 'IsSecondaryAudio' && on.Value === 'false'));
