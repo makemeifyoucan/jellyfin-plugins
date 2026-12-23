@@ -11,7 +11,7 @@ const path = require('path');
 const { JSDOM } = require('jsdom');
 const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('../../../tools/fake-jellyfin');
 const { checks } = require('../../../tools/checks');
-const { ownPlayers } = require('./own-players');
+const { ownPlayers, leftEmpty } = require('./own-players');
 
 const TICKS = 10000000;
 const MIN = 60 * TICKS;
@@ -390,11 +390,12 @@ async function setup(hash, overrides) {
     }
     w.eval(script);
     // Then jellyfin-web loads its plugins: DogEar's player made with its parts, one of playbackManager's players.
-    const pmOptions = Object.assign({ errorDelay: 0, skips: true, library: new Proxy({}, { get: (o, id) => (typeof id === 'string' ? itemFor(id) : undefined) }) }, morePm);
+    const pmOptions = Object.assign({ errorDelay: 0, skips: true, library: new Proxy({}, { get: (o, id) => (typeof id === 'string' ? itemFor(id) : undefined) }) },
+        withOwn ? { players: [] } : null, morePm);
     let pm = null, player = null, deps = null, own = null;
     if (!noPlayer) {
         const Player = await w.DogEarPlayer();
-        pm = makePlaybackManager(w, null, withOwn ? Object.assign(pmOptions, { players: [] }) : pmOptions);
+        pm = makePlaybackManager(w, null, pmOptions);
         deps = makeDeps(w, pm, { profile: PROFILE });
         // These tests read DogEar's own copies of Jellyfin's toast and confirm dialog (used when none is handed over).
         delete deps.toast;
@@ -7724,8 +7725,8 @@ run(async () => {
     // next: Jellyfin's item, or the id of one (a song unless it is a book's file).
     const SONG = 'ffff0000ffff0000ffff0000ffff0000';
     const queuedAfterBook = async (next, opts = {}) => {
-        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, PLAY_CREDITS) },
-            opts.videoPlayer ? { __pm: { videoPlayer: true, nextEpisodeAutoPlay: !opts.noAutoPlay } } : { __own: true }));
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, PLAY_CREDITS),
+            __own: !opts.videoPlayer, __pm: { videoPlayer: !!opts.videoPlayer, nextEpisodeAutoPlay: !opts.noAutoPlay } }));
         t.next = typeof next === 'string' ? t.itemFor(next) : next;
         await t.pm.play({ items: [t.itemFor(CRED), t.next], startIndex: 0, startPositionTicks: 29 * MIN });
         await turns();
@@ -7961,7 +7962,7 @@ run(async () => {
         // episodes back, so it isn't put back.
         const EP1 = 'eeee0000eeee0000eeee0000eeee0001', EP2 = 'eeee0000eeee0000eeee0000eeee0002';
         const ids = MULTI_IDS, ep = { Name: 'An episode', Type: 'Episode', MediaType: 'Video', SeriesId: 'series1' };
-        const t = await setup('#/home', { __own: true, __pm: { episodes: { series1: [EP1, EP2] } }, __items: { [EP1]: ep, [EP2]: ep },
+        const t = await setup('#/home', { __pm: { episodes: { series1: [EP1, EP2] } }, __items: { [EP1]: ep, [EP2]: ep },
             __play: atChapter(multi) });
         await addAudio(t.w, ids[0], 60);
         await wait(300);
@@ -10252,8 +10253,8 @@ run(async () => {
             t.pm.hold('playbackInfo');
             await playFromLibrary(t.doc, 'book1');
             await waitFor(() => t.pm.held('playbackInfo') === 1, 3000);
-            await wait(1000); // the song's fade-out
-            const left = t.pm.getCurrentPlayer() === t.own.audio && !t.pm.currentItem(t.own.audio);
+            await waitFor(() => leftEmpty(t)); // the song faded out
+            const left = leftEmpty(t);
             if (answered) {
                 t.pm.unhold('playbackInfo');
             }
@@ -11954,7 +11955,7 @@ run(async () => {
     {
         // A stopped book's skip (a pick), then the same book played by Jellyfin at 20:00 and stopped there, then a skip
         // again and the page hidden: the place it stopped at the second time is shown (found: the first pick's place).
-        const t = await stoppedBook({ __own: true });
+        const t = await stoppedBook();
         t.player().querySelector('[data-act="fwd"]').click();
         await wait(300);
         await addAudio(t.w, A1, 20 * 60);
@@ -12506,7 +12507,7 @@ run(async () => {
         // The book page's Play while the book plays (a start whose place the server's answer brings), Pause, then the
         // file playing picked in Jellyfin's queue before the answer: the book goes to the file's start, still paused
         // (one more review round; found: a seek on the old stream, then the start at the server's place).
-        const t = await setup('#/home', { __own: true, __play: (plan, q) => wait(2000).then(() => placedPlay(plan, q)), ...BOOK2_LOCATE });
+        const t = await setup('#/home', { __play: (plan, q) => wait(2000).then(() => placedPlay(plan, q)), ...BOOK2_LOCATE });
         await addAudio(t.w, MULTI_IDS[1], 60);
         await wait(1300);
         t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';

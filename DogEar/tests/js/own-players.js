@@ -25,4 +25,7 @@ function ownPlayers(window, deps, media) {
     return own;
 }
 
-module.exports = { ownPlayers };
+// One of them (the audio player by default) left current with nothing loaded, as after a song that gave way to a book.
+const leftEmpty = (t, player = t.own.audio) => t.pm.getCurrentPlayer() === player && !t.pm.currentItem(player);
+
+module.exports = { ownPlayers, leftEmpty };
