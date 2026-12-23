@@ -9724,7 +9724,6 @@ async function jellyfinPlayback(fixes, opts = {}) {
         }
         t.backs = [];
         t.w.history.go = n => { t.backs.push(n); };
-        t.w.history.back = () => { t.backs.push(-1); };
         // shows(hash): jellyfin-web's router and viewManager showing a page (the address added, then its viewshow).
         t.shows = hash => { t.w.history.pushState(null, '', hash); viewEvent(t.w.document.body, 'viewshow'); };
         t.item = opts.film ? filmItem('film1') : songItem('song1');

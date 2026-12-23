@@ -6741,8 +6741,7 @@
     // (themeMediaPlayer.js v12.4 lines 54-60: on a page with no theme, once a theme's play has answered, until
     // something else starts), and such a stop can't be told from the user's. So once a theme has been played on this
     // page load (themes are off unless the user turned them on), a first item is no move, and is left to Jellyfin: the
-    // times at which jellyfin-web owes that stop can't be followed from outside (an earlier version that tried was
-    // wrong twice). Nor is one in a SyncPlay group (playbackManager.syncPlayEnabled): the group waits for each
+    // times at which jellyfin-web owes that stop can't be followed from outside. Nor is one in a SyncPlay group (playbackManager.syncPlayEnabled): the group waits for each
     // member's start (syncPlay QueueCore.js v12.4 lines 169-197), which a withheld play never gives. And a first Live
     // TV channel is left to play (liveStream).
     //
@@ -6820,7 +6819,7 @@
             endMove(move, true); // a pick after a Stop is the user's: that Stop no longer waits
         }
         var player = currentPlayer(pm);
-        first = !!first && !player && !themes && !pm.syncPlayEnabled; // not while a Stop naming none may be jellyfin-web's own, nor in a SyncPlay group (above)
+        first = !!first && !player && !themes && !pm.syncPlayEnabled; // not once a theme has played (a Stop naming none may be jellyfin-web's own), nor in a SyncPlay group (above)
         if (first || (queuedPlayer(player) && holdsSource(player))) {
             move = newGap(null, player);
             move.first = first;
@@ -6959,25 +6958,26 @@
     // to none and stays, empty. So if the next page shown is the video page (viewshow, which jellyfin-web's viewManager
     // fires on each page, bubbling), half a second later, with still no player current, the fix goes back to the page
     // the Stop was pressed on: two pages from Home, one from the video page. Another page shown first is the user's.
+    // The look ends with that page, or after 30 s (a video that asked for no page).
     function leaveVideoPage(pm) {
+        var timer = null;
         var shown = function () {
+            clearTimeout(timer);
             document.removeEventListener('viewshow', shown, true);
             if (routeOf(location.hash) !== '/video') {
                 return;
             }
             setTimeout(function () {
-                var route = routeOf(location.hash);
-                if (currentPlayer(pm)) {
-                    return; // something picked since plays
-                }
-                if (route === '/home') {
-                    history.go(-2);
-                } else if (route === '/video') {
-                    history.back();
+                var back = { '/home': -2, '/video': -1 }[routeOf(location.hash)];
+                if (back && !currentPlayer(pm)) { // a player current: something picked since plays
+                    history.go(back);
                 }
             }, 500);
         };
         document.addEventListener('viewshow', shown, true);
+        timer = setTimeout(function () {
+            document.removeEventListener('viewshow', shown, true);
+        }, NEXT_HOLD);
     }
 
     // A play of the next item, not started or withheld: playbackManager isn't to have it (the player's stream what plays
@@ -7092,7 +7092,7 @@
                 finishStop(g, player);
                 if (player.__wcfLastPlay === mine && holdsSource(player)) {
                     player.destroy();
-                    if (g.first && streamInfo.mediaType === 'Video') {
+                    if (g.first && streamInfo.mediaType === 'Video' && streamInfo.fullscreen !== false) {
                         leaveVideoPage(foundPm);
                     }
                 }
