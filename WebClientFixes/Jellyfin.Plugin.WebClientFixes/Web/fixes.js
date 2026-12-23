@@ -6213,7 +6213,7 @@
     // Checking: the speed once that reload plays (after Jellyfin's own handlers, given a second): still the kept one is a
     // clean pass, back at 1 the bug (and set again). Watching (off): the bug reported, and repaired from then on.
     var SPEED_LOOK = 1000; // checking or watching: Jellyfin's own time to set the speed again once the reload plays
-    var speedKept = null; // the latest reload's { player, rate }, until judged; null once a play keeping nothing begins
+    var speedKept = null; // the latest reload's { player, rate, stream }, until judged; null once a play keeping nothing begins
 
     // The speed the user picked, as playbackManager keeps it for the session (setPlaybackRate), or null.
     function chosenSpeed() {
@@ -6227,21 +6227,28 @@
 
     // Before a reload: the speed to set again once it plays, if it is the user's: the player's own, or the one kept for
     // the reload before it, still to play (whose new source set the speed back already).
-    function speedToKeep(player) {
+    function speedToKeep(player, streamInfo) {
         var speed = chosenSpeed(), before = speedKept;
         if (speed === null || speed === 1) {
             return null;
         }
-        return player.getPlaybackRate() === speed || (before && before.rate === speed) ? { player: player, rate: speed } : null;
+        return player.getPlaybackRate() === speed || (before && before.rate === speed) ? { player: player, rate: speed, stream: streamInfo } : null;
     }
 
     // Once the reload plays (and Jellyfin's own handlers have run): the speed as Jellyfin left it, unless another play
-    // began meanwhile (judged when that plays, if it keeps the speed).
+    // began meanwhile (judged when that plays, if it keeps the speed), or the player was stopped as the reload loaded.
+    // A reload cut off by a stop answers as one that plays (playWithPromise takes an AbortError for a play,
+    // htmlMediaHelper.js v12.4 201-208), on a player that keeps its <video> at 1x when the stop is for the next item;
+    // playbackManager has taken the reload's stream off the player by then (onPlaybackStopped, onPlaybackChanging:
+    // playbackmanager.js v12.4 3587, 3635), which setSrcIntoPlayer had put there before the play (1806).
     function judgeSpeed(p) {
         if (speedKept !== p) {
             return;
         }
         speedKept = null;
+        if (p.player.streamInfo !== p.stream) {
+            return; // stopped, or handed another stream: no reload that played
+        }
         var rate = p.player.getPlaybackRate(), after = 'after the video reloaded its stream';
         if (chosenSpeed() !== p.rate) {
             return; // a speed the user picked meanwhile
@@ -6251,7 +6258,7 @@
             return;
         }
         if (rate !== 1 || !bug('stream-speed', 'back at 1x instead of ' + p.rate + 'x ' + after)) {
-            return; // a speed of SyncPlay's, say, or no video any more (stopped)
+            return; // a speed of SyncPlay's, say
         }
         p.player.setPlaybackRate(p.rate);
         applied('stream-speed', 'set ' + p.rate + 'x again ' + after);
@@ -6261,7 +6268,7 @@
     function speedPlay(streamInfo, play, player) {
         var kept = null;
         try {
-            kept = isReload(streamInfo) ? speedToKeep(player) : null;
+            kept = isReload(streamInfo) ? speedToKeep(player, streamInfo) : null;
         } catch (e) {
             hookFailed('the playback speed', e); // kept nothing
         }
@@ -6308,7 +6315,12 @@
     // onPlaybackStopped reads it as at any stop, and stops it: the stop report, playbackstop, the cleared queue. While the
     // new stream loads, the report is at where it starts (playerStartPositionTicks: Jellyfin reads 0 for an HLS one, which
     // the server would keep as the resume point), that play's answer is withheld from Jellyfin, and the player's own
-    // destroy tears it down if it plays after all.
+    // destroy tears it down if it plays after all. The video player's destroy can't when the stop came before its play
+    // gave the <video> its source: play() holds the element (htmlVideoPlayer/plugin.js v12.4 516), then waits
+    // (updateVideoUrl, 519: a request on iOS and macOS for a live HLS transcode; getIncludeCorsCredentials, 565 and
+    // 654) before the source goes in (577, 660). The stop's destroy takes the element out of the page and off the player
+    // (963-1006), play() carries on with it, and it plays outside the page, heard and out of anyone's reach. So the
+    // <video> the player had as the reload began is kept, and silenced if the ended load answers with it out of the page.
     // Once Jellyfin has stopped a player (its playbackstop: a Stop, the item's end, or its own stop for something
     // picked for another player, onPlaybackChanging's), a reload reaching it before its next item's play is a change
     // left over (stopped during the stopActiveEncodings wait or the PlaybackInfo request: changeStream needs the stream
@@ -6398,6 +6410,36 @@
         }
     }
 
+    // A <video> out of the page, of a load a stop ended.
+    // 1. Never heard again, and nothing of it answered on the player's next item: paused, muted, its autoplay off, and
+    //    the player's error listener off it (playWithPromise puts it on once the element plays, htmlMediaHelper.js
+    //    v12.4 211-213, after the stop's destroy took it off).
+    // 2. Its hls.js, if that load made one and it is still the player's (htmlVideoPlayer/plugin.js v12.4 567-582):
+    //    taken off the player and destroyed. Nobody else ends it once the player has begun another play. Its destroy
+    //    can throw (jellyfin-web guards the call, htmlMediaHelper.js v12.4 234-245).
+    // 3. Emptied (as the player's destroy empties an element it still has), which ends its loading: always after step
+    //    2, whether the destroy threw or not; without it, only when the source is a file's. A blob: source with no
+    //    hls.js on the player is an hls.js's that the next item's play has replaced there, and it can't be found:
+    //    that element is left as step 1 made it, since emptying it under a running hls.js makes errors, and that
+    //    hls.js then loads on, unheard, until it has its buffer (known: wcf-stream-stop-limits).
+    function silence(video, player) {
+        video.pause();
+        video.muted = true;
+        video.autoplay = false;
+        if (typeof player.onError === 'function') {
+            video.removeEventListener('error', player.onError);
+        }
+        var hls = player._hlsPlayer, own = !!hls && hls.media === video;
+        if (own) {
+            player._hlsPlayer = null;
+            attempt('a player\'s play', hls.destroy.bind(hls), []);
+        }
+        if (own || String(video.currentSrc || '').indexOf('blob:') !== 0) {
+            video.removeAttribute('src');
+            video.load();
+        }
+    }
+
     // The play of one of Jellyfin's own players (onPlay): an item's first stream ends what a stop left; a reload after a
     // stop, or of another item than the stream the player last played (__wcfStream), isn't started.
     function stopPlay(streamInfo, play, player) {
@@ -6417,16 +6459,21 @@
             player.__wcfChoices = streamChoices(player); // as changeStream has just set them for it
         }
         var n = player.__wcfPlays = (player.__wcfPlays || 0) + 1;
+        var video = reloading && player.id === 'htmlvideoplayer' ? document.querySelector('.videoPlayerContainer video') : null;
         var result = play();
         if (!reloading || !result || typeof result.then !== 'function') {
             return result;
         }
         // Ended by a stop while it loads (abandoned): its answer withheld from Jellyfin, which has stopped, and if it plays
-        // after all, torn down as Jellyfin's stop does (unless the player has begun another play since).
+        // after all, torn down as Jellyfin's stop does (unless the player has begun another play since). The <video> it
+        // loaded on, if the stop took it out of the page, is no later play's (that makes its own): silenced, whether the load plays or fails.
         var reload = player.__wcfReload = { streamInfo: streamInfo, abandoned: false };
         var ended = function () {
             if (player.__wcfReload === reload) {
                 player.__wcfReload = null;
+            }
+            if (reload.abandoned && video && !video.isConnected) {
+                attempt('a player\'s play', silence, [video, player]); // failing, as Jellyfin leaves it
             }
             return reload.abandoned;
         };

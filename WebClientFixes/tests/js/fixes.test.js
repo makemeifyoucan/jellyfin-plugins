@@ -8430,8 +8430,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const rate = () => t.doc.querySelector('video').playbackRate;
         const changes = async () => { await bitrate(t); await t.reload(); };
         const reloads = async () => { await changes(); await t.plays(); };
+        // As setSrcIntoPlayer hands a reload over: the stream is the player's before its play (playbackmanager.js v12.4 1806).
         const handed = () => {
-            const answer = t.player.play(Object.assign({}, t.player.streamInfo, { resetSubtitleOffset: false }));
+            t.player.streamInfo = Object.assign({}, t.player.streamInfo, { resetSubtitleOffset: false });
+            const answer = t.player.play(t.player.streamInfo);
             return { answer, inner: answers[answers.length - 1] };
         };
         return Object.assign(t, { rate, changes, reloads, handed });
@@ -8548,11 +8550,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await wait(1100);
         const last = t => t.pm.streamInfos[t.pm.streamInfos.length - 1].item.Id;
         check('stream-speed: the next item: left to Jellyfin', last(next) === 'film2' && next.rate() === 1 && !next.sets.length, `${next.rate()} ${next.sets}`);
-        // Known (wcf-stream-speed-next-during-reload): the reload's play, cut off by the next item's stop, still
-        // answers (playWithPromise takes an AbortError for a play, htmlMediaHelper.js v12.4 201-208), so the fix judges
-        // it on the stopped player: 1x there, set to 1.5x and counted as the bug. The next item then loads at 1x.
-        check('stream-speed: the next item as a reload still loads: it plays at Jellyfin\'s speed, after the reload cut off was judged on the stopped player (set and counted once)',
-            last(during) === 'film2' && during.rate() === 1 && during.sets.join() === '1.5' && appliedCount(during.w, 'stream-speed') === 1, `${during.rate()} ${during.sets} ${appliedDetails(during.w, 'stream-speed')}`);
+        // The reload's play, cut off by the next item's stop, still answers (playWithPromise takes an AbortError for a
+        // play, htmlMediaHelper.js v12.4 201-208), on a stopped player whose <video> reads 1x: no reload that played, so
+        // nothing is judged, set or counted.
+        check('stream-speed: the next item as a reload still loads: left to Jellyfin (the reload cut off is no reload that played: nothing set, nothing counted)',
+            last(during) === 'film2' && during.rate() === 1 && !during.sets.length && !appliedCount(during.w, 'stream-speed'), `${during.rate()} ${during.sets} ${appliedDetails(during.w, 'stream-speed')}`);
         check('stream-speed check: the next item as a reload still loads, begun before the look at that reload: nothing judged, nothing set', last(looking) === 'film2' && looking.atOnce === 1 && !looking.sets.length && !checks(looking.posts).length && !appliedCount(looking.w, 'stream-speed'),
             `${looking.rate()} ${looking.sets} ${checksOf(looking)}`);
     });
@@ -8818,9 +8820,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('stream-stop: ...the load\'s answer withheld: no progress reported', runs.every(t => !t.answered() && !t.errors()), runs.map(t => t.progress().join()).join(' | '));
         const early = runs[2], destroyed = early.destroyed();
         await early.plays(); // the load on the element taken away plays after all
-        // Known (wcf-stream-stop-early-load-plays-on): the destroy finds no element on the player any more
-        // (htmlVideoPlayer/plugin.js v12.4 963-1006), so the one taken out of the page plays on (left() is 1).
-        check('stream-stop: a load that plays after all, on the player stopped meanwhile: the player\'s destroy called, nothing in the page plays, the element taken out of it left playing', early.destroyed() === destroyed + 1 && !early.playing() && early.left() === 1 && early.stops() === 1 && !early.answered(),
+        // The destroy finds no element on the player any more (htmlVideoPlayer/plugin.js v12.4 963-1006): the fix
+        // silences the one the stop took out of the page (left() is 0).
+        check('stream-stop: a load that plays after all, on the player stopped meanwhile: the player\'s destroy called, nothing in the page plays, the element taken out of it silenced', early.destroyed() === destroyed + 1 && !early.playing() && early.left() === 0 && early.stops() === 1 && !early.answered() && !early.errors() && !early.w.__webClientFixes.failed.length,
             `${early.destroyed()} ${early.playing()} ${early.left()}`);
         check('stream-stop: counted once each', runs.every(t => appliedDetails(t.w, 'stream-stop').join() === 'carried out a Stop Jellyfin set aside while a stream change loaded'), runs.map(t => appliedDetails(t.w, 'stream-stop').join()).join(' | '));
     });
@@ -8841,7 +8843,53 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await later.next();
         const destroyed = later.destroyed();
         await later.plays(); // the abandoned load plays after all, on the element taken away, and the next item's
-        check('stream-stop: a load playing after all once the next item has begun: that item left playing', later.destroyed() === destroyed && later.videos() === 1 && later.playing() && later.left() === 1 && appliedCount(later.w, 'stream-stop') === 1, `${later.destroyed() - destroyed} ${later.videos()} ${later.playing()} ${later.left()}`);
+        check('stream-stop: a load playing after all once the next item has begun: that item left playing, the element taken out of the page silenced', later.destroyed() === destroyed && later.videos() === 1 && later.playing() && later.left() === 0 && appliedCount(later.w, 'stream-stop') === 1, `${later.destroyed() - destroyed} ${later.videos()} ${later.playing()} ${later.left()}`);
+    });
+    test('stream-stop', async check => {
+        // The ended load's own hls.js, feeding the element taken out of the page, with the next item begun (so the
+        // player's destroy isn't called): destroyed and taken off the player; and one whose destroy throws (hls.js's
+        // can: jellyfin-web guards the call, htmlMediaHelper.js v12.4 234-245): the element silenced all the same.
+        // Made by hand: the fake's player has no wait to hold past the next item's play.
+        const runs = await Promise.all([{ early: true }, { early: true }].map(opts => streamStops(['stream-stop'], opts)));
+        const [fine, throwing] = runs, calls = [];
+        for (const t of runs) {
+            await t.change();
+            await t.info();
+            await t.encodings();
+            await t.stop();
+            await t.next();
+            const out = t.elements().filter(v => !v.isConnected)[0];
+            Object.defineProperty(out, 'currentSrc', { get: () => (out.getAttribute('src') ? 'blob:http://jellyfin/1' : '') }); // as hls.js gives it
+            t.emptied = () => !out.getAttribute('src');
+            t.player._hlsPlayer = { media: out, destroy() { calls.push(t === fine ? 'fine' : 'throwing'); if (t === throwing) { throw new Error('hls.js failing'); } } };
+            await t.plays();
+        }
+        check('stream-stop: the ended load\'s hls.js, feeding the element out of the page: destroyed and off the player, the element silenced, the next item left playing', calls.join() === 'fine,throwing' && runs.every(t => t.player._hlsPlayer === null && t.left() === 0 && t.playing() && t.videos() === 1), `${calls} ${runs.map(t => `${t.player._hlsPlayer === null} ${t.left()} ${t.playing()}`).join(' | ')}`);
+        check('stream-stop: ...its destroy throwing: listed, the element silenced all the same', !fine.w.__webClientFixes.failed.length && throwing.w.__webClientFixes.failed.length === 1 && throwing.left() === 0 && fine.emptied() && throwing.emptied(), `${fine.w.__webClientFixes.failed} | ${throwing.w.__webClientFixes.failed} ${fine.emptied()} ${throwing.emptied()}`);
+    });
+    test('stream-stop', async check => {
+        // The ended load's hls.js no longer the player's (the next item's play made its own since, plugin.js v12.4 582):
+        // it can't be found, so the element it feeds (its source a blob: address) is paused and muted but not emptied
+        // under it (its errors would go to the next item's hls.js: handleHlsJsMediaError, htmlMediaHelper.js v12.4
+        // 79-95), and the next item's hls.js is left alone. Made by hand, as above.
+        const t = await streamStops(['stream-stop'], { early: true });
+        await t.change();
+        await t.info();
+        await t.encodings();
+        await t.stop();
+        await t.next();
+        const out = t.elements().filter(v => !v.isConnected)[0], own = { media: t.doc.querySelector('video'), destroyed: 0, destroy() { this.destroyed++; } };
+        Object.defineProperty(out, 'currentSrc', { get: () => 'blob:http://jellyfin/1' });
+        t.player._hlsPlayer = own;
+        // The player's own error listener, which playWithPromise puts on the element once it plays (htmlMediaHelper.js
+        // v12.4 211-213), after the stop's destroy took it off: an error there would be answered on the next item.
+        let errors = 0;
+        t.player.onError = () => { errors++; };
+        out.addEventListener('error', t.player.onError);
+        await t.plays();
+        out.dispatchEvent(new t.w.Event('error'));
+        check('stream-stop: the ended load\'s hls.js not the player\'s any more: the element paused and muted, the player\'s error listener off it, not emptied under it; the next item\'s hls.js left', out.paused && out.muted && !out.autoplay && !!out.getAttribute('src') && t.player._hlsPlayer === own && !own.destroyed && t.left() === 0 && t.playing() && !t.w.__webClientFixes.failed.length && errors === 0,
+            `${errors} ${out.paused} ${out.muted} ${out.autoplay} ${out.getAttribute('src')} ${own.destroyed} ${t.left()} ${t.playing()} ${t.w.__webClientFixes.failed}`);
     });
     test('stream-stop', async check => {
         // Another plugin's player that playbackManager drives the same way (a stream change with isChangingStream): Stop
@@ -9134,8 +9182,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.ev.on(t.pm, 'playbackstop', () => { throw new TypeError('Cannot read properties of null'); });
         await t.stop();
         const destroyed = t.destroyed();
-        await t.plays(); // the load ended by the stop plays after all, on the element taken out of the page (left(): known, wcf-stream-stop-early-load-plays-on)
-        check('stream-stop: a playbackstop listener failing in the stop carried out: counted, the ended load\'s answer withheld', t.destroyed() === destroyed + 1 && t.stops() === 1 && t.stopped().join() === '5060000000' && !t.answered() && !t.playing() && t.left() === 1 && appliedCount(t.w, 'stream-stop') === 1,
+        await t.plays(); // the load ended by the stop plays after all, on the element taken out of the page, which the fix silences (left())
+        check('stream-stop: a playbackstop listener failing in the stop carried out: counted, the ended load\'s answer withheld', t.destroyed() === destroyed + 1 && t.stops() === 1 && t.stopped().join() === '5060000000' && !t.answered() && !t.playing() && t.left() === 0 && appliedCount(t.w, 'stream-stop') === 1,
             `${t.stops()} ${t.answered()} ${t.playing()} ${t.left()} ${appliedCount(t.w, 'stream-stop')}`);
     });
 
