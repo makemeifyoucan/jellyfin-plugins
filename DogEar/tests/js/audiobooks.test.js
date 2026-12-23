@@ -5274,6 +5274,27 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... a chapter sent there that starts nothing (gone from the book since the page loaded it: only that
+    // device is told): "didn't start", and the book is loaded again here, so the same tap doesn't fail again
+    {
+        const subs = [];
+        const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(1300);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null });
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(300);
+        doc.querySelector('.abp-book [data-chapter="2"]').click();
+        doc.querySelector('.abp-book [data-chapter="1"]').focus(); // a TV remote or the keyboard, moving on
+        await wait(14700);
+        const sent = castSent(calls, 'sessB').some(m => m.op === 'play'), gets = () => calls.filter(c => c.path === 'Audiobooks/Books/book1').length, before = gets();
+        await wait(600);
+        check('cast: a chapter sent there that starts nothing: the book is loaded again here', sent && gets() > before, { sent, before, after: gets() });
+        const on = doc.activeElement;
+        check('cast: ... and the page drawn again keeps the focus on the chapter it was on', on.getAttribute('data-chapter') === '1' && !!on.closest('.abp-book'), on.outerHTML.slice(0, 100));
+        w.close();
+    }
+
     // ---------------- ... the book reported there fails to load here (dogear-tests-timer-gaps): asked for again 5 s after
     // the failure, not sooner
     {
@@ -9265,6 +9286,25 @@ run(async () => {
         w.close();
     }
 
+    // The server's answer to a chapter the book no longer has.
+    const chapterGone = (plan, q) => (q.chapterIndex ? Object.assign(plan, { ItemIds: [], Error: 'chapters-changed' }) : plan);
+    // ---------------- a chapter the book no longer has (edited on another device since the page opened): told, and the page
+    // shows the book's chapters as they are now
+    {
+        const { w, doc, calls } = await setup('#/home', { __play: chapterGone });
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        const asks = () => calls.filter(c => c.path === 'Audiobooks/Books/book1' && c.method !== 'POST').length;
+        const before = asks();
+        doc.querySelector('.abp-book [data-chapter="2"]').click();
+        await wait(300);
+        const toasts = [...doc.querySelectorAll('.abp-toast')].map(t => t.textContent);
+        check('a chapter the book no longer has: told why', toasts.includes('The book\'s chapters have changed. Please pick one again.'), toasts);
+        check('a chapter the book no longer has: the page loads the book again', asks() - before >= 2, asks() - before);
+        w.close();
+    }
+
     // ---------------- the opening credits tapped on the page of a book not loaded: they play (a pick of credits isn't
     // skipped), from the book's start
     {
@@ -11028,6 +11068,22 @@ run(async () => {
         await wait(1500);
         const q = t.plays('book1')[0];
         check('...then Play: the book starts 60 s on from where it stopped (the two skips added up)', near(ticksOf(q), 13 * 60, 2) && !q.fromStart, { q, shown });
+        t.w.close();
+    }
+    {
+        // A chapter the book no longer has tapped there: the player is back at the book's place, where a skip counts from.
+        const t = await stoppedBook({ __play: chapterGone });
+        const rows = t.player().querySelectorAll('[data-chapter]');
+        rows[rows.length - 1].click();
+        rows[rows.length - 1].click(); // twice, before the answer
+        await wait(1500);
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(1500);
+        const plays = t.plays('book1');
+        check('a stopped book\'s player: a chapter the book no longer has, then a skip and Play: 30 s on from where it stopped', rows.length > 1 && plays.length === 3
+            && plays[0].chapterIndex === String(rows.length - 1) && near(ticksOf(plays[2]), 12 * 60 + 30, 2), plays);
         t.w.close();
     }
     {

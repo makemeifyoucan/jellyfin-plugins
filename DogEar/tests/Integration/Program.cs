@@ -3268,14 +3268,27 @@ Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: a Resume after it cancels it", svc.GetResume(relisten, user).BookPositionTicks == placeBefore);
 var playback = new PlaybackController(svc, users, NullLogger<PlaybackController>.Instance) { ControllerContext = controller.ControllerContext };
-var undelivered = ((await playback.Play(relisten.Id, null, null, fromStart: true, sessionId: "gone")).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
+static PlayPlanDto? PlanOf(Microsoft.AspNetCore.Mvc.ActionResult<PlayPlanDto> answer) => (answer.Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
+var undelivered = PlanOf(await playback.Play(relisten.Id, null, null, fromStart: true, sessionId: "gone"));
 Started(againFiles[0]); // the book started some other way (Jellyfin's own Resume, another device)
 await Task.Delay(100);
 Check("start over: lapses when the play couldn't be delivered", undelivered is { Sent: false, Error: not null } && svc.GetResume(relisten, user).BookPositionTicks == placeBefore, undelivered?.Error);
 svc.AwaitStartOver(relisten, user, "dev1");
+// A chapter past the end of the book (an open page, its chapters since edited) isn't the book's start. As any other
+// play, it drops a "Play from beginning" still waiting
+var chapterCount = svc.GetChapters(relisten, out _).Count;
+var goneChapter = PlanOf(await playback.Play(relisten.Id, chapterCount, null, deliver: false));
+var goneBefore = PlanOf(await playback.Play(relisten.Id, -1, null, deliver: false));
+Check("play: a chapter the book no longer has is refused, not the book from its start", goneChapter is { Error: "chapters-changed", Sent: false } && goneBefore is { Error: "chapters-changed" }, goneChapter?.Error);
+Started(againFiles[0]);
+await Task.Delay(100);
+Check("play: refused, it drops a \"Play from beginning\" still waiting", svc.GetResume(relisten, user).BookPositionTicks == placeBefore);
+svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: cleared once the book starts", !svc.GetResume(relisten, user).IsStarted && store.Get(user.Id, againFiles[1].Id) is null);
+var lastChapter = PlanOf(await playback.Play(relisten.Id, chapterCount - 1, null, deliver: false));
+Check("play: the last chapter plays", lastChapter is { Error: null } && (lastChapter.StartIndex > 0 || lastChapter.StartPositionTicks > 0));
 
 // The play before it on the same device was transcoded: its Stop is recorded 1.5 s or more late (PlaystateController.cs
 // 12.4 lines 251-258), after the new start. That Stop doesn't bring the old place back, in another file or in the one
@@ -3523,7 +3536,7 @@ var fromPhone = new PlaybackController(svc, users, NullLogger<PlaybackController
         }
     }
 };
-var phonePlan = ((await fromPhone.Play(relisten.Id, null, null, fromStart: true, deliver: false)).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
+var phonePlan = PlanOf(await fromPhone.Play(relisten.Id, null, null, fromStart: true, deliver: false));
 Started(againFiles[0]); // the phone never started it; the book started on another device (Jellyfin's own Resume there)
 await Task.Delay(100);
 Check("start over: a start on another device than the one asked leaves the place", phonePlan is not null && svc.GetResume(relisten, user).PositionTicks == TimeSpan.FromMinutes(7).Ticks);
@@ -5193,6 +5206,20 @@ Check("monitor: a seek isn't", HeardOf(tally.Id) == heard, HeardOf(tally.Id).ToS
 tallyNow += TimeSpan.FromSeconds(1.1);
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = tallyFile, Users = new List<User> { user }, PlaybackPositionTicks = Sec(1201.1), PlaySessionId = "play1", Session = session });
 Check("monitor: a stop counts the time since the last report", HeardOf(tally.Id) is var afterStop && afterStop > heard && afterStop <= heard + 2, HeardOf(tally.Id).ToString());
+
+// One listener on two devices, the same file on each: jellyfin-web sends "" as the play's id in direct play, so each
+// device's session tells its reports apart (as one, every report looked like a seek, and nothing counted)
+var tallyTablet = new SessionInfo(sessions, NullLogger.Instance) { Id = "tally-tablet", DeviceId = "tally-tablet" };
+PlaybackProgressEventArgs OnDevice(SessionInfo on, double seconds) => Prog(tallyFile, SecMin(seconds), playSessionId: string.Empty, on: on);
+var beforeTwo = HeardOf(tally.Id);
+for (var i = 0; i < 5; i++)
+{
+    Raise("PlaybackProgress", OnDevice(session, 100 + (10 * i)));
+    Raise("PlaybackProgress", OnDevice(tallyTablet, 1500 + (10 * i)));
+    tallyNow += TimeSpan.FromSeconds(10);
+}
+
+Check("monitor: two devices on the same file, no play id: each one's time counts", HeardOf(tally.Id) - beforeTwo == 80, (HeardOf(tally.Id) - beforeTwo).ToString());
 PlaybackMonitor.ListeningClock = listeningClock;
 
 // Finishes: each time the book turns finished, however it gets there
@@ -6609,7 +6636,7 @@ Check("cover from an address that can't be read, or doesn't answer in time: 400 
 
 // A play the device fails: what the page shows doesn't carry the exception's own words, which any user would see.
 sessionList.Add(diagSession);
-var failedPlay = ((await diagPlayback.Play(cutBook.Id, null, null, sessionId: "s-diag")).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
+var failedPlay = PlanOf(await diagPlayback.Play(cutBook.Id, null, null, sessionId: "s-diag"));
 Check("a play the device fails: the page is told where the reason is, not the exception's words", failedPlay is { Sent: false, Error: "the server log says why." }, failedPlay?.Error);
 // Control takes a command by its name. Found, a number, or two names joined by a comma, passed too.
 var controls = new List<string>();
