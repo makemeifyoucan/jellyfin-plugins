@@ -376,9 +376,13 @@ static class PutBack
         await server.PutBack.AskAsync(id, [General], null, default);
         await server.Stop();
         Backups.Put(root, General, Backups.System12.Replace("Home", "Later", StringComparison.Ordinal));
-        server = new Backups.Server(root);
-        await server.PutBack.Started(new CancellationToken(true));
-        check("put back: ...and not once Jellyfin stops", Told(server.PutBack.Current()) == "done: General back" && !server.PutBack.Current()!.Checked, Told(server.PutBack.Current()));
+        var stopping = new CancellationToken(true);
+        server = new Backups.Server(root, stopping);
+        await server.PutBack.Started(stopping);
+        check("put back: ...and not once Jellyfin stops", Told(server.PutBack.Current()) == "done: General back", Told(server.PutBack.Current()));
+        await server.Stop();
+        told = await Start();
+        check("put back: ...nor at the start after that", told == "done: General back", told);
     }
 
     // Jellyfin's data on a full disk, its configuration on another: the files can be written, but not what became of them.

@@ -124,7 +124,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
     /// <summary>
     /// What marks this maintenance's refusals: when it came on, so the page script can tell it from an earlier one. The same
-    /// after a restart, and while its message or end is changed.
+    /// while its message or end is changed, and after a restart (once it could be saved).
     /// </summary>
     public string Mark()
     {

@@ -201,8 +201,21 @@ public sealed class SettingsPutBackService
 
     private async Task PutBackAsync()
     {
-        if (Current() is not { DoneUtc: null } request)
+        if (Current() is not { } request)
         {
+            return;
+        }
+
+        if (request.DoneUtc is not null)
+        {
+            // The look at it (Started) is over, also when this stop cut it short: what the next start finds changed can be an
+            // administrator's.
+            if (!request.Checked)
+            {
+                request.Checked = true;
+                Save(request);
+            }
+
             return;
         }
 

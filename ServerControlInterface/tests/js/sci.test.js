@@ -1950,7 +1950,7 @@ run(async () => {
     {
         // A page kept from an earlier maintenance (the browser reloaded the tab once that was over) isn't gone back to
         // after the next one; one kept by this maintenance, the page loaded again during it, is. Refused on the sign-in page,
-        // an earlier one is forgotten too.
+        // there is no other: it is gone back to all the same. Maintenance may just have been turned off and on again.
         const ends = [];
         for (const [kept, hash] of [['1', '#/movies'], ['2', '#/movies'], ['1', '#/login'], ['2', '#/login']]) {
             const server = makeServer();
@@ -1966,7 +1966,7 @@ run(async () => {
             ends.push(t.w.location.hash);
             await shut(t);
         }
-        check('maintenance: over: back to the page kept during it, not one kept in an earlier maintenance', ends.join() === '#/movies,#/earlier,#/login,#/earlier', ends.join());
+        check('maintenance: over: back to the page kept during it, not one kept in an earlier maintenance', ends.join() === '#/movies,#/earlier,#/earlier,#/earlier', ends.join());
     }
     {
         // The maintenance screen's look, stopped after its headers: given up on, and the next one ends it.

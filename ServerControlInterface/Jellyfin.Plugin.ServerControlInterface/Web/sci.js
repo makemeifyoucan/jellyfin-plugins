@@ -1082,18 +1082,15 @@
     // (undefined): the same as signed out. Nor on another server's page (multiserver), which a song of this one's can still
     // report from.
     // The page is kept with the refusal's mark, which is the maintenance's own: loaded again during it, the page to return
-    // to stays; one kept in an earlier maintenance (over while the browser had the tab put away, say) is forgotten.
+    // to stays, and one kept in an earlier maintenance (over while the browser had the tab put away, say) gives way to
+    // this one. The sign-in page, where jellyfin-web goes under the screen, is never kept: any page before it is better.
     function refused(mark) {
         if (maint || admin === true || elsewhere() || (maintWaived && maintWaived.token === (token() || null) && onSignInPage())) {
             return;
         }
         try {
-            if ((sessionStorage.getItem(MAINT_RETURN) || '').split(' ')[0] !== mark) {
-                if (onSignInPage()) {
-                    sessionStorage.removeItem(MAINT_RETURN);
-                } else {
-                    sessionStorage.setItem(MAINT_RETURN, mark + ' ' + location.href);
-                }
+            if (!onSignInPage() && (sessionStorage.getItem(MAINT_RETURN) || '').split(' ')[0] !== mark) {
+                sessionStorage.setItem(MAINT_RETURN, mark + ' ' + location.href);
             }
         } catch (e) { /* private mode: reloads where it is */ }
         showMaintenance();
