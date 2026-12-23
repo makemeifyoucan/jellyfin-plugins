@@ -310,11 +310,12 @@ async function pairing() {
 // ---- another device: what plays here goes on there
 
 // remotecontrolautoplay.js 5-46: a listener of 'playerchange': the local player stopped, its item and the queue played
-// there, from the same place.
+// there, from the same place. It is loaded after the plugins (index.jsx 111, 130, 185-188), so their listeners hear the
+// change first, and what they do to the player counts.
 async function whatPlaysGoesOnThere() {
     const t = page();
     await t.play([song('s1'), song('s2')], { startIndex: 1 });
-    t.audio.ms = 5000;
+    t.Events.on(t.pm, 'playerchange', () => { t.audio.ms = 5000; }); // a plugin's
     t.since();
     t.pm.setActivePlayer(t.cast, TV);
     await turns();

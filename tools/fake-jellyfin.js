@@ -914,26 +914,20 @@ function makePlaybackManager(window, player, options) {
         // nor to the target it held already (a local player's target is given as null here)
         if ((p || previous) && !(target && target === previousTarget)) {
             Events.trigger(pm, 'playerchange', [p, targetInfo, previous]);
-            if (!listed) {
-                movePlayback(p, previous);
+            if (previous && previous.isLocalPlayer && p && !p.isLocalPlayer) {
+                transferPlayback(previous, p);
             }
         }
     }
-    const movePlayback = (to, from) => {
-        if (from && from.isLocalPlayer && to && !to.isLocalPlayer) {
-            transferPlayback(from, to);
-        }
-    };
-    if (listed) { // its listener (31-46), before any other
-        Events.on(pm, 'playerchange', (e, to, info, from) => movePlayback(to, from));
-    }
     // remotecontrolautoplay.js, which 12.4 loads wherever another device can be controlled (index.jsx 185-188): on a
     // 'playerchange' from a local player to another device's, what the local one plays goes on there: its queue read,
-    // it stopped, then a play of the queue's ids from its item and place (5-29), which is the new player's play().
-    // Nothing loaded: nothing. A remote stand-in without play() is asked nothing (12.4's all have one, and the play would
-    // reject with nobody to hear it).
+    // it stopped, then a play of the queue's ids from its item and place (5-29), which is the new player's play(). Its
+    // listener comes after those of the plugins, which are loaded first (index.jsx 111); here after every other.
+    // Nothing loaded: nothing; nor, without a list, from a player other than the one attached, whose state isn't known. A
+    // remote stand-in without play() is asked nothing (12.4's all have one, and the play would reject with nobody to
+    // hear it).
     function transferPlayback(from, to) {
-        const { NowPlayingItem: item, PlayState } = pm.getPlayerState(from);
+        const { NowPlayingItem: item, PlayState } = listed || from === player ? pm.getPlayerState(from) : {};
         if (!item) {
             return;
         }

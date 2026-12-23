@@ -926,6 +926,19 @@ async function playbackMovesToTheRemotePlayer() {
             && t.player.stops === 0, { fromNone, asked: remote.asked.length, stops: t.player.stops });
     }
     {
+        // the fake knows the state of the one attached only: what that one plays isn't the other's to give
+        const t = setup(), remote = remoteOf(t), stops = [];
+        await t.pm.play({ items: [book('b1')] });
+        await turns();
+        t.pm.setActivePlayer({ name: 'Another', id: 'another', isLocalPlayer: true, stop: () => { stops.push('stop'); return t.window.Promise.resolve(); } });
+        t.pm.setActivePlayer(remote, target);
+        await turns();
+        const none = makePlaybackManager(t.window, null, { errorDelay: 0 });
+        none.setActivePlayer({ name: 'Another', id: 'another', isLocalPlayer: true });
+        check(name + 'from another local player than the one attached: nothing moves, nor with none attached', !stops.length && !remote.asked.length
+            && t.player.stops === 0 && thrown(() => none.setActivePlayer(remote, target)) === null, { stops, asked: remote.asked });
+    }
+    {
         const t = setup(), first = remoteOf(t), second = Object.assign(remoteOf(t), { id: 'remote2' });
         t.pm.setActivePlayer(first, target);
         t.pm.setActivePlayer(second, { id: 'sessC', deviceName: 'C', supportedCommands: [] });
