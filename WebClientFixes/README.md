@@ -373,10 +373,10 @@ What counts, for each fix:
   listed is a clean pass (Jellyfin handled the Stop before it ended the transcode), counted for the Stop's device; no
   longer listed is the bug. Each transcode is judged once, by the first of its Stops to reach the handler (jellyfin-web
   sends two when an item runs out). A Stop with no transcode listed, one without a play session id, and a stop that
-  reaches Jellyfin another way tell nothing. Checking, the order is still kept, so the next item ends up shown, its
-  Start handled up to about 1.6 seconds late; on a Jellyfin that handles the Stop first but answers it only once the
-  transcode has ended, that lateness lasts as long as the check. Watching, nothing waits, and the bug brings the fix
-  back on. On a Jellyfin that handles the Stop first, something else ending the transcode between the note and the
+  reaches Jellyfin another way tell nothing. Checking or watching, nothing waits (a Start held back for
+  Jellyfin's 1.5 seconds would be passed by its play's first progress report). So on a Jellyfin that still has the bug,
+  the item after the first transcoded one after an upgrade shows as not playing, once: that Stop is judged, and the fix
+  is on from the next one. Watching, the bug brings the fix back on. On a Jellyfin that handles the Stop first, something else ending the transcode between the note and the
   handler (a seek) is taken for the bug, which only keeps the fix on; a Jellyfin that fixes the bug another way keeps
   it on too: a release that does is retired with `FixedIn`.
 - `audio-fade`: a stop that cuts short a fade-out of the audio player's (a stop's within about 0.7 s of another). With

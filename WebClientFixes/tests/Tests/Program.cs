@@ -2076,17 +2076,18 @@ using (var lsHttp = new HttpClient())
     var lsTwice = new[] { await LsSend("stop", "run-out"), await LsSend("stop", "run-out") };
     await Task.WhenAll(lsTwice);
     var lsOnce = S(lsRetire, "late-stop");
-    Check("late-stop: checking, on a Jellyfin that handles the Stop first: two Stops of one play record one clean pass and no bug, and the fix ends no transcode", lsOnce.Mode == FixMode.Checking && lsOnce.Clean == 1 && lsWorld.Kills == lsKills + 2 && LsHandled() == "stop:run-out deleted:run-out stop:run-out", $"{lsOnce.Mode} {lsOnce.Clean} kills {lsWorld.Kills - lsKills} {lsWorld.Log()}");
+    Check("late-stop: checking, on a Jellyfin that handles the Stop first: two Stops of one play record one clean pass and no bug, and the fix ends no transcode", lsOnce.Mode == FixMode.Checking && lsOnce.Clean == 1 && lsWorld.Kills == lsKills + 2 && LsWithoutDeleted() == "stop:run-out stop:run-out", $"{lsOnce.Mode} {lsOnce.Clean} kills {lsWorld.Kills - lsKills} {lsWorld.Log()}");
     lsWorld.Transcode("exited", exited: true);
     await await LsSend("stop", "exited", device: "phone");
     Check("late-stop: checking, a transcode whose ffmpeg has ended, still listed: a clean pass too", S(lsRetire, "late-stop").Clean == 2, S(lsRetire, "late-stop").Clean.ToString());
 
-    // Jellyfin 12.4's order: the transcode is no longer listed when the Stop is handled. The order still holds.
+    // Jellyfin 12.4's order: the transcode is no longer listed when the Stop is handled. Nothing waits while checked
+    // (a Start held back for the Stop's 1.5 seconds is passed by its play's first progress report), so the bug shows.
     lsWorld.StopFirst = false;
     lsKills = lsWorld.Kills;
     var lsCheckedBug = await LsStopThenStart("a", "b");
     var lsBug = S(lsRetire, "late-stop");
-    CheckEqual("late-stop: checking, the fix doesn't end the Stop's transcode and the order still holds", $"{LsHandled(lsCheckedBug)} | playing {lsWorld.Playing("tv")}, kills {lsWorld.Kills - lsKills}", "deleted:a stop:a start:b | playing b, kills 1");
+    CheckEqual("late-stop: checking, the fix doesn't end the Stop's transcode and the next Start doesn't wait for the Stop", $"{LsHandled(lsCheckedBug)} | playing {lsWorld.Playing("tv") ?? "nothing"}, kills {lsWorld.Kills - lsKills}", "start:b deleted:a stop:a | playing nothing, kills 1");
     Check("late-stop: checking, the transcode no longer listed when Jellyfin handles the Stop: the bug (on until the next upgrade); nothing counted as stepped in while checked", lsBug.Mode == FixMode.Active && lsBug.Reason!.Contains("on tv: Jellyfin ended a play's transcode before it handled its Stop", StringComparison.Ordinal) && LsStepped() == lsStepped, $"{lsBug.Mode} {lsBug.Reason} stepped {LsStepped() - lsStepped}");
 
     // Watching (off, after clean passes on a Jellyfin that handles the Stop first).

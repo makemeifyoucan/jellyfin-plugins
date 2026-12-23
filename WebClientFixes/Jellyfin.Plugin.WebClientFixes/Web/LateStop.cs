@@ -34,7 +34,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 ///    for ffmpeg runs first, the 1.5 seconds and the deleting go on beside the Stop. Jellyfin's own call then finds
 ///    nothing to end and handles the Stop at once. A call that fails is logged, and the Stop is still handled.
 /// 3. The Stop's answer still waits for the files to be gone; the next Start doesn't.
-/// Checking and watching: the filter doesn't end the transcode (watching, nothing waits either). As it passes a Stop
+/// Checking and watching: the filter doesn't end the transcode, and nothing waits. As it passes a Stop
 /// on, it notes for that request the transcode Jellyfin lists for its play session (none for a blank play session id:
 /// Jellyfin ends no transcode for one, PlaystateController.cs 252). Jellyfin publishes the stop while it handles it
 /// (SessionManager.cs 1171), to <see cref="LateStopCheck"/> too, which asks <see cref="Judge"/>: the same transcode
@@ -98,12 +98,14 @@ public sealed class LateStopFilter : IAsyncActionFilter
             user.FindFirstValue(Claims.DeviceId),
             user.FindFirstValue(Claims.Device),
             user.FindFirstValue(Claims.Client));
-        if (mode == FixMode.Watching)
+        if (mode != FixMode.Active)
         {
-            return request.PlaySessionId is null ? next() : PassOnAsync(request, next); // watched, nothing waits
+            // Checked or watched, nothing waits: a Start held back for Jellyfin's own 1.5 seconds is passed by its
+            // play's first progress report.
+            return request.PlaySessionId is null ? next() : PassOnAsync(request, next);
         }
 
-        return InTurnAsync(request, next, mode == FixMode.Active);
+        return InTurnAsync(request, next);
     }
 
     /// <summary>
@@ -139,8 +141,8 @@ public sealed class LateStopFilter : IAsyncActionFilter
         }
     }
 
-    // Active or checked: the request waits for the one before it of its sign-in, then Jellyfin handles it.
-    private async Task InTurnAsync(Request request, ActionExecutionDelegate next, bool active)
+    // Active: the request waits for the one before it of its sign-in, then Jellyfin handles it.
+    private async Task InTurnAsync(Request request, ActionExecutionDelegate next)
     {
         var key = string.Join('\n', request.UserId, request.DeviceId, request.Client);
         var mine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -148,7 +150,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
         EndedStop? ended = null; // a Stop's whose transcode the fix ends
         try
         {
-            if (active && request.IsStop && request.PlaySessionId is not null)
+            if (request.IsStop && request.PlaySessionId is not null)
             {
                 ended = new EndedStop(place, EndTranscodeAsync(request));
                 if (!ended.Ending.IsCompleted)
@@ -173,16 +175,12 @@ public sealed class LateStopFilter : IAsyncActionFilter
                 }
             }
 
-            if (active && !request.IsStop)
+            if (!request.IsStop)
             {
                 CountStopsAhead(turns, place, request);
             }
 
-            if (!active)
-            {
-                await PassOnAsync(request, next).ConfigureAwait(false);
-            }
-            else if (await next().ConfigureAwait(false) is { Exception: null, Canceled: false } && ended is not null)
+            if (await next().ConfigureAwait(false) is { Exception: null, Canceled: false } && ended is not null)
             {
                 ended.Handled = true; // an action that threw, or that another filter answered for, handled nothing
             }
