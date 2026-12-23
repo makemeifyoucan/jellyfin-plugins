@@ -35,7 +35,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     private readonly ConditionalWeakTable<SessionInfo, Play> _plays = new();
 
     // Each session's latest Stop of an item it wasn't known to play: a late one, or one handled before its own Start.
-    private readonly ConditionalWeakTable<SessionInfo, PlaybackStopEventArgs> _otherStops = new();
+    private readonly ConditionalWeakTable<SessionInfo, OtherStop> _otherStops = new();
 
     private readonly object _lock = new();
     private readonly ILogger<LateStopRepair> _logger;
@@ -62,10 +62,9 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
 
         lock (_lock)
         {
-            var stopped = _otherStops.TryGetValue(session, out var stop) && stop.Item?.Id == eventArgs.Item?.Id && stop.PlaySessionId == eventArgs.PlaySessionId;
-            _otherStops.Remove(session);
+            _otherStops.Remove(session, out var stopped);
             _plays.Remove(session);
-            if (eventArgs.Item is { } item && !stopped)
+            if (eventArgs.Item is { } item && stopped != new OtherStop(item.Id, eventArgs.PlaySessionId))
             {
                 var play = new Play(item, eventArgs.PlaySessionId);
                 play.Remember(session);
@@ -121,7 +120,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
                 return Task.CompletedTask;
             }
 
-            _otherStops.AddOrUpdate(session, eventArgs);
+            _otherStops.AddOrUpdate(session, new OtherStop(eventArgs.Item?.Id, eventArgs.PlaySessionId));
             if (play is not null && session.NowPlayingItem is null && IsLate(eventArgs) && (eventArgs.Item is AudioBook || play.Item is AudioBook) && play.PutBack(session))
             {
                 _logger.LogDebug("The late stop of {Before} cleared {Item} from the session of {Device}: put back", eventArgs.Item?.Name, play.Item.Name, session.DeviceName);
@@ -149,6 +148,8 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         }
     }
 
+    private sealed record OtherStop(Guid? ItemId, string? PlayId);
+
     /// <summary>An item that started, and what its session showed of it last.</summary>
     private sealed class Play
     {
@@ -156,8 +157,10 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         private BaseItemDto? _shown;
         private PlayerStateInfo? _state;
         private string? _playlistItemId;
-        private DateTime _lastReport;
         private bool _putBack;
+
+        // When the app had last reported, or started it, as it was remembered. No session's time while it never was.
+        private DateTime _lastReport;
 
         public Play(BaseItem item, string? id)
         {

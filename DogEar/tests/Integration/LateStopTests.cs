@@ -120,11 +120,8 @@ static class LateStopTests
         Nothing("when a Stop has the play id of what plays, for another item", s => { s.Start(First, "a"); s.Start(Next, "a"); s.Stop(First, "a"); });
         Nothing("when the same item plays again", s => { s.Start(First, "a"); s.Start(First, "b"); s.Stop(First, "a"); });
         Nothing("when the next item was stopped before the late Stop", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Stop(Next, "b"); s.Stop(First, "a"); });
-        foreach (var id in new[] { "b", null })
-        {
-            Nothing($"when the next item's Stop was handled before its Start, its play {(id is null ? "without an id" : "with an id")}", s => { s.Start(First, "a"); s.Stop(Next, id); s.Start(Next, id); s.Stop(First, "a"); });
-        }
-
+        Nothing("when the next item's Stop was handled before its Start", s => { s.Start(First, "a"); s.Stop(Next, "b"); s.Start(Next, "b"); s.Stop(First, "a"); });
+        Nothing("when that Stop had no play id", s => { s.Start(First, "a"); s.Stop(Next, null); s.Start(Next, null); s.Stop(First, "a"); });
         Nothing("when a third item's Start isn't done yet", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Start(Third, "c", beforeConsumers: () => s.Stop(First, "a")); });
         Nothing("at a Stop without a play id (Jellyfin's idle check)", s => { s.Start(Next, "b"); s.Stop(First, null); });
         Nothing("when another item was reported since the Start", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Report(Third, "c"); s.Stop(First, "a"); });
@@ -166,20 +163,17 @@ static class LateStopTests
     // ---------------- without a report from the app
     private static async Task TakenAway(Action<string, bool, string?> check, Func<Session> newSession)
     {
-        Session Cleared()
+        Session Cleared(Action<Session>? beforeConsumers = null)
         {
             var s = newSession();
             s.Start(First, "a");
             s.Start(Next, "b", position: 60);
-            s.Stop(First, "a");
+            s.Stop(First, "a", beforeConsumers: () => beforeConsumers?.Invoke(s));
             return s;
         }
 
         var (gone, ticking, reported, pausedLater, restarted, other, twice, revived) = (Cleared(), Cleared(), Cleared(), Cleared(), Cleared(), Cleared(), Cleared(), Cleared());
-        var during = newSession(); // reported again as the session was just cleared: not put back
-        during.Start(First, "a");
-        during.Start(Next, "b");
-        during.Stop(First, "a", beforeConsumers: () => during.Report(Next, "b", position: 66));
+        var during = Cleared(s => s.Report(Next, "b", position: 66)); // reported again as the session was just cleared: not put back
         ticking.Report(Next, "b", position: 61, automated: true);
         reported.Report(Next, "b", position: 62);
         pausedLater.Report(Next, "b", position: 63, paused: true);
