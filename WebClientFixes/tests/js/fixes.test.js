@@ -1697,9 +1697,25 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const appRun = (query, during, opts) => changeRun(query, 800, during, opts);
         const thenSong = start => async t => { start(t); await until(() => t.exo.played.length, 30000); t.tap(songItem('song2')); await t.shows('htmlaudioplayer/song2'); };
         const filmThenSong = thenSong(t => t.tap(film));
-        // nextTrack (the queue, autoplay) going on to the video: no play() to settle, no playbackstart from the app's
-        // player, so the change counts as under way for 15 s; a song tapped once the video is out
-        const nextThenSong = thenSong(t => { t.pm.queue({ items: [film] }); t.w.setTimeout(() => t.pm.nextTrack(), 20); });
+        // nextTrack (the queue, autoplay) going on to a video: 12.4 hands the app's player no items for a queued film it
+        // hasn't played before in this page, so that play fails and playbackManager cancels it (item
+        // wcf-android-queued-film). The film is this run's own: one played before, here or in another run, would carry
+        // the options of that play.
+        const nextThenSong = async t => {
+            t.pm.queue({ items: [filmItem('queued')] });
+            t.w.setTimeout(() => t.pm.nextTrack(), 20);
+            await until(() => t.changes.length, 30000);
+            t.tap(songItem('song2'));
+            await t.shows('htmlaudioplayer/song2');
+        };
+        // a song tapped once the audio player is stopped for the film, the server still to answer for the film
+        const songMeanwhile = async t => {
+            t.tap(film);
+            await until(() => t.changing, 30000);
+            t.tap(songItem('song2'));
+            t.atTap = t.count();
+            await t.shows('htmlaudioplayer/song2');
+        };
         // until the film has landed: in the app's player, or (landed) where that run's film ends
         const filmUntil = landed => async t => { t.tap(film); await until(() => landed(t), 30000); await wait(300); };
         const filmOnly = filmUntil(t => t.exo.played.length), filmRefused = filmUntil(t => t.answered && t.changes.length);
@@ -1718,6 +1734,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const runs = await inTurn([
             () => appRun(['stale-player'], filmThenSong),
             () => appRun(['stale-player'], nextThenSong),
+            () => changeRun(['stale-player'], 3000, songMeanwhile),
             () => appRun(['stale-player'], filmUntil(t => t.current() === 'htmlvideoplayer/film'), { web: true }),
             () => appRun('f=&c=stale-player', filmOnly),
             () => appRun('f=&w=stale-player', filmOnly),
@@ -1729,11 +1746,12 @@ async function jellyfinPlayback(fixes, opts = {}) {
             () => appRun(['stale-player'], filmRefused, { refused: true }),
             () => appRun('f=&c=stale-player', filmRefused, { refused: true })
         ]);
-        const [on, next, web, checked, watched, other, songs, stopped, otherStop, refusedOn, refusedChecked] = runs;
+        const [on, next, meanwhile, web, checked, watched, other, songs, stopped, otherStop, refusedOn, refusedChecked] = runs;
         const log = r => JSON.stringify({ log: r.w.__webClientFixes.log, played: r.played(), app: r.exo.played, failed: r.failed(), current: r.current() });
         check('stale: the audio player stopped for a video in the app\'s player: let go at that stop, counted once the play settled, and the next song plays', on.afterStop === null && on.count() === 1 && /^stopped for another player \(Html Audio Player\)/.test(logDetail(on.w, 0)) && on.exo.played.join() === 'film' && on.current() === 'htmlaudioplayer/song2' && !on.failed(), log(on));
         const removed = r => r.changes.length === 1 && r.changes[0][0] === null && r.changes[0][2] === r.audio;
-        check('stale: ...through nextTrack: let go at the stop, so a song tapped while the change still counts as under way plays, and the let go is counted as it begins', next.afterStop === null && next.exo.played.join() === 'film' && next.current() === 'htmlaudioplayer/song2' && !next.failed() && next.count() === 1, log(next));
+        check('stale: ...through nextTrack, which Jellyfin cancels for the app\'s player: let go at the stop, the player change announced, not counted, and a song tapped then plays', next.afterStop === null && removed(next) && !next.exo.played.length && next.current() === 'htmlaudioplayer/song2' && !next.count(), log(next) + ' ' + next.changes.length);
+        check('stale: ...a song tapped before the film\'s play has settled: the let go is counted as that play begins, and the song plays', meanwhile.afterStop === null && meanwhile.atTap === 1 && meanwhile.count() === 1 && meanwhile.current() === 'htmlaudioplayer/song2', log(meanwhile) + ' ' + meanwhile.atTap);
         check('stale: the app set to Jellyfin\'s web player: let go at the stop, the video player current as it starts, not counted', web.afterStop === null && web.current() === 'htmlvideoplayer/film' && !web.count(), log(web));
         check('stale check and watch: not let go at the stop (it would hide what Jellyfin does)', [checked, watched].every(r => r.afterStop === r.audio), [checked, watched].map(log).join(' / '));
         check('stale: another plugin\'s player stopped for a video: not let go', other.afterStop === other.other && other.current() === 'otherplayer/-' && !other.count(), log(other));
