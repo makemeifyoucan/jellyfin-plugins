@@ -405,7 +405,7 @@ async function setup(hash, overrides) {
             made(pm, deps);
         }
         if (withOwn) {
-            own = ownPlayers(w, deps, media, withOwn === 'android');
+            own = ownPlayers(w, deps, media);
             own.all.forEach(p => pm.attach(p));
         }
         player = new Player(deps);
@@ -7725,7 +7725,7 @@ run(async () => {
     const SONG = 'ffff0000ffff0000ffff0000ffff0000';
     const queuedAfterBook = async (next, opts = {}) => {
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, PLAY_CREDITS),
-            __own: opts.own || true, __pm: { nextEpisodeAutoPlay: !opts.noAutoPlay } }));
+            __own: true, __before: opts.before, __pm: { nextEpisodeAutoPlay: !opts.noAutoPlay } }));
         t.next = typeof next === 'string' ? t.itemFor(next) : next;
         await t.pm.play({ items: [t.itemFor(CRED), t.next], startIndex: 0, startPositionTicks: 29 * MIN });
         await turns();
@@ -7758,13 +7758,13 @@ run(async () => {
     {
         // In the Android app Jellyfin gives the video up (its own video player is given no items for one the queue goes on
         // to: `playbackmanager.js` 12.4 lines 2714 and 2493): the book is finished all the same, and nothing plays.
-        const t = await queuedAfterBook(FILM, { own: 'android' });
+        const t = await queuedAfterBook(FILM, { before: d => { d.defaultView.NativeInterface = {}; } });
         await waitFor(() => t.pm.failedPlays.length > 0);
         await wait(500);
         check('a video queued after the book in the Android app, which Jellyfin gives up: the book finished (once), the next book not started', finishedOnly(t) && entryStops(t) === 1, outcome(t));
-        check('...and nothing plays, the book no longer shown as playing', t.pm.failedPlays.map(f => f.itemId).join() === t.next.Id && !t.own.exo.loads.length
-            && !t.own.plays.length && !t.pm.getCurrentPlayer() && !t.hub.item() && !t.doc.querySelector('.nowPlayingBarInfoContainer').title,
-        { failed: t.pm.failedPlays, loads: t.own.exo.loads, plays: t.own.plays });
+        check('...and nothing plays, the book no longer shown as playing', t.pm.failedPlays.map(f => f.itemId).join() === t.next.Id && !t.own.plays.length
+            && !t.pm.getCurrentPlayer() && !t.hub.item() && !t.doc.querySelector('.nowPlayingBarInfoContainer').title,
+        { failed: t.pm.failedPlays, plays: t.own.plays });
         t.w.close();
     }
     {
