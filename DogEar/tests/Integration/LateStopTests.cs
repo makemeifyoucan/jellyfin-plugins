@@ -129,6 +129,7 @@ static class LateStopTests
         Nothing("when the next item was stopped before the late Stop", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Stop(Next, "b"); s.Stop(First, "a"); });
         Nothing("when the next item's Stop was handled before its Start", s => { s.Start(First, "a"); s.Stop(Next, "b"); s.Start(Next, "b"); s.Stop(First, "a"); });
         Nothing("when that Stop had no play id", s => { s.Start(First, "a"); s.Stop(Next, null); s.Start(Next, null); s.Stop(First, "a"); });
+        Nothing("when it had none, nor had a play of the item just before", s => { s.Start(Next, null); s.Stop(Next, null); s.Start(First, "a"); s.Stop(Next, null); s.Start(Next, null); s.Stop(First, "a"); });
         Nothing("when neither it nor the item before had a play id", s => { s.Start(Song, "s"); s.Start(First, null); s.Stop(Next, null); s.Start(Next, null); s.Stop(Song, "s"); });
         Nothing("when another late Stop came between that Stop and its Start", s => { s.Start(First, "a"); s.Start(Third, "c"); s.Stop(Next, "b"); s.Stop(First, "a"); s.Start(Next, "b"); s.Stop(Third, "c"); });
         Nothing("when a third item's Start isn't done yet", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Start(Third, "c", beforeConsumers: () => s.Stop(First, "a")); });
