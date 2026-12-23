@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Api;
@@ -257,7 +258,8 @@ public sealed partial class M4bCombiner
             var source = book.Files[i].Path;
             var dir = Path.GetDirectoryName(source)!; // ! : a file's path always has a folder
             var stem = WithoutFormatName(Path.GetFileNameWithoutExtension(source));
-            var final = FreeName(dir, stem, format.Name, format.Extension, claimed);
+            var number = book.Files.Count > 1 ? " " + (i + 1).ToString(CultureInfo.InvariantCulture) : string.Empty;
+            var final = FreeName(dir, FittingStem(stem, number, format), format.Name, format.Extension, claimed);
             var own = chapters.Where(c => c.FileIndex == i).ToList();
             var title = book.Files.Count == 1 ? null : own.Count == 1 ? own[0].Title : book.Files[i].Name ?? stem;
             var tags = Tags(book, format, title);
@@ -307,6 +309,15 @@ public sealed partial class M4bCombiner
         }
 
         throw new InvalidOperationException(stem + " (" + suffix + ")" + extension + " is already there; rename or remove it first.");
+    }
+
+    // The name a converted file keeps, cut when the new file's longest name (FreeName's suffix, the partial file's ending)
+    // would pass the 255 bytes Linux takes. Files often differ only at their ends, so a cut name ends with the file's
+    // number: they stay apart, and in the book's order.
+    private static string FittingStem(string stem, string number, AudioFormat format)
+    {
+        var room = 255 - Encoding.UTF8.GetByteCount(" (" + format.Name + ")" + format.Extension + PartialExtension);
+        return Encoding.UTF8.GetByteCount(stem) <= room ? stem : TextCut.Utf8(stem, room - number.Length).TrimEnd() + number;
     }
 
     // "Book (Opus)" converted again becomes "Book.mp3", not "Book (Opus) (MP3).mp3".

@@ -2173,6 +2173,30 @@ foreach (var (ext, encode, format) in new[]
     Check("convert: a file that states no length", eachRefused is null && eachStatus.State == "done" && eachLengths.All(s => Math.Abs(s - 30) < 0.2), $"{eachRefused} {eachStatus.State} {eachStatus.Message} {string.Join(" ", eachLengths)}");
 }
 
+// File names near Linux's 255 bytes, three a character here, the same but for their ends (dogear-convert-long-file-name):
+// the new names, with DogEar's own ending, still fit, and stay in the book's order. A name that fits isn't cut.
+foreach (var many in new[] { true, false })
+{
+    var longName = string.Concat(Enumerable.Repeat("\u7b2c", 81));
+    var (longBook, longFiles) = await MixedBook("Long names " + many, many ? new[] { (".mp3", mp3Tone), (".mp3", mp3Tone), (".mp3", mp3Tone) } : new[] { (".mp3", mp3Tone) });
+    var longDir = longBook.FolderPath!;
+    for (var i = 0; i < longFiles.Length - (many ? 1 : 0); i++)
+    {
+        var to = Path.Combine(longDir, longName + (many ? $" {i + 1}" : string.Empty) + ".mp3");
+        File.Move(longFiles[i], to);
+        longBook.Files[i].Path = to;
+    }
+
+    var longRefused = await combiner.StartAsync(longBook, false, AudioFormat.Opus, default);
+    var longStatus = await Done(longBook.Id);
+    var longMade = Directory.EnumerateFiles(longDir, "*.m4b").Select(f => Path.GetFileNameWithoutExtension(f)).Order(StringComparer.Ordinal).ToList();
+    Check(many ? "convert: long file names, the same but for their ends: cut, and in order; a short one as it was" : "convert: a one-file book with a long file name: cut",
+        longRefused is null && longStatus.State == "done" && (many
+            ? longMade.Count == 3 && longMade[0] == "03 Three" && longMade[1].EndsWith("\u7b2c 1", StringComparison.Ordinal) && longMade[2].EndsWith("\u7b2c 2", StringComparison.Ordinal)
+            : longMade.Count == 1 && longMade[0].Length > 70 && longName.StartsWith(longMade[0], StringComparison.Ordinal)),
+        $"{longRefused} {longStatus.State} {longStatus.Message} {string.Join(" | ", longMade)}");
+}
+
 // Files that look damaged or are, or whose bit rate is easily misread, beside another. An mp3 with no Xing header states no
 // length.
 {
