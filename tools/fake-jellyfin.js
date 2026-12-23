@@ -234,7 +234,7 @@
  * for http://srv/Audio/t1/, so the fake keeps the old case there until that check changes (an audio item's
  * only). Items: {Id, Name, Type, MediaType, ServerId, RunTimeTicks, Container (m4b; mp4 for a Video), AudioCodec (aac),
  * VideoCodec (h264), IsRemote, Path, SupportsTranscoding, and with a list MediaStreams,
- * DefaultAudioStreamIndex, DefaultSubtitleStreamIndex and Bitrate (pickTracks)}: a remote source (IsRemote) with an http
+ * DefaultAudioStreamIndex, DefaultSubtitleStreamIndex and Bitrate (pickTracks, which says what of the server's choice is left out)}: a remote source (IsRemote) with an http
  * Path that direct-plays starts from that address, another origin (createStreamInfo's enableDirectPlay); without one,
  * or in a change of stream, from the server's.
  * Options: delay (ms of each server round trip, default 0), hold (the gates held from the start), errorDelay (the real one waits 100 ms before handling a
@@ -1073,6 +1073,10 @@ function makePlaybackManager(window, player, options) {
     //   profile refuses one, as that of a browser that can't switch the element's tracks does (IsSecondaryAudio:
     //   browserDeviceProfile.js 990-1047).
     // For an audio item it reads no track asked for, and its answer names none (unnamed; SB 78-225).
+    // Left out: with no audio track asked for, 12.4 may direct-play a film on another of its audio tracks, one whose codec
+    // the profile takes, by the user's language settings (SB 672-708, 1364-1376). Here only the one track counts, so an
+    // item whose default track the profile does not take is transcoded; a test gives the item the DefaultAudioStreamIndex
+    // the server would choose.
     function pickTracks(item, profile, q, made) {
         const streams = item.MediaStreams ? item.MediaStreams.map(s => Object.assign({}, s)) : made;
         const audios = streams.filter(s => s.Type === 'Audio');
