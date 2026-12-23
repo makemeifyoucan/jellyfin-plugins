@@ -2546,6 +2546,24 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... a page hidden from its start, the user's own details failing to load at jellyfin-web's sign-in:
+    // signed in all the same, with 'connected' and no 'localusersignedin' (connectionManager.js 12.4 616-627)
+    {
+        let signedIn = false;
+        const { w, calls, deps } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            d.defaultView.ApiClient.accessToken = () => (signedIn ? 'token' : null);
+        } });
+        const asked = () => calls.filter(c => c.path === 'Audiobooks/Client/Config').length;
+        await wait(500);
+        const early = asked();
+        signedIn = true;
+        deps.events.trigger(deps.ServerConnections, 'connected', [{ ApiClient: w.ApiClient }]);
+        await wait(100);
+        check('hidden page, signed in with no word of the user: the settings asked for at once', early === 0 && asked() === 1, { early, asked: asked() });
+        w.close();
+    }
+
     // ---------------- ... another user signing in on a hidden page without a reload (Jellyfin's sign-in, a session
     // restored once the server answers): their settings are asked for at once
     {
@@ -4080,9 +4098,11 @@ run(async () => {
         };
         const first = await hideAndShow();
         check('combine status, the page hidden: not asked for, then at once as it shows, then every 2 s', first === '0,1,2', first);
-        delete routes['Audiobooks/Books/book2/Combine'];
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => { const r = getJSON(url); return /book2\/Combine$/.test(url) ? r.then(() => Promise.reject(new Error('offline'))) : r; };
         await wait(2100); // a poll that fails
         const failed = await hideAndShow();
+        w.ApiClient.getJSON = getJSON;
         check('... the same after a poll that failed', failed === '0,1,2', failed);
         setHidden(doc, true);
         await wait(3000);
@@ -4096,6 +4116,29 @@ run(async () => {
         setHidden(doc, false);
         await wait(4500);
         check('... and not asked about again', asks() === ended, asks() - ended);
+        w.close();
+    }
+    {
+        // A job that ended while the page was hidden, long enough for Jellyfin to have the new file as another item: the
+        // book's old id is gone (404). Said, and no longer asked about.
+        const { w, calls, doc } = await setup('#/home', {
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': { State: 'running', Message: 'Converting', Percent: 10, FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 0, OriginalBytes: 0 },
+            'Audiobooks/Books': [multi.Book]
+        });
+        await wait(900);
+        const { box } = await openCombineScreen(doc, 'book2');
+        setHidden(doc, true);
+        await wait(10000);
+        const getJSON = w.ApiClient.getJSON;
+        const gone = () => Promise.reject(Object.assign(new Error('Not Found'), { status: 404 }));
+        const asks = countCalls(w.ApiClient, 'getJSON', url => /Books\/book2\/Combine$/.test(url));
+        const counted = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = function (url) { return /Books\/book2\/Combine$/.test(url) ? (counted.call(this, url), gone()) : getJSON.apply(this, arguments); };
+        setHidden(doc, false);
+        await wait(6000);
+        check('combine status, the book another item by the time the page shows: said, and asked about once', asks() === 1 && /files have changed/.test(box.textContent) && !/Converting/.test(box.textContent),
+            { asks: asks(), text: box.textContent });
         w.close();
     }
     {
@@ -7974,7 +8017,7 @@ run(async () => {
             songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls), queueNow(t));
         t.w.close();
     }
-    {
+    for (const back of [0, 3600000]) {
         // ...a Stop before that start lands (the play it overtook is never answered): the wait is over at once (not after
         // 8 s, when another start meanwhile would leave the book unfinished), the book is finished, as Next into its end
         // credits asked, and nothing else starts.
@@ -7986,12 +8029,13 @@ run(async () => {
         await wait(300);
         t.doc.querySelector('.abp-player [data-act="next"]').click();
         await wait(300);
+        setClockBack(t.w, back);
         t.pm.stop();
         await wait(100);
         release();
         await waitFor(() => finished(t.calls) !== 0 || nextStarted(t.calls) > 0, 2000);
         await wait(300);
-        check('...then a Stop before that start lands: the book finished (once) at once, no next book, no song, nothing playing',
+        check('...then a Stop before that start lands' + (back ? ', the clock set back an hour meanwhile' : '') + ': the book finished (once) at once, no next book, no song, nothing playing',
             finished(t.calls) === 1 && !nextStarted(t.calls) && !t.pm.jellyfinPlays.length && !t.hub.item(), queueNow(t));
         t.w.close();
     }

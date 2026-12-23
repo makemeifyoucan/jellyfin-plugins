@@ -561,6 +561,7 @@
         hub.seeked = onSeeked;
         hub.log = diag;
         hub.stopAsked = function () {
+            stops++;
             creditsWaits.splice(0).forEach(function (over) { over(false); });
         };
         hub.ready = function (player) {
@@ -1750,7 +1751,7 @@
         if (endHandled(d)) {
             return;
         }
-        var pending = planPending(), planned = state.planned, back = pending && planned.queueBack, asked = Date.now();
+        var pending = planPending(), planned = state.planned, back = pending && planned.queueBack, stopsBefore = stops;
         if (pending && !back && !planned.failed && planned.answer && planned.book === normId(d.Book.Id)) {
             if (planned.creditsWait) {
                 return; // already waiting (a second Next into them)
@@ -1775,7 +1776,7 @@
             if (!detailIs(d.Book.Id) || endHandled(d) || state.planned !== planned) {
                 return; // ended meanwhile, another book is loaded, or another start was asked for
             }
-            if (hub.lastStop() > asked) {
+            if (stops !== stopsBefore) {
                 bookEnded(true); // no next book after the Stop, and nothing to hand over to
                 return;
             }
@@ -1790,7 +1791,7 @@
     // again): false at a Stop, which can leave that promise unsettled for good (hub.stopAsked), or after `ms`, however
     // the clock is set meanwhile. The first of the three settles it; the others then change nothing. A locked phone's
     // book ends at its credits too: the timer isn't put off on a hidden page.
-    var creditsWaits = []; // the waits a Stop ends
+    var creditsWaits = [], stops = 0; // the waits a Stop ends, and the Stops counted (hub.stopAsked)
     function queueBackOrStop(back, ms) {
         return new Promise(function (resolve) {
             creditsWaits.push(resolve);
@@ -7808,9 +7809,9 @@
             }
         };
         var ask = function () {
-            api.get('Books/' + book.Id + '/Combine').then(show, function () {
-                if (!d.closed && watching) {
-                    poll.soon();
+            api.get('Books/' + book.Id + '/Combine').then(show, function (err) {
+                if (!d.closed && watching) { // a 404: over, and Jellyfin has the new file as another item (hidden until then)
+                    return notFound(err) ? show({ State: 'done', Message: 'The files have changed. Open the book again from your library.' }) : poll.soon();
                 }
             });
         };
@@ -8299,6 +8300,7 @@
         }
         sc.__abpSignIn = true;
         events.on(sc, 'localusersignedin', startOrRetry);
+        events.on(sc, 'connected', startOrRetry); // all it sends when the user's own details fail to load (616-627)
     }
 
     function start() {
