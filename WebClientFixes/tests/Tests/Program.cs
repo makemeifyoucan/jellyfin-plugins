@@ -2012,6 +2012,25 @@ using (var lsHttp = new HttpClient())
     await Task.WhenAll(lsSkipped, lsSkip1, lsSkip2, lsSkip3);
     Check("late-stop: a Start that arrives once the transcoded Stop is handled, while requests ahead of it still wait their turn, waits its turn too", lsNoneOvertakes && LsWithoutDeleted() == "stop:t start:one stop:one start:two" && lsWorld.Playing("tv") == "two", $"{lsNoneOvertakes} {lsWorld.Log()}");
 
+    // A Stop has its place before it looks its transcode up: the lookup waits for the lock Jellyfin holds while it
+    // ends any transcode (TranscodeManager.cs 224 to 234, Jellyfin 12.4), and the next Start, which looks nothing up,
+    // must not get ahead of the Stop meanwhile.
+    lsWorld.Clear();
+    lsWorld.Transcode("a");
+    using (var lsLookup = new ManualResetEventSlim(false))
+    {
+        lsWorld.LookupHeld = lsLookup;
+        var lsLooking = LsSend("stop", "a");
+        await Task.Delay(100);
+        var lsBehindLookup = LsSend("start", "b");
+        await Task.Delay(150);
+        var lsStartWaits = !lsWorld.Log().Contains("start:b", StringComparison.Ordinal);
+        lsWorld.LookupHeld = null;
+        lsLookup.Set();
+        await Task.WhenAll(await lsLooking, await lsBehindLookup);
+        Check("late-stop: a Start that arrives while the Stop before it still looks its transcode up waits for that Stop", lsStartWaits && LsWithoutDeleted() == "stop:a start:b" && lsWorld.Playing("tv") == "b", $"{lsStartWaits} {lsWorld.Log()}");
+    }
+
     // The limit (600 ms here): a Start goes on when the Stop before it doesn't end.
     lsWorld.Clear();
     lsWorld.Transcode("a");
@@ -3766,9 +3785,13 @@ public sealed class LsWorld
         }
     }
 
+    // Set: a lookup waits for it (2 s at most), as Jellyfin's waits for the list's lock while a transcode is ended.
+    public ManualResetEventSlim? LookupHeld { get; set; }
+
     // As TranscodeManager.GetTranscodingJob (100-106): a null id matches a transcode without one.
     public MediaBrowser.Controller.MediaEncoding.TranscodingJob? Job(string? play)
     {
+        LookupHeld?.Wait(2000);
         lock (_jobs)
         {
             return _jobs.FirstOrDefault(j => string.Equals(j.PlaySessionId, play, StringComparison.OrdinalIgnoreCase));
