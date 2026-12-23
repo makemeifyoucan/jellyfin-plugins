@@ -7,9 +7,10 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 
 /// <summary>
 /// What the bytes of a bare sound file are (.mp3, .mp2, .aac): nothing but frames of sound, each with a header that says how
-/// long it is, and tags. (An mp3's first frame that only states its length counts as neither.) Such a file may state no
-/// length, or only its first part's when it was joined from others, so damage in it shows nowhere else: bytes that are
-/// neither a frame nor a tag were sound once (but for a little, MaxBeside). Nothing is guessed from its size or its bit rate. A piece cut out cleanly, or off its end, leaves no trace.
+/// long it is, and tags. Such a file may state no length, or only its first part's when it was joined from others, so
+/// damage in it shows nowhere else: bytes that are neither a frame nor a tag were sound once (but for a little, MaxBeside).
+/// An mp3's first frame that only states its length is left out: it is no sound, and no loss. Nothing is guessed from the
+/// file's size or its bit rate. A piece cut out cleanly, or off its end, leaves no trace.
 /// </summary>
 /// <param name="Bytes">The bytes of its frames.</param>
 /// <param name="Seconds">How long its frames play.</param>
@@ -164,7 +165,7 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
     }
 
     // Whether a frame is an mp3's first, silent one, which says how long the file is: its mark is where the sound's bits would
-    // start, or 32 bytes on (ffmpeg's mp3dec.c, mp3_parse_info_tag and mp3_parse_vbri_tag).
+    // start, or (VBRI) 32 bytes after the header (ffmpeg's mp3dec.c, mp3_parse_info_tag and mp3_parse_vbri_tag).
     private static bool OnlyStates(ReadOnlySpan<byte> frame)
     {
         if ((frame[1] & 6) != 2)

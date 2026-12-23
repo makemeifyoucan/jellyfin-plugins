@@ -92,8 +92,8 @@ public static partial class FfTools
         Convert.FromHexString(string.Concat(dump.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l[(l.IndexOf(": ", StringComparison.Ordinal) + 2)..].Split("  ")[0])).Replace(" ", string.Empty, StringComparison.Ordinal));
 
     /// <summary>
-    /// The concat demuxer's list file. Seconds: a file's length where ffmpeg would guess it wrong, and start the next file by
-    /// the guess.
+    /// The concat demuxer's list file. Seconds: a measured file's length, as ffmpeg could guess it wrong, and start the next
+    /// file by the guess.
     /// </summary>
     public static string ConcatList(IEnumerable<(string Path, double? Seconds)> files)
     {

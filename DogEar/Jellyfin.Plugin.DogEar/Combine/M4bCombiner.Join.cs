@@ -100,9 +100,9 @@ public sealed partial class M4bCombiner
     private async Task<(double Seconds, string Errors, SoundFrames? Frames)> DecodeAsync(string file, ProbeInfo probe, int rate, int channels, Stream to, CancellationToken ct)
     {
         SoundFrames? frames = null;
-        var (bytes, known) = (0L, probe.Bare);
+        var (bytes, asItIs) = (0L, !probe.Bare);
         var run = probe.Bare ? await FromAsync(FramesArgs(probe), FeedAsync).ConfigureAwait(false) : default;
-        if (!known)
+        if (asItIs)
         {
             run = await FromAsync(new[] { "-i", file }, null).ConfigureAwait(false);
         }
@@ -125,7 +125,7 @@ public sealed partial class M4bCombiner
         async Task FeedAsync(Stream input, CancellationToken token)
         {
             frames = await SoundFrames.ReadAsync(file, input, token).ConfigureAwait(false);
-            known = frames is not null; // not when ffmpeg ended before it had them all: that is its failure
+            asItIs = frames is null; // not reached when ffmpeg ended before it had them all: that is its own failure
         }
 
         async Task ReadAsync(Stream from, CancellationToken token)

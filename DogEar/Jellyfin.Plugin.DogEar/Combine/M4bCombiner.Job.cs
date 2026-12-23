@@ -100,8 +100,8 @@ public sealed partial class M4bCombiner
         var rate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
         // A guessed length would put the chapters wrong. Files that become one go to ffmpeg one way, so one that states none has
         // all measured. A file left as it is needs none.
-        var measured = oneFile && (mixed || probes.Any(p => p.StatedSeconds is null));
-        bool ToMeasure(ProbeInfo p) => oneFile ? measured : p.StatedSeconds is null && p.Codec != format.Codec;
+        var measureAll = mixed || probes.Any(p => p.StatedSeconds is null);
+        bool ToMeasure(ProbeInfo p) => oneFile ? measureAll : p.StatedSeconds is null && p.Codec != format.Codec;
         if ((oneFile ? !Copies(probes, format) : probes.Any(p => p.Codec != format.Codec)) && !_encoder.SupportsEncoder(format.Encoder))
         {
             throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
@@ -160,7 +160,7 @@ public sealed partial class M4bCombiner
         {
             var (o, check) = (outputs[n], checks[n]);
             // The lengths files state are each a little off, so more is let by for a long book, but not when all were measured.
-            var slack = o.DecodeRate is null && !AllFrames(o) ? Math.Max(3, o.Seconds * 0.005) : MeasuredSlack;
+            var slack = o.Sources.All(p => p.Measured) ? MeasuredSlack : Math.Max(3, o.Seconds * 0.005);
             if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > slack || check.ChapterCount != o.Chapters.Count)
             {
                 var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
