@@ -323,6 +323,32 @@ run(async () => {
         }
     }
     {
+        // The connection gone for a while: neither the change nor the list after it answered. What is drawn stays (what
+        // waits, with its Cancel; the copies; a form open on another), and is said to be old, beside what was said.
+        const { doc, shown, button, text, rows, errors, close } = await open(Object.assign({}, some, { PutBack: request() }));
+        const old = () => /may or may not/.test(text('sciResult')) && /open this page again/.test(text('sciResult')) && doc.querySelector('#sciResult').className === 'sciError';
+        shown.refuse = 0;
+        const list = shown.list;
+        shown.list = new Error('down');
+        doc.querySelector('#sciForget').click();
+        await until(old);
+        check('no answer to Cancel, nor to the list: what waits stays, with Cancel, said to be old', old() && /^Waiting for a restart/.test(text('sciWaitingText')) && !doc.querySelector('#sciWaiting').classList.contains('hide') && rows().length === 7, text('sciResult'));
+        button('delete', 'e').click();
+        doc.querySelector('#sciMake').click();
+        await until(() => /new copy/.test(text('sciResult')) && old());
+        check('no answer to Back up now, nor to the list: the copies stay, and the form open', old() && rows().length === 8 && !!doc.querySelector('[data-deleteform]'), text('sciResult'));
+        doc.querySelector('[data-deleteform] [type="submit"]').click();
+        await until(() => /be gone/.test(text('sciResult')) && old());
+        check('no answer to Delete, nor to the list: the copies stay', old() && rows().length === 7, text('sciResult'));
+        shown.refuse = null;
+        shown.list = list;
+        doc.querySelector('#sciForget').click();
+        await until(() => /^Cancelled/.test(text('sciResult')));
+        await wait(5);
+        check('answering again: said plainly', !/open this page again/.test(text('sciResult')) && errors.length === 0, text('sciResult') + errors.join(' | '));
+        close();
+    }
+    {
         // Back up now pressed before the list has come, then refused: the list all the same.
         const { w, doc, shown, rows, text, errors, close } = await open({ Folder: FOLDER, Copies: [] });
         shown.list = some;

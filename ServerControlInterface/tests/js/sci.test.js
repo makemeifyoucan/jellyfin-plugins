@@ -1949,14 +1949,16 @@ run(async () => {
     }
     {
         // A page kept from an earlier maintenance (the browser reloaded the tab once that was over) isn't gone back to
-        // after the next one; one kept by this maintenance, the page reloaded during it (served with m=1), is.
+        // after the next one; one kept by this maintenance, the page loaded again during it, is: also from the browser's
+        // cache, as it was served before maintenance began (without m=1).
         const ends = [];
-        for (const query of ['v=1&replace=1&card=1&reload=1', 'v=1&replace=1&card=1&reload=1&m=1']) {
+        for (const during of [false, true]) {
             const server = makeServer();
             server.admin = false;
+            server.maint = during ? maintOn : { On: false };
+            const t = await open({ server, hash: '#/movies', beforeScript: w => { w.sessionStorage.setItem('sci-maintenance-return', 'http://srv/web/index.html#/earlier'); } });
             server.maint = maintOn;
             server.refuse = true;
-            const t = await open({ server, hash: '#/movies', query, beforeScript: w => { w.sessionStorage.setItem('sci-maintenance-return', 'http://srv/web/index.html#/earlier'); } });
             await t.w.fetch('http://srv/Items');
             await until(() => t.doc.getElementById('sciMaintenance'));
             server.maint = { On: false };
@@ -1995,6 +1997,29 @@ run(async () => {
         await wait(60);
         check('maintenance: another server\'s refusal, at an address beginning with this one\'s: no screen, nothing asked here, no reload',
             !t.doc.getElementById('sciMaintenance') && !server.requests.some(r => /ServerControlInterface\/Maintenance/.test(r.url)) && t.navigations.length === 0, t.navigations.length);
+        await shut(t);
+    }
+    {
+        // Back from another server to this one in the same page: jellyfin-web opens this one's connection while its client
+        // is still the other's (12.4's src/lib/jellyfin-apiclient/connectionManager.js:612). It is watched all the same;
+        // the other server's own, at an address beginning with this one's, isn't.
+        const server = makeServer();
+        server.id = 'srv2';
+        server.address = 'http://srv/b';
+        const t = await open({ server });
+        const [own, other] = ['ws://srv/socket', 'ws://srv/b/socket'].map(url => new t.w.WebSocket(url));
+        server.id = 'srv1';
+        server.address = 'http://srv';
+        server.token = 'tok2';
+        t.w.location.hash = '#/dashboard/plugins';
+        await until(() => t.w.ServerControlInterface.state().admin === true);
+        const says = socket => socket.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        says(other);
+        await wait(30);
+        const others = !!t.w.ServerControlInterface.state().mon;
+        says(own);
+        await wait(30);
+        check('restart: this server\'s connection, opened while the page was still signed in to another: followed; the other\'s isn\'t', !others && !!t.w.ServerControlInterface.state().mon, String(others));
         await shut(t);
     }
     {

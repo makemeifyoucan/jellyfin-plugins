@@ -263,18 +263,21 @@
         return /^#!?\/(dashboard|metadata|configurationpage)\b/i.test(location.hash);
     }
 
-    // This server (the script's), not another that jellyfin-web is connected to (multiserver), whose address may begin with
-    // this one's; ws: read as http:. In any case, as Jellyfin takes its base URL. Also at the address jellyfin-web found it under: its local one, say, on a page
-    // opened at its public one (12.4's src/lib/jellyfin-apiclient/connectionManager.js:481-489).
+    // This server (the script's), not another that jellyfin-web is connected to (multiserver); ws: read as http:. In any
+    // case, as Jellyfin takes its base URL. Also at the address jellyfin-web found it under: its local one, say, on a page
+    // opened at its public one (12.4's src/lib/jellyfin-apiclient/connectionManager.js:481-489). Another server's address may
+    // begin with this one's (http://host/ and http://host/b/): what is under it is that one's. By the address, not by who
+    // is signed in: this server's connection opens while the client is still the one left (connectionManager.js:612).
     function ours(url) {
         var whole = function (address) { // one way of writing it: http://srv:80 is http://srv
             return new URL(address, location.href).href.replace(/^ws/, 'http').toLowerCase();
         };
-        if (elsewhere()) {
-            return false;
-        }
-        return whole(url).indexOf(whole(base)) === 0 ||
-            (!!OPT.server && !!signedInServer() && whole(url).indexOf(whole(client().serverAddress().replace(/\/*$/, '/'))) === 0);
+        var under = function (address) {
+            return !!address && whole(url).indexOf(address) === 0;
+        };
+        var here = whole(base);
+        var theirs = OPT.server && signedInServer() ? whole(client().serverAddress().replace(/\/*$/, '/')) : ''; // the client's server
+        return elsewhere() ? under(here) && !(under(theirs) && theirs.length > here.length) : under(here) || under(theirs);
     }
 
     // The id of the server jellyfin-web's client is for, or '' while it has none.
@@ -1086,12 +1089,21 @@
         showMaintenance();
     }
 
-    // A page kept in an earlier maintenance, over by the time this one was served (no m=1): the browser had put the tab
-    // away, say.
-    if (!OPT.maint) {
+    // A page kept in an earlier maintenance, which ended while the browser had the tab put away, say, is forgotten as this
+    // one loads. The server is asked: this page can come from the browser's cache, as it was before maintenance began.
+    function forgetOldReturn() {
         try {
-            sessionStorage.removeItem(MAINT_RETURN);
-        } catch (e) { /* none */ }
+            if (!sessionStorage.getItem(MAINT_RETURN)) {
+                return;
+            }
+        } catch (e) {
+            return; // none kept
+        }
+        maintenanceNow().then(function (m) {
+            if (!maint && !(m && m.On)) {
+                sessionStorage.removeItem(MAINT_RETURN);
+            }
+        }).then(null, function () { /* a restart during maintenance: kept */ });
     }
 
     // jellyfin-web's sign-in routes (12.4's src/apps/modern/routes/legacyRoutes/public.ts:12, :19), not such a word
@@ -2282,6 +2294,7 @@
     // ---------------------------------------------------------------- start
 
     function resume() {
+        forgetOldReturn();
         var saved = null;
         try {
             saved = JSON.parse(sessionStorage.getItem(STORE));
