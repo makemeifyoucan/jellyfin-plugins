@@ -154,8 +154,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
         // 224 to 234, Jellyfin 12.4), and no Start, which looks nothing up, may take a place ahead of it meanwhile.
         var placed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var (turns, arrivedBefore) = Arrive(key, placed.Task);
-        var arrived = Stopwatch.GetTimestamp();
-        await WaitAsync(arrivedBefore, arrived).ConfigureAwait(false);
+        var left = await WaitAsync(arrivedBefore, _waitLimit).ConfigureAwait(false);
         var transcoded = IsTranscodedStop(request);
         var (before, place) = TakePlace(turns, mine.Task, transcoded);
         placed.SetResult();
@@ -176,7 +175,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
 
             if (before is not null)
             {
-                await WaitAsync(before, arrived).ConfigureAwait(false);
+                await WaitAsync(before, left).ConfigureAwait(false);
             }
 
             if (!request.IsStop)
@@ -227,22 +226,27 @@ public sealed class LateStopFilter : IAsyncActionFilter
         }
     }
 
-    // Waits for it, until the request has waited the limit in all since it arrived: past that, it goes on. No token:
+    // Waits for it, as long as the request has left to wait, and answers what is left then: a request waits the limit
+    // in all, and the time it works (its lookup, ending its transcode) doesn't count. Past that, it goes on. No token:
     // a request whose app hung up is still handled, in its turn, as Jellyfin would handle it.
-    private async Task WaitAsync(Task task, long arrived)
+    private static async Task<TimeSpan> WaitAsync(Task task, TimeSpan left)
     {
-        var left = _waitLimit - Stopwatch.GetElapsedTime(arrived);
-        if (!task.IsCompleted && left > TimeSpan.Zero)
+        if (task.IsCompleted || left <= TimeSpan.Zero)
         {
-            try
-            {
-                await task.WaitAsync(left).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                // Past the limit.
-            }
+            return left;
         }
+
+        var from = Stopwatch.GetTimestamp();
+        try
+        {
+            await task.WaitAsync(left).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Past the limit.
+        }
+
+        return left - Stopwatch.GetElapsedTime(from);
     }
 
     // The request has arrived: its sign-in's order, and when the request that arrived before it has its place.

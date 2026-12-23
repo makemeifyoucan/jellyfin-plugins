@@ -2071,6 +2071,25 @@ using (var lsHttp = new HttpClient())
         Check("late-stop: a Start goes on at the limit when the Stop before it still looks its transcode up", lsStuckLog == "start:b" && lsStuckMs is >= 400 and < 1500, $"{lsStuckLog} after {lsStuckMs} ms");
     }
 
+    // Only waiting counts against the limit: a transcoded Stop whose own lookup took longer than the limit still
+    // waits for its item's Start, which Jellyfin is handling.
+    lsWorld.Clear();
+    lsWorld.Transcode("t");
+    using (var lsLookup = new ManualResetEventSlim(false))
+    {
+        var lsSlowStart = await LsSend("start", "t", "?hold=slow-own-start");
+        lsWorld.LookupHeld = lsLookup;
+        var lsSlowLookup = LsSend("stop", "t");
+        await Task.Delay(750);
+        lsWorld.LookupHeld = null;
+        lsLookup.Set();
+        await Task.Delay(200);
+        var lsStillWaits = !lsWorld.Log().Contains("stop:t", StringComparison.Ordinal);
+        lsWorld.Gate("slow-own-start").SetResult();
+        await Task.WhenAll(lsSlowStart, await lsSlowLookup);
+        Check("late-stop: a transcoded Stop whose lookup took longer than the limit still waits for the Start ahead of it", lsStillWaits && LsWithoutDeleted() == "start:t stop:t", $"{lsStillWaits} {lsWorld.Log()}");
+    }
+
     // The limit (600 ms here): a Start goes on when the Stop before it doesn't end.
     lsWorld.Clear();
     lsWorld.Transcode("a");
