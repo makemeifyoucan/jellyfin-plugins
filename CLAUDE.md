@@ -97,9 +97,9 @@ as its last line, and exits non-zero on a failure.
 - While its book starts, DogEar may pass on a command meant for the book (a Pause, a seek, a Stop) naming its own player
   (which, and when: `DogEar/CLAUDE.md` *DogEar's code*).
 - Neither plugin looks for the other, and either can load first. A function both wrap (`Events.trigger`, or
-  playbackManager's `play`, `stop`, `seek`, `seekMs`, `nextTrack`, `previousTrack`, `setCurrentPlaylistItem`) is wrapped
-  once by each, and each passes the call on. Web Client Fixes' wrappers keep the marks other plugins set on theirs
-  (DogEar's `__dogearStop`, through `keepMarks`).
+  playbackManager's `play`, `pause`, `unpause`, `playPause`, `stop`, `seek`, `seekMs`, `nextTrack`, `previousTrack`,
+  `setCurrentPlaylistItem`) is wrapped once by each, and each passes the call on. Web Client Fixes' wrappers keep the
+  marks other plugins set on theirs (DogEar's `__dogearStop`, through `keepMarks`).
 - Shipped code (what goes in a plugin's zip) is never shared: a patch two plugins need is written in each. The first to
   fix it puts a copy (commit, code, tests, and which parts are specific to its own players or pages) in an item for the
   other, and does the same for later changes:
