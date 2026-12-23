@@ -1343,8 +1343,18 @@ async function jellyfinPlayback(fixes, opts = {}) {
             }
         });
         const { pm, w } = t, ownPlay = pm.play;
-        // a play, until its start is reported
-        const start = async o => { const before = t.starts(); pm.play(o).catch(() => {}); await t.started(before); };
+        // A play, until its start is reported. It reaches onPlaybackChanging with no timer after play(), as 12.4 does
+        // when its bitrate test answers from its cache (bitrateTest.ts v12.4 204-209): the fake's round trip there is
+        // held and answered within the turn, so that a leftover cleared later than play() itself is seen.
+        const start = async o => {
+            const before = t.starts();
+            pm.hold('precheck');
+            pm.play(o).catch(() => {});
+            await turns();
+            pm.unhold('precheck');
+            if (pm.held('precheck')) { pm.release('precheck'); }
+            await t.started(before);
+        };
         const song = id => start({ items: [songItem(id)] });
         const film = async id => {
             const before = t.exo.played.length;
@@ -1586,8 +1596,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
 
     // The Android app, a change of item from a song playing (staleApp; opts: its own). The server takes `slow` ms to
-    // answer for each new item, once the player before has been stopped (its PlaybackInfo; opts.refused: it refuses the
-    // item, and playbackManager cancels the play). The audio player fades out for 0.6 s before it is stopped for another
+    // answer for each new item (its PlaybackInfo, asked for as the player before begins to stop; opts.refused: it
+    // refuses the item, and playbackManager cancels the play). The audio player fades out for 0.6 s before it is stopped for another
     // player's item, so that stop comes that much after the play. during(t): the test's steps, which wait for what they
     // name (shows(now): until current() is that) and for no fixed time. answered: the server's answers so far;
     // afterStop and changing: staleApp's watchStops; changes: each playerchange's [new player, target, previous
@@ -1730,14 +1740,28 @@ async function jellyfinPlayback(fixes, opts = {}) {
         };
         // until the film has landed: in the app's player, or (landed) where that run's film ends
         const filmUntil = landed => async t => { t.tap(filmItem('film')); await until(() => landed(t), 30000); await wait(300); };
-        const filmOnly = filmUntil(t => t.exo.played.length), filmRefused = filmUntil(t => t.answered && t.changes.length);
-        // a stop as the film loads naming nothing next: of the audio player (a Stop, which Jellyfin carries out), or of
-        // another plugin's player (announced here by the test)
+        const filmOnly = filmUntil(t => t.exo.played.length);
+        // the server refuses the film once the audio player's stop has been heard (the fake asks the server as the
+        // fade begins, so a timed answer could come before the stop, and Jellyfin would cancel with the player current)
+        const filmRefused = async t => {
+            t.tap(filmItem('film'));
+            await until(() => t.changing, 30000);
+            t.answer();
+            await until(() => t.settled, 30000);
+            await wait(300);
+        };
+        // A stop as the film loads naming nothing next, announced here by the test: of another plugin's player, or of
+        // the audio player by a stand-in Jellyfin (12.4 announces none for a Stop then: the audio player, emptied
+        // already, does nothing, htmlAudioPlayer/plugin.js v12.4 240-267; by(t) null: that Stop, as 12.4 carries it out).
         const filmStopped = by => async t => {
             t.tap(filmItem('film'));
             await until(() => t.changing, 30000);
             await wait(100);
-            t.w.Events.trigger(t.pm, 'playbackstop', [{ player: by(t), state: {}, nextItem: null, nextMediaType: null }]);
+            if (by(t)) {
+                t.w.Events.trigger(t.pm, 'playbackstop', [{ player: by(t), state: {}, nextItem: null, nextMediaType: null }]);
+            } else {
+                t.pm.stop(t.audio);
+            }
             await wait(100);
             t.answer();
             await until(() => t.settled, 30000);
@@ -1756,10 +1780,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
             // no fade in these two: on a slowed clock the fade alone can outlast the 15 s a play counts as under way
             () => changeRun(['stale-player'], Infinity, filmStopped(t => t.audio), { noFade: true }),
             () => changeRun(['stale-player'], Infinity, filmStopped(t => t.other), { noFade: true }),
-            () => appRun(['stale-player'], filmRefused, { refused: true }),
-            () => appRun('f=&c=stale-player', filmRefused, { refused: true })
+            () => changeRun(['stale-player'], Infinity, filmStopped(() => null), { noFade: true }),
+            () => changeRun(['stale-player'], Infinity, filmRefused, { refused: true }),
+            () => changeRun('f=&c=stale-player', Infinity, filmRefused, { refused: true })
         ]);
-        const [on, next, meanwhile, nextMeanwhile, web, checked, watched, other, songs, stopped, otherStop, refusedOn, refusedChecked] = runs;
+        const [on, next, meanwhile, nextMeanwhile, web, checked, watched, other, songs, stopped, otherStop, ownStop, refusedOn, refusedChecked] = runs;
         const log = r => JSON.stringify({ log: r.w.__webClientFixes.log, played: r.played(), app: r.exo.played, failed: r.failed(), current: r.current() });
         check('stale: the audio player stopped for a video in the app\'s player: let go at that stop, counted once the play settled, and the next song plays', on.afterStop === null && on.count() === 1 && /^stopped for another player \(Html Audio Player\)/.test(logDetail(on.w, 0)) && on.exo.played.join() === 'film' && on.current() === 'htmlaudioplayer/song2' && !on.failed(), log(on));
         const removed = r => r.changes.length === 1 && r.changes[0][0] === null && r.changes[0][2] === r.audio;
@@ -1773,7 +1798,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('stale: the app set to Jellyfin\'s web player: let go at the stop, the video player current as it starts, not counted', web.afterStop === null && web.current() === 'htmlvideoplayer/film' && !web.count(), log(web));
         check('stale check and watch: not let go at the stop (it would hide what Jellyfin does)', [checked, watched].every(r => r.afterStop === r.audio), [checked, watched].map(log).join(' / '));
         check('stale: another plugin\'s player stopped for a video: not let go', other.afterStop === other.other && other.current() === 'otherplayer/-' && !other.count(), log(other));
-        check('stale: Jellyfin stopping before the film\'s play settled (a Stop as it loaded): let go at the stop, not counted', stopped.afterStop === null && !stopped.count(), log(stopped));
+        check('stale: a Jellyfin announcing a stop of the audio player before the film\'s play settled (a stand-in): let go at the stop, not counted', stopped.afterStop === null && !stopped.count(), log(stopped));
+        check('stale: ...a Stop as the film loads, as 12.4 carries it out (no stop announced, the film still handed to the app\'s player): the let go counted once the play settles', ownStop.afterStop === null && ownStop.exo.played.join() === 'film' && ownStop.count() === 1, log(ownStop));
         check('stale: ...another plugin\'s player stopping meanwhile: counted all the same', otherStop.afterStop === null && otherStop.count() === 1, log(otherStop));
         check('stale: the film refused by the server after the let go: the player change cancelPlayback would have announced is announced, not counted, as Jellyfin does when checking', removed(refusedOn) && !refusedOn.pm._currentPlayer && !refusedOn.count() && removed(refusedChecked),
             [refusedOn, refusedChecked].map(r => `${log(r)} ${r.changes.length}`).join(' / '));
@@ -10653,6 +10679,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
         [validation, plugin].forEach(p => t.pluginManager.register(p));
         // the player's own event (not playbackManager's, which opts.unseen leaves unheard)
         w.Events.on(t.video, 'playbackstart', (e, state) => { lastFirst = state.IsFirstItem; });
+        // 12.4 goes on to the next episode within the stop's own turn when it has the user at hand (playbackmanager.js
+        // v12.4 3597-3599): the fake's round trip for the user is answered as soon as the stop's listeners have heard it,
+        // with no timer between, so that a fix marking the automatic Next later than that is seen.
+        pm.hold('user');
+        w.Events.on(t.video, 'playbackstop', () => { w.queueMicrotask(() => { if (pm.held('user')) { pm.release('user'); } }); });
         const episodes = [1, 2, 3, 4, 5, 6, 7, 8].map(n => Object.assign(filmItem('e' + n), { Type: opts.type || 'Episode' }));
         const stops = () => pm.stops.length;
         // The episode playing ends: with autoplay on, until the next one has started; else until its stop has been
