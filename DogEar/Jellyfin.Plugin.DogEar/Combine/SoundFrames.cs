@@ -18,13 +18,12 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// nor a frame cut short.</param>
 public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
 {
-    // How many more frames must follow one, inside what a tag says is its own, for it to be sound: the tag's size is wrong
-    // then. A cover's bytes can look like a frame or two.
+    // How many more frames must follow one, inside a tag whose size looks wrong, for it to be sound: a cover's bytes can look
+    // like a frame or two.
     private const int RunInTag = 4;
 
-    // The most looked at from one place: RunInTag of the longest .aac frames (13 bits), one more where their kind changes, and
-    // the next one's header.
-    private const int Ahead = ((RunInTag + 1) * 8192) + 16;
+    // The most looked at from one place: RunInTag of the longest .aac frames (13 bits), and the next one's header.
+    private const int Ahead = (RunInTag * 8192) + 16;
 
     private const int Buffered = 8 * Ahead;
 
@@ -57,7 +56,7 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
         var buffer = new byte[Buffered];
         long bytes = 0, lost = 0, gap = 0;
         var (seconds, beside, startsAs) = (0.0, true, 0);
-        var inTag = 0L; // the bytes left of a tag, as it says
+        var inTag = 0L; // the bytes left of a tag whose size looks wrong, as it says
         var count = 0;
         bool last;
         do
@@ -71,10 +70,10 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
             {
                 var rest = buffer.AsSpan(at, count - at);
                 var frame = Frame(rest);
-                var more = inTag > 0 ? RunInTag : 1;
 
-                // The first of a run, or the last before one of another kind: a file that another was joined to can end so.
-                if (frame.Length > 0 && (Runs(rest, more) || (frame.Length < rest.Length && Runs(rest[frame.Length..], more))))
+                // The first of a run; or, right after a frame, the last before a run of another kind, where files were joined.
+                if (inTag > 0 ? Runs(rest, RunInTag)
+                    : Runs(rest, 1) || (gap == 0 && !beside && frame.Length > 0 && frame.Length < rest.Length && Runs(rest[frame.Length..], 1)))
                 {
                     EndGap(false);
                     inTag = 0;
@@ -98,7 +97,19 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
                 else if (Tag(rest) is > 0 and var tag)
                 {
                     EndGap(true);
-                    inTag = tag;
+                    var end = file.Position - (count - at) + tag;
+                    if (!await StartsAtAsync(file, end, ct).ConfigureAwait(false))
+                    {
+                        inTag = tag;
+                    }
+                    else if (tag <= count - at)
+                    {
+                        at += (int)tag;
+                    }
+                    else
+                    {
+                        (file.Position, at) = (end, count);
+                    }
                 }
                 else
                 {
@@ -129,6 +140,21 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
             lost += harmless ? 0 : gap;
             (gap, beside) = (0, atTag);
         }
+    }
+
+    // Whether sound or a tag starts at a place in the file, or the file ends there: a tag that says it ends there is right.
+    private static async Task<bool> StartsAtAsync(FileStream file, long place, CancellationToken ct)
+    {
+        if (place >= file.Length)
+        {
+            return place == file.Length;
+        }
+
+        var (back, there) = (file.Position, new byte[Ahead]);
+        file.Position = place;
+        var count = await file.ReadAtLeastAsync(there, there.Length, false, ct).ConfigureAwait(false);
+        file.Position = back;
+        return Tag(there.AsSpan(0, count)) > 0 || Runs(there.AsSpan(0, count), 1);
     }
 
     // Whether a frame starts here with as many more of its kind right after it: a header is a few bits, which noise has by

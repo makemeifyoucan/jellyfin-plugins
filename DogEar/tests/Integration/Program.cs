@@ -2390,6 +2390,14 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
     await Make(Path.Combine(work, "half.mp3"), $"sine=frequency={ToneHz(0)}:duration=3.9:sample_rate=22050", plainMp3);
     var half = await File.ReadAllBytesAsync(Path.Combine(work, "half.mp3"));
 
+    // A tag that holds some bytes, so many before its end.
+    byte[] TagWith(int size, byte[] held, int beforeEnd)
+    {
+        var tag = NoiseTag(size);
+        held.CopyTo(tag, size - beforeEnd);
+        return tag;
+    }
+
     // Healthy, whatever it looks like: many files joined, each cut within a frame, with small tags (counted in the bit rate
     // before) that ffmpeg takes a frame or two with; and a cover longer than its tag says.
     foreach (var (kind, times, ext, encode, change) in new (string, int, string, string[], Func<byte[], byte[]>)[]
@@ -2401,6 +2409,9 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         ("an mp3 joined by a tag cut short", 2, ".mp3", plainMp3, b => b.Concat(NoiseTag(100_000)[..5000]).Concat(b[(10 + b[9])..]).ToArray()),
         ("an mp3 joined from 3 by a tag of far too big a size", 3, ".mp3", plainMp3, b => b.Concat(vastTag).Concat(b).Concat(b).ToArray()),
         ("an mp3 joined from 40 of two sample rates", 40, ".mp3", plainMp3, b => Joined(20, b[(10 + b[9])..], half[(10 + half[9])..])),
+        ("an mp3 whose tag holds a clip of sound", 1, ".mp3", plainMp3, b => TagWith(200_000, b[(10 + b[9])..8_000], 190_000).Concat(b[(10 + b[9])..]).ToArray()),
+        // A frame's header of 128 kbit/s, 417 bytes, which would end where the first real frame does.
+        ("an mp3 whose tag ends in what looks like a frame", 1, ".mp3", plainMp3, b => TagWith(9_000, new byte[] { 0xFF, 0xFB, 0x90, 0xC0 }, 417 - 208 - ((b[12 + b[9]] >> 1) & 1)).Concat(b[(10 + b[9])..]).ToArray()),
         ("an mp3 with a blank end", 1, ".mp3", plainMp3, b => b.Concat(new byte[64_000]).ToArray()),
         ("an mp3 with a tag that only its end tells", 1, ".mp3", plainMp3, b => b.Concat(NoiseTag(20_000)[100..]).Concat("APETAGEX"u8.ToArray()).Concat(new byte[24]).ToArray()),
         ("an mp3 whose tag says too small a size", 1, ".mp3", plainMp3, b => NoiseTag(900).Concat(NoiseTag(60_000)[900..]).Concat(b).ToArray()),
