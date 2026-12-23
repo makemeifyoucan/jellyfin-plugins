@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Api;
@@ -299,21 +300,23 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // The folder's own file system says: ext4 takes 255 bytes a name, NTFS and exFAT 255 characters, on any system.
+    // Any file system takes 255 bytes a name; past that NTFS and exFAT take 255 characters, ext4 nothing. Only making the
+    // file tells: a pool of drives (mergerfs) answers a lookup of a name it can't take with "no such file".
     private static bool TooLong(string path)
     {
-        try
+        if (Encoding.UTF8.GetByteCount(Path.GetFileName(path)) <= 255)
         {
-            File.GetAttributes(path);
             return false;
         }
-        catch (PathTooLongException)
+
+        try
         {
-            return true;
+            using var made = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+            return false;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (IOException)
         {
-            return Path.GetFileName(path).Length > 255; // no such file yet; Windows doesn't say why it refuses a name
+            return !File.Exists(path) && !Directory.Exists(path);
         }
     }
 
