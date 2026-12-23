@@ -9,7 +9,9 @@ using Jellyfin.Plugin.ServerControlInterface.Api;
 using Jellyfin.Plugin.ServerControlInterface.Backups;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Events.Updates;
+using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Tasks;
 using MediaBrowser.Model.Updates;
@@ -463,7 +465,7 @@ static class Backups
             var host = Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersionString" ? Jellyfin : m.Name == "get_RestoreBackupPath" ? Restores : null);
             stopping.Register(_stopping.Cancel);
             var lifetime = Fake<IHostApplicationLifetime>.Of((m, _) => m.Name == "get_ApplicationStopping" ? _stopping.Token : m.Name == "get_ApplicationStopped" ? _stopped.Token : null);
-            PutBack = new SettingsPutBackService(TwoCopies.PathsIn(root), host, plugins, new Lines<SettingsPutBackService>(Lines, l => OnLine?.Invoke(l)));
+            PutBack = new SettingsPutBackService(TwoCopies.PathsIn(root), host, plugins, Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new EncodingOptions() : null), new Lines<SettingsPutBackService>(Lines, l => OnLine?.Invoke(l)));
             Backups = new SettingsBackupService(TwoCopies.PathsIn(root), host, plugins, PutBack, lifetime, new Lines<SettingsBackupService>(Lines));
         }
 

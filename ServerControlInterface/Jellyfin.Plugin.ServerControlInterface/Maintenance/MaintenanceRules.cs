@@ -96,16 +96,17 @@ public static class MaintenanceRules
     private static string WithoutEndSlash(string path) => path.Length > 1 && path.EndsWith('/') ? path[..^1] : path;
 
     /// <summary>
-    /// Whether a signed-in request passes: administrators and API keys always, a device finishing its item, nobody
-    /// else. A request that isn't signed in passes: it can only reach what Jellyfin shows anyone. The stream of an item
+    /// Whether a signed-in request passes: administrators and API keys always, a device finishing its item under the
+    /// sign-in it plays it with (a request names its device itself, so any viewer's can name that one), nobody else. A
+    /// request that isn't signed in passes: it can only reach what Jellyfin shows anyone. The stream of an item
     /// (<see cref="StreamItem"/>) passes for the user finishing it, whichever device asks: a Chromecast asks with the token
     /// alone, that of the phone that started it, and Jellyfin takes it for the phone (its AuthorizationContext.cs:146-148 in
     /// 12.4 gives a request that names no device the token's).
     /// </summary>
     public static bool Passes(bool signedIn, bool privileged, string? deviceId, Guid userId, Guid? streamItem, IReadOnlyCollection<FinishingDevice> finishing)
         => !signedIn || privileged
-            || (!string.IsNullOrEmpty(deviceId) && finishing.Any(f => f.DeviceId == deviceId))
-            || (streamItem is { } item && userId != Guid.Empty && finishing.Any(f => f.UserId == userId && f.ItemId == item.ToString("N")));
+            || (userId != Guid.Empty && finishing.Any(f => f.UserId == userId
+                && (f.DeviceId == deviceId || (streamItem is { } item && f.ItemId == item.ToString("N")))));
 
     /// <summary>
     /// The item whose stream, its parts or its subtitles a request reads (/Videos/{id}/… or /Audio/{id}/…), or null for any
@@ -125,17 +126,23 @@ public static class MaintenanceRules
     /// Follows the finishing devices: one still on its item stays (seen now), one on another item is done, and one
     /// showing nothing is done after <see cref="FinishGrace"/>. Returns the ones that are done, removed from the list.
     /// </summary>
-    public static List<FinishingDevice> Prune(List<FinishingDevice> finishing, IReadOnlyDictionary<string, string?> playingByDevice, DateTime nowUtc)
+    /// <param name="finishing">The devices let finish.</param>
+    /// <param name="playing">
+    /// What each session plays. Two viewers can have one on the same device, and one viewer two (Jellyfin tells them apart by
+    /// client, device and user: 12.4's SessionManager.cs:481-482).
+    /// </param>
+    /// <param name="nowUtc">The time now.</param>
+    public static List<FinishingDevice> Prune(List<FinishingDevice> finishing, IReadOnlyCollection<(string DeviceId, Guid UserId, string ItemId)> playing, DateTime nowUtc)
     {
         var done = new List<FinishingDevice>();
         foreach (var f in finishing.ToList())
         {
-            playingByDevice.TryGetValue(f.DeviceId, out var item);
-            if (item is not null && item == f.ItemId)
+            var items = playing.Where(p => p.DeviceId == f.DeviceId && p.UserId == f.UserId).Select(p => p.ItemId).ToList();
+            if (items.Contains(f.ItemId))
             {
                 f.LastSeenUtc = nowUtc;
             }
-            else if (item is not null || nowUtc - f.LastSeenUtc >= FinishGrace)
+            else if (items.Count > 0 || nowUtc - f.LastSeenUtc >= FinishGrace)
             {
                 finishing.Remove(f);
                 done.Add(f);

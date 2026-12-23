@@ -1,6 +1,7 @@
 // ---------------- Maintenance mode's gate, request by request
 // The plugin registered as Jellyfin registers it, with Jellyfin's sign-in faked by token: "viewer" is a viewer's,
-// "key" an API key's, "finishing" a viewer's on the device finishing its item, "stranger" a token Jellyfin doesn't take,
+// "key" an API key's, "finishing" a viewer's on the device finishing its item, "borrowed" another viewer's naming that
+// device (Jellyfin takes the device's id from the request's own header), "stranger" a token Jellyfin doesn't take,
 // "broken" one whose lookup throws. No route answers: a request the gate lets by gets ASP.NET Core's 404. Around the
 // gate, a middleware outside it catches what comes up through it (as Jellyfin's own exception middleware would), and
 // one inside it throws for /Throws; the server has a CORS policy that allows any origin.
@@ -11,7 +12,9 @@ using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
@@ -49,7 +52,8 @@ static class MaintenanceGate
             return request.Headers["X-Emby-Token"].ToString() switch
             {
                 "key" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, IsApiKey = true }),
-                "finishing" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "finishing-tv" }),
+                "finishing" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "finishing-tv", User = everyone[1] }),
+                "borrowed" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "finishing-tv", User = everyone[3] }),
                 // A Chromecast's requests for its stream: the token of the phone that started it, and no device, which
                 // Jellyfin fills in with the phone's (AuthorizationContext.cs:146-148 in 12.4).
                 "cast" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "phone", User = everyone[1] }),
@@ -77,13 +81,16 @@ static class MaintenanceGate
         playing.UserId = viewer.Id;
         var sessions = Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? new[] { playing } : null);
 
+        // Jellyfin's Base URL, as it was when it started.
+        var settings = new NetworkConfiguration { BaseUrl = "/jellyfin" };
+        var network = Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? settings : null);
         var web = Path.Combine(root, "web");
         Directory.CreateDirectory(web);
         File.WriteAllText(Path.Combine(web, "index.html"), "<!DOCTYPE html><html><head></head><body></body></html>");
         var thrown = new List<string>();
         var caught = new List<string>();
         var (app, baseUrl) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly],
-            services => services.AddSingleton(auth).AddSingleton(users).AddSingleton(sessions).AddSingleton<IStartupFilter>(Catches(caught)).AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin())),
+            services => services.AddSingleton(network).AddSingleton(auth).AddSingleton(users).AddSingleton(sessions).AddSingleton<IStartupFilter>(Catches(caught)).AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin())),
             services => services.AddSingleton<IStartupFilter>(Throws(thrown)));
         try
         {
@@ -93,6 +100,10 @@ static class MaintenanceGate
             await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
             await MoreGateChecks(check, http, baseUrl, () => lookups, thrown, caught);
             await SignInChecks(check, http, baseUrl, viewer.Id, admin.Id, () => blankLookups);
+            settings.BaseUrl = string.Empty; // changed since: Jellyfin serves under the old one until it restarts
+            var info = await Request(http, HttpMethod.Get, baseUrl + "/jellyfin/System/Info", "viewer");
+            var items = await Request(http, HttpMethod.Get, baseUrl + "/jellyfin/UserViews", "viewer");
+            check("gate: the Base URL Jellyfin started with counts, also once another is saved (a page loaded meanwhile would lose its sign-in)", LetBy(info) && Refused(items), Seen(info) + " " + Seen(items));
             await maintenance.TurnOffAsync("admin", Guid.Empty);
             await ModeChecks(check, maintenance, http, baseUrl);
         }
@@ -161,6 +172,8 @@ static class MaintenanceGate
         check("gate: off, a request forgets the sign-ins it remembered: on again, the viewer's is looked up afresh",
             LetBy(between) && stillRefused.StatusCode == HttpStatusCode.Forbidden && lookups() == before + 2, $"{Seen(between)} {Seen(stillRefused)} lookups {before} -> {lookups()}");
         check("gate: \"finish\": the device finishing its item goes by", LetBy(finishing), Seen(finishing));
+        var borrowed = await Send("/UserViews", "borrowed");
+        check("gate: \"finish\": another viewer's request naming that device doesn't", Refused(borrowed), Seen(borrowed));
         var castStream = await Send($"/Videos/{finishingItem}/hls1/main/0.ts", "cast");
         var castNew = await Send($"/Audio/{Guid.NewGuid()}/universal", "cast");
         var castElse = await Send("/UserViews", "cast");
@@ -192,8 +205,8 @@ static class MaintenanceGate
             thrown.Count == 1 && caught.Count == 1 && throws.StatusCode == HttpStatusCode.InternalServerError, $"thrown={thrown.Count} caught={caught.Count} {(int)throws.StatusCode}");
 
         var cross = await Request(http, HttpMethod.Get, baseUrl + "/UserViews", "viewer", origin: "http://tv.example");
-        var allowed = cross.Headers.TryGetValues("Access-Control-Allow-Origin", out var origins) ? string.Join(",", origins) : string.Empty;
-        var exposed = cross.Headers.TryGetValues("Access-Control-Expose-Headers", out var headers) ? string.Join(",", headers) : string.Empty;
+        var allowed = Header(cross, "Access-Control-Allow-Origin");
+        var exposed = Header(cross, "Access-Control-Expose-Headers");
         check("gate: a refusal carries the server's CORS headers, so a client on another origin can read it, and still exposes its own",
             Refused(cross) && allowed == "*" && exposed.Contains("X-Application-Error-Code", StringComparison.Ordinal) && exposed.Contains(MaintenanceStartupFilter.MarkHeader, StringComparison.Ordinal),
             $"{Seen(cross)} allow={allowed} expose={exposed}");
@@ -250,6 +263,7 @@ static class MaintenanceGate
     private static async Task ModeChecks(Action<string, bool, string?> check, MaintenanceService maintenance, HttpClient http, string baseUrl)
     {
         Task<HttpResponseMessage> Finishing() => Request(http, HttpMethod.Get, baseUrl + "/UserViews", "finishing");
+        async Task<string> ViewersMark() => Header(await Request(http, HttpMethod.Get, baseUrl + "/UserViews", "viewer"), MaintenanceStartupFilter.MarkHeader);
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
         var changed = await maintenance.TurnOnAsync("admin", Guid.Empty, "Back at 9", "finish", null);
         var stillOut = await Finishing();
@@ -257,9 +271,16 @@ static class MaintenanceGate
             changed is { Mode: "now", Message: "Back at 9" } && Refused(stillOut), $"{changed.Mode} {changed.Message} {Seen(stillOut)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
+        var mark = await ViewersMark();
         var kept = await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
         var stillIn = await Finishing();
+        var changedMark = await ViewersMark();
         check("gate: \"finish\" changed to \"now\" while on stays \"finish\": the device finishing its item still goes by", kept.Mode == "finish" && LetBy(stillIn), $"{kept.Mode} {Seen(stillIn)}");
+        await maintenance.TurnOffAsync("admin", Guid.Empty);
+        await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
+        var nextMark = await ViewersMark();
+        check("gate: a refusal's mark tells one maintenance from the next, and stays while this one is changed (the page script keeps it with the page to go back to)",
+            mark.Length > 0 && changedMark == mark && nextMark.Length > 0 && nextMark != mark, $"{mark} {changedMark} {nextMark}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
     }
 
@@ -324,7 +345,9 @@ static class MaintenanceGate
 
     private static bool Refused(HttpResponseMessage r) => r.StatusCode == HttpStatusCode.Forbidden && r.Headers.Contains(MaintenanceStartupFilter.MarkHeader) && Code(r) == "ParentalControl";
 
-    private static string Code(HttpResponseMessage r) => r.Headers.TryGetValues("X-Application-Error-Code", out var v) ? string.Join(",", v) : string.Empty;
+    private static string Header(HttpResponseMessage r, string name) => r.Headers.TryGetValues(name, out var v) ? string.Join(",", v) : string.Empty;
+
+    private static string Code(HttpResponseMessage r) => Header(r, "X-Application-Error-Code");
 
     private static string Seen(HttpResponseMessage r) => $"{(int)r.StatusCode} mark={r.Headers.Contains(MaintenanceStartupFilter.MarkHeader)} code={Code(r)}";
 }

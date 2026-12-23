@@ -120,7 +120,7 @@ async function pageChecks(page, device, there) {
     if (there) { console.log(`${PROBE} is installed already: the copy before an install isn't checked`); }
     let browser;
     try {
-        await api('POST', '/Repositories', { token, body: [{ Name: 'Will', Url: MANIFEST, Enabled: true }] });
+        await api('POST', '/Repositories', { token, body: [{ Name: 'Test repository', Url: MANIFEST, Enabled: true }] });
         await api('POST', '/ServerControlInterface/Backups', { token }); // what the next ones are compared with
         await serverChecks(there);
         browser = await chromium.launch();

@@ -27,7 +27,7 @@ public sealed class SettingsPutBackRequest
     /// </summary>
     public bool Missed { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether the start after it was done has looked whether the files are still as they were put back.</summary>
+    /// <summary>Gets or sets a value indicating whether the start after it was done has looked whether the files are still as they were put back, or stopped before it could.</summary>
     public bool Checked { get; set; }
 
     public List<SettingsPutBackFile> Files { get; set; } = new();
