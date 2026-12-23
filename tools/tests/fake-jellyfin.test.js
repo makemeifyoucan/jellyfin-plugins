@@ -1922,7 +1922,6 @@ async function whatIsRefused() {
     const t = page();
     const a = t.add('a', { name: 'a', id: 'a' });
     const remote = { name: 'Chromecast', isLocalPlayer: false };
-    const queueing = t.add('q', { name: 'ExoPlayer', id: 'q', getPlaylist: () => [] });
     const made = (second, options) => thrown(() => makePlaybackManager(t.window, second, options));
     pinned('a list: what the manager refuses as it is made', [
         made(a, { players: [] }),
@@ -1931,8 +1930,7 @@ async function whatIsRefused() {
         made(null, { players: [], jellyfinPlayer: true }),
         made(null, { players: [], videoPlayer: { name: 'ExoPlayer' } }),
         made(null, { players: [], remotePlayers: [remote] }),
-        made(null, { players: [a, remote] }),
-        made(null, { players: [queueing] })
+        made(null, { players: [a, a] })
     ], [
         'with options.players the second argument must be null',
         'with options.players the second argument must be null',
@@ -1940,37 +1938,27 @@ async function whatIsRefused() {
         'options.jellyfinPlayer cannot be used with options.players',
         'options.videoPlayer cannot be used with options.players',
         'options.remotePlayers cannot be used with options.players',
-        "not modelled: another device's player (Chromecast)",
-        'not modelled: a player that manages its own queue (ExoPlayer)'
+        'not modelled: a player listed twice (a)'
     ]);
     check('a list: a list that is refused leaves its players as they were',
         a.isLocalPlayer === undefined && a.currentState === undefined && a._callbacks.error === undefined, [a.isLocalPlayer, Object.keys(a._callbacks)]);
     const pm = makePlaybackManager(t.window, null, { players: [a], errorDelay: 0 });
     const since = t.manage(pm);
-    pinned('a list: the players it refuses later', [
-        thrown(() => pm.attach(remote)),
-        thrown(() => pm.attach(queueing)),
+    const later = [
         thrown(() => pm.setActivePlayer(remote, { id: 'tv' })),
         thrown(() => pm.trySetActivePlayer(remote, { id: 'tv' })),
         thrown(() => pm.setActivePlayer('Chromecast', { id: 'tv' })),
-        `players: ${pm.getPlayers().map(p => p.name).join()}`
-    ].concat(since()), [
-        "not modelled: another device's player (Chromecast)",
-        'not modelled: a player that manages its own queue (ExoPlayer)',
-        "not modelled: another device's player (Chromecast)",
-        "not modelled: another device's player (Chromecast)",
-        'null player',
-        'players: a',
-        '(current: none; queue: empty at -1)'
-    ]);
-    pinned('a list: a player that is not in the list cannot be made current', [
         thrown(() => pm.setActivePlayer({ name: 'exo', isLocalPlayer: true, getPlaylist: () => [] })),
         thrown(() => pm.setActivePlayer({ name: 'stray', isLocalPlayer: true })),
-        thrown(() => pm.trySetActivePlayer({ name: 'stray' }, { id: 'stray' }))
-    ].concat(since()), [
-        'not modelled: a player that manages its own queue (exo)',
+        `players: ${pm.getPlayers().map(p => p.name).join()}`
+    ];
+    pinned('a list: a player that is not in the list cannot be made current', later.concat(since()), [
+        'not modelled: a player that is not in the list (Chromecast)',
+        'not modelled: a player that is not in the list (Chromecast)',
+        'null player',
+        'not modelled: a player that is not in the list (exo)',
         'not modelled: a player that is not in the list (stray)',
-        'not modelled: a player that is not in the list (stray)',
+        'players: a',
         '(current: none; queue: empty at -1)'
     ]);
     const byUrl = { Name: 'A radio', Url: 'http://radio/stream.mp3', MediaType: 'Audio' };
@@ -2025,7 +2013,7 @@ async function aPlayerNotInTheListGiven() {
         ['currentItem', 'currentMediaSource', 'playMethod', 'getPlaylist', 'isPlaying', 'isPlayingVideo', 'isPlayingAudio',
             'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates', 'getPlaybackRate', 'getVolume',
             'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks', 'currentTime', 'duration',
-            'getCurrentPlaylistIndex', 'getRepeatMode', 'nextTrack', 'previousTrack', 'stop', 'paused', 'pause', 'unpause',
+            'getCurrentPlaylistIndex', 'getRepeatMode', 'getQueueShuffleMode', 'beginPlayerUpdates', 'endPlayerUpdates', 'nextTrack', 'previousTrack', 'stop', 'paused', 'pause', 'unpause',
             'playPause', 'fastForward', 'rewind', 'audioTracks', 'subtitleTracks', 'getSubtitleStream', 'getAudioStreamIndex',
             'getSubtitleStreamIndex', 'getSecondarySubtitleStreamIndex', 'getMaxStreamingBitrate',
             'enableAutomaticBitrateDetection', 'playSessionId', 'playbackStartTime', 'getCurrentPlaylistItemId',
@@ -2054,11 +2042,11 @@ async function aPlayerNotInTheListGiven() {
         `pause(the listed player): ${thrown(() => t.pm.pause(t.by.audio))}`);
     await turns();
     pinned('a list: a player that is not in the list, given to a method, is refused', answers.concat(t.since()), [
-        '60 methods: not modelled: a player that is not in the list (stray)',
-        'the other methods: setActivePlayer,trySetActivePlayer,getPlayerInfo,hold,unhold,held,release,attach,jellyfinEnded,play,getCurrentPlayer,progress,getPlayers',
-        "nextTrack(another device's): not modelled: another device's player (Chromecast)",
-        "seek(ticks, another device's): not modelled: another device's player (Chromecast)",
-        'getPlaylist(one with its own queue): not modelled: a player that manages its own queue (exo)',
+        '63 methods: not modelled: a player that is not in the list (stray)',
+        'the other methods: setActivePlayer,trySetActivePlayer,getPlayerInfo,hold,unhold,held,release,attach,jellyfinEnded,play,getCurrentPlayer,progress,getPlayers,setDefaultPlayerActive,removeActivePlayer,removeActiveTarget',
+        "nextTrack(another device's): not modelled: a player that is not in the list (Chromecast)",
+        "seek(ticks, another device's): not modelled: a player that is not in the list (Chromecast)",
+        'getPlaylist(one with its own queue): not modelled: a player that is not in the list (exo)',
         'pause(the listed player): nothing thrown',
         'report progress: b1 at 0, paused, on pause',
         '(current: audio; queue: b1,b2 at 0)'

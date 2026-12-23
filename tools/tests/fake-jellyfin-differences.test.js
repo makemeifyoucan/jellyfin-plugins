@@ -78,7 +78,7 @@ function standIn(window, Events) {
         currentSrc: () => (p.streamInfo ? p.streamInfo.url : null),
         currentTime: () => 0,
         duration: () => 3600,
-        getVolume: () => 1,
+        getVolume: () => 1, setVolume() {},
         isMuted: () => false,
         paused: () => p.isPaused,
         pause() { p.isPaused = true; },

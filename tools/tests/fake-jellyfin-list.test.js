@@ -85,7 +85,7 @@ function standIn(window, Events, type, more) {
         supports: () => true,
         currentSrc: () => p.src,
         currentTime: () => p.ms, duration: () => 600000, seekable: () => true, paused: () => false,
-        getVolume: () => 100, isMuted: () => false, getPlaybackRate: () => 1,
+        getVolume: () => 100, setVolume() {}, isMuted: () => false, getPlaybackRate: () => 1,
         canSetAudioStreamIndex: () => p.switches,
         setAudioStreamIndex: i => { p.calls.push('audio ' + i); },
         setSubtitleStreamIndex: i => { p.calls.push('subtitle ' + i); },

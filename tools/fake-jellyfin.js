@@ -104,7 +104,7 @@
  * ids), removeFromPlaylist and movePlaylistItem (an entry to an index; the entry playing stays current), each
  * change told to the current player as jellyfin-web tells it (playlistitemadd, playlistitemremove, playlistitemmove,
  * repeatmodechange).
- * makePlaybackManager(window, null, { players: [a, b] }) is a jellyfin-web with a list of local players, each of its
+ * makePlaybackManager(window, null, { players: [a, b] }) is a jellyfin-web with a list of players, each of its
  * paths from its 12.4 body. options.players may be empty. What changes with it, row by row (without a list, then
  * with one):
  * - The players. Without: one, the second argument, or pm.attach(p), which replaces it, for work under way too: what
@@ -131,8 +131,8 @@
  *   3497).
  * - A change to the queue or its modes (a player's repeatmodechange, shufflequeuemodechange, playlistitemmove,
  *   playlistitemremove, playlistitemadd). Without: no progress report. With: one for each, named by the event
- *   (3679-3702, bound at 3739-3743); the fake's report does not carry the queue, as 12.4's does for the three
- *   playlist events (3691, 3696, 3701).
+ *   (3679-3702, bound at 3739-3743). A start's report, a stop's and those of the three playlist events carry the
+ *   queue, NowPlayingQueue (106-129; 3691, 3696, 3701).
  * - A Book. Without: as any item. With: a play() that starts with one is its player's own (playOther, 2289-2297: that
  *   player's play() given the play's options, with the items; nothing else); one reached through the queue plays by its
  *   address (2660-2675: createStreamInfoFromUrlItem's stream, no device profile, no PlaybackInfo; a rejected play() is
@@ -165,13 +165,26 @@
  * - A next item's tracks, both: its own. 12.4 gives it those closest to the item before (autoSetNextTracks, 2508-2604).
  * - options.loading ({ show, hide }, makeDeps' loading): the spinner. Without: never shown. With:
  *   as 12.4 shows and hides it around a play.
- * - Another device's player, a player with getPlaylist, an item without an Id, a Photo. Without: as above. With:
- *   refused with an Error "not modelled: ...", thrown as the manager is made and by pm.attach, setActivePlayer and
- *   trySetActivePlayer; for an item it is pm.play's rejection (one that reaches a play through the queue is in
+ * - A player the manager keeps no queue of (enableLocalPlaylistManagement, 42-48): a local one with a queue of its own
+ *   (getPlaylist: the Android app's ExoPlayer) or another device's (isLocalPlayer false: a Chromecast, another
+ *   session). Without: options.videoPlayer; another device's as above. With: in the list like any other, and:
+ *   - It is asked for its state (when it has getPlayerState), its queue and its modes, and told of next, previous, a
+ *     pick, a move, a removal, the tracks, a seek, Add to queue and Play next (the methods' own lines below).
+ *   - One with a queue of its own is given a play's items, songs with the address each plays from (2493-2506,
+ *     401-417). The manager sets no queue, makes nobody current and reports nothing, unless the player triggers
+ *     'itemstarted' and 'itemstopped' (3403-3475; ExoPlayer doesn't). An item that the queue goes on to brings none,
+ *     so the play fails and is cancelled, as in 12.4.
+ *   - Another device's is made current as above, but with 12.4's pairing (827-866: tryPair, 'pairing', 'paired',
+ *     'pairerror'), and plays what is asked while it is current. Its events are the page's to hear.
+ *   - A seekRelative of a player's own is refused ("not modelled": 12.4 gives it a constant before it is set, 1678).
+ *     getTargets is left out.
+ * - An item without an Id, a Photo. Without: as above. With: refused with an Error "not modelled: ...",
+ *   pm.play's rejection (one that reaches a play through the queue is in
  *   failedPlays, and nothing plays; one that comes up as an item ends is in failedPlays before any player is asked
  *   for it, and the ended player is destroyed and no longer current, as when nobody takes the next item).
- *   setActivePlayer and trySetActivePlayer take a listed player, or its name (814-818, 835-839), and refuse any other
- *   player the same way ("a player that is not in the list"). So does every public method that takes a player, given
+ * - A player that is not in the list. Without: taken as above. With: setActivePlayer and trySetActivePlayer take a
+ *   listed player, or its name (814-818, 835-839), and refuse any other the same way ("a player that is not in the
+ *   list"). So does every public method that takes a player, given
  *   one that is not in the list, before it does anything (one left out, or a null, is as the list below says), and so
  *   does a page's own setting of pm._currentPlayer. A setting made before any player has been current (when 12.4 has no
  *   such field yet, and the page's assignment makes it) is read wherever the manager reads its current player, as 12.4
@@ -207,7 +220,9 @@
  * currentTime, duration, seek, seekRelative, seekPercent, seekMs, currentItem, currentMediaSource, playMethod); the
  * rest do nothing, and answer false (isPlaying, isMuted), null (getPlaybackRate), 1 (getVolume), [] (getBufferedRanges,
  * getSupportedPlaybackRates) or a resolved promise (stop). New with a list: isPlayingMediaType(type, p),
- * isPlayingVideo(p), isPlayingAudio(p), getSupportedPlaybackRates(p), getPlayers() (the list itself) and
+ * isPlayingVideo(p), isPlayingAudio(p), getSupportedPlaybackRates(p), getQueueShuffleMode(p), beginPlayerUpdates(p)
+ * and endPlayerUpdates(p) (4336-4346: a player is told as it becomes current and as it is left),
+ * setDefaultPlayerActive(), removeActivePlayer(name) and removeActiveTarget(id), getPlayers() (the list itself) and
  * _playQueueManager.getNextItemInfo() (the queue's next entry, {item, index} or null). options.appHost (makeDeps' appHost): setVolume and getVolume leave a device with physical volume control
  * alone (appHost.supports('physicalvolumecontrol'): getVolume answers 1); without the option there is none. pm.player
  * is null; pm.progress() is the tick of each player's own progress timer, which runs from its play's start to its stop
@@ -831,6 +846,7 @@ function makePlaybackManager(window, player, options) {
     let current = null;          // _currentPlayer
     let target = null;           // currentTargetInfo's id, kept apart from _currentPlayer
     let targetInfo = null;       // currentTargetInfo of another device's player (a local player's isn't kept)
+    let pairingId = null;        // currentPairingId, with a list: the target trySetActivePlayer pairs with
     let playNextAfterEnded = true;
     let sessions = 0;
     const pm = {
@@ -847,7 +863,9 @@ function makePlaybackManager(window, player, options) {
     // `known` is every player the manager was given, whatever became of that array.
     const players = [], known = new Set();
     const notModelled = what => new Error('not modelled: ' + what);
-    const otherDevice = p => notModelled("another device's player (" + p.name + ')');
+    // enableLocalPlaylistManagement (42-48): whether the manager keeps this player's queue. Not one with a queue of its
+    // own (getPlaylist: the Android app's ExoPlayer), nor another device's: those are asked, or told, instead.
+    const manages = p => !listed || (!p.getPlaylist && p.isLocalPlayer);
     if (listed) {
         if (!Array.isArray(options.players)) {
             throw new TypeError('options.players must be an array');
@@ -898,32 +916,60 @@ function makePlaybackManager(window, player, options) {
     };
     function setCurrent(p, info) {
         const previous = cur(), previousTarget = target;
+        if (p && !info && !p.isLocalPlayer) {
+            throw new Error('targetInfo cannot be null');
+        }
+        pairingId = null;
         if (!('_currentPlayer' in pm)) {
             hold();
         }
         current = p;
         targetInfo = p && info ? info : null;
         target = targetInfo ? targetInfo.id : (p ? p.id : null);
+        if (listed) { // 973-979
+            if (previous) {
+                pm.endPlayerUpdates(previous);
+            }
+            if (p) {
+                pm.beginPlayerUpdates(p);
+            }
+        }
         // setCurrentPlayerInternal's triggerPlayerChange: [new player, target, previous player], none when neither is one,
         // nor to the target it held already (a local player's target is given as null here)
         if ((p || previous) && !(target && target === previousTarget)) {
             Events.trigger(pm, 'playerchange', [p, targetInfo, previous]);
-            if (previous && previous.isLocalPlayer && p && !p.isLocalPlayer) {
-                transferPlayback(previous, p);
+            if (!listed) {
+                movePlayback(p, previous);
             }
         }
+    }
+    const movePlayback = (to, from) => {
+        if (from && from.isLocalPlayer && to && !to.isLocalPlayer) {
+            transferPlayback(from, to);
+        }
+    };
+    if (listed) { // its listener (31-46), before any other
+        Events.on(pm, 'playerchange', (e, to, info, from) => movePlayback(to, from));
     }
     // remotecontrolautoplay.js, which 12.4 loads wherever another device can be controlled (index.jsx 185-188): on a
     // 'playerchange' from a local player to another device's, what the local one plays goes on there: its queue read,
     // it stopped, then a play of the queue's ids from its item and place (5-29), which is the new player's play().
-    // Nothing loaded: nothing. Only for the player attached and Jellyfin's own, whose place isn't modelled: 0. A remote
-    // stand-in without play() is asked nothing (12.4's all have one, and the play would reject with nobody to hear it).
+    // Nothing loaded: nothing. Without a list, only for the player attached and Jellyfin's own, whose place isn't
+    // modelled: 0. A remote stand-in without play() is asked nothing (12.4's all have one, and the play would reject with
+    // nobody to hear it).
+    function whatPlays(p) {
+        if (listed) {
+            const state = pm.getPlayerState(p);
+            return { item: state.NowPlayingItem, startPositionTicks: (state.PlayState || {}).PositionTicks || 0 };
+        }
+        const item = (p === player || p === own) && held(p, 'item');
+        return { item, startPositionTicks: item && p === player ? pm.getPlayerState(p).PlayState.PositionTicks : 0 };
+    }
     function transferPlayback(from, to) {
-        const item = (from === player || from === own) && held(from, 'item');
+        const { item, startPositionTicks } = whatPlays(from);
         if (!item) {
             return;
         }
-        const startPositionTicks = from === player ? pm.getPlayerState(from).PlayState.PositionTicks : 0;
         pm.getPlaylist(from).then(playlist => {
             const ids = playlist.map(i => i.Id);
             pm.stop(from).then(() => {
@@ -954,12 +1000,6 @@ function makePlaybackManager(window, player, options) {
         }
         return listed ? inList(found) : found;
     };
-    const targetOf = (p, info) => {
-        if (!info && !p.isLocalPlayer) {
-            throw new Error('targetInfo cannot be null');
-        }
-        return info;
-    };
     pm.setActivePlayer = function (p, info) {
         if (isLocalName(p)) {
             if (!(cur() && cur().isLocalPlayer)) {
@@ -967,16 +1007,33 @@ function makePlaybackManager(window, player, options) {
             }
             return;
         }
-        p = named(p);
-        setCurrent(p, targetOf(p, info));
+        setCurrent(named(p), info);
     };
     pm.trySetActivePlayer = function (p, info) {
         if (isLocalName(p)) {
             return;
         }
         p = named(p);
-        void info.id; // jellyfin-web reads the target's id at once (a missing target throws)
-        window.Promise.resolve().then(() => setCurrent(p, targetOf(p, info)));
+        const id = info.id; // jellyfin-web reads the target's id at once (a missing target throws)
+        if (!listed) {
+            window.Promise.resolve().then(() => setCurrent(p, info));
+            return;
+        }
+        if (pairingId === id) { // 845-847: the target is being paired with already
+            return;
+        }
+        pairingId = id;
+        const paired = p.tryPair ? p.tryPair(info) : window.Promise.resolve();
+        Events.trigger(pm, 'pairing');
+        paired.then(() => {
+            Events.trigger(pm, 'paired');
+            setCurrent(p, info);
+        }, () => {
+            Events.trigger(pm, 'pairerror');
+            if (pairingId === id) {
+                pairingId = null;
+            }
+        });
     };
     // The current player's name with its target's id, device and commands (a local player's target is itself).
     pm.getPlayerInfo = function () {
@@ -1119,9 +1176,19 @@ function makePlaybackManager(window, player, options) {
             Id: item.Id, MediaStreams: [], RunTimeTicks: item.RunTimeTicks
         };
     }
-    // The media source for a play or a change of stream on p.
+    // The media source for a play or a change of stream on p. An Audio item once given to a player with its own queue
+    // keeps the source it was given with (PresetMediaSource, 432-436; setStreamUrls), for a player that asks the server.
     const sourceFor = (p, item, profile, q) => (listed && item.MediaType === 'Audio' && !p.useServerPlaybackInfoForAudio
-        ? universalSource(item, profile, q) : playbackInfo(item, profile, q));
+        ? universalSource(item, profile, q) : (listed && item.PresetMediaSource) || playbackInfo(item, profile, q));
+    // setStreamUrls (401-417, 358-399): each Audio item given to a player with its own queue, with its universal address,
+    // from the start position for the first item.
+    const setStreamUrls = (items, profile, maxBitrate, startTicks) => window.Promise.resolve().then(() => {
+        for (let i = 0; i < items.length; i++) {
+            if (items[i].MediaType === 'Audio') {
+                items[i].PresetMediaSource = universalSource(items[i], profile, { maxBitrate, startTicks: i ? 0 : startTicks });
+            }
+        }
+    });
     // getMimeType (12.4's playbackmanager.js 183-216) for a video; an audio item's stays audio/<container> here.
     const VIDEO_MIME = { mkv: 'video/x-matroska', m4v: 'video/mp4', mov: 'video/quicktime', mpg: 'video/mpeg', flv: 'video/x-flv' };
     const mimeOf = (item, container) => (item.MediaType === 'Video'
@@ -1208,8 +1275,13 @@ function makePlaybackManager(window, player, options) {
         session: p => held(p, 'playSessionId'),
         rate: p => (p.getPlaybackRate ? p.getPlaybackRate() : null), ranges: p => (p.getBufferedRanges ? p.getBufferedRanges() : [])
     };
-    // getPlayerState (2181-2244): for the item and the media source given, else the player's.
+    // getPlayerState (2181-2244): for the item and the media source given, else the player's. One the manager keeps no
+    // queue of gives its own, if it can (2188-2190); what is asked of it otherwise, it may not have (the Android app's
+    // ExoPlayer has no getRepeatMode: a TypeError).
     function getPlayerState(p, item, source) {
+        if (!manages(p) && p.getPlayerState) {
+            return p.getPlayerState();
+        }
         item = item || dataOf.item(p);
         source = source || dataOf.source(p);
         const ps = {
@@ -1230,7 +1302,7 @@ function makePlaybackManager(window, player, options) {
         }
         if (listed) { // 2203-2224, through the manager's methods
             Object.assign(ps, {
-                RepeatMode: pm.getRepeatMode(p), ShuffleMode: pm._playQueueManager.getShuffleMode(), MaxStreamingBitrate: pm.getMaxStreamingBitrate(p),
+                RepeatMode: pm.getRepeatMode(p), ShuffleMode: pm.getQueueShuffleMode(p), MaxStreamingBitrate: pm.getMaxStreamingBitrate(p),
                 PlaybackStartTimeTicks: pm.playbackStartTime(p), SubtitleStreamIndex: pm.getSubtitleStreamIndex(p),
                 SecondarySubtitleStreamIndex: pm.getSecondarySubtitleStreamIndex(p), AudioStreamIndex: pm.getAudioStreamIndex(p),
                 PlaylistItemId: pm.getCurrentPlaylistItemId(p)
@@ -1249,16 +1321,24 @@ function makePlaybackManager(window, player, options) {
     // The manager's own read of a player's state. With a list it goes through the manager, as 12.4's does
     // (self.getPlayerState: 3388, 3544, 3615, 3777), so a wrapper on pm.getPlayerState sees it.
     const stateOf = (p, item, source) => (listed ? pm.getPlayerState(p, item, source) : getPlayerState(p));
-    function report(kind, state, eventName, via) {
-        if (state.NowPlayingItem && state.NowPlayingItem.ServerId) {
-            pm.reports.push(Object.assign({ kind, event: eventName || null, via: via || null, ItemId: state.NowPlayingItem.Id }, state.PlayState));
+    // reportPlayback (79-104). queueOf: the player whose queue the report carries too (addPlaylistToPlaybackReport,
+    // 106-129), with a list; one with its own queue is asked for it at once (getPlaylistSync: without one, a TypeError).
+    function report(kind, state, { event = null, via = null, queueOf } = {}) {
+        const item = state.NowPlayingItem;
+        if (item && item.ServerId) {
+            const info = Object.assign({ kind, event, via, ItemId: item.Id }, state.PlayState);
+            if (listed && queueOf) {
+                info.NowPlayingQueue = (manages(queueOf) ? queue().getPlaylist() : queueOf.getPlaylistSync())
+                    .map(i => Object.assign({ Id: i.Id, PlaylistItemId: i.PlaylistItemId }, i.ServerId !== item.ServerId && { ServerId: i.ServerId }));
+            }
+            pm.reports.push(info);
         }
     }
-    function sendProgressUpdate(p, eventName) {
+    function sendProgressUpdate(p, event, queueOf) {
         const state = stateOf(p);
         const si = p.streamInfo;
         if (state.NowPlayingItem && si && si.started && !si.ended) {
-            report('progress', state, eventName);
+            report('progress', state, { event, queueOf });
         }
     }
 
@@ -1274,17 +1354,50 @@ function makePlaybackManager(window, player, options) {
             p.secondarySubtitleStreamIndex = source ? source.DefaultSecondarySubtitleStreamIndex : null;
         }
         playNextAfterEnded = true;
-        const state = stateOf(p, streamInfo.item, streamInfo.mediaSource);
-        report('start', state);
-        if (listed) { // 3392-3393
-            state.IsFirstItem = playOptions.isFirstItem;
-            state.IsFullscreen = playOptions.fullscreen;
+        announceStart(p, streamInfo, stateOf(p, streamInfo.item, streamInfo.mediaSource), playOptions);
+    }
+    function announceStart(p, streamInfo, state, { isFirstItem, fullscreen }) { // 3388-3400, 3419-3431
+        report('start', state, { queueOf: p });
+        if (listed) {
+            state.IsFirstItem = isFirstItem;
+            state.IsFullscreen = fullscreen;
         }
         Events.trigger(p, 'playbackstart', [state]);
         p = attachedOr(p);
         Events.trigger(pm, 'playbackstart', [p, state]);
         streamInfo.started = true;
         ticking.add(p); // 3400
+    }
+    // A local player with its own queue tells the manager itself what it plays, with a list: 'itemstarted' (the item, its
+    // media source) and 'itemstopped' ({ item, mediaSource, nextItem, nextMediaType, positionMs }, nextItem as the queue
+    // gives it, { item }). None of 12.4's players does, nor the Android app's, so there such a player never becomes
+    // current and its plays are not reported.
+    function onItemStarted(e, item, source) { // onPlaybackStartedFromSelfManagingPlayer (3403-3432)
+        setCurrent(this);
+        const playOptions = item.playOptions || { fullscreen: true };
+        const { isFirstItem, fullscreen } = playOptions;
+        playOptions.isFirstItem = false;
+        const streamInfo = this.streamInfo = { playbackStartTimeTicks: Date.now() * 10000 };
+        announceStart(this, streamInfo, stateOf(this, item, source), { isFirstItem, fullscreen });
+    }
+    function onItemStopped(e, { item, mediaSource, nextItem, nextMediaType, positionMs }) { // onPlaybackStoppedFromSelfManagingPlayer (3434-3475)
+        ticking.delete(this);
+        const state = stateOf(this, item, mediaSource);
+        const info = { player: this, state, nextItem: nextItem ? nextItem.item : null, nextMediaType };
+        state.NextMediaType = nextMediaType;
+        this.streamInfo.ended = true;
+        if (item.Id) {
+            state.PlayState.PositionTicks = (positionMs || 0) * 10000;
+            report('stopped', state, { via: 'stopped', queueOf: this });
+        }
+        state.NextItem = info.nextItem;
+        Events.trigger(this, 'playbackstop', [state]);
+        pm.stops.push(info);
+        Events.trigger(pm, 'playbackstop', [info]);
+        if (!nextItem || getPlayer(nextItem.item, nextItem.item.playOptions || { fullscreen: true }) !== this) {
+            this.destroy();
+            removeCurrentPlayer(this);
+        }
     }
     // cancelPlayback (playbackmanager.js 2419-2428): the current player, whichever it is, destroyed and removed. For a
     // refused play (onPlaybackRejection) and for an item no player takes (playAfterBitrateDetect, 2650-2657).
@@ -1315,9 +1428,11 @@ function makePlaybackManager(window, player, options) {
         pm.messages.push('ErrorPlayerNotFound');
     });
     // getPlayer (3054-3070), with a list: the first player, by priority, that takes the item. Every one is asked, as
-    // 12.4's filter asks them: the local players of the manager's own getPlayers() (getAutomaticPlayers, 235-244).
+    // 12.4's filter asks them: the local players of the manager's own getPlayers(), or only the current one when that is
+    // another device's (getAutomaticPlayers, 235-246).
     function getPlayer(item, playOptions) {
-        return pm.getPlayers().filter(p => p.isLocalPlayer && canPlay(p, item, playOptions))[0];
+        const automatic = cur() && !cur().isLocalPlayer ? [cur()] : pm.getPlayers().filter(p => p.isLocalPlayer);
+        return automatic.filter(p => canPlay(p, item, playOptions))[0];
     }
     // The player for an item is one of the list's. Another, which only a suite's own pm.getPlayers() can give, was
     // never set up (its events are not heard): what refuses it, before anything plays, or null.
@@ -1439,6 +1554,12 @@ function makePlaybackManager(window, player, options) {
             p = attachedOr(p);
             const profile = r[1];
             pm.profiles.push(profile);
+            if (!manages(p)) {
+                return sendList(p, profile, playOptions, maxBitrate);
+            }
+            if (listed) {
+                playOptions.items = null; // 2719
+            }
             const source = sourceFor(p, item, profile, { startTicks: startPosition, method: playOptions.method, mediaSourceId: playOptions.mediaSourceId,
                 audioStreamIndex: playOptions.audioStreamIndex, subtitleStreamIndex: playOptions.subtitleStreamIndex, maxBitrate });
             // getOptimalMediaSource's supportsDirectPlay (12.4 lines 508-545 and 610-630; only for a start, not a change
@@ -1465,6 +1586,15 @@ function makePlaybackManager(window, player, options) {
                 started();
                 window.setTimeout(() => onPlaybackError.call(p, err, { type: getMediaError(err), streamInfo }), errorDelay); // 2779
             });
+        });
+    }
+    // sendPlaybackListToPlayer (2493-2506): a player with its own queue is given the play's items and plays them itself. The
+    // manager's queue isn't set and the player isn't made current. The items are those of the play() that set the queue
+    // (playWithIntros, 2365-2367): an item reached through the queue brings none, a TypeError, and the play is cancelled.
+    function sendList(p, profile, { items, startPositionTicks, mediaSourceId, audioStreamIndex, subtitleStreamIndex, startIndex }, maxBitrate) {
+        return setStreamUrls(items, profile, maxBitrate, startPositionTicks).then(() => {
+            loading.hide();
+            return p.play({ items, startPositionTicks: startPositionTicks || 0, mediaSourceId, audioStreamIndex, subtitleStreamIndex, startIndex });
         });
     }
     // runInterceptors (2458-2496), with a list and options.pluginManager: the plugins of type 'preplayintercept', lowest
@@ -1539,9 +1669,10 @@ function makePlaybackManager(window, player, options) {
         return activePlayer.stop(newPlayer !== activePlayer).then(() => {
             activePlayer = attachedOr(activePlayer);
             activePlayer.streamInfo = null;
-            Events.off(activePlayer, 'stopped', onPlaybackStopped);
-            Events.on(activePlayer, 'stopped', onPlaybackStopped);
-            report('stopped', state, null, 'changing');
+            bindStopped(activePlayer);
+            if (manages(activePlayer)) { // 3639
+                report('stopped', state, { via: 'changing', queueOf: activePlayer });
+            }
             const info = { player: activePlayer, state, nextItem: newItem, nextMediaType: newItem.MediaType };
             pm.stops.push(info);
             Events.trigger(pm, 'playbackstop', [info]);
@@ -1585,7 +1716,7 @@ function makePlaybackManager(window, player, options) {
         state.NextItem = info.nextItem;
         if (streamInfo && streamInfo.item.ServerId) {
             streamInfo.ended = true;
-            report('stopped', state, null, 'stopped');
+            report('stopped', state, { via: 'stopped', queueOf: player });
         }
         if (!nextItem) {
             queue().reset();
@@ -1792,34 +1923,45 @@ function makePlaybackManager(window, player, options) {
             p.isLocalPlayer = true;
         }
         p.currentState = {};
-        Events.on(p, 'error', onPlaybackError);
-        // The events that report progress (3735-3743): with a list a change to the queue or its modes too; without one
-        // those are left out, as they were.
-        const progress = ['timeupdate', 'pause', 'unpause', 'volumechange'];
-        const queue = ['repeatmodechange', 'shufflequeuemodechange', 'playlistitemmove', 'playlistitemremove', 'playlistitemadd'];
-        (listed ? progress.concat(queue) : progress).forEach(name => {
-            Events.on(p, name, function () { sendProgressUpdate(attachedOr(this), name); });
+        if (listed && !(p.getVolume && p.setVolume)) { // initLegacyVolumeMethods, 3708-3715
+            p.getVolume = () => p.volume();
+            p.setVolume = v => p.volume(v);
+        }
+        if (!p.isLocalPlayer) { // another device's: its events are the page's own to hear
+            return;
+        }
+        if (manages(p)) {
+            Events.on(p, 'error', onPlaybackError);
+        } else {
+            Events.on(p, 'itemstarted', onItemStarted);
+            Events.on(p, 'itemstopped', onItemStopped);
+        }
+        // The events that report progress (3733-3743, 3747-3755): with a list a change to the queue or its modes too;
+        // without one those are left out, as they were.
+        const progress = ['timeupdate', 'pause', 'unpause', 'volumechange'], modes = ['repeatmodechange', 'shufflequeuemodechange'];
+        const queue = ['playlistitemmove', 'playlistitemremove', 'playlistitemadd'];
+        (listed ? progress.concat(modes, queue) : progress).forEach(name => {
+            Events.on(p, name, function () { sendProgressUpdate(attachedOr(this), name, queue.includes(name) ? this : undefined); });
         });
-        Events.on(p, 'stopped', onPlaybackStopped);
+        bindStopped(p);
     }
-    // A list takes only a local player that leaves its queue to playbackManager (enableLocalPlaylistManagement, 42-48),
-    // and each once: one in it twice would hear its events twice.
+    // bindStopped (3652-3657): a player with its own queue isn't listened to.
+    function bindStopped(p) {
+        if (manages(p)) {
+            Events.off(p, 'stopped', onPlaybackStopped);
+            Events.on(p, 'stopped', onPlaybackStopped);
+        }
+    }
+    // A list takes a player once: one in it twice would hear its events twice.
     function refusePlayer(p) {
-        if (p.isLocalPlayer === false) {
-            throw otherDevice(p);
-        }
-        if (p.getPlaylist) {
-            throw notModelled('a player that manages its own queue (' + p.name + ')');
-        }
         if (known.has(p)) {
             throw notModelled('a player listed twice (' + p.name + ')');
         }
     }
-    // A player given to the manager is one of the list's: any other is refused, for what it is first.
+    // A player given to the manager is one of the list's: any other is refused.
     const unlisted = p => notModelled('a player that is not in the list (' + p.name + ')');
     function inList(p) {
         if (!known.has(p)) {
-            refusePlayer(p);
             throw unlisted(p);
         }
         return p;
@@ -2013,7 +2155,11 @@ function makePlaybackManager(window, player, options) {
             // of their own (2352-2374).
             const intros = listed && options.intros && hasIntros(first, o) ? options.intros(first) || [] : [];
             const all = intros.concat(items);
-            return playInternal(all[index], intros.length ? { fullscreen: o.fullscreen } : first.playOptions, () => {
+            const playOptions = intros.length ? { fullscreen: o.fullscreen } : first.playOptions;
+            if (listed) { // 2365-2367, for a player with its own queue
+                Object.assign(playOptions, { items: all, startIndex: index });
+            }
+            return playInternal(all[index], playOptions, () => {
                 queue().setPlaylist(all); // 2370-2372
                 playing(all[index], index);
                 loading.hide();
@@ -2075,14 +2221,37 @@ function makePlaybackManager(window, player, options) {
         if (!(p || cur())) {
             return pm.play(o);
         }
-        const items = translated(o.items.slice());
-        queue()[next ? 'queueNext' : 'queue'](items); // 3335-3339
-        Events.trigger(p || cur(), 'playlistitemadd');
+        p = p || cur();
+        const items = translated(o.items.slice()), name = next ? 'queueNext' : 'queue';
+        if (manages(p)) {
+            if (items.length || !listed) { // 3300-3302
+                queue()[name](items); // 3335-3339
+                Events.trigger(p, 'playlistitemadd');
+            }
+        } else if (items.length) {
+            queueOnPlayer(p, name, items);
+        }
         return window.Promise.resolve();
+    }
+    // queueAll for a player the manager keeps no queue of (3304-3333): another device's is told at once; one with its own
+    // queue once the items have their addresses, which nobody waits for (a failure is in failedPlays).
+    function queueOnPlayer(p, name, items) {
+        if (!p.isLocalPlayer) {
+            p[name]({ items });
+            return;
+        }
+        p.getDeviceProfile(items[0]).then(profile => setStreamUrls(items, profile, pm.getMaxStreamingBitrate(p), 0))
+            .then(() => p[name](items)).catch(e => failedPlay(items[0], e));
     }
     pm.queue = (o, p) => enqueue(o, p, false);
     pm.queueNext = (o, p) => enqueue(o, p, true);
-    pm.getPlaylist = () => window.Promise.resolve(queue().getPlaylist()); // 924-935
+    pm.getPlaylist = function (p) { // 924-935
+        p = p || cur();
+        if (p && !manages(p)) {
+            return p.getPlaylistSync ? window.Promise.resolve(p.getPlaylistSync()) : p.getPlaylist();
+        }
+        return window.Promise.resolve(queue().getPlaylist());
+    };
     pm.getCurrentPlaylistIndex = () => queue().getCurrentPlaylistIndex(); // 3159-3166
     pm.getRepeatMode = () => queue().getRepeatMode(); // 4262-4267
     // As jellyfin-web's: each change to the queue is told to the player it is for (the current one).
@@ -2151,7 +2320,9 @@ function makePlaybackManager(window, player, options) {
         pm.stopCalls++;
         p = p || cur();
         if (p) {
-            playNextAfterEnded = false;
+            if (manages(p)) { // 4069-4071
+                playNextAfterEnded = false;
+            }
             return p.stop(true, true);
         }
         return Promise.resolve();
@@ -2293,6 +2464,7 @@ function makePlaybackManager(window, player, options) {
         // the queue's changes, through the queue manager: setRepeatMode (4252-4260, the current player for an argument left
         // out), removeFromPlaylist (3108-3137) and movePlaylistItem (3139-3157); and getCurrentPlaylistItemId (3168-3175)
         pm.getCurrentPlaylistItemId = () => pm._playQueueManager.getCurrentPlaylistItemId();
+        pm.getQueueShuffleMode = () => pm._playQueueManager.getShuffleMode(); // 4278-4284
         pm.setRepeatMode = function (value, p = cur()) {
             pm._playQueueManager.setRepeatMode(value);
             Events.trigger(p, 'repeatmodechange');
@@ -2302,6 +2474,9 @@ function makePlaybackManager(window, player, options) {
                 throw new Error('Invalid playlistItemIds');
             }
             p = p || cur();
+            if (p && !manages(p)) {
+                return p.removeFromPlaylist(ids);
+            }
             const removed = pm._playQueueManager.removeFromPlaylist(ids);
             if (removed.result === 'empty') { // the last entries: the player is stopped, and the queue left to that stop
                 return pm.stop(p);
@@ -2320,10 +2495,13 @@ function makePlaybackManager(window, player, options) {
         pm.getPlayerState = (p, item, source) => getPlayerState(need(p || cur()), item, source); // 2181-2244
         pm.getCurrentTicks = p => getCurrentTicks(need(p)); // 2272-2275, 2288
         pm.currentTime = function (p = cur()) { // 3854-3860
-            return pm.getCurrentTicks(p) / 10000;
+            return p && !p.isLocalPlayer ? p.currentTime() : pm.getCurrentTicks(p) / 10000;
         };
         pm.duration = function (p) { // 2246-2270
             p = need(p || cur());
+            if (!p.isLocalPlayer) {
+                return p.duration(); // in ticks already
+            }
             const source = pm.currentMediaSource(p);
             if (source && source.RunTimeTicks) {
                 return source.RunTimeTicks;
@@ -2379,15 +2557,22 @@ function makePlaybackManager(window, player, options) {
             return p && p.getBufferedRanges ? p.getBufferedRanges() : [];
         };
         // the tracks and the quality, and their changes
-        detectBitrate = addStreamMethods(pm, { cur, getCurrentTicks: p => getCurrentTicks(need(p)), changeStream, later,
+        detectBitrate = addStreamMethods(pm, { cur, manages, getCurrentTicks: p => getCurrentTicks(need(p)), changeStream, later,
             playerData, held, ofPlayer, failedChange, settings: options.appSettings || makeAppSettings(),
             Promise: window.Promise }, options);
         // seek (1664-1673): with no player it throws in changeStream's canPlayerSeek (1687-1689)
         pm.seek = function (ticks, p) {
-            changeStream(need(p || cur()), Math.max(0, ticks));
+            ticks = Math.max(0, ticks);
+            p = need(p || cur());
+            return manages(p) ? changeStream(p, ticks) : p.seek(ticks);
         };
-        pm.seekRelative = function (offsetTicks, p) { // 1675-1683: the inner getCurrentTicks (1681), then seek
+        // 1675-1683: the inner getCurrentTicks (1681), then seek. A player's own seekRelative, which no player of 12.4's
+        // or of the Android app's has, would be given a constant before it is set (1678).
+        pm.seekRelative = function (offsetTicks, p) {
             p = p || cur();
+            if (p && !manages(p) && p.seekRelative) {
+                throw notModelled('a seekRelative of a player\'s own (' + p.name + ')');
+            }
             return pm.seek(getCurrentTicks(need(p)) + offsetTicks, p);
         };
         pm.seekPercent = function (percent, p = cur()) { // 4011-4017
@@ -2400,14 +2585,40 @@ function makePlaybackManager(window, player, options) {
         };
         // the ten-second progress timer's tick (3343-3346), for each player whose timer runs, current or not
         pm.progress = () => ticking.forEach(p => sendProgressUpdate(p, 'timeupdate'));
+        // Which other device is current (4336-4364)
+        pm.beginPlayerUpdates = p => { if (p.beginPlayerUpdates) { p.beginPlayerUpdates(); } };
+        pm.endPlayerUpdates = p => { if (p.endPlayerUpdates) { p.endPlayerUpdates(); } };
+        pm.setDefaultPlayerActive = () => pm.setActivePlayer('localplayer');
+        const leave = key => value => {
+            const info = pm.getPlayerInfo();
+            if (info && info[key] === value) {
+                pm.setDefaultPlayerActive();
+            }
+        };
+        pm.removeActivePlayer = leave('name');
+        pm.removeActiveTarget = leave('id');
+        // The methods a player the manager keeps no queue of answers itself, by where they take the player: the one given
+        // or else the current one (a null falls back: 3093, 3141, 3161, 3170, 3212, 3237, 1303, 1343, 1488, 1528), and the
+        // three whose null reaches none (4253, 4262, 4279). It is given what comes before the player.
+        const handOver = (name, at, pick) => {
+            const mine = pm[name];
+            pm[name] = function (...args) {
+                const p = pick(args[at]);
+                return p && !manages(p) ? p[name](...args.slice(0, at)) : mine.apply(this, args);
+            };
+        };
+        [['getCurrentPlaylistIndex', 'getCurrentPlaylistItemId', 'nextTrack', 'previousTrack', 'getAudioStreamIndex', 'getSubtitleStreamIndex'],
+            ['setCurrentPlaylistItem', 'setAudioStreamIndex', 'setSubtitleStreamIndex'], ['movePlaylistItem']]
+            .forEach((names, at) => names.forEach(name => handOver(name, at, p => p || cur())));
+        [['getRepeatMode', 'getQueueShuffleMode'], ['setRepeatMode']]
+            .forEach((names, at) => names.forEach(name => handOver(name, at, (p = cur()) => p)));
         // Each method that takes a player in 12.4 (those above, and the shared ones), by where it takes it: one that
-        // is not in the list is refused before the method runs. 12.4 would work on that player (pause, 4108-4112), and
-        // hand the call to another device's or to one with a queue of its own (seek 1668-1670, nextTrack 3212-3214,
-        // getPlayerState 2188-2190, getCurrentPlaylistIndex 3161-3163), which a list does not model.
+        // is not in the list is refused before the method runs, where 12.4 would work on it (pause, 4108-4112).
         [['currentItem', 'currentMediaSource', 'playMethod', 'getPlaylist', 'isPlaying', 'isPlayingVideo',
             'isPlayingAudio', 'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates',
             'getPlaybackRate', 'getVolume', 'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks',
-            'currentTime', 'duration', 'getCurrentPlaylistIndex', 'getCurrentPlaylistItemId', 'getRepeatMode',
+            'currentTime', 'duration', 'getCurrentPlaylistIndex', 'getCurrentPlaylistItemId', 'getRepeatMode', 'getQueueShuffleMode',
+            'beginPlayerUpdates', 'endPlayerUpdates',
             'audioTracks', 'subtitleTracks', 'getSubtitleStream', 'playerHasSecondarySubtitleSupport', 'getAudioStreamIndex',
             'getSubtitleStreamIndex', 'getSecondarySubtitleStreamIndex', 'getMaxStreamingBitrate', 'enableAutomaticBitrateDetection',
             'playSessionId', 'playbackStartTime', 'nextTrack', 'previousTrack', 'stop',
