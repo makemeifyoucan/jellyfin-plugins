@@ -6318,7 +6318,12 @@
     // onPlaybackStopped reads it as at any stop, and stops it: the stop report, playbackstop, the cleared queue. While the
     // new stream loads, the report is at where it starts (playerStartPositionTicks: Jellyfin reads 0 for an HLS one, which
     // the server would keep as the resume point), that play's answer is withheld from Jellyfin, and the player's own
-    // destroy tears it down if it plays after all.
+    // destroy tears it down if it plays after all. The video player's destroy can't when the stop came before its play
+    // gave the <video> its source: play() holds the element (htmlVideoPlayer/plugin.js v12.4 516), then waits
+    // (updateVideoUrl, 519: a request on iOS and macOS for a live HLS transcode; getIncludeCorsCredentials, 565 and
+    // 654) before the source goes in (577, 660). The stop's destroy takes the element out of the page and off the player
+    // (963-1006), play() carries on with it, and it plays outside the page, heard and out of anyone's reach. So the
+    // <video> the player had as the reload began is kept, and silenced if the ended load answers with it out of the page.
     // Once Jellyfin has stopped a player (its playbackstop: a Stop, the item's end, or its own stop for something
     // picked for another player, onPlaybackChanging's), a reload reaching it before its next item's play is a change
     // left over (stopped during the stopActiveEncodings wait or the PlaybackInfo request: changeStream needs the stream
@@ -6408,6 +6413,13 @@
         }
     }
 
+    // A <video> out of the page, of a load a stop ended: paused and emptied, as the player's destroy would have left it.
+    function silence(video) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+    }
+
     // The play of one of Jellyfin's own players (onPlay): an item's first stream ends what a stop left; a reload after a
     // stop, or of another item than the stream the player last played (__wcfStream), isn't started.
     function stopPlay(streamInfo, play, player) {
@@ -6427,16 +6439,21 @@
             player.__wcfChoices = streamChoices(player); // as changeStream has just set them for it
         }
         var n = player.__wcfPlays = (player.__wcfPlays || 0) + 1;
+        var video = reloading && player.id === 'htmlvideoplayer' ? document.querySelector('.videoPlayerContainer video') : null;
         var result = play();
         if (!reloading || !result || typeof result.then !== 'function') {
             return result;
         }
         // Ended by a stop while it loads (abandoned): its answer withheld from Jellyfin, which has stopped, and if it plays
-        // after all, torn down as Jellyfin's stop does (unless the player has begun another play since).
+        // after all, torn down as Jellyfin's stop does (unless the player has begun another play since). The <video> it
+        // loaded on, if the stop took it out of the page, is no later play's (that makes its own): silenced either way.
         var reload = player.__wcfReload = { streamInfo: streamInfo, abandoned: false };
         var ended = function () {
             if (player.__wcfReload === reload) {
                 player.__wcfReload = null;
+            }
+            if (reload.abandoned && video && !video.isConnected) {
+                attempt('a player\'s play', silence, [video]); // failing, as Jellyfin leaves it
             }
             return reload.abandoned;
         };

@@ -8715,9 +8715,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('stream-stop: ...the load\'s answer withheld: no progress reported', runs.every(t => !t.answered() && !t.errors()), runs.map(t => t.progress().join()).join(' | '));
         const early = runs[2], destroyed = early.destroyed();
         await early.plays(); // the load on the element taken away plays after all
-        // Known (wcf-stream-stop-early-load-plays-on): the destroy finds no element on the player any more
-        // (htmlVideoPlayer/plugin.js v12.4 963-1006), so the one taken out of the page plays on (left() is 1).
-        check('stream-stop: a load that plays after all, on the player stopped meanwhile: the player\'s destroy called, nothing in the page plays, the element taken out of it left playing', early.destroyed() === destroyed + 1 && !early.playing() && early.left() === 1 && early.stops() === 1 && !early.answered(),
+        // The destroy finds no element on the player any more (htmlVideoPlayer/plugin.js v12.4 963-1006): the fix
+        // silences the one the stop took out of the page (left() is 0).
+        check('stream-stop: a load that plays after all, on the player stopped meanwhile: the player\'s destroy called, nothing in the page plays, the element taken out of it silenced', early.destroyed() === destroyed + 1 && !early.playing() && early.left() === 0 && early.stops() === 1 && !early.answered() && !early.errors() && !early.w.__webClientFixes.failed.length,
             `${early.destroyed()} ${early.playing()} ${early.left()}`);
         check('stream-stop: counted once each', runs.every(t => appliedDetails(t.w, 'stream-stop').join() === 'carried out a Stop Jellyfin set aside while a stream change loaded'), runs.map(t => appliedDetails(t.w, 'stream-stop').join()).join(' | '));
     });
@@ -8738,7 +8738,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await later.next();
         const destroyed = later.destroyed();
         await later.plays(); // the abandoned load plays after all, on the element taken away, and the next item's
-        check('stream-stop: a load playing after all once the next item has begun: that item left playing', later.destroyed() === destroyed && later.videos() === 1 && later.playing() && later.left() === 1 && appliedCount(later.w, 'stream-stop') === 1, `${later.destroyed() - destroyed} ${later.videos()} ${later.playing()} ${later.left()}`);
+        check('stream-stop: a load playing after all once the next item has begun: that item left playing, the element taken out of the page silenced', later.destroyed() === destroyed && later.videos() === 1 && later.playing() && later.left() === 0 && appliedCount(later.w, 'stream-stop') === 1, `${later.destroyed() - destroyed} ${later.videos()} ${later.playing()} ${later.left()}`);
     });
     test('stream-stop', async check => {
         // Another plugin's player that playbackManager drives the same way (a stream change with isChangingStream): Stop
@@ -9031,8 +9031,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.ev.on(t.pm, 'playbackstop', () => { throw new TypeError('Cannot read properties of null'); });
         await t.stop();
         const destroyed = t.destroyed();
-        await t.plays(); // the load ended by the stop plays after all, on the element taken out of the page (left(): known, wcf-stream-stop-early-load-plays-on)
-        check('stream-stop: a playbackstop listener failing in the stop carried out: counted, the ended load\'s answer withheld', t.destroyed() === destroyed + 1 && t.stops() === 1 && t.stopped().join() === '5060000000' && !t.answered() && !t.playing() && t.left() === 1 && appliedCount(t.w, 'stream-stop') === 1,
+        await t.plays(); // the load ended by the stop plays after all, on the element taken out of the page, which the fix silences (left())
+        check('stream-stop: a playbackstop listener failing in the stop carried out: counted, the ended load\'s answer withheld', t.destroyed() === destroyed + 1 && t.stops() === 1 && t.stopped().join() === '5060000000' && !t.answered() && !t.playing() && t.left() === 0 && appliedCount(t.w, 'stream-stop') === 1,
             `${t.stops()} ${t.answered()} ${t.playing()} ${t.left()} ${appliedCount(t.w, 'stream-stop')}`);
     });
 
