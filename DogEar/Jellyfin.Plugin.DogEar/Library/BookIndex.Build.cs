@@ -110,95 +110,102 @@ public sealed partial class BookIndex
             Dictionary<string, BaseItem>? folders = null; // loaded once, only if a multi-file book needs it
             foreach (var group in GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, locations))
             {
-                var loc = group.First().Loc;
-                var files = OrderFiles(group.Select(g => g.Item), i => i.Path, i => i.ParentIndexNumber, i => i.IndexNumber);
-                var rep = PickRepresentative(loc, files, () => folders ??= LoadFolders(libId));
-                var first = files[0];
-
-                var author = loc.Author;
-                if (string.IsNullOrEmpty(author) && first is MediaBrowser.Controller.Entities.Audio.Audio audio)
-                {
-                    author = (audio.AlbumArtists.FirstOrDefault() ?? audio.Artists.FirstOrDefault())?.Trim(); // as an edit sends it
-                }
-
-                var series = loc.Series;
-                if (string.IsNullOrEmpty(series) && rep is AudioBook ab && !string.IsNullOrEmpty(ab.SeriesName))
-                {
-                    series = ab.SeriesName.Trim(); // as an edit sends it
-                }
-
-                var title = loc.Title;
-                if (Plugin.Config.UseOnlineTitles && rep.HasProviderId(Metadata.ProviderKeys.Match) && !string.IsNullOrWhiteSpace(rep.Name))
-                {
-                    title = rep.Name;
-                }
-
-                decimal? seriesIndex = series is null ? null : loc.SeriesIndex;
-                int? year = loc.Year ?? rep.ProductionYear;
-                var (folderAuthor, folderSeries, folderSeriesIndex) = (author, series, seriesIndex);
-
-                // Edits made in the plugin win over the folder layout.
-                if (_overrides.Get(loc.Key) is { } o)
-                {
-                    title = string.IsNullOrWhiteSpace(o.Title) ? title : o.Title;
-                    author = string.IsNullOrWhiteSpace(o.Author) ? author : o.Author;
-                    if (o.Series is not null)
-                    {
-                        series = o.Series.Length == 0 ? null : o.Series;
-                        seriesIndex = series is null ? null : o.SeriesIndex is null ? seriesIndex : Edited(o.SeriesIndex);
-                    }
-                    else if (o.SeriesIndex is not null && series is not null)
-                    {
-                        seriesIndex = Edited(o.SeriesIndex);
-                    }
-
-                    year = o.Year == 0 ? null : o.Year ?? year;
-                }
-
-                books.Add(new Book
-                {
-                    Key = loc.Key,
-                    Id = rep.Id,
-                    LibraryId = libId,
-                    Representative = rep,
-                    Files = files,
-                    Title = title,
-                    FolderTitle = loc.Title,
-                    FolderAuthor = folderAuthor,
-                    FolderSeries = folderSeries,
-                    SeriesFromFolders = !string.IsNullOrEmpty(loc.Series), // as the fallback above reads it
-                    FolderSeriesIndex = folderSeriesIndex,
-                    Author = author,
-                    Series = series,
-                    SeriesIndex = seriesIndex,
-                    Year = year,
-                    FolderPath = loc.BookFolderPath,
-                    DateAdded = files.Max(f => f.DateCreated),
-                    Keys = files.Select(f => FileKey.From(SizeOf(f), f.Path)).ToList()
-                });
+                books.Add(BookOf(libId, group.ToList(), () => folders ??= LoadFolders(libId)));
             }
         }
 
-        books.Sort((a, b) =>
-        {
-            var c = string.Compare(a.Author, b.Author, StringComparison.OrdinalIgnoreCase);
-            if (c != 0)
-            {
-                return c;
-            }
-
-            c = string.Compare(a.Series, b.Series, StringComparison.OrdinalIgnoreCase);
-            if (c != 0)
-            {
-                return c;
-            }
-
-            c = Nullable.Compare(a.SeriesIndex, b.SeriesIndex);
-            return c != 0 ? c : NaturalStringComparer.Instance.Compare(a.Title, b.Title);
-        });
-
+        books.Sort(ByAuthorSeriesAndTitle);
         _logger.LogDebug("Indexed {Count} audiobooks", books.Count);
         return new Snapshot(books);
+    }
+
+    // One book, from its files as Jellyfin has them: what its folders say, then what Jellyfin or an edit says instead.
+    private Book BookOf(Guid libId, IReadOnlyList<(BaseItem Item, BookLocation Loc)> group, Func<Dictionary<string, BaseItem>> folders)
+    {
+        var loc = group[0].Loc;
+        var files = OrderFiles(group.Select(g => g.Item), i => i.Path, i => i.ParentIndexNumber, i => i.IndexNumber);
+        var rep = PickRepresentative(loc, files, folders);
+        var first = files[0];
+
+        var author = loc.Author;
+        if (string.IsNullOrEmpty(author) && first is MediaBrowser.Controller.Entities.Audio.Audio audio)
+        {
+            author = (audio.AlbumArtists.FirstOrDefault() ?? audio.Artists.FirstOrDefault())?.Trim(); // as an edit sends it
+        }
+
+        var series = loc.Series;
+        if (string.IsNullOrEmpty(series) && rep is AudioBook ab && !string.IsNullOrEmpty(ab.SeriesName))
+        {
+            series = ab.SeriesName.Trim(); // as an edit sends it
+        }
+
+        var title = loc.Title;
+        if (Plugin.Config.UseOnlineTitles && rep.HasProviderId(Metadata.ProviderKeys.Match) && !string.IsNullOrWhiteSpace(rep.Name))
+        {
+            title = rep.Name;
+        }
+
+        decimal? seriesIndex = series is null ? null : loc.SeriesIndex;
+        int? year = loc.Year ?? rep.ProductionYear;
+        var (folderAuthor, folderSeries, folderSeriesIndex) = (author, series, seriesIndex);
+
+        // Edits made in the plugin win over the folder layout.
+        if (_overrides.Get(loc.Key) is { } o)
+        {
+            title = string.IsNullOrWhiteSpace(o.Title) ? title : o.Title;
+            author = string.IsNullOrWhiteSpace(o.Author) ? author : o.Author;
+            if (o.Series is not null)
+            {
+                series = o.Series.Length == 0 ? null : o.Series;
+                seriesIndex = series is null ? null : o.SeriesIndex is null ? seriesIndex : Edited(o.SeriesIndex);
+            }
+            else if (o.SeriesIndex is not null && series is not null)
+            {
+                seriesIndex = Edited(o.SeriesIndex);
+            }
+
+            year = o.Year == 0 ? null : o.Year ?? year;
+        }
+
+        return new Book
+        {
+            Key = loc.Key,
+            Id = rep.Id,
+            LibraryId = libId,
+            Representative = rep,
+            Files = files,
+            Title = title,
+            FolderTitle = loc.Title,
+            FolderAuthor = folderAuthor,
+            FolderSeries = folderSeries,
+            SeriesFromFolders = !string.IsNullOrEmpty(loc.Series), // as the fallback above reads it
+            FolderSeriesIndex = folderSeriesIndex,
+            Author = author,
+            Series = series,
+            SeriesIndex = seriesIndex,
+            Year = year,
+            FolderPath = loc.BookFolderPath,
+            DateAdded = files.Max(f => f.DateCreated),
+            Keys = files.Select(f => FileKey.From(SizeOf(f), f.Path)).ToList()
+        };
+    }
+
+    private static int ByAuthorSeriesAndTitle(Book a, Book b)
+    {
+        var c = string.Compare(a.Author, b.Author, StringComparison.OrdinalIgnoreCase);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.Compare(a.Series, b.Series, StringComparison.OrdinalIgnoreCase);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = Nullable.Compare(a.SeriesIndex, b.SeriesIndex);
+        return c != 0 ? c : NaturalStringComparer.Instance.Compare(a.Title, b.Title);
     }
 
     private BaseItem PickRepresentative(BookLocation loc, List<BaseItem> files, Func<Dictionary<string, BaseItem>> folders)

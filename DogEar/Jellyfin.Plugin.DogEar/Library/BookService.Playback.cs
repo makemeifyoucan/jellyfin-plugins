@@ -147,7 +147,7 @@ public sealed partial class BookService
 
         RecordIntent(userId, plan);
         await _sessions.SendPlayCommand(
-            null!,
+            null!, // ! : no controlling session, as Jellyfin allows (SessionManager.cs 12.4 lines 1427 and 1548)
             session.Id,
             new PlayRequest
             {
@@ -164,7 +164,7 @@ public sealed partial class BookService
     public Task SendPlaystateAsync(SessionInfo session, PlaystateCommand command, long? seekTicks, CancellationToken ct)
     {
         return _sessions.SendPlaystateCommand(
-            null!,
+            null!, // ! : no controlling session, as Jellyfin allows (SessionManager.cs 12.4 lines 1427 and 1548)
             session.Id,
             new PlaystateRequest { Command = command, SeekPositionTicks = seekTicks },
             ct);

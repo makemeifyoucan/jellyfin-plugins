@@ -180,9 +180,9 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         // Offer alternatives from the other sources too.
         foreach (var c in ranked.Where(c => c.CoverUrl is not null && c.Score >= 0.6).Take(8))
         {
-            if (list.All(x => x.Url != c.CoverUrl))
+            if (c.CoverUrl is { } other && list.All(x => x.Url != other))
             {
-                list.Add(new RemoteImageInfo { ProviderName = Name + " (" + c.Source + ")", Url = c.CoverUrl!, Type = ImageType.Primary });
+                list.Add(new RemoteImageInfo { ProviderName = Name + " (" + c.Source + ")", Url = other, Type = ImageType.Primary });
             }
         }
 

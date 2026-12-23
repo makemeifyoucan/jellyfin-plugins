@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Playback;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 
@@ -62,40 +63,19 @@ public sealed partial class BookService
         {
             var file = book.Files[fi];
             var runtime = file.RunTimeTicks ?? 0;
-            IReadOnlyList<ChapterInfo> markers = Array.Empty<ChapterInfo>();
-            IReadOnlyList<ChapterMark>? marks = null;
-            var edited = edits?.Marks?.TryGetValue(fi, out marks) == true;
-            if (edited)
-            {
-                markers = marks!.Select(m => m.ToInfo()).ToList();
-            }
-            else
-            {
-                try
-                {
-                    markers = _chapters.GetChapters(file.Id);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "No chapters for {Id}", file.Id);
-                }
-            }
-
-            var ordered = markers.Where(c => c.StartPositionTicks >= 0 && (runtime <= 0 || c.StartPositionTicks < runtime))
-                .OrderBy(c => c.StartPositionTicks)
-                .ToList();
-
+            var (ordered, edited) = MarkersOf(file, runtime, edits?.Marks?.GetValueOrDefault(fi));
             if (ordered.Count > 1 || (edited && ordered.Count == 1))
             {
                 embedded = true;
                 for (var ci = 0; ci < ordered.Count; ci++)
                 {
                     var start = ci == 0 ? 0 : ordered[ci].StartPositionTicks;
+                    var name = ordered[ci].Name;
                     var end = ci + 1 < ordered.Count ? ordered[ci + 1].StartPositionTicks : runtime;
                     list.Add(new ChapterDto
                     {
                         Index = list.Count,
-                        Title = string.IsNullOrWhiteSpace(ordered[ci].Name) ? "Chapter " + (list.Count + 1).ToString(CultureInfo.InvariantCulture) : ordered[ci].Name!,
+                        Title = string.IsNullOrWhiteSpace(name) ? "Chapter " + (list.Count + 1).ToString(CultureInfo.InvariantCulture) : name,
                         FileIndex = fi,
                         ItemId = file.Id,
                         StartTicks = start,
@@ -106,22 +86,7 @@ public sealed partial class BookService
             }
             else
             {
-                string title;
-                string? named = null;
-                if (edits?.Titles?.TryGetValue(fi, out named) == true)
-                {
-                    title = named!;
-                }
-                else if (book.Files.Count == 1)
-                {
-                    title = book.Title;
-                }
-                else
-                {
-                    var fileTitle = namesAreUseless ? Path.GetFileNameWithoutExtension(file.Path) : file.Name;
-                    title = string.IsNullOrWhiteSpace(fileTitle) ? "Part " + (fi + 1).ToString(CultureInfo.InvariantCulture) : fileTitle;
-                }
-
+                var title = edits?.Titles?.GetValueOrDefault(fi) ?? TitleOf(book, fi, namesAreUseless);
                 list.Add(new ChapterDto
                 {
                     Index = list.Count,
@@ -139,6 +104,45 @@ public sealed partial class BookService
 
         Credits.Mark(list);
         return list;
+    }
+
+    // A file's chapter markers inside its length, in order: those an edit gave it (marks), or Jellyfin's.
+    private (List<ChapterInfo> Ordered, bool Edited) MarkersOf(BaseItem file, long runtime, IReadOnlyList<ChapterMark>? marks)
+    {
+        IReadOnlyList<ChapterInfo> markers = Array.Empty<ChapterInfo>();
+        if (marks is not null)
+        {
+            markers = marks.Select(m => m.ToInfo()).ToList();
+        }
+        else
+        {
+            try
+            {
+                markers = _chapters.GetChapters(file.Id);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "No chapters for {Id}", file.Id);
+            }
+        }
+
+        var ordered = markers.Where(c => c.StartPositionTicks >= 0 && (runtime <= 0 || c.StartPositionTicks < runtime))
+            .OrderBy(c => c.StartPositionTicks)
+            .ToList();
+        return (ordered, marks is not null);
+    }
+
+    // The title of a file that is one chapter.
+    private static string TitleOf(Book book, int fileIndex, bool namesAreUseless)
+    {
+        if (book.Files.Count == 1)
+        {
+            return book.Title;
+        }
+
+        var file = book.Files[fileIndex];
+        var title = namesAreUseless ? Path.GetFileNameWithoutExtension(file.Path) : file.Name;
+        return string.IsNullOrWhiteSpace(title) ? "Part " + (fileIndex + 1).ToString(CultureInfo.InvariantCulture) : title;
     }
 
     public static int? FindChapterIndex(IReadOnlyList<ChapterDto> chapters, int fileIndex, long positionTicks)

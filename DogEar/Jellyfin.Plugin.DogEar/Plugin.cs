@@ -191,7 +191,7 @@ public partial class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDi
 
             if (Interlocked.CompareExchange(ref _copy, current ? 1 : 2, 0) == 0 && !current)
             {
-                WarnStandingAside(running!);
+                WarnStandingAside(running!); // ! : IsCurrentCopy can't tell (null, above) without it
             }
 
             return current;

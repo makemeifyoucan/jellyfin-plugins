@@ -36,12 +36,12 @@ public sealed partial class BookService
             ListeningAgain(book ?? _index.FindByAnyId(fileId), user, fileId);
         }
 
-        var turnsFinished = finished && book is not null && prior is not { F: true };
-        var wasFinished = turnsFinished && GetResume(book!, user).IsFinished;
+        var turnedFinished = finished && prior is not { F: true } ? book : null;
+        var wasFinished = turnedFinished is not null && GetResume(turnedFinished, user).IsFinished;
         _store.Set(user.Id, fileId, ticks, finished, key);
-        if (turnsFinished)
+        if (turnedFinished is not null)
         {
-            NoteFinished(book!, user, wasFinished);
+            NoteFinished(turnedFinished, user, wasFinished);
         }
     }
 
@@ -74,13 +74,13 @@ public sealed partial class BookService
             _listening.Finish(user.Id, book.Id, resume.LastActivityUtc ?? DateTime.UtcNow, book.KeyAt(0));
         }
 
-        // Finished as the book's progress counts it (ResumeCalculator), so a finished file always has a time.
+        // Finished as the book's progress counts it (ResumeCalculator).
         for (var i = at + 1; i < book.Files.Count; i++)
         {
             ResumeCalculator.Effective(inputs[i], out _, out var finished, out var heard);
-            if (finished)
+            if (finished && heard is { } time) // a finished file always has one
             {
-                _store.Reopen(user.Id, book.Files[i].Id, heard!.Value, book.KeyAt(i));
+                _store.Reopen(user.Id, book.Files[i].Id, time, book.KeyAt(i));
             }
         }
     }

@@ -54,7 +54,7 @@ public partial class Plugin
             // file untouched. Jellyfin's own save has the same gap (`MyXmlSerializer.cs:72-78`).
             var path = ConfigurationFilePath;
             var copy = SavingCopy(path);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!); // ! : a file's path always has a folder
             try
             {
                 WriteWhole(copy, buffer);
@@ -165,7 +165,7 @@ public partial class Plugin
         var copy = SavingCopy(path);
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!); // ! : a file's path always has a folder
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -175,18 +175,18 @@ public partial class Plugin
         var file = Storage.StoredRead.Read(path, ParseSettings, IsBroken, out var settings, out var error);
         if (file == Storage.StoredAnswer.Read)
         {
-            return (settings!, SettingsAnswer.Read);
+            return (settings!, SettingsAnswer.Read); // ! : Read gives a value
         }
 
         if (file == Storage.StoredAnswer.Unavailable)
         {
-            return Unreadable(error!, path);
+            return Unreadable(error!, path); // ! : Unavailable gives its error
         }
 
         var copied = Storage.StoredRead.Read(copy, ParseSettings, IsBroken, out var saved, out var copyError);
         if (copied == Storage.StoredAnswer.Unavailable)
         {
-            return Unreadable(copyError!, copy);
+            return Unreadable(copyError!, copy); // ! : as above
         }
 
         if (file == Storage.StoredAnswer.Missing && before is SettingsAnswer.Unavailable)
@@ -197,7 +197,7 @@ public partial class Plugin
         if (copied == Storage.StoredAnswer.Read)
         {
             _logger.LogWarning(error, "DogEar couldn't read its settings file {Path}: using the settings its last save wrote beside it ({Copy}), as that save didn't finish; the next save writes them into the file", path, copy);
-            return (saved!, SettingsAnswer.Read);
+            return (saved!, SettingsAnswer.Read); // ! : Read gives a value
         }
 
         if (file == Storage.StoredAnswer.Missing)
