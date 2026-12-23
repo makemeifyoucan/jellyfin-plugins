@@ -8754,11 +8754,13 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await t.stop();
             await t.next();
             const out = t.elements().filter(v => !v.isConnected)[0];
+            Object.defineProperty(out, 'currentSrc', { get: () => (out.getAttribute('src') ? 'blob:http://jellyfin/1' : '') }); // as hls.js gives it
+            t.emptied = () => !out.getAttribute('src');
             t.player._hlsPlayer = { media: out, destroy() { calls.push(t === fine ? 'fine' : 'throwing'); if (t === throwing) { throw new Error('hls.js failing'); } } };
             await t.plays();
         }
         check('stream-stop: the ended load\'s hls.js, feeding the element out of the page: destroyed and off the player, the element silenced, the next item left playing', calls.join() === 'fine,throwing' && runs.every(t => t.player._hlsPlayer === null && t.left() === 0 && t.playing() && t.videos() === 1), `${calls} ${runs.map(t => `${t.player._hlsPlayer === null} ${t.left()} ${t.playing()}`).join(' | ')}`);
-        check('stream-stop: ...its destroy throwing: listed, the element silenced all the same', !fine.w.__webClientFixes.failed.length && throwing.w.__webClientFixes.failed.length === 1 && throwing.left() === 0, `${fine.w.__webClientFixes.failed} | ${throwing.w.__webClientFixes.failed}`);
+        check('stream-stop: ...its destroy throwing: listed, the element silenced all the same', !fine.w.__webClientFixes.failed.length && throwing.w.__webClientFixes.failed.length === 1 && throwing.left() === 0 && fine.emptied() && throwing.emptied(), `${fine.w.__webClientFixes.failed} | ${throwing.w.__webClientFixes.failed} ${fine.emptied()} ${throwing.emptied()}`);
     });
     test('stream-stop', async check => {
         // The ended load's hls.js no longer the player's (the next item's play made its own since, plugin.js v12.4 582):
@@ -8774,9 +8776,15 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const out = t.elements().filter(v => !v.isConnected)[0], own = { media: t.doc.querySelector('video'), destroyed: 0, destroy() { this.destroyed++; } };
         Object.defineProperty(out, 'currentSrc', { get: () => 'blob:http://jellyfin/1' });
         t.player._hlsPlayer = own;
+        // The player's own error listener, which playWithPromise puts on the element once it plays (htmlMediaHelper.js
+        // v12.4 211-213), after the stop's destroy took it off: an error there would be answered on the next item.
+        let errors = 0;
+        t.player.onError = () => { errors++; };
+        out.addEventListener('error', t.player.onError);
         await t.plays();
-        check('stream-stop: the ended load\'s hls.js not the player\'s any more: the element paused and muted, not emptied under it; the next item\'s hls.js left', out.paused && out.muted && !out.autoplay && !!out.getAttribute('src') && t.player._hlsPlayer === own && !own.destroyed && t.left() === 0 && t.playing() && !t.w.__webClientFixes.failed.length,
-            `${out.paused} ${out.muted} ${out.autoplay} ${out.getAttribute('src')} ${own.destroyed} ${t.left()} ${t.playing()} ${t.w.__webClientFixes.failed}`);
+        out.dispatchEvent(new t.w.Event('error'));
+        check('stream-stop: the ended load\'s hls.js not the player\'s any more: the element paused and muted, the player\'s error listener off it, not emptied under it; the next item\'s hls.js left', out.paused && out.muted && !out.autoplay && !!out.getAttribute('src') && t.player._hlsPlayer === own && !own.destroyed && t.left() === 0 && t.playing() && !t.w.__webClientFixes.failed.length && errors === 0,
+            `${errors} ${out.paused} ${out.muted} ${out.autoplay} ${out.getAttribute('src')} ${own.destroyed} ${t.left()} ${t.playing()} ${t.w.__webClientFixes.failed}`);
     });
     test('stream-stop', async check => {
         // Another plugin's player that playbackManager drives the same way (a stream change with isChangingStream): Stop

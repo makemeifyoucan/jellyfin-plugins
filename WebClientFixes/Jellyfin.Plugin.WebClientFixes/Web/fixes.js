@@ -6410,26 +6410,31 @@
         }
     }
 
-    // A <video> out of the page, of a load a stop ended. Three steps, each whatever the others do:
-    // 1. Never heard again: paused, muted, its autoplay off.
+    // A <video> out of the page, of a load a stop ended.
+    // 1. Never heard again, and nothing of it answered on the player's next item: paused, muted, its autoplay off, and
+    //    the player's error listener off it (playWithPromise puts it on once the element plays, htmlMediaHelper.js
+    //    v12.4 211-213, after the stop's destroy took it off).
     // 2. Its hls.js, if that load made one and it is still the player's (htmlVideoPlayer/plugin.js v12.4 567-582):
-    //    destroyed, which also takes its source off the element. Nobody else ends it once the player has begun another
-    //    play. Its destroy can throw (jellyfin-web guards the call, htmlMediaHelper.js v12.4 234-245).
-    // 3. A source still on it: emptied when it is a file's (as the player's destroy empties an element it still has),
-    //    which ends its download. A blob: one is an hls.js's that is the player's no more (the next item's play made
-    //    its own since) and can't be found: left as it is, since emptying the element under a running hls.js makes
-    //    errors that Jellyfin answers on the player's current one (handleHlsJsMediaError, htmlMediaHelper.js v12.4
-    //    79-95).
+    //    taken off the player and destroyed. Nobody else ends it once the player has begun another play. Its destroy
+    //    can throw (jellyfin-web guards the call, htmlMediaHelper.js v12.4 234-245).
+    // 3. Emptied (as the player's destroy empties an element it still has), which ends its loading: always after step
+    //    2, whether the destroy threw or not; without it, only when the source is a file's. A blob: source with no
+    //    hls.js on the player is an hls.js's that the next item's play has replaced there, and it can't be found:
+    //    that element is left as step 1 made it, since emptying it under a running hls.js makes errors, and that
+    //    hls.js then loads on, unheard, until it has its buffer (known: wcf-stream-stop-limits).
     function silence(video, player) {
         video.pause();
         video.muted = true;
         video.autoplay = false;
-        var hls = player._hlsPlayer;
-        if (hls && hls.media === video) {
+        if (typeof player.onError === 'function') {
+            video.removeEventListener('error', player.onError);
+        }
+        var hls = player._hlsPlayer, own = !!hls && hls.media === video;
+        if (own) {
             player._hlsPlayer = null;
             attempt('a player\'s play', hls.destroy.bind(hls), []);
         }
-        if (String(video.currentSrc || '').indexOf('blob:') !== 0) {
+        if (own || String(video.currentSrc || '').indexOf('blob:') !== 0) {
             video.removeAttribute('src');
             video.load();
         }
