@@ -2151,7 +2151,7 @@
 
     // Jellyfin's own bugs that reach a book here (a leftover player after a video, a sleeping sound path, Now Playing's
     // stop on phones, a Stop between two files or while one loads) are worked around in player.js (see "Jellyfin's
-    // bugs" there), which also wraps playbackManager's play, stop, nextTrack, previousTrack and setCurrentPlaylistItem.
+    // bugs" there), which wraps some of playbackManager's functions too (its opening comment names them).
     // planned: the start's (state.planned). What it keeps of Jellyfin's queue (queuedWithBook) goes back once it plays:
     // planned.queueBack, set at once, a promise of whether it did (falsy with nothing kept), which the book's end at
     // skipped end credits waits for meanwhile (creditsEnd).
