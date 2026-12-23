@@ -178,7 +178,7 @@ public sealed partial class BookService
     /// The user's place in the book as one of its files starts. Jellyfin dates a file that isn't played "last played" as
     /// it starts (SessionManager.cs v12.4 lines 852-855), before the start's event: that date is the start's own, and the
     /// one before is lost. A played file's date may be Jellyfin's own too, as at an idle Stop with no position (lines
-    /// 1193-1201). So the started file's Jellyfin date never counts (Will, 21 Dec): with no record of DogEar's, its place in
+    /// 1193-1201). So the started file's Jellyfin date never counts (decided 21 Dec): with no record of DogEar's, its place in
     /// Jellyfin counts as heard just after the latest activity in the files before it (just after a file played with no date
     /// when there is none: ResumeCalculator.StartedWithoutDate): a book is heard in order. The book's other paths (its
     /// page, DogEar's Play, the home rows) have no started file and keep Jellyfin's date: a limit.
