@@ -7801,8 +7801,8 @@
     }
 
     // A book in several files can become one file, have each file converted, or both (one file in another format);
-    // a one-file book can be converted. Combining starts in the files' own format where they share Opus (copied, not
-    // re-encoded) and in AAC otherwise, as Combine always made; converting starts with no format picked.
+    // a one-file book can be converted. Combining starts in the files' own format where they share Opus (copied,
+    // where their settings are the same) and in AAC otherwise, as Combine always made; converting starts with no format picked.
     function openCombine(book) {
         var title = combineTitle(book);
         var d = formDialog(title, '<div class="abp-combine"><div class="fieldDescription">Loading…</div></div>', 'abp-combine-dialog');
@@ -7921,7 +7921,7 @@
                 }
                 var text = oneFile ? 'Combine the files of "' + book.Title + '" into one ' + f.file + '?'
                     : 'Convert ' + (many ? 'the files of "' + book.Title + '"' : '"' + book.Title + '"') + ' to ' + f.short + '?';
-                confirmDialog({ title: title, text: text + (oneFile && allIn(f.id) ? '' : ' This can take a few minutes.'), confirmText: oneFile ? 'Combine' : 'Convert' }).then(function (ok) {
+                confirmDialog({ title: title, text: text + (oneFile && last.JoinsInto === f.id ? '' : ' This can take a few minutes.'), confirmText: oneFile ? 'Combine' : 'Convert' }).then(function (ok) {
                     if (!ok) {
                         return;
                     }

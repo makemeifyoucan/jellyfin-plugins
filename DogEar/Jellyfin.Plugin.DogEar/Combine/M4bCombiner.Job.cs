@@ -94,15 +94,17 @@ public sealed partial class M4bCombiner
         }
 
         var probes = found.Select(p => p!).ToList(); // CannotRead refused any null
-        var mixed = oneFile && probes.Select(JoinKind).Distinct(StringComparer.Ordinal).Count() > 1;
+        var mixed = oneFile && Mixed(probes);
         // The most any file has, but no more than 48 kHz: one 96 kHz file would have the whole book encoded at it, taking
         // over twice as long for nothing at these bitrates.
         var rate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
-        // A guessed length would put the chapters wrong, and the files after it in ffmpeg's list. A file left as it is needs none.
-        bool ToMeasure(ProbeInfo p) => mixed || (p.StatedSeconds is null && (oneFile || p.Codec != format.Codec));
-        if (mixed || probes.Any(p => p.Codec != format.Codec))
+        // A guessed length would put the chapters wrong. Files that become one go to ffmpeg one way, so one that states none has
+        // all measured. A file left as it is needs none.
+        var measureAll = mixed || probes.Any(p => p.StatedSeconds is null);
+        bool ToMeasure(ProbeInfo p) => oneFile ? measureAll : p.StatedSeconds is null && p.Codec != format.Codec;
+        if ((oneFile ? !Copies(probes, format) : probes.Any(p => p.Codec != format.Codec)) && !_encoder.SupportsEncoder(format.Encoder))
         {
-            NeedsEncoder(format); // before the wait
+            throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
         }
 
         if (probes.Any(ToMeasure))
@@ -111,30 +113,15 @@ public sealed partial class M4bCombiner
             probes = await MeasureAsync(book, probes, ToMeasure, rate, ChannelsOf(probes), ct).ConfigureAwait(false);
         }
 
-        // Each old file's length: Jellyfin's, but a measured file's own, as Jellyfin has the guess; and ffprobe's for all
-        // when one in a list was measured, as the joined sound goes by those.
-        var measured = probes.Any(p => p.Measured);
-        var lengths = probes.Select((p, i) => p.Measured || (measured && oneFile) ? TimeSpan.FromSeconds(p.DurationSeconds).Ticks : book.Files[i].RunTimeTicks ?? 0).ToList();
+        // Each old file's length: Jellyfin's, but a measured file's own, as Jellyfin has the guess.
+        var lengths = probes.Select((p, i) => p.Measured ? TimeSpan.FromSeconds(p.DurationSeconds).Ticks : book.Files[i].RunTimeTicks ?? 0).ToList();
         var outputs = Plan(book, oneFile, format, probes, _books.ChaptersAtLengths(book, lengths), mixed ? rate : null);
         if (outputs.Count == 0)
         {
             throw new InvalidOperationException(AlreadyIn(book, format));
         }
 
-        if (outputs.Any(o => !o.Copy))
-        {
-            NeedsEncoder(format);
-        }
-
         return (outputs, index => lengths.Take(index).Sum());
-    }
-
-    private void NeedsEncoder(AudioFormat format)
-    {
-        if (!_encoder.SupportsEncoder(format.Encoder))
-        {
-            throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
-        }
     }
 
     // One channel or two: the most any of the files has, no more than two.
@@ -172,8 +159,8 @@ public sealed partial class M4bCombiner
         for (var n = 0; n < outputs.Count; n++)
         {
             var (o, check) = (outputs[n], checks[n]);
-            // The lengths files state are each a little off, so more is let by for a long book.
-            var slack = o.DecodeRate is null ? Math.Max(3, o.Seconds * 0.005) : MeasuredSlack;
+            // The lengths files state are each a little off, so more is let by for a long book, but not when all were measured.
+            var slack = o.Sources.All(p => p.Measured) ? MeasuredSlack : Math.Max(3, o.Seconds * 0.005);
             if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > slack || check.ChapterCount != o.Chapters.Count)
             {
                 var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
@@ -278,9 +265,6 @@ public sealed partial class M4bCombiner
         Output NewOutput(IReadOnlyList<int> inputs, string final, Dictionary<string, string?> tags)
         {
             var sources = inputs.Select(i => probes[i]).ToList();
-            var first = sources[0];
-            // Files that needn't be decoded on their own are of one JoinKind, in which only mp3s can differ in these two.
-            var copy = decodeRate is null && first.Codec == format.Codec && sources.All(p => p.SampleRate == first.SampleRate && p.Channels == first.Channels);
             var channels = ChannelsOf(sources);
             // Its own ending may not fit after a long name: that is cut, and the file's number tells them apart.
             var partial = TextCut.Utf8(Path.GetFileName(final), 200) + " " + (inputs[0] + 1).ToString(CultureInfo.InvariantCulture) + PartialExtension;
@@ -290,7 +274,7 @@ public sealed partial class M4bCombiner
                 final,
                 ChaptersOf(chapters, inputs, probes),
                 tags,
-                copy,
+                Copies(sources, format),
                 format.Kbps(sources.Max(p => p.BitRate), channels),
                 channels,
                 sources.Sum(p => p.DurationSeconds),
@@ -435,6 +419,11 @@ public sealed partial class M4bCombiner
             args.AddRange(RawArgs(rate, o.Channels).Append("-i").Append("pipe:0"));
             feed = (to, token) => DecodeAllAsync(book, o, rate, to, token);
         }
+        else if (AllFrames(o))
+        {
+            args.AddRange(FramesArgs(o.Sources[0]));
+            feed = (to, token) => FramesOfAllAsync(book, o, to, token);
+        }
         else
         {
             var listFile = Path.Combine(work, "files.txt");
@@ -456,7 +445,7 @@ public sealed partial class M4bCombiner
 
         if (o.DecodeRate is null && !o.Copy && o.Channels == 2)
         {
-            args.AddRange(new[] { "-af", BothSides }); // DecodeAsync has done it for the others
+            args.AddRange(new[] { "-af", SidesOf(o.Sources[0]) }); // DecodeAsync has done it for the others
         }
 
         args.AddRange(format.AudioArgs(o.Copy, o.Kbps, o.Channels));

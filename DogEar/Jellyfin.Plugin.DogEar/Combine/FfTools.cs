@@ -4,9 +4,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Metadata;
@@ -16,7 +16,7 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <summary>
 /// Runs Jellyfin's own ffmpeg / ffprobe (jellyfin-ffmpeg in the official image) and writes their input files.
 /// </summary>
-public static class FfTools
+public static partial class FfTools
 {
     // How much of a tool's errors is kept, at least, when it writes more (RunAsync).
     private const int KeptErrors = 16_000;
@@ -26,7 +26,7 @@ public static class FfTools
         // At "warning", ffprobe says when it guesses the length (libavformat demux.c, estimate_timings_from_bit_rate).
         var (code, stdout, warnings) = await RunAsync(
             ffprobe,
-            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,channel_layout,duration,bit_rate,bits_per_raw_sample,extradata:format=duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
+            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,channel_layout,duration,bit_rate,extradata:format=format_name,duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
             null,
             ct).ConfigureAwait(false);
         if (code != 0 || string.IsNullOrWhiteSpace(stdout))
@@ -48,57 +48,52 @@ public static class FfTools
         }
 
         root.TryGetProperty("format", out var format);
-        var extradata = audio.Str("extradata") ?? string.Empty;
-        var chapters = root.TryGetProperty("chapters", out var ch) ? ch.GetArrayLength() : 0;
+        var codec = audio.Str("codec_name") ?? string.Empty;
+        var (rate, channels) = ((int)audio.Num("sample_rate"), (int)audio.Num("channels"));
+        var layout = audio.Str("channel_layout") ?? string.Empty;
+        var bare = format.Str("format_name") is "mp3" or "aac";
         return new ProbeInfo(
-            audio.Str("codec_name") ?? string.Empty,
-            (int)audio.Num("sample_rate"),
-            (int)audio.Num("channels"),
+            codec,
+            rate,
+            channels,
             (long)(audio.Num("bit_rate") is > 0 and var br ? br : format.Num("bit_rate")),
             format.Num("duration"),
-            chapters,
-            audio.Str("profile") ?? string.Empty,
-            (int)audio.Num("bits_per_raw_sample"),
-            audio.Str("codec_name") == "vorbis" ? VorbisCodebooks(extradata) : string.Empty,
-            !string.IsNullOrWhiteSpace(extradata),
+            root.TryGetProperty("chapters", out var ch) ? ch.GetArrayLength() : 0,
             warnings.Contains("Estimating duration from bitrate", StringComparison.Ordinal) ? null
                 : audio.Num("duration") is > 0 and var own ? own : format.Num("duration"),
-            audio.Str("channel_layout") ?? string.Empty);
+            layout,
+            JoinKind.Of(codec, audio.Str("profile") ?? string.Empty, rate, channels, layout, Dumped(audio.Str("extradata") ?? string.Empty), bare),
+            bare,
+            Said(warnings));
     }
 
-    /// <summary>The bytes of a file's sound, read through: its tags and covers left out.</summary>
-    public static async Task<long> SoundBytesAsync(string ffprobe, string file, string codec, CancellationToken ct)
+    /// <summary>The bytes of a file's sound, read through: a cover or another track left out. For a bare one, SoundFrames.</summary>
+    public static async Task<long> SoundBytesAsync(string ffprobe, string file, CancellationToken ct)
     {
-        // Tags in the middle of an mp3 or mp2 (files joined end to end) come as packets too, most of them bigger than any
-        // frame of its kind: 144 x bit rate / sample rate, and a byte of padding.
-        var most = codec switch
-        {
-            "mp3" => (144 * 320_000 / 32_000) + 1,
-            "mp2" => (144 * 384_000 / 32_000) + 1,
-            _ => long.MaxValue
-        };
         var bytes = 0L;
         await RunAsync(
             ffprobe,
             new[] { "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=size", "-of", "csv=p=0", file },
-            line => bytes += long.TryParse(line.Trim(','), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n <= most ? n : 0,
+            line => bytes += long.TryParse(line.Trim(','), NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0,
             ct).ConfigureAwait(false);
         return bytes;
     }
 
-    // The setup header in a Vorbis stream's extradata (its last part: after byte 5 and "vorbis", Vorbis I section 4.2.1),
-    // hashed; the comment header before it holds the tags. extradata is ffprobe's dump: "<offset>: <hex pairs>  <text>".
-    private static string VorbisCodebooks(string extradata)
-    {
-        var hex = string.Concat(extradata.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l[(l.IndexOf(": ", StringComparison.Ordinal) + 2)..].Split("  ")[0])).Replace(" ", string.Empty, StringComparison.Ordinal);
-        var data = Convert.FromHexString(hex);
-        var setup = data.AsSpan().LastIndexOf("\u0005vorbis"u8);
-        return setup < 0 ? string.Empty : Convert.ToHexString(SHA256.HashData(data.AsSpan(setup)))[..8];
-    }
+    /// <summary>What a tool's errors say, each once, without the part of ffmpeg it is from ("[aac @ 0x5581c2a0] ").</summary>
+    public static IReadOnlyList<string> Said(string errors) =>
+        errors.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(l => LineSource().Replace(l, string.Empty))
+            .Where(l => !l.StartsWith("Last message repeated", StringComparison.Ordinal)).Distinct().ToArray();
+
+    [GeneratedRegex(@"^(\[[^\]]* @ [0-9a-fx]+\] )+")]
+    private static partial Regex LineSource();
+
+    // The bytes in ffprobe's dump of them: "<offset>: <hex pairs>  <text>" a line.
+    private static byte[] Dumped(string dump) =>
+        Convert.FromHexString(string.Concat(dump.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l[(l.IndexOf(": ", StringComparison.Ordinal) + 2)..].Split("  ")[0])).Replace(" ", string.Empty, StringComparison.Ordinal));
 
     /// <summary>
-    /// The concat demuxer's list file. Seconds: a file's length where ffmpeg would guess it wrong, and start the next file by
-    /// the guess.
+    /// The concat demuxer's list file. Seconds: a measured file's length, as ffmpeg could guess it wrong, and start the next
+    /// file by the guess.
     /// </summary>
     public static string ConcatList(IEnumerable<(string Path, double? Seconds)> files)
     {
@@ -160,8 +155,7 @@ public static class FfTools
     /// <summary>
     /// Runs a tool; <paramref name="onLine"/> gets each stdout line as it arrives. <paramref name="read"/> takes stdout as
     /// it is instead, for audio (Stdout is then empty). <paramref name="feed"/> writes the tool's stdin, closed when it
-    /// returns; a tool that ends before it has taken it all is told by its code and errors, as any other failure. Not with
-    /// <paramref name="read"/>: stdout is read once stdin is written, and a tool stops when its output isn't taken.
+    /// returns; a tool that ends before it has taken it all is told by its code and errors, as any other failure.
     /// </summary>
     public static async Task<(int Code, string Stdout, string Stderr)> RunAsync(
         string exe,
@@ -171,9 +165,9 @@ public static class FfTools
         Func<Stream, CancellationToken, Task>? read = null,
         Func<Stream, CancellationToken, Task>? feed = null)
     {
-        if (read is not null && (feed is not null || onLine is not null))
+        if (read is not null && onLine is not null)
         {
-            throw new ArgumentException("read goes with neither feed nor onLine.", nameof(read));
+            throw new ArgumentException("read doesn't go with onLine.", nameof(read));
         }
 
         using var p = new Process { StartInfo = StartInfo(exe, args, feed is not null) };
@@ -214,13 +208,15 @@ public static class FfTools
         }
 
         p.BeginErrorReadLine();
-        IOException? unfed;
+
+        // At the same time: a tool stops taking its input when its output isn't taken.
+        var feeding = feed is null ? Task.FromResult<IOException?>(null) : FeedAsync(p, feed, ct);
+        var reading = read is null ? Task.CompletedTask : read(p.StandardOutput.BaseStream, ct);
         try
         {
-            unfed = feed is null ? null : await FeedAsync(p, feed, ct).ConfigureAwait(false);
-            if (read is not null)
+            await foreach (var ended in Task.WhenEach(feeding, reading).ConfigureAwait(false))
             {
-                await read(p.StandardOutput.BaseStream, ct).ConfigureAwait(false);
+                await ended.ConfigureAwait(false); // the first that failed says why
             }
 
             await p.WaitForExitAsync(ct).ConfigureAwait(false);
@@ -228,10 +224,11 @@ public static class FfTools
         catch
         {
             await KillAsync(p).ConfigureAwait(false);
+            await Task.WhenAll(feeding, reading).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             throw;
         }
 
-        if (unfed is not null && p.ExitCode == 0)
+        if (p.ExitCode == 0 && await feeding.ConfigureAwait(false) is { } unfed)
         {
             throw new IOException("The tool ended well without all of its input.", unfed);
         }
