@@ -5192,9 +5192,10 @@ run(async () => {
     // until the book's start is reported, 3366). These tests hold what must stay as it is around that: where a call
     // goes when this player has nothing on its way, when Jellyfin's player still holds a song, when another device or a
     // player with a queue of its own is current, and the limits that remain.
+    // who: the current player. A song being stopped is told from one that plays, as it plays on while it fades out.
     const who = t => {
         const p = t.pm.getCurrentPlayer();
-        return !p ? null : p === t.player ? 'dogear' : p.id === 'htmlaudioplayer' ? 'jellyfin' : 'other';
+        return !p ? null : p === t.player ? 'dogear' : p.id !== 'htmlaudioplayer' ? 'other' : t.own && t.own.fading ? 'jellyfin, fading out' : 'jellyfin';
     };
     const heldFile = (...ids) => (url, itemId) => (ids.includes(itemId) ? null : undefined); // those files load until media.metadata
     // The element's next play() held until the test resolves it, as an element emptied just as it became ready does

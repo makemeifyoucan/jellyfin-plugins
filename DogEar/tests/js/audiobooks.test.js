@@ -7794,7 +7794,7 @@ run(async () => {
         await t.pm[opts.how || 'queue']({ items: (opts.add || [SONG]).map(t.itemFor) });
         return t;
     };
-    const songPlays = t => t.own.plays.join() === SONG;
+    const songPlays = t => t.own.plays.join() === SONG && !t.own.fading;
     const atEnd = t => Object.assign(outcome(t), { song: t.own && t.own.plays, item: t.hub.item() && t.hub.item().Id, at: stoppedAt(t.pm) / TICKS, upNext: !!upNextShown(t.doc) });
     {
         const t = await queuedDuring();
@@ -7911,7 +7911,7 @@ run(async () => {
             && entries() === added, queueNow(t));
         await playToEnd(t.w, t.hub.element());
         await waitFor(() => t.own.plays.length > 0);
-        check('...where the song plays next, after Part 1, as Jellyfin\'s queue had it', t.own.plays.join() === SONG, t.own.plays);
+        check('...where the song plays next, after Part 1, as Jellyfin\'s queue had it', songPlays(t), t.own.plays);
         t.w.close();
     }
     {
@@ -10233,7 +10233,7 @@ run(async () => {
         t.doc.querySelector('.abp-browser [data-book="book1"] [data-card-act="play"]').click();
         await waitFor(() => t.pm.held('items') === 1, 2000);
         t.pm.unhold('items');
-        await wait(500);
+        await wait(1000); // longer than a song's fade: a song DogEar stopped is gone by now
         t.pm.nextTrack();
         await wait(1000);
         const jf = t.own.audio, song = () => (t.pm.currentItem(jf) || {}).Id, second = song() === songs[1];
@@ -13733,7 +13733,7 @@ run(async () => {
         await playToEnd(t.w, a, 30 * 60);
         t.pm.play({ items: [t.itemFor(SONG)] });
         await wait(3000);
-        check('a song picked while the book is being marked finished: the song plays on, no next book', t.own.plays.length === 1 && !nextStarted(t.calls), atEnd(t));
+        check('a song picked while the book is being marked finished: the song plays on, no next book', songPlays(t) && !nextStarted(t.calls), atEnd(t));
         t.w.close();
     }
     {
@@ -13750,7 +13750,7 @@ run(async () => {
         t.pm.play({ items: [t.itemFor(SONG)] });
         await wait(8000);
         check('a song picked while the book\'s end waits for a start\'s answer: the song plays on, no next book',
-            t.own.plays.join() === SONG && finished(t.calls) === 1 && !nextStarted(t.calls), atEnd(t));
+            songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls), atEnd(t));
         t.w.close();
     }
     {
