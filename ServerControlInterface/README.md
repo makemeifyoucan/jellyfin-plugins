@@ -245,7 +245,8 @@ with why. A task or a plugin that saves its settings even later writes over them
   into a setting, say), which Jellyfin can't read and would replace with its defaults.
 - **Not the folders you chose** for Jellyfin's cache and metadata (in General) and for transcoding, nor the ffmpeg set in
   `encoding.xml` (both in Transcoding): those in use now stay, since Jellyfin may not start with one that has gone. When
-  the copy has others the form names them. The dashboard sets a folder, and tries it first.
+  the copy has others the form names them. The dashboard sets a folder, and tries it first. With the file itself lost,
+  the folders are Jellyfin's defaults, and the ffmpeg is the copy's if it is still there.
 - Nothing is deleted: a setting that had no file when the copy was made (one never changed from Jellyfin's default) stays
   as it is now.
 - One copy at a time: restart or cancel before asking for something from another. The copy something waits for isn't

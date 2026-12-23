@@ -965,14 +965,17 @@ static class Services
     // recorder's goes on without Jellyfin.
     private static void RecordingChecks(Action<string, bool, string?> check, string root)
     {
-        TimerInfo[] timers = [new() { Name = "The News", Status = RecordingStatus.InProgress }, new() { Name = "Tomorrow", Status = RecordingStatus.New }];
+        // "Cut off": in progress when Jellyfin crashed, which it saves, and not taken up again since.
+        TimerInfo[] timers = [new() { Id = "1", Name = "The News", Status = RecordingStatus.InProgress }, new() { Id = "2", Name = "Tomorrow", Status = RecordingStatus.New }, new() { Id = "3", Name = "Cut off", Status = RecordingStatus.InProgress }];
+        var recording = new HashSet<string> { "1" };
+        var recordings = Fake<IRecordingsManager>.Of((m, a) => m.Name == nameof(IRecordingsManager.GetActiveRecordingPath) && recording.Contains((string)a![0]!) ? "/news.ts" : null);
         ILiveTvService Recorder(string name, params TimerInfo[] its) => Fake<ILiveTvService>.Of((m, _) => m.Name switch
         {
             "get_Name" => name,
             nameof(ILiveTvService.GetTimersAsync) => Task.FromResult<IEnumerable<TimerInfo>>(its),
             _ => null
         });
-        var restart = Restart(TwoCopies.PathsIn(root), NoPlugins, true, liveTv: [Recorder("Another", new TimerInfo { Name = "Elsewhere", Status = RecordingStatus.InProgress }), Recorder("Emby", timers)]);
+        var restart = Restart(TwoCopies.PathsIn(root), NoPlugins, true, liveTv: [Recorder("Another", new TimerInfo { Name = "Elsewhere", Status = RecordingStatus.InProgress }), Recorder("Emby", timers)], recordings: recordings);
         var tick = Private(restart, "OnTick");
         void Look()
         {
@@ -984,7 +987,7 @@ static class Services
         Look();
         var waits = restart.Plan?.IdleSinceUtc is null;
         var told = string.Join(",", restart.Snapshot().Tasks.Select(t => t.Name));
-        timers[0].Status = RecordingStatus.Completed;
+        recording.Clear();
         Look();
         check("restart: when nobody is watching waits for Jellyfin's own recording under way, and the dialog names it",
             waits && told == "Recording The News" && restart.Plan?.IdleSinceUtc is not null && restart.Snapshot().Tasks.Count == 0, $"{waits} {told} {restart.Plan?.IdleSinceUtc}");
@@ -1297,10 +1300,10 @@ static class Services
             logged is null ? NullLogger<MaintenanceService>.Instance : new Lines<MaintenanceService>(logged));
 
     // A server that has started, or is still starting, as `started` says.
-    internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null) =>
-        Restart(paths, plugins, Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null), sessions, system, liveTv);
+    internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null, IRecordingsManager? recordings = null) =>
+        Restart(paths, plugins, Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null), sessions, system, liveTv, recordings);
 
-    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null) => new(
+    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null, IRecordingsManager? recordings = null) => new(
         system ?? Fake<ISystemManager>.Of((_, _) => null),
         host,
         sessions ?? NoSessions,
@@ -1309,6 +1312,7 @@ static class Services
         paths,
         Fake<IHostApplicationLifetime>.Of((_, _) => null),
         liveTv ?? [],
+        recordings ?? Fake<IRecordingsManager>.Of((_, _) => null),
         NullLogger<RestartService>.Instance);
 
     // Jellyfin started (core startup completed) unless said otherwise.

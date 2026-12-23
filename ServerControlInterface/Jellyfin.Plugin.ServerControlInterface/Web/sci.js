@@ -314,11 +314,12 @@
 
     // The start the server runs. Another than the one known is a restart this page missed (the computer asleep), told now.
     // Kept current all the same (with the card off, say): an old one would take the next restart, still stopping, for back.
+    // Not told over a dialog still waiting for its first look: opened on this start, it would go, and the page reload.
     function sawBoot(id) {
         if (!id || following()) {
             return;
         }
-        if (knownBoot && id !== knownBoot) {
+        if (knownBoot && id !== knownBoot && !(dialog && !dialog.status)) {
             follow('lost');
         }
         if (!following()) {
@@ -811,7 +812,7 @@
             if (answer && typeof answer === 'object') {
                 answered(answer);
             } else {
-                mon.wentDown = true;
+                mon.wentDown = mon.seenDown = true;
                 mon.phase = answer || 'offline';
             }
             save();
@@ -911,7 +912,8 @@
     function back(ping) {
         mon.phase = 'back';
         mon.backAt = Date.now();
-        mon.seconds = (mon.backAt - mon.startedAt) / 1000;
+        // Not of a restart noticed only once it was over.
+        mon.seconds = mon.kind === 'lost' && !mon.seenDown ? null : (mon.backAt - mon.startedAt) / 1000;
         mon.newBoot = ping.bootId || null;
         mon.without = !!ping.without;
         knownBoot = ping.bootId || null; // none without this plugin: the next start isn't told from this one

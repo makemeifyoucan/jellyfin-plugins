@@ -994,6 +994,29 @@ run(async () => {
         await shut(t);
     }
     {
+        // ...how long it took isn't known to this page, which never saw it down: only the server says (nothing for a crash).
+        const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
+        const said = [];
+        new t.w.MutationObserver(() => said.push(t.card() ? t.card().textContent : '')).observe(t.doc.body, { childList: true, subtree: true, characterData: true });
+        t.server.history = [{ Seconds: null, Kind: 'unexpected', ReadyUtc: new Date().toISOString() }];
+        t.server.boot = 'boot-2';
+        await t.w.ServerControlInterface.refresh();
+        await until(() => t.card() && /Every plugin loaded/.test(t.card().textContent), 500);
+        check('lost: a restart never seen down: no time of this page\'s own', !!t.card() && /Every plugin loaded/.test(t.card().textContent) && !said.some(x => /Restarted in/.test(x)), said.join(' / '));
+        await shut(t);
+    }
+    {
+        // ...found by the dialog's own first look: it was opened on the new start, so it stays, and the page isn't reloaded.
+        const t = await open({ query: 'v=1&replace=1&card=1&reload=1' });
+        t.server.boot = 'boot-2';
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && /Nobody is watching/.test(t.dialog().textContent), 500);
+        await wait(150);
+        check('dialog: opened after a restart the page missed: it stays, and nothing reloads under it',
+            !!t.dialog() && !t.card() && t.w.ServerControlInterface.state().knownBoot === 'boot-2', (t.dialog() ? 'open' : 'closed') + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
         // ...the new start not ready yet, or without this plugin; with the card off, only the start it knows moves on.
         for (const [set, words] of [[s => { s.boot = 'boot-2'; s.pingReady = false; }, /starting/], [s => { s.noPlugin = true; }, /didn't load after the restart/]]) {
             const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });

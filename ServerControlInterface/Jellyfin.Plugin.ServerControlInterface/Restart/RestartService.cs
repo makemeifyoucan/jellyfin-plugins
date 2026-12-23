@@ -10,7 +10,6 @@ using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Controller.Session;
-using MediaBrowser.Model.LiveTv;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -32,6 +31,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private readonly ITaskManager _tasks;
     private readonly IPluginManager _plugins;
     private readonly IHostApplicationLifetime _lifetime;
+    private readonly IRecordingsManager _recordings;
     private readonly ILiveTvService? _recorder; // Jellyfin's own (12.4's DefaultLiveTvService.cs:32): another's records without Jellyfin
     private readonly ILogger<RestartService> _logger;
     private readonly object _lock = new();
@@ -53,6 +53,7 @@ public sealed class RestartService : IHostedService, IDisposable
         IApplicationPaths paths,
         IHostApplicationLifetime lifetime,
         IEnumerable<ILiveTvService> liveTv,
+        IRecordingsManager recordings,
         ILogger<RestartService> logger)
     {
         _system = system;
@@ -61,6 +62,7 @@ public sealed class RestartService : IHostedService, IDisposable
         _tasks = tasks;
         _plugins = plugins;
         _lifetime = lifetime;
+        _recordings = recordings;
         _recorder = liveTv.FirstOrDefault(s => s.Name == "Emby");
         _logger = logger;
         History = new RestartHistory(Plugin.StateFolder(paths), logger);
@@ -267,9 +269,10 @@ public sealed class RestartService : IHostedService, IDisposable
             .Select(t => new TaskLine { Name = t.Name, Progress = t.CurrentProgress }).ToList();
         if (_recorder is not null)
         {
-            // Not a wait: it answers from memory (12.4's DefaultLiveTvService.cs:392-403).
+            // Not a wait: it answers from memory (12.4's DefaultLiveTvService.cs:392-403). Not by a timer's status, which is
+            // saved: one cut off by a crash still says it is recorded, for as long as Jellyfin can't take it up again.
             running.AddRange(_recorder.GetTimersAsync(CancellationToken.None).GetAwaiter().GetResult()
-                .Where(t => t.Status == RecordingStatus.InProgress).Select(t => new TaskLine { Name = "Recording " + t.Name }));
+                .Where(t => _recordings.GetActiveRecordingPath(t.Id) is not null).Select(t => new TaskLine { Name = "Recording " + t.Name }));
         }
 
         return running;

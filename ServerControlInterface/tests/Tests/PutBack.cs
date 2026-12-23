@@ -128,6 +128,15 @@ static class PutBack
             check($"put back: {element} the same: nothing to name", same.OtherFolders.Count == 0 && same.Same, string.Join(",", same.OtherFolders));
         }
 
+        // With the file lost, there is no ffmpeg in use to keep, and Jellyfin may have none without the one chosen
+        // (MediaEncoder.cs:179-207): the copy's then, when it is there.
+        const string Lost = "config/encoding.xml";
+        var none = new SettingsNow(string.Empty, [], [], new());
+        var there = Bytes(Naming("EncoderAppPath", Environment.ProcessPath!));
+        var only = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Lost }] }, new Dictionary<string, byte[]> { [Lost] = there }, none)[0];
+        check("put back: the ffmpeg chosen comes back with a lost file when it is still there, and isn't named as left out",
+            XDocument.Parse(Encoding.UTF8.GetString(SettingsPutBackRules.Content(Lost, there, none))).Root!.Element("EncoderAppPath")?.Value == Environment.ProcessPath && only.OtherFolders.Count == 0, string.Join(",", only.OtherFolders));
+
         // What Jellyfin found ffmpeg at, which it writes as it starts (12.4's MediaEncoder.cs:212-215): never the copy's, and nothing to say of it.
         const string Encoding12 = "config/encoding.xml";
         var found = Bytes(Naming("EncoderAppPathDisplay", "/then"));

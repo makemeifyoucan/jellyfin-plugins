@@ -335,7 +335,13 @@ run(async () => {
         check('Put back… that fails after a later one opened its form: nothing said', at(form()) === 'f' && !/Couldn't read/.test(doc.querySelector('#sciResult').textContent), doc.querySelector('#sciResult').textContent);
         shown.parts = PARTS;
         shown.holdParts = true;
+        button('putback', 'e').click();
+        await wait(5);
         form().querySelector('[data-keep]').click();
+        shown.releaseParts();
+        await wait(10);
+        check('Put back… answered after another copy\'s form was closed: its form opens', at(form()) === 'e', at(form()));
+        if (form()) { form().querySelector('[data-keep]').click(); }
         button('putback', 'e').click();
         await wait(5);
         button('delete', 'f').click();
