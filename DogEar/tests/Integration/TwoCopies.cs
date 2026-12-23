@@ -200,6 +200,8 @@ static class TwoCopies
             check($"copies ({order}): only the acting copy numbers a start request, and its consumer gives the start that number (the other numbers nothing)",
                 startSent.StatusCode == HttpStatusCode.NoContent && LastStart is not null && numberA == 1 && sequenceA == 1 && numberB is null && sequenceB == 0,
                 $"{startSent.StatusCode} {numberA} {sequenceA} {numberB} {sequenceB}");
+            var (putBackA, putBackB) = (PutsBack(bothApp, copyA), PutsBack(bothApp, copyB));
+            check($"copies ({order}): only the acting copy puts back a book that a late Stop cleared", putBackA && !putBackB, $"{putBackA} {putBackB}");
             await bothApp.StopAsync();
             await bothApp.DisposeAsync();
             check($"copies ({order}): the settings file as it was after the server ran with both", File.ReadAllText(settingsFile) == settingsSaved && SkipBackIn(copyA) == 17 && jellyfinSerializer.Uses == 0, null);
@@ -639,6 +641,17 @@ static class TwoCopies
         var turn = type.GetMethod(nameof(DeviceTurns.Of))!.Invoke(turns, new object?[] { LastStart });
         var given = (long)type.GetField("_sequence", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(turns)!;
         return ((long?)turn?.GetType().GetProperty(nameof(Turn.Number))!.GetValue(turn), given);
+    }
+
+    // Whether a copy's consumers alone put back a book that the Stop of the one before cleared.
+    private static bool PutsBack(WebApplication app, Assembly copy)
+    {
+        var (first, next) = (new AudioBook { Id = Guid.NewGuid() }, new AudioBook { Id = Guid.NewGuid() });
+        var session = new LateStopTests.Session(app.Services, In(copy, typeof(LateStopRepair)));
+        session.Start(first, "first");
+        session.Start(next, "next");
+        session.Stop(first, "first");
+        return session.Shows != "nothing";
     }
 
     private static bool StandsAsideIn(Assembly copy) => (bool)In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.StandsAside))!.GetValue(null)!;

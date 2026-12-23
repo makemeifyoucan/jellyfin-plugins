@@ -170,10 +170,11 @@ or Custom CSS that restyles Jellyfin restyles them too.
   - In Jellyfin Desktop, DogEar asks the server only for formats the app's browser can play. The official Windows and macOS builds have no AAC, so AAC books are transcoded.
   - If jellyfin-web leaves the player out (as seen in the Android app), the player adds itself. If even that fails, books play in Jellyfin's own player, which DogEar's pages can't follow. Either way, the device writes the reason to Jellyfin's log (**DogEar diagnostics**).
 - **The page reacts to events, not a clock.** It acts on what the player and Jellyfin report (play, pause, a seek, the end of a file), plus one timer for the next moment that matters, such as the next chapter or the sleep timer. A seek takes effect at once, so credits skipping, up next and the sleep timer follow it. A page in the background runs no timer each second, and catches up when it shows again.
-- **Jellyfin's own playback bugs** that reach books are fixed in DogEar's player, so DogEar works the same with or without the **Web Client Fixes** plugin.
+- **Jellyfin's own playback bugs** that reach books are fixed in DogEar's player, and one on the server, so DogEar works the same with or without the **Web Client Fixes** plugin.
   - In the Android app, pause, seek and stop answer at once, and sound comes back after a call or a video. A book started from another device starts at your next tap if Android blocks it.
   - Everywhere, Stop always stops the book, even while a file is loading or between two files.
   - LG's remote Pause key works, and KDE Plasma's media controls keep Next and Previous.
+  - On the server, for every app: when a transcoded item ends and a book follows, or the other way round, the next item keeps showing as playing on the dashboard and on other devices. Jellyfin alone shows nothing there until the next progress report, up to about 10 seconds later.
 - **Cast to device** uses Jellyfin's own session commands.
   - Each action goes to DogEar on the other device, which carries it out and reports back. Between reports, the position moves on at the book's speed.
   - Nothing is sent on a timer, so the playing device's screensaver can still start.
