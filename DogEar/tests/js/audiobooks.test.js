@@ -4133,9 +4133,11 @@ run(async () => {
         const asks = countCalls(w.ApiClient, 'getJSON', url => /Books\/book2\/Combine$/.test(url));
         delete routes['Audiobooks/Books/book2/Combine']; // setup's 404, as Jellyfin answers
         setHidden(doc, false);
+        await wait(50);
+        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || ''; // how the job ended isn't known
         await wait(4500);
-        check('combine status, the book another item by the time the page shows: said, and asked about once', asks() === 1 && /files have changed/.test(box.textContent) && !/Converting/.test(box.textContent),
-            { asks: asks(), text: box.textContent });
+        check('combine status, the book another item by the time the page shows: said, asked about once, not told as combined',
+            asks() === 1 && /files have changed/.test(box.textContent) && !/Converting/.test(box.textContent) && !toasts, { asks: asks(), text: box.textContent, toasts });
         w.close();
     }
     {

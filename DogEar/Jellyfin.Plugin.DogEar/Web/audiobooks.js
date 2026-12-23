@@ -7811,8 +7811,8 @@
         };
         var ask = function () {
             api.get('Books/' + book.Id + '/Combine').then(show, function (err) {
-                if (!d.closed && watching) { // a 404: over, and Jellyfin has the new file as another item (hidden until then)
-                    return notFound(err) ? show({ State: 'done', Message: 'The files have changed. Open the book again from your library.' }) : poll.soon();
+                if (!d.closed && watching) { // a 404: over, how isn't known (the new file is another item, say)
+                    return notFound(err) ? show({ CannotConvert: 'The files have changed. Open the book again from your library.' }) : poll.soon();
                 }
             });
         };
