@@ -2177,29 +2177,51 @@ foreach (var (ext, encode, format, copy) in new[]
 {
     var (eachBook, eachFiles) = await MixedBook("Unsaid converted", new[] { (".mp3", mp3NoLength), (".mp3", mp3Tone) }, 30);
     await Make(eachFiles[0], Misguessed(0), mp3NoLength);
+    MarkSecond(eachBook, (await FfTools.ProbeAsync("ffprobe", eachFiles[0], default))!);
     var eachRefused = await combiner.StartAsync(eachBook, false, AudioFormat.Opus, default);
     var eachStatus = await Done(eachBook.Id);
     var eachLengths = new List<double>();
     foreach (var f in eachFiles) { eachLengths.Add(Seconds(await ProbeAll(Path.ChangeExtension(f, ".m4b")))); }
     Check("convert: a file that states no length", eachRefused is null && eachStatus.State == "done" && eachLengths.All(s => Math.Abs(s - 30) < 0.2), $"{eachRefused} {eachStatus.State} {eachStatus.Message} {string.Join(" ", eachLengths)}");
+    var eachMade = eachFiles.Select(f => FileItem(Path.ChangeExtension(f, ".m4b"), 30)).ToList();
+    var eachNew = new Book { Key = eachBook.Key, Id = eachBook.Id, LibraryId = libId, Representative = eachBook.Representative, Files = eachMade, Title = eachBook.Title, FolderTitle = eachBook.Title, FolderPath = eachBook.FolderPath, DateAdded = DateTime.UtcNow, Keys = eachMade.Select(_ => (FileKey?)null).ToList() };
+    var eachMoved = eachStatus.State == "done" ? await combiner.ApplyPendingAsync(new[] { eachNew }) : 0;
+    var (eachPlace, eachMark) = (store.Get(user.Id, eachMade[1].Id)?.P / 1e7, store.GetBookmarks(user.Id, eachNew.Id).FirstOrDefault());
+    Check("convert: a file that states no length: the place and the bookmark in the file after it stay there", eachMoved == 1 && eachPlace is > 9.9 and < 10.1 && eachMark is { FileIndex: 1, PositionTicks: > 49_000_000 and < 51_000_000 }, $"{eachMoved} {eachPlace} {eachMark?.FileIndex} {eachMark?.PositionTicks}");
 }
 
-// File names near Linux's 255 bytes, three a character here, the same but for their ends (dogear-convert-long-file-name):
-// the new names, with DogEar's own ending, still fit, and stay in the book's order. A name that fits isn't cut.
-var longName = string.Concat(Enumerable.Repeat("\u7b2c", 81));
-var (longEnds, longSaid) = await ConvertedNames("Long names", longName + " 1", longName + " 2", "a short one");
-Check("convert: long file names, the same but for their ends: cut, and in order; a short one as it was",
-    longEnds.Count == 3 && longEnds[0] == "a short one" && longEnds[1].EndsWith("\u7b2c 1", StringComparison.Ordinal) && longEnds[2].EndsWith("\u7b2c 2", StringComparison.Ordinal), longSaid + string.Join(" | ", longEnds));
-var (longAlone, longAloneSaid) = await ConvertedNames("Long name", longName);
-Check("convert: a one-file book with a long file name: cut", longAlone.Count == 1 && longAlone[0].Length > 70 && longName.StartsWith(longAlone[0], StringComparison.Ordinal), longAloneSaid + string.Join(" | ", longAlone));
-
-// The names, without their extension, of a book's new files once its mp3s of the given names are converted.
-async Task<(List<string> Names, string Said)> ConvertedNames(string title, params string[] names)
+// A length guessed too short: Jellyfin has the file's later chapters, past the end it takes the file to have.
+foreach (var oneFile in new[] { false, true })
 {
-    var (book, files) = await MixedBook(title, names.Select(_ => (".mp3", mp3Tone)).ToArray());
+    var (shortBook, shortFiles) = await MixedBook("Guessed short " + oneFile, new[] { (".mp3", mp3NoLength), (".mp3", mp3NoLength) }, 30);
+    await Make(shortFiles[0], Misguessed(1), mp3NoLength);
+    MarkSecond(shortBook, (await FfTools.ProbeAsync("ffprobe", shortFiles[0], default))!);
+    chapters[shortBook.Files[0].Id] = Enumerable.Range(0, 6).Select(n => new ChapterInfo { Name = "Part " + n, StartPositionTicks = TimeSpan.FromSeconds(5 * n).Ticks }).ToList();
+    var shortRefused = await combiner.StartAsync(shortBook, oneFile, AudioFormat.Opus, default);
+    var shortStatus = await Done(shortBook.Id);
+    var shortStarts = ChapterStarts(await ProbeAll(oneFile ? Path.Combine(shortBook.FolderPath!, shortBook.Title + ".m4b") : Path.ChangeExtension(shortFiles[0], ".m4b")));
+    Check($"{(oneFile ? "combine" : "convert")}: a file whose length is guessed too short keeps its last chapters",
+        shortBook.Files[0].RunTimeTicks < TimeSpan.FromSeconds(24).Ticks && shortStarts.Take(6).Select(x => Math.Round(x)).SequenceEqual(new double[] { 0, 5, 10, 15, 20, 25 }),
+        $"{shortBook.Files[0].RunTimeTicks} {shortRefused} {shortStatus.State} {shortStatus.Message} {string.Join(" ", shortStarts)}");
+}
+
+// File names near Linux's 255 bytes, three a character here (dogear-convert-long-file-name): the partial file's ending didn't
+// fit. The new files keep the names, as the book's order goes by them; only one that needs a longer name is refused.
+var longName = string.Concat(Enumerable.Repeat("\u7b2c", 81));
+var longNames = Enumerable.Range(1, 11).Select(n => $"{longName} {n}").ToArray();
+var (longMade, longSaid) = await ConvertedNames("Long names", ".mp3", longNames);
+Check("convert: long file names, the same but for their ends: kept", longMade.SequenceEqual(longNames.Order(StringComparer.Ordinal)), longSaid + string.Join(" | ", longMade));
+var (longM4b, longM4bSaid) = await ConvertedNames("Long name", ".m4b", longName + " 12");
+Check("convert: a long file name with no room for the format's name after it: refused, saying so, nothing changed",
+    longM4b.SequenceEqual(new[] { longName + " 12" }) && longM4bSaid.Contains(" (Opus).m4b\" is too long a file name: give the file a shorter one first.", StringComparison.Ordinal), longM4bSaid + string.Join(" | ", longM4b));
+
+// The names, without their extension, of the m4b files in a book's folder once its files of the given names are converted to Opus.
+async Task<(List<string> Names, string Said)> ConvertedNames(string title, string ext, params string[] names)
+{
+    var (book, files) = await MixedBook(title, names.Select(_ => (ext, ext == ".mp3" ? mp3Tone : aac)).ToArray(), 1);
     foreach (var (i, name) in names.Index())
     {
-        book.Files[i].Path = Path.Combine(book.FolderPath!, name + ".mp3");
+        book.Files[i].Path = Path.Combine(book.FolderPath!, name + ext);
         File.Move(files[i], book.Files[i].Path);
     }
 
@@ -2830,7 +2852,7 @@ async Task<(Book Book, string[] Files)> MixedBook(string title, (string Ext, str
     var dir = Path.Combine(work, "Author", title);
     Directory.CreateDirectory(dir);
     var names = new[] { "01 One", "02 Two", "03 Three", "04 Four" };
-    var paths = files.Select((f, i) => Path.Combine(dir, names[i] + f.Ext)).ToArray();
+    var paths = files.Select((f, i) => Path.Combine(dir, (names.ElementAtOrDefault(i) ?? $"{i + 1:00}") + f.Ext)).ToArray();
     for (var i = 0; i < files.Length; i++) { await Make(paths[i], $"sine=frequency={ToneHz(i)}:duration={seconds}", files[i].Args); }
     var items = paths.Select(f => FileItem(f, seconds)).ToList();
     var rep = new Folder { Id = Guid.NewGuid(), Path = dir, Name = title };

@@ -35,6 +35,7 @@ public sealed partial class M4bCombiner
         var folder = book.FolderPath!; // ! : CannotConvert refuses a book without its own folder
         var work = Path.Combine(Path.GetTempPath(), "abp-combine-" + book.Id.ToString("N"));
         var outputs = new List<Output>();
+        Func<int, long> startOf;
         var noted = false; // this job's record is written: the job deletes it when it ends
         var keepRecord = false; // an undo that couldn't put every original back: the next start tries again
         try
@@ -47,7 +48,7 @@ public sealed partial class M4bCombiner
             Directory.CreateDirectory(work);
             status.State = "running";
             status.Message = "Reading the files";
-            outputs = await PlanJobAsync(book, oneFile, format, status, ct).ConfigureAwait(false);
+            (outputs, startOf) = await PlanJobAsync(book, oneFile, format, status, ct).ConfigureAwait(false);
 
             // On record before the first file is written, so a start after the server was killed finds what to clean up.
             var job = new RunningJob { Folder = folder, Work = work, Partials = outputs.Select(o => o.Partial).ToList(), Finals = outputs.Select(o => o.Final).ToList() };
@@ -57,7 +58,7 @@ public sealed partial class M4bCombiner
             status.State = "verifying";
             status.Message = outputs.Count > 1 ? "Checking the new files" : "Checking the new file";
             await VerifyAsync(outputs, ct).ConfigureAwait(false);
-            Commit(book, folder, oneFile, outputs, job, ref keepRecord);
+            Commit(book, folder, oneFile, outputs, startOf, job, ref keepRecord);
             ReportChanged(folder);
             status.State = "done";
             status.Percent = 100;
@@ -84,8 +85,9 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // The new files, from the book's files read with ffprobe; refused when there is nothing to do or no encoder for it.
-    private async Task<List<Output>> PlanJobAsync(Book book, bool oneFile, AudioFormat format, CombineStatusDto status, CancellationToken ct)
+    // The new files, from the book's files read with ffprobe, and where each old file starts in them (in book ticks);
+    // refused when there is nothing to do or no encoder for it.
+    private async Task<(List<Output> Outputs, Func<int, long> StartOf)> PlanJobAsync(Book book, bool oneFile, AudioFormat format, CombineStatusDto status, CancellationToken ct)
     {
         var found = await ProbeAllAsync(book, ct).ConfigureAwait(false);
         if (CannotRead(book, found) is { } unreadable)
@@ -111,7 +113,12 @@ public sealed partial class M4bCombiner
             probes = await MeasureAsync(book, probes, ToMeasure, rate, ChannelsOf(probes), ct).ConfigureAwait(false);
         }
 
-        var outputs = Plan(book, oneFile, format, probes, mixed ? rate : null);
+        // Jellyfin's lengths, but for a measured file, where they are as wrong as ffprobe's guess; and ffprobe's for every
+        // file beside one measured in a list, as the sound goes by them.
+        var measured = probes.Any(p => p.Measured);
+        var lengths = probes.Select((p, i) => p.Measured || (measured && oneFile) ? TimeSpan.FromSeconds(p.DurationSeconds).Ticks : book.Files[i].RunTimeTicks ?? 0).ToList();
+        var chapters = measured ? _books.ChaptersAtLengths(book, lengths) : _books.GetChapters(book, out _);
+        var outputs = Plan(book, oneFile, format, probes, chapters, mixed ? rate : null);
         if (outputs.Count == 0)
         {
             throw new InvalidOperationException(AlreadyIn(book, format));
@@ -122,7 +129,7 @@ public sealed partial class M4bCombiner
             NeedsEncoder(format);
         }
 
-        return outputs;
+        return (outputs, index => lengths.Take(index).Sum());
     }
 
     private void NeedsEncoder(AudioFormat format)
@@ -189,7 +196,7 @@ public sealed partial class M4bCombiner
     // The commit: originals aside, the new files in place. If any of it fails, everything moved goes back, so the book is
     // left as it was (the new files are then deleted with the other leftovers). <paramref name="keepRecord"/> is set when
     // an original couldn't be put back: the job's record stays for the next start.
-    private void Commit(Book book, string folder, bool oneFile, List<Output> outputs, RunningJob job, ref bool keepRecord)
+    private void Commit(Book book, string folder, bool oneFile, List<Output> outputs, Func<int, long> startOf, RunningJob job, ref bool keepRecord)
     {
         // A listener is looked for once the migration is recorded, just before the files move: recording it reads every
         // user's place, bookmarks and played marks, and Play pressed meanwhile would have the files moved from under it.
@@ -201,7 +208,7 @@ public sealed partial class M4bCombiner
         job.Migration = Guid.NewGuid();
         job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
         NoteJob(job);
-        RecordMigration(book, newPaths, job.Migration, oneFile && outputs[0].Sources.Any(p => p.Measured) ? outputs[0].StartOf : book.StartOf);
+        RecordMigration(book, newPaths, job.Migration, startOf);
         var moved = new List<(string From, string To)>();
         var placed = new List<string>();
         try
@@ -233,9 +240,8 @@ public sealed partial class M4bCombiner
     // What the job writes: one file of every source (combining), or one of each source not yet in the format, which
     // keeps the book's files (converting). Names are chosen here, so each partial file sits beside its new file.
     // decodeRate: the sample rate to decode each file at on its own, for files in different formats made into one.
-    private List<Output> Plan(Book book, bool oneFile, AudioFormat format, IReadOnlyList<ProbeInfo> probes, int? decodeRate)
+    private List<Output> Plan(Book book, bool oneFile, AudioFormat format, IReadOnlyList<ProbeInfo> probes, IReadOnlyList<ChapterDto> chapters, int? decodeRate)
     {
-        var chapters = _books.GetChapters(book, out _);
         // The sources too: on a file system that ignores case, "Book.M4B" is where "Book.m4b" would go.
         var claimed = new HashSet<string>(book.Files.Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
         var outputs = new List<Output>();
@@ -258,8 +264,9 @@ public sealed partial class M4bCombiner
             var source = book.Files[i].Path;
             var dir = Path.GetDirectoryName(source)!; // ! : a file's path always has a folder
             var stem = WithoutFormatName(Path.GetFileNameWithoutExtension(source));
-            // Files often differ only at their ends: with its number, a cut name stays apart, and in the book's order.
-            var final = FreeName(dir, stem, format.Name, format.Extension, claimed, book.Files.Count > 1 ? " " + (i + 1).ToString(CultureInfo.InvariantCulture) : string.Empty);
+            var final = FreeName(dir, stem, format.Name, format.Extension, claimed);
+            // Its own ending may not fit after a long name: that is cut, and the file's number tells them apart.
+            var partial = Path.Combine(dir, TextCut.Utf8(Path.GetFileName(final), 200) + " " + (i + 1).ToString(CultureInfo.InvariantCulture) + PartialExtension);
             var own = chapters.Where(c => c.FileIndex == i).ToList();
             var title = book.Files.Count == 1 ? null : own.Count == 1 ? own[0].Title : book.Files[i].Name ?? stem;
             var tags = Tags(book, format, title);
@@ -268,7 +275,7 @@ public sealed partial class M4bCombiner
                 tags["track"] = (i + 1).ToString(CultureInfo.InvariantCulture) + "/" + book.Files.Count.ToString(CultureInfo.InvariantCulture);
             }
 
-            outputs.Add(NewOutput(new[] { i }, final, final + PartialExtension, tags));
+            outputs.Add(NewOutput(new[] { i }, final, partial, tags));
         }
 
         return outputs;
@@ -296,18 +303,18 @@ public sealed partial class M4bCombiner
     }
 
     // stem + extension in dir, else "stem (suffix)" + extension, claimed for this job; a name is taken by any file or folder
-    // already there (the sources included) and by another new file of this job. Linux takes 255 bytes a name: a stem that
-    // wouldn't fit, with the partial file's ending too, is cut, and ends with cutEnd.
-    private static string FreeName(string dir, string stem, string suffix, string extension, HashSet<string> claimed, string cutEnd = "")
+    // already there (the sources included) and by another new file of this job. A name too long for the file system is refused, not
+    // cut: the book's order goes by its files' names.
+    private static string FreeName(string dir, string stem, string suffix, string extension, HashSet<string> claimed)
     {
-        var room = 255 - Encoding.UTF8.GetByteCount(" (" + suffix + ")" + extension + PartialExtension);
-        if (Encoding.UTF8.GetByteCount(stem) > room)
-        {
-            stem = TextCut.Utf8(stem, room - cutEnd.Length).TrimEnd() + cutEnd;
-        }
-
         foreach (var name in new[] { stem + extension, stem + " (" + suffix + ")" + extension })
         {
+            // Linux takes 255 bytes a name, Windows 255 characters.
+            if ((OperatingSystem.IsWindows() ? name.Length : Encoding.UTF8.GetByteCount(name)) > 255)
+            {
+                throw new InvalidOperationException($"\"{name}\" is too long a file name: give the file a shorter one first. Nothing was changed.");
+            }
+
             var path = Path.Combine(dir, name);
             if (!File.Exists(path) && !Directory.Exists(path) && claimed.Add(path))
             {
@@ -622,9 +629,5 @@ public sealed partial class M4bCombiner
         int Channels,
         double Seconds,
         IReadOnlyList<ProbeInfo> Sources,
-        int? DecodeRate)
-    {
-        /// <summary>Where a file starts in the new file.</summary>
-        public long StartOf(int index) => TimeSpan.FromSeconds(Sources.Take(index).Sum(p => p.DurationSeconds)).Ticks;
-    }
+        int? DecodeRate);
 }
