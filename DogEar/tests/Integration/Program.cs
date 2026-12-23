@@ -2416,6 +2416,42 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         Check($"combine: two {ext[1..]} files, one joined from 40: all of it there", alike.State == "done" && alike.Made is { DurationSeconds: > 163 and < 166 } && alikeTone.Length is > 159 and < 161.5, $"{alike.State} {alike.Said} {alikeTone} {alike.Made}");
     }
 
+    // One joined from 40 that states no length, beside one that does.
+    var besideSeconds = 0.0;
+    var besideStated = await Changed("Alike, joined beside one that states its length", new[] { (".mp3", plainMp3), (".mp3", mp3Tone) }, 4, async f =>
+    {
+        var b = await File.ReadAllBytesAsync(f);
+        await File.WriteAllBytesAsync(f, Joined(40, b[(10 + b[9])..^70]));
+        besideSeconds = (await SoundFrames.ReadAsync(f, Stream.Null, default))!.Seconds;
+    });
+    var besideTones = await Tones(besideStated.Out, 2);
+    Check("combine: an mp3 joined from 40 beside one that states its length: all of it there", besideStated.State == "done" && Math.Abs(besideTones[1].Start - besideSeconds) < 0.1 && besideTones[1].Length > 3.8, $"{besideStated.State} {besideStated.Said} {besideSeconds} {besideTones[0]} {besideTones[1]}");
+
+    // An mp3's first frame that only states its length is no sound, nor is it where such files were joined.
+    var (stating, unstated) = (Path.Combine(work, "stating.mp3"), Path.Combine(work, "unstated.mp3"));
+    await Make(stating, "sine=duration=4", mp3Tone);
+    await Make(unstated, "sine=duration=4", plainMp3);
+    await File.WriteAllBytesAsync(stating, Joined(3, await File.ReadAllBytesAsync(stating)));
+    using (var sound = new MemoryStream())
+    using (var plain = new MemoryStream())
+    {
+        var (three, one) = (await SoundFrames.ReadAsync(stating, sound, default), await SoundFrames.ReadAsync(unstated, plain, default));
+        Check("sound frames: a frame that states an mp3's length isn't sound", three is { LostBytes: 0 } && one is not null && Math.Abs(three.Seconds - (3 * one.Seconds)) < 0.001 && sound.ToArray().SequenceEqual(Joined(3, plain.ToArray())), $"{three} {one}");
+    }
+
+    // ffmpeg ends part way through a bare file: its own reason, not the whole file again after the part it gave.
+    if (!OperatingSystem.IsWindows())
+    {
+        var dies = Path.Combine(work, "dies");
+        File.WriteAllText(dies, "#!/bin/sh\ncase \"$*\" in *-progress*|*\"01 One\"*|*\"02 Two\"*) exec ffmpeg \"$@\" ;; esac\nhead -c 1000\necho 'out of memory' >&2\nexit 137\n");
+        File.SetUnixFileMode(dies, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using var dying = LateCombiner(DataDirWith(), EncoderAt(dies));
+        var (diesBook, diesFiles) = await MixedBook("Mixed, ffmpeg dies", new[] { (".mp3", mp3Tone), (".m4a", aac) }, 30);
+        await dying.StartAsync(diesBook, true, AudioFormat.Aac, default);
+        var diesStatus = await Done(diesBook.Id, dying);
+        Check("combine: mixed, ffmpeg ends part way through a file: its own reason, nothing changed", diesStatus is { State: "failed", Message: "ffmpeg could not decode 01 One.mp3: out of memory" } && Untouched(diesBook, diesFiles), $"{diesStatus.State} {diesStatus.Message}");
+    }
+
     // A long mp3 (300 s at 64 kbit/s), harmed so that its frames, its stated length or ffmpeg's own reading alone don't show it.
     async Task<byte[]> Minutes(string[] encode)
     {

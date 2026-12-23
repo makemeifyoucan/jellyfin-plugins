@@ -98,8 +98,10 @@ public sealed partial class M4bCombiner
         // The most any file has, but no more than 48 kHz: one 96 kHz file would have the whole book encoded at it, taking
         // over twice as long for nothing at these bitrates.
         var rate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
-        // A guessed length would put the chapters wrong, and the files after it in ffmpeg's list. A file left as it is needs none.
-        bool ToMeasure(ProbeInfo p) => mixed || (p.StatedSeconds is null && (oneFile || p.Codec != format.Codec));
+        // A guessed length would put the chapters wrong. Files that become one go to ffmpeg one way, so one that states none has
+        // all measured. A file left as it is needs none.
+        var measured = oneFile && (mixed || probes.Any(p => p.StatedSeconds is null));
+        bool ToMeasure(ProbeInfo p) => oneFile ? measured : p.StatedSeconds is null && p.Codec != format.Codec;
         if ((oneFile ? !Copies(probes, format) : probes.Any(p => p.Codec != format.Codec)) && !_encoder.SupportsEncoder(format.Encoder))
         {
             throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
@@ -111,10 +113,8 @@ public sealed partial class M4bCombiner
             probes = await MeasureAsync(book, probes, ToMeasure, rate, ChannelsOf(probes), ct).ConfigureAwait(false);
         }
 
-        // Each old file's length: Jellyfin's, but a measured file's own, as Jellyfin has the guess; and ffprobe's for all
-        // when one in a list was measured, as the joined sound goes by those.
-        var measured = probes.Any(p => p.Measured);
-        var lengths = probes.Select((p, i) => p.Measured || (measured && oneFile) ? TimeSpan.FromSeconds(p.DurationSeconds).Ticks : book.Files[i].RunTimeTicks ?? 0).ToList();
+        // Each old file's length: Jellyfin's, but a measured file's own, as Jellyfin has the guess.
+        var lengths = probes.Select((p, i) => p.Measured ? TimeSpan.FromSeconds(p.DurationSeconds).Ticks : book.Files[i].RunTimeTicks ?? 0).ToList();
         var outputs = Plan(book, oneFile, format, probes, _books.ChaptersAtLengths(book, lengths), mixed ? rate : null);
         if (outputs.Count == 0)
         {

@@ -14,9 +14,9 @@ public static class JoinKind
     /// The same for two files that can be read as one list; null for a file that never can. <paramref name="header"/>: the
     /// decoder's (ffmpeg's extradata), empty in a file without one. A .aac file has none, so it isn't an .m4a's kind.
     /// </summary>
-    public static string? Of(string codec, string profile, int sampleRate, int channels, string layout, ReadOnlySpan<byte> header) => codec switch
+    public static string? Of(string codec, string profile, int sampleRate, int channels, string layout, ReadOnlySpan<byte> header, bool bare) => codec switch
     {
-        "mp3" => codec, // each frame carries its own header
+        "mp3" => bare ? "mp3 file" : codec, // each frame carries its own header; a bare file's may go as they are (SoundFrames)
         "aac" => string.Join('|', codec, profile, sampleRate, channels, layout, Convert.ToHexString(WithoutSbrNote(header))),
         // The channel count, the gain and the channels' order (RFC 7845 section 5.1), not the encoder's delay or the rate
         // the sound had before.

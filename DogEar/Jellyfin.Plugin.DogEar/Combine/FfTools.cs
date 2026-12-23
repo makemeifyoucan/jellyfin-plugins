@@ -51,6 +51,7 @@ public static partial class FfTools
         var codec = audio.Str("codec_name") ?? string.Empty;
         var (rate, channels) = ((int)audio.Num("sample_rate"), (int)audio.Num("channels"));
         var layout = audio.Str("channel_layout") ?? string.Empty;
+        var bare = format.Str("format_name") is "mp3" or "aac";
         return new ProbeInfo(
             codec,
             rate,
@@ -61,8 +62,8 @@ public static partial class FfTools
             warnings.Contains("Estimating duration from bitrate", StringComparison.Ordinal) ? null
                 : audio.Num("duration") is > 0 and var own ? own : format.Num("duration"),
             layout,
-            JoinKind.Of(codec, audio.Str("profile") ?? string.Empty, rate, channels, layout, Dumped(audio.Str("extradata") ?? string.Empty)),
-            format.Str("format_name") is "mp3" or "aac",
+            JoinKind.Of(codec, audio.Str("profile") ?? string.Empty, rate, channels, layout, Dumped(audio.Str("extradata") ?? string.Empty), bare),
+            bare,
             Said(warnings));
     }
 

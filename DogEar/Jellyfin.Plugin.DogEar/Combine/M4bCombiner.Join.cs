@@ -12,10 +12,10 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <summary>
 /// Joining files that ffmpeg can't read as one list (<see cref="JoinKind"/>): in different formats, or in one that is always
 /// encoded again. Each file is decoded on its own to one kind of raw audio, one after the other, straight into the encoder.
-/// They are all decoded once before that, to measure them: the chapters go where the files really start, and a file cut short stops
-/// the job before anything is encoded. Of files read as one list, or converted one by one, only those that state no length
-/// are measured. Of a bare one ffmpeg gets the frames alone (<see cref="SoundFrames"/>): it loses some of the sound beside a
-/// tag or stray bytes, and can stop there.
+/// They are all decoded once before that, to measure them: the chapters go where the files really start, and a file cut short
+/// stops the job before anything is encoded. Files read as one list are measured when one of them states no length, and of
+/// files converted one by one, those that state none. Of a bare one that is measured, ffmpeg gets the frames alone
+/// (<see cref="SoundFrames"/>): it loses some of the sound beside a tag or stray bytes, and can stop there.
 /// </summary>
 public sealed partial class M4bCombiner
 {
@@ -72,8 +72,8 @@ public sealed partial class M4bCombiner
     }
 
     // Whether the new file's sources can go to ffmpeg as one run of frames (FramesOfAllAsync), when they aren't decoded each on
-    // its own: bare files, measured, that state no length. One that does can have a first frame that only states it.
-    private static bool AllFrames(Output o) => o.Sources.All(p => p is { Bare: true, Measured: true, StatedSeconds: null });
+    // its own: bare files, measured.
+    private static bool AllFrames(Output o) => o.Sources.All(p => p is { Bare: true, Measured: true });
 
     /// <summary>The frames of the new file's sources, one after the other.</summary>
     private static async Task FramesOfAllAsync(Book book, Output o, Stream to, CancellationToken ct)
@@ -100,9 +100,9 @@ public sealed partial class M4bCombiner
     private async Task<(double Seconds, string Errors, SoundFrames? Frames)> DecodeAsync(string file, ProbeInfo probe, int rate, int channels, Stream to, CancellationToken ct)
     {
         SoundFrames? frames = null;
-        var bytes = 0L;
+        var (bytes, known) = (0L, probe.Bare);
         var run = probe.Bare ? await FromAsync(FramesArgs(probe), FeedAsync).ConfigureAwait(false) : default;
-        if (frames is null)
+        if (!known)
         {
             run = await FromAsync(new[] { "-i", file }, null).ConfigureAwait(false);
         }
@@ -122,8 +122,11 @@ public sealed partial class M4bCombiner
             return FfTools.RunAsync(_encoder.EncoderPath, args, null, ct, ReadAsync, feed);
         }
 
-        async Task FeedAsync(Stream input, CancellationToken token) =>
+        async Task FeedAsync(Stream input, CancellationToken token)
+        {
             frames = await SoundFrames.ReadAsync(file, input, token).ConfigureAwait(false);
+            known = frames is not null; // not when ffmpeg ended before it had them all: that is its failure
+        }
 
         async Task ReadAsync(Stream from, CancellationToken token)
         {

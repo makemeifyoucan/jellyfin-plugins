@@ -7,9 +7,9 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 
 /// <summary>
 /// What the bytes of a bare sound file are (.mp3, .mp2, .aac): nothing but frames of sound, each with a header that says how
-/// long it is, and tags. Such a file may state no length, or only its first part's when it was joined from others, so
-/// damage in it shows nowhere else: bytes that are neither a frame nor a tag were sound once (but for a little, MaxBeside).
-/// Nothing is guessed from its size or its bit rate. A piece cut out cleanly, or off its end, leaves no trace.
+/// long it is, and tags. (An mp3's first frame that only states its length counts as neither.) Such a file may state no
+/// length, or only its first part's when it was joined from others, so damage in it shows nowhere else: bytes that are
+/// neither a frame nor a tag were sound once (but for a little, MaxBeside). Nothing is guessed from its size or its bit rate. A piece cut out cleanly, or off its end, leaves no trace.
 /// </summary>
 /// <param name="Bytes">The bytes of its frames.</param>
 /// <param name="Seconds">How long its frames play.</param>
@@ -67,9 +67,13 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
                 if (frame.Length > 0 && Follows(rest, frame.Length))
                 {
                     EndGap(false);
-                    rest[..frame.Length].CopyTo(buffer.AsSpan(found));
-                    found += frame.Length;
-                    seconds += frame.Seconds;
+                    if (!OnlyStates(rest[..frame.Length]))
+                    {
+                        rest[..frame.Length].CopyTo(buffer.AsSpan(found));
+                        found += frame.Length;
+                        seconds += frame.Seconds;
+                    }
+
                     at += frame.Length;
                 }
                 else if (Tag(rest) is > 0 and var tag)
@@ -158,6 +162,22 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
         var samples = layer == 3 && version != 3 ? 576 : 1152;
         return ((samples / 8 * bits / hz) + padding, (double)samples / hz);
     }
+
+    // Whether a frame is an mp3's first, silent one, which says how long the file is: its mark is where the sound's bits would
+    // start, or 32 bytes on (ffmpeg's mp3dec.c, mp3_parse_info_tag and mp3_parse_vbri_tag).
+    private static bool OnlyStates(ReadOnlySpan<byte> frame)
+    {
+        if ((frame[1] & 6) != 2)
+        {
+            return false;
+        }
+
+        var (mpeg1, mono) = ((frame[1] & 0x18) == 0x18, (frame[3] & 0xC0) == 0xC0);
+        var at = 4 + (mpeg1 ? (mono ? 17 : 32) : (mono ? 9 : 17));
+        return HasMark(frame, at, "Xing"u8) || HasMark(frame, at, "Info"u8) || HasMark(frame, 36, "VBRI"u8);
+    }
+
+    private static bool HasMark(ReadOnlySpan<byte> frame, int at, ReadOnlySpan<byte> mark) => frame.Length >= at + 4 && frame[at..].StartsWith(mark);
 
     /// <summary>The length of the tag that starts here, 0 when none does: ID3v2, ID3v1 (with its "TAG+" before it) or APE.</summary>
     private static long Tag(ReadOnlySpan<byte> head)
