@@ -99,6 +99,7 @@ static class LateStopTests
         Back("when a Stop of a third item without a play id came before the Start", "next", s => { s.Start(First, "a"); s.Stop(Third, null); s.Start(Next, null); s.Stop(First, "a"); });
         Back("when it is the item before again, in a play of its own", "first", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Stop(First, "a"); s.Start(First, "a2"); s.Stop(Next, "b"); });
         Back("when an earlier play of it had been stopped before its Start", "next", s => { s.Start(First, "a"); s.Stop(Next, null); s.Start(Next, null); s.Start(First, "a2"); s.Start(Next, null); s.Stop(First, "a2"); });
+        Back("when it plays again after it ran out, which jellyfin-web stops twice", "next", s => { s.Start(Next, null); s.Stop(Next, null); s.Stop(Next, null); s.Start(First, "a"); s.Start(Next, null); s.Stop(First, "a"); });
 
         var (one, other) = (newSession(), newSession());
         one.Start(First, "a");

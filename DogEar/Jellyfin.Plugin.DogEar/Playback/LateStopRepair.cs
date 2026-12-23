@@ -35,8 +35,9 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     // What each session plays, from its Start to its Stop. An entry goes with its session.
     private readonly ConditionalWeakTable<SessionInfo, Play> _plays = new();
 
-    // Stops of an item its session wasn't known to play: late ones, and any handled moments before its own Start.
-    private readonly ExpiringCache<(SessionInfo Session, Guid? Item, string? PlayId), bool> _otherStops = new(TimeSpan.FromSeconds(30), 1000);
+    // The Stops of the last 30 seconds, and whether each may have been handled before its own Start: not when it ended what
+    // its session played, nor when it repeats one that did (jellyfin-web sends two for an item that ran out).
+    private readonly ExpiringCache<(SessionInfo Session, Guid? Item, string? PlayId), bool> _stops = new(TimeSpan.FromSeconds(30), 1000);
 
     private readonly object _lock = new();
     private readonly ILogger<LateStopRepair> _logger;
@@ -64,7 +65,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         lock (_lock)
         {
             Unfollow(session, eventArgs.Item);
-            if (eventArgs.Item is { } item && !_otherStops.TryTake((session, item.Id, eventArgs.PlaySessionId)))
+            if (eventArgs.Item is { } item && !(_stops.TryTake((session, item.Id, eventArgs.PlaySessionId), out var early) && early))
             {
                 var play = new Play(item, eventArgs.PlaySessionId);
                 play.Remember(session);
@@ -105,15 +106,21 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             return Task.CompletedTask;
         }
 
+        var stop = (session, eventArgs.Item?.Id, eventArgs.PlaySessionId);
         lock (_lock)
         {
             if (_plays.TryGetValue(session, out var play) && play.IsOf(eventArgs))
             {
+                _stops.Set(stop, false);
                 Unfollow(session, null);
                 return Task.CompletedTask;
             }
 
-            _otherStops.Set((session, eventArgs.Item?.Id, eventArgs.PlaySessionId), true);
+            if (!_stops.TryGet(stop, out _))
+            {
+                _stops.Set(stop, true);
+            }
+
             if (play is not null && session.NowPlayingItem is null && IsLate(eventArgs) && (eventArgs.Item is AudioBook || play.Item is AudioBook) && play.PutBack(session))
             {
                 _logger.LogDebug("The late stop of {Before} cleared {Item} from the session of {Device}: put back", eventArgs.Item?.Name, play.Item.Name, session.DeviceName);
