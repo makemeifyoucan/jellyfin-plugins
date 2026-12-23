@@ -361,6 +361,13 @@ Check("tools' errors: the last of them is kept, where the reason is", warnedCode
     });
     Check("tools by pipe: one tool's output into another's input, twice, byte for byte", fedCode == 0 && File.ReadAllBytes(copy).SequenceEqual(bytes.Concat(bytes)), $"{fedCode} {new FileInfo(copy).Length}");
 
+    // Read and fed at once: neither end holds more than a pipe does.
+    using (var through = new MemoryStream())
+    {
+        var (bothCode, _, _) = await FfTools.RunAsync("cat", Array.Empty<string>(), null, default, read: (from, t) => from.CopyToAsync(through, t), feed: async (to, t) => await to.WriteAsync(bytes, t));
+        Check("tools by pipe: one fed and read at the same time, byte for byte", bothCode == 0 && through.ToArray().SequenceEqual(bytes), $"{bothCode} {through.Length}");
+    }
+
     // Within a time that says it wasn't waited for: an answer, or what it threw.
     async Task<string> Outcome(Func<CancellationToken, Task<(int Code, string Stdout, string Stderr)>> run, CancellationToken token = default)
     {
@@ -386,6 +393,8 @@ Check("tools' errors: the last of them is kept, where the reason is", warnedCode
     }
 
     Eq("tools by pipe: cancelled, one read that gives nothing", "cancelled", await Cancelled(read: (from, t) => from.CopyToAsync(Stream.Null, t)));
+    Eq("tools by pipe: one whose feed fails while it is read is stopped, with that reason", "InvalidOperationException the feed's own", await Outcome(token => FfTools.RunAsync("sleep", new[] { "60" }, null, token,
+        read: (from, t) => from.CopyToAsync(Stream.Null, t), feed: (_, _) => Task.FromException(new InvalidOperationException("the feed's own")))));
     Eq("tools by pipe: cancelled, one fed that takes nothing", "cancelled", await Cancelled(feed: async (to, t) => await to.WriteAsync(bytes, t)));
 
     foreach (var file in new[] { source, copy, pid }) { File.Delete(file); }
