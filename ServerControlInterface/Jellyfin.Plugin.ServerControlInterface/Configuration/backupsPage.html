@@ -251,6 +251,9 @@
                 notice();
             }
 
+            // No status, or a proxy's that had no answer (502, 504, Cloudflare's 520 and on): the server may have done it.
+            function noAnswer(status) { return !status || status > 500; }
+
             function say(text, failed) {
                 q('sciResult').textContent = text;
                 q('sciResult').className = failed ? 'sciError' : '';
@@ -288,6 +291,7 @@
                     if (report) { say('Copied. The new copy is at the top.'); }
                 }, function (e) {
                     say(e && e.status === 500 ? 'The settings weren\'t copied. The server\'s log says why.' : 'No answer from the server. Open this page again to see whether it made the copy.', true);
+                    return load(); // one asked for before this was left out (asked, above)
                 }).then(done);
             });
 
@@ -318,16 +322,25 @@
             function remove(c) {
                 var buttons = q('sciCopies').querySelectorAll('[data-deleteform] button');
                 [].forEach.call(buttons, function (b) { b.disabled = true; });
+                var from = form;
                 ApiClient.ajax({ type: 'DELETE', url: url(c.Id) }).then(function () { return 404; }, function (e) { return e && e.status; }).then(function (status) {
-                    form = null;
                     if (status === 404) { // gone, now or before
                         say('Deleted the copy made ' + made(c) + '.');
                     } else {
-                        say('The copy wasn\'t deleted' + (status === 409 ? ': something waits to be put back from it. Restart Jellyfin or cancel that first.' : '. Try again.'), true);
+                        say(noAnswer(status) ? 'No answer from the server. The list shows whether the copy is gone.'
+                            : 'The copy wasn\'t deleted' + (status === 409 ? ': something waits to be put back from it. Restart Jellyfin or cancel that first.' : '. Try again.'), true);
                     }
-                    q('sciResult').focus({ preventScroll: true });
+                    answered(from);
                     return load();
                 });
+            }
+
+            // A form's request answered: the form goes, the focus on what was said. Another opened since stays as it is.
+            function answered(from) {
+                if (form !== from) { return; }
+                form = null;
+                draw();
+                q('sciResult').focus({ preventScroll: true });
             }
 
             // Opens a copy's Put back form, once the server has said what it holds.
@@ -352,7 +365,7 @@
             }
 
             function putBack() {
-                var files = [], id = form.id;
+                var files = [], from = form, id = form.id;
                 list(form.parts.Parts).forEach(function (p, i) { if (form.ticked[i]) { files = files.concat(p.Files); } });
                 if (!files.length) {
                     say('Tick what to put back first.', true);
@@ -361,16 +374,16 @@
                 var mine = ++asked;
                 [].forEach.call(q('sciCopies').querySelectorAll('[data-putbackform] button'), function (b) { b.disabled = true; });
                 ApiClient.ajax({ type: 'POST', url: url(id, '/PutBack'), data: JSON.stringify(files), contentType: 'application/json', dataType: 'json' }).then(function (r) {
-                    form = null;
                     say('Nothing has changed yet: it is put back when Jellyfin restarts.');
+                    answered(from);
                     return mine === asked ? show(mine, r) : load();
                 }, function (e) {
                     var status = e && e.status;
-                    form = null;
-                    say(status === 409 ? 'Something waits to be put back already.' : status === 404 ? 'That copy is gone, or damaged.' : status === 400 ? 'The server changed meanwhile, and not all of that can be put back now. Open the form again.'
+                    say(noAnswer(status) ? 'No answer from the server. If it took that, it is listed below as waiting for a restart.' : status === 409 ? 'Something waits to be put back already.' : status === 404 ? 'That copy is gone, or damaged.' : status === 400 ? 'The server changed meanwhile, and not all of that can be put back now. Open the form again.'
                         : 'It wasn\'t taken down. Try again.', true);
+                    answered(from);
                     return load();
-                }).then(function () { q('sciResult').focus({ preventScroll: true }); });
+                });
             }
 
             q('sciCopies').addEventListener('click', function (e) {
@@ -397,9 +410,9 @@
                     say(waiting ? 'Cancelled. Nothing more is put back.' : '');
                     return load();
                 }, function (e) {
-                    var old = e && e.status === 409; // this page's: Jellyfin restarted, or another administrator was first
-                    say(old ? 'That had changed on the server. This is how it is now.' : 'The server didn\'t take that. Try again.', true);
-                    if (old) { return load(); }
+                    var status = e && e.status; // 409: this page's was old: Jellyfin restarted, or another administrator was first
+                    say(noAnswer(status) ? 'No answer from the server. This is how it is now.' : status === 409 ? 'That had changed on the server. This is how it is now.' : 'The server didn\'t take that. Try again.', true);
+                    return load();
                 }).then(function () {
                     done();
                     if (q('sciWaiting').classList.contains('hide')) { q('sciResult').focus({ preventScroll: true }); }

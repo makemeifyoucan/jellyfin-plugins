@@ -96,16 +96,17 @@ public static class MaintenanceRules
     private static string WithoutEndSlash(string path) => path.Length > 1 && path.EndsWith('/') ? path[..^1] : path;
 
     /// <summary>
-    /// Whether a signed-in request passes: administrators and API keys always, a device finishing its item, nobody
-    /// else. A request that isn't signed in passes: it can only reach what Jellyfin shows anyone. The stream of an item
+    /// Whether a signed-in request passes: administrators and API keys always, a device finishing its item under the
+    /// sign-in it plays it with (a request names its device itself, so any viewer's can name that one), nobody else. A
+    /// request that isn't signed in passes: it can only reach what Jellyfin shows anyone. The stream of an item
     /// (<see cref="StreamItem"/>) passes for the user finishing it, whichever device asks: a Chromecast asks with the token
     /// alone, that of the phone that started it, and Jellyfin takes it for the phone (its AuthorizationContext.cs:146-148 in
     /// 12.4 gives a request that names no device the token's).
     /// </summary>
     public static bool Passes(bool signedIn, bool privileged, string? deviceId, Guid userId, Guid? streamItem, IReadOnlyCollection<FinishingDevice> finishing)
         => !signedIn || privileged
-            || (!string.IsNullOrEmpty(deviceId) && finishing.Any(f => f.DeviceId == deviceId))
-            || (streamItem is { } item && userId != Guid.Empty && finishing.Any(f => f.UserId == userId && f.ItemId == item.ToString("N")));
+            || (userId != Guid.Empty && finishing.Any(f => f.UserId == userId
+                && ((!string.IsNullOrEmpty(deviceId) && f.DeviceId == deviceId) || (streamItem is { } item && f.ItemId == item.ToString("N")))));
 
     /// <summary>
     /// The item whose stream, its parts or its subtitles a request reads (/Videos/{id}/… or /Audio/{id}/…), or null for any

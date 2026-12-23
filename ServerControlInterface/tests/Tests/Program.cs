@@ -632,10 +632,11 @@ Check("maint: a sign-in by id (Jellyfin 12.4's old Users/{id}/Authenticate, any 
     && !MaintenanceRules.IsSignIn("GET", $"/Users/{someUser:N}/Authenticate") && !MaintenanceRules.IsSignIn("POST", "/Users/me/Authenticate") && !MaintenanceRules.IsSignIn("POST", $"/Users/{someUser:N}/Password")
     && !MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName//") && !MaintenanceRules.IsSignIn("POST", "/Users//Authenticate"));
 Check("maint: the user a sign-in by id names", MaintenanceRules.SignInUserId($"/Users/{someUser}/Authenticate") == someUser && MaintenanceRules.SignInUserId("/Users/AuthenticateByName") is null);
-var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", ItemId = "pilot", LastSeenUtc = t0 } };
-bool Lets(bool signedIn, bool privileged, string? device) => MaintenanceRules.Passes(signedIn, privileged, device, Guid.Empty, null, finishing);
+var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", UserId = someUser, ItemId = "pilot", LastSeenUtc = t0 } };
+bool Lets(bool signedIn, bool privileged, string? device) => MaintenanceRules.Passes(signedIn, privileged, device, someUser, null, finishing);
 Check("maint: anonymous, administrators and finishing devices pass", Lets(false, false, null) && Lets(true, true, "x") && Lets(true, false, "tv"));
 Check("maint: other viewers don't", !Lets(true, false, "phone") && !Lets(true, false, null) && !Lets(true, false, ""));
+Check("maint: nor another viewer naming the finishing device", !MaintenanceRules.Passes(true, false, "tv", Guid.NewGuid(), null, finishing) && !MaintenanceRules.Passes(true, false, "tv", Guid.Empty, null, finishing));
 Check("maint: the item of a stream: a read under /Videos/{id}/ or /Audio/{id}/, any form of id, nothing else",
     MaintenanceRules.StreamItem("GET", $"/videos/{someUser}/hls1/main/0.ts") == someUser && MaintenanceRules.StreamItem("HEAD", $"/Audio/{someUser:N}/universal") == someUser
     && MaintenanceRules.StreamItem("POST", $"/Videos/{someUser}/AlternateSources") is null && MaintenanceRules.StreamItem("GET", $"/Items/{someUser}/PlaybackInfo") is null && MaintenanceRules.StreamItem("GET", "/Videos") is null

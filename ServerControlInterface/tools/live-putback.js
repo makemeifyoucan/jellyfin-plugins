@@ -3,8 +3,9 @@
 // which comes with Jellyfin) and a library's are changed after a copy, then put back from the Settings backups page and
 // Restart… there (Jellyfin's own restart, in the same process). They are changed again and asked back once more; the
 // second part, --after, runs once live-server.sh has stopped the server with SIGTERM, as docker stop does, and started it
-// again. Each part reads the settings through Jellyfin's own API. The settings end as they were; the copies stay. From
-// the repository root, inside the build lock (CLAUDE.md The lock):
+// again. Each part reads the settings through Jellyfin's own API. The settings end as they were, a failed run's too (one
+// cut short before it could, by the next run with the same out-dir); the copies stay. From the repository root, inside
+// the build lock (CLAUDE.md The lock):
 //   flock -o "$(tools/lock-path.sh)" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=ServerControlInterface;
 //     ./tools/live-server.sh && node ServerControlInterface/tools/live-putback.js <out-dir> &&
@@ -12,7 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
-const { DEVICES, check, finish, apiAs, adminToken, restarted, pageErrors, openBackups, liveMovies, signIn, sleep } = require('./live-common.js');
+const { DEVICES, check, failures, finish, apiAs, adminToken, restarted, pageErrors, openBackups, liveMovies, signIn, sleep } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-putback');
 const after = process.argv.includes('--after');
@@ -37,6 +38,13 @@ async function write(to) {
     await api('POST', `/Plugins/${TMDB}/Configuration`, { token, body: { ...tmdb, TmdbApiKey: to.tmdb } });
     const movies = await library();
     await api('POST', '/Library/VirtualFolders/LibraryOptions', { token, body: { Id: movies.ItemId, LibraryOptions: { ...movies.LibraryOptions, SeasonZeroDisplayName: to.library } } });
+}
+const KEPT = path.join(out, 'putback.json'); // the settings as they were, until they are again
+async function restore() {
+    if (!fs.existsSync(KEPT)) { return; }
+    await write(JSON.parse(fs.readFileSync(KEPT, 'utf8')));
+    await forget();
+    fs.unlinkSync(KEPT);
 }
 const all = words => ({ name: words, tmdb: words, library: words });
 const report = () => api('GET', '/ServerControlInterface/Backups', { token });
@@ -109,8 +117,8 @@ async function first() {
     }
     liveMovies();
     await forget(); // what an earlier run left
-    const kept = await read();
-    fs.writeFileSync(path.join(out, 'putback.json'), JSON.stringify(kept));
+    await restore();
+    fs.writeFileSync(KEPT, JSON.stringify(await read()));
     await write(all(WAS));
     const id = (await api('POST', '/ServerControlInterface/Backups', { token })).Copies[0].Id;
     await write(all(SINCE));
@@ -131,15 +139,15 @@ async function first() {
     try {
         if (after) {
             await checkBack('SIGTERM');
-            const file = path.join(out, 'putback.json');
-            await write(JSON.parse(fs.readFileSync(file, 'utf8')));
-            fs.unlinkSync(file);
-            await forget();
+            await restore();
         } else {
             await first();
         }
     } catch (e) {
         check('ran to its end', false, e.stack);
+    }
+    if (failures()) { // no second part follows
+        await restore().catch(e => check('the settings put back as they were', false, e.message));
     }
     finish();
 })();

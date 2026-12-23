@@ -319,7 +319,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
   on, a request with a sign-in is refused (403, `X-Application-Error-Code: ParentalControl`, marked
   `X-Sci-Maintenance`) unless it is an administrator's, an API key's, from a device finishing its item, or for that
-  item's stream (`/Videos/{id}/`, `/Audio/{id}/`) with the sign-in of the viewer finishing it. Always let
+  item's stream (`/Videos/{id}/`, `/Audio/{id}/`), either with the sign-in of the viewer finishing it. Always let
   through: the web client's files, the plugin's own endpoints, the public server info and branding, signing out, and
   `System/Info` and `Users/Me` (jellyfin-web checks its stored sign-in with them as it loads, and would forget the
   sign-in if refused). The state is kept in `plugins/configurations/ServerControlInterface/maintenance.json`.

@@ -25,6 +25,7 @@ function finish() {
     console.log(failed ? `\n${failed} failed` : '\nall passed');
     process.exit(failed ? 1 : 0);
 }
+const failures = () => failed;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // The API, as a device of its own (so its session is not the browser's). raw() answers whatever came; api() throws on a
@@ -113,5 +114,5 @@ async function signIn(page, name = 'admin', pw = PASSWORD) {
 }
 
 module.exports = {
-    SERVER, BASE, PASSWORD, LIVE_DIR, DEVICES, check, finish, sleep, auth, apiAs, adminToken, restarted, MANIFEST, PROBE, probes, installOlderProbe, removeProbe, pageErrors, openBackups, liveMovies, signIn
+    SERVER, BASE, PASSWORD, LIVE_DIR, DEVICES, check, failures, finish, sleep, auth, apiAs, adminToken, restarted, MANIFEST, PROBE, probes, installOlderProbe, removeProbe, pageErrors, openBackups, liveMovies, signIn
 };

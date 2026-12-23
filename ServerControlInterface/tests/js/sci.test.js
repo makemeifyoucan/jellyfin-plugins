@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { JSDOM, ResourceLoader, VirtualConsole } = require('jsdom');
 const { checks } = require('../../../tools/checks');
+const { loseFocus } = require('./pages');
 
 const code = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
 
@@ -111,6 +112,8 @@ function statusOf(server) {
     return {
         BootId: server.boot, InContainer: server.inContainer !== false, PendingRestart: 'pendingRestart' in server ? server.pendingRestart : server.waiting.length > 0,
         WaitingPlugins: server.waiting, FailedPlugins: server.failed, Streams: server.streams, Tasks: server.tasks,
+        // The start running now: the newest entry's, once the server has noted it (readyUtc set: not yet).
+        ReadyUtc: server.readyUtc || (server.history[0] ? server.history[0].ReadyUtc : null),
         Plan: server.plan, TypicalSeconds: server.typical, History: server.history,
         CountdownMinutes: 7, ViewerMessage: 'Back soon.', Maintenance: server.maint, Alerts: server.alerts
     };
@@ -131,6 +134,12 @@ function respond(status, body, headers) {
     Object.keys(headers || {}).forEach(k => { h[k.toLowerCase()] = headers[k]; });
     return Promise.resolve({ ok: status >= 200 && status < 300, status, headers: { get: k => h[k.toLowerCase()] || null },
         json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
+}
+
+// The headers come, the body never does, until the request is given up.
+function headersOnly(init) {
+    return Promise.resolve({ ok: true, status: 200, headers: { get: () => null },
+        json: () => new Promise((resolve, reject) => { init.signal.addEventListener('abort', () => reject(new Error('aborted'))); }) });
 }
 
 // jellyfin-web's own fetch, as jsdom has none: the fake server.
@@ -158,6 +167,12 @@ function fakeFetch(server) {
                     init.signal.addEventListener('abort', () => { server.held--; reject(new Error('aborted')); });
                 }
             });
+        }
+        if (server.bodySilent && /\/ServerControlInterface\/(Ping|Maintenance)/.test(url)) {
+            return headersOnly(init);
+        }
+        if (server.changeSilent && method !== 'GET') {
+            return new Promise(() => { /* taken or not: never answered */ });
         }
         if (server.noPlugin && /\/ServerControlInterface\//.test(url)) {
             return respond(404, {});
@@ -301,7 +316,10 @@ async function open(opts = {}) {
                 serverId: () => server.id || 'srv1',
                 serverAddress: () => server.address || 'http://srv',
                 getCurrentUserId: () => server.userId,
-                getCurrentUser: () => Promise.resolve({ Policy: { IsAdministrator: server.admin } })
+                getCurrentUser: () => { // who it was asked for, however late the answer
+                    const user = { Policy: { IsAdministrator: server.admin } };
+                    return server.userDelay ? wait(server.userDelay).then(() => user) : Promise.resolve(user);
+                }
             };
             w.fetch = fakeFetch(server);
             // XMLHttpRequest's send, recorded (the script keeps the one it finds).
@@ -996,6 +1014,29 @@ run(async () => {
         await shut(t);
     }
     {
+        // ...and never seen down (a restart that didn't happen, or one over between two looks of a tab in the
+        // background): not followed for ever. It says what is known, and its Done ends it.
+        const server = makeServer();
+        server.noPlugin = true;
+        const t = await open({ server });
+        server.noPlugin = false;
+        announce(t);
+        await until(() => t.card() && !t.w.ServerControlInterface.state().mon.phase.includes('stopping'), 1500);
+        const said = t.card().textContent;
+        const leaving = new t.w.Event('beforeunload', { cancelable: true });
+        t.w.dispatchEvent(leaving);
+        const looks = server.requests.length;
+        await wait(100);
+        check('restart: the start it began from unknown and never seen down: after a while it says it can\'t tell, not that it didn\'t restart, asks no more, and lets the page go',
+            /Jellyfin is answering/.test(said) && /can't tell whether it restarted/.test(said) && !/didn't/.test(said) && !leaving.defaultPrevented && server.requests.length === looks && t.doc.title === 'Dashboard', said + ' ' + t.doc.title);
+        const done = t.card().querySelector('[data-sci="done"]');
+        if (done) {
+            t.click(done);
+        }
+        check('restart: ...its Done ends the restart followed', t.w.ServerControlInterface.state().mon === null);
+        await shut(t);
+    }
+    {
         // A finished restart's report still showing (a plugin failed, so it stays): a server going down unannounced is
         // followed all the same.
         const t = await open({ session: { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', seconds: 21, failed: ['Broken 1.0.0.0'], stillWaiting: [], title: 'Dashboard' } });
@@ -1210,6 +1251,19 @@ run(async () => {
         await shut(t);
     }
     {
+        // An answer that stops after its headers is no answer either: given up on, and asked again.
+        const t = await open({ timing: { answerIn: 60 } });
+        announce(t);
+        await until(() => t.card());
+        t.server.bodySilent = true;
+        await until(() => /offline/.test(t.card().querySelector('b').textContent), 1000);
+        t.server.bodySilent = false;
+        t.server.boot = 'boot-2';
+        await until(() => /back/.test(t.card().querySelector('b').textContent), 1000);
+        check('restart: an answer whose body never comes: given up on, and the next look sees it back', /back/.test(t.card().querySelector('b').textContent), t.card().textContent);
+        await shut(t);
+    }
+    {
         // Up, its /Status alone never answered: given up on too, or the card would check the plugins, and the page wait for
         // its reload, for as long as the connection stands.
         const t = await open({ timing: { answerIn: 60 } });
@@ -1235,6 +1289,20 @@ run(async () => {
         await until(() => t.card() && /Every plugin loaded/.test(t.card().textContent));
         const time = ready.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         check('lost: a restart slept through: when it was, not the seconds since the page lost it', t.card().textContent.includes('It started again at ' + time) && !/Restarted in/.test(t.card().textContent), t.card().textContent);
+        await shut(t);
+    }
+    {
+        // The server up, but this start not noted yet (its plugin list still being read): the entry before is another's.
+        const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
+        t.server.state = 'down';
+        new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost/.test(t.card().textContent));
+        t.server.history = [{ Seconds: 31, Kind: 'restart', ReadyUtc: new Date(Date.now() - 9 * 86400000).toISOString() }];
+        t.server.readyUtc = new Date().toISOString();
+        t.server.boot = 'boot-2';
+        t.server.state = 'up';
+        await until(() => t.card() && /Every plugin loaded/.test(t.card().textContent));
+        check('lost: this start not in the history yet: the one before isn\'t told as this one', /Restarted in/.test(t.card().textContent) && !/It started again at/.test(t.card().textContent), t.card().textContent);
         await shut(t);
     }
     {
@@ -1763,7 +1831,7 @@ run(async () => {
         server.id = 'srv1\n'; // as a line end left in data/device.txt makes it
         server.admin = false;
         server.maint = maintOn;
-        const t = await open({ server, hash: '#/search' });
+        const t = await open({ server, hash: '#/search', query: 'v=0.1.0.0&replace=1&card=1&reload=1&s=srv1%0A' });
         server.refuse = true;
         await t.w.fetch('http://srv/Items?searchTerm=a');
         await until(() => t.doc.getElementById('sciMaintenance'));
@@ -1879,6 +1947,56 @@ run(async () => {
         await wait(300);
         check('sign-in page: an older look\'s answer doesn\'t bring the notice back', !t.card() && server.requests.length === asked + 1,
             (t.card() && t.card().textContent) + ' ' + (server.requests.length - asked));
+        await shut(t);
+    }
+    {
+        // A page kept from an earlier maintenance (the browser reloaded the tab once that was over) isn't gone back to
+        // after the next one; one kept by this maintenance, the page reloaded during it (served with m=1), is.
+        const ends = [];
+        for (const query of ['v=1&replace=1&card=1&reload=1', 'v=1&replace=1&card=1&reload=1&m=1']) {
+            const server = makeServer();
+            server.admin = false;
+            server.maint = maintOn;
+            server.refuse = true;
+            const t = await open({ server, hash: '#/movies', query, beforeScript: w => { w.sessionStorage.setItem('sci-maintenance-return', 'http://srv/web/index.html#/earlier'); } });
+            await t.w.fetch('http://srv/Items');
+            await until(() => t.doc.getElementById('sciMaintenance'));
+            server.maint = { On: false };
+            await until(() => t.navigations.length, 1000);
+            ends.push(t.w.location.hash);
+            await shut(t);
+        }
+        check('maintenance: over: back to the page kept during it, not one kept in an earlier maintenance', ends.join() === '#/movies,#/earlier', ends.join());
+    }
+    {
+        // The maintenance screen's look, stopped after its headers: given up on, and the next one ends it.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = maintOn;
+        server.refuse = true;
+        const t = await open({ server, hash: '#/home', timing: { answerIn: 60 } });
+        await t.w.fetch('http://srv/Items');
+        await until(() => t.doc.getElementById('sciMaintenance'));
+        server.bodySilent = true;
+        await wait(100);
+        server.bodySilent = false;
+        server.maint = { On: false };
+        await until(() => !t.doc.getElementById('sciMaintenance'), 1000);
+        check('maintenance: an answer whose body never comes: given up on, and the next look ends it', !t.doc.getElementById('sciMaintenance'));
+        await shut(t);
+    }
+    {
+        // Signed in to another server under a path of this one's address (multiserver): its refusal isn't this server's.
+        const server = makeServer();
+        server.id = 'srv2';
+        server.address = 'http://srv/b';
+        server.admin = false;
+        server.refuse = true;
+        const t = await open({ server, hash: '#/home' });
+        await t.w.fetch('http://srv/b/Items');
+        await wait(60);
+        check('maintenance: another server\'s refusal, at an address beginning with this one\'s: no screen, nothing asked here, no reload',
+            !t.doc.getElementById('sciMaintenance') && !server.requests.some(r => /ServerControlInterface\/Maintenance/.test(r.url)) && t.navigations.length === 0, t.navigations.length);
         await shut(t);
     }
     {
@@ -2527,6 +2645,34 @@ run(async () => {
         await shut(t);
     }
 
+    {
+        // Cancel restart and Turn off refused: the focus, lost as the button was disabled, is back on it.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        await until(() => t.card());
+        server.cancelStatus = 500;
+        const cancel = t.card().querySelector('[data-sci="cancelPlan"]');
+        cancel.focus();
+        t.click(cancel);
+        loseFocus(t.doc);
+        await until(() => /Didn't cancel/.test(t.card().textContent));
+        await wait(30);
+        check('card: Cancel restart refused: the focus is back on it', t.doc.activeElement === t.card().querySelector('[data-sci="cancelPlan"]') && /Didn't cancel/.test(t.doc.activeElement.textContent), t.doc.activeElement.outerHTML.slice(0, 80));
+        await shut(t);
+    }
+    {
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server, timing: { answerIn: 60 } });
+        await until(() => t.card());
+        server.changeSilent = true;
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await until(() => /Didn't cancel/.test(t.card().textContent), 500);
+        check('card: Cancel restart never answered: it says so, and can be pressed again', /Didn't cancel/.test(t.card().textContent) && !t.card().querySelector('[data-sci="cancelPlan"]').disabled, t.card().textContent);
+        await shut(t);
+    }
+
     // ---------------- the dialog
     {
         // The dialog's own answer is newer than the shared one when a look sent after it failed (only the latest look's
@@ -2696,6 +2842,80 @@ run(async () => {
         server.statusDelay = 0;
         const go = t.dialog().querySelector('[data-act="go"]');
         check('dialog: minutes typed before the settings arrive are kept', minutes.value === '12' && go.textContent === 'Restart in 12 minutes', minutes.value + ' ' + go.textContent);
+        await shut(t);
+    }
+    {
+        // The settings' message deleted stays deleted when the dialog asks the server again after a lost answer.
+        const server = makeServer();
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog('countdown');
+        const box = () => t.dialog().querySelector('[data-part="message"]');
+        await until(() => box().value === 'Back soon.');
+        box().value = '';
+        box().dispatchEvent(new t.w.Event('input', { bubbles: true }));
+        server.restartStatus = 502;
+        const before = statusReads(server);
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => statusReads(server) > before);
+        await wait(30);
+        check('dialog: a message deleted stays so when the server is asked again', box().value === '' && server.lastBody.Message === '', box().value);
+        await shut(t);
+    }
+    {
+        // The first look at the server slow, the one after a lost answer quicker: what the later said stays.
+        const server = makeServer();
+        const t = await open({ server });
+        server.statusDelay = 150;
+        t.w.ServerControlInterface.openRestartDialog('idle');
+        server.statusDelay = 0;
+        server.restartAnswerLost = true;
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => /Already scheduled/.test(t.dialog().textContent), 500);
+        const said = /Already scheduled/.test(t.dialog().textContent);
+        await wait(200);
+        check('dialog: an older look\'s answer doesn\'t replace a later one\'s', said && /Already scheduled/.test(t.dialog().textContent), t.dialog().textContent);
+        await shut(t);
+    }
+    {
+        // A request nothing answers doesn't lock the page behind the dialog: after a while it says so, and can be closed.
+        const seen = [];
+        for (const kind of ['restart', 'shutdown']) {
+            const server = makeServer();
+            const t = await open({ server, timing: { answerIn: 60 } });
+            t.w.ServerControlInterface.openRestartDialog(kind === 'restart' ? 'now' : null, kind);
+            await until(() => !/Checking what is happening/.test(t.dialog().textContent));
+            server.changeSilent = true;
+            t.click(t.dialog().querySelector('[data-act="go"]'));
+            const busy = t.dialog().querySelector('[data-act="cancel"]').disabled;
+            await until(() => /No answer came back/.test(t.dialog().textContent), 500);
+            const said = /No answer came back/.test(t.dialog().textContent);
+            t.click(t.dialog().querySelector('[data-act="cancel"]'));
+            seen.push(busy, said, !t.dialog());
+            await shut(t);
+        }
+        check('dialog: a restart or shutdown never answered: said after a while, and Cancel closes it', seen.every(Boolean), seen.join());
+    }
+    {
+        // Refused: the focus, which a browser takes off the pressed button as it is disabled, is back on it. Lost
+        // meanwhile, Tab goes into the dialog, not to the page under it.
+        const server = makeServer();
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog('now');
+        await until(() => !/Checking what is happening/.test(t.dialog().textContent));
+        // jsdom lays nothing out: offsetParent, which the dialog asks, is given on this dialog's own controls.
+        t.dialog().querySelectorAll('button,input,textarea,[role=radio]').forEach(e => Object.defineProperty(e, 'offsetParent', { value: t.doc.body }));
+        const go = t.dialog().querySelector('[data-act="go"]');
+        const tab = () => { const e = new t.w.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }); t.doc.activeElement.dispatchEvent(e); return e.defaultPrevented; };
+        server.restartStatus = 500;
+        server.restartDelay = 60;
+        go.focus();
+        t.click(go);
+        loseFocus(t.doc);
+        const kept = tab() && t.dialog().contains(t.doc.activeElement);
+        loseFocus(t.doc);
+        await until(() => /didn't accept it/.test(t.dialog().textContent));
+        check('dialog: refused: the focus is back on the button pressed', t.doc.activeElement === go, t.doc.activeElement.outerHTML.slice(0, 80));
+        check('dialog: Tab with the focus lost goes into the dialog', kept);
         await shut(t);
     }
     {
@@ -3221,6 +3441,30 @@ run(async () => {
         await wait(200);
         check('start: signed out, then someone else signed in: nothing kept of the administrator\'s /Status, nor taken from an answer still on its way',
             had && out === null && state().status === null && state().admin === false && !t.card(), had + ' ' + JSON.stringify(out) + ' ' + JSON.stringify(state().status));
+        await shut(t);
+    }
+    {
+        // The administrator signed out and a viewer in before the first answer to who is signed in: that answer, late, is
+        // the administrator's, and the viewer still gets the maintenance screen.
+        const server = makeServer();
+        const t = await open({ server, hash: '#/home' });
+        const state = () => t.w.ServerControlInterface.state();
+        server.token = 'tok-again'; // the administrator's, asked for afresh and slow
+        server.userDelay = 150;
+        await t.w.fetch('http://srv/System/Info/Public');
+        server.userDelay = 0;
+        server.userId = 'u2';
+        server.token = 'tok2';
+        server.admin = false;
+        await t.w.fetch('http://srv/System/Info/Public');
+        await until(() => state().admin === false, 500);
+        await wait(200);
+        const late = state().admin;
+        server.maint = maintOn;
+        server.refuse = true;
+        await t.w.fetch('http://srv/Items');
+        await wait(30);
+        check('start: an earlier sign-in\'s late answer isn\'t the viewer\'s: no administrator, and the maintenance screen shows', late === false && !!t.doc.getElementById('sciMaintenance'), String(late));
         await shut(t);
     }
     {

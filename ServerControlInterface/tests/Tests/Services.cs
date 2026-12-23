@@ -697,6 +697,26 @@ static class Services
         var sent = await sessionsApi.Message(new MessageRequest { Text = "Back soon" }) as OkObjectResult;
         var listed = (await sessionsApi.Sessions()).Value;
         check("sessions: the page lists the others while one's connection is being disposed of", listed?.Sessions.Count == 2, listed?.Sessions.Count.ToString(CultureInfo.InvariantCulture));
+
+        // Disposed of between being found active and being read: listed, as one that takes no commands.
+        var going = Playing("going");
+        going.Capabilities = new ClientCapabilities { SupportsMediaControl = true };
+        going.SessionControllers = [Fake<ISessionController>.Of((m, _) => m.Name == "get_IsSessionActive" ? true : throw new ObjectDisposedException("WebSocketController"))];
+        var staying = Playing("staying");
+        staying.Capabilities = going.Capabilities;
+        staying.SessionControllers = [Fake<ISessionController>.Of((_, _) => true)];
+        string takes;
+        try
+        {
+            var lines = (await Sessions(Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? new[] { going, staying } : null)).SnapshotAsync()).Sessions;
+            takes = string.Join(",", lines.Select(l => l.Id + " " + l.CanControl));
+        }
+        catch (ObjectDisposedException)
+        {
+            takes = "threw";
+        }
+
+        check("sessions: ...or while one that takes commands is disposed of as it is read", takes == "going False,staying True", takes);
         string stop;
         try
         {

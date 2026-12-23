@@ -1,6 +1,7 @@
 // ---------------- Maintenance mode's gate, request by request
 // The plugin registered as Jellyfin registers it, with Jellyfin's sign-in faked by token: "viewer" is a viewer's,
-// "key" an API key's, "finishing" a viewer's on the device finishing its item, "stranger" a token Jellyfin doesn't take,
+// "key" an API key's, "finishing" a viewer's on the device finishing its item, "borrowed" another viewer's naming that
+// device (Jellyfin takes the device's id from the request's own header), "stranger" a token Jellyfin doesn't take,
 // "broken" one whose lookup throws. No route answers: a request the gate lets by gets ASP.NET Core's 404. Around the
 // gate, a middleware outside it catches what comes up through it (as Jellyfin's own exception middleware would), and
 // one inside it throws for /Throws; the server has a CORS policy that allows any origin.
@@ -49,7 +50,8 @@ static class MaintenanceGate
             return request.Headers["X-Emby-Token"].ToString() switch
             {
                 "key" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, IsApiKey = true }),
-                "finishing" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "finishing-tv" }),
+                "finishing" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "finishing-tv", User = everyone[1] }),
+                "borrowed" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "finishing-tv", User = everyone[3] }),
                 // A Chromecast's requests for its stream: the token of the phone that started it, and no device, which
                 // Jellyfin fills in with the phone's (AuthorizationContext.cs:146-148 in 12.4).
                 "cast" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "phone", User = everyone[1] }),
@@ -161,6 +163,8 @@ static class MaintenanceGate
         check("gate: off, a request forgets the sign-ins it remembered: on again, the viewer's is looked up afresh",
             LetBy(between) && stillRefused.StatusCode == HttpStatusCode.Forbidden && lookups() == before + 2, $"{Seen(between)} {Seen(stillRefused)} lookups {before} -> {lookups()}");
         check("gate: \"finish\": the device finishing its item goes by", LetBy(finishing), Seen(finishing));
+        var borrowed = await Send("/UserViews", "borrowed");
+        check("gate: \"finish\": another viewer's request naming that device doesn't", Refused(borrowed), Seen(borrowed));
         var castStream = await Send($"/Videos/{finishingItem}/hls1/main/0.ts", "cast");
         var castNew = await Send($"/Audio/{Guid.NewGuid()}/universal", "cast");
         var castElse = await Send("/UserViews", "cast");

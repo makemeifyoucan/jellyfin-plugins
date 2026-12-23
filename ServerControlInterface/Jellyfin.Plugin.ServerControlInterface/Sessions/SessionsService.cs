@@ -125,7 +125,7 @@ public sealed class SessionsService
             ClientVersion = s.ApplicationVersion,
             LastActivityUtc = s.LastActivityDate,
             Remote = IsRemote(s.RemoteEndPoint),
-            CanControl = s.SupportsRemoteControl
+            CanControl = SessionMessages.TakesCommands(s)
         };
         var item = s.NowPlayingItem;
         if (item is null)
