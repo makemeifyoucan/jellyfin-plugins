@@ -2383,10 +2383,11 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         CheckStopped(kind, ext, harmed);
     }
 
-    // A tag that says it is 160 MB, and the test's tone at another sample rate.
+    // A tag that says it is 160 MB, and the test's tone at another sample rate (its
+    // frames are longer, and so is what the encoder adds).
     var vastTag = NoiseTag(5000);
     vastTag[6] = 0x50;
-    await Make(Path.Combine(work, "half.mp3"), $"sine=frequency={ToneHz(0)}:duration=4:sample_rate=22050", plainMp3);
+    await Make(Path.Combine(work, "half.mp3"), $"sine=frequency={ToneHz(0)}:duration=3.9:sample_rate=22050", plainMp3);
     var half = await File.ReadAllBytesAsync(Path.Combine(work, "half.mp3"));
 
     // Healthy, whatever it looks like: many files joined, each cut within a frame, with small tags (counted in the bit rate
@@ -2410,10 +2411,10 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
             var bytes = await File.ReadAllBytesAsync(f);
             await File.WriteAllBytesAsync(f, change(bytes));
             var frames = await SoundFrames.ReadAsync(f, Stream.Null, default);
-            Check($"sound frames: {kind}: its sound's bytes, no more", frames is { LostBytes: 0 } && frames.Bytes <= (bytes.Length + 100) * times && frames.Bytes > (bytes.Length - 700) * times && Math.Abs(frames.Seconds - (4 * times)) < 0.1 * times, $"{bytes.Length} {frames}");
+            Check($"sound frames: {kind}: its sound's bytes, no more", frames is { LostBytes: 0 } && frames.Bytes <= bytes.Length * times && frames.Bytes > (bytes.Length - 700) * times && Math.Abs(frames.Seconds - (4 * times)) < 0.06 * times, $"{bytes.Length} {frames}");
         });
         var length = 4 + (4 * times);
-        Check($"combine: mixed, {kind}: not taken for damaged, and all of it there", healthy.State == "done" && healthy.Made is { BitRate: < 72_000 } && Math.Abs(healthy.Made.DurationSeconds - length) < 0.1 + (0.1 * times), $"{healthy.State} {healthy.Said} {healthy.Made}");
+        Check($"combine: mixed, {kind}: not taken for damaged, and all of it there", healthy.State == "done" && healthy.Made is { BitRate: < 72_000 } && Math.Abs(healthy.Made.DurationSeconds - length) < 0.1 + (0.05 * times), $"{healthy.State} {healthy.Said} {healthy.Made}");
     }
 
     // The same joined files beside one in their own format: an .aac file copied, an mp3 encoded again, both without the raw audio

@@ -18,15 +18,15 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// nor a frame cut short.</param>
 public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
 {
-    // How many frames in a row are sound inside what a tag says is its own: its size is wrong then. A cover's bytes can look
-    // like one or two.
+    // How many more frames must follow one, inside what a tag says is its own, for it to be sound: the tag's size is wrong
+    // then. A cover's bytes can look like a frame or two.
     private const int RunInTag = 4;
 
     // The most looked at from one place: RunInTag of the longest .aac frames (13 bits), one more where their kind changes, and
     // the next one's header.
     private const int Ahead = ((RunInTag + 1) * 8192) + 16;
 
-    private const int Buffered = 2 * Ahead;
+    private const int Buffered = 8 * Ahead;
 
     // Not lost sound, up to this many bytes: what lies beside a tag, or at the file's start or end. It is padding, a tag not
     // known here, or the rest of one whose size was written wrong.
@@ -71,7 +71,10 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
             {
                 var rest = buffer.AsSpan(at, count - at);
                 var frame = Frame(rest);
-                if (Runs(rest, inTag > 0 ? RunInTag : 1))
+                var more = inTag > 0 ? RunInTag : 1;
+
+                // The first of a run, or the last before one of another kind: a file that another was joined to can end so.
+                if (frame.Length > 0 && (Runs(rest, more) || (frame.Length < rest.Length && Runs(rest[frame.Length..], more))))
                 {
                     EndGap(false);
                     inTag = 0;
@@ -86,8 +89,11 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
                 }
                 else if (inTag > 0)
                 {
-                    inTag--;
-                    at++;
+                    // On to where a frame's header can start.
+                    var skip = rest[1..].IndexOf((byte)0xFF) is >= 0 and var ahead ? ahead + 1 : rest.Length;
+                    skip = (int)Math.Min(inTag, skip);
+                    inTag -= skip;
+                    at += skip;
                 }
                 else if (Tag(rest) is > 0 and var tag)
                 {
@@ -125,21 +131,33 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
         }
     }
 
-    // Whether a frame starts here, with others right after it. A header is a few bits, which noise has by chance too: it counts
-    // when as many more of its kind follow, one after the other, the last one's place being a tag's or the file's end too.
-    // Where files of two kinds were joined, the next file's frames count. A last frame that is cut short doesn't.
+    // Whether a frame starts here with as many more of its kind right after it: a header is a few bits, which noise has by
+    // chance too. A tag or the file's end may stand for the last of them. A last frame that is cut short doesn't count.
     private static bool Runs(ReadOnlySpan<byte> rest, int more)
     {
-        var length = Frame(rest).Length;
-        if (length == 0 || length >= rest.Length)
+        for (; more > 0; more--)
         {
-            return length > 0 && length == rest.Length && more == 1;
+            var length = Frame(rest).Length;
+            if (length == 0 || length > rest.Length)
+            {
+                return false;
+            }
+
+            var next = rest[length..];
+            if (next.IsEmpty || Tag(next) > 0)
+            {
+                return more == 1;
+            }
+
+            if (!Alike(rest, next))
+            {
+                return false;
+            }
+
+            rest = next;
         }
 
-        var next = rest[length..];
-        return Tag(next) > 0 ? more == 1
-            : Alike(rest, next) ? more == 1 || Runs(next, more - 1)
-            : Frame(next).Length is > 0 and var other && other < next.Length && Alike(next, next[other..]) && Runs(next, more);
+        return true;
     }
 
     // Whether the second is a frame of the first's kind: its MPEG version, layer and sample rate (and AAC's profile).
