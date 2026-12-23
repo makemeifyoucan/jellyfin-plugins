@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
@@ -43,12 +44,35 @@ public abstract class SourceBase : IBookMetadataSource
     /// Made for each request, so the timeout and cap set on it are its own (`IHttpClientFactory` makes a new one each
     /// time; Jellyfin sets its own on one the same way: `src/Jellyfin.LiveTv/Listings/XmlTvListingsProvider.cs:104-105`).
     /// </remarks>
-    internal static HttpClient Client(IHttpClientFactory http)
+    private static HttpClient Client(IHttpClientFactory http)
     {
         var client = http.CreateClient(NamedClient.Default);
         client.Timeout = RequestTimeout;
         client.MaxResponseContentBufferSize = MaxAnswerBytes;
         return client;
+    }
+
+    /// <summary>
+    /// Sends one lookup or cover request with <see cref="Client"/>, and reads its answer whole; <see cref="DownHosts"/>
+    /// learns whether its host answered. Whether to ask a host that has just timed out is the caller's to say
+    /// (<see cref="DownHosts.ThrowIfDown"/>).
+    /// </summary>
+    internal static async Task<HttpResponseMessage> SendAsync(IHttpClientFactory http, HttpRequestMessage request, CancellationToken ct)
+    {
+        var host = request.RequestUri!.Host; // set by both callers
+        using var client = Client(http);
+        var sentAt = Stopwatch.GetTimestamp();
+        try
+        {
+            var response = await client.SendAsync(request, ct).ConfigureAwait(false);
+            DownHosts.Answered(host);
+            return response;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            DownHosts.AddTimeout(host, sentAt);
+            throw;
+        }
     }
 
     protected SourceBase(IHttpClientFactory http, ILogger logger)
@@ -91,8 +115,8 @@ public abstract class SourceBase : IBookMetadataSource
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
             request.Headers.UserAgent.ParseAdd(UserAgent);
             request.Headers.Accept.ParseAdd("application/json");
-            using var client = Client(_http);
-            using var resp = await client.SendAsync(request, ct).ConfigureAwait(false);
+            DownHosts.ThrowIfDown(request.RequestUri!.Host); // set above
+            using var resp = await SendAsync(_http, request, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 if (!IsAnswer(resp.StatusCode))
@@ -126,7 +150,7 @@ public abstract class SourceBase : IBookMetadataSource
 
     // Whether a refusal says there is no such record, now or later: "not found", or an id the source doesn't take
     // (Audnexus and iTunes answer those 400). Any other (a 403 or 429 for too many requests, a 5xx) may pass.
-    private static bool IsAnswer(HttpStatusCode status) => status is HttpStatusCode.NotFound or HttpStatusCode.Gone or HttpStatusCode.BadRequest;
+    internal static bool IsAnswer(HttpStatusCode status) => status is HttpStatusCode.NotFound or HttpStatusCode.Gone or HttpStatusCode.BadRequest;
 
     protected static string Q(string s) => Uri.EscapeDataString(s);
 }

@@ -14,7 +14,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
 const {
-    BASE, LIVE_DIR, DEVICES, check, finish, sleep, apiAs, adminToken, restarted, MANIFEST, PROBE, probes, installOlderProbe, removeProbe, pageErrors, signIn
+    LIVE_DIR, DEVICES, check, finish, sleep, apiAs, adminToken, restarted, MANIFEST, PROBE, probes, installOlderProbe, removeProbe, pageErrors, openBackups, signIn
 } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-backups');
@@ -78,8 +78,7 @@ function unzip(file) {
 }
 
 async function pageChecks(page, device, there) {
-    await page.goto(BASE + '#/configurationpage?name=ServerControlBackups', { waitUntil: 'networkidle' });
-    await page.waitForSelector('#sciCopies table', { timeout: 15000 });
+    await openBackups(page);
     const result = page.locator('#SciBackupsPage #sciResult');
     if (device === 'phone') {
         const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

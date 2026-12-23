@@ -21,7 +21,7 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// given none, so that the write isn't cut off, the download goes on after its request is cut off too, and can land
 /// over a cover set since. The download still goes through that same client of Jellyfin's, so a cover connects as the
 /// rest of Jellyfin does (over IPv4 alone while "Enable IPv6" is off, as it is by default:
-/// `src/Jellyfin.Networking/Manager/NetworkManager.cs:649`): the sources' client (<see cref="SourceBase.Client"/>),
+/// `src/Jellyfin.Networking/Manager/NetworkManager.cs:649`): the sources' request (<see cref="SourceBase.SendAsync"/>),
 /// with their timeout and cap on an answer.
 /// Once the image is in, the caller has Jellyfin write it on the item as Jellyfin has it then
 /// (<see cref="Library.ItemWrites"/>), with no token, as Jellyfin's own upload does
@@ -62,8 +62,7 @@ public sealed class CoverDownloader
         // (`MediaBrowser.Providers/Manager/ItemImageProvider.cs:599`); a GET holds nothing to free.
         var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
         request.Headers.Accept.ParseAdd("image/*");
-        using var client = SourceBase.Client(_http); // the answer is read whole before SendAsync returns
-        return await client.SendAsync(request, ct).ConfigureAwait(false);
+        return await SourceBase.SendAsync(_http, request, ct).ConfigureAwait(false);
     }
 
     /// <summary>

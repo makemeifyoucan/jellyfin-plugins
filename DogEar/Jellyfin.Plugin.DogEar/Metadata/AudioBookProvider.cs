@@ -27,13 +27,15 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     private readonly BookMetadataService _metadata;
     private readonly BookIndex _index;
     private readonly CoverDownloader _covers;
+    private readonly ScanState _state;
     private readonly ILogger<AudioBookProvider> _logger;
 
-    public AudioBookProvider(BookMetadataService metadata, BookIndex index, CoverDownloader covers, ILogger<AudioBookProvider> logger)
+    public AudioBookProvider(BookMetadataService metadata, BookIndex index, CoverDownloader covers, ScanState state, ILogger<AudioBookProvider> logger)
     {
         _metadata = metadata;
         _index = index;
         _covers = covers;
+        _state = state;
         _logger = logger;
     }
 
@@ -48,7 +50,8 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             return Array.Empty<RemoteSearchResult>();
         }
 
-        var (title, author) = Describe(searchInfo);
+        DownHosts.AskAgain(); // an admin waits for this one
+        var (title, author, _) = Describe(searchInfo);
         var ranked = await _metadata.SearchAsync(title, author, cancellationToken).ConfigureAwait(false);
         return ranked.Take(20).Select(c =>
         {
@@ -81,7 +84,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             return result;
         }
 
-        var (title, author) = Describe(info);
+        var (title, author, key) = Describe(info);
         if (string.IsNullOrWhiteSpace(title))
         {
             return result;
@@ -92,7 +95,18 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         // 188-191 and 902-906). So would a thinner one, such as the search's own copy of the match, erase what it lacks.
         // Limit: a match just picked in Jellyfin's Identify, whose ids are saved before this refresh, keeps the old match's
         // details until the next "replace all metadata" (dogear-identify-outage-old-details).
-        var (c, _) = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
+        var (c, answered) = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
+
+        // Nothing found, or a match whose own record couldn't be asked, with a source that didn't answer: Jellyfin takes the
+        // book as looked up all the same, so BookProcessor asks again (for a match, its record: no better match is looked
+        // for), and takes the mark off, once the item has what was found: this refresh may still fail before Jellyfin saves.
+        // Not thrown, which would have Jellyfin log an error and ask for every unmatched book at each of its scans while a
+        // source is down.
+        if (key is not null && !answered && string.IsNullOrWhiteSpace(c?.Description))
+        {
+            _state.MarkSearchFailed(key);
+        }
+
         if (c is null)
         {
             return result;
@@ -137,7 +151,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             return list;
         }
 
-        var (title, author) = Describe(item.Path, item.Name, null);
+        var (title, author, _) = Describe(item.Path, item.Name, null);
         var ids = item.ProviderIds ?? new Dictionary<string, string>();
 
         // One search serves both the best match and the alternatives.
@@ -179,28 +193,30 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     /// Jellyfin's own image refresh downloads a cover offered above through this: as the plugin's other cover downloads,
     /// as an image, with Jellyfin's client and the sources' timeout (<see cref="CoverDownloader"/>). A timeout reaches
     /// Jellyfin as a TaskCanceledException, which its ItemImageProvider rethrows (`ItemImageProvider.cs:336-338`), as it
-    /// does for every remote image provider's.
+    /// does for every remote image provider's: the refresh then saves nothing, so a host that has just timed out twice is
+    /// asked all the same, and each book waits for one that is down.
     /// </summary>
     public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)
     {
         return _covers.GetImageAsync(url, cancellationToken);
     }
 
-    private (string Title, string? Author) Describe(SongInfo info)
+    private (string Title, string? Author, string? Key) Describe(SongInfo info)
     {
         var tagAuthor = info.AlbumArtists?.FirstOrDefault() ?? info.Artists?.FirstOrDefault();
         return Describe(info.Path, info.Name, tagAuthor);
     }
 
-    private (string Title, string? Author) Describe(string? path, string? name, string? tagAuthor)
+    // The title and author to search by, and the book's key when it is in an audiobook library.
+    private (string Title, string? Author, string? Key) Describe(string? path, string? name, string? tagAuthor)
     {
         if (!string.IsNullOrEmpty(path) && _index.RootOf(path) is { } root)
         {
             var loc = BookPathParser.Parse(root, path);
-            return (loc.Title, loc.Author ?? tagAuthor);
+            return (loc.Title, loc.Author ?? tagAuthor, loc.Key);
         }
 
         BookPathParser.ParseTitle(name ?? string.Empty, null, out var t, out _, out _);
-        return (t, tagAuthor);
+        return (t, tagAuthor, null);
     }
 }

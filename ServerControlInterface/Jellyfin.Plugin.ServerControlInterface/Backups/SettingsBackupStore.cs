@@ -65,6 +65,35 @@ public sealed class SettingsBackupStore
         }
     }
 
+    /// <summary>The copy with this id and everything in it, or null when there is none or it can't be read.</summary>
+    public Copy? Open(string id)
+    {
+        if (Find(id) is not { } entry || Read(entry) is not { } manifest)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var zip = ZipFile.OpenRead(entry.File);
+            var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            foreach (var file in manifest.Files.Where(f => f.Size <= SettingsFiles.MaxSize))
+            {
+                if (Unpack(zip, file) is { } bytes)
+                {
+                    files[file.Path] = bytes;
+                }
+            }
+
+            return new Copy(entry, manifest, files);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            _logger.LogWarning(ex, "Server Control Interface: couldn't read {File}", entry.File);
+            return null;
+        }
+    }
+
     /// <summary>
     /// Writes a copy: the manifest and the files it lists. It can hold passwords and API keys, so only the account Jellyfin
     /// runs as can read it (Windows: whoever can read Jellyfin's data folder). Returns its path.
@@ -93,15 +122,16 @@ public sealed class SettingsBackupStore
     }
 
     public static List<SettingsBackupFile> Describe(IEnumerable<(string Path, byte[] Bytes)> files)
-        => files.Select(f => new SettingsBackupFile { Path = f.Path, Size = f.Bytes.Length, Sha256 = Convert.ToHexString(SHA256.HashData(f.Bytes)) }).ToList();
+        => files.Select(f => new SettingsBackupFile { Path = f.Path, Size = f.Bytes.Length, Sha256 = Checksum(f.Bytes) }).ToList();
 
     public void Delete(Entry entry) => File.Delete(entry.File);
 
     /// <summary>Deletes the automatic copies <see cref="Expired"/> names. One that can't be is tried again after the next copy.</summary>
-    public void Prune()
+    /// <param name="waiting">The copy something waits to be put back from, or null: it is kept.</param>
+    public void Prune(string? waiting)
     {
         AtomicFile.RemoveLeftovers(Folder, Prefix + "*"); // each copy has a name of its own, so no later write finds them
-        foreach (var entry in Expired(List()))
+        foreach (var entry in Expired(List()).Where(e => e.Id != waiting))
         {
             try
             {
@@ -126,6 +156,29 @@ public sealed class SettingsBackupStore
         return automatic.Skip(KeepNewest).Except(monthly).ToList();
     }
 
+    // A file of a copy, or null when it isn't what was copied: damage to it leaves the others.
+    private static byte[]? Unpack(ZipArchive zip, SettingsBackupFile file)
+    {
+        try
+        {
+            if (zip.GetEntry(file.Path) is not { } packed || packed.Length != file.Size)
+            {
+                return null;
+            }
+
+            using var stream = packed.Open();
+            var bytes = new byte[file.Size];
+            stream.ReadExactly(bytes);
+            return Checksum(bytes) == file.Sha256 ? bytes : null;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    internal static string Checksum(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+
     private static void Add(ZipArchive zip, string name, byte[] bytes)
     {
         using var stream = zip.CreateEntry(name).Open();
@@ -144,4 +197,14 @@ public sealed class SettingsBackupStore
 
     /// <summary>A copy on disk, as its name tells it.</summary>
     public sealed record Entry(string Id, string File, int Number, DateTime CreatedUtc, string Kind);
+
+    /// <summary>A copy, opened.</summary>
+    /// <param name="Entry">Which one.</param>
+    /// <param name="Manifest">What it says it holds.</param>
+    /// <param name="Files">What is in it, by path; a file that isn't what was copied is not there.</param>
+    public sealed record Copy(Entry Entry, SettingsBackupManifest Manifest, IReadOnlyDictionary<string, byte[]> Files)
+    {
+        /// <summary>Gets a value indicating whether everything it says it holds is there, undamaged.</summary>
+        public bool IsWhole => Files.Count == Manifest.Files.Count;
+    }
 }
