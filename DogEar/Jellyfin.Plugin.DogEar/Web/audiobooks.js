@@ -1428,7 +1428,7 @@
             return; // no book played on this device (the one shown can be another device's), or its stop was handled
         }
         // A paused book waiting at its skipped end credits (to end at Play or at Next: nextChapter) is over at a Stop
-        // too: nothing of it is left to hear (Will's choice, 19 Dec; it was left unfinished at about 100%). Only once
+        // too: nothing of it is left to hear (chosen 19 Dec; it was left unfinished at about 100%). Only once
         // look has seen it at rest there, paused, on its own file, and a Stop was asked for since (not Jellyfin
         // taking the player for something else, a stream lost, or a start that never came: nobody pressed Stop),
         // with the place still there (a move back within the file since: seekInFile, onSeeked), and no play or move
@@ -2522,7 +2522,7 @@
     }
 
     // A seek or a chapter that starts the book again (seekBook, goChapter). A paused book stays paused, in the file or
-    // into another (Will's rule, 14 Dec): the Pause kept for a start on its way, or the book's own, holds for this one,
+    // into another (the rule of 14 Dec): the Pause kept for a start on its way, or the book's own, holds for this one,
     // its stream paused as it comes (holdPause, pauseAsTapped), unless Play is pressed meanwhile. A stopped book's move
     // plays (state.playing is false). None is made while another book's start is on its way (otherStart): Next, Previous,
     // a chapter, a skip or a seek out of the file playing is dropped, from DogEar's controls, Jellyfin's or the device
@@ -3197,10 +3197,10 @@
     // A paused book's Next and Previous are DogEar's chapter moves in any book, so they keep the Pause across files
     // (startMove). They go where the same press goes while the book plays (jellyfin-web's, to the queue's entry beside
     // the file): Previous to the start of the chapter before (past skipped opening credits, as checkCreditsAndUpNext
-    // takes the book on from them while it plays), not DogEar's restart of the chapter (prevTarget; Will's
-    // choice, 15 Dec). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end.
+    // takes the book on from them while it plays), not DogEar's restart of the chapter (prevTarget;
+    // chosen 15 Dec). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end.
     // Nor Previous at its first chapter: Jellyfin's own, as while the book plays, goes back to an entry queued before
-    // the book (a song), or with none does nothing (`playbackmanager.js:3241` at 12.4; Will's choice, 15 Dec: not the
+    // the book (a song), or with none does nothing (`playbackmanager.js:3241` at 12.4; chosen 15 Dec: not the
     // chapter's start, a place lost to a press on a locked phone), here and on the device controlled from here. While a
     // start of the book is on its way, a press at either edge is dropped (null): jellyfin-web's own would be a move of
     // its own to player.js (watchMoves), which lets the start's Pause go; others move on from where the start goes once

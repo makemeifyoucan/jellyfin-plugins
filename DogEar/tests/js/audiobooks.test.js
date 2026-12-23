@@ -6857,7 +6857,7 @@ run(async () => {
     }
     for (const [where, chapter] of [['the file playing', 0], ['another file', 1]]) {
         // DogEar's Pause while the start is on its way, then a newer start before it has played (a chapter): the Pause
-        // holds for the newer one too, in the file playing or another (R2's fix 3, Will's rule: a paused book stays
+        // holds for the newer one too, in the file playing or another (R2's fix 3, its rule: a paused book stays
         // paused across files; it played before)
         const { w, doc, calls, hub } = await setup('#/home', { __play: slowPlay });
         await addAudio(w, multiFiles[0].ItemId, 60);
@@ -10980,7 +10980,7 @@ run(async () => {
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 
-    // ---------------- fix 3: a paused book stays paused across files (Will's rule, 14 Dec; dogear-device-pause-during-
+    // ---------------- fix 3: a paused book stays paused across files (rule of 14 Dec; dogear-device-pause-during-
     // start-failed). Book 2 (one file per chapter) simply paused, no start on its way, then a move into another file:
     // DogEar's own, or Jellyfin's Next and Previous (a headset's, the lock screen's), which are DogEar's chapter moves
     // while the book is paused. It stays paused at the new place, and Play plays from there. The player takes a second
@@ -11897,7 +11897,7 @@ run(async () => {
     }
 
     {
-        // Will's rule (14 Dec): a place picked on a stopped book lapses as the page is hidden (the phone locked, the tab
+        // The rule (14 Dec): a place picked on a stopped book lapses as the page is hidden (the phone locked, the tab
         // left): Play then resumes at the place the server keeps, and the player shows where the book stopped again.
         const t = await stoppedBook();
         const stopped = sliderAt(t);
@@ -12058,7 +12058,7 @@ run(async () => {
     }
     {
         // ...and with nothing queued before it, nothing, as while it plays (`playbackmanager.js:3241` at 12.4: no entry
-        // before), Will's choice of 15 Dec (the whole-plugin review after R2, round 3, found it started the chapter
+        // before), as chosen on 15 Dec (the whole-plugin review after R2, round 3, found it started the chapter
         // again: the place lost to a press on a locked phone). Paused and playing alike.
         for (const paused of [true, false]) {
             const t = await setup('#/home', { __play: placedPlay, __pm: { delay: 1000 } });
@@ -12154,7 +12154,7 @@ run(async () => {
     {
         // A stopped book's pick, then Play, the page hidden while the server's answer is on its way, and the server
         // refusing it: once the page shows again, Play resumes at the server's place (found: at the pick, which the
-        // hide should have let go, Will's rule; the start on its way had kept it).
+        // hide should have let go, by that rule; the start on its way had kept it).
         let asks = 0;
         const t = await stoppedBook({ __play: plan => (++asks === 1 ? wait(2000).then(REFUSED) : plan) });
         const stopped = sliderAt(t);
@@ -12175,7 +12175,7 @@ run(async () => {
         t.w.close();
     }
 
-    // ---------------- a paused book's Previous at its first chapter, as while it plays (Will's choice, 15 Dec): its review
+    // ---------------- a paused book's Previous at its first chapter, as while it plays (chosen 15 Dec): its review
     {
         // On the device that controls another (Cast): book 2 (one file per chapter) 2 min into Part 1 there, paused or
         // playing; Jellyfin's Previous sends no chapter there (found: paused, chapter 0 was sent, the place lost).
@@ -12225,7 +12225,7 @@ run(async () => {
 
     {
         // Book 2 (one file per chapter, all three queued) 3 min into Part 2, paused or playing: Jellyfin's Previous
-        // goes to Part 1's start, as jellyfin-web's own does while it plays, the Pause kept (Will's choice, 15 Dec;
+        // goes to Part 1's start, as jellyfin-web's own does while it plays, the Pause kept (chosen 15 Dec;
         // found: paused, Part 2 started again, DogEar's Previous).
         for (const paused of [true, false]) {
             const t = await setup('#/home', { __play: placedPlay, __pm: { delay: 1000 } });
@@ -12392,7 +12392,7 @@ run(async () => {
     }
 
     // ---------------- a paused book moved into its skipped end credits stays paused, and ends at Play
-    // (dogear-paused-move-into-credits-plays-next; Will's rule of 14 Dec: a paused book stays paused). The credits book,
+    // (dogear-paused-move-into-credits-plays-next; the rule of 14 Dec: a paused book stays paused). The credits book,
     // its end credits a file of their own (Part 1, Part 2, End Credits) or inside its one file, paused in its last
     // chapter before them; Next (DogEar's or Jellyfin's) or a skip into the credits (found: the book was marked finished
     // at once and the next book of the series started, playing).
@@ -12879,7 +12879,7 @@ run(async () => {
     }
 
     // ---------------- a paused book waiting at its skipped end credits, then a Stop: the book is finished
-    // (dogear-stop-at-skipped-credits-unfinished; Will's choice of 19 Dec, "Yes, Stop there finishes it"). Nothing of
+    // (dogear-stop-at-skipped-credits-unfinished; chosen 19 Dec: "Yes, Stop there finishes it"). Nothing of
     // it is left to hear, and Play or Next from there finish it too; no next book starts at a Stop (found: the stop
     // reported at the credits' start, the book left unfinished in Continue Listening at about 100%).
     for (const [what, split, seconds, stop] of [
@@ -13211,7 +13211,7 @@ run(async () => {
         t.w.close();
     }
 
-    // ---------------- one more review round (high) over the playback lane's work, on Will's choice
+    // ---------------- one more review round (high) over the playback lane's work
     {
         // Paused, moved to the skipped end credits by Jellyfin's own Next (the lock screen, a headset, the now-playing
         // bar: playbackManager.nextTrack, which DogEar takes as a chapter move), then Stop 5 s on: finished (found: left
