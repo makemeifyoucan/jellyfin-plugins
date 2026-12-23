@@ -53,7 +53,7 @@ const { eventsOf } = require('./fake-jellyfin');
 // ---- the media helper (H), on its element paths
 
 // The functions a player calls, bound to its page's deps and Events.
-function mediaHelper(deps, Events) {
+function mediaHelper(window, deps, Events, Hls) {
     const h = {};
     h.getSavedVolume = () => deps.appSettings.get('volume') || 1; // H 6-8
     h.saveVolume = value => { // H 10-14
@@ -94,7 +94,7 @@ function mediaHelper(deps, Events) {
         events.forEach(name => element.addEventListener(name, onMediaChange));
     };
     // H 170-186, without Windows' local files
-    h.applySrc = (window, elem, src) => {
+    h.applySrc = (elem, src) => {
         elem.src = src;
         return window.Promise.resolve();
     };
@@ -105,7 +105,7 @@ function mediaHelper(deps, Events) {
     };
     // H 194-219: a refusal named NotAllowedError or AbortError is swallowed; the error handler is bound once play()
     // has settled either way
-    h.playWithPromise = (window, elem, onErrorFn) => {
+    h.playWithPromise = (elem, onErrorFn) => {
         try {
             return elem.play()
                 .catch(e => {
@@ -142,7 +142,7 @@ function mediaHelper(deps, Events) {
     };
     // requireHlsPlayer (A 53-61, V 122-130), then new Hls, loadSource and attachMedia (A 179-196, V 554-585): the player
     // has its source as soon as hls.js has it (setSrc). The promise settles as bindEventsToHlsPlayer has it (H 262-339).
-    h.playWithHls = (window, instance, Hls, elem, url, config, onErrorFn, setSrc) => new window.Promise((resolve, reject) => {
+    h.playWithHls = (instance, elem, url, config, onErrorFn, setSrc) => new window.Promise((resolve, reject) => {
         window.setTimeout(() => {
             window.Hls = Hls;
             // the CORS credentials setting, a turn later
@@ -150,13 +150,13 @@ function mediaHelper(deps, Events) {
                 const hls = new Hls(config);
                 hls.loadSource(url);
                 hls.attachMedia(elem);
-                bindHls(window, instance, Hls, hls, elem, onErrorFn, resolve, reject);
+                bindHls(instance, hls, elem, onErrorFn, resolve, reject);
                 instance._hlsPlayer = hls;
                 setSrc();
             });
         }, 0);
     });
-    function bindHls(window, instance, Hls, hls, elem, onErrorFn, resolve, reject) { // H 262-339
+    function bindHls(instance, hls, elem, onErrorFn, resolve, reject) { // H 262-339
         // The first error is the play's rejection, the next ones are the player's 'error'. As in 12.4 that holds once the
         // play has begun too, where the first is lost: a promise that has resolved is rejected.
         const failed = (type, given) => {
@@ -168,7 +168,7 @@ function mediaHelper(deps, Events) {
             }
         };
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            h.playWithPromise(window, elem, onErrorFn).then(resolve, () => {
+            h.playWithPromise(elem, onErrorFn).then(resolve, () => {
                 if (reject) {
                     reject();
                     reject = null;
@@ -188,7 +188,7 @@ function mediaHelper(deps, Events) {
             } else if (network) {
                 hls.startLoad();
             } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-                h.recoverHls(window, instance, reject);
+                h.recoverHls(instance, reject);
                 reject = null;
             } else {
                 hls.destroy();
@@ -199,7 +199,7 @@ function mediaHelper(deps, Events) {
     // handleHlsJsMediaError (H 73-110): a recovery, then one with the audio codec swapped, each at most every 3 s (the
     // times are a page's in 12.4, a player's here), then the error.
     let recovered = null, swapped = null;
-    h.recoverHls = (window, instance, reject) => {
+    h.recoverHls = (instance, reject) => {
         const hls = instance._hlsPlayer;
         if (!hls) {
             return;
@@ -216,6 +216,15 @@ function mediaHelper(deps, Events) {
             reject();
         } else {
             h.onErrorInternal(instance, 'FATAL_HLS_ERROR');
+        }
+    };
+    // what a player does with its element's 'error'
+    h.elementError = (instance, elem) => {
+        const code = elem.error ? (elem.error.code || 0) : 0;
+        if (code === 3 && instance._hlsPlayer) {
+            h.recoverHls(instance);
+        } else if (ERROR_TYPES[code]) {
+            h.onErrorInternal(instance, ERROR_TYPES[code]);
         }
     };
     h.getBufferedRanges = (instance, elem) => { // H 362-394
@@ -241,26 +250,19 @@ function mediaHelper(deps, Events) {
 // The element error codes a player handles (A 367-403, V 1193-1233): MEDIA_ERR_ABORTED and an unknown code are
 // dropped; a decoding error with hls.js is its to recover from.
 const ERROR_TYPES = { 2: 'NETWORK_ERROR', 3: 'MEDIA_DECODE_ERROR', 4: 'MEDIA_NOT_SUPPORTED' };
-function elementError(window, h, instance, elem) {
-    const code = elem.error ? (elem.error.code || 0) : 0;
-    if (code === 3 && instance._hlsPlayer) {
-        h.recoverHls(window, instance);
-    } else if (ERROR_TYPES[code]) {
-        h.onErrorInternal(instance, ERROR_TYPES[code]);
-    }
-}
 
 // ---- the audio player (A)
 
 function makeHtmlAudioPlayer(window, deps, options) {
+    options = options || {};
     const document = window.document;
     const Events = eventsOf(window);
-    const h = mediaHelper(deps, Events);
-    const tv = !!(options && options.tv);
+    const h = mediaHelper(window, deps, Events, options.hls);
+    const tv = !!options.tv;
     // userSettings.selectAudioNormalization() (userSettings.js 218-224): 'TrackGain' by default, 'AlbumGain' or 'Off'
-    const normalization = (options && options.normalization) || 'TrackGain';
-    const Hls = options && options.hls;
-    const head = (options && options.head) || (() => new window.Promise(resolve => window.setTimeout(() => resolve('audio/mpeg'), 0)));
+    const normalization = options.normalization || 'TrackGain';
+    const Hls = options.hls;
+    const head = options.head || (() => new window.Promise(resolve => window.setTimeout(() => resolve('audio/mpeg'), 0)));
     let fadeTimeout = null, supportedFeatures = null;
 
     // A 17-37: the volume down by 0.15 at once, and again every 100 ms until it is 0
@@ -339,12 +341,12 @@ function makeHtmlAudioPlayer(window, deps, options) {
             elem.crossOrigin = crossOrigin;
         }
         // where hls.js isn't used (A 63-66) the plain path runs a turn later (A 176, A 198)
-        return playsHls(val).then(() => h.playWithHls(window, self, Hls, elem, val, {}, onError, () => { self._currentSrc = val; }), () => {
+        return playsHls(val).then(() => h.playWithHls(self, elem, val, {}, onError, () => { self._currentSrc = val; }), () => {
             elem.autoplay = true;
             // A 201: the CORS credentials setting is off, read a turn later (webSettings.js getIncludeCorsCredentials)
-            return window.Promise.resolve(false).then(() => h.applySrc(window, elem, val)).then(() => {
+            return window.Promise.resolve(false).then(() => h.applySrc(elem, val)).then(() => {
                 self._currentSrc = val;
-                return h.playWithPromise(window, elem, onError);
+                return h.playWithPromise(elem, onError);
             });
         });
     }
@@ -486,7 +488,7 @@ function makeHtmlAudioPlayer(window, deps, options) {
         Events.trigger(self, 'waiting');
     }
     function onError() {
-        elementError(window, h, self, this);
+        h.elementError(self, this);
     }
 
     // The small methods, A 406-420 and A 426-565
@@ -582,13 +584,14 @@ function makeHtmlAudioPlayer(window, deps, options) {
 // V's browser tests answer no (no Safari, no webOS, no CSS animation, no fullscreen API): a fullscreen play adds
 // videoPlayerContainer-onTop and hide-scroll and nothing else.
 function makeHtmlVideoPlayer(window, deps, options) {
+    options = options || {};
     const document = window.document;
     const Events = eventsOf(window);
-    const h = mediaHelper(deps, Events);
+    const h = mediaHelper(window, deps, Events, options.hls);
     // V 323, V 335 and the other private fields: variables here, never on the player
     let mediaElement = null, videoDialog = null, currentSrc = null, started = false, currentTime = null;
     let supportedFeatures = null;
-    const Hls = options && options.hls;
+    const Hls = options.hls;
 
     // own: the fields and the handlers (V 241-255, V 1012-1233); every method, play, stop and destroy too, on proto
     const proto = {};
@@ -626,16 +629,16 @@ function makeHtmlVideoPlayer(window, deps, options) {
         }
         // isHls (utils/mediaSource.ts)
         if (Hls && [playOptions.mediaSource.TranscodingSubProtocol, playOptions.mediaSource.Container].some(v => (v || '').toUpperCase() === 'HLS')) {
-            return h.playWithHls(window, self, Hls, elem, val, { startPosition: seconds }, onError, () => { currentSrc = val; });
+            return h.playWithHls(self, elem, val, { startPosition: seconds }, onError, () => { currentSrc = val; });
         }
         if (playOptions.playMethod !== 'Transcode' && (playOptions.mediaSource.Container || '').toUpperCase() === 'FLV') {
             return window.Promise.reject(new Error('flv.js is not modelled (V 649-650)'));
         }
         elem.autoplay = true;
         // V 654: the CORS credentials setting is off, read a turn later (webSettings.js getIncludeCorsCredentials)
-        return window.Promise.resolve(false).then(() => h.applySrc(window, elem, val)).then(() => {
+        return window.Promise.resolve(false).then(() => h.applySrc(elem, val)).then(() => {
             currentSrc = val;
-            return h.playWithPromise(window, elem, onError);
+            return h.playWithPromise(elem, onError);
         });
     }
 
@@ -754,7 +757,7 @@ function makeHtmlVideoPlayer(window, deps, options) {
         Events.trigger(self, 'waiting');
     }
     function onError(e) {
-        elementError(window, h, self, e.target);
+        h.elementError(self, e.target);
     }
 
     Object.assign(self, { onEnded, onTimeUpdate, onVolumeChange, onPlaying, onPlay, onPause, onWaiting, onError });

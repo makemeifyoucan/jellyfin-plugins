@@ -10,13 +10,14 @@
  *     trackHasSecondarySubtitleSupport, getMaxStreamingBitrate, setMaxStreamingBitrate,
  *     enableAutomaticBitrateDetection, playSessionId and playbackStartTime. It returns detectBitrate, which
  *     playInternal asks before a play. manager gives what they share with the rest of the manager: cur (the current
- *     player), getCurrentTicks, changeStream, later (a server round trip) and Promise.
+ *     player), getCurrentTicks, changeStream, later (a server round trip), playerData, held and ofPlayer (a player's
+ *     data), failedChange, takesAll (a profile's list), settings and Promise.
  *
  * A player's tracks and quality are its data, which getPlayerData (2163-2179) keeps on the player itself:
  * audioStreamIndex, subtitleStreamIndex, secondarySubtitleStreamIndex, maxStreamingBitrate.
  *
- * The device's settings (appSettings.js 56-89) are options.appSettings (makeDeps' appSettings: get and set), or this
- * manager's own: 'enableautobitratebitrate-<type>-<in network>' and 'maxbitrate-<type>-<in network>'. The page is on
+ * The device's settings (appSettings.js 56-89) are options.appSettings (makeDeps' appSettings: get and set; by
+ * default this manager's own): 'enableautobitratebitrate-<type>-<in network>' and 'maxbitrate-<type>-<in network>'. The page is on
  * the server's network unless options.inNetwork is false, and a test of the connection answers options.bandwidth, or
  * 140 Mbps, which 12.4 takes for a local network at least (utils/bitrateTest.ts). The endpoint's answer is one
  * jellyfin-web has already (a promise resolved at once).
@@ -36,21 +37,8 @@ const sortTracks = (a, b) => [a.IsExternal - b.IsExternal, b.IsForced - a.IsForc
 const deliveryMethod = stream => stream.DeliveryMethod || (stream.IsExternal ? 'External' : 'Embed');
 
 function addStreamMethods(pm, manager, options) {
-    const { cur, getCurrentTicks, changeStream, later, Promise } = manager;
+    const { cur, getCurrentTicks, changeStream, later, playerData, held, ofPlayer, failedChange, takesAll, settings, Promise } = manager;
     const inNetwork = options.inNetwork !== false;
-    const own = new Map();
-    const settings = options.appSettings || { get: k => (own.has(k) ? own.get(k) : null), set: (k, v) => { own.set(k, String(v)); } };
-
-    // getPlayerData (2163-2179): the player itself; it throws for none, or for one with no name
-    function dataOf(p) {
-        if (!p) {
-            throw new Error('player cannot be null');
-        }
-        if (!p.name) {
-            throw new Error('player name cannot be null');
-        }
-        return p;
-    }
 
     // ---- the tracks (4166-4196, 877-922)
     const tracks = (name, type) => function (p = cur()) {
@@ -70,20 +58,19 @@ function addStreamMethods(pm, manager, options) {
             && deliveryMethod(track) === 'External';
     };
     function currentSubtitle(p, secondary) { // getCurrentSubtitleStream, 904-916
-        const index = secondary ? dataOf(p).secondarySubtitleStreamIndex : dataOf(p).subtitleStreamIndex;
+        const index = secondary ? playerData(p).secondarySubtitleStreamIndex : playerData(p).subtitleStreamIndex;
         return index == null || index === -1 ? null : pm.getSubtitleStream(p, index);
     }
 
     // ---- the audio track (1301-1370)
-    pm.getAudioStreamIndex = p => dataOf(p || cur()).audioStreamIndex;
-    // isAudioStreamSupported (1310-1339): by the profile's DirectPlayProfiles for a video. includesAny (utils/container.ts)
-    // without its negated lists ('-...'): no list means any.
+    pm.getAudioStreamIndex = p => playerData(p || cur()).audioStreamIndex;
+    // isAudioStreamSupported (1310-1339): by the profile's DirectPlayProfiles for a video. (12.4's includesAny also
+    // reads negated lists, '-...', left out.)
     function audioSupported(source, index, profile) {
         const stream = source.MediaStreams.find(s => s.Type === 'Audio' && s.Index === index);
         const codec = ((stream && stream.Codec) || '').toLowerCase();
-        const takes = (list, value) => !list || value.split(',').some(v => list.toLowerCase().split(',').includes(v));
         return !!codec && (profile.DirectPlayProfiles || []).some(d => d.Type === 'Video'
-            && takes(d.Container, source.Container.toLowerCase()) && takes(d.AudioCodec, codec));
+            && takesAll(d.Container, source.Container) && takesAll(d.AudioCodec, codec));
     }
     pm.setAudioStreamIndex = function (index, p) { // 1341-1364
         p = p || cur();
@@ -104,8 +91,8 @@ function addStreamMethods(pm, manager, options) {
     };
 
     // ---- the subtitles (1485-1623)
-    pm.getSubtitleStreamIndex = p => dataOf(p || cur()).subtitleStreamIndex;
-    pm.getSecondarySubtitleStreamIndex = p => dataOf(p || cur()).secondarySubtitleStreamIndex;
+    pm.getSubtitleStreamIndex = p => playerData(p || cur()).subtitleStreamIndex;
+    pm.getSecondarySubtitleStreamIndex = p => playerData(p || cur()).secondarySubtitleStreamIndex;
     pm.setSubtitleStreamIndex = function (index, p) { // 1526-1583
         p = p || cur();
         const old = currentSubtitle(p), next = pm.getSubtitleStream(p, index);
@@ -164,13 +151,13 @@ function addStreamMethods(pm, manager, options) {
         }
     };
     const measured = () => options.bandwidth || LAN_BITRATE;
-    const typeOf = p => (dataOf(p).streamInfo ? p.streamInfo.mediaType : null);
+    const typeOf = p => held(playerData(p), 'mediaType');
     pm.getMaxStreamingBitrate = function (p) { // 1375-1392
         p = p || cur();
         if (p && p.getMaxStreamingBitrate) {
             return p.getMaxStreamingBitrate();
         }
-        return dataOf(p).maxStreamingBitrate || savedMax(typeOf(p));
+        return playerData(p).maxStreamingBitrate || savedMax(typeOf(p));
     };
     pm.enableAutomaticBitrateDetection = function (p) { // 1394-1408
         p = p || cur();
@@ -191,18 +178,13 @@ function addStreamMethods(pm, manager, options) {
                 saveMax(type, bitrate);
                 changeStream(p, getCurrentTicks(p), { MaxStreamingBitrate: bitrate });
             });
-        }).catch(e => pm.failedChanges.push({ error: String((e && e.message) || e) }));
+        }).catch(failedChange);
         return undefined;
     };
 
     // ---- the rest of a player's data that its state reports
-    pm.playSessionId = function (p) { // 773-784
-        if (p && p.playSessionId) {
-            return p.playSessionId();
-        }
-        return dataOf(p).streamInfo ? p.streamInfo.playSessionId : null;
-    };
-    pm.playbackStartTime = (p = cur()) => (dataOf(p).streamInfo ? p.streamInfo.playbackStartTimeTicks : null); // 3819-3826
+    pm.playSessionId = ofPlayer('playSessionId', 'playSessionId'); // 773-784
+    pm.playbackStartTime = (p = cur()) => held(playerData(p), 'playbackStartTimeTicks'); // 3819-3826
 
     // detectBitrate (2606-2633), for playInternal: the connection's, saved, for a video or an audio item where the
     // quality is automatic; else the quality saved.
