@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Security.Claims;
@@ -148,12 +149,13 @@ public sealed class LateStopFilter : IAsyncActionFilter
     {
         var key = string.Join('\n', request.UserId, request.DeviceId, request.Client);
         var mine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Places are taken in the order the requests arrive: each once the one before it has its place. A Stop's
-        // lookup can wait for the lock Jellyfin holds while it ends a transcode (TranscodeManager.cs 224 to 234,
-        // Jellyfin 12.4), and no Start, which looks nothing up, may take a place ahead of that Stop meanwhile.
+        // Places are taken in the order the requests arrive: each once the one before it has its place, or at the
+        // limit. A Stop's lookup can wait for the lock Jellyfin holds while it ends a transcode (TranscodeManager.cs
+        // 224 to 234, Jellyfin 12.4), and no Start, which looks nothing up, may take a place ahead of it meanwhile.
         var placed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var (turns, arrivedBefore) = Arrive(key, placed.Task);
-        await arrivedBefore.ConfigureAwait(false);
+        var arrived = Stopwatch.GetTimestamp();
+        await WaitAsync(arrivedBefore, arrived).ConfigureAwait(false);
         var transcoded = IsTranscodedStop(request);
         var (before, place) = TakePlace(turns, mine.Task, transcoded);
         placed.SetResult();
@@ -172,17 +174,9 @@ public sealed class LateStopFilter : IAsyncActionFilter
                 }
             }
 
-            if (before is { IsCompleted: false })
+            if (before is not null)
             {
-                try
-                {
-                    // No token: a request whose app hung up is still handled, in its turn, as Jellyfin would handle it.
-                    await before.WaitAsync(_waitLimit).ConfigureAwait(false);
-                }
-                catch (TimeoutException)
-                {
-                    // Past the limit, it goes on without waiting any longer.
-                }
+                await WaitAsync(before, arrived).ConfigureAwait(false);
             }
 
             if (!request.IsStop)
@@ -230,6 +224,24 @@ public sealed class LateStopFilter : IAsyncActionFilter
         {
             _logger.LogError(ex, "Web Client Fixes: could not look for a Stop's transcode");
             return true;
+        }
+    }
+
+    // Waits for it, until the request has waited the limit in all since it arrived: past that, it goes on. No token:
+    // a request whose app hung up is still handled, in its turn, as Jellyfin would handle it.
+    private async Task WaitAsync(Task task, long arrived)
+    {
+        var left = _waitLimit - Stopwatch.GetElapsedTime(arrived);
+        if (!task.IsCompleted && left > TimeSpan.Zero)
+        {
+            try
+            {
+                await task.WaitAsync(left).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // Past the limit.
+            }
         }
     }
 

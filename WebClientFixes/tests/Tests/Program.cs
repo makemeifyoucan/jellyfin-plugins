@@ -2053,6 +2053,24 @@ using (var lsHttp = new HttpClient())
         Check("late-stop: a Start that arrives while a direct Stop still looks its transcode up doesn't wait for that Stop to be handled", lsNotYet && lsDirectLog == "start:b" && lsDirectMs < 400, $"{lsNotYet} {lsDirectLog} after {lsDirectMs} ms");
     }
 
+    // A lookup that doesn't come back: the Start behind that Stop goes on at the limit (600 ms here), as it does
+    // behind a Stop that Jellyfin doesn't finish handling.
+    lsWorld.Clear();
+    using (var lsLookup = new ManualResetEventSlim(false))
+    {
+        lsWorld.LookupHeld = lsLookup;
+        var lsStuckLooking = LsSend("stop", "direct");
+        await Task.Delay(100);
+        var lsStuckClock = System.Diagnostics.Stopwatch.StartNew();
+        await await LsSend("start", "b");
+        var lsStuckMs = lsStuckClock.ElapsedMilliseconds;
+        var lsStuckLog = LsHandled();
+        lsWorld.LookupHeld = null;
+        lsLookup.Set();
+        await await lsStuckLooking;
+        Check("late-stop: a Start goes on at the limit when the Stop before it still looks its transcode up", lsStuckLog == "start:b" && lsStuckMs is >= 400 and < 1500, $"{lsStuckLog} after {lsStuckMs} ms");
+    }
+
     // The limit (600 ms here): a Start goes on when the Stop before it doesn't end.
     lsWorld.Clear();
     lsWorld.Transcode("a");
