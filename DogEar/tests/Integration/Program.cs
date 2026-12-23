@@ -1938,6 +1938,23 @@ var noBatchHttp = new RouteHandler(new Dictionary<string, string>
 ResponseCache.Clear();
 var unlisted = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(noBatchHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
 Check("series: the books' lookup failing gives no listing, not books taken for released", unlisted.Count == 0, string.Join(",", unlisted.Select(e => e.Title)));
+// The region changed in the settings between two of its requests: the listing is one region's, not two's.
+var regionHosts = new List<string>();
+var regionHttp = new AnswerHandler(u =>
+{
+    regionHosts.Add(u.Host);
+    Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "uk";
+    return (System.Net.HttpStatusCode.OK, u.AbsolutePath.EndsWith("B0BOXBOOK1", StringComparison.Ordinal)
+        ? """{"product":{"asin":"B0BOXBOOK1","series":[{"asin":"B0BOXSERIE","sequence":"1","title":"Boxed"}]}}"""
+        : u.AbsolutePath.EndsWith("B0BOXSERIE", StringComparison.Ordinal)
+        ? """{"product":{"relationships":[{"asin":"B0BOXBOOK1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"2"}]}}"""
+        : """{"products":[{"asin":"B0BOXBOOK1","title":"Boxed One","release_date":"2018-01-01"}]}""");
+});
+ResponseCache.Clear();
+await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(regionHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "us";
+ResponseCache.Clear();
+Check("series: the region changed between two requests: one region's listing", regionHosts.Count == 3 && regionHosts.All(h => h == "api.audible.com"), string.Join(",", regionHosts));
 index.GetBooks().First(b => b.Title == "The Final Empire").Representative.SetProviderId("Audible", "B002V0QCYU");
 var missingLookup = new SeriesLookup(seriesSrc, svc, NullLogger<SeriesLookup>.Instance);
 var seriesBook = index.GetBooks().FirstOrDefault(b => b.Representative.GetProviderId("Audible") == "B002V0QCYU");

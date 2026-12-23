@@ -1787,13 +1787,20 @@
 
     // creditsEnd's wait for a start's answer or put-back (back: a promise of whether what was queued is in the queue
     // again): false at a Stop, which can leave that promise unsettled for good (hub.stopAsked), or at `until`. The first
-    // of the three settles it; the others then change nothing. A locked phone's book ends at its credits too: the one
+    // of the three settles it; the others then change nothing. A locked phone's book ends at its credits too: the
     // timer isn't put off on a hidden page.
     var creditsWaits = []; // the waits a Stop ends
     function queueBackOrStop(back, until) {
         return new Promise(function (resolve) {
             creditsWaits.push(resolve);
-            setTimeout(resolve, until - Date.now(), false);
+            (function wait() { // again should the clock have been set back: creditsEnd goes by the time too (planPending)
+                var left = until - Date.now();
+                if (left > 0) {
+                    setTimeout(wait, left);
+                } else {
+                    resolve(false);
+                }
+            })();
             back.then(resolve);
         });
     }

@@ -11162,6 +11162,18 @@ run(async () => {
         check('...the answer never coming: nothing for 15 s, then the book finished (once) and the song, no next book', early && songOnly(t), Object.assign({ early }, queueNow(t)));
         t.w.close();
     }
+    {
+        // ...and the device's clock set back a little meanwhile (a phone correcting its time): the wait goes on by as
+        // much, and the book still ends.
+        const t = await creditsBeforeAnswer('never', { before: t => {
+            const real = t.w.Date.now;
+            setTimeout(() => { t.w.Date.now = () => real() - 500; }, 5000);
+        } });
+        await waitFor(() => songPlays(t) || nextStarted(t.calls) > 0, 25000);
+        await wait(300);
+        check('...the clock set back half a second meanwhile: the book finished (once) and the song all the same', songOnly(t), queueNow(t));
+        t.w.close();
+    }
 
     // ---------------- fix 2: a credits chapter picked while a start is on its way, then a skip within it
     // (dogear-credits-pick-then-skip). The credits book at 15:00, the server's answers 1.5 s on: a bookmark at 20:00
