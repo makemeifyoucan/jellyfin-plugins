@@ -6410,20 +6410,29 @@
         }
     }
 
-    // A <video> out of the page, of a load a stop ended: paused first, so that nothing failing after is heard. Then its
-    // hls.js, if that load made one: it is the player's by then (htmlVideoPlayer/plugin.js v12.4 567-582), goes on
-    // feeding the element, and nobody else ends it once the player has begun another play; its destroy can throw
-    // (jellyfin-web guards the call, htmlMediaHelper.js v12.4 234-245). Last, the element emptied, as the player's
-    // destroy empties one it still has.
+    // A <video> out of the page, of a load a stop ended. Three steps, each whatever the others do:
+    // 1. Never heard again: paused, muted, its autoplay off.
+    // 2. Its hls.js, if that load made one and it is still the player's (htmlVideoPlayer/plugin.js v12.4 567-582):
+    //    destroyed, which also takes its source off the element. Nobody else ends it once the player has begun another
+    //    play. Its destroy can throw (jellyfin-web guards the call, htmlMediaHelper.js v12.4 234-245).
+    // 3. A source still on it: emptied when it is a file's (as the player's destroy empties an element it still has),
+    //    which ends its download. A blob: one is an hls.js's that is the player's no more (the next item's play made
+    //    its own since) and can't be found: left as it is, since emptying the element under a running hls.js makes
+    //    errors that Jellyfin answers on the player's current one (handleHlsJsMediaError, htmlMediaHelper.js v12.4
+    //    79-95).
     function silence(video, player) {
         video.pause();
+        video.muted = true;
+        video.autoplay = false;
         var hls = player._hlsPlayer;
         if (hls && hls.media === video) {
             player._hlsPlayer = null;
             attempt('a player\'s play', hls.destroy.bind(hls), []);
         }
-        video.removeAttribute('src');
-        video.load();
+        if (String(video.currentSrc || '').indexOf('blob:') !== 0) {
+            video.removeAttribute('src');
+            video.load();
+        }
     }
 
     // The play of one of Jellyfin's own players (onPlay): an item's first stream ends what a stop left; a reload after a

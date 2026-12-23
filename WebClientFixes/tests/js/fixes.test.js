@@ -8761,6 +8761,24 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('stream-stop: ...its destroy throwing: listed, the element silenced all the same', !fine.w.__webClientFixes.failed.length && throwing.w.__webClientFixes.failed.length === 1 && throwing.left() === 0, `${fine.w.__webClientFixes.failed} | ${throwing.w.__webClientFixes.failed}`);
     });
     test('stream-stop', async check => {
+        // The ended load's hls.js no longer the player's (the next item's play made its own since, plugin.js v12.4 582):
+        // it can't be found, so the element it feeds (its source a blob: address) is paused and muted but not emptied
+        // under it (its errors would go to the next item's hls.js: handleHlsJsMediaError, htmlMediaHelper.js v12.4
+        // 79-95), and the next item's hls.js is left alone. Made by hand, as above.
+        const t = await streamStops(['stream-stop'], { early: true });
+        await t.change();
+        await t.info();
+        await t.encodings();
+        await t.stop();
+        await t.next();
+        const out = t.elements().filter(v => !v.isConnected)[0], own = { media: t.doc.querySelector('video'), destroyed: 0, destroy() { this.destroyed++; } };
+        Object.defineProperty(out, 'currentSrc', { get: () => 'blob:http://jellyfin/1' });
+        t.player._hlsPlayer = own;
+        await t.plays();
+        check('stream-stop: the ended load\'s hls.js not the player\'s any more: the element paused and muted, not emptied under it; the next item\'s hls.js left', out.paused && out.muted && !out.autoplay && !!out.getAttribute('src') && t.player._hlsPlayer === own && !own.destroyed && t.left() === 0 && t.playing() && !t.w.__webClientFixes.failed.length,
+            `${out.paused} ${out.muted} ${out.autoplay} ${out.getAttribute('src')} ${own.destroyed} ${t.left()} ${t.playing()} ${t.w.__webClientFixes.failed}`);
+    });
+    test('stream-stop', async check => {
         // Another plugin's player that playbackManager drives the same way (a stream change with isChangingStream): Stop
         // during its change is left to Jellyfin as it is (12.4 sets it aside; that plugin handles it for itself): its play
         // isn't wrapped, nothing is carried out, kept from playing, counted or judged.
