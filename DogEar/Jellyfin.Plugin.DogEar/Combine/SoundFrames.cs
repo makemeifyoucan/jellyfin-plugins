@@ -8,14 +8,14 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <summary>
 /// What the bytes of a bare sound file are (.mp3, .mp2, .aac): nothing but frames of sound, each with a header that says how
 /// long it is, and tags. Such a file may state no length, or only its first part's when it was joined from others, so
-/// damage in it shows nowhere else: bytes that are neither a frame nor a tag were sound once (but for a little, MaxBeside). Nothing is guessed from its
-/// size or its bit rate. A piece cut out cleanly, or off its end, leaves no trace.
+/// damage in it shows nowhere else: bytes that are neither a frame nor a tag were sound once (but for a little, MaxBeside).
+/// Nothing is guessed from its size or its bit rate. A piece cut out cleanly, or off its end, leaves no trace.
 /// </summary>
 /// <param name="Bytes">The bytes of its frames.</param>
 /// <param name="Seconds">How long its frames play.</param>
-/// <param name="LostBytes">The bytes taken for lost sound: neither a frame nor a tag, nor what may lie beside one (MaxBeside).</param>
-/// <param name="Tags">How many tags it has: in a file joined from others, one or two at each place.</param>
-public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes, int Tags)
+/// <param name="LostBytes">The bytes taken for lost sound: neither a frame nor a tag, nor what may lie beside one (MaxBeside),
+/// nor a frame cut short.</param>
+public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
 {
     private const int Buffered = 80_000;
 
@@ -41,13 +41,16 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes, int
     /// <summary>Gets how long the lost bytes would have played, as the rest of the file does.</summary>
     public double LostSeconds => LostBytes * Seconds / Bytes;
 
-    /// <summary>Reads a file through. Null when it has no frame this knows (an mp3 of "free" bit rate, or MPEG's layer I, say).</summary>
-    public static async Task<SoundFrames?> ReadAsync(string path, CancellationToken ct)
+    /// <summary>
+    /// Reads a file through, and writes its frames alone to <paramref name="to"/>, one after the other. Null, with nothing
+    /// written, when it has no frame this knows (an mp3 of "free" bit rate, or MPEG's layer I, say).
+    /// </summary>
+    public static async Task<SoundFrames?> ReadAsync(string path, Stream to, CancellationToken ct)
     {
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        var buffer = new byte[Buffered];
+        var (buffer, frames) = (new byte[Buffered], new byte[Buffered]);
         long bytes = 0, lost = 0, gap = 0;
-        var (seconds, tags, beside) = (0.0, 0, true);
+        var (seconds, beside, cut) = (0.0, true, 0);
         var count = 0;
         bool last;
         do
@@ -55,13 +58,16 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes, int
             // The buffer's bytes, all but the last few when more follow.
             count += await file.ReadAtLeastAsync(buffer.AsMemory(count), buffer.Length - count, false, ct).ConfigureAwait(false);
             last = count < buffer.Length;
-            var at = 0;
+            var (at, found) = (0, 0);
             while (at < (last ? count : count - Ahead))
             {
                 var rest = buffer.AsSpan(at, count - at);
-                if (Frame(rest) is { Length: > 0 } frame && Follows(rest, frame.Length))
+                var frame = Frame(rest);
+                if (frame.Length > 0 && Follows(rest, frame.Length))
                 {
                     EndGap(false);
+                    rest[..frame.Length].CopyTo(frames.AsSpan(found));
+                    found += frame.Length;
                     bytes += frame.Length;
                     seconds += frame.Seconds;
                     at += frame.Length;
@@ -69,7 +75,6 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes, int
                 else if (Tag(rest) is > 0 and var tag)
                 {
                     EndGap(true);
-                    tags++;
                     if (tag > rest.Length)
                     {
                         file.Seek(tag - rest.Length, SeekOrigin.Current);
@@ -79,23 +84,25 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes, int
                 }
                 else
                 {
-                    gap++;
+                    cut = gap++ == 0 ? frame.Length : cut;
                     at++;
                 }
             }
 
+            await to.WriteAsync(frames.AsMemory(0, found), ct).ConfigureAwait(false);
             buffer.AsSpan(at, count - at).CopyTo(buffer);
             count -= at;
         }
         while (!last);
 
         EndGap(true);
-        return bytes == 0 ? null : new SoundFrames(bytes, seconds, lost, tags);
+        return bytes == 0 ? null : new SoundFrames(bytes, seconds, lost);
 
-        // At a frame, or at a tag or the file's end.
+        // At a frame, or at a tag or the file's end. A gap that is less than the frame it starts as is a last frame cut short,
+        // of a file that another was joined to.
         void EndGap(bool atTag)
         {
-            lost += (beside || atTag) && gap <= MaxBeside ? 0 : gap;
+            lost += gap < cut || ((beside || atTag) && gap <= MaxBeside) ? 0 : gap;
             (gap, beside) = (0, atTag);
         }
     }

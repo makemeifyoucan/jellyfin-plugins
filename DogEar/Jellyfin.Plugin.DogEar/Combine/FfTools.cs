@@ -61,7 +61,8 @@ public static class FfTools
                 : audio.Num("duration") is > 0 and var own ? own : format.Num("duration"),
             layout,
             JoinKind.Of(codec, audio.Str("profile") ?? string.Empty, rate, channels, layout, Dumped(audio.Str("extradata") ?? string.Empty)),
-            format.Str("format_name") is "mp3" or "aac");
+            format.Str("format_name") is "mp3" or "aac",
+            warnings);
     }
 
     /// <summary>The bytes of a file's sound, read through: a cover or another track left out. For a bare one, SoundFrames.</summary>
@@ -144,8 +145,7 @@ public static class FfTools
     /// <summary>
     /// Runs a tool; <paramref name="onLine"/> gets each stdout line as it arrives. <paramref name="read"/> takes stdout as
     /// it is instead, for audio (Stdout is then empty). <paramref name="feed"/> writes the tool's stdin, closed when it
-    /// returns; a tool that ends before it has taken it all is told by its code and errors, as any other failure. Not with
-    /// <paramref name="read"/>: stdout is read once stdin is written, and a tool stops when its output isn't taken.
+    /// returns; a tool that ends before it has taken it all is told by its code and errors, as any other failure.
     /// </summary>
     public static async Task<(int Code, string Stdout, string Stderr)> RunAsync(
         string exe,
@@ -155,9 +155,9 @@ public static class FfTools
         Func<Stream, CancellationToken, Task>? read = null,
         Func<Stream, CancellationToken, Task>? feed = null)
     {
-        if (read is not null && (feed is not null || onLine is not null))
+        if (read is not null && onLine is not null)
         {
-            throw new ArgumentException("read goes with neither feed nor onLine.", nameof(read));
+            throw new ArgumentException("read doesn't go with onLine.", nameof(read));
         }
 
         using var p = new Process { StartInfo = StartInfo(exe, args, feed is not null) };
@@ -198,13 +198,15 @@ public static class FfTools
         }
 
         p.BeginErrorReadLine();
-        IOException? unfed;
+
+        // At the same time: a tool stops taking its input when its output isn't taken.
+        var feeding = feed is null ? Task.FromResult<IOException?>(null) : FeedAsync(p, feed, ct);
+        var reading = read is null ? Task.CompletedTask : read(p.StandardOutput.BaseStream, ct);
         try
         {
-            unfed = feed is null ? null : await FeedAsync(p, feed, ct).ConfigureAwait(false);
-            if (read is not null)
+            await foreach (var ended in Task.WhenEach(feeding, reading).ConfigureAwait(false))
             {
-                await read(p.StandardOutput.BaseStream, ct).ConfigureAwait(false);
+                await ended.ConfigureAwait(false); // the first that failed says why
             }
 
             await p.WaitForExitAsync(ct).ConfigureAwait(false);
@@ -212,10 +214,11 @@ public static class FfTools
         catch
         {
             await KillAsync(p).ConfigureAwait(false);
+            await Task.WhenAll(feeding, reading).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             throw;
         }
 
-        if (unfed is not null && p.ExitCode == 0)
+        if (p.ExitCode == 0 && await feeding.ConfigureAwait(false) is { } unfed)
         {
             throw new IOException("The tool ended well without all of its input.", unfed);
         }

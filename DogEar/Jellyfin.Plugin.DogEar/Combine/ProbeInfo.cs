@@ -5,5 +5,5 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 // can be longer), null when it states none (a .aac file, an mp3 with no Xing header): DurationSeconds and BitRate are then
 // guesses from its first seconds, which can be many times off (M4bCombiner.MeasureAsync). Layout: the names of its
 // channels, "mono" or "stereo" but for the odd file. Kind: the files ffmpeg can join it with (JoinKind). Bare: it holds
-// nothing but frames of sound and tags (SoundFrames). Measured: DurationSeconds is the length MeasureAsync found.
-public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, double? StatedSeconds, string Layout, string? Kind, bool Bare, bool Measured = false);
+// nothing but frames of sound and tags (SoundFrames). Warnings: what ffprobe said as it opened the file. Measured: DurationSeconds is the length MeasureAsync found.
+public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, double? StatedSeconds, string Layout, string? Kind, bool Bare, string Warnings, bool Measured = false);

@@ -419,6 +419,11 @@ public sealed partial class M4bCombiner
             args.AddRange(RawArgs(rate, o.Channels).Append("-i").Append("pipe:0"));
             feed = (to, token) => DecodeAllAsync(book, o, rate, to, token);
         }
+        else if (AllFrames(o))
+        {
+            args.AddRange(FramesArgs(o.Sources[0]));
+            feed = (to, token) => FramesOfAllAsync(book, o, to, token);
+        }
         else
         {
             var listFile = Path.Combine(work, "files.txt");
