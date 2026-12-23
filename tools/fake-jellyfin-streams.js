@@ -11,7 +11,7 @@
  *     enableAutomaticBitrateDetection, playSessionId and playbackStartTime. It returns detectBitrate, which
  *     playInternal asks before a play. manager gives what they share with the rest of the manager: cur (the current
  *     player), getCurrentTicks, changeStream, later (a server round trip), playerData, held and ofPlayer (a player's
- *     data), failedChange, takesAny (a profile's list), settings and Promise.
+ *     data), failedChange, settings and Promise.
  *
  * A player's tracks and quality are its data, which getPlayerData (2163-2179) keeps on the player itself:
  * audioStreamIndex, subtitleStreamIndex, secondarySubtitleStreamIndex, maxStreamingBitrate.
@@ -30,6 +30,15 @@
 
 const LAN_BITRATE = 140000000;
 
+// The names in a device profile's list, and whether such a list takes a value, itself a list where a container has several
+// names (12.4's includesAny, utils/container.ts, without its negated lists, '-...'; ContainerHelper.cs on the server).
+const names = s => String(s || '').toLowerCase().split(',').filter(Boolean);
+const takesAny = (wanted, value) => !wanted || names(value).some(v => names(wanted).includes(v));
+// Whether a profile's DirectPlayProfiles take a video's container with an audio codec (isAudioStreamSupported, 1330-1338,
+// and the video player's).
+const takesVideoAudio = (profile, container, codec) => (profile.DirectPlayProfiles || [])
+    .some(d => d.Type === 'Video' && takesAny(d.Container, container) && takesAny(d.AudioCodec, codec));
+
 // itemHelper.sortTracks (itemHelper.js 344-353). The first flag that differs decides, and an absent flag gives NaN,
 // so where two streams lack a flag they keep the order they came in.
 const sortTracks = (a, b) => [a.IsExternal - b.IsExternal, b.IsForced - a.IsForced, b.IsDefault - a.IsDefault].find(cmp => cmp !== 0) ?? (a.Index - b.Index);
@@ -38,7 +47,7 @@ const sortTracks = (a, b) => [a.IsExternal - b.IsExternal, b.IsForced - a.IsForc
 const deliveryMethod = stream => stream.DeliveryMethod || (stream.IsExternal ? 'External' : 'Embed');
 
 function addStreamMethods(pm, manager, options) {
-    const { cur, getCurrentTicks, changeStream, later, playerData, held, ofPlayer, failedChange, takesAny, settings, Promise } = manager;
+    const { cur, getCurrentTicks, changeStream, later, playerData, held, ofPlayer, failedChange, settings, Promise } = manager;
     const inNetwork = options.inNetwork !== false;
 
     // ---- the tracks (4166-4196, 877-922)
@@ -68,9 +77,7 @@ function addStreamMethods(pm, manager, options) {
     // isAudioStreamSupported (1310-1339): by the profile's DirectPlayProfiles for a video.
     function audioSupported(source, index, profile) {
         const stream = source.MediaStreams.find(s => s.Type === 'Audio' && s.Index === index);
-        const codec = ((stream && stream.Codec) || '').toLowerCase();
-        return !!codec && (profile.DirectPlayProfiles || []).some(d => d.Type === 'Video'
-            && takesAny(d.Container, source.Container) && takesAny(d.AudioCodec, codec));
+        return !!(stream && stream.Codec) && takesVideoAudio(profile, source.Container, stream.Codec);
     }
     pm.setAudioStreamIndex = function (index, p) { // 1341-1364
         p = p || cur();
@@ -150,7 +157,10 @@ function addStreamMethods(pm, manager, options) {
             settings.set(maxKey(type), bitrate);
         }
     };
-    const measured = () => (inNetwork ? Math.max(options.bandwidth || 0, LAN_BITRATE) : options.bandwidth || LAN_BITRATE); // bitrateTest.ts 188-189
+    const measured = () => { // bitrateTest.ts 188-189
+        const speed = options.bandwidth || LAN_BITRATE;
+        return inNetwork ? Math.max(speed, LAN_BITRATE) : speed;
+    };
     const typeOf = p => held(playerData(p), 'mediaType');
     pm.getMaxStreamingBitrate = function (p) { // 1375-1392
         p = p || cur();
@@ -197,4 +207,4 @@ function addStreamMethods(pm, manager, options) {
     };
 }
 
-module.exports = { addStreamMethods };
+module.exports = { addStreamMethods, names, takesAny, takesVideoAudio };

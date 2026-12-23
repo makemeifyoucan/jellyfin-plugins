@@ -17,8 +17,8 @@
 // Map of the sections, in order:
 //   shared helpers (turns, thrown and rejected, the items, the stand-in player, the trace, the pages, pinned, called)
 //   One player (the second argument):
-//     a play; stop(); a queue of two played through; a play over a playing item; a seek the player does itself; a seek
-//     that changes the stream; a play that fails; an item the player does not take; a next item the player does not
+//     a play; the tracks an item names; stop(); a queue of two played through; a play over a playing item; a seek the
+//     player does itself; a seek that changes the stream; a play that fails; an item the player does not take; a next item the player does not
 //     take; the public methods with no current player; the waits of a play; a player attached later; a player that
 //     pm.attach replaced; a player that pm.attach replaced inside a handler
 //   The stand-ins (options.jellyfinPlayer, options.videoPlayer):
@@ -270,6 +270,18 @@ async function aPlay() {
         'b1 6000000000',
         'b1'
     ]);
+}
+
+// ---- a play: the tracks an item names
+
+// Without a list the server's answer has made-up streams, whatever the item says of its own (with one: pickTracks).
+async function tracksWithoutAList() {
+    const t = setup();
+    await t.pm.play({ items: [book('b1', { MediaStreams: [{ Type: 'Audio', Codec: 'flac', Index: 4 }], DefaultAudioStreamIndex: 4, DefaultSubtitleStreamIndex: 2, Bitrate: 9e9 })] });
+    await turns();
+    const { method, source } = t.pm.playbackInfos[0];
+    pinned("a play: an item's own tracks are not read", [method, source.MediaStreams, source.DefaultAudioStreamIndex, 'DefaultSubtitleStreamIndex' in source],
+        ['DirectPlay', [{ Type: 'Audio', Codec: 'aac', Index: 0 }], 0, false]);
 }
 
 // ---- stop()
@@ -2422,7 +2434,7 @@ async function theGatesNames() {
 
 // ---- the run
 
-const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
+const SECTIONS = [aPlay, tracksWithoutAList, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
     anItemThePlayerDoesNotTake, aNextItemThePlayerDoesNotTake, methodsWithNoCurrentPlayer, theWaitsOfAPlay, aPlayerAttachedLater,
     aReplacedPlayersEvents, aPlayerReplacedInAHandler,
     jellyfinsOwnPlayer, theVideoPlayer,

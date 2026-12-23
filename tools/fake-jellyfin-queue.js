@@ -16,16 +16,14 @@
  * entry's: a suite reads an id rather than writing it down.
  */
 
-let nextId = 0; // 3
-
-// addUniquePlaylistItemId (4-9), for each item
-function markEntries(items) {
-    items.forEach(item => {
-        if (!item.PlaylistItemId) {
-            item.PlaylistItemId = 'playlistItem' + nextId++;
-        }
+// addUniquePlaylistItemId (4-9), for each item of a list: a function with a counter of its own.
+function entryMarker() {
+    let nextId = 0;
+    return items => items.forEach(item => {
+        item.PlaylistItemId = item.PlaylistItemId || 'playlistItem' + nextId++;
     });
 }
+const markEntries = entryMarker(); // 12.4's, one for every queue
 
 class PlayQueueManager {
     constructor() { // 22-27
@@ -123,4 +121,4 @@ class PlayQueueManager {
 
 const makePlayQueueManager = () => new PlayQueueManager();
 
-module.exports = { makePlayQueueManager, markEntries };
+module.exports = { makePlayQueueManager, markEntries, entryMarker };

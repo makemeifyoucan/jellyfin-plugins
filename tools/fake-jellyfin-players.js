@@ -48,7 +48,8 @@
  * the play rejects. Its supports() answers PlaybackRate, SetBrightness, SetAspectRatio and SecondarySubtitles
  * (V 1946-1976); the last three name parts that are absent.
  */
-const { eventsOf, takesAny } = require('./fake-jellyfin');
+const { eventsOf } = require('./fake-jellyfin');
+const { takesVideoAudio } = require('./fake-jellyfin-streams');
 
 // ---- the media helper (H), on its element paths
 
@@ -771,8 +772,8 @@ function makeHtmlVideoPlayer(window, deps, options) {
     proto.setAudioStreamIndex = function (index) {
         const source = self._currentPlayOptions.mediaSource;
         // getSupportedAudioStreams (V 859-894): those that the last device profile the player gave takes
-        const streams = source.MediaStreams.filter(s => s.Type === 'Audio').filter(s => !s.Codec || !lastProfile
-            || (lastProfile.DirectPlayProfiles || []).some(d => d.Type === 'Video' && takesAny(d.Container, source.Container) && takesAny(d.AudioCodec, s.Codec)));
+        const streams = source.MediaStreams.filter(s => s.Type === 'Audio'
+            && (!s.Codec || !lastProfile || takesVideoAudio(lastProfile, source.Container, s.Codec)));
         if (streams.length < 2) {
             return;
         }

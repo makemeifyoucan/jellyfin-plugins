@@ -345,6 +345,11 @@ async function theServersAnswers() {
     await t.play(film('f', { Container: 'mov,mp4,m4a,3gp,3g2,mj2' }));
     const info = t.video.infos[0];
     pinned('server: a container of several names', [info.playMethod, /\/stream\.mp4\?/.test(info.url), info.mimeType, info.mediaSource.Container], ['DirectPlay', true, 'video/mp4', 'mp4']);
+    // 753-755 and 843: by the profile that took it, not by another that takes one of its names
+    const chrome = { DirectPlayProfiles: [{ Type: 'Video', Container: 'mov', VideoCodec: 'h264' }, { Type: 'Video', Container: 'mp4,m4v', VideoCodec: 'hevc' }], TranscodingProfiles: [] };
+    const hevc = page(null, { getDeviceProfile: () => Promise.resolve(chrome) });
+    await hevc.play(film('f', { Container: 'mov,mp4,m4a', VideoCodec: 'hevc' }));
+    pinned('server: a container of several names, by the profile that takes the film', [hevc.video.infos[0].playMethod, hevc.video.infos[0].mimeType], ['DirectPlay', 'video/mp4']);
     // browserDeviceProfile.js 990-1047: only a browser that can't switch the element's tracks refuses a second one
     const able = page(null, { getDeviceProfile: () => Promise.resolve(Object.assign({}, PROFILE, { CodecProfiles: [] })) });
     const aacOnly = page(null, { getDeviceProfile: () => Promise.resolve(Object.assign({}, PROFILE, { CodecProfiles: [Object.assign({ Codec: 'aac' }, PROFILE.CodecProfiles[0])] })) });

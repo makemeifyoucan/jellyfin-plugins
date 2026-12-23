@@ -233,8 +233,8 @@
  * /audio/ (lowercase) too: DogEar's player.test.js ('boost (a remote source the server transcodes): CORS kept') looks
  * for http://srv/Audio/t1/, so the fake keeps the old case there until that check changes (an audio item's
  * only). Items: {Id, Name, Type, MediaType, ServerId, RunTimeTicks, Container (m4b; mp4 for a Video), AudioCodec (aac),
- * VideoCodec (h264), IsRemote, Path, SupportsTranscoding, and MediaStreams, DefaultAudioStreamIndex,
- * DefaultSubtitleStreamIndex and Bitrate (pickTracks)}: a remote source (IsRemote) with an http
+ * VideoCodec (h264), IsRemote, Path, SupportsTranscoding, and with a list MediaStreams,
+ * DefaultAudioStreamIndex, DefaultSubtitleStreamIndex and Bitrate (pickTracks)}: a remote source (IsRemote) with an http
  * Path that direct-plays starts from that address, another origin (createStreamInfo's enableDirectPlay); without one,
  * or in a change of stream, from the server's.
  * Options: delay (ms of each server round trip, default 0), hold (the gates held from the start), errorDelay (the real one waits 100 ms before handling a
@@ -263,8 +263,8 @@
  * same object each time, or extra.profile(item, options)), and stubs for the rest.
  */
 
-const { makePlayQueueManager, markEntries } = require('./fake-jellyfin-queue');
-const { addStreamMethods } = require('./fake-jellyfin-streams');
+const { makePlayQueueManager, markEntries, entryMarker } = require('./fake-jellyfin-queue');
+const { addStreamMethods, names, takesAny } = require('./fake-jellyfin-streams');
 
 const EMPTY = 0, IDLE = 1, LOADING = 2, NO_SOURCE = 3;
 
@@ -803,11 +803,6 @@ function getMediaError(e) {
     return e && e.name === 'NotSupportedError' ? 'MEDIA_NOT_SUPPORTED' : 'PLAYER_ERROR';
 }
 
-// The names in a device profile's list, and whether such a list takes a value, itself a list where a container has several
-// names (12.4's includesAny, utils/container.ts, without its negated lists, '-...'; ContainerHelper.cs on the server).
-const names = s => String(s || '').toLowerCase().split(',').filter(Boolean);
-const takesAny = (wanted, value) => !wanted || names(value).some(v => names(wanted).includes(v));
-
 function makePlaybackManager(window, player, options) {
     options = options || {};
     const Events = eventsOf(window);
@@ -996,11 +991,11 @@ function makePlaybackManager(window, player, options) {
     // A Video (MediaType) is answered as a video: its container, video and audio codecs, its own profiles and URLs. Any
     // other item as an audio one.
     // Without a list of players a value is one name (a container of several is none the profile takes).
-    const takesAll = listed ? takesAny : (wanted, value) => !wanted || names(wanted).includes(value);
+    const profileTakes = listed ? takesAny : (wanted, value) => !wanted || names(wanted).includes(value);
     const directPlays = (profile, type) => ((profile && profile.DirectPlayProfiles) || []).filter(d => d.Type === type);
     function directPlayable(profile, type, container, codec, videoCodec) {
-        return directPlays(profile, type).some(d => takesAll(d.Container, container)
-            && takesAll(d.AudioCodec, codec) && (type !== 'Video' || takesAll(d.VideoCodec, videoCodec)));
+        return directPlays(profile, type).find(d => profileTakes(d.Container, container)
+            && profileTakes(d.AudioCodec, codec) && (type !== 'Video' || profileTakes(d.VideoCodec, videoCodec)));
     }
     function transcodingProfile(profile, type) {
         const mine = ((profile && profile.TranscodingProfiles) || []).filter(t => t.Type === type);
@@ -1013,19 +1008,22 @@ function makePlaybackManager(window, player, options) {
         const id = item.Id;
         let container = (item.Container || (video ? 'mp4' : 'm4b')).toLowerCase();
         const codec = (item.AudioCodec || 'aac').toLowerCase(), videoCodec = video ? (item.VideoCodec || 'h264').toLowerCase() : null;
-        const picked = pickTracks(item, profile, q, video ? [{ Type: 'Video', Codec: videoCodec, Index: 0 }, { Type: 'Audio', Codec: codec, Index: 1 }]
-            : [{ Type: 'Audio', Codec: codec, Index: 0 }]);
+        const made = video ? [{ Type: 'Video', Codec: videoCodec, Index: 0 }, { Type: 'Audio', Codec: codec, Index: 1 }]
+            : [{ Type: 'Audio', Codec: codec, Index: 0 }];
+        const picked = listed ? pickTracks(item, profile, q, made) : { streams: made, audio: video ? 1 : 0, direct: true, query: '' };
         const asked = { audioStreamIndex: q.audioStreamIndex, subtitleStreamIndex: q.subtitleStreamIndex, maxBitrate: q.maxBitrate }; // with a list
         let answer = options.answer ? options.answer(item, Object.assign({ profile, startTicks: q.startTicks, enableDirectPlay: q.enableDirectPlay, method: q.method }, asked)) : null;
         answer = typeof answer === 'string' ? { method: answer } : (answer || {});
         const canTranscode = item.SupportsTranscoding !== false;
+        const playable = directPlayable(profile, type, container, picked.codec || codec, videoCodec);
         let method = answer.method || q.method
-            || (picked.direct && directPlayable(profile, type, container, picked.codec || codec, videoCodec) ? 'DirectPlay' : 'Transcode');
+            || (picked.direct && playable ? 'DirectPlay' : 'Transcode');
         if (q.enableDirectPlay === false && canTranscode) {
             method = 'Transcode';
         }
         if (listed && video) { // a video's source names the one of its containers that the profile takes (SB 408-435, 843)
-            container = names(container).find(c => directPlays(profile, type).some(d => takesAll(d.Container, c))) || container;
+            const by = playable ? [playable] : directPlays(profile, type);
+            container = names(container).find(c => by.some(d => takesAny(d.Container, c))) || container;
         }
         const source = {
             Id: q.mediaSourceId || id, Path: item.Path || (video ? '/movies/' : '/books/') + id + '.' + container, Container: container,
@@ -1046,7 +1044,7 @@ function makePlaybackManager(window, player, options) {
                 + (tp.AudioCodec || tc) + (video ? '&VideoCodec=' + (tp.VideoCodec || 'h264') : '')
                 + '&TranscodingContainer=' + tc + '&TranscodingProtocol=' + protocol
                 + '&StartTimeTicks=' + (q.startTicks || 0) + (answer.copyTimestamps ? '&CopyTimestamps=true' : '')
-                + (listed ? picked.query : '') + '&TranscodeReasons=ContainerNotSupported'
+                + picked.query + '&TranscodeReasons=ContainerNotSupported'
                 // MediaInfoHelper.cs (12.4) 327-335: added after the URL when the request says so (null is true)
                 + (q.allowVideoStreamCopy === false ? '&allowVideoStreamCopy=false' : '')
                 + (q.allowAudioStreamCopy === false ? '&allowAudioStreamCopy=false' : '');
@@ -1061,7 +1059,7 @@ function makePlaybackManager(window, player, options) {
         pm.playbackInfos.push(Object.assign({ itemId: id, startTicks: q.startTicks, enableDirectPlay: q.enableDirectPlay, method, source }, asked));
         return source;
     }
-    // The tracks the server picks, and what they allow (12.4's server; SB: MediaBrowser.Model/Dlna/StreamBuilder.cs, MS:
+    // With a list, the tracks the server picks, and what they allow (12.4's server; SB: MediaBrowser.Model/Dlna/StreamBuilder.cs, MS:
     // MediaBrowser.Model/Dto/MediaSourceInfo.cs). The item's own streams (MediaStreams; made: a video and an audio one, or
     // an audio one, when it has none) and defaults. A track asked for counts only when the media source is named too
     // (MediaInfoHelper.cs 215-220); the audio one is found among the streams (MS 175-207: that index, else the default
@@ -1074,7 +1072,7 @@ function makePlaybackManager(window, player, options) {
         const streams = item.MediaStreams ? item.MediaStreams.map(s => Object.assign({}, s)) : made;
         const over = !item.IsRemote && q.maxBitrate > 0 && (item.Bitrate || 40000000) > q.maxBitrate;
         if (item.MediaType !== 'Video') {
-            return { streams, audio: listed ? undefined : 0, direct: !over, query: '' };
+            return { streams, direct: !over, query: '' };
         }
         const audios = streams.filter(s => s.Type === 'Audio'), named = !!q.mediaSourceId;
         const wanted = named && q.audioStreamIndex != null ? q.audioStreamIndex : item.DefaultAudioStreamIndex;
@@ -1091,7 +1089,7 @@ function makePlaybackManager(window, player, options) {
         };
     }
     const refusesSecond = (profile, audio) => ((profile && profile.CodecProfiles) || []).some(c => c.Type === 'VideoAudio'
-        && (!c.Codec || names(c.Codec).includes((audio.Codec || '').toLowerCase()))
+        && takesAny(c.Codec, audio.Codec)
         && (c.Conditions || []).some(on => on.Property === 'IsSecondaryAudio' && on.Value === 'false'));
     // What 12.4 plays an Audio item from without asking the server (getPlaybackInfo 419-431, 309-356): its universal
     // address, no tracks, unless the player says useServerPlaybackInfoForAudio, as DogEar's does. Limits of a profile's
@@ -1709,10 +1707,8 @@ function makePlaybackManager(window, player, options) {
     // as 12.4 asks it: a suite may replace one of its methods, or all of it, as SyncPlay does (NoActivePlayer.js 44-45).
     // Without a list it is the fake's own below, under the same names: the records playlist and index, which a suite sets
     // as it likes, so its entry is known by its index.
-    let playlistItems = 0, repeatMode = 'RepeatNone';
-    const markOwn = items => items.forEach(item => {
-        item.PlaylistItemId = item.PlaylistItemId || 'playlistItem' + (playlistItems++);
-    });
+    let repeatMode = 'RepeatNone';
+    const markOwn = entryMarker();
     const insert = (items, at) => {
         markOwn(items);
         pm.playlist.splice(at, 0, ...items);
@@ -2366,7 +2362,7 @@ function makePlaybackManager(window, player, options) {
         };
         // the tracks and the quality, and their changes
         detectBitrate = addStreamMethods(pm, { cur, getCurrentTicks: p => getCurrentTicks(need(p)), changeStream, later,
-            playerData, held, ofPlayer, failedChange, takesAny, settings: options.appSettings || makeAppSettings(),
+            playerData, held, ofPlayer, failedChange, settings: options.appSettings || makeAppSettings(),
             Promise: window.Promise }, options);
         // seek (1664-1673): with no player it throws in changeStream's canPlayerSeek (1687-1689)
         pm.seek = function (ticks, p) {
@@ -2433,4 +2429,4 @@ function makePlaybackManager(window, player, options) {
     return pm;
 }
 
-module.exports = { installFakeMedia, installFakeAudioContext, makePlaybackManager, makePluginManager, makeDeps, makeEvents, eventsOf, getMediaError, takesAny };
+module.exports = { installFakeMedia, installFakeAudioContext, makePlaybackManager, makePluginManager, makeDeps, makeEvents, eventsOf, getMediaError };
