@@ -1352,7 +1352,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             pm.play(o).catch(() => {});
             await turns();
             pm.unhold('precheck');
-            if (pm.held('precheck')) { pm.release('precheck'); }
+            pm.release('precheck'); // it throws if the play hasn't got there within the turn
             await t.started(before);
         };
         const song = id => start({ items: [songItem(id)] });
@@ -1741,32 +1741,25 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // until the film has landed: in the app's player, or (landed) where that run's film ends
         const filmUntil = landed => async t => { t.tap(filmItem('film')); await until(() => landed(t), 30000); await wait(300); };
         const filmOnly = filmUntil(t => t.exo.played.length);
-        // the server refuses the film once the audio player's stop has been heard (the fake asks the server as the
-        // fade begins, so a timed answer could come before the stop, and Jellyfin would cancel with the player current)
-        const filmRefused = async t => {
+        // The film tapped and, once the audio player's stop for it has been heard (the fake asks the server as the fade
+        // begins, so a timed answer could come before the stop, and Jellyfin would cancel with the player current),
+        // meanwhile(t) if given, then the server's answer, until the play has settled.
+        const filmAnswered = meanwhile => async t => {
             t.tap(filmItem('film'));
             await until(() => t.changing, 30000);
+            if (meanwhile) { await meanwhile(t); }
             t.answer();
             await until(() => t.settled, 30000);
             await wait(300);
         };
-        // A stop as the film loads naming nothing next, announced here by the test: of another plugin's player, or of
-        // the audio player by a stand-in Jellyfin (12.4 announces none for a Stop then: the audio player, emptied
-        // already, does nothing, htmlAudioPlayer/plugin.js v12.4 240-267; by(t) null: that Stop, as 12.4 carries it out).
-        const filmStopped = by => async t => {
-            t.tap(filmItem('film'));
-            await until(() => t.changing, 30000);
-            await wait(100);
-            if (by(t)) {
-                t.w.Events.trigger(t.pm, 'playbackstop', [{ player: by(t), state: {}, nextItem: null, nextMediaType: null }]);
-            } else {
-                t.pm.stop(t.audio);
-            }
-            await wait(100);
-            t.answer();
-            await until(() => t.settled, 30000);
-            await wait(300);
-        };
+        const filmRefused = filmAnswered();
+        // A stop as the film loads naming nothing next. announced(by): announced here by the test, of another plugin's
+        // player, or of the audio player by a stand-in Jellyfin (12.4 announces none for a Stop then: the audio player,
+        // emptied already, does nothing, htmlAudioPlayer/plugin.js v12.4 240-267). jellyfinStop: that Stop, as 12.4
+        // carries it out.
+        const announced = by => t => { t.w.Events.trigger(t.pm, 'playbackstop', [{ player: by(t), state: {}, nextItem: null, nextMediaType: null }]); };
+        const jellyfinStop = t => { t.pm.stop(t.audio); };
+        const filmStopped = stop => filmAnswered(async t => { await wait(100); stop(t); await wait(100); });
         const runs = await inTurn([
             () => appRun(['stale-player'], filmThenSong),
             () => appRun(['stale-player'], nextThenSong),
@@ -1777,10 +1770,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
             () => appRun('f=&w=stale-player', filmOnly),
             () => appRun(['stale-player'], filmOnly, { other: true }),
             () => appRun(['stale-player'], async t => { t.tap(songItem('song2')); await t.shows('htmlaudioplayer/song2'); }),
-            // no fade in these two: on a slowed clock the fade alone can outlast the 15 s a play counts as under way
-            () => changeRun(['stale-player'], Infinity, filmStopped(t => t.audio), { noFade: true }),
-            () => changeRun(['stale-player'], Infinity, filmStopped(t => t.other), { noFade: true }),
-            () => changeRun(['stale-player'], Infinity, filmStopped(() => null), { noFade: true }),
+            // no fade in these three: on a slowed clock the fade alone can outlast the 15 s a play counts as under way
+            () => changeRun(['stale-player'], Infinity, filmStopped(announced(t => t.audio)), { noFade: true }),
+            () => changeRun(['stale-player'], Infinity, filmStopped(announced(t => t.other)), { noFade: true }),
+            () => changeRun(['stale-player'], Infinity, filmStopped(jellyfinStop), { noFade: true }),
             () => changeRun(['stale-player'], Infinity, filmRefused, { refused: true }),
             () => changeRun('f=&c=stale-player', Infinity, filmRefused, { refused: true })
         ]);
@@ -10648,7 +10641,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const autoplay = opts.autoplay !== false;
         const user = { Configuration: { EnableNextEpisodeAutoPlay: autoplay } };
         const t = await jellyfinPlayback(fixes, {
-            eventsLate: !opts.eventsFirst, unseen: opts.unseen, registered: true, pm: { nextEpisodeAutoPlay: autoplay },
+            eventsLate: !opts.eventsFirst, unseen: opts.unseen, registered: true, pm: { nextEpisodeAutoPlay: autoplay, hold: ['user'] },
             before: win => {
                 win.Date.now = now;
                 win.ApiClient.getCurrentUserId = () => 'user1';
@@ -10681,8 +10674,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         w.Events.on(t.video, 'playbackstart', (e, state) => { lastFirst = state.IsFirstItem; });
         // 12.4 goes on to the next episode within the stop's own turn when it has the user at hand (playbackmanager.js
         // v12.4 3597-3599): the fake's round trip for the user is answered as soon as the stop's listeners have heard it,
-        // with no timer between, so that a fix marking the automatic Next later than that is seen.
-        pm.hold('user');
+        // with no timer between (held from the start: pm's hold option), so that a fix marking the automatic Next later
+        // than that is seen.
         w.Events.on(t.video, 'playbackstop', () => { w.queueMicrotask(() => { if (pm.held('user')) { pm.release('user'); } }); });
         const episodes = [1, 2, 3, 4, 5, 6, 7, 8].map(n => Object.assign(filmItem('e' + n), { Type: opts.type || 'Episode' }));
         const stops = () => pm.stops.length;
