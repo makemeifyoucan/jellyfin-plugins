@@ -64,6 +64,12 @@ static class LateStopTests
         paused.Stop(First, "a");
         check("late stop: a pause reported before the late Stop is kept", paused.Shows == "next at 90 paused", paused.Shows);
 
+        var pausing = newSession();
+        pausing.Start(First, "a");
+        pausing.Start(Next, "b");
+        pausing.Report(Next, "b", position: 95, paused: true, beforeConsumers: () => pausing.Stop(First, "a"));
+        check("late stop: a pause whose report isn't done yet is kept", pausing.Shows == "next at 95 paused", pausing.Shows);
+
         // A report handled right after the late Stop cleared the session, before the Stop's consumers: Jellyfin made a new state.
         var again = newSession();
         again.Start(First, "a");
@@ -122,6 +128,8 @@ static class LateStopTests
         Nothing("when the next item was stopped before the late Stop", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Stop(Next, "b"); s.Stop(First, "a"); });
         Nothing("when the next item's Stop was handled before its Start", s => { s.Start(First, "a"); s.Stop(Next, "b"); s.Start(Next, "b"); s.Stop(First, "a"); });
         Nothing("when that Stop had no play id", s => { s.Start(First, "a"); s.Stop(Next, null); s.Start(Next, null); s.Stop(First, "a"); });
+        Nothing("when neither it nor the item before had a play id", s => { s.Start(Song, "s"); s.Start(First, null); s.Stop(Next, null); s.Start(Next, null); s.Stop(Song, "s"); });
+        Nothing("when another late Stop came between that Stop and its Start", s => { s.Start(First, "a"); s.Start(Third, "c"); s.Stop(Next, "b"); s.Stop(First, "a"); s.Start(Next, "b"); s.Stop(Third, "c"); });
         Nothing("when a third item's Start isn't done yet", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Start(Third, "c", beforeConsumers: () => s.Stop(First, "a")); });
         Nothing("at a Stop without a play id (Jellyfin's idle check)", s => { s.Start(Next, "b"); s.Stop(First, null); });
         Nothing("when another item was reported since the Start", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Report(Third, "c"); s.Stop(First, "a"); });
@@ -213,9 +221,10 @@ static class LateStopTests
             Publish(new PlaybackStartEventArgs { Session = Info, Item = item, PlaySessionId = id });
         }
 
-        public void Report(BaseItem item, string? id, long position = 0, bool paused = false, bool automated = false)
+        public void Report(BaseItem item, string? id, long position = 0, bool paused = false, bool automated = false, Action? beforeConsumers = null)
         {
             Update(item, position, paused, !automated);
+            beforeConsumers?.Invoke();
             Publish(new PlaybackProgressEventArgs { Session = Info, Item = item, PlaySessionId = id, IsAutomated = automated });
         }
 
