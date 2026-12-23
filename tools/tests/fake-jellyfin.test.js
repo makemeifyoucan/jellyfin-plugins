@@ -488,9 +488,8 @@ async function anItemThePlayerDoesNotTake() {
 
 // ---- a next item the player does not take
 
-// Not as 12.4: there the stopped player is destroyed and nothing plays when no player takes the next item
-// (playbackmanager.js v12.4 lines 3583-3590). The fake goes on to nextTrack, which finds no player and cancels: its
-// header names the difference, and DogEar's suites rely on it.
+// The stopped player is destroyed and no longer current, nothing plays and the queue is kept (playbackmanager.js v12.4
+// lines 3583-3590).
 async function aNextItemThePlayerDoesNotTake() {
     const t = setup();
     await t.pm.play({ items: [book('b1'), video('v1')] });
@@ -503,15 +502,8 @@ async function aNextItemThePlayerDoesNotTake() {
         'report stopped: b1 at 6000000000, stopped',
         'pin playbackstop: b1',
         'pm playbackstop: pin, b1, next v1',
-        'pm playbackstop: pin, b1, next v1@1',
-        'pin stop(true)',
-        'pin destroy',
-        'report stopped: b1 at 6000000000, changing',
-        'pm playbackstop: pin, b1, next v1',
         'pin destroy',
         'pm playerchange: none, was pin',
-        'pm playbackcancelled',
-        'message ErrorPlayerNotFound',
         '(current: none; queue: b1,v1 at 0)'
     ]);
 }
