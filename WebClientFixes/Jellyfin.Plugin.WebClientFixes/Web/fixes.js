@@ -6411,7 +6411,12 @@
     }
 
     // A <video> out of the page, of a load a stop ended: paused and emptied (the player's destroy empties one it still has).
-    function silence(video) {
+    function silence(video, player) {
+        var hls = player._hlsPlayer;
+        if (hls && hls.media === video) {
+            player._hlsPlayer = null; // the ended load's own (plugin.js v12.4 567-582), which goes on feeding the element
+            hls.destroy();
+        }
         video.pause();
         video.removeAttribute('src');
         video.load();
@@ -6450,7 +6455,7 @@
                 player.__wcfReload = null;
             }
             if (reload.abandoned && video && !video.isConnected) {
-                attempt('a player\'s play', silence, [video]); // failing, as Jellyfin leaves it
+                attempt('a player\'s play', silence, [video, player]); // failing, as Jellyfin leaves it
             }
             return reload.abandoned;
         };
