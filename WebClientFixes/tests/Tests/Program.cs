@@ -2012,7 +2012,7 @@ using (var lsHttp = new HttpClient())
     await Task.WhenAll(lsSkipped, lsSkip1, lsSkip2, lsSkip3);
     Check("late-stop: a Start that arrives once the transcoded Stop is handled, while requests ahead of it still wait their turn, waits its turn too", lsNoneOvertakes && LsWithoutDeleted() == "stop:t start:one stop:one start:two" && lsWorld.Playing("tv") == "two", $"{lsNoneOvertakes} {lsWorld.Log()}");
 
-    // A Stop has its place before it looks its transcode up: the lookup waits for the lock Jellyfin holds while it
+    // A Stop keeps its arrival order while it looks its transcode up: the lookup waits for the lock Jellyfin holds while it
     // ends any transcode (TranscodeManager.cs 224 to 234, Jellyfin 12.4), and the next Start, which looks nothing up,
     // must not get ahead of the Stop meanwhile.
     lsWorld.Clear();

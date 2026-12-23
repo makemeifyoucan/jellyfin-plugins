@@ -153,11 +153,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
         // Jellyfin 12.4), and no Start, which looks nothing up, may take a place ahead of that Stop meanwhile.
         var placed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var (turns, arrivedBefore) = Arrive(key, placed.Task);
-        if (!arrivedBefore.IsCompleted)
-        {
-            await arrivedBefore.ConfigureAwait(false);
-        }
-
+        await arrivedBefore.ConfigureAwait(false);
         var transcoded = IsTranscodedStop(request);
         var (before, place) = TakePlace(turns, mine.Task, transcoded);
         placed.SetResult();
