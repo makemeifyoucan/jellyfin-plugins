@@ -96,11 +96,11 @@ as its last line, and exits non-zero on a failure.
   plugins' players alone. Each does so only while that player is still current, so either can go first.
 - While its book starts, DogEar may pass on a command meant for the book (a Pause, a seek, a Stop) naming its own player
   (which, and when: `DogEar/CLAUDE.md` *DogEar's code*).
-- Neither plugin looks for the other, and either can load first. A function both wrap (`Events.trigger`;
-  playbackManager's `play`, `pause`, `unpause`, `playPause`, `stop`, `seek`, `seekMs`, `nextTrack`, `previousTrack`,
-  `setCurrentPlaylistItem`; the Android app's `NativeShell.updateMediaSession` and `hideMediaSession`) is wrapped once by
-  each script, and each passes on every call it doesn't answer for its own player. Web Client Fixes' wrappers keep the
-  marks other plugins set on theirs (DogEar's `__dogearStop`, through `keepMarks`).
+- Neither plugin looks for the other, and either can load first. These functions are wrapped by both: `Events.trigger`;
+  playbackManager's `play`, `pause`, `unpause`, `playPause`, `stop`, `seek`, `seekMs`, `nextTrack`, `previousTrack` and
+  `setCurrentPlaylistItem`; and, in the Android app, `NativeShell`'s `updateMediaSession` and `hideMediaSession`. A
+  script wraps each at most once (DogEar has two scripts), and passes on every call it doesn't answer itself. Web Client
+  Fixes' wrappers keep the marks other plugins set on theirs (DogEar's `__dogearStop`, through `keepMarks`).
 - Shipped code (what goes in a plugin's zip) is never shared: a patch two plugins need is written in each. The first to
   fix it puts a copy (commit, code, tests, and which parts are specific to its own players or pages) in an item for the
   other, and does the same for later changes:
