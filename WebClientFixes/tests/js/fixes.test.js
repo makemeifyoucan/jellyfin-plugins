@@ -10034,23 +10034,31 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
     test('early-pause', async check => {
         // Rule 5: a video's first play that fails pauses nothing and is reported as Jellyfin does; its retry is the
-        // start. Until then the video's button shows Play, so Play/Pause counts as Play. A paused video whose quality
-        // is changed has its item in hand while it reloads: Next then, and the button (it shows Pause) counts as Pause.
-        const failing = async (fixes, press) => {
+        // start. Until then the fix takes Play/Pause for Play (with or without a Pause pressed before, noPause).
+        // Known (wcf-early-pause-failed-play-button): the fix does so because the button would show Play. 12.4
+        // announces the failed play as playing and its player isn't paused, so the button shows Pause (shows, below):
+        // the press pauses the failed element, and the retry plays all the same.
+        // A paused video whose quality is changed has its item in hand while it reloads: Next then, and the button (it
+        // shows Pause) counts as Pause.
+        const failing = async (fixes, press, noPause) => {
             const r = await earlyPauses(fixes);
             r.pm.play({ items: [r.film(1)] });
-            r.pm.pause();
+            if (!noPause) { r.pm.pause(); }
             await r.fetch();
             await r.load('fail');
             r.atFail = r.pm.starts.join() + ' ' + r.video.pauses + ' ' + r.count();
+            r.shows = r.pm.getPlayerState(r.video).PlayState.IsPaused ? 'Play' : 'Pause';
             press(r);
+            r.pressed = r.video.pauses;
             await r.retried(); // 100 ms later, as changeStream's reload
             await r.load();
             return r;
         };
-        const [kept, toggled, off] = await Promise.all([failing(['early-pause'], () => {}), failing(['early-pause'], r => r.pm.playPause(r.video)), failing('f=', () => {})]);
+        const press = r => r.pm.playPause(r.video);
+        const [kept, toggled, off, alone] = await Promise.all([failing(['early-pause'], () => {}), failing(['early-pause'], press), failing('f=', () => {}), failing(['early-pause'], press, true)]);
         check('early-pause: a video\'s first play failing: nothing paused then; the retry comes paused, counted once', kept.atFail === 'film1 playing 0 0' && kept.video.quiet && kept.count() === 1, kept.atFail + ' ' + kept.count());
-        check('early-pause: ...Play/Pause before the retry (the button shows Play): the retry plays', !toggled.video.quiet && toggled.count() === 0);
+        check('early-pause: ...Play/Pause before the retry (taken for Play; the button shows Pause, and Jellyfin pauses the failed element): the retry plays', [toggled, alone].every(r => r.shows === 'Pause' && r.pressed === 1 && !r.video.quiet && r.count() === 0),
+            [toggled, alone].map(r => `${r.shows} ${r.pressed} ${r.video.quiet} ${r.count()}`).join(' | '));
         check('early-pause: ...off: the retry plays', !off.video.quiet && off.video.pauses === 0);
         const reloading = await earlyPauses(['early-pause']);
         await reloading.playing([reloading.film(1), reloading.film(2)]);
