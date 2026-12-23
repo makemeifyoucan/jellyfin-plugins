@@ -1951,7 +1951,7 @@ var regionHttp = new AnswerHandler(u =>
         : """{"products":[{"asin":"B0BOXBOOK1","title":"Boxed One","release_date":"2018-01-01"}]}""");
 });
 ResponseCache.Clear();
-await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(regionHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+await new AudibleSource(Http(regionHttp), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
 Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "us";
 ResponseCache.Clear();
 Check("series: the region changed between two requests: one region's listing", regionHosts.Count == 3 && regionHosts.All(h => h == "api.audible.com"), string.Join(",", regionHosts));

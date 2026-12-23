@@ -561,7 +561,6 @@
         hub.seeked = onSeeked;
         hub.log = diag;
         hub.stopAsked = function () {
-            stops++;
             creditsWaits.splice(0).forEach(function (over) { over(false); });
         };
         hub.ready = function (player) {
@@ -1751,14 +1750,16 @@
         if (endHandled(d)) {
             return;
         }
-        var pending = planPending(), planned = state.planned, back = pending && planned.queueBack, stopsBefore = stops;
+        var pending = planPending(), planned = state.planned, back = pending && planned.queueBack, stopBefore = hub.lastStop();
         if (pending && !back && !planned.failed && planned.answer && planned.book === normId(d.Book.Id)) {
             if (planned.creditsWait) {
                 return; // already waiting (a second Next into them)
             }
             planned.creditsWait = true;
             queueBackOrStop(planned.answer.then(null, function () {}), PLAN_MS - waited(planned, 'at')).then(function (came) {
-                planned.over = planned.over || came === false; // whatever the clock says (planPending)
+                if (came === false) {
+                    planned.over = true; // whatever the clock says (planPending)
+                }
                 if (state.planned === planned && detailIs(d.Book.Id)) {
                     return overtakenBy(planned) ? bookEnded(true) : creditsEnd(d);
                 }
@@ -1776,7 +1777,7 @@
             if (!detailIs(d.Book.Id) || endHandled(d) || state.planned !== planned) {
                 return; // ended meanwhile, another book is loaded, or another start was asked for
             }
-            if (stops !== stopsBefore) {
+            if (hub.lastStop() !== stopBefore) { // not later than: the clock may have been set back
                 bookEnded(true); // no next book after the Stop, and nothing to hand over to
                 return;
             }
@@ -1791,7 +1792,7 @@
     // again): false at a Stop, which can leave that promise unsettled for good (hub.stopAsked), or after `ms`, however
     // the clock is set meanwhile. The first of the three settles it; the others then change nothing. A locked phone's
     // book ends at its credits too: the timer isn't put off on a hidden page.
-    var creditsWaits = [], stops = 0; // the waits a Stop ends, and the Stops counted (hub.stopAsked)
+    var creditsWaits = []; // the waits a Stop ends (hub.stopAsked)
     function queueBackOrStop(back, ms) {
         return new Promise(function (resolve) {
             creditsWaits.push(resolve);

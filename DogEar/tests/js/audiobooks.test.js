@@ -4099,7 +4099,7 @@ run(async () => {
         const first = await hideAndShow();
         check('combine status, the page hidden: not asked for, then at once as it shows, then every 2 s', first === '0,1,2', first);
         const getJSON = w.ApiClient.getJSON;
-        w.ApiClient.getJSON = url => { const r = getJSON(url); return /book2\/Combine$/.test(url) ? r.then(() => Promise.reject(new Error('offline'))) : r; };
+        w.ApiClient.getJSON = url => (/book2\/Combine$/.test(url) ? getJSON(url).then(REFUSED) : getJSON(url));
         await wait(2100); // a poll that fails
         const failed = await hideAndShow();
         w.ApiClient.getJSON = getJSON;
@@ -4121,7 +4121,7 @@ run(async () => {
     {
         // A job that ended while the page was hidden, long enough for Jellyfin to have the new file as another item: the
         // book's old id is gone (404). Said, and no longer asked about.
-        const { w, calls, doc } = await setup('#/home', {
+        const { w, doc, routes } = await setup('#/home', {
             'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
             'Audiobooks/Books/book2/Combine': { State: 'running', Message: 'Converting', Percent: 10, FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 0, OriginalBytes: 0 },
             'Audiobooks/Books': [multi.Book]
@@ -4129,14 +4129,11 @@ run(async () => {
         await wait(900);
         const { box } = await openCombineScreen(doc, 'book2');
         setHidden(doc, true);
-        await wait(10000);
-        const getJSON = w.ApiClient.getJSON;
-        const gone = () => Promise.reject(Object.assign(new Error('Not Found'), { status: 404 }));
+        await wait(2500);
         const asks = countCalls(w.ApiClient, 'getJSON', url => /Books\/book2\/Combine$/.test(url));
-        const counted = w.ApiClient.getJSON;
-        w.ApiClient.getJSON = function (url) { return /Books\/book2\/Combine$/.test(url) ? (counted.call(this, url), gone()) : getJSON.apply(this, arguments); };
+        delete routes['Audiobooks/Books/book2/Combine']; // setup's 404, as Jellyfin answers
         setHidden(doc, false);
-        await wait(6000);
+        await wait(4500);
         check('combine status, the book another item by the time the page shows: said, and asked about once', asks() === 1 && /files have changed/.test(box.textContent) && !/Converting/.test(box.textContent),
             { asks: asks(), text: box.textContent });
         w.close();
