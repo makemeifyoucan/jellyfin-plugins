@@ -6623,7 +6623,7 @@
     var NEXT_CLEAN_AFTER = 10000;
     var NEXT_HOLD = 30000;
     var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
-    var themeIds = null; // the theme songs or videos jellyfin-web last played by itself, until something else starts
+    var theme = null; // jellyfin-web's last play of theme songs or videos (its options), until something else starts
 
     // ------------------------------------------------------------------ next-stop: the gap, the move and the players
 
@@ -6811,24 +6811,17 @@
             endMove(move, true); // a pick after a Stop is the user's: that Stop no longer waits
         }
         var player = currentPlayer(pm);
-        if (queuedPlayer(player) && holdsSource(player)) {
+        first = !!first && !player;
+        if (first || (queuedPlayer(player) && holdsSource(player))) {
             move = newGap(null, player);
-            wrapNextPlays(pm);
-        } else if (first && !player) {
-            move = newGap(null, null);
-            move.first = true;
+            move.first = first;
             wrapNextPlays(pm);
         }
     }
 
-    // The items of a play that is jellyfin-web's theme media (themeMediaPlayer.js playThemeMedia's options), else null.
+    // Whether a play is jellyfin-web's theme media (themeMediaPlayer.js playThemeMedia's options).
     function themePlay(options) {
-        if (!options || !options.items || options.aspectRatio !== 'cover' || options.fullscreen !== false || options.enableRemotePlayers !== false) {
-            return null;
-        }
-        return Array.prototype.map.call(options.items, function (item) {
-            return item && item.Id;
-        });
+        return !!options && !!options.items && options.aspectRatio === 'cover' && options.fullscreen === false && options.enableRemotePlayers === false;
     }
 
     // The move over (its new item started, failed or was cancelled, another begun, or its time up): a Stop still waiting
@@ -6958,9 +6951,10 @@
     function leaveVideoPage(entries) {
         var tries = 0;
         var look = function () {
-            if (history.length === entries + 2 && /^#\/home(\?|$)/.test(location.hash)) {
+            var added = history.length - entries;
+            if (added === 2 && routeOf(location.hash) === '/home') {
                 history.go(-2);
-            } else if (++tries < 60) {
+            } else if (added <= 2 && !document.hidden && ++tries < 60) { // more added, or the page hidden: the user's from here
                 setTimeout(look, 50);
             }
         };
@@ -7097,7 +7091,9 @@
             } else if (held) {
                 held.picked = true;
             }
-            themeIds = themePlay(options) || themeIds;
+            if (themePlay(options)) {
+                theme = options;
+            }
             beginMove(pm, true);
             return move && move.first ? move : null;
         };
@@ -7110,9 +7106,7 @@
                 };
                 return !first ? run() : afterSettling(run, function () {
                     // Answered (started, or failed without a word): the first move over. One withheld never answers.
-                    if (move === first) {
-                        move = null;
-                    }
+                    endMove(first);
                     if (gap === first) {
                         gap = null;
                     }
@@ -7134,7 +7128,7 @@
                     return stop.apply(self, args);
                 };
                 var current = h && currentPlayer(pm);
-                if (!h || !usersStop(player, current, h) || (h.first && themeIds)) {
+                if (!h || !usersStop(player, current, h) || (h.first && theme)) {
                     return run();
                 }
                 var stopIn = g ? stopInGap : stopInMove;
@@ -7164,8 +7158,8 @@
             if (move) {
                 endMove(move);
             }
-            if (themeIds && themeIds.indexOf(streamItem(player && player.streamInfo)) < 0) {
-                themeIds = null; // as themeMediaPlayer.js lines 135-141: its stop is owed no longer
+            if (theme && !playsItem(theme, streamItem(player && player.streamInfo))) {
+                theme = null; // as themeMediaPlayer.js lines 135-141: its stop is owed no longer
             }
             if (queuedPlayer(player)) {
                 player.__wcfPlaying = player.streamInfo || null;
