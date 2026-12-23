@@ -35,7 +35,6 @@ public sealed partial class M4bCombiner
         var folder = book.FolderPath!; // ! : CannotConvert refuses a book without its own folder
         var work = Path.Combine(Path.GetTempPath(), "abp-combine-" + book.Id.ToString("N"));
         var outputs = new List<Output>();
-        Func<int, long> startOf;
         var noted = false; // this job's record is written: the job deletes it when it ends
         var keepRecord = false; // an undo that couldn't put every original back: the next start tries again
         try
@@ -48,7 +47,7 @@ public sealed partial class M4bCombiner
             Directory.CreateDirectory(work);
             status.State = "running";
             status.Message = "Reading the files";
-            (outputs, startOf) = await PlanJobAsync(book, oneFile, format, status, ct).ConfigureAwait(false);
+            (outputs, var startOf) = await PlanJobAsync(book, oneFile, format, status, ct).ConfigureAwait(false);
 
             // On record before the first file is written, so a start after the server was killed finds what to clean up.
             var job = new RunningJob { Folder = folder, Work = work, Partials = outputs.Select(o => o.Partial).ToList(), Finals = outputs.Select(o => o.Final).ToList() };
@@ -113,12 +112,11 @@ public sealed partial class M4bCombiner
             probes = await MeasureAsync(book, probes, ToMeasure, rate, ChannelsOf(probes), ct).ConfigureAwait(false);
         }
 
-        // Jellyfin's lengths, but for a measured file, where they are as wrong as ffprobe's guess; and ffprobe's for every
-        // file beside one measured in a list, as the sound goes by them.
+        // Each old file's length: Jellyfin's, but a measured file's own, as Jellyfin has the guess; and ffprobe's for all
+        // when one in a list was measured, as the joined sound goes by those.
         var measured = probes.Any(p => p.Measured);
         var lengths = probes.Select((p, i) => p.Measured || (measured && oneFile) ? TimeSpan.FromSeconds(p.DurationSeconds).Ticks : book.Files[i].RunTimeTicks ?? 0).ToList();
-        var chapters = measured ? _books.ChaptersAtLengths(book, lengths) : _books.GetChapters(book, out _);
-        var outputs = Plan(book, oneFile, format, probes, chapters, mixed ? rate : null);
+        var outputs = Plan(book, oneFile, format, probes, _books.ChaptersAtLengths(book, lengths), mixed ? rate : null);
         if (outputs.Count == 0)
         {
             throw new InvalidOperationException(AlreadyIn(book, format));
@@ -250,7 +248,7 @@ public sealed partial class M4bCombiner
             var folder = book.FolderPath!; // ! : CannotConvert refuses a book without its own folder
             var name = FfTools.SafeFileName(book.Title);
             var final = FreeName(folder, name, "combined", format.Extension, claimed);
-            outputs.Add(NewOutput(Enumerable.Range(0, probes.Count).ToList(), final, Path.Combine(folder, name + PartialExtension), Tags(book, format, null)));
+            outputs.Add(NewOutput(Enumerable.Range(0, probes.Count).ToList(), final, Tags(book, format, null)));
             return outputs;
         }
 
@@ -265,8 +263,6 @@ public sealed partial class M4bCombiner
             var dir = Path.GetDirectoryName(source)!; // ! : a file's path always has a folder
             var stem = WithoutFormatName(Path.GetFileNameWithoutExtension(source));
             var final = FreeName(dir, stem, format.Name, format.Extension, claimed);
-            // Its own ending may not fit after a long name: that is cut, and the file's number tells them apart.
-            var partial = Path.Combine(dir, TextCut.Utf8(Path.GetFileName(final), 200) + " " + (i + 1).ToString(CultureInfo.InvariantCulture) + PartialExtension);
             var own = chapters.Where(c => c.FileIndex == i).ToList();
             var title = book.Files.Count == 1 ? null : own.Count == 1 ? own[0].Title : book.Files[i].Name ?? stem;
             var tags = Tags(book, format, title);
@@ -275,21 +271,23 @@ public sealed partial class M4bCombiner
                 tags["track"] = (i + 1).ToString(CultureInfo.InvariantCulture) + "/" + book.Files.Count.ToString(CultureInfo.InvariantCulture);
             }
 
-            outputs.Add(NewOutput(new[] { i }, final, partial, tags));
+            outputs.Add(NewOutput(new[] { i }, final, tags));
         }
 
         return outputs;
 
-        Output NewOutput(IReadOnlyList<int> inputs, string final, string partial, Dictionary<string, string?> tags)
+        Output NewOutput(IReadOnlyList<int> inputs, string final, Dictionary<string, string?> tags)
         {
             var sources = inputs.Select(i => probes[i]).ToList();
             var first = sources[0];
             // Files that needn't be decoded on their own are of one JoinKind, in which only mp3s can differ in these two.
             var copy = decodeRate is null && first.Codec == format.Codec && sources.All(p => p.SampleRate == first.SampleRate && p.Channels == first.Channels);
             var channels = ChannelsOf(sources);
+            // Its own ending may not fit after a long name: that is cut, and the file's number tells them apart.
+            var partial = TextCut.Utf8(Path.GetFileName(final), 200) + " " + (inputs[0] + 1).ToString(CultureInfo.InvariantCulture) + PartialExtension;
             return new Output(
                 inputs,
-                partial,
+                Path.Combine(Path.GetDirectoryName(final)!, partial), // ! : FreeName gives a path in a folder
                 final,
                 ChaptersOf(chapters, inputs, probes),
                 tags,
