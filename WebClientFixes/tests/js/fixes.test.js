@@ -8905,22 +8905,32 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('stream-stop with stream-speed: the next stopped while it loads: stopped, once, at 8:26, no speed set on the player torn down', stoppedAt(t, 5060000000) && appliedCount(t.w, 'stream-stop') === 1 && t.sets.join() === '1.5' && t.answered() === 1, `${t.stops()} ${t.stopped()} ${t.sets}`);
     });
     test('stream-stop', async check => {
-        // A stop whose promise never settles (12.4's audio player, its fade cut short by another stop), then the next item
-        // and a change in it, and the player's own 'stopped' during that change (not the user's: left to Jellyfin).
-        const t = await streamStops('f=&c=stream-stop', { song: true });
-        const first = t.pm.stop(t.player), settled = [];
-        first.then(() => settled.push(1), () => settled.push(1));
-        await turns();
-        const stopped = t.stops();
-        await t.next(); // its stop cuts the fade short: the first stop's promise never settles
-        await t.plays();
-        await t.change();
-        await t.info();
-        await t.encodings();
-        t.ev.trigger(t.player, 'stopped', [{}]);
-        await wait(20);
-        await t.plays();
-        check('stream-stop: after a stop that never settles, the player\'s own \'stopped\' during a change: left to Jellyfin, which plays the new stream', !settled.length && stopped === 0 && t.playing() && t.stops() === 1 && t.pm._currentPlayer === t.player && t.answered() === 1 && !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length, `${settled.length} ${stopped} ${t.playing()} ${t.stops()} ${t.answered()} ${checks(t.posts)}`);
+        // A stop whose promise never settles, then the next item and a change in it, and the player's own 'stopped'
+        // during that change (not the user's: left to Jellyfin). Two such stops:
+        // - cut: 12.4's audio player, its fade cut short by the next item's stop, whose 'stopped' Jellyfin doesn't hear
+        //   (onPlaybackChanging unbinds it): no playbackstop before the next item's;
+        // - heard: a video player whose stop fires its 'stopped', which Jellyfin hears, and answers nothing (a stand-in).
+        const run = async (opts, before) => {
+            const t = await streamStops('f=&c=stream-stop', opts), settled = [];
+            t.pm.stop(t.player).then(() => settled.push(1), () => settled.push(1));
+            await turns();
+            const stopped = t.stops();
+            await t.next();
+            await t.plays();
+            await t.change();
+            await t.info();
+            await t.encodings();
+            t.ev.trigger(t.player, 'stopped', [{}]);
+            await wait(20);
+            await t.plays();
+            return { ok: !settled.length && stopped === before && t.playing() && t.stops() === 1 && t.pm._currentPlayer === t.player && t.answered() === 1 && !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length,
+                detail: `${settled.length} ${stopped} ${t.playing()} ${t.stops()} ${t.answered()} ${checks(t.posts)}` };
+        };
+        const [cut, heard] = await Promise.all([run({ song: true }, 0), run({ parts: player => {
+            const stop = player.stop;
+            player.stop = function () { stop.apply(this, arguments); return new Promise(() => {}); };
+        } }, 1)]);
+        check('stream-stop: after a stop that never settles, the player\'s own \'stopped\' during a change: left to Jellyfin, which plays the new stream', cut.ok && heard.ok, `${cut.detail} | ${heard.detail}`);
     });
 
     test('stream-stop', async check => {
