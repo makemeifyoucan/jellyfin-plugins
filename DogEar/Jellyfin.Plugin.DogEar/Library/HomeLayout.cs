@@ -14,7 +14,7 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 public static class HomeLayout
 {
-    /// <summary>jellyfin-web's number of home slots (homesections.js MAX_SECTIONS).</summary>
+    /// <summary>jellyfin-web's number of home slots (homesections.js 12.4 line 24, MAX_SECTIONS).</summary>
     public const int Slots = 10;
 
     private const string PreferencesId = "usersettings";

@@ -1,7 +1,7 @@
 # DogEar: notes for Claude sessions
 
 The repository's `CLAUDE.md` applies in full. This file adds DogEar's own parts, and names where it differs
-(`player.js`'s line budget; two lanes in `audiobooks.js`, *Agents*).
+(`player.js`'s line budget; three timers on a hidden page, *DogEar's code*; two lanes in `audiobooks.js`, *Agents*).
 
 ## A test on the old code
 
@@ -44,6 +44,10 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
     player plays, whichever was picked first, and to another item's start in DogEar's player (`replaced`).
   - ***a pause between two files***: what `paused()` answers while the player holds nothing. `audiobooks.js`
     (`startMove`, `watchPauseBetween`) relies on it, and on the `unpause` a Play fires there.
+- Three timers run on a hidden page too, exceptions to the root's rule: `player.js`'s `watchSleep` (Android's sleeping
+  sound path on a locked phone: don't change it without a device), the settings' retry (`settingsFailed`: a page that
+  never got them follows no book) and the one wait of a book's end at its skipped end credits (`queueBackOrStop`, 20 s
+  at most).
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape
   stays in one file, and the move checker (`tools/check-moves.sh --plugin DogEar`) holds each one-file type's
   serialized order.

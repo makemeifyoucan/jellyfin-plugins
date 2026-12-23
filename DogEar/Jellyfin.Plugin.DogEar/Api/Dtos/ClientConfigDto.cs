@@ -2,33 +2,6 @@ using System;
 
 namespace Jellyfin.Plugin.DogEar.Api;
 
-#pragma warning disable CA2227, CA1002 // DTOs
-
-public sealed class PlayPlanDto
-{
-    public Guid BookId { get; set; }
-
-    public Guid[] ItemIds { get; set; } = Array.Empty<Guid>();
-
-    public int StartIndex { get; set; }
-
-    public long StartPositionTicks { get; set; }
-
-    /// <summary>Gets or sets a value indicating whether the server already sent the play command to the caller's session.</summary>
-    public bool Sent { get; set; }
-
-    public string? Error { get; set; }
-}
-
-public sealed class DiagnosticsRequest
-{
-    public string? Reason { get; set; }
-
-    public string? UserAgent { get; set; }
-
-    public string[]? Events { get; set; }
-}
-
 public sealed class ClientConfigDto
 {
     public int SkipBackSeconds { get; set; }
@@ -86,42 +59,4 @@ public sealed class ClientConfigDto
     public bool IsAdmin { get; set; }
 
     public string Version { get; set; } = string.Empty;
-}
-
-public sealed class ControlRequest
-{
-    /// <summary>Gets or sets one of: Seek, Stop, Pause, Unpause, PlayPause, NextTrack, PreviousTrack.</summary>
-    public string Command { get; set; } = string.Empty;
-
-    public long? PositionTicks { get; set; }
-}
-
-/// <summary>Changes to a book's settings; what is left out (null) stays as it is.</summary>
-public sealed class BookSettingsRequest
-{
-    public double? Speed { get; set; }
-
-    public double? DefaultSpeed { get; set; }
-
-    public bool? Boost { get; set; }
-
-    /// <summary>Gets or sets the sleep timer picked (the user's, for every book): minutes, or "chapter".</summary>
-    public string? SleepTimer { get; set; }
-
-    /// <summary>Gets or sets the bedtime hour (0 to 23), or -1 to turn bedtime off.</summary>
-    public int? BedtimeHour { get; set; }
-}
-
-public sealed class BookmarkRequest
-{
-    public int FileIndex { get; set; }
-
-    public long PositionTicks { get; set; }
-
-    public string? Note { get; set; }
-}
-
-public sealed class PositionRequest
-{
-    public long BookPositionTicks { get; set; }
 }

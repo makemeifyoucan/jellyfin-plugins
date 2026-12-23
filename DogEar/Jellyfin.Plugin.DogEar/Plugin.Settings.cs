@@ -51,10 +51,10 @@ public partial class Plugin
             // The whole new file goes beside it first (SavingCopy), so a write that fails in place (a full disk) leaves
             // the settings somewhere whole: in place, FileMode.Create empties the file before writing, which a full
             // disk then left cut short, and the next start ran on the defaults. A copy that can't be written leaves the
-            // file untouched. Jellyfin's own save has the same gap (`MyXmlSerializer.cs:72-78`).
+            // file untouched. Jellyfin's own save has the same gap (12.4, `MyXmlSerializer.cs:72-78`).
             var path = ConfigurationFilePath;
             var copy = SavingCopy(path);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!); // ! : a file's path always has a folder
             try
             {
                 WriteWhole(copy, buffer);
@@ -74,8 +74,8 @@ public partial class Plugin
 
     /// <summary>
     /// Saves the settings the plugin has, in turn with the changes. Jellyfin's reads them before its save takes its
-    /// lock (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:157-160`), so a change made in between was saved, then written
-    /// over with the settings from before it. Not the defaults over a file that couldn't be read
+    /// lock (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:157-160`, 12.4), so a change made in between was saved, then
+    /// written over with the settings from before it. Not the defaults over a file that couldn't be read
     /// (<see cref="SettingsUnread"/>).
     /// </summary>
     public override void SaveConfiguration()
@@ -110,13 +110,13 @@ public partial class Plugin
     /// <summary>
     /// Sets and saves new settings (Jellyfin's settings API), in turn with the saves:
     /// <see cref="SaveConfiguration(PluginConfiguration)"/>. Jellyfin sets them outside its own save lock
-    /// (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:167-169`, the lock at `:145`), so two changes at once could leave
-    /// the file with one and the plugin with the other. Recently Added's record stays the plugin's: the settings page
-    /// sends back the record it read, which a pass may have changed since (a page read during a pass). Refused while the
-    /// settings can't be read for now (<see cref="SettingsHeld"/>): the page shows the error. Settings of another type
-    /// are refused before anything changes (Jellyfin's cast came after its settings were marked chosen). ConfigurationChanged
-    /// is raised after the lock, as Jellyfin raises it after its save: a handler that saves from another thread (the
-    /// Recently Added pass) doesn't wait on the lock it is raised under.
+    /// (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:167-169`, 12.4, the lock at `:145`), so two changes at once could
+    /// leave the file with one and the plugin with the other. Recently Added's record stays the plugin's: the settings
+    /// page sends back the record it read, which a pass may have changed since (a page read during a pass). Refused
+    /// while the settings can't be read for now (<see cref="SettingsHeld"/>): the page shows the error. Settings of
+    /// another type are refused before anything changes (Jellyfin's cast came after its settings were marked chosen).
+    /// ConfigurationChanged is raised after the lock, as Jellyfin raises it after its save: a handler that saves from
+    /// another thread (the Recently Added pass) doesn't wait on the lock it is raised under.
     /// </summary>
     /// <param name="configuration">The settings.</param>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
@@ -165,7 +165,7 @@ public partial class Plugin
         var copy = SavingCopy(path);
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!); // ! : a file's path always has a folder
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -175,18 +175,18 @@ public partial class Plugin
         var file = Storage.StoredRead.Read(path, ParseSettings, IsBroken, out var settings, out var error);
         if (file == Storage.StoredAnswer.Read)
         {
-            return (settings!, SettingsAnswer.Read);
+            return (settings!, SettingsAnswer.Read); // ! : Read gives a value
         }
 
         if (file == Storage.StoredAnswer.Unavailable)
         {
-            return Unreadable(error!, path);
+            return Unreadable(error!, path); // ! : Unavailable gives its error
         }
 
         var copied = Storage.StoredRead.Read(copy, ParseSettings, IsBroken, out var saved, out var copyError);
         if (copied == Storage.StoredAnswer.Unavailable)
         {
-            return Unreadable(copyError!, copy);
+            return Unreadable(copyError!, copy); // ! : as above
         }
 
         if (file == Storage.StoredAnswer.Missing && before is SettingsAnswer.Unavailable)
@@ -197,7 +197,7 @@ public partial class Plugin
         if (copied == Storage.StoredAnswer.Read)
         {
             _logger.LogWarning(error, "DogEar couldn't read its settings file {Path}: using the settings its last save wrote beside it ({Copy}), as that save didn't finish; the next save writes them into the file", path, copy);
-            return (saved!, SettingsAnswer.Read);
+            return (saved!, SettingsAnswer.Read); // ! : Read gives a value
         }
 
         if (file == Storage.StoredAnswer.Missing)
