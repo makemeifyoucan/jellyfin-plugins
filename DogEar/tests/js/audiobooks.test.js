@@ -2833,6 +2833,37 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a book stopped with the page hidden (from the lock screen): the home rows are asked for as the page
+    // shows, once the server has the last position, not on the hidden page
+    {
+        const { w, calls, doc, pm } = await setup('#/home');
+        await wait(900);
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1500);
+        const homeGets = () => calls.filter(c => c.path === 'Audiobooks/Home').length, before = homeGets();
+        setHidden(doc, true);
+        await pm.stop();
+        await wait(5000);
+        const hidden = homeGets() - before;
+        setHidden(doc, false);
+        await wait(100);
+        const shown = homeGets() - before - hidden;
+        check('a book stopped with the page hidden: the home rows asked for as the page shows, not before', hidden === 0 && shown === 1, { hidden, shown });
+        // Shown again before the 1.5 s are over: no sooner than that, or the server may not have the position yet.
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1500);
+        const again = homeGets();
+        setHidden(doc, true);
+        await pm.stop();
+        await wait(300);
+        setHidden(doc, false);
+        await wait(300);
+        const early = homeGets() - again;
+        await waitFor(() => homeGets() > again, 2000);
+        check('... shown right after the stop: asked for once the server has the position', early === 0 && homeGets() === again + 1, { early, asked: homeGets() - again });
+        w.close();
+    }
+
     // ---------------- the device's clock set back since the rows came (a TV or phone correcting its time): asked for
     // again on the way home all the same, not after as long as the clock went back (the page hidden: no 1 s timer)
     {
@@ -4004,6 +4035,69 @@ run(async () => {
         const before = asks();
         await wait(4500);
         check('combine status: one poll every 2 s after a failed one', asks() - before === 2, String(asks() - before));
+        w.close();
+    }
+    {
+        // The page hidden during a job (a phone locked): its status isn't asked for until the page shows, then at once;
+        // a failed poll too.
+        const running = { State: 'running', Message: 'Converting', Percent: 10, FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 0, OriginalBytes: 0 };
+        const { w, calls, doc, routes } = await setup('#/home', {
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': running,
+            'Audiobooks/Books': [multi.Book]
+        });
+        await wait(900);
+        const { box } = await openCombineScreen(doc, 'book2');
+        const asks = () => calls.filter(c => c.path === 'Audiobooks/Books/book2/Combine' && c.type === 'GET').length;
+        // Hidden for 10 s, then shown: the asks while hidden, those at once as it shows, and those of the next 4.5 s.
+        const hideAndShow = async () => {
+            const before = asks();
+            setHidden(doc, true);
+            await wait(10000);
+            const hidden = asks() - before;
+            setHidden(doc, false);
+            const atOnce = asks() - before - hidden;
+            await wait(4500);
+            return [hidden, atOnce, asks() - before - hidden - atOnce].join();
+        };
+        const first = await hideAndShow();
+        check('combine status, the page hidden: not asked for, then at once as it shows, then every 2 s', first === '0,1,2', first);
+        delete routes['Audiobooks/Books/book2/Combine'];
+        await wait(2100); // a poll that fails
+        const failed = await hideAndShow();
+        check('... the same after a poll that failed', failed === '0,1,2', failed);
+        setHidden(doc, true);
+        await wait(3000);
+        routes['Audiobooks/Books/book2/Combine'] = Object.assign({}, running, { State: 'done', Message: 'Done', Percent: 100 });
+        setHidden(doc, false);
+        await wait(50);
+        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('... and a job that ended meanwhile is told as the page shows', /Combined\./.test(toasts) && /Done/.test(box.textContent), toasts);
+        const ended = asks();
+        setHidden(doc, true);
+        setHidden(doc, false);
+        await wait(4500);
+        check('... and not asked about again', asks() === ended, asks() - ended);
+        w.close();
+    }
+    {
+        // The dialog closed while the page is hidden: nothing is asked as it shows.
+        const { w, calls, doc } = await setup('#/home', {
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': { State: 'running', Message: 'Converting', Percent: 10, FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 0, OriginalBytes: 0 },
+            'Audiobooks/Books': [multi.Book]
+        });
+        await wait(900);
+        await openCombineScreen(doc, 'book2');
+        const asks = () => calls.filter(c => c.path === 'Audiobooks/Books/book2/Combine' && c.type === 'GET').length;
+        setHidden(doc, true);
+        await wait(3000);
+        doc.querySelector('.abp-combine-dialog .btnCancel').click();
+        await wait(300);
+        const before = asks();
+        setHidden(doc, false);
+        await wait(4500);
+        check('combine status, the dialog closed while the page is hidden: not asked for as it shows', !doc.querySelector('.abp-combine-dialog') && asks() === before, asks() - before);
         w.close();
     }
     {

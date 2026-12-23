@@ -185,6 +185,29 @@
         return now - o[key];
     }
 
+    // A wait of `ms` before fn, for what only a shown page needs: one that ends on a hidden page asks for nothing, and
+    // fn runs as the page shows. soon() starts it (over again, when it runs already), stop() ends it.
+    function shownTimer(fn, ms) {
+        var timer = null, due = false; // due: over, on a hidden page
+        function stop() {
+            clearTimeout(timer);
+            if (due) {
+                due = false;
+                document.removeEventListener('visibilitychange', run);
+            }
+        }
+        function run() {
+            stop();
+            due = document.hidden;
+            if (due) {
+                document.addEventListener('visibilitychange', run);
+            } else {
+                fn();
+            }
+        }
+        return { stop: stop, soon: function () { stop(); timer = setTimeout(run, ms); } };
+    }
+
     // Comparers built once (localeCompare with options builds a collator per call): names as Jellyfin sorts them,
     // numbers in order ("Book 2" before "Book 10"), with case and accents ignored or not.
     function collator(options) {
@@ -5727,13 +5750,8 @@
     }
 
     // The rows once playback has stopped and the server has the last position (a stop asked, the player stopping, a book
-    // marked finished): one refresh after the last of them.
-    var shelfSoon = null;
-
-    function refreshShelfSoon() {
-        clearTimeout(shelfSoon);
-        shelfSoon = setTimeout(refreshShelf, 1500);
-    }
+    // marked finished): one refresh after the last of them, on a shown page.
+    var refreshShelfSoon = shownTimer(refreshShelf, 1500).soon;
 
     // One request builds the rows. Titles as Jellyfin's own: "Continue Listening", "Recently Added in <library>". Asked
     // for while on their way (which may have left before the change this is for), once more after them.
@@ -7674,7 +7692,7 @@
         var title = combineTitle(book);
         var d = formDialog(title, '<div class="abp-combine"><div class="fieldDescription">Loading…</div></div>', 'abp-combine-dialog');
         var box = d.el.querySelector('.abp-combine');
-        var poll = null, watching = false; // while a job runs, its status is asked for 2 s after each answer
+        var poll = shownTimer(function () { ask(); }, 2000), watching = false; // a running job's status, 2 s after each answer
         var last = null; // the server's last answer
         var oneFile = null; // set from the first answer
         var format = null;
@@ -7708,7 +7726,7 @@
         };
         var show = function (s) {
             if (d.closed) {
-                clearTimeout(poll);
+                poll.stop();
                 return;
             }
             last = s;
@@ -7738,10 +7756,10 @@
                     '<button type="button" class="raised button-delete block emby-button" data-act="delete-originals">Delete original files</button>';
             }
             box.innerHTML = html;
-            clearTimeout(poll);
+            poll.stop();
             if (busy) {
                 watching = true;
-                poll = setTimeout(ask, 2000);
+                poll.soon();
             } else if (watching) {
                 watching = false;
                 if (s.State === 'done') {
@@ -7752,12 +7770,11 @@
         var ask = function () {
             api.get('Books/' + book.Id + '/Combine').then(show, function () {
                 if (!d.closed && watching) {
-                    clearTimeout(poll);
-                    poll = setTimeout(ask, 2000);
+                    poll.soon();
                 }
             });
         };
-        d.onClose = function () { clearTimeout(poll); };
+        d.onClose = poll.stop;
         box.addEventListener('click', function (e) {
             var row = e.target.closest('.abp-choice');
             if (row) {
