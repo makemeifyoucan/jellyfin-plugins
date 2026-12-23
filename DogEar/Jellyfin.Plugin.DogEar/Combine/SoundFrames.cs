@@ -18,10 +18,15 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// nor a frame cut short.</param>
 public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
 {
-    private const int Buffered = 80_000;
+    // How many frames in a row are sound inside what a tag says is its own: its size is wrong then. A cover's bytes can look
+    // like one or two.
+    private const int RunInTag = 4;
 
-    // The most looked at from one place: the longest .aac frame (13 bits) and the next one's header.
-    private const int Ahead = 8192 + 16;
+    // The most looked at from one place: RunInTag of the longest .aac frames (13 bits), one more where their kind changes, and
+    // the next one's header.
+    private const int Ahead = ((RunInTag + 1) * 8192) + 16;
+
+    private const int Buffered = 2 * Ahead;
 
     // Not lost sound, up to this many bytes: what lies beside a tag, or at the file's start or end. It is padding, a tag not
     // known here, or the rest of one whose size was written wrong.
@@ -52,6 +57,7 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
         var buffer = new byte[Buffered];
         long bytes = 0, lost = 0, gap = 0;
         var (seconds, beside, startsAs) = (0.0, true, 0);
+        var inTag = 0L; // the bytes left of a tag, as it says
         var count = 0;
         bool last;
         do
@@ -65,9 +71,10 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
             {
                 var rest = buffer.AsSpan(at, count - at);
                 var frame = Frame(rest);
-                if (frame.Length > 0 && Follows(rest, frame.Length))
+                if (Runs(rest, inTag > 0 ? RunInTag : 1))
                 {
                     EndGap(false);
+                    inTag = 0;
                     if (!OnlyStates(rest[..frame.Length]))
                     {
                         rest[..frame.Length].CopyTo(buffer.AsSpan(found));
@@ -77,15 +84,15 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
 
                     at += frame.Length;
                 }
+                else if (inTag > 0)
+                {
+                    inTag--;
+                    at++;
+                }
                 else if (Tag(rest) is > 0 and var tag)
                 {
                     EndGap(true);
-                    if (tag > rest.Length)
-                    {
-                        file.Seek(tag - rest.Length, SeekOrigin.Current);
-                    }
-
-                    at += (int)Math.Min(tag, rest.Length);
+                    inTag = tag;
                 }
                 else
                 {
@@ -118,18 +125,26 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
         }
     }
 
-    // A frame's header is a few bits, which noise has by chance too: it counts when another of its kind, a tag or the file's
-    // end comes right after it. A last frame that is cut short doesn't.
-    private static bool Follows(ReadOnlySpan<byte> rest, int length)
+    // Whether a frame starts here, with others right after it. A header is a few bits, which noise has by chance too: it counts
+    // when as many more of its kind follow, one after the other, the last one's place being a tag's or the file's end too.
+    // Where files of two kinds were joined, the next file's frames count. A last frame that is cut short doesn't.
+    private static bool Runs(ReadOnlySpan<byte> rest, int more)
     {
-        if (length >= rest.Length)
+        var length = Frame(rest).Length;
+        if (length == 0 || length >= rest.Length)
         {
-            return length == rest.Length;
+            return length > 0 && length == rest.Length && more == 1;
         }
 
         var next = rest[length..];
-        return Tag(next) > 0 || (Frame(next).Length > 0 && next[1] == rest[1] && ((next[2] ^ rest[2]) & (IsAac(rest) ? 0xFC : 0x0C)) == 0);
+        return Tag(next) > 0 ? more == 1
+            : Alike(rest, next) ? more == 1 || Runs(next, more - 1)
+            : Frame(next).Length is > 0 and var other && other < next.Length && Alike(next, next[other..]) && Runs(next, more);
     }
+
+    // Whether the second is a frame of the first's kind: its MPEG version, layer and sample rate (and AAC's profile).
+    private static bool Alike(ReadOnlySpan<byte> frame, ReadOnlySpan<byte> next) =>
+        Frame(next).Length > 0 && next[1] == frame[1] && ((next[2] ^ frame[2]) & (IsAac(frame) ? 0xFC : 0x0C)) == 0;
 
     // Of a header's 11 or 12 bits set, the two after the MPEG version: 0 in AAC's (ADTS), the layer in the others'.
     private static bool IsAac(ReadOnlySpan<byte> head) => (head[1] & 0xF6) == 0xF0;
