@@ -9723,6 +9723,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         }
         t.backs = [];
         t.w.history.go = n => { t.backs.push(n); };
+        // shows(hash): jellyfin-web's router and viewManager showing a page (the address added, then its viewshow).
+        t.shows = hash => { t.w.history.pushState(null, '', hash); viewEvent(t.w.document.body, 'viewshow'); };
         t.item = opts.film ? filmItem('film1') : songItem('song1');
         t.startedItems = () => t.pm.reports.filter(r => r.kind === 'start').map(r => r.ItemId).join();
         t.pick = (item = t.item, more) => { const n = t.pm.held('playbackInfo'); t.pm.play(Object.assign({ items: [item] }, more)).catch(() => {}); return until(() => t.pm.held('playbackInfo') > n); };
@@ -9755,10 +9757,15 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await t.pick(); await t.fetched();
             t.under = !!t.element();
             await t.pm.stop(); await t.arrive();
-            // The video page the film's player asked for as it began to play, then Home, where that page goes with no
-            // player (12.4's video page: playback/video/index.js 1668-1714).
-            t.w.history.pushState(null, '', '#/video'); t.w.history.pushState(null, '', '#/home');
-            await wait(200);
+            if (t === film) {
+                // The video page the film's player asked for as it began to play, then Home, where that page goes with
+                // no player (12.4's video page: playback/video/index.js 1668-1714). The browser's history was full
+                // before (jsdom's has no limit; a full one, or a Back before the pick, keeps its length from growing by two).
+                t.shows('#/video'); t.shows('#/home'); t.shows('#/music');
+            } else {
+                t.shows('#/home'); // a page the user went to
+            }
+            await wait(50);
         }
         check('next-stop: a Stop while a first song\'s file loads: not reported playing, its element emptied, counted once',
             song.under && !song.startedItems() && !song.element() && !song.pm.getCurrentPlayer() && appliedCount(song.w, 'next-stop') === 1 && !song.backs.length, song.detail() + ' back ' + song.backs);
@@ -9768,6 +9775,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await clean.pick(); await clean.fetched(); await clean.arrive();
         const played = clean.startedItems() === 'song1' && clean.plays();
         await clean.pm.stop(); await wait(1200);
+        check('next-stop: ...the video page then a page other than Home, or Home shown later: the user\'s, left alone', film.backs.length === 1, 'back ' + film.backs);
         check('next-stop: a first song with no Stop plays; a Stop once it plays is Jellyfin\'s: nothing counted or judged', played && !clean.plays() && !appliedCount(clean.w, 'next-stop') && !checksOf(clean), clean.detail());
     });
     test('next-stop', async check => {
@@ -9797,6 +9805,52 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.pm.stop(); await wait(1200);
         await t.pick(songItem('song2')); await t.pm.stop(); await t.fetched();
         check('next-stop: ...once something else has started, a Stop in a first load is the user\'s again', t.startedItems() === 'theme1,song1' && appliedCount(t.w, 'next-stop') === 1 && checksOf(t) === 'next-stop:bug', t.detail());
+    });
+
+    test('next-stop', async check => {
+        // A first Live TV channel: the server opened its stream before the player's play, and closes it only at a stop
+        // report: left to play. And in a SyncPlay group, which waits for each member's start: left to play too.
+        const [live, group] = await Promise.all([firstStop('f=&c=next-stop'), firstStop('f=&c=next-stop')]);
+        await live.pick();
+        const play = live.audio.play; // over the fix's wrapper, put there at the pick
+        live.audio.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); };
+        await live.pm.stop(); await live.fetched();
+        check('next-stop: a Stop while a first Live TV channel opens: left to play (its stream on the server is closed only by a stop report), nothing counted or judged',
+            live.startedItems() === 'song1' && live.plays() && !appliedCount(live.w, 'next-stop') && !checksOf(live), live.detail());
+        group.pm.syncPlayEnabled = true;
+        await group.pick(); await group.pm.stop(); await group.fetched();
+        check('next-stop: a Stop while a SyncPlay group\'s first item loads: left to play (the group waits for each member\'s start), nothing counted or judged',
+            group.startedItems() === 'song1' && group.plays() && !appliedCount(group.w, 'next-stop') && !checksOf(group), group.detail());
+    });
+    test('next-stop', async check => {
+        // Two themes' plays under way (one themed page left for another): the earlier one's late start doesn't end the
+        // wait for jellyfin-web's own stop.
+        const t = await firstStop('f=&c=next-stop');
+        const theme = { aspectRatio: 'cover', fullscreen: false, enableRemotePlayers: false };
+        await t.pick(songItem('themeA'), theme); await t.pick(songItem('themeB'), theme);
+        await t.fetched(); await t.fetched(); await wait(50);
+        const themed = t.startedItems();
+        await t.pm.stop(); await wait(1200);
+        await t.pick(); await t.pm.stop(); await t.fetched();
+        check('next-stop: two themes played, the earlier one starting late: a stop naming no player in a first load still left to Jellyfin',
+            themed.split(',').length === 2 && t.startedItems().endsWith('song1') && t.plays() && !appliedCount(t.w, 'next-stop') && !checksOf(t), themed + ' | ' + t.detail());
+    });
+    test('next-stop', async check => {
+        // A held item's late play (a Stop in a gap, its next song's play already under way), coming after something
+        // else was picked, is refused without ending that pick's first move: a Stop while the pick loads still holds it.
+        const t = await firstStop('f=next-stop');
+        t.pm.unhold('playbackInfo');
+        t.pm.play({ items: [songItem('song1'), songItem('song2')] }).catch(() => {});
+        await until(() => t.startedItems() === 'song1');
+        t.pm.hold('playbackInfo');
+        t.media.finish(t.element()); await until(() => t.pm.held('playbackInfo') > 0); // song2's play under way
+        await t.pm.stop(); await wait(20);
+        const stopped = !t.pm.getCurrentPlayer();
+        await t.pick(songItem('song3')); // two wait now: song2's, then song3's
+        await t.fetched(); // song2's play: held, refused
+        await t.pm.stop(); await t.fetched(); // song3's, after a Stop of its own
+        check('next-stop: a held item\'s late play doesn\'t end the first move of a pick since: a Stop while that pick loads holds it',
+            stopped && t.startedItems() === 'song1' && !t.plays() && appliedCount(t.w, 'next-stop') === 2, 'stopped ' + stopped + ' ' + t.detail());
     });
 
     // ================================================================ early-tracks (not reported)
