@@ -1842,6 +1842,9 @@ using (var lsHttp = new HttpClient())
     // What the server noted, without the answers (an answer reaches the test a moment after what follows it there).
     string LsHandled(string? log = null) => string.Join(" ", (log ?? lsWorld.Log()).Split(' ').Where(e => !e.StartsWith("answered", StringComparison.Ordinal)));
 
+    // What the server noted, without the answers and without when a transcode's files were deleted.
+    string LsWithoutDeleted() => string.Join(" ", LsHandled().Split(' ').Where(e => !e.StartsWith("deleted", StringComparison.Ordinal)));
+
     // The bug's situation: a transcoded play's Stop, then the next play's Start while the transcode is still being ended.
     async Task<string> LsStopThenStart(string stopped, string started, string device = "tv")
     {
@@ -1869,11 +1872,11 @@ using (var lsHttp = new HttpClient())
     Check("late-stop: two Stops of one play, then the Start while the files are still there: in order, counted once", LsHandled() == "stop:run-out stop:run-out start:next deleted:run-out" && LsStepped() == lsStepped + 1, $"{lsWorld.Log()} stepped {LsStepped() - lsStepped}");
 
     // What the filter keeps for a sign-in: only the Stops whose transcode is still being ended, however many it sends.
+    System.Collections.IDictionary LsOrders() => (System.Collections.IDictionary)LsField(LsField(lsApp.Services.GetRequiredService<LateStopFilter>(), "_order"), "_turns");
+    static object LsField(object of, string name) => of.GetType().GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(of)!;
     int LsKept()
     {
-        var filter = lsApp.Services.GetRequiredService<LateStopFilter>();
-        var turns = (System.Collections.IDictionary)typeof(LateStopFilter).GetField("_turns", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(filter)!;
-        return turns.Values.Cast<object>().Sum(order => (order.GetType().GetProperty("Stops")!.GetValue(order) as System.Collections.ICollection)?.Count ?? 0);
+        return LsOrders().Values.Cast<object>().Sum(order => (order.GetType().GetProperty("Stops")!.GetValue(order) as System.Collections.ICollection)?.Count ?? 0);
     }
 
     lsWorld.Clear();
@@ -1936,23 +1939,175 @@ using (var lsHttp = new HttpClient())
     var lsSecond = await LsSend("start", "b");
     var lsThird = await LsSend("stop", "b");
     await Task.WhenAll(lsFirst, lsSecond, lsThird);
-    var lsTogether = LsHandled().Replace(" deleted:a", string.Empty, StringComparison.Ordinal);
+    var lsTogether = LsWithoutDeleted();
     Check("late-stop: Stop, Start, Stop sent together are handled in that order", lsTogether == "stop:a start:b stop:b" && lsWorld.Playing("tv") is null, lsWorld.Log());
+
+    // A transcoded Stop waits for every Start and Stop ahead of it that Jellyfin is still handling, also for ones
+    // played directly: otherwise, without Jellyfin's 1.5 seconds, it would overtake its own item's Start.
+    lsWorld.Clear();
+    lsWorld.Transcode("t");
+    var lsOwnStart = await LsSend("start", "t", "?hold=own-start");
+    var lsDirect = await LsSend("stop", "direct", "?hold=direct-stop");
+    var lsOvertaker = await LsSend("stop", "t");
+    lsWorld.Gate("direct-stop").SetResult();
+    await Task.Delay(100);
+    var lsWaitsForStart = !lsWorld.Log().Contains("stop:t", StringComparison.Ordinal);
+    lsWorld.Gate("own-start").SetResult();
+    await Task.WhenAll(lsOwnStart, lsDirect, lsOvertaker);
+    Check("late-stop: a transcoded Stop waits for the Start and the direct Stop ahead of it, each until Jellyfin has handled it", lsWaitsForStart && LsWithoutDeleted().EndsWith("stop:t", StringComparison.Ordinal) && LsWithoutDeleted().Contains("start:t", StringComparison.Ordinal) && lsWorld.Playing("tv") is null, lsWorld.Log());
+
+    // With no transcoded Stop under way, nothing waits, as without the fix: a slow Start or Stop of an item played
+    // directly doesn't hold up the next request. (A wait would show here as the limit, 600 ms.)
+    foreach (var (lsSlow, lsNext) in new[] { ("stop", "start"), ("start", "stop"), ("stop", "stop"), ("start", "start") })
+    {
+        lsWorld.Clear();
+        var lsSlowOne = await LsSend(lsSlow, "slow", "?hold=free-" + lsSlow + lsNext);
+        var lsFreeClock = System.Diagnostics.Stopwatch.StartNew();
+        await await LsSend(lsNext, "next");
+        var lsFreeMs = lsFreeClock.ElapsedMilliseconds;
+        var lsFreeLog = LsHandled();
+        lsWorld.Gate("free-" + lsSlow + lsNext).SetResult();
+        await lsSlowOne;
+        Check($"late-stop: a {lsNext} behind a slow {lsSlow}, neither a transcoded Stop, is handled at once", lsFreeLog == lsNext + ":next" && lsFreeMs < 400, $"{lsFreeLog} after {lsFreeMs} ms");
+    }
+
+    Check("late-stop: no sign-in's order is kept once its requests are done", await LsUntil(() => LsOrders().Count == 0), LsOrders().Count.ToString());
+
+    // Behind a transcoded Stop that Jellyfin is still handling, every request waits its turn, a direct Stop too; once
+    // it is handled, the next ones wait for nothing again, also while its files are still being deleted.
+    lsWorld.Clear();
+    lsWorld.DeleteMs = 1500;
+    lsWorld.Transcode("t");
+    var lsUnderWay = await LsSend("stop", "t", "?hold=under-way");
+    var lsBehindStart = await LsSend("start", "u");
+    var lsBehindStop = await LsSend("stop", "u");
+    await Task.Delay(100);
+    var lsBothWait = LsWithoutDeleted().Length == 0;
+    lsWorld.Gate("under-way").SetResult();
+    await Task.WhenAll(lsBehindStart, lsBehindStop);
+    var lsInTurn = LsWithoutDeleted();
+    var lsHandledSlow = await LsSend("start", "v", "?hold=after-handled");
+    var lsAfterClock = System.Diagnostics.Stopwatch.StartNew();
+    await await LsSend("stop", "v");
+    var lsAfterMs = lsAfterClock.ElapsedMilliseconds;
+    var lsFilesStillThere = !lsWorld.Log().Contains("deleted:t", StringComparison.Ordinal);
+    lsWorld.Gate("after-handled").SetResult();
+    await Task.WhenAll(lsUnderWay, lsHandledSlow);
+    lsWorld.DeleteMs = 250;
+    Check("late-stop: behind a transcoded Stop still being handled, a Start and a direct Stop wait their turn", lsBothWait && lsInTurn == "stop:t start:u stop:u", $"{lsBothWait} {lsInTurn}");
+    Check("late-stop: once the transcoded Stop is handled, its files still being deleted, the next requests wait for nothing", lsFilesStillThere && lsAfterMs < 400, $"files there {lsFilesStillThere}, {lsAfterMs} ms: {lsWorld.Log()}");
+
+    // A quick double skip after a transcoded item: the transcoded Stop is handled while the Start behind it still
+    // waits its turn, so the requests after that Start wait theirs too. None overtakes one that still waits.
+    lsWorld.Clear();
+    lsWorld.Transcode("t");
+    var lsSkipped = await LsSend("stop", "t", "?slow=60");
+    var lsSkip1 = await LsSend("start", "one", "?hold=skip");
+    var lsSkip2 = await LsSend("stop", "one");
+    await LsUntil(() => lsWorld.Log().Contains("stop:t", StringComparison.Ordinal));
+    await Task.Delay(100);
+    var lsSkip3 = await LsSend("start", "two");
+    await Task.Delay(100);
+    var lsNoneOvertakes = LsWithoutDeleted() == "stop:t";
+    lsWorld.Gate("skip").SetResult();
+    await Task.WhenAll(lsSkipped, lsSkip1, lsSkip2, lsSkip3);
+    Check("late-stop: a Start that arrives once the transcoded Stop is handled, while requests ahead of it still wait their turn, waits its turn too", lsNoneOvertakes && LsWithoutDeleted() == "stop:t start:one stop:one start:two" && lsWorld.Playing("tv") == "two", $"{lsNoneOvertakes} {lsWorld.Log()}");
+
+    // A Stop keeps its arrival order while it looks its transcode up: the lookup waits for the lock Jellyfin holds while it
+    // ends any transcode (TranscodeManager.cs 224 to 234, Jellyfin 12.4), and the next Start, which looks nothing up,
+    // must not get ahead of the Stop meanwhile.
+    lsWorld.Clear();
+    lsWorld.Transcode("a");
+    using (var lsLookup = new ManualResetEventSlim(false))
+    {
+        lsWorld.LookupHeld = lsLookup;
+        var lsLooking = LsSend("stop", "a");
+        await Task.Delay(100);
+        var lsBehindLookup = LsSend("start", "b");
+        await Task.Delay(150);
+        var lsStartWaits = !lsWorld.Log().Contains("start:b", StringComparison.Ordinal);
+        lsWorld.LookupHeld = null;
+        lsLookup.Set();
+        await Task.WhenAll(await lsLooking, await lsBehindLookup);
+        Check("late-stop: a Start that arrives while the Stop before it still looks its transcode up waits for that Stop", lsStartWaits && LsWithoutDeleted() == "stop:a start:b" && lsWorld.Playing("tv") == "b", $"{lsStartWaits} {lsWorld.Log()}");
+    }
+
+    // The same while the Stop of an item played directly looks up: the Start behind it has its place only once the
+    // lookup has answered, and then waits for nothing, however long Jellyfin takes to handle that Stop.
+    lsWorld.Clear();
+    using (var lsLookup = new ManualResetEventSlim(false))
+    {
+        lsWorld.LookupHeld = lsLookup;
+        var lsDirectLooking = LsSend("stop", "direct", "?hold=direct-lookup");
+        await Task.Delay(100);
+        var lsBehindDirect = LsSend("start", "b");
+        await Task.Delay(100);
+        var lsNotYet = lsWorld.Log().Length == 0;
+        lsWorld.LookupHeld = null;
+        lsLookup.Set();
+        var lsDirectClock = System.Diagnostics.Stopwatch.StartNew();
+        await await lsBehindDirect;
+        var lsDirectMs = lsDirectClock.ElapsedMilliseconds;
+        var lsDirectLog = LsHandled();
+        lsWorld.Gate("direct-lookup").SetResult();
+        await await lsDirectLooking;
+        Check("late-stop: a Start that arrives while a direct Stop still looks its transcode up doesn't wait for that Stop to be handled", lsNotYet && lsDirectLog == "start:b" && lsDirectMs < 400, $"{lsNotYet} {lsDirectLog} after {lsDirectMs} ms");
+    }
+
+    // A lookup that doesn't come back: the Start behind that Stop goes on at the limit (600 ms here), as it does
+    // behind a Stop that Jellyfin doesn't finish handling.
+    lsWorld.Clear();
+    using (var lsLookup = new ManualResetEventSlim(false))
+    {
+        lsWorld.LookupHeld = lsLookup;
+        var lsStuckLooking = LsSend("stop", "direct");
+        await Task.Delay(100);
+        var lsStuckClock = System.Diagnostics.Stopwatch.StartNew();
+        await await LsSend("start", "b");
+        var lsStuckMs = lsStuckClock.ElapsedMilliseconds;
+        var lsStuckLog = LsHandled();
+        lsWorld.LookupHeld = null;
+        lsLookup.Set();
+        await await lsStuckLooking;
+        Check("late-stop: a Start goes on at the limit when the Stop before it still looks its transcode up", lsStuckLog == "start:b" && lsStuckMs is >= 400 and < 1500, $"{lsStuckLog} after {lsStuckMs} ms");
+    }
+
+    // Only waiting counts against the limit: a transcoded Stop whose own lookup took longer than the limit still
+    // waits for its item's Start, which Jellyfin is handling.
+    lsWorld.Clear();
+    lsWorld.Transcode("t");
+    using (var lsLookup = new ManualResetEventSlim(false))
+    {
+        var lsSlowStart = await LsSend("start", "t", "?hold=slow-own-start");
+        lsWorld.LookupHeld = lsLookup;
+        var lsSlowLookup = LsSend("stop", "t");
+        await Task.Delay(750);
+        lsWorld.LookupHeld = null;
+        lsLookup.Set();
+        await Task.Delay(200);
+        var lsStillWaits = !lsWorld.Log().Contains("stop:t", StringComparison.Ordinal);
+        lsWorld.Gate("slow-own-start").SetResult();
+        await Task.WhenAll(lsSlowStart, await lsSlowLookup);
+        Check("late-stop: a transcoded Stop whose lookup took longer than the limit still waits for the Start ahead of it", lsStillWaits && LsWithoutDeleted() == "start:t stop:t", $"{lsStillWaits} {lsWorld.Log()}");
+    }
 
     // The limit (600 ms here): a Start goes on when the Stop before it doesn't end.
     lsWorld.Clear();
+    lsWorld.Transcode("a");
     var lsClock = System.Diagnostics.Stopwatch.StartNew();
     var lsStuck = await LsSend("stop", "a", "?hold=stuck");
     var lsLate = await LsSend("start", "b");
     await lsLate;
     var lsWaited = lsClock.ElapsedMilliseconds;
-    var lsBeforeRelease = lsWorld.Log();
+    var lsBeforeRelease = lsWorld.Log().Replace("deleted:a ", string.Empty, StringComparison.Ordinal);
     lsWorld.Gate("stuck").SetResult();
     await lsStuck;
-    Check("late-stop: a Start goes on after the limit when the Stop before it doesn't end", lsBeforeRelease == "start:b answered:b" && lsWaited is >= 500 and < 2500, $"{lsBeforeRelease} after {lsWaited} ms");
+    Check("late-stop: a Start goes on after the limit when the transcoded Stop before it doesn't end", lsBeforeRelease == "start:b answered:b" && lsWaited is >= 500 and < 2500, $"{lsBeforeRelease} after {lsWaited} ms");
 
     // A Stop that ends long after the limit: by then the requests after it have an order of their own, which stays.
     lsWorld.Clear();
+    lsWorld.Transcode("a");
+    lsWorld.Transcode("d");
     var lsOld = await LsSend("stop", "a", "?hold=old");
     await await LsSend("start", "b");
     var lsNewer = await LsSend("start", "c", "?hold=newer");
@@ -1963,15 +2118,17 @@ using (var lsHttp = new HttpClient())
     var lsOrderKept = !lsWorld.Log().Contains("stop:d", StringComparison.Ordinal);
     lsWorld.Gate("newer").SetResult();
     await Task.WhenAll(lsNewer, lsLast);
-    Check("late-stop: a Stop that ends after the limit leaves the requests after it in their order", lsOrderKept && LsHandled() == "start:b stop:a start:c stop:d", lsWorld.Log());
+    Check("late-stop: a Stop that ends after the limit leaves the requests after it in their order", lsOrderKept && LsWithoutDeleted() == "start:b stop:a start:c stop:d", lsWorld.Log());
 
     lsWorld.Clear();
+    lsWorld.Transcode("a");
     var lsFailing = await LsSend("stop", "a", "?fail=1&slow=100");
     var lsAfterFailure = await LsSend("start", "b");
     await Task.WhenAll(lsFailing, lsAfterFailure);
-    Check("late-stop: a Start goes on, in its turn, when the Stop before it ends in an error", LsHandled() == "failed:a start:b" && lsWorld.Log().Contains("answered:a:500", StringComparison.Ordinal) && lsWorld.Log().Split(' ').Contains("answered:b"), lsWorld.Log());
+    Check("late-stop: a Start goes on, in its turn, when the Stop before it ends in an error", LsWithoutDeleted() == "failed:a start:b" && lsWorld.Log().Contains("answered:a:500", StringComparison.Ordinal) && lsWorld.Log().Split(' ').Contains("answered:b"), lsWorld.Log());
 
     lsWorld.Clear();
+    lsWorld.Transcode("a");
     using (var hangUp = new CancellationTokenSource())
     {
         var lsHeld = await LsSend("stop", "a", "?hold=hangup");
@@ -1983,7 +2140,7 @@ using (var lsHttp = new HttpClient())
         lsWorld.Gate("hangup").SetResult();
         await lsHeld;
         var lsHandled = await LsUntil(() => lsWorld.Log().Split(' ').Contains("start:b"));
-        Check("late-stop: a request whose app hangs up while it waits is still handled, in its turn", lsWhileWaiting == "hungup:b" && lsHandled && LsHandled() == "hungup:b stop:a start:b" && lsWorld.Playing("tv") == "b", $"{lsWhileWaiting} | {lsWorld.Log()}");
+        Check("late-stop: a request whose app hangs up while it waits is still handled, in its turn", lsWhileWaiting == "hungup:b" && lsHandled && LsWithoutDeleted() == "hungup:b stop:a start:b" && lsWorld.Playing("tv") == "b", $"{lsWhileWaiting} | {lsWorld.Log()}");
     }
 
     foreach (var (how, set) in new (string, Action<bool>)[] { ("throws", on => lsWorld.KillThrows = on), ("fails while the files are deleted", on => lsWorld.KillFaults = on) })
@@ -1996,18 +2153,19 @@ using (var lsHttp = new HttpClient())
 
     // Another user, device or app doesn't wait; the same sign-in in other letter case does.
     lsWorld.Clear();
+    lsWorld.Transcode("a");
     var lsBusy = await LsSend("stop", "a", "?hold=others");
     await await LsSend("start", "other-user", user: Guid.NewGuid().ToString("N"));
     await await LsSend("start", "other-device", device: "phone");
     await await LsSend("start", "other-app", client: "Jellyfin Android");
-    var lsOthers = lsWorld.Log();
+    var lsOthers = LsWithoutDeleted();
     var lsSameInCapitals = await LsSend("start", "same", device: "TV", user: lsUser.ToUpperInvariant(), client: "JELLYFIN WEB");
     await Task.Delay(100);
     var lsSameWaits = !lsWorld.Log().Contains("start:same", StringComparison.Ordinal);
     lsWorld.Gate("others").SetResult();
     await Task.WhenAll(lsBusy, lsSameInCapitals);
-    CheckEqual("late-stop: nothing waits for another user, device or app", LsHandled(lsOthers), "start:other-user start:other-device start:other-app");
-    Check("late-stop: sign-ins that differ only in upper and lower case share one order", lsSameWaits && LsHandled().EndsWith("stop:a start:same", StringComparison.Ordinal), lsWorld.Log());
+    CheckEqual("late-stop: nothing waits for another user, device or app", lsOthers, "start:other-user start:other-device start:other-app");
+    Check("late-stop: sign-ins that differ only in upper and lower case share one order", lsSameWaits && LsWithoutDeleted().EndsWith("stop:a start:same", StringComparison.Ordinal), lsWorld.Log());
 
     // A Stop without a play session id: Jellyfin ends no transcode for it, and neither does the fix.
     lsWorld.Clear();
@@ -2053,17 +2211,18 @@ using (var lsHttp = new HttpClient())
     var lsTwice = new[] { await LsSend("stop", "run-out"), await LsSend("stop", "run-out") };
     await Task.WhenAll(lsTwice);
     var lsOnce = S(lsRetire, "late-stop");
-    Check("late-stop: checking, on a Jellyfin that handles the Stop first: two Stops of one play record one clean pass and no bug, and the fix ends no transcode", lsOnce.Mode == FixMode.Checking && lsOnce.Clean == 1 && lsWorld.Kills == lsKills + 2 && LsHandled() == "stop:run-out deleted:run-out stop:run-out", $"{lsOnce.Mode} {lsOnce.Clean} kills {lsWorld.Kills - lsKills} {lsWorld.Log()}");
+    Check("late-stop: checking, on a Jellyfin that handles the Stop first: two Stops of one play record one clean pass and no bug, and the fix ends no transcode", lsOnce.Mode == FixMode.Checking && lsOnce.Clean == 1 && lsWorld.Kills == lsKills + 2 && LsWithoutDeleted() == "stop:run-out stop:run-out", $"{lsOnce.Mode} {lsOnce.Clean} kills {lsWorld.Kills - lsKills} {lsWorld.Log()}");
     lsWorld.Transcode("exited", exited: true);
     await await LsSend("stop", "exited", device: "phone");
     Check("late-stop: checking, a transcode whose ffmpeg has ended, still listed: a clean pass too", S(lsRetire, "late-stop").Clean == 2, S(lsRetire, "late-stop").Clean.ToString());
 
-    // Jellyfin 12.4's order: the transcode is no longer listed when the Stop is handled. The order still holds.
+    // Jellyfin 12.4's order: the transcode is no longer listed when the Stop is handled. Nothing waits while checked
+    // (a Start held back for the Stop's 1.5 seconds is passed by its play's first progress report), so the bug shows.
     lsWorld.StopFirst = false;
     lsKills = lsWorld.Kills;
     var lsCheckedBug = await LsStopThenStart("a", "b");
     var lsBug = S(lsRetire, "late-stop");
-    CheckEqual("late-stop: checking, the fix doesn't end the Stop's transcode and the order still holds", $"{LsHandled(lsCheckedBug)} | playing {lsWorld.Playing("tv")}, kills {lsWorld.Kills - lsKills}", "deleted:a stop:a start:b | playing b, kills 1");
+    CheckEqual("late-stop: checking, the fix doesn't end the Stop's transcode and the next Start doesn't wait for the Stop", $"{LsHandled(lsCheckedBug)} | playing {lsWorld.Playing("tv") ?? "nothing"}, kills {lsWorld.Kills - lsKills}", "start:b deleted:a stop:a | playing nothing, kills 1");
     Check("late-stop: checking, the transcode no longer listed when Jellyfin handles the Stop: the bug (on until the next upgrade); nothing counted as stepped in while checked", lsBug.Mode == FixMode.Active && lsBug.Reason!.Contains("on tv: Jellyfin ended a play's transcode before it handled its Stop", StringComparison.Ordinal) && LsStepped() == lsStepped, $"{lsBug.Mode} {lsBug.Reason} stepped {LsStepped() - lsStepped}");
 
     // Watching (off, after clean passes on a Jellyfin that handles the Stop first).
@@ -3686,9 +3845,13 @@ public sealed class LsWorld
         }
     }
 
+    // Set: a lookup waits for it (2 s at most), as Jellyfin's waits for the list's lock while a transcode is ended.
+    public ManualResetEventSlim? LookupHeld { get; set; }
+
     // As TranscodeManager.GetTranscodingJob (100-106): a null id matches a transcode without one.
     public MediaBrowser.Controller.MediaEncoding.TranscodingJob? Job(string? play)
     {
+        LookupHeld?.Wait(2000);
         lock (_jobs)
         {
             return _jobs.FirstOrDefault(j => string.Equals(j.PlaySessionId, play, StringComparison.OrdinalIgnoreCase));
