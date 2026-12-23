@@ -8325,8 +8325,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const rate = () => t.doc.querySelector('video').playbackRate;
         const changes = async () => { await bitrate(t); await t.reload(); };
         const reloads = async () => { await changes(); await t.plays(); };
+        // As setSrcIntoPlayer hands a reload over: the stream is the player's before its play (playbackmanager.js v12.4 1806).
         const handed = () => {
-            const answer = t.player.play(Object.assign({}, t.player.streamInfo, { resetSubtitleOffset: false }));
+            t.player.streamInfo = Object.assign({}, t.player.streamInfo, { resetSubtitleOffset: false });
+            const answer = t.player.play(t.player.streamInfo);
             return { answer, inner: answers[answers.length - 1] };
         };
         return Object.assign(t, { rate, changes, reloads, handed });
@@ -8443,11 +8445,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await wait(1100);
         const last = t => t.pm.streamInfos[t.pm.streamInfos.length - 1].item.Id;
         check('stream-speed: the next item: left to Jellyfin', last(next) === 'film2' && next.rate() === 1 && !next.sets.length, `${next.rate()} ${next.sets}`);
-        // Known (wcf-stream-speed-next-during-reload): the reload's play, cut off by the next item's stop, still
-        // answers (playWithPromise takes an AbortError for a play, htmlMediaHelper.js v12.4 201-208), so the fix judges
-        // it on the stopped player: 1x there, set to 1.5x and counted as the bug. The next item then loads at 1x.
-        check('stream-speed: the next item as a reload still loads: it plays at Jellyfin\'s speed, after the reload cut off was judged on the stopped player (set and counted once)',
-            last(during) === 'film2' && during.rate() === 1 && during.sets.join() === '1.5' && appliedCount(during.w, 'stream-speed') === 1, `${during.rate()} ${during.sets} ${appliedDetails(during.w, 'stream-speed')}`);
+        // The reload's play, cut off by the next item's stop, still answers (playWithPromise takes an AbortError for a
+        // play, htmlMediaHelper.js v12.4 201-208), on a stopped player whose <video> reads 1x: no reload that played, so
+        // nothing is judged, set or counted.
+        check('stream-speed: the next item as a reload still loads: left to Jellyfin (the reload cut off is no reload that played: nothing set, nothing counted)',
+            last(during) === 'film2' && during.rate() === 1 && !during.sets.length && !appliedCount(during.w, 'stream-speed'), `${during.rate()} ${during.sets} ${appliedDetails(during.w, 'stream-speed')}`);
         check('stream-speed check: the next item as a reload still loads, begun before the look at that reload: nothing judged, nothing set', last(looking) === 'film2' && looking.atOnce === 1 && !looking.sets.length && !checks(looking.posts).length && !appliedCount(looking.w, 'stream-speed'),
             `${looking.rate()} ${looking.sets} ${checksOf(looking)}`);
     });

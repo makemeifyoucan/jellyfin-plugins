@@ -6213,7 +6213,7 @@
     // Checking: the speed once that reload plays (after Jellyfin's own handlers, given a second): still the kept one is a
     // clean pass, back at 1 the bug (and set again). Watching (off): the bug reported, and repaired from then on.
     var SPEED_LOOK = 1000; // checking or watching: Jellyfin's own time to set the speed again once the reload plays
-    var speedKept = null; // the latest reload's { player, rate }, until judged; null once a play keeping nothing begins
+    var speedKept = null; // the latest reload's { player, rate, stream }, until judged; null once a play keeping nothing begins
 
     // The speed the user picked, as playbackManager keeps it for the session (setPlaybackRate), or null.
     function chosenSpeed() {
@@ -6232,16 +6232,23 @@
         if (speed === null || speed === 1) {
             return null;
         }
-        return player.getPlaybackRate() === speed || (before && before.rate === speed) ? { player: player, rate: speed } : null;
+        return player.getPlaybackRate() === speed || (before && before.rate === speed) ? { player: player, rate: speed, stream: null } : null;
     }
 
     // Once the reload plays (and Jellyfin's own handlers have run): the speed as Jellyfin left it, unless another play
-    // began meanwhile (judged when that plays, if it keeps the speed).
+    // began meanwhile (judged when that plays, if it keeps the speed), or the player was stopped as the reload loaded.
+    // A reload cut off by a stop answers as one that plays (playWithPromise takes an AbortError for a play,
+    // htmlMediaHelper.js v12.4 201-208), on a player that keeps its <video> at 1x when the stop is for the next item;
+    // playbackManager has taken the reload's stream off the player by then (onPlaybackStopped, onPlaybackChanging:
+    // playbackmanager.js v12.4 3587, 3635), which setSrcIntoPlayer had put there before the play (1806).
     function judgeSpeed(p) {
         if (speedKept !== p) {
             return;
         }
         speedKept = null;
+        if (p.player.streamInfo !== p.stream) {
+            return; // stopped, or handed another stream: no reload that played
+        }
         var rate = p.player.getPlaybackRate(), after = 'after the video reloaded its stream';
         if (chosenSpeed() !== p.rate) {
             return; // a speed the user picked meanwhile
@@ -6251,7 +6258,7 @@
             return;
         }
         if (rate !== 1 || !bug('stream-speed', 'back at 1x instead of ' + p.rate + 'x ' + after)) {
-            return; // a speed of SyncPlay's, say, or no video any more (stopped)
+            return; // a speed of SyncPlay's, say
         }
         p.player.setPlaybackRate(p.rate);
         applied('stream-speed', 'set ' + p.rate + 'x again ' + after);
@@ -6264,6 +6271,9 @@
             kept = isReload(streamInfo) ? speedToKeep(player) : null;
         } catch (e) {
             hookFailed('the playback speed', e); // kept nothing
+        }
+        if (kept) {
+            kept.stream = streamInfo;
         }
         speedKept = kept;
         var result = play();
