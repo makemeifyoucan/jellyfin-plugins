@@ -762,7 +762,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
     const s = await setup(fixes, { audio: false, before: win => {
         media = installFakeMedia(win);
         media.defaultDuration = 180;
-        eventsOf(win);
+        if (!opts.eventsLate) { eventsOf(win); } // opts.eventsLate: window.Events set once this script has started, as index.jsx does
         if (opts.before) { opts.before(win); }
     } });
     const w = s.w, deps = makeDeps(w, null, { profile: opts.profile || DIRECT_PLAY });
@@ -781,7 +781,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
     deps.playbackManager = pm;
     if (opts.registered) { players.forEach(player => pluginManager.register(player)); }
     if (opts.made) { opts.made(pm, { audio, video }); }
-    w.Events.on(pm, 'playerchange', () => {});
+    if (!opts.unseen) { w.Events.on(pm, 'playerchange', () => {}); } // opts.unseen: no component subscribes to playbackManager
     // stopReports(): where each stop was reported, in seconds; starts(): how many starts were reported; started(n):
     // once there are more than n.
     const stopReports = () => pm.reports.filter(r => r.kind === 'stopped').map(r => r.PositionTicks / 10000000);
@@ -803,7 +803,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await turns();
     };
     return Object.assign(s, {
-        media, deps, pm, audio, video, Hls, stopReports, starts, started, elements, loading, lastElement, manifests, answerChange
+        media, deps, pm, pluginManager, audio, video, Hls, stopReports, starts, started, elements, loading, lastElement, manifests, answerChange
     });
 }
 
@@ -10393,38 +10393,37 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
 
     // ================================================================ still-watching (jellyfin-web #8492)
-    // jellyfin-web 12.4's Still Watching Prompt as far as a skip goes. index.jsx sets window.Events after this script has
-    // started (opts.eventsFirst: before), then loads the plugins: pluginManager registers each with
-    // Events.trigger(pluginManager, 'registered', [plugin]). The plugin (plugins/stillWatching/plugin.ts, its methods on
-    // the prototype) starts its session over for a first item (isFirstItem); asks before an episode once the session has
-    // lasted the set time and the set number of episodes has played (or the user has been idle that long, opts.idle); on
-    // Continue starts over. Its setting is the device's '<user id>-stillWatchingPrompt' (opts.prompt; none: off).
-    // playbackManager (playbackmanager.js), found as a component subscribes to it (opts.unseen: never), reaches the
-    // interceptors in priority order through playInternal, which sets isFirstItem = playOptions.isFirstItem ||
-    // !prevSource and copies the options as the play starts: nextTrack and previousTrack pass the previous source,
-    // setCurrentPlaylistItem none. Once they have been through, a play replacing one stops it first
-    // (onPlaybackChanging: a 'playbackstop' naming the new item as nextItem only), then starts. At an episode's end
-    // (playOn, onPlaybackStopped) its 'playbackstop' names the next item in its state (NextItem) too, then, once it has
-    // the user (ApiClient.getCurrentUser), it calls nextTrack only with "Play next episode automatically" on (opts.autoplay
-    // false: off). heard: what each interceptor was given; asked: the episodes the plugin asked about. The page's clock
-    // is the test's (tick).
+    // jellyfin-web 12.4's playbackManager and video player (jellyfinPlayback) with a stand-in for its Still Watching
+    // Prompt, as far as a skip goes. index.jsx sets window.Events after this script has started (opts.eventsFirst:
+    // before), then loads the plugins: pluginManager registers each (its 'registered'), the players, then "Playback
+    // validation" and Still Watching. The plugin (plugins/stillWatching/plugin.ts, its methods on the prototype) starts
+    // its session over for a first item (isFirstItem); asks before an episode once the session has lasted the set time
+    // and the set number of episodes has played (or the user has been idle that long, opts.idle); on Continue (at once,
+    // here) starts over. Its setting is the device's '<user id>-stillWatchingPrompt' (opts.prompt; none: off).
+    // playbackManager, found as a component subscribes to it (opts.unseen: never), asks the interceptors before each
+    // play, a first item unless nextTrack or previousTrack says what played before. At an episode's end its
+    // 'playbackstop' names the next item in its state (NextItem), and it plays on only with "Play next episode
+    // automatically" on (opts.autoplay false: off; opts.getCurrentUser: what the fix gets when it asks for the user).
+    // Eight episodes queued (opts.type: items of another type). heard: what each interceptor was given; asked: the
+    // episodes the plugin asked about; played(): the items handed to the player; lastFirst(): whether Jellyfin's own
+    // play options called the last start a first item. The plugin's clock is the test's (tick).
     const PROMPTS = { short: [2, 1], default: [3, 1.5], long: [5, 2.5], veryLong: [8, 4] }; // [episodes, hours]: constants.ts
     async function stillWatching(fixes, opts = {}) {
         const HOUR = 3600000;
-        let clock = 1800000000000;
+        let clock = 1800000000000, lastFirst = null;
         const now = () => clock;
-        const heard = [], asked = [], played = [];
+        const heard = [], asked = [];
         const user = { Configuration: { EnableNextEpisodeAutoPlay: opts.autoplay !== false } };
-        const s = await setup(fixes, {
+        const t = await jellyfinPlayback(fixes, {
+            eventsLate: !opts.eventsFirst, unseen: opts.unseen, registered: true, pm: { nextEpisodeAutoPlay: opts.autoplay !== false },
             before: win => {
                 win.Date.now = now;
                 win.ApiClient.getCurrentUserId = () => 'user1';
                 win.ApiClient.getCurrentUser = opts.getCurrentUser || (() => Promise.resolve(user));
                 if (opts.prompt) { win.localStorage.setItem('user1-stillWatchingPrompt', opts.prompt); }
-                if (opts.eventsFirst) { win.Events = jellyfinEvents(); }
             }
         });
-        const { w } = s;
+        const { w, pm } = t;
         class StillWatchingPlugin {
             constructor() { this.name = 'Still Watching'; this.id = 'still-watching'; this.type = 'preplayintercept'; this.priority = 10; this.playedItems = new Set(); }
             resetSession() { this.sessionStartTime = new w.Date(now()); this.playedItems.clear(); }
@@ -10444,71 +10443,49 @@ async function jellyfinPlayback(fixes, opts = {}) {
         }
         const plugin = new StillWatchingPlugin();
         const validation = { name: 'Playback validation', type: 'preplayintercept', id: 'playaccessvalidation', priority: -2, intercept(o) { heard.push('validation' + (o.isFirstItem ? ':first' : '')); return Promise.resolve(); } };
-        const pluginManager = { pluginsList: [] };
-        if (!opts.eventsFirst) { w.Events = jellyfinEvents(); }
-        const ev = w.Events;
-        [validation, plugin, { name: 'Html Video Player', type: 'mediaplayer', id: 'htmlvideoplayer' }].forEach(p => {
-            pluginManager.pluginsList.push(p);
-            ev.trigger(pluginManager, 'registered', [p]);
-        });
-        const episodes = [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ Id: 'e' + n, Type: opts.type || 'Episode', MediaType: 'Video', PlaylistItemId: 'p' + n }));
-        const player = htmlVideoPlayer();
-        let index = -1, current = null, lastOptions = null;
-        const playInternal = (i, playOptions, prevSource) => {
-            const item = episodes[i];
-            playOptions.fullscreen = playOptions.fullscreen !== false;
-            playOptions.isFirstItem = playOptions.isFirstItem || !prevSource;
-            lastOptions = playOptions;
-            const options = Object.assign({}, playOptions, { mediaType: item.MediaType, item });
-            pluginManager.pluginsList.filter(p => p.type === 'preplayintercept').sort((a, b) => (a.priority || 0) - (b.priority || 0))
-                .reduce((p, interceptor) => p.then(() => interceptor.intercept(options)), Promise.resolve())
-                .then(() => {
-                    if (current) { ev.trigger(pm, 'playbackstop', [{ player, state: { NowPlayingItem: episodes[index] }, nextItem: item, nextMediaType: item.MediaType }]); }
-                    current = player;
-                    index = i;
-                    played.push(item.Id);
-                    ev.trigger(pm, 'playbackstart', [player, { NowPlayingItem: item }]);
-                }, () => {});
-        };
-        const source = { Id: 'source' };
-        const pm = {
-            getCurrentPlayer() { return current; },
-            getPlayerState() { return {}; },
-            play() { episodes[0].playOptions = { fullscreen: true }; playInternal(0, episodes[0].playOptions); },
-            nextTrack() { if (episodes[index + 1]) { playInternal(index + 1, episodes[index + 1].playOptions || { fullscreen: true }, source); } },
-            previousTrack() { if (index > 0) { playInternal(index - 1, Object.assign(episodes[index - 1].playOptions || { fullscreen: true }, { startPositionTicks: 0 }), source); } },
-            setCurrentPlaylistItem(id) { const i = episodes.findIndex(e => e.PlaylistItemId === id); playInternal(i, episodes[i].playOptions || { fullscreen: true }); },
-            ended() {
-                const next = episodes[index + 1] || null;
-                const state = { NowPlayingItem: episodes[index], NextItem: next, NextMediaType: next ? next.MediaType : null };
-                ev.trigger(player, 'playbackstop', [state]);
-                ev.trigger(pm, 'playbackstop', [{ player, state, nextItem: next, nextMediaType: state.NextMediaType }]);
-                if (!next) { current = null; return; }
-                Promise.resolve(user).then(u => { if (u.Configuration.EnableNextEpisodeAutoPlay) { pm.nextTrack(); } });
+        [validation, plugin].forEach(p => t.pluginManager.register(p));
+        // the player's own event (not playbackManager's, which opts.unseen leaves unheard)
+        w.Events.on(t.video, 'playbackstart', (e, state) => { lastFirst = state.IsFirstItem; });
+        const episodes = [1, 2, 3, 4, 5, 6, 7, 8].map(n => Object.assign(filmItem('e' + n), { Type: opts.type || 'Episode' }));
+        const played = () => pm.streamInfos.map(streamInfo => streamInfo.item.Id);
+        const stops = () => pm.stops.length;
+        // The episode playing ends: with autoplay on, until the next one has started; else until its stop has been
+        // handled, the user asked for and nothing played.
+        const playOn = async () => {
+            const before = t.starts(), stopped = stops();
+            t.media.finish(w.document.querySelector('video'));
+            if (opts.autoplay === false) {
+                await until(() => stops() > stopped, 30000);
+                await settle();
+            } else {
+                await t.started(before);
             }
         };
-        if (!opts.unseen) { ev.on(pm, 'playbackstart', () => {}); } // the now-playing bar, as jellyfin-web starts
         // n episodes played one after another (the first started, then each playing on at the end of the one before),
         // then hours on into the last.
         const watch = async (n, hours) => {
-            pm.play();
-            await wait(0);
-            for (let k = 1; k < n; k++) { pm.ended(); await wait(0); }
+            pm.play({ items: episodes });
+            await t.started(0);
+            for (let k = 1; k < n; k++) { await playOn(); }
             clock += hours * HOUR;
         };
-        const playOn = async () => { pm.ended(); await wait(0); };
-        const skip = async (how = 'nextTrack', arg) => { pm[how](arg); await wait(0); };
+        // The user's nextTrack, previousTrack, or setCurrentPlaylistItem of the queue's nth entry.
+        const skip = async (how = 'nextTrack', n) => {
+            const before = t.starts();
+            pm[how](n ? pm._playQueueManager.getPlaylist()[n - 1].PlaylistItemId : undefined);
+            await t.started(before);
+        };
         const count = () => appliedCount(w, 'still-watching');
-        return Object.assign(s, { plugin, StillWatchingPlugin, pm, heard, asked, played, watch, playOn, skip, count, tick: ms => { clock += ms; }, lastOptions: () => lastOptions });
+        return Object.assign(t, { plugin, StillWatchingPlugin, heard, asked, played, watch, playOn, skip, count, tick: ms => { clock += ms; }, lastFirst: () => lastFirst });
     }
     test('still-watching', async check => {
         const sw = await stillWatching(['still-watching'], { prompt: 'default' });
         check('0.18.2 still-watching: the plugin taken as pluginManager registers it, its intercept wrapped on the instance', sw.plugin.intercept !== sw.StillWatchingPlugin.prototype.intercept && sw.w.__webClientFixes.found.stillWatching === true);
         await sw.watch(3, 2);
-        check('0.18.2 still-watching: (Jellyfin: three episodes played on by themselves, no question yet)', sw.played.join() === 'e1,e2,e3' && !sw.asked.length && sw.heard.join() === 'validation:first,e1:first,validation,e2,validation,e3', sw.heard.join());
+        check('0.18.2 still-watching: (Jellyfin: three episodes played on by themselves, no question yet)', sw.played().join() === 'e1,e2,e3' && !sw.asked.length && sw.heard.join() === 'validation:first,e1:first,validation,e2,validation,e3', sw.heard.join());
         await sw.skip();
-        check('0.18.2 still-watching: Next asked for while an episode plays (a button, a key, a media key, the app\'s notification, a remote control alike): the plugin hears the episode as a new start and doesn\'t ask', sw.played.join() === 'e1,e2,e3,e4' && !sw.asked.length && sw.heard.slice(-1)[0] === 'e4:first', sw.heard.join());
-        check('0.18.2 still-watching: ...only the plugin\'s copy says so: Jellyfin\'s play options and the other interceptor keep it false', sw.lastOptions().isFirstItem === false && sw.heard.slice(-2)[0] === 'validation');
+        check('0.18.2 still-watching: Next asked for while an episode plays (a button, a key, a media key, the app\'s notification, a remote control alike): the plugin hears the episode as a new start and doesn\'t ask', sw.played().join() === 'e1,e2,e3,e4' && !sw.asked.length && sw.heard.slice(-1)[0] === 'e4:first', sw.heard.join());
+        check('0.18.2 still-watching: ...only the plugin\'s copy says so: Jellyfin\'s play options and the other interceptor keep it false', sw.lastFirst() === false && sw.heard.slice(-2)[0] === 'validation');
         check('0.18.2 still-watching: counted, with what the plugin had counted', sw.count() === 1 && /^started Still Watching's count over at an episode the user chose, instead of asking \(it had counted 3 episodes in 120 min\)$/.test(appliedDetails(sw.w, 'still-watching')[0]), appliedDetails(sw.w, 'still-watching').join());
         // From there, episodes playing on by themselves (each 40 minutes on) are counted, and asked about once due.
         for (let k = 0; k < 3; k++) {
@@ -10534,27 +10511,26 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // "Play next episode automatically" off: an episode's end names the next one all the same, but nothing plays on;
         // the user's Next on the ended episode's page is theirs.
         const sw = await stillWatching(['still-watching'], { prompt: 'short', autoplay: false });
-        sw.pm.play();
-        await wait(0);
+        await sw.watch(1, 0);
         for (let k = 0; k < 3; k++) {
             sw.tick(2400000);
             await sw.playOn();
             await sw.skip();
         }
-        check('0.18.2 still-watching: autoplay off: each Next after an episode\'s end the user\'s, not asked', sw.played.join() === 'e1,e2,e3,e4' && sw.heard.filter(h => /^e/.test(h)).join() === 'e1:first,e2:first,e3:first,e4:first' && !sw.asked.length && sw.count() === 3, sw.heard.join());
+        check('0.18.2 still-watching: autoplay off: each Next after an episode\'s end the user\'s, not asked', sw.played().join() === 'e1,e2,e3,e4' && sw.heard.filter(h => /^e/.test(h)).join() === 'e1:first,e2:first,e3:first,e4:first' && !sw.asked.length && sw.count() === 3, sw.heard.join());
     });
     test('still-watching', async check => {
         const sw = await stillWatching(['still-watching'], { prompt: 'default' });
         await sw.watch(4, 2);
         await sw.skip('previousTrack');
-        check('0.18.2 still-watching: Previous: not asked', sw.played.slice(-1)[0] === 'e3' && sw.heard.slice(-1)[0] === 'e3:first' && !sw.asked.length && sw.count() === 1, sw.heard.join());
+        check('0.18.2 still-watching: Previous: not asked', sw.played().slice(-1)[0] === 'e3' && sw.heard.slice(-1)[0] === 'e3:first' && !sw.asked.length && sw.count() === 1, sw.heard.join());
         sw.tick(2 * 3600000);
-        await sw.skip('setCurrentPlaylistItem', 'p6');
-        check('0.18.2 still-watching: a pick from the queue is a first item already (no previous source): left to Jellyfin, not counted', sw.played.slice(-1)[0] === 'e6' && sw.heard.slice(-1)[0] === 'e6:first' && !sw.asked.length && sw.count() === 1, sw.heard.join());
+        await sw.skip('setCurrentPlaylistItem', 6);
+        check('0.18.2 still-watching: a pick from the queue is a first item already (no previous source): left to Jellyfin, not counted', sw.played().slice(-1)[0] === 'e6' && sw.heard.slice(-1)[0] === 'e6:first' && !sw.asked.length && sw.count() === 1, sw.heard.join());
     });
     test('still-watching', async check => {
         // The prompt off (the default: no setting, or Disabled), an item the plugin doesn't ask about: nothing done.
-        const runs = await Promise.all([stillWatching(['still-watching']), stillWatching(['still-watching'], { prompt: 'disabled' }), stillWatching(['still-watching'], { prompt: 'default', type: 'Audio' })]);
+        const runs = await Promise.all([stillWatching(['still-watching']), stillWatching(['still-watching'], { prompt: 'disabled' }), stillWatching(['still-watching'], { prompt: 'default', type: 'Movie' })]);
         for (const sw of runs) {
             await sw.watch(3, 2);
             await sw.skip();
@@ -10577,7 +10553,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await noUser.watch(3, 2);
         await noUser.playOn();
         check('0.18.2 still-watching: playbackManager not found: the user\'s Next left to Jellyfin (asked), nothing counted', unseen.asked.join() === 'e4' && unseen.count() === 0, unseen.heard.join());
-        check('0.18.2 still-watching: no user at a stop: the episode playing on still plays and is still asked about', noUser.played.join() === 'e1,e2,e3,e4' && noUser.asked.join() === 'e4' && noUser.count() === 0, noUser.heard.join());
+        check('0.18.2 still-watching: no user at a stop: the episode playing on still plays and is still asked about', noUser.played().join() === 'e1,e2,e3,e4' && noUser.asked.join() === 'e4' && noUser.count() === 0, noUser.heard.join());
         check('still-watching: ...the user\'s call throwing (a step the fix takes) listed', noUser.w.__webClientFixes.failed.includes('could not hook the user at a stop: no user'), noUser.w.__webClientFixes.failed.join(' | '));
     });
     test('still-watching', async check => {
