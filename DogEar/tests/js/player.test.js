@@ -88,8 +88,9 @@ function answerCanPlayType(w, types) {
 // A jellyfin-web page with player.js registered as pluginManager does it, and playbackManager attached.
 // o: items (id → item: file lengths default to RunTimeTicks; transcodes have no known length), durationOf(url, id)
 // (seconds, null: unknown until media.metadata), profile, settings, features, userAgent, android (the app's
-// NativeInterface on the page), pm (playbackManager options), beforeLoad(w). t.clock(ms) moves Date.now on and runs the
-// timers of a second or more that fall due (shorter ones run as usual).
+// NativeInterface on the page), own (Jellyfin's own players beside DogEar's: own-players.js), pm (playbackManager
+// options), beforeLoad(w). t.clock(ms) moves Date.now on and runs the timers of a second or more that fall due (shorter
+// ones run as usual).
 async function setup(o = {}) {
     const { w, errors } = newPage();
     if (o.userAgent) {
@@ -165,7 +166,7 @@ async function setup(o = {}) {
     // skips: the fake's fastForward and rewind, which player.js wraps.
     const own = o.own ? ownPlayers(w, deps, media) : null;
     const pm = makePlaybackManager(w, own ? null : player, Object.assign({ errorDelay: 0, skips: true },
-        own ? { players: [player, own.audio, own.video] } : null, o.pm));
+        own ? { players: [player, ...own.all] } : null, o.pm));
     deps.playbackManager = pm;
     return {
         w, media, hub, rec, player, own, pm, deps, errors, Player,
@@ -2670,7 +2671,7 @@ run(async () => {
         // jellyfin-web's change of item stops this player first, and announces it, naming the video. The book is the first
         // play since the page loaded, when playbackManager has no _currentPlayer yet.
         const A = book('a1', 30), B = book('b2', 20), V = video('v1');
-        const t = await setup({ items: { a1: A, b2: B }, pm: { videoPlayer: true } });
+        const t = await setup({ items: { a1: A, b2: B }, own: true, android: true });
         check('leftover: a fresh page\'s playbackManager has no current player yet', !('_currentPlayer' in t.pm));
         await t.pm.play({ items: [A] });
         await turns();
@@ -2685,7 +2686,7 @@ run(async () => {
         await turns();
         check('leftover: let go at the stop that names the video, which would leave it current with nothing loaded (jellyfin-web #8900)',
             !!atStop && atStop.current === null && atStop.item === null && atStop.letGos.length === 1 && atStop.letGos[0] === 'stopped for another player', atStop);
-        check('leftover: the video plays in the app\'s player, this one stopped', t.pm.videoPlays.length === 1 && t.hub.item() === null && t.pm.getCurrentPlayer() === null);
+        check('leftover: the video plays in the app\'s player, this one stopped', t.own.plays.join() === 'v1' && t.hub.item() === null && t.pm.getCurrentPlayer() === null);
         const changes = [];
         t.deps.events.on(t.pm, 'playerchange', (e, now, target, before) => changes.push([now === t.player ? 'dogear' : now, before]));
         await t.pm.play({ items: [B] });
@@ -2699,7 +2700,7 @@ run(async () => {
         // ... that video's play settles with no event of jellyfin-web's (the app's player keeps its own playlist): the
         // change of item its stop announced is over as it settles, not 15 s on.
         const A = book('a1', 30), V = video('v1');
-        const t = await setup({ items: { a1: A }, pm: { videoPlayer: true } });
+        const t = await setup({ items: { a1: A }, own: true, android: true });
         await t.pm.play({ items: [A] });
         await turns();
         t.media.advance(t.el(), 5);
@@ -2710,29 +2711,43 @@ run(async () => {
         ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(type => t.deps.events.on(t.pm, type, () => { events++; }));
         await t.pm.play({ items: [V] });
         check('leftover: the video\'s play settles with no event of its own: the change of item its stop announced is over then',
-            atStop > t.w.Date.now() && events === 0 && t.pm.videoPlays.length === 1 && t.hub.item() === null && t.hub.changing() === 0,
-        { atStop: atStop - t.w.Date.now(), events, videos: t.pm.videoPlays.length, changing: t.hub.changing() });
+            atStop > t.w.Date.now() && events === 0 && t.own.plays.join() === 'v1' && t.hub.item() === null && t.hub.changing() === 0,
+        { atStop: atStop - t.w.Date.now(), events, plays: t.own.plays, changing: t.hub.changing() });
         done(t, 'leftover video, its play settled');
     }
     {
-        // A video queued after the book's file (the Android app, with the user's autoplay on): jellyfin-web stops the file
-        // naming the video while it still holds the file (not left over), then again as it goes on (naming the queue's
-        // entry), and its change of item stops this player once more, naming the video, the file let go of: let go there.
-        const A = book('a1', 30), V = video('v1');
-        const t = await setup({ items: { a1: A }, pm: { videoPlayer: true } });
-        await t.pm.play({ items: [A, V] });
-        await turns();
-        const atStops = [];
-        t.deps.events.on(t.pm, 'playbackstop', (e, info) => {
-            const next = info.nextItem === V ? 'video' : info.nextItem && info.nextItem.item === V ? 'entry' : info.nextItem;
-            atStops.push({ next, current: t.pm.getCurrentPlayer() === t.player, letGos: letGos(t).length });
-        });
-        t.media.finish(t.el());
-        await turns();
-        check('leftover: a video queued after a file: let go only at the stop that leaves it with nothing loaded',
-            JSON.stringify(atStops) === JSON.stringify([{ next: 'video', current: true, letGos: 0 }, { next: 'entry', current: true, letGos: 0 }, { next: 'video', current: false, letGos: 1 }])
-            && t.pm.videoPlays.length === 1 && t.pm.getCurrentPlayer() === null, atStops);
-        done(t, 'leftover queued video');
+        // A video queued after the book's file (with the user's autoplay on): jellyfin-web stops the file naming the video
+        // while it still holds the file (not left over), then again as it goes on (naming the queue's entry), and its
+        // change of item stops this player once more, naming the video, the file let go of: let go there. In a browser
+        // Jellyfin's video player then plays the video. The Android app's is given no items (`playbackmanager.js`: 12.4
+        // lines 2714 and 2493; only the play that set the queue has them, 2366), so the play fails, and jellyfin-web gives
+        // it up.
+        for (const { where, android, then, plays, current, failed, changes } of [
+            { where: 'a browser', android: false, then: 'and Jellyfin\'s video player plays it, the one player change',
+                plays: 'v1', current: 'htmlvideoplayer', failed: '', changes: [['htmlvideoplayer', null]] },
+            { where: 'the Android app', android: true, then: 'given up, the player change cancelPlayback would have announced is, once; nothing plays or is current',
+                plays: '', current: null, failed: 'v1', changes: [[null, 'dogearplayer'], 'cancelled'] }
+        ]) {
+            const A = book('a1', 30), V = video('v1');
+            const t = await setup({ items: { a1: A }, own: true, android });
+            await t.pm.play({ items: [A, V] });
+            await turns();
+            const atStops = [], changed = [];
+            t.deps.events.on(t.pm, 'playbackstop', (e, info) => {
+                const next = info.nextItem === V ? 'video' : info.nextItem && info.nextItem.item === V ? 'entry' : info.nextItem;
+                atStops.push({ next, current: t.pm.getCurrentPlayer() === t.player, letGos: letGos(t).length });
+            });
+            t.deps.events.on(t.pm, 'playerchange', (e, now, target, before) => changed.push([now && now.id, before && before.id]));
+            t.deps.events.on(t.pm, 'playbackcancelled', () => changed.push('cancelled'));
+            t.media.finish(t.el());
+            await turns();
+            check(`leftover: a video queued after a file, in ${where}: let go only at the stop that leaves it with nothing loaded`,
+                JSON.stringify(atStops) === JSON.stringify([{ next: 'video', current: true, letGos: 0 }, { next: 'entry', current: true, letGos: 0 }, { next: 'video', current: false, letGos: 1 }]), atStops);
+            const now = { plays: t.own.plays.join(), current: (t.pm.getCurrentPlayer() || { id: null }).id, failed: t.pm.failedPlays.map(f => f.itemId).join(), changes: changed };
+            check('leftover: ...' + then, JSON.stringify(now) === JSON.stringify({ plays, current, failed, changes }) && t.hub.item() === null && t.hub.changing() === 0,
+                Object.assign(now, { changing: t.hub.changing() }));
+            done(t, 'leftover queued video, in ' + where);
+        }
     }
     {
         // A change to another book: at its stop this player is current with nothing loaded too, the next item not set yet;
