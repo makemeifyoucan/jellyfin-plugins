@@ -63,7 +63,7 @@ public sealed partial class BookService
         if (rows.NextInSeries)
         {
             foreach (var g in all.Where(x => !string.IsNullOrWhiteSpace(x.Book.Series))
-                         .GroupBy(x => (x.Book.Series!.ToUpperInvariant(), (x.Book.Author ?? string.Empty).ToUpperInvariant())))
+                         .GroupBy(x => (x.Book.Series?.ToUpperInvariant(), (x.Book.Author ?? string.Empty).ToUpperInvariant())))
             {
                 var ordered = Book.InSeriesOrder(g, x => x.Book).ToList();
                 if (ordered.Any(x => x.Resume.IsInProgress) || !ordered.Any(x => x.Resume.IsFinished))

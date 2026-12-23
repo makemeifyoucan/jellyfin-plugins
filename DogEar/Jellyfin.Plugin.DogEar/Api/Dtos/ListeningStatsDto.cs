@@ -32,25 +32,3 @@ public sealed class ListeningStatsDto
     /// <summary>Gets or sets this month's most listened books (still in the library), most first.</summary>
     public List<BookTimeDto> TopBooks { get; set; } = new();
 }
-
-public sealed class ListeningDayDto
-{
-    /// <summary>Gets or sets the day, yyyy-MM-dd.</summary>
-    public string Date { get; set; } = string.Empty;
-
-    public long Seconds { get; set; }
-}
-
-public sealed class FinishedYearDto
-{
-    public int Year { get; set; }
-
-    public int Count { get; set; }
-}
-
-public sealed class BookTimeDto
-{
-    public BookSummaryDto Book { get; set; } = new();
-
-    public long Seconds { get; set; }
-}

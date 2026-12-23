@@ -381,6 +381,12 @@ var phmCh = svc.GetChapters(phmBook, out var emb);
 Check("embedded chapters", emb && phmCh.Count == 4 && phmCh[3].DurationTicks == TimeSpan.FromMinutes(840).Ticks, phmCh.Count.ToString());
 var mistCh = svc.GetChapters(mist, out var emb2);
 Check("file chapters", !emb2 && mistCh.Count == 3 && mistCh[2].BookStartTicks == TimeSpan.FromMinutes(40).Ticks);
+// A file Jellyfin has no name for, among files with names of their own: its chapter still has a title.
+var namelessFiles = new[] { Ab(mistFolder.Path + "/First.mp3", 10), Ab(mistFolder.Path + "/x.mp3", 10), Ab(mistFolder.Path + "/Third.mp3", 10) };
+namelessFiles[1].Name = null;
+var nameless = new Book { Key = "nameless", Id = Guid.NewGuid(), LibraryId = libId, Representative = namelessFiles[0], Files = namelessFiles, Title = "Nameless", FolderTitle = "Nameless", DateAdded = DateTime.UtcNow };
+var namelessTitles = svc.GetChapters(nameless, out _).Select(c => c.Title).ToArray();
+Check("file chapters: a file with no name has its place as its title", namelessTitles is ["First", "Part 2", "Third"], string.Join("|", namelessTitles));
 
 // ---------- progress tracking via playback events
 // A start's or a stop's event stands for its request too, which reached Jellyfin just before (Arrivals): `arrived`
@@ -1932,6 +1938,23 @@ var noBatchHttp = new RouteHandler(new Dictionary<string, string>
 ResponseCache.Clear();
 var unlisted = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(noBatchHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
 Check("series: the books' lookup failing gives no listing, not books taken for released", unlisted.Count == 0, string.Join(",", unlisted.Select(e => e.Title)));
+// The region changed in the settings between two of its requests: the listing is one region's, not two's.
+var regionHosts = new List<string>();
+var regionHttp = new AnswerHandler(u =>
+{
+    regionHosts.Add(u.Host);
+    Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "uk";
+    return (System.Net.HttpStatusCode.OK, u.AbsolutePath.EndsWith("B0BOXBOOK1", StringComparison.Ordinal)
+        ? """{"product":{"asin":"B0BOXBOOK1","series":[{"asin":"B0BOXSERIE","sequence":"1","title":"Boxed"}]}}"""
+        : u.AbsolutePath.EndsWith("B0BOXSERIE", StringComparison.Ordinal)
+        ? """{"product":{"relationships":[{"asin":"B0BOXBOOK1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"2"}]}}"""
+        : """{"products":[{"asin":"B0BOXBOOK1","title":"Boxed One","release_date":"2018-01-01"}]}""");
+});
+ResponseCache.Clear();
+await new AudibleSource(Http(regionHttp), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "us";
+ResponseCache.Clear();
+Check("series: the region changed between two requests: one region's listing", regionHosts.Count == 3 && regionHosts.All(h => h == "api.audible.com"), string.Join(",", regionHosts));
 index.GetBooks().First(b => b.Title == "The Final Empire").Representative.SetProviderId("Audible", "B002V0QCYU");
 var missingLookup = new SeriesLookup(seriesSrc, svc, NullLogger<SeriesLookup>.Instance);
 var seriesBook = index.GetBooks().FirstOrDefault(b => b.Representative.GetProviderId("Audible") == "B002V0QCYU");
@@ -3269,7 +3292,7 @@ await Task.Delay(100);
 Check("start over: a Resume after it cancels it", svc.GetResume(relisten, user).BookPositionTicks == placeBefore);
 var playback = new PlaybackController(svc, users, NullLogger<PlaybackController>.Instance) { ControllerContext = controller.ControllerContext };
 static PlayPlanDto? PlanOf(Microsoft.AspNetCore.Mvc.ActionResult<PlayPlanDto> answer) => (answer.Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
-var undelivered = PlanOf(await playback.Play(relisten.Id, null, null, fromStart: true, sessionId: "gone"));
+var undelivered = PlanOf(await playback.PlayAsync(relisten.Id, null, null, fromStart: true, sessionId: "gone"));
 Started(againFiles[0]); // the book started some other way (Jellyfin's own Resume, another device)
 await Task.Delay(100);
 Check("start over: lapses when the play couldn't be delivered", undelivered is { Sent: false, Error: not null } && svc.GetResume(relisten, user).BookPositionTicks == placeBefore, undelivered?.Error);
@@ -3277,8 +3300,8 @@ svc.AwaitStartOver(relisten, user, "dev1");
 // A chapter past the end of the book (an open page, its chapters since edited) isn't the book's start. As any other
 // play, it drops a "Play from beginning" still waiting
 var chapterCount = svc.GetChapters(relisten, out _).Count;
-var goneChapter = PlanOf(await playback.Play(relisten.Id, chapterCount, null, deliver: false));
-var goneBefore = PlanOf(await playback.Play(relisten.Id, -1, null, deliver: false));
+var goneChapter = PlanOf(await playback.PlayAsync(relisten.Id, chapterCount, null, deliver: false));
+var goneBefore = PlanOf(await playback.PlayAsync(relisten.Id, -1, null, deliver: false));
 Check("play: a chapter the book no longer has is refused, not the book from its start", goneChapter is { Error: "chapters-changed", Sent: false } && goneBefore is { Error: "chapters-changed" }, goneChapter?.Error);
 Started(againFiles[0]);
 await Task.Delay(100);
@@ -3287,7 +3310,7 @@ svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: cleared once the book starts", !svc.GetResume(relisten, user).IsStarted && store.Get(user.Id, againFiles[1].Id) is null);
-var lastChapter = PlanOf(await playback.Play(relisten.Id, chapterCount - 1, null, deliver: false));
+var lastChapter = PlanOf(await playback.PlayAsync(relisten.Id, chapterCount - 1, null, deliver: false));
 Check("play: the last chapter plays", lastChapter is { Error: null } && (lastChapter.StartIndex > 0 || lastChapter.StartPositionTicks > 0));
 
 // The play before it on the same device was transcoded: its Stop is recorded 1.5 s or more late (PlaystateController.cs
@@ -3536,7 +3559,7 @@ var fromPhone = new PlaybackController(svc, users, NullLogger<PlaybackController
         }
     }
 };
-var phonePlan = PlanOf(await fromPhone.Play(relisten.Id, null, null, fromStart: true, deliver: false));
+var phonePlan = PlanOf(await fromPhone.PlayAsync(relisten.Id, null, null, fromStart: true, deliver: false));
 Started(againFiles[0]); // the phone never started it; the book started on another device (Jellyfin's own Resume there)
 await Task.Delay(100);
 Check("start over: a start on another device than the one asked leaves the place", phonePlan is not null && svc.GetResume(relisten, user).PositionTicks == TimeSpan.FromMinutes(7).Ticks);
@@ -4256,7 +4279,7 @@ async Task<bool> DuringIdentify(Func<Task> during)
 {
     var held = HoldPeople(againFolder.Id);
     ResponseCache.Clear();
-    var identify = turnEdits.ApplyMetadata(relisten.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, default);
+    var identify = turnEdits.ApplyMetadataAsync(relisten.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, default);
     var holding = await Task.WhenAny(held.Reached.Task, Task.Delay(TimeSpan.FromSeconds(10))) == held.Reached.Task;
     var meanwhile = during();
     held.Gate.SetResult();
@@ -4292,7 +4315,7 @@ await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10))
 imageHosts.Gate = null; // Identify's own cover isn't held
 ResponseCache.Clear();
 var keptIdentify = await new EditController(svc, users, MetaWith(coverHttp)) { ControllerContext = controller.ControllerContext }
-    .ApplyMetadata(relisten.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL7W" }, default);
+    .ApplyMetadataAsync(relisten.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL7W" }, default);
 keptGate.SetResult(); // the kept address answers
 await keptReapply;
 var keptRaced = imageHosts.Waiting.Task.IsCompleted && imageHosts.Requested.Skip(keptRequests).Contains(KeptAddress) && imageHosts.Requested.Skip(keptRequests).Contains(CoverHttpCover);
@@ -4311,7 +4334,7 @@ ResponseCache.Clear();
 var sinceIdScan = coverProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
 await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
 imageHosts.Gate = null;
-var sinceIdentify = await turnEdits.ApplyMetadata(relisten.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, default);
+var sinceIdentify = await turnEdits.ApplyMetadataAsync(relisten.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, default);
 sinceIdGate.SetResult(); // the match's cover answers
 await sinceIdScan;
 var sinceIdRaced = imageHosts.Waiting.Task.IsCompleted && imageHosts.Requested.Skip(sinceIdRequests).Contains(CoverHttpCover);
@@ -5388,24 +5411,24 @@ Check("home rows: only the rows that are on are built (New in Your Series alone)
     homeNewsOnly is { ContinueListening.Count: 0, RecentlyAdded.Count: 0, NewInSeries.Count: 2 } && homeNews!.ContinueListening.Count + homeNews.RecentlyAdded.Count > 0);
 var tools = new ToolsController(svc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, combiner, users) { ControllerContext = controller.ControllerContext };
 var oneFileInLibrary = index.GetBooks().First(b => b.Files.Count == 1 && b.FolderPath is not null);
-var combineInfo = (await tools.GetCombine(oneFileInLibrary.Id, default)).Value;
+var combineInfo = (await tools.GetCombineAsync(oneFileInLibrary.Id, default)).Value;
 Check("combine or convert API: a one-file book can be converted, not combined", combineInfo is { CannotCombine: not null, CannotConvert: null, FileCount: 1, State: "none" } && combineInfo.Codecs.Length == 0,
     $"{combineInfo?.CannotCombine} {combineInfo?.CannotConvert} {combineInfo?.Codecs.Length}");
-var unknownFormat = (await tools.StartCombine(oneFileInLibrary.Id, new CombineRequest { OneFile = false, Format = "flac" }, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
+var unknownFormat = (await tools.StartCombineAsync(oneFileInLibrary.Id, new CombineRequest { OneFile = false, Format = "flac" }, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
 Check("combine or convert API: an unknown format is refused", unknownFormat?.Value is CombineStatusDto { State: "failed" });
-var unreadable = (await tools.StartCombine(oneFileInLibrary.Id, new CombineRequest { OneFile = false, Format = "opus" }, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
+var unreadable = (await tools.StartCombineAsync(oneFileInLibrary.Id, new CombineRequest { OneFile = false, Format = "opus" }, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
 Check("combine or convert API: a file that can't be read is named", (unreadable?.Value as CombineStatusDto)?.Message == "Could not read " + Path.GetFileName(oneFileInLibrary.Files[0].Path) + ".",
     (unreadable?.Value as CombineStatusDto)?.Message);
-var noBody = (await tools.StartCombine(oneFileInLibrary.Id, null, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
+var noBody = (await tools.StartCombineAsync(oneFileInLibrary.Id, null, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
 Check("combine or convert API: no body means one file in AAC, as before", (noBody?.Value as CombineStatusDto)?.Message == "The book is already one file.");
 // A refused Delete originals says why, as text the page shows (audiobooks.js toastWhy); it answered a bare 404 before.
 var noOriginals = tools.DeleteOriginals(oneFileInLibrary.Id);
 Check("delete originals API: a refusal answers 409 with its reason",
     ((noOriginals as Microsoft.AspNetCore.Mvc.ConflictObjectResult)?.Value as CombineStatusDto)?.Message == "This book has no original files to delete.", noOriginals.GetType().Name);
-var missingNews = (await tools.GetMissing("Children of Time", ctBook.Author, default)).Value!;
+var missingNews = (await tools.GetMissingAsync("Children of Time", ctBook.Author, default)).Value!;
 Check("new in series: marked New among the series page's missing books",
     string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
-var missingAnyAuthor = (await tools.GetMissing("Children of Time", null, default)).Value!;
+var missingAnyAuthor = (await tools.GetMissingAsync("Children of Time", null, default)).Value!;
 Check("new in series: marked New on the series page opened without an author too",
     string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
 var ctMemory = Ab($"{Root}/Adrian Tchaikovsky/Children of Time/3 - Children of Memory/Children of Memory.m4b", 300, mixed: false, name: "Children of Memory"); ctMemory.Size = 55_000_003;
@@ -6050,7 +6073,7 @@ using (var abandon = new CancellationTokenSource())
 
 ResponseCache.Clear();
 var cutEdits = new EditController(svc, users, MetaWith(olHttp)) { ControllerContext = controller.ControllerContext };
-var cutIdentify = await CutOff(ct => cutEdits.ApplyMetadata(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, ct));
+var cutIdentify = await CutOff(ct => cutEdits.ApplyMetadataAsync(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, ct));
 Check("Identify cut off at the people: the match saved whole, the book's stored edits forgotten", cutIdentify && overrides.Get(cutBook.Key) is { HasItemEdits: false }, $"{cutIdentify} {overrides.Get(cutBook.Key)?.HasItemEdits}");
 // Cut off while Jellyfin writes the image over the cover's file: it is given no token to stop at, as with Jellyfin's own
 // upload (Jellyfin.Api/Controllers/ImageController.cs:379), so the image is written whole and the item saved
@@ -6077,7 +6100,7 @@ using (var abandonIdentify = new CancellationTokenSource())
 {
     var (abandonIdImages, abandonIdSaves, abandonIdRequests) = (savedImages.Count, SavesOf(cutFile.Id), imageHosts.Requested.Count);
     var abandonIdGate = imageHosts.Hold();
-    var abandonedId = abandonEdits.ApplyMetadata(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL7W" }, abandonIdentify.Token);
+    var abandonedId = abandonEdits.ApplyMetadataAsync(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL7W" }, abandonIdentify.Token);
     await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
     abandonIdentify.Cancel();
     await svc.SaveCoverAsync(cutBook, Png(7, 8, 9), default);
@@ -6109,7 +6132,7 @@ var uploadRequest = abandonEdits.ControllerContext.HttpContext.Request;
 async Task<Microsoft.AspNetCore.Mvc.ActionResult> Upload(string? contentType, byte[] body)
 {
     (uploadRequest.ContentType, uploadRequest.Body) = (contentType, new MemoryStream(body));
-    var answer = await abandonEdits.UploadImage(cutBook.Id, default);
+    var answer = await abandonEdits.UploadImageAsync(cutBook.Id, default);
     (uploadRequest.ContentType, uploadRequest.Body) = (null, Stream.Null);
     return answer;
 }
@@ -6141,7 +6164,7 @@ var slowIdentifyWaits = imageHosts.TimedOut.Count;
 object? slowIdentify;
 try
 {
-    slowIdentify = await slowEdits.ApplyMetadata(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL7W" }, default);
+    slowIdentify = await slowEdits.ApplyMetadataAsync(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL7W" }, default);
 }
 catch (OperationCanceledException ex)
 {
@@ -6229,7 +6252,7 @@ using (var downState = new ScanState(PathsAt(Directory.CreateTempSubdirectory().
     hangProc.AskFailedAgain();
     var scheduled = await WaitsOf(Search, 3);
     var hangEdits = new EditController(svc, users, hangMeta) { ControllerContext = controller.ControllerContext };
-    var byAdmin = await WaitsOf(() => hangEdits.SearchMetadata(cutBook.Id, null, null, default));
+    var byAdmin = await WaitsOf(() => hangEdits.SearchMetadataAsync(cutBook.Id, null, null, default));
     DownHosts.AskAgain();
     var slowOnce = await WaitsOf(Search);
     hangs = false;
@@ -6503,7 +6526,7 @@ Check("log text: format characters past U+FFFF (tag characters, a surrogate pair
 Check("log text: Unicode's format characters blanked too (a right-to-left override can't turn a line's text round)", LogText.Clean("ok \u202Erorre\u2066x\u200B", 100) == "ok  rorre x ", LogText.Clean("ok \u202Erorre\u2066x\u200B", 100));
 Check("log text: Unicode's line and paragraph separators blanked too, and NEL", LogText.Clean("Pixel\u2028[ERR] a\u2029b\u0085c", 100) == "Pixel [ERR] a b c",
     LogText.Clean("Pixel\u2028[ERR] a\u2029b\u0085c", 100)!.Replace("\u2028", "<LS>").Replace("\u2029", "<PS>"));
-await diagPlayback.Play(cutBook.Id, null, null, sessionId: "s-diag");
+await diagPlayback.PlayAsync(cutBook.Id, null, null, sessionId: "s-diag");
 Check("a play the device fails: its name can't start log lines", logLines.Count == 2 && logLines[1].Contains("could not start 'Dawn'") && !logLines[1].Contains('\n'), string.Join(" | ", logLines));
 var resumeLines = new List<string>();
 var loggingMonitor = Arrivals.Monitor(sessions, svc, store, new Lines<PlaybackMonitor>(resumeLines));
@@ -6625,7 +6648,7 @@ Check("edit whose request ended as it waited for another write: nothing saved, n
 
 // A cover from an address that gives no image, or doesn't answer in time: refused with a reason the page shows. Found,
 // the exception went on to Jellyfin, which answers 500 with no reason.
-Task<string> FromUrl(string url) => Asked(() => abandonEdits.ImageFromUrl(cutBook.Id, new ImageUrlRequest { Url = url }, default),
+Task<string> FromUrl(string url) => Asked(() => abandonEdits.ImageFromUrlAsync(cutBook.Id, new ImageUrlRequest { Url = url }, default),
     r => r is Microsoft.AspNetCore.Mvc.BadRequestObjectResult { Value: string why } ? why : "no reason");
 var hugeWhy = await FromUrl($"https://{ImageHosts.Huge}/c.jpg");
 imageHosts.Hanging = "slow.example.org";
@@ -6636,7 +6659,7 @@ Check("cover from an address that can't be read, or doesn't answer in time: 400 
 
 // A play the device fails: what the page shows doesn't carry the exception's own words, which any user would see.
 sessionList.Add(diagSession);
-var failedPlay = PlanOf(await diagPlayback.Play(cutBook.Id, null, null, sessionId: "s-diag"));
+var failedPlay = PlanOf(await diagPlayback.PlayAsync(cutBook.Id, null, null, sessionId: "s-diag"));
 Check("a play the device fails: the page is told where the reason is, not the exception's words", failedPlay is { Sent: false, Error: "the server log says why." }, failedPlay?.Error);
 // Control takes a command by its name. Found, a number, or two names joined by a comma, passed too.
 var controls = new List<string>();
@@ -6644,7 +6667,7 @@ foreach (var command in new[] { "3", "99", "Stop,Pause", " Stop", "nothing", "st
 {
     try
     {
-        controls.Add(await diagPlayback.Control(new ControlRequest { Command = command }, default) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult ? "refused" : "taken");
+        controls.Add(await diagPlayback.ControlAsync(new ControlRequest { Command = command }, default) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult ? "refused" : "taken");
     }
     catch (Exception ex) when (ex is not OperationCanceledException)
     {
@@ -7128,14 +7151,14 @@ var holdBook = index.GetBooks().First(b => b.Files.Count == 1 && svc.CanAccess(b
 var holdItem = holdBook.Representative;
 var overviewBefore = holdItem.Overview;
 var heldEdits = Holding("overrides.json");
-var heldEdit = await holdEdits.SaveEdit(holdBook.Id, new EditRequest { Title = holdBook.Title, Overview = "Edited while held" }, default);
+var heldEdit = await holdEdits.SaveEditAsync(holdBook.Id, new EditRequest { Title = holdBook.Title, Overview = "Edited while held" }, default);
 LetGo(heldEdits);
 Check("hold: with overrides.json unread, an edit answers 503 with its reason, and Jellyfin's item is untouched",
     Code(heldEdit) == 503 && MessageOf(heldEdit) == "DogEar can't read its saved data just now; try again in a minute" && holdItem.Overview == overviewBefore,
     $"{Code(heldEdit)} {MessageOf(heldEdit)} {holdItem.Overview}");
 
 var heldPlaces = Holding("progress.json");
-var heldCombine = await holdTools.StartCombine(holdBook.Id, new CombineRequest { OneFile = true }, default);
+var heldCombine = await holdTools.StartCombineAsync(holdBook.Id, new CombineRequest { OneFile = true }, default);
 var heldMarked = controller.MarkFinished(holdBook.Id, played: false);
 var heldPosition = controller.SetPosition(holdBook.Id, new PositionRequest { BookPositionTicks = 1 });
 var heldUnmarked = controller.ResetProgress(holdBook.Id);
@@ -7145,14 +7168,14 @@ Check("hold: with progress.json unread, a combine is refused before any file mov
     && combiner.Status(holdBook).State == "none", $"{Code(heldCombine)} {Code(heldMarked)} {Code(heldPosition)} {Code(heldUnmarked)}");
 
 var heldPending = Holding("combine-pending.json");
-var heldPendingCombine = await holdTools.StartCombine(holdBook.Id, new CombineRequest { OneFile = true }, default);
+var heldPendingCombine = await holdTools.StartCombineAsync(holdBook.Id, new CombineRequest { OneFile = true }, default);
 LetGo(heldPending);
 var heldRunning = Holding("combine-running.json");
 var heldDelete = holdTools.DeleteOriginals(holdBook.Id);
 LetGo(heldRunning);
 Check("hold: with a combine file unread, a combine and a Delete originals answer 503",
     Code(heldPendingCombine) == 503 && Code(heldDelete) == 503, $"{Code(heldPendingCombine)} {Code(heldDelete)}");
-var afterDisposed = await holdEdits.SearchMetadata(holdBook.Id, null, null, default);
+var afterDisposed = await holdEdits.SearchMetadataAsync(holdBook.Id, null, null, default);
 Check("hold: a held store disposed holds nothing after", Code(afterDisposed) == 200, Code(afterDisposed).ToString(System.Globalization.CultureInfo.InvariantCulture));
 
 // Settings that can't be read: what looks things up on them doesn't run on the defaults (gap 1).
@@ -7178,8 +7201,8 @@ var provider = new AudioBookProvider(holdMeta, index, covers, scanState, NullLog
 var providerMeta = await provider.GetMetadata(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
 var providerFound = await provider.GetSearchResults(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
 var providerImages = await provider.GetImages(phm, default);
-var unreadSearch = await holdEdits.SearchMetadata(holdBook.Id, null, null, default);
-var unreadApply = await holdEdits.ApplyMetadata(holdBook.Id, new MatchRequest { Source = "openlibrary", Id = "OL1W" }, default);
+var unreadSearch = await holdEdits.SearchMetadataAsync(holdBook.Id, null, null, default);
+var unreadApply = await holdEdits.ApplyMetadataAsync(holdBook.Id, new MatchRequest { Source = "openlibrary", Id = "OL1W" }, default);
 var lookupsWhileUnread = holdCounter.Count - lookupsBefore;
 typeof(Jellyfin.Plugin.DogEar.Plugin).GetProperty(nameof(Jellyfin.Plugin.DogEar.Plugin.Instance))!.SetValue(null, dogEarPlugin);
 Release(unreadSettingsPlugin);
@@ -7587,9 +7610,9 @@ var heldSettings = SettingsPlugin(heldSettingsDir);
 var heldSettingsChanged = new List<MediaBrowser.Model.Plugins.BasePluginConfiguration>();
 heldSettings.ConfigurationChanged += (_, c) => heldSettingsChanged.Add(c);
 var heldAtStartSettings = (SettingsHeldIn(heldSettings), heldSettings.SettingsUnread, Jellyfin.Plugin.DogEar.Storage.DataHold.Held, heldSettings.Configuration.SkipBackSeconds == defaultSkipBack);
-var settingsHeldEdit = await holdEdits.SaveEdit(holdBook.Id, new EditRequest { Title = holdBook.Title, Overview = "Edited while the settings were held" }, default);
+var settingsHeldEdit = await holdEdits.SaveEditAsync(holdBook.Id, new EditRequest { Title = holdBook.Title, Overview = "Edited while the settings were held" }, default);
 var settingsHeldMark = controller.MarkFinished(holdBook.Id, played: false);
-var settingsHeldCombine = await holdTools.StartCombine(holdBook.Id, new CombineRequest { OneFile = true }, default);
+var settingsHeldCombine = await holdTools.StartCombineAsync(holdBook.Id, new CombineRequest { OneFile = true }, default);
 heldSettingsHold.Dispose();
 var heldSettingsApplied = Soon(() => !heldSettings.SettingsUnread && heldSettings.Configuration.SkipBackSeconds == 17 && heldSettingsChanged.Count == 1);
 Check("settings: held at start: the defaults, held, and an edit, Mark played and a combine answer 503; once they read they apply, with ConfigurationChanged",
@@ -8181,7 +8204,7 @@ var listBook = index.GetBooks().First(b => svc.CanAccess(b, user) && !string.IsN
 TestRoot.Failing.Add(user.Id);
 var rootFailBook = listBooks.GetBook(listBook.Id);
 var rootFailList = listBooks.GetBooks(null, null, null, null, null);
-var rootFailMissing = await listTools.GetMissing(listBook.Series!, listBook.Author, default);
+var rootFailMissing = await listTools.GetMissingAsync(listBook.Series!, listBook.Author, default);
 TestRoot.Failing.Remove(user.Id);
 Check("user's libraries: when they can't be read, a book, a book list and a series' missing books answer 503",
     Code(rootFailBook) == 503 && Code(rootFailList) == 503 && Code(rootFailMissing) == 503 && MessageOf(rootFailBook) == "DogEar couldn't read Jellyfin's libraries just now; try again in a minute",

@@ -258,7 +258,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         try
         {
             var probes = await ProbeAllAsync(book, ct).ConfigureAwait(false);
-            return probes.Where(p => p is not null).Select(p => p!.Codec).Distinct(StringComparer.Ordinal).ToArray();
+            return probes.OfType<ProbeInfo>().Select(p => p.Codec).Distinct(StringComparer.Ordinal).ToArray();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -379,7 +379,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
                 return unreadable + ".";
             }
 
-            if (probes.All(p => p!.Codec == format.Codec))
+            if (probes.All(p => p?.Codec == format.Codec))
             {
                 return AlreadyIn(book, format);
             }

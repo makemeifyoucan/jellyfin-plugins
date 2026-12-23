@@ -83,17 +83,14 @@ public sealed class BookProcessor
     public async Task<bool> FillMetadataAsync(Book book, bool overwrite, CancellationToken ct)
     {
         var item = book.Representative;
-        if (item is not Folder)
+        // A book locked in Jellyfin since is left alone, as Jellyfin's own refresh leaves it, and one whose library has had
+        // DogEar switched off.
+        if (item is not Folder && (!_state.SearchFailed(book.Key) || item.IsLocked || !_metadata.FetchesFor(item)))
         {
-            // A book locked in Jellyfin since is left alone, as Jellyfin's own refresh leaves it, and one whose library has had
-            // DogEar switched off.
-            if (!_state.SearchFailed(book.Key) || item.IsLocked || !_metadata.FetchesFor(item))
-            {
-                return false;
-            }
-
-            overwrite = false;
+            return false;
         }
+
+        overwrite &= item is Folder;
 
         // Decided on the index's item, which most books pass without a read of Jellyfin's; the match is written on the
         // item as Jellyfin has it then (ApplyAsync), where this is asked again, and that item tells whether it is
@@ -114,19 +111,12 @@ public sealed class BookProcessor
 
         var complete = Complete(item);
         var lockedMeanwhile = false;
-        BookCandidate? c;
-        bool answered;
-        try
+        if (await FindMatchAsync(book, attempt, ct).ConfigureAwait(false) is not { } found)
         {
-            (c, answered) = await _metadata.FindBestAsync(book.Title, book.Author, item.ProviderIds, ct).ConfigureAwait(false);
-        }
-        catch (SourceUnavailableException ex)
-        {
-            _logger.LogDebug(ex, "The match of '{Title}' couldn't be asked; left as it is", book.Title);
-            _unasked.Set(attempt, true);
             return false;
         }
 
+        var (c, answered) = found;
         if (c is not null)
         {
             // A cover an admin uploaded or set from a URL stays, even with "overwrite" on, and so does an ASIN an admin
@@ -165,6 +155,21 @@ public sealed class BookProcessor
         }
 
         return c is not null;
+    }
+
+    // The book's best match (null: none), and whether every source answered; null when the match it has couldn't be asked.
+    private async Task<(BookCandidate? Best, bool Answered)?> FindMatchAsync(Book book, string attempt, CancellationToken ct)
+    {
+        try
+        {
+            return await _metadata.FindBestAsync(book.Title, book.Author, book.Representative.ProviderIds, ct).ConfigureAwait(false);
+        }
+        catch (SourceUnavailableException ex)
+        {
+            _logger.LogDebug(ex, "The match of '{Title}' couldn't be asked; left as it is", book.Title);
+            _unasked.Set(attempt, true);
+            return null;
+        }
     }
 
     public async Task FillChaptersAsync(Book book, CancellationToken ct)

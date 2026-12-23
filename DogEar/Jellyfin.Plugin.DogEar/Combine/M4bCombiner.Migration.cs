@@ -283,6 +283,12 @@ public sealed partial class M4bCombiner
         // server that stops before a save works.
         _books.Listening.Flush();
 
+        await MoveEditsAsync(m, book).ConfigureAwait(false);
+    }
+
+    // An admin's edits of the book, moved to its new files and put on them.
+    private async Task MoveEditsAsync(PendingMigration m, Book book)
+    {
         // Read, moved and saved in one hold of the store's lock: an edit saved meanwhile isn't lost (BookOverrides.Update).
         if (_overrides.Update(book.Key, o =>
             {

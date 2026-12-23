@@ -124,9 +124,9 @@
 
     // jellyfin-web's Events.trigger runs for every event on the page. player.js wraps it once, for good, with a job per
     // event type, switched on and off as its part needs it: the watch on plugin registrations (see "when jellyfin-web
-    // leaves it out") and the guard on this player's 'playbackstop' (see "a failing 'playbackstop' listener"). A job's
-    // handler(obj, args) returns true when it has called the event's listeners itself; otherwise the call goes on to
-    // the trigger found. The wrapper is never taken off: with another on top of it (Web Client Fixes'), putting back
+    // leaves it out") and the guard on this player's 'playbackstop' (see "a failing 'playbackstop' listener"). A job,
+    // handler(obj, args, pass), passes the call on itself (pass): every event reaches the trigger found, and the wrappers
+    // beneath this one. The wrapper is never taken off: with another on top of it (Web Client Fixes'), putting back
     // the trigger found does nothing. So an Events object gets one: an object wrapped here is known, and a trigger with
     // the mark (__dogearStop, which Web Client Fixes' wrappers keep) has it in its chain, reached through another object.
     var triggerJobs = Object.create(null); // event type → handler
@@ -139,11 +139,8 @@
         }
         var trigger = ev.trigger;
         var wrapper = function (obj, eventType, args) {
-            var job = triggerJobs[eventType];
-            if (job && job(obj, args)) {
-                return undefined;
-            }
-            return trigger.apply(this, arguments);
+            var job = triggerJobs[eventType]; // bind: no scope kept for the events with no job, nearly all of them
+            return job ? job(obj, args, trigger.apply.bind(trigger, this, arguments)) : trigger.apply(this, arguments);
         };
         wrapper.__dogearStop = true;
         triggersWrapped.push(ev);
@@ -1727,6 +1724,7 @@
         function endChange() {
             var m = moveUnderWay();
             lastStop = Date.now();
+            tellDogEar('stopAsked');
             picked(null);
             pauseNext = false;
             if (!changeUnderWay() && !m) {
@@ -1926,7 +1924,7 @@
         }
 
         // Whether a play() is jellyfin-web's change of the stream playing (changeStream): the one play whose streamInfo
-        // has resetSubtitleOffset set to false (playbackmanager.js:1766).
+        // has resetSubtitleOffset set to false (playbackmanager.js:1766 at 12.4).
         function streamChange(streamInfo) {
             return streamInfo.resetSubtitleOffset === false;
         }
@@ -2028,51 +2026,52 @@
         // Phone layout: when playback stops while Now Playing is open, its 'playbackstop' listener on the player throws
         // (`remotecontrol.js` onPlaybackStopped calls updatePlayerState with no item, which tests item !== null, true
         // for undefined, then reads item.Type: 12.4 lines 566 and 289-290). Events.trigger calls listeners in a plain
-        // loop (`utils/events.ts` trigger, line 41), so the throw escapes into playbackManager's stop handling, which
-        // fired it: playbackManager's own 'playbackstop' never goes out, this player stays current, and the now-playing
-        // bar comes back with the old book and a play button that does nothing; Now Playing's own step back
+        // loop (`utils/events.ts` 12.4 trigger, line 41), so the throw escapes into playbackManager's stop handling,
+        // which fired it: playbackManager's own 'playbackstop' never goes out, this player stays current, and the
+        // now-playing bar comes back with the old book and a play button that does nothing; Now Playing's own step back
         // (`remotecontrol.js` line 567) is skipped too. Here the 'playbackstop' events of this player (its own, and
-        // playbackManager's naming it) call each listener on its own (a failure is still thrown, on its own, for the
-        // console), and when one failed and none went back, with nothing to play next and Now Playing open, the step
-        // back is taken: a job of the script's one wrapper of Events.trigger (onTrigger).
+        // playbackManager's naming it) are passed on with each listener guarded (a failure is still thrown, on its own,
+        // for the console), and when one failed and none went back, with nothing to play next and Now Playing open, the
+        // step back is taken: a job of the script's one wrapper of Events.trigger (onTrigger).
         function guardStopEvents() {
-            onTrigger(events, 'playbackstop', function (obj, args) {
-                var info = args && args[0];
-                var list = obj && obj._callbacks && obj._callbacks.playbackstop;
-                if (!(obj === self || (info && info.player === self)) || !Array.isArray(list)) {
-                    return false;
+            onTrigger(events, 'playbackstop', function (obj, args, pass) {
+                var info = args && args[0], listeners = obj && obj._callbacks;
+                if (!(obj === self || (info && info.player === self)) || !Array.isArray(listeners && listeners.playbackstop)) {
+                    return pass();
                 }
-                runStopListeners(obj, list.slice(0), [{ type: 'playbackstop' }].concat(args || []), info);
-                return true;
+                return runStopListeners(listeners, info, pass);
             });
         }
 
-        function runStopListeners(obj, list, eventArgs, info) {
+        function runStopListeners(listeners, info, pass) {
             var router = deps.appRouter, back = router && typeof router.back === 'function' ? router.back : null;
             var own = router && Object.prototype.hasOwnProperty.call(router, 'back'), wentBack = false, failed = null;
+            var list = listeners.playbackstop, guard = function (fn, obj, eventArgs) {
+                try {
+                    fn.apply(obj, eventArgs);
+                } catch (e) {
+                    failed = e;
+                    setTimeout(function () { throw e; }, 0);
+                }
+            };
             if (back) {
                 router.back = function () {
                     wentBack = true;
                     return back.apply(this, arguments);
                 };
             }
-            try {
-                list.forEach(function (fn) {
-                    try {
-                        fn.apply(obj, eventArgs);
-                    } catch (e) {
-                        failed = e;
-                        setTimeout(function () { throw e; }, 0);
-                    }
-                });
-            } finally {
-                if (back) {
-                    if (own) {
-                        router.back = back;
-                    } else {
-                        delete router.back;
-                    }
-                }
+            listeners.playbackstop = list.map(function (fn) {
+                return function () {
+                    listeners.playbackstop = list; // jellyfin-web goes through a copy: one may put others on or take them off
+                    guard(fn, this, arguments);
+                };
+            });
+            guard(pass); // another plugin's wrapper beneath can fail too
+            listeners.playbackstop = list;
+            if (back && own) {
+                router.back = back;
+            } else if (back) {
+                delete router.back;
             }
             if (!failed) {
                 return;
@@ -2342,11 +2341,11 @@
     // with nothing but a console warning (webSettings.getConfig, for any failure of the request or of its JSON). Seen in
     // the Android app: books then played in Jellyfin's own audio player, with nothing of DogEar's on Now Playing. So the
     // player adds itself when it's left out. jellyfin-web's pluginManager is the object its 'registered' events are
-    // triggered on (Events.trigger), and window.Events is set as its script runs, before it loads its plugins (index.ts
-    // init, a few requests ahead). It asks for every name on its list at once, a plugin on window (this one) a turn later
-    // (pluginManager.loadPlugin), before any is registered: a player not asked for once a plugin is registered isn't on
-    // the list. It is then loaded the way jellyfin-web loads its own, by name, with the same parts. hub.added says why,
-    // for DogEar's diagnostics.
+    // triggered on (Events.trigger), and window.Events is set as its script runs, before it loads its plugins
+    // (index.jsx 12.4 init, a few requests ahead). It asks for every name on its list at once, a plugin on window (this
+    // one) a turn later (pluginManager.loadPlugin), before any is registered: a player not asked for once a plugin is
+    // registered isn't on the list. It is then loaded the way jellyfin-web loads its own, by name, with the same parts.
+    // hub.added says why, for DogEar's diagnostics.
     var LOOK_FOR_MS = 60000; // how long window.Events is looked for
     lookForEvents();
 
@@ -2373,12 +2372,12 @@
     // Until the player is asked for, or the first plugin is registered: a job of the script's one wrapper of
     // Events.trigger (onTrigger), switched off then, the wrapper left for the player's guard on 'playbackstop' events.
     function watchRegistrations(ev) {
-        onTrigger(ev, 'registered', function (obj) {
+        onTrigger(ev, 'registered', function (obj, args, pass) {
             if (obj && typeof obj.loadPlugin === 'function') {
                 offTrigger('registered');
                 setTimeout(addTo, 0, obj);
             }
-            return false;
+            return pass();
         });
     }
 
