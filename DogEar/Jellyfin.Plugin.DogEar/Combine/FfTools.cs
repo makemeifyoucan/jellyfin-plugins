@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Metadata;
@@ -15,7 +16,7 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <summary>
 /// Runs Jellyfin's own ffmpeg / ffprobe (jellyfin-ffmpeg in the official image) and writes their input files.
 /// </summary>
-public static class FfTools
+public static partial class FfTools
 {
     // How much of a tool's errors is kept, at least, when it writes more (RunAsync).
     private const int KeptErrors = 16_000;
@@ -62,7 +63,7 @@ public static class FfTools
             layout,
             JoinKind.Of(codec, audio.Str("profile") ?? string.Empty, rate, channels, layout, Dumped(audio.Str("extradata") ?? string.Empty)),
             format.Str("format_name") is "mp3" or "aac",
-            warnings);
+            Said(warnings));
     }
 
     /// <summary>The bytes of a file's sound, read through: a cover or another track left out. For a bare one, SoundFrames.</summary>
@@ -76,6 +77,14 @@ public static class FfTools
             ct).ConfigureAwait(false);
         return bytes;
     }
+
+    /// <summary>What a tool's errors say, each once, without the part of ffmpeg it is from ("[aac @ 0x5581c2a0] ").</summary>
+    public static IReadOnlyList<string> Said(string errors) =>
+        errors.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(l => LineSource().Replace(l, string.Empty))
+            .Where(l => !l.StartsWith("Last message repeated", StringComparison.Ordinal)).Distinct().ToArray();
+
+    [GeneratedRegex(@"^(\[[^\]]* @ [0-9a-fx]+\] )+")]
+    private static partial Regex LineSource();
 
     // The bytes in ffprobe's dump of them: "<offset>: <hex pairs>  <text>" a line.
     private static byte[] Dumped(string dump) =>

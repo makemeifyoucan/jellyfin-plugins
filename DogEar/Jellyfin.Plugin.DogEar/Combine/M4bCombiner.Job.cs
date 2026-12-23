@@ -159,8 +159,8 @@ public sealed partial class M4bCombiner
         for (var n = 0; n < outputs.Count; n++)
         {
             var (o, check) = (outputs[n], checks[n]);
-            // The lengths files state are each a little off, so more is let by for a long book.
-            var slack = o.DecodeRate is null ? Math.Max(3, o.Seconds * 0.005) : MeasuredSlack;
+            // The lengths files state are each a little off, so more is let by for a long book, but not when all were measured.
+            var slack = o.DecodeRate is null && !AllFrames(o) ? Math.Max(3, o.Seconds * 0.005) : MeasuredSlack;
             if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > slack || check.ChapterCount != o.Chapters.Count)
             {
                 var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;

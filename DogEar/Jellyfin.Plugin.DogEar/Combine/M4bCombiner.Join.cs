@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
@@ -27,12 +26,8 @@ public sealed partial class M4bCombiner
     // How far off a length may be, in seconds, once the files are measured: a file's as it states it, and the new file's.
     private const double MeasuredSlack = 3;
 
-    // The same for sound whose length is known for sure, or that ffmpeg found damaged.
-    private const double DamagedSlack = 1;
-
-    // Which part of ffmpeg a line is from, and where that is in memory: "[aac @ 0x5581c2a0] ", once or more.
-    [GeneratedRegex(@"^(\[[^\]]* @ [0-9a-fx]+\] )+")]
-    private static partial Regex LineSource();
+    // The same where a length is known for sure, or ffmpeg found damage.
+    private const double TightSlack = 1;
 
     // Whether there are several files and ffmpeg can't read them as one list.
     private static bool Mixed(IReadOnlyList<ProbeInfo> probes) => probes.Count > 1 && probes.Any(p => p.Kind is null || p.Kind != probes[0].Kind);
@@ -54,18 +49,17 @@ public sealed partial class M4bCombiner
 
     private async Task<ProbeInfo> MeasureAsync(string path, ProbeInfo probe, int rate, int channels, CancellationToken ct)
     {
-        var (seconds, damaged, frames) = await DecodeAsync(path, probe, rate, channels, Stream.Null, ct).ConfigureAwait(false);
+        var (seconds, errors, frames) = await DecodeAsync(path, probe, rate, channels, Stream.Null, ct).ConfigureAwait(false);
 
-        // What there should be: what the file states, which can be a little off, and what a bare one's bytes hold, its stray
-        // ones taken for sound.
-        var stated = (Whole: probe.StatedSeconds ?? 0, Slack: damaged && frames is null ? DamagedSlack : MeasuredSlack);
-        var held = (Whole: frames is null ? 0 : frames.Seconds + frames.LostSeconds, Slack: DamagedSlack);
-        foreach (var (whole, slack) in new[] { held, stated })
+        // What there should be: what a bare file's bytes hold, its stray ones taken for sound, and what the file states, which
+        // can be a little off. What ffprobe said too, as it opened the file, isn't about the sound: about its chapters, say.
+        var held = frames?.Seconds + frames?.LostSeconds;
+        var stated = probe.StatedSeconds;
+        var damaged = frames is null && FfTools.Said(errors).Except(probe.Warnings).Any();
+        var whole = held - seconds > TightSlack ? held : stated - seconds > (damaged ? TightSlack : MeasuredSlack) ? stated : null;
+        if (whole is not null)
         {
-            if (whole - seconds > slack)
-            {
-                throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {seconds:0} of its {whole:0} seconds: it may be cut short or damaged. Nothing was changed.");
-            }
+            throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {seconds:0} of its {whole:0} seconds: it may be cut short or damaged. Nothing was changed.");
         }
 
         if (seconds > 0 && (frames is not null || probe.StatedSeconds is null))
@@ -102,40 +96,34 @@ public sealed partial class M4bCombiner
         }
     }
 
-    /// <summary>
-    /// Decodes one file into <paramref name="to"/> as raw audio. Returns its length, whether ffmpeg said that some is damaged,
-    /// and a bare file's frames.
-    /// </summary>
-    private async Task<(double Seconds, bool Damaged, SoundFrames? Frames)> DecodeAsync(string file, ProbeInfo probe, int rate, int channels, Stream to, CancellationToken ct)
+    /// <summary>Decodes one file into <paramref name="to"/> as raw audio. Returns its length, ffmpeg's errors, and a bare file's frames.</summary>
+    private async Task<(double Seconds, string Errors, SoundFrames? Frames)> DecodeAsync(string file, ProbeInfo probe, int rate, int channels, Stream to, CancellationToken ct)
     {
         SoundFrames? frames = null;
         var bytes = 0L;
-        var (code, err) = (0, string.Empty);
-        if (probe.Bare)
-        {
-            await RunAsync(FramesArgs(probe), async (input, token) =>
-                frames = await SoundFrames.ReadAsync(file, input, token).ConfigureAwait(false)).ConfigureAwait(false);
-        }
-
+        var run = probe.Bare ? await FromAsync(FramesArgs(probe), FeedAsync).ConfigureAwait(false) : default;
         if (frames is null)
         {
-            await RunAsync(new[] { "-nostdin", "-i", file }, null).ConfigureAwait(false);
+            run = await FromAsync(new[] { "-i", file }, null).ConfigureAwait(false);
         }
 
-        if (code != 0)
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"ffmpeg could not decode {Path.GetFileName(file)}: " + LastLines(err));
+            throw new InvalidOperationException($"ffmpeg could not decode {Path.GetFileName(file)}: " + LastLines(run.Stderr));
         }
 
-        return (bytes / (double)(RawSampleBytes * channels) / rate, SaysMore(err, probe.Warnings), frames);
+        return (bytes / (double)(RawSampleBytes * channels) / rate, run.Stderr, frames);
 
-        async Task RunAsync(string[] input, Func<Stream, CancellationToken, Task>? feed)
+        Task<(int Code, string Stdout, string Stderr)> FromAsync(string[] input, Func<Stream, CancellationToken, Task>? feed)
         {
-            var args = new[] { "-hide_banner", "-v", "error" }.Concat(input).Concat(new[] { "-map", "0:a:0" })
+            var args = new[] { "-hide_banner", "-nostdin", "-v", "error" }.Concat(input).Concat(new[] { "-map", "0:a:0" })
                 .Concat(channels == 2 ? new[] { "-af", SidesOf(probe) } : Array.Empty<string>())
                 .Concat(RawArgs(rate, channels)).Append("pipe:1");
-            (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, args, null, ct, ReadAsync, feed).ConfigureAwait(false);
+            return FfTools.RunAsync(_encoder.EncoderPath, args, null, ct, ReadAsync, feed);
         }
+
+        async Task FeedAsync(Stream input, CancellationToken token) =>
+            frames = await SoundFrames.ReadAsync(file, input, token).ConfigureAwait(false);
 
         async Task ReadAsync(Stream from, CancellationToken token)
         {
@@ -145,16 +133,6 @@ public sealed partial class M4bCombiner
                 await to.WriteAsync(buffer.AsMemory(0, n), token).ConfigureAwait(false);
             }
         }
-    }
-
-    // Whether ffmpeg said something as it decoded a file that ffprobe didn't as it opened it: about the sound, then, not about
-    // its chapters, say.
-    private static bool SaysMore(string errors, string warnings)
-    {
-        return Said(errors).Except(Said(warnings)).Any();
-
-        static IEnumerable<string> Said(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(l => LineSource().Replace(l, string.Empty)).Where(l => !l.StartsWith("Last message repeated", StringComparison.Ordinal));
     }
 
     // The filter that puts one channel on both sides as loud as it was: "-ac 2" alone makes it 3 dB quieter than the stereo
@@ -186,10 +164,13 @@ public sealed partial class M4bCombiner
         {
             var its = heard.Where(c => !c.Item.Contains(other, StringComparison.Ordinal)).ToList();
             its = its.Count == 0 ? heard : its;
-            var weights = its.Select(c => c.Item == front ? 1 : Math.Sqrt(0.5)).ToList();
+            var total = its.Sum(c => Weight(c.Item));
 
             // Never 1: ffmpeg refuses channels that are only put in another order too.
-            return front + "=" + string.Join('+', its.Zip(weights, (c, w) => string.Create(CultureInfo.InvariantCulture, $"{Math.Min(0.9999, w / weights.Sum()):0.0000}*c{c.Index}")));
+            return front + "=" + string.Join('+', its.Select(c =>
+                string.Create(CultureInfo.InvariantCulture, $"{Math.Min(0.9999, Weight(c.Item) / total):0.0000}*c{c.Index}")));
+
+            double Weight(string name) => name == front ? 1 : Math.Sqrt(0.5);
         }
     }
 

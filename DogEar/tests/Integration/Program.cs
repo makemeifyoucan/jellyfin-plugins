@@ -2295,6 +2295,10 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         return tag;
     }
 
+    // An ID3v1 tag, which comes last in a file; and files joined end to end, the same parts over and over.
+    var endTag = "TAG".PadRight(128).Select(c => (byte)c).ToArray();
+    byte[] Joined(int times, params byte[][] parts) => Enumerable.Repeat(parts, times).SelectMany(p => p).SelectMany(p => p).ToArray();
+
     // A Core Audio file of 16-bit sound at 44.1 kHz, its channels labelled one by one (1: left, 2: right, 3: centre, 4: bass).
     byte[] Caf(int[] labels, byte[] sound)
     {
@@ -2383,10 +2387,10 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
     // before) that ffmpeg takes a frame or two with; and a cover longer than its tag says.
     foreach (var (kind, times, ext, encode, change) in new (string, int, string, string[], Func<byte[], byte[]>)[]
     {
-        ("an mp3 joined from 40", 40, ".mp3", plainMp3, b => Enumerable.Repeat(NoiseTag(900).Concat(b[..^70]).Concat("TAG".PadRight(128).Select(c => (byte)c)), 40).SelectMany(x => x).ToArray()),
-        ("an .aac file joined from 40", 40, ".aac", plainAac, b => Enumerable.Repeat(NoiseTag(900).Concat(b[..^70]), 40).SelectMany(x => x).ToArray()),
-        ("an mp3 joined from 40, no tags", 40, ".mp3", plainMp3, b => Enumerable.Repeat(b[(10 + b[9])..^70], 40).SelectMany(x => x).ToArray()),
-        ("an .aac file joined from 40, no tags", 40, ".aac", plainAac, b => Enumerable.Repeat(b[..^70], 40).SelectMany(x => x).ToArray()),
+        ("an mp3 joined from 40", 40, ".mp3", plainMp3, b => Joined(40, NoiseTag(900), b[..^70], endTag)),
+        ("an .aac file joined from 40", 40, ".aac", plainAac, b => Joined(40, NoiseTag(900), b[..^70])),
+        ("an mp3 joined from 40, no tags", 40, ".mp3", plainMp3, b => Joined(40, b[(10 + b[9])..^70])),
+        ("an .aac file joined from 40, no tags", 40, ".aac", plainAac, b => Joined(40, b[..^70])),
         ("an mp3 with a blank end", 1, ".mp3", plainMp3, b => b.Concat(new byte[64_000]).ToArray()),
         ("an mp3 with a tag that only its end tells", 1, ".mp3", plainMp3, b => b.Concat(NoiseTag(20_000)[100..]).Concat("APETAGEX"u8.ToArray()).Concat(new byte[24]).ToArray()),
         ("an mp3 whose tag says too small a size", 1, ".mp3", plainMp3, b => NoiseTag(900).Concat(NoiseTag(60_000)[900..]).Concat(b).ToArray()),
@@ -2444,12 +2448,12 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
     // Joined from 100 files with a tag at each end: what is lost at the joins doesn't hide the holes.
     await CheckLong("an mp3 joined from 100 with holes", steady[^32_000..], b =>
     {
-        var joined = Enumerable.Repeat(NoiseTag(900).Concat(b).Concat("TAG".PadRight(128).Select(c => (byte)c)), 100).SelectMany(x => x).ToArray();
+        var joined = Joined(100, NoiseTag(900), b, endTag);
         for (var i = 1; i < 7; i++) { joined.AsSpan(i * 400_000, 24_000).Clear(); }
         return joined;
     });
 
-    // Cut 2 s off its end: ffmpeg says so, in the words of each format.
+    // Cut 2 s off its end: ffmpeg says so.
     var ended = await Changed("Mixed with an end cut off", new[] { (".mka", new[] { "-c:a", "libopus", "-b:a", "48k", "-vbr", "off" }), aac32 }, 30, Bytes(b => b[..(b.Length * 28 / 30)]));
     CheckStopped("two seconds cut off a Matroska file's end", ".mka", ended);
 
@@ -7693,7 +7697,7 @@ if (!OperatingSystem.IsWindows())
     File.SetUnixFileMode(slowProbe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 }
 
-var slowProbeEncoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? slowProbe : m.Name == "SupportsEncoder" ? true : Common(m, a));
+var slowProbeEncoder = EncoderAt("ffmpeg", slowProbe);
 var jobCombiner = LateCombiner(DataDirWith(), slowProbeEncoder);
 await jobCombiner.StartAsync(default);
 var jobBookFiles = KilledBook("Change Running");

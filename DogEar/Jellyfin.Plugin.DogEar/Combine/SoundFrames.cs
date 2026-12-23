@@ -48,9 +48,9 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
     public static async Task<SoundFrames?> ReadAsync(string path, Stream to, CancellationToken ct)
     {
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        var (buffer, frames) = (new byte[Buffered], new byte[Buffered]);
+        var buffer = new byte[Buffered];
         long bytes = 0, lost = 0, gap = 0;
-        var (seconds, beside, cut) = (0.0, true, 0);
+        var (seconds, beside, startsAs) = (0.0, true, 0);
         var count = 0;
         bool last;
         do
@@ -58,6 +58,7 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
             // The buffer's bytes, all but the last few when more follow.
             count += await file.ReadAtLeastAsync(buffer.AsMemory(count), buffer.Length - count, false, ct).ConfigureAwait(false);
             last = count < buffer.Length;
+            // Its frames are moved together at its start.
             var (at, found) = (0, 0);
             while (at < (last ? count : count - Ahead))
             {
@@ -66,9 +67,8 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
                 if (frame.Length > 0 && Follows(rest, frame.Length))
                 {
                     EndGap(false);
-                    rest[..frame.Length].CopyTo(frames.AsSpan(found));
+                    rest[..frame.Length].CopyTo(buffer.AsSpan(found));
                     found += frame.Length;
-                    bytes += frame.Length;
                     seconds += frame.Seconds;
                     at += frame.Length;
                 }
@@ -84,12 +84,17 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
                 }
                 else
                 {
-                    cut = gap++ == 0 ? frame.Length : cut;
+                    if (gap++ == 0)
+                    {
+                        startsAs = frame.Length;
+                    }
+
                     at++;
                 }
             }
 
-            await to.WriteAsync(frames.AsMemory(0, found), ct).ConfigureAwait(false);
+            await to.WriteAsync(buffer.AsMemory(0, found), ct).ConfigureAwait(false);
+            bytes += found;
             buffer.AsSpan(at, count - at).CopyTo(buffer);
             count -= at;
         }
@@ -102,7 +107,8 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
         // of a file that another was joined to.
         void EndGap(bool atTag)
         {
-            lost += gap < cut || ((beside || atTag) && gap <= MaxBeside) ? 0 : gap;
+            var harmless = gap < startsAs || ((beside || atTag) && gap <= MaxBeside);
+            lost += harmless ? 0 : gap;
             (gap, beside) = (0, atTag);
         }
     }
