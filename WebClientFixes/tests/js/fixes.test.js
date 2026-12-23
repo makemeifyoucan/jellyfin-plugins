@@ -8241,6 +8241,15 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.atPlay = () => t.pm.setAudioStreamIndex(2);
         await t.reload();
         check('stream-position: a change as the reload is handed its stream, the element not yet reset, reloads at 8:26, not 11:52', t.reads()[1] === AT_826 && appliedCount(t.w, 'stream-position') === 1 && /Jellyfin read 11:52/.test(logDetail(t.w, 0)), t.reads().join() + ' ' + logDetail(t.w, 0));
+        // The same after the film played 20 s on during the first change (to 8:46), the stream handed over being that
+        // first change's, which starts at 8:26: the answer for the kept 8:46 is the player's own part of it, 20 s, not 0.
+        const on = await streamChanges(['stream-position'], { http: true });
+        await bitrate(on);
+        on.media.advance(on.elem, 20);
+        await audioTrack(on);
+        on.atPlay = () => on.pm.setSubtitleStreamIndex(4);
+        await on.reload();
+        check('stream-position: ...and of a film 20 s on by then: reloads at 8:46', on.reads().join() === [AT_826, AT_826 + 200000000, AT_826 + 200000000].join() && appliedCount(on.w, 'stream-position') === 1, on.reads().join() + ' ' + logDetail(on.w, 0));
     });
     test('stream-position', async check => {
         // A slow server: the reload starts 10 s after the change, still the change's own.
@@ -8561,7 +8570,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         ev.on(pm, 'playbackstop', () => { stops++; });
         if (opts.handles) { ev.on(player, 'stopped', () => { player.isChangingStream = set; }); }
         if (t.Hls) { t.Hls.hold = true; }
-        const first = handed.length, reported = pm.reports.length;
+        const first = handed.length, reported = pm.reports.length, given = pm.streamInfos.length;
         const since = kind => pm.reports.slice(reported).filter(r => r.kind === kind).map(r => r.PositionTicks);
         const step = change;
         const made = t.elements, loading = t.loading;
@@ -8599,7 +8608,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
             }),
             stops: () => stops, stopped: () => since('stopped'), progress: () => since('progress'), errors: () => pm.errors.length,
             queue: () => pm._playQueueManager.getPlaylist().length, destroyed: () => destroyed,
-            answered: () => handed.filter(streamInfo => streamInfo.resetSubtitleOffset === false && streamInfo.started).length,
+            // over the streams playbackManager gave the player (above the fixes' wrappers of its play: one a fix withholds counts)
+            answered: () => pm.streamInfos.slice(given).filter(streamInfo => streamInfo.resetSubtitleOffset === false && streamInfo.started).length,
             fails: async () => { loading().forEach(v => t.media.fail(v, 4)); await elementTurns(); },
             playing: () => made().some(v => v.isConnected && !v.paused && v.readyState > 0),
             left: () => made().filter(v => !v.isConnected && !v.paused && v.readyState > 0).length,
@@ -8900,10 +8910,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const t = await streamStops('f=&c=stream-stop', { song: true });
         const first = t.pm.stop(t.player), settled = [];
         first.then(() => settled.push(1), () => settled.push(1));
-        await t.stop(); // cuts the fade short (the first stop's promise never settles) and fades out itself
-        await until(() => t.stops(), 30000);
+        await turns();
         const stopped = t.stops();
-        await t.next();
+        await t.next(); // its stop cuts the fade short: the first stop's promise never settles
         await t.plays();
         await t.change();
         await t.info();
@@ -8911,7 +8920,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.ev.trigger(t.player, 'stopped', [{}]);
         await wait(20);
         await t.plays();
-        check('stream-stop: after a stop that never settles, the player\'s own \'stopped\' during a change: left to Jellyfin, which plays the new stream', !settled.length && stopped === 1 && t.playing() && t.stops() === 1 && t.pm._currentPlayer === t.player && t.answered() === 1 && !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length, `${settled.length} ${t.playing()} ${t.stops()} ${t.answered()} ${checks(t.posts)}`);
+        check('stream-stop: after a stop that never settles, the player\'s own \'stopped\' during a change: left to Jellyfin, which plays the new stream', !settled.length && stopped === 0 && t.playing() && t.stops() === 1 && t.pm._currentPlayer === t.player && t.answered() === 1 && !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length, `${settled.length} ${stopped} ${t.playing()} ${t.stops()} ${t.answered()} ${checks(t.posts)}`);
     });
 
     test('stream-stop', async check => {
@@ -8965,15 +8974,21 @@ async function jellyfinPlayback(fixes, opts = {}) {
     test('stream-stop', async check => {
         // A player stopped before its first playbackstart (a first load stopped while it loads), so before its play is
         // wrapped: then its next item, and a change in it.
-        const t = await streamStops('f=&c=stream-stop', { unannounced: true });
+        // The first play never settles, as hls.js destroyed while it loads leaves it: no start is announced for it.
+        let plays = 0;
+        const t = await streamStops('f=&c=stream-stop', { unannounced: true, parts: player => {
+            const play = player.play;
+            player.play = function () { const answer = play.apply(this, arguments); return plays++ ? answer : new Promise(() => {}); };
+        } });
         await t.stop();
+        const wrapped = !!t.player.__wcfStop;
         await t.next();
         await t.plays();
         await t.change();
         await t.info();
         await t.encodings();
         await t.plays();
-        check('stream-stop: a player stopped before its play was wrapped, then a change in its next item: played, nothing judged', t.playing() && t.loaded() === 2 && t.answered() === 1 && !t.player.isChangingStream && t.pm._currentPlayer === t.player && !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length, `${t.loaded()} ${t.progress()} ${checks(t.posts)}`);
+        check('stream-stop: a player stopped before its play was wrapped, then a change in its next item: played, nothing judged', !wrapped && t.playing() && t.loaded() === 2 && t.answered() === 1 && !t.player.isChangingStream && t.pm._currentPlayer === t.player && !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length, `${t.loaded()} ${t.progress()} ${checks(t.posts)}`);
     });
     test('stream-stop', async check => {
         // 12.4's audio player fading out for a Stop during a change, then another song picked within the fade:
