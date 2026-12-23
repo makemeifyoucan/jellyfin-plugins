@@ -269,8 +269,8 @@ public sealed partial class M4bCombiner
         {
             var sources = inputs.Select(i => probes[i]).ToList();
             var first = sources[0];
-            // Files that needn't be decoded on their own are of one JoinKind, in which only mp3s can differ in these two.
-            var copy = decodeRate is null && first.Codec == format.Codec && sources.All(p => p.SampleRate == first.SampleRate && p.Channels == first.Channels);
+            // Files that needn't be decoded on their own are of one JoinKind, in which only mp3s can differ in this.
+            var copy = decodeRate is null && first.Codec == format.Codec && sources.All(p => p.SampleRate == first.SampleRate);
             var channels = ChannelsOf(sources);
             return new Output(
                 inputs,

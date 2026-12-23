@@ -29,7 +29,7 @@ public sealed partial class M4bCombiner
     // holds would lose audio or play garbled, at their full length. A .aac file has no such header, so beside an .m4a the
     // copy is broken too (ffmpeg fails, or gives the new file a wrong length).
     private static string JoinKind(ProbeInfo p) => p.Codec == "mp3"
-        ? p.Codec // each frame carries its own header
+        ? p.Codec + "|" + p.Channels // each frame carries its own header; but see SidesOf for mono beside stereo
         : string.Join('|', p.Codec, p.Profile, p.SampleRate, p.Channels, p.Bits, p.Codebooks, p.HasHeader);
 
     /// <summary>

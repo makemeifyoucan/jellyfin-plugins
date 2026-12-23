@@ -2065,6 +2065,9 @@ foreach (var (kind, format, expect, files) in new (string, AudioFormat, string, 
     ("an mp3 then a 96 kHz FLAC, not all of it made 96 kHz", AudioFormat.Aac, "aac 48000 1", new[] { (".mp3", mp3Tone), (".flac", new[] { "-c:a", "flac", "-ar", "96000" }) }),
     ("Opus, AAC and mp3 into MP3", AudioFormat.Mp3, "mp3 48000 1", new[] { (".opus", opus24), (".m4a", aac), (".mp3", mp3Tone) }),
     ("an mp3 of a variable bit rate that doesn't say its length, then an AAC file", AudioFormat.Aac, "aac 44100 1", new[] { (".mp3", new[] { "-c:a", "libmp3lame", "-q:a", "6", "-write_xing", "0" }), (".m4a", aac) }),
+    // One kind of file but for its channels: ffmpeg's list with "-ac 2" made the mono one 3 dB quieter (dogear-combine-mp3-mono-quieter).
+    ("a mono mp3 then a stereo one, into MP3", AudioFormat.Mp3, "mp3 44100 2", new[] { (".mp3", mp3Tone), (".mp3", mp3Tone.Concat(new[] { "-af", "pan=stereo|c0=c0|c1=c0" }).ToArray()) }),
+    ("a stereo mp3 then a mono one, into AAC", AudioFormat.Aac, "aac 44100 2", new[] { (".mp3", mp3Tone.Concat(new[] { "-af", "pan=stereo|c0=c0|c1=c0" }).ToArray()), (".mp3", mp3Tone) }),
 })
 {
     var (mixBook, mixFiles) = await MixedBook("Mixed " + kind, files);
