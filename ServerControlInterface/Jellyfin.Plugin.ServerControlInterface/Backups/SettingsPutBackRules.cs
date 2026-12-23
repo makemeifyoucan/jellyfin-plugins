@@ -190,22 +190,7 @@ public static class SettingsPutBackRules
 
     // Whether Jellyfin can read a whole XML file: not with a control character in it, which it saves all the same (12.4's
     // MyXmlSerializer.cs:46-53). Its settings, and any plugin's, then start from their defaults (ConfigurationHelper.cs:27-37).
-    private static bool JellyfinReads(byte[] bytes)
-    {
-        try
-        {
-            using var reader = XmlReader.Create(new MemoryStream(bytes));
-            while (reader.Read())
-            {
-            }
-
-            return true;
-        }
-        catch (XmlException)
-        {
-            return false;
-        }
-    }
+    private static bool JellyfinReads(byte[] bytes) => SettingsFiles.ReadsToEnd(bytes, new XmlReaderSettings());
 
     // As SettingsFiles.IsWhole reads it.
     private static XDocument Load(byte[] bytes)

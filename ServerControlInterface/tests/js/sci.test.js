@@ -995,14 +995,13 @@ run(async () => {
     }
     {
         // ...the new start not ready yet, or without this plugin; with the card off, only the start it knows moves on.
-        const seen = [];
         for (const [set, words] of [[s => { s.boot = 'boot-2'; s.pingReady = false; }, /starting/], [s => { s.noPlugin = true; }, /didn't load after the restart/]]) {
             const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
             set(t.server);
             new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.Event('close'));
             await until(() => t.card() && words.test(t.card().textContent), 500);
-            seen.push(t.card() ? t.card().textContent : 'no card');
-            check('lost: a new start not ready yet, or without the plugin: followed', words.test(seen[seen.length - 1]), seen.join(' / '));
+            const said = t.card() ? t.card().textContent : 'no card';
+            check('lost: a new start not ready yet, or without the plugin: followed', words.test(said), said);
             await shut(t);
         }
         const t = await open({ query: 'v=1&replace=1&card=0&reload=1' });

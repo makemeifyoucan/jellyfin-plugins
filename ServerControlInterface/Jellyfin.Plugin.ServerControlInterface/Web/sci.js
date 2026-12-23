@@ -315,10 +315,13 @@
     // The start the server runs. Another than the one known is a restart this page missed (the computer asleep), told now.
     // Kept current all the same (with the card off, say): an old one would take the next restart, still stopping, for back.
     function sawBoot(id) {
-        if (id && id !== knownBoot && knownBoot && !following()) {
+        if (!id || following()) {
+            return;
+        }
+        if (knownBoot && id !== knownBoot) {
             follow('lost');
         }
-        if (id && !following()) {
+        if (!following()) {
             knownBoot = id;
         }
     }
