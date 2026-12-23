@@ -100,9 +100,9 @@ public sealed partial class M4bCombiner
         var rate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
         // A guessed length would put the chapters wrong, and the files after it in ffmpeg's list. A file left as it is needs none.
         bool ToMeasure(ProbeInfo p) => mixed || (p.StatedSeconds is null && (oneFile || p.Codec != format.Codec));
-        if (mixed || probes.Any(p => p.Codec != format.Codec))
+        if ((oneFile ? !Copies(probes, format) : probes.Any(p => p.Codec != format.Codec)) && !_encoder.SupportsEncoder(format.Encoder))
         {
-            NeedsEncoder(format); // before the wait
+            throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
         }
 
         if (probes.Any(ToMeasure))
@@ -121,20 +121,7 @@ public sealed partial class M4bCombiner
             throw new InvalidOperationException(AlreadyIn(book, format));
         }
 
-        if (outputs.Any(o => !o.Copy))
-        {
-            NeedsEncoder(format);
-        }
-
         return (outputs, index => lengths.Take(index).Sum());
-    }
-
-    private void NeedsEncoder(AudioFormat format)
-    {
-        if (!_encoder.SupportsEncoder(format.Encoder))
-        {
-            throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
-        }
     }
 
     // One channel or two: the most any of the files has, no more than two.

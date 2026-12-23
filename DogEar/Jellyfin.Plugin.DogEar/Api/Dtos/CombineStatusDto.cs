@@ -24,7 +24,7 @@ public sealed class CombineStatusDto
     /// <summary>Gets or sets the codecs of the book's files (aac, mp3, opus, …), each once; empty while a job runs.</summary>
     public string[] Codecs { get; set; } = Array.Empty<string>();
 
-    /// <summary>Gets or sets the format the book's files can be joined into without encoding them again (null = none, or a job runs).</summary>
+    /// <summary>Gets or sets the format the book's files can be joined into at once: not encoded again, nor measured first (null = none, or a job runs).</summary>
     public string? JoinsInto { get; set; }
 
     /// <summary>Gets or sets the number of original files kept aside after an earlier combine (0 = none).</summary>

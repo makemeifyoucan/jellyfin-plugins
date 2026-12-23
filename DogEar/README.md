@@ -295,6 +295,6 @@ Admin:
 - `POST Books/{id}/Chapters {Chapters: [{FileIndex, StartTicks, Title}]}`: the whole list. 400, with the reason, when it can't be saved.
 - `GET Books/{id}/Metadata/Search?title&author`, `POST Books/{id}/Metadata/Apply {Source, Id}`.
 - `GET Health`.
-- `GET Books/{id}/Combine`: the job's state and progress, the `CannotCombine` and `CannotConvert` reasons, the files' `Codecs`, the format they can be joined into without re-encoding (`JoinsInto`), and the originals kept.
+- `GET Books/{id}/Combine`: the job's state and progress, the `CannotCombine` and `CannotConvert` reasons, the files' `Codecs`, the format they can be joined into at once, with no re-encoding or measuring (`JoinsInto`), and the originals kept.
 - `POST Books/{id}/Combine {OneFile, Format: aac|opus|mp3}`. With no body: one file, in AAC. 400, with the reason, when it can't start.
 - `DELETE Books/{id}/Originals`.

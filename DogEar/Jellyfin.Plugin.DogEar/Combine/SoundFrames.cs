@@ -16,34 +16,36 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <param name="LostBytes">The bytes that are neither a frame nor a tag.</param>
 public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
 {
-    private const int Buffered = 1 << 20;
+    private const int Buffered = 80_000;
 
     // The most looked at from one place: the longest .aac frame (13 bits) and the next one's header.
     private const int Ahead = 8192 + 16;
 
-    // kbit/s by a header's bit rate number, from 1: MPEG-1's layers I, II and III, then MPEG-2's layer I, and its II and III.
+    // kbit/s by a header's bit rate number, from 1: MPEG-1's layers II and III, then both of MPEG-2's.
     private static readonly int[][] BitRates =
     {
-        new[] { 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448 },
         new[] { 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384 },
         new[] { 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 },
-        new[] { 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256 },
         new[] { 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 }
     };
+
+    private static readonly int[] Rates = { 44100, 48000, 32000 };
 
     private static readonly int[] AacRates = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350 };
 
     /// <summary>Gets how long the lost bytes would have played, as the rest of the file does.</summary>
     public double LostSeconds => LostBytes * Seconds / Bytes;
 
-    /// <summary>Reads a file through. Null when it has no frame this knows (an mp3 of "free" bit rate, say).</summary>
+    /// <summary>Reads a file through. Null when it has no frame this knows (an mp3 of "free" bit rate, or MPEG's layer I, say).</summary>
     public static async Task<SoundFrames?> ReadAsync(string path, CancellationToken ct)
     {
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
         var buffer = new byte[Buffered];
         long bytes = 0, lost = 0, gap = 0;
-        var (seconds, longest, inTag) = (0.0, 0, false);
-        for (var (count, last) = (0, false); !last;)
+        var (seconds, longest, afterTag) = (0.0, 0, false);
+        var count = 0;
+        bool last;
+        do
         {
             // The buffer's bytes, all but the last few when more follow.
             count += await file.ReadAtLeastAsync(buffer.AsMemory(count), buffer.Length - count, false, ct).ConfigureAwait(false);
@@ -64,7 +66,7 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
                 else if (Tag(rest) is > 0 and var tag)
                 {
                     EndGap();
-                    inTag = true;
+                    afterTag = true;
                     if (tag > rest.Length)
                     {
                         file.Seek(tag - rest.Length, SeekOrigin.Current);
@@ -82,6 +84,7 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
             buffer.AsSpan(at, count - at).CopyTo(buffer);
             count -= at;
         }
+        while (!last);
 
         EndGap();
         return bytes == 0 ? null : new SoundFrames(bytes, seconds, lost);
@@ -90,12 +93,12 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
         // joined that were each cut within a frame.
         void EndGap()
         {
-            if (!inTag && gap > 2 * longest)
+            if (!afterTag && gap > 2 * longest)
             {
                 lost += gap;
             }
 
-            (gap, inTag) = (0, false);
+            (gap, afterTag) = (0, false);
         }
     }
 
@@ -133,16 +136,16 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
         var version = (head[1] >> 3) & 3; // 0: 2.5, 2: 2, 3: 1
         var layer = 4 - ((head[1] >> 1) & 3);
         var (kbps, rate) = (head[2] >> 4, (head[2] >> 2) & 3);
-        if (version == 1 || layer == 4 || kbps is 0 or 15 || rate == 3)
+        if (version == 1 || layer is 1 or 4 || kbps is 0 or 15 || rate == 3)
         {
             return default;
         }
 
-        var hz = new[] { 44100, 48000, 32000 }[rate] >> (version == 3 ? 0 : version == 2 ? 1 : 2);
-        var bits = BitRates[version == 3 ? layer - 1 : layer == 1 ? 3 : 4][kbps - 1] * 1000;
+        var hz = Rates[rate] >> (version == 3 ? 0 : version == 2 ? 1 : 2);
+        var bits = BitRates[version == 3 ? layer - 2 : 2][kbps - 1] * 1000;
         var padding = (head[2] >> 1) & 1;
-        var samples = layer == 1 ? 384 : layer == 3 && version != 3 ? 576 : 1152;
-        return (layer == 1 ? ((12 * bits / hz) + padding) * 4 : (samples / 8 * bits / hz) + padding, (double)samples / hz);
+        var samples = layer == 3 && version != 3 ? 576 : 1152;
+        return ((samples / 8 * bits / hz) + padding, (double)samples / hz);
     }
 
     /// <summary>The length of the tag that starts here, 0 when none does: ID3v2, ID3v1 (with its "TAG+" before it) or APE.</summary>

@@ -10,11 +10,11 @@ using Jellyfin.Plugin.DogEar.Library;
 namespace Jellyfin.Plugin.DogEar.Combine;
 
 /// <summary>
-/// Joining a book whose files are in different formats. ffmpeg can't read those as one list (<see cref="JoinKind"/>), so
-/// each file is decoded on its own to one kind of raw audio, one after the other, straight into the encoder. They are all
+/// Joining files that ffmpeg can't read as one list (<see cref="JoinKind"/>): in different formats, or in one that is always
+/// encoded again. Each file is decoded on its own to one kind of raw audio, one after the other, straight into the encoder. They are all
 /// decoded once before that, to measure them: the chapters go where the files really start, and a file cut short stops
-/// the job before anything is encoded. In a book of one format, or converted file by file, only the files that state no
-/// length are measured.
+/// the job before anything is encoded. Of files read as one list, or converted one by one, only those that state no length
+/// are measured.
 /// </summary>
 public sealed partial class M4bCombiner
 {
@@ -32,12 +32,12 @@ public sealed partial class M4bCombiner
     // The part of a bare file that ffmpeg may leave out: it loses a frame or two at each place where files were joined.
     private const double SkippedPart = 0.05;
 
-    // Whether ffmpeg can't read the files as one list.
-    private static bool Mixed(IReadOnlyList<ProbeInfo> probes) => probes.Any(p => p.Kind is null || p.Kind != probes[0].Kind);
+    // Whether there are several files and ffmpeg can't read them as one list.
+    private static bool Mixed(IReadOnlyList<ProbeInfo> probes) => probes.Count > 1 && probes.Any(p => p.Kind is null || p.Kind != probes[0].Kind);
 
     // Whether the files can go into one of the format as they are. Of one kind, only mp3s can differ in the last two.
     private static bool Copies(IReadOnlyList<ProbeInfo> probes, AudioFormat format) =>
-        !(probes.Count > 1 && Mixed(probes)) && probes.All(p => p.Codec == format.Codec && p.SampleRate == probes[0].SampleRate && p.Channels == probes[0].Channels);
+        !Mixed(probes) && probes.All(p => p.Codec == format.Codec && p.SampleRate == probes[0].SampleRate && p.Channels == probes[0].Channels);
 
     /// <summary>
     /// The probes, those to <paramref name="measure"/> with the file's length as it decodes, not as it says or as ffprobe
@@ -55,20 +55,21 @@ public sealed partial class M4bCombiner
         var frames = probe.Bare ? await SoundFrames.ReadAsync(path, ct).ConfigureAwait(false) : null;
         var (seconds, complained) = await DecodeAsync(path, probe, rate, channels, Stream.Null, ct).ConfigureAwait(false);
 
-        // What the file holds: a bare file's frames say, as ffmpeg skips some of a healthy one's (SkippedPart).
+        // What the file holds, and what was damaged: a bare file's frames say, as ffmpeg skips some of a healthy one's
+        // (SkippedPart); of another, what is missing when ffmpeg complains.
+        var stated = probe.StatedSeconds ?? 0;
         var holds = frames?.Seconds ?? seconds;
-        if (probe.StatedSeconds - holds > (frames is null && complained ? DamagedSlack : MeasuredSlack)
-            || frames?.LostSeconds > DamagedSlack
-            || holds - seconds > Math.Max(MeasuredSlack, holds * SkippedPart))
+        var lost = frames?.LostSeconds ?? (complained ? Math.Max(0, stated - seconds) : 0);
+        if (lost > DamagedSlack || stated - holds > MeasuredSlack || holds - seconds > Math.Max(MeasuredSlack, holds * SkippedPart))
         {
-            var whole = Math.Max(probe.StatedSeconds ?? 0, holds + (frames?.LostSeconds ?? 0));
+            var whole = Math.Max(stated, holds + lost);
             throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {Math.Min(holds, seconds):0} of its {whole:0} seconds: it may be cut short or damaged. Nothing was changed.");
         }
 
         if (seconds > 0 && (frames is not null || probe.StatedSeconds is null))
         {
             var bytes = frames?.Bytes ?? await FfTools.SoundBytesAsync(_encoder.ProbePath, path, ct).ConfigureAwait(false);
-            probe = probe with { BitRate = (long)(bytes * 8 / (frames?.Seconds ?? seconds)) };
+            probe = probe with { BitRate = (long)(bytes * 8 / holds) };
         }
 
         return probe with { DurationSeconds = seconds, Measured = true };

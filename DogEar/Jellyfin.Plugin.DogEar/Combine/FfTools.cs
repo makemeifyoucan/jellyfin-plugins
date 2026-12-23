@@ -25,7 +25,7 @@ public static class FfTools
         // At "warning", ffprobe says when it guesses the length (libavformat demux.c, estimate_timings_from_bit_rate).
         var (code, stdout, warnings) = await RunAsync(
             ffprobe,
-            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,channel_layout,duration,bit_rate,bits_per_raw_sample,extradata:format=format_name,duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
+            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,channel_layout,duration,bit_rate,extradata:format=format_name,duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
             null,
             ct).ConfigureAwait(false);
         if (code != 0 || string.IsNullOrWhiteSpace(stdout))
@@ -60,7 +60,7 @@ public static class FfTools
             warnings.Contains("Estimating duration from bitrate", StringComparison.Ordinal) ? null
                 : audio.Num("duration") is > 0 and var own ? own : format.Num("duration"),
             layout,
-            JoinKind.Of(codec, audio.Str("profile") ?? string.Empty, rate, channels, (int)audio.Num("bits_per_raw_sample"), layout, Dumped(audio.Str("extradata") ?? string.Empty)),
+            JoinKind.Of(codec, audio.Str("profile") ?? string.Empty, rate, channels, layout, Dumped(audio.Str("extradata") ?? string.Empty)),
             format.Str("format_name") is "mp3" or "aac");
     }
 
