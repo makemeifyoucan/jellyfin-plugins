@@ -93,8 +93,8 @@
  * with one):
  * - The players. Without: one, the second argument, or pm.attach(p), which replaces it, for work under way too: what
  *   follows a wait (a device profile, a stop, a player's play()) or an event of the manager is done to the player
- *   attached by then. With: a list by priority,
- *   lowest first, equal ones in the order given (initMediaPlayer, 3717-3721): sorted as the manager is made, and as
+ *   attached by then (but only what the attached player plays moves to another device: made current while a replaced
+ *   one was, nothing moves). With: a list by priority, lowest first, equal ones in the order given (initMediaPlayer, 3717-3721): sorted as the manager is made, and as
  *   pm.attach(p) adds one. The second argument must be null. A player is in the list once: a second time is refused
  *   ("not modelled: a player listed twice"), as the manager is made and by pm.attach.
  * - The player for an item. Without: the one player if it takes it, else options.videoPlayer for a Video. With:
