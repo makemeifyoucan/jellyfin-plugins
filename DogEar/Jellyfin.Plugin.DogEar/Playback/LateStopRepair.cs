@@ -35,8 +35,9 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     // What each session plays, from its Start to its Stop. An entry goes with its session.
     private readonly ConditionalWeakTable<SessionInfo, Play> _plays = new();
 
-    // Stops that came while their session played another item: late ones, and any handled moments before its own Start. A
-    // Stop that came while it played nothing isn't kept: jellyfin-web sends a second one for an item that ran out.
+    // Stops that came while their session played another item: late ones, and any handled moments before its own Start. While
+    // it plays nothing, only a Stop that names its play session is kept: jellyfin-web stops an item that ran out twice, and
+    // one that names none could be taken for that of a later play.
     private readonly ExpiringCache<(SessionInfo Session, Guid? Item, string? PlayId), bool> _otherStops = new(TimeSpan.FromSeconds(30), 1000);
 
     private readonly object _lock = new();
@@ -102,6 +103,13 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             {
                 play.Remember(session);
             }
+            else if (eventArgs.IsAutomated)
+            {
+                // One of Jellyfin's own 1 s ticks for the item before, which run until this one starts (SessionInfo.cs
+                // lines 383-404), handled just after that. It says nothing of what the app plays, but wrote the item
+                // before and its place over this one (SessionManager.cs lines 429-458).
+                play.Forget(session);
+            }
             else
             {
                 // A late report of the item before, or an app that went on without a Start: which one plays is unknown.
@@ -123,6 +131,11 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         {
             if (!_plays.TryGetValue(session, out var play))
             {
+                if (NamesPlay(eventArgs))
+                {
+                    KeepStop(session, eventArgs);
+                }
+
                 return Task.CompletedTask;
             }
 
@@ -132,8 +145,8 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
                 return Task.CompletedTask;
             }
 
-            _otherStops.Set((session, eventArgs.Item?.Id, eventArgs.PlaySessionId), true);
-            if (session.NowPlayingItem is null && IsLate(eventArgs) && (eventArgs.Item is AudioBook || play.Item is AudioBook) && play.PutBack(session))
+            KeepStop(session, eventArgs);
+            if (session.NowPlayingItem is null && NamesPlay(eventArgs) && (eventArgs.Item is AudioBook || play.Item is AudioBook) && play.PutBack(session))
             {
                 _logger.LogDebug("The late stop of {Before} cleared {Item} from the session of {Device}: put back", eventArgs.Item?.Name, play.Item.Name, session.DeviceName);
                 _ = TakeAwayUnlessReportedAsync(session, play);
@@ -144,7 +157,9 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     }
 
     // A transcoded item's Stop names its play session. Jellyfin's idle check names none, and nothing plays after it.
-    private static bool IsLate(PlaybackStopEventArgs stop) => !string.IsNullOrEmpty(stop.PlaySessionId);
+    private static bool NamesPlay(PlaybackStopEventArgs stop) => !string.IsNullOrEmpty(stop.PlaySessionId);
+
+    private void KeepStop(SessionInfo session, PlaybackStopEventArgs stop) => _otherStops.Set((session, stop.Item?.Id, stop.PlaySessionId), true);
 
     // Jellyfin handles a request some milliseconds before its consumers. A late Stop between the two puts back an item that
     // no longer plays, so it is taken away again here, unless it is the one that plays now.
@@ -195,7 +210,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         // Jellyfin updates the state it holds in place, and makes a new one only as it clears the session.
         public void Remember(SessionInfo session)
         {
-            if (session.NowPlayingItem is { } shown && shown.Id == Item.Id)
+            if (!_givenUp && session.NowPlayingItem is { } shown && shown.Id == Item.Id)
             {
                 _shown = shown;
                 _state = session.PlayState;
@@ -203,17 +218,25 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             }
         }
 
+        /// <summary>Not put back until a report of it finds the session showing it again.</summary>
+        public void Forget(SessionInfo session)
+        {
+            TakeAway(session);
+            _putBack = false;
+            _shown = null;
+        }
+
         /// <summary>Never puts it back from here on: it stopped before its Start was handled, or may not be what plays.</summary>
         public void GiveUp(SessionInfo session)
         {
-            TakeAway(session);
+            Forget(session);
             _givenUp = true;
         }
 
-        /// <summary>Shows it again. False when it was given up, or no Start or report found the session showing it.</summary>
+        /// <summary>Shows it again. False when it was given up, or no Start or report since found the session showing it.</summary>
         public bool PutBack(SessionInfo session)
         {
-            if (_givenUp || _shown is null)
+            if (_shown is null)
             {
                 return false;
             }
