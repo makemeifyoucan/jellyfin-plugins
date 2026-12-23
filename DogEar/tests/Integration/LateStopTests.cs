@@ -83,6 +83,17 @@ static class LateStopTests
         two.Stop(Song, "s");
         check("late stop: put back after each of two late Stops", afterOne == "next at 0" && two.Shows == "next at 0", $"{afterOne}, {two.Shows}");
 
+        void Back(string what, string item, Action<Session> play)
+        {
+            var s = newSession();
+            play(s);
+            check("late stop: put back " + what, s.Shows == item + " at 0", s.Shows);
+        }
+
+        Back("when a Stop of a third item without a play id came before the Start", "next", s => { s.Start(First, "a"); s.Stop(Third, null); s.Start(Next, null); s.Stop(First, "a"); });
+        Back("when it is the item before again, in a play of its own", "first", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Stop(First, "a"); s.Start(First, "a2"); s.Stop(Next, "b"); });
+        Back("when an earlier play of it had been stopped before its Start", "next", s => { s.Start(First, "a"); s.Stop(Next, null); s.Start(Next, null); s.Start(First, "a2"); s.Start(Next, null); s.Stop(First, "a2"); });
+
         var (one, other) = (newSession(), newSession());
         one.Start(First, "a");
         other.Start(Third, "c");
@@ -109,6 +120,12 @@ static class LateStopTests
         Nothing("when a Stop has the play id of what plays, for another item", s => { s.Start(First, "a"); s.Start(Next, "a"); s.Stop(First, "a"); });
         Nothing("when the same item plays again", s => { s.Start(First, "a"); s.Start(First, "b"); s.Stop(First, "a"); });
         Nothing("when the next item was stopped before the late Stop", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Stop(Next, "b"); s.Stop(First, "a"); });
+        foreach (var id in new[] { "b", null })
+        {
+            Nothing($"when the next item's Stop was handled before its Start, its play {(id is null ? "without an id" : "with an id")}", s => { s.Start(First, "a"); s.Stop(Next, id); s.Start(Next, id); s.Stop(First, "a"); });
+        }
+
+        Nothing("when a third item's Start isn't done yet", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Start(Third, "c", beforeConsumers: () => s.Stop(First, "a")); });
         Nothing("at a Stop without a play id (Jellyfin's idle check)", s => { s.Start(Next, "b"); s.Stop(First, null); });
         Nothing("when another item was reported since the Start", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Report(Third, "c"); s.Stop(First, "a"); });
         Nothing("at a Stop of an item that had no Start", s => { s.Start(First, "a"); s.Report(Next, "b"); s.Stop(Next, "b"); });
@@ -127,7 +144,7 @@ static class LateStopTests
         var starting = newSession();
         starting.Start(First, "a");
         starting.Start(Next, "b");
-        starting.Stop(First, "a", beforeConsumers: () => starting.Info.NowPlayingItem = new BaseItemDto { Name = Third.Name }); // its Start's consumers come later
+        starting.Stop(First, "a", beforeConsumers: () => starting.Update(Third, 0, false, true)); // its consumers come later
         check("late stop: so does one whose Start isn't done yet", starting.Shows == "third at 0", starting.Shows);
 
         // One of Jellyfin's ticks, under way as the Stop came, shows the item again.
@@ -159,6 +176,10 @@ static class LateStopTests
         }
 
         var (gone, ticking, reported, pausedLater, restarted, other, twice, revived) = (Cleared(), Cleared(), Cleared(), Cleared(), Cleared(), Cleared(), Cleared(), Cleared());
+        var during = newSession(); // reported again as the session was just cleared: not put back
+        during.Start(First, "a");
+        during.Start(Next, "b");
+        during.Stop(First, "a", beforeConsumers: () => during.Report(Next, "b", position: 66));
         ticking.Report(Next, "b", position: 61, automated: true);
         reported.Report(Next, "b", position: 62);
         pausedLater.Report(Next, "b", position: 63, paused: true);
@@ -175,7 +196,7 @@ static class LateStopTests
         check("late stop: an item put back whose app sends no report is taken away again", atFirst == "next at 60" && gone.Shows == "nothing" && gone.Info.PlayState.PositionTicks is null && gone.Info.FullNowPlayingItem is null, $"{atFirst}, {gone.Shows}");
         check("late stop: Jellyfin's own ticks between reports aren't a report", ticking.Shows == "nothing", ticking.Shows);
         check("late stop: put back twice, it waits for a report from the second time on", twiceThen == "next at 64" && twice.Shows == "nothing", $"{twiceThen}, {twice.Shows}");
-        check("late stop: an item its app reported again stays", reported.Shows == "next at 62" && pausedLater.Shows == "next at 63 paused", $"{reported.Shows}, {pausedLater.Shows}");
+        check("late stop: an item its app reported again stays", reported.Shows == "next at 62" && pausedLater.Shows == "next at 63 paused" && during.Shows == "next at 66", $"{reported.Shows}, {pausedLater.Shows}, {during.Shows}");
         check("late stop: an item started since stays, the same one too", restarted.Shows == "next at 0" && other.Shows == "third at 0", $"{restarted.Shows}, {other.Shows}");
         check("late stop: only what was put back is taken away", revived.Shows.StartsWith("next", StringComparison.Ordinal), revived.Shows);
         gone.Report(Next, "b", position: 65);
@@ -214,7 +235,7 @@ static class LateStopTests
             Publish(new PlaybackStopEventArgs { Session = Info, Item = item, PlaySessionId = id });
         }
 
-        private void Update(BaseItem? item, long position, bool paused, bool fromApp)
+        public void Update(BaseItem? item, long position, bool paused, bool fromApp)
         {
             Info.FullNowPlayingItem = item;
             Info.NowPlayingItem = item is null ? null : Info.NowPlayingItem is { } current && current.Id == item.Id ? current : new BaseItemDto { Id = item.Id, Name = item.Name };

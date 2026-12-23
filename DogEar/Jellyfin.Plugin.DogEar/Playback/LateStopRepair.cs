@@ -33,6 +33,10 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
 {
     // What each session plays, from its Start to its Stop. An entry goes with its session.
     private readonly ConditionalWeakTable<SessionInfo, Play> _plays = new();
+
+    // Each session's latest Stop of an item it wasn't known to play: a late one, or one handled before its own Start.
+    private readonly ConditionalWeakTable<SessionInfo, PlaybackStopEventArgs> _otherStops = new();
+
     private readonly object _lock = new();
     private readonly ILogger<LateStopRepair> _logger;
 
@@ -58,8 +62,10 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
 
         lock (_lock)
         {
+            var stopped = _otherStops.TryGetValue(session, out var stop) && stop.Item?.Id == eventArgs.Item?.Id && stop.PlaySessionId == eventArgs.PlaySessionId;
+            _otherStops.Remove(session);
             _plays.Remove(session);
-            if (eventArgs.Item is { } item)
+            if (eventArgs.Item is { } item && !stopped)
             {
                 var play = new Play(item, eventArgs.PlaySessionId);
                 play.Remember(session);
@@ -107,18 +113,16 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
 
         lock (_lock)
         {
-            if (!_plays.TryGetValue(session, out var play))
-            {
-                return Task.CompletedTask;
-            }
-
-            if (play.IsOf(eventArgs))
+            if (_plays.TryGetValue(session, out var play) && play.IsOf(eventArgs))
             {
                 // The late Stop can have put it back between this Stop's clearing of the session and now.
                 play.TakeAway(session);
                 _plays.Remove(session);
+                return Task.CompletedTask;
             }
-            else if (session.NowPlayingItem is null && IsLate(eventArgs) && (eventArgs.Item is AudioBook || play.Item is AudioBook) && play.PutBack(session))
+
+            _otherStops.AddOrUpdate(session, eventArgs);
+            if (play is not null && session.NowPlayingItem is null && IsLate(eventArgs) && (eventArgs.Item is AudioBook || play.Item is AudioBook) && play.PutBack(session))
             {
                 _logger.LogDebug("The late stop of {Before} cleared {Item} from the session of {Device}: put back", eventArgs.Item?.Name, play.Item.Name, session.DeviceName);
                 _ = TakeAwayUnlessReportedAsync(session, play, session.LastPlaybackCheckIn);
@@ -152,6 +156,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         private BaseItemDto? _shown;
         private PlayerStateInfo? _state;
         private string? _playlistItemId;
+        private DateTime _lastReport;
         private bool _putBack;
 
         public Play(BaseItem item, string? id)
@@ -173,13 +178,17 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
                 _shown = shown;
                 _state = session.PlayState;
                 _playlistItemId = session.PlaylistItemId;
+                _lastReport = session.LastPlaybackCheckIn;
             }
         }
 
-        /// <summary>Shows it again. False when the session never showed it as its Start or a report was handled.</summary>
+        /// <summary>
+        /// Shows it again. False when the session never showed it as its Start or a report was handled, or when Jellyfin has
+        /// had a Start or a report since that these consumers don't know of yet: another item may play by now.
+        /// </summary>
         public bool PutBack(SessionInfo session)
         {
-            if (_shown is null)
+            if (session.LastPlaybackCheckIn != _lastReport)
             {
                 return false;
             }
