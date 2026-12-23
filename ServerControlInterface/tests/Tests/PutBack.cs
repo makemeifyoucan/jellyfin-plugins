@@ -198,9 +198,9 @@ static class PutBack
         await next.Stop();
         check("put back: once: the stop after it leaves the settings alone", Read(root, General).Contains("Attic", StringComparison.Ordinal) && Backups.Store(root).List()[0].Kind == "stop", null);
         next = new Backups.Server(root);
-        await next.PutBack.AskAsync(newest.Id, [General], null, default);
+        var undo = await next.PutBack.AskAsync(newest.Id, [General], null, default);
         await next.Stop();
-        check("put back: the copy made before it undoes it", Read(root, General).Contains("Den", StringComparison.Ordinal), null);
+        check("put back: the copy made before it undoes it", Read(root, General).Contains("Den", StringComparison.Ordinal), undo + " " + Told(next.PutBack.Current()) + " " + string.Join("|", next.Lines));
     }
 
     private static async Task TurnedOff(Action<string, bool, string?> check, string root)
@@ -370,6 +370,20 @@ static class PutBack
         Backups.Put(root, General, Backups.System12.Replace("Home", "Later", StringComparison.Ordinal));
         told = await Start();
         check("put back: ...looked at once: what is changed later is an administrator's", told == "done: General back, Library Films back, DogEar failed changed", told);
+
+        // A drive that answers only once Jellyfin stops: by then the changes are an administrator's, and the next start may
+        // have a request of its own in the file.
+        await server.PutBack.AskAsync(Backups.Store(root).List()[^1].Id, [General], null, default); // ChangedSince's copy
+        await server.Stop();
+        Backups.Put(root, General, Backups.System12.Replace("Home", "Later", StringComparison.Ordinal));
+        using var stopping = new CancellationTokenSource();
+        using var answers = new ManualResetEventSlim();
+        server = new Backups.Server(root) { DogEar = () => { answers.Wait(); return string.Empty; } };
+        var look = server.PutBack.Started(stopping.Token);
+        await stopping.CancelAsync();
+        answers.Set();
+        await look;
+        check("put back: ...and not once Jellyfin stops", Told(server.PutBack.Current()) == "done: General back" && !server.PutBack.Current()!.Checked, Told(server.PutBack.Current()));
     }
 
     // Jellyfin's data on a full disk, its configuration on another: the files can be written, but not what became of them.

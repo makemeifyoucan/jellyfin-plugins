@@ -156,13 +156,15 @@ public sealed class SettingsPutBackService
     /// <summary>
     /// As Jellyfin has started: looks, once, whether what the last stop put back is still so. That stop wrote it once the
     /// services had stopped, but Jellyfin disposes them after that: a task cut off then, or a plugin, can still save its
-    /// settings (12.4's ScheduledTaskWorker.cs:540-580). Not waited for: a drive may not answer.
+    /// settings (12.4's ScheduledTaskWorker.cs:540-580). Not to be waited for: a drive may not answer.
     /// </summary>
-    public void Started() => _ = Task.Run(async () =>
+    /// <param name="stopping">Cancelled as Jellyfin begins to stop.</param>
+    /// <returns>The look, for tests.</returns>
+    public Task Started(CancellationToken stopping) => Task.Run(async () =>
     {
         try
         {
-            await CheckAsync().ConfigureAwait(false);
+            await CheckAsync(stopping).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -170,9 +172,9 @@ public sealed class SettingsPutBackService
         }
     });
 
-    private async Task CheckAsync()
+    private async Task CheckAsync(CancellationToken stopping)
     {
-        if (Plugin.StandsAside || Current() is not { DoneUtc: not null, Checked: false } done || done.Id == _asked || !done.Files.Exists(f => f.State == SettingsPutBackFile.Back) || _store.Open(done.Backup) is not { } copy)
+        if (Plugin.StandsAside || Current() is not { DoneUtc: not null, Checked: false } done || !done.Files.Exists(f => f.State == SettingsPutBackFile.Back) || _store.Open(done.Backup) is not { } copy)
         {
             return;
         }
@@ -180,7 +182,8 @@ public sealed class SettingsPutBackService
         var now = await NowAsync(CancellationToken.None).ConfigureAwait(false);
         lock (_lock)
         {
-            if (Current() is not { } request || request.Id != done.Id)
+            // Once Jellyfin stops, the file is that stop's, then the next start's.
+            if (stopping.IsCancellationRequested || Current() is not { } request || request.Id != done.Id)
             {
                 return;
             }
