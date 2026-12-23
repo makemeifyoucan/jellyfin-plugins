@@ -18,8 +18,8 @@
  * bugs"), for this player and its element only (letGoOther gets Jellyfin's audio player out of the way, without acting
  * on it, when a book's start after a song never comes): Jellyfin's own players are the Web Client Fixes plugin's to
  * repair, and the two never look for each other. Where both hook the same shared object (playbackManager's play,
- * nextTrack, previousTrack, setCurrentPlaylistItem, stop, seek, pause, unpause and playPause, Events.trigger), each
- * hook goes on to the one it found, and acts only for its own player.
+ * nextTrack, previousTrack, setCurrentPlaylistItem, stop, seek, pause, unpause, playPause, fastForward and rewind,
+ * Events.trigger), each hook goes on to the one it found, and acts only for its own player.
  *
  * window.__dogearPlayer is how audiobooks.js reaches it (see "for DogEar", at the end of the player), and how the
  * player reaches DogEar: through the hooks audiobooks.js sets on it (hub.log, hub.rewindSeconds, hub.ended,
