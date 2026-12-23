@@ -6227,12 +6227,12 @@
 
     // Before a reload: the speed to set again once it plays, if it is the user's: the player's own, or the one kept for
     // the reload before it, still to play (whose new source set the speed back already).
-    function speedToKeep(player) {
+    function speedToKeep(player, streamInfo) {
         var speed = chosenSpeed(), before = speedKept;
         if (speed === null || speed === 1) {
             return null;
         }
-        return player.getPlaybackRate() === speed || (before && before.rate === speed) ? { player: player, rate: speed, stream: null } : null;
+        return player.getPlaybackRate() === speed || (before && before.rate === speed) ? { player: player, rate: speed, stream: streamInfo } : null;
     }
 
     // Once the reload plays (and Jellyfin's own handlers have run): the speed as Jellyfin left it, unless another play
@@ -6268,12 +6268,9 @@
     function speedPlay(streamInfo, play, player) {
         var kept = null;
         try {
-            kept = isReload(streamInfo) ? speedToKeep(player) : null;
+            kept = isReload(streamInfo) ? speedToKeep(player, streamInfo) : null;
         } catch (e) {
             hookFailed('the playback speed', e); // kept nothing
-        }
-        if (kept) {
-            kept.stream = streamInfo;
         }
         speedKept = kept;
         var result = play();
@@ -6413,7 +6410,7 @@
         }
     }
 
-    // A <video> out of the page, of a load a stop ended: paused and emptied, as the player's destroy would have left it.
+    // A <video> out of the page, of a load a stop ended: paused and emptied (the player's destroy empties one it still has).
     function silence(video) {
         video.pause();
         video.removeAttribute('src');
@@ -6446,7 +6443,7 @@
         }
         // Ended by a stop while it loads (abandoned): its answer withheld from Jellyfin, which has stopped, and if it plays
         // after all, torn down as Jellyfin's stop does (unless the player has begun another play since). The <video> it
-        // loaded on, if the stop took it out of the page, is no later play's (that makes its own): silenced either way.
+        // loaded on, if the stop took it out of the page, is no later play's (that makes its own): silenced, whether the load plays or fails.
         var reload = player.__wcfReload = { streamInfo: streamInfo, abandoned: false };
         var ended = function () {
             if (player.__wcfReload === reload) {
