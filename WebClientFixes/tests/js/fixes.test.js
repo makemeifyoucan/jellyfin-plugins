@@ -8034,6 +8034,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // on playbackstart); opts.before(window): as setup's. reads(): the position of each change of stream, in order;
     // sets: the speeds the player's setPlaybackRate was given since the start.
     const AT_826 = 5060000000;
+    const PLAYED_ON = AT_826 / 10000 + 20000; // the player's time, in ms, 20 s on from the kept position
     const TRACKS = [{ Type: 'Video', Index: 0, Codec: 'h264' }, { Type: 'Audio', Index: 1, Codec: 'aac', IsDefault: true }, { Type: 'Audio', Index: 2, Codec: 'aac' },
         { Type: 'Subtitle', Index: 3, Codec: 'srt', DeliveryMethod: 'External', IsExternal: true }, { Type: 'Subtitle', Index: 4, Codec: 'pgssub', DeliveryMethod: 'Encode' }];
     const transcoded = id => Object.assign(filmItem(id), { Container: 'mkv', MediaStreams: TRACKS, DefaultAudioStreamIndex: 1 });
@@ -8104,8 +8105,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.reload(); // the third change's reload
         await t.plays(); // the new stream, from the kept position
         const position = t.position();
-        t.media.advance(t.doc.querySelector('video'), 20); // on from the kept position, which the player's own time now tells apart
-        check('0.15 stream-position: once the last reload plays, the player\'s own time again', t.player.currentTime() === 526000 && t.ownTime() === 526000 && !t.player.__wcfCurrentTime && position === AT_826, `${t.player.currentTime()} ${position}`);
+        t.media.advance(t.elem, 20); // on from the kept position, which the player's own time now tells apart
+        check('0.15 stream-position: once the last reload plays, the player\'s own time again', t.player.currentTime() === PLAYED_ON && t.ownTime() === PLAYED_ON && !t.player.__wcfCurrentTime && position === AT_826, `${t.player.currentTime()} ${position}`);
     });
     test('stream-position', async check => {
         // Another script wrapping the player's currentTime while a reload runs (after this fix's wrapper went on).
@@ -8119,10 +8120,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.player.currentTime = theirs;
         await t.reload();
         await t.plays();
-        t.media.advance(t.doc.querySelector('video'), 20); // on from the kept position (8:26), which the player's own time now tells apart
+        t.media.advance(t.elem, 20); // on from the kept position, which the player's own time now tells apart
         heard = 0;
         const time = t.player.currentTime();
-        check('stream-position: a wrapper put over the player\'s currentTime during a reload stays once it plays, reading the player\'s own time', t.reads()[1] === AT_826 && t.player.currentTime === theirs && time === 526000 && t.ownTime() === 526000 && heard === 1, `${t.reads()} ${time} ${heard}`);
+        check('stream-position: a wrapper put over the player\'s currentTime during a reload stays once it plays, reading the player\'s own time', t.reads()[1] === AT_826 && t.player.currentTime === theirs && time === PLAYED_ON && t.ownTime() === PLAYED_ON && heard === 1, `${t.reads()} ${time} ${heard}`);
     });
     test('stream-position', async check => {
         // The player's currentTime is its class's (htmlVideoPlayer's): the class's again once the reload plays. And one
@@ -8390,7 +8391,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             t.pm.hold('playbackInfo');
             t.pm.play({ items: [transcoded('film2')], startPositionTicks: 1 });
             await until(() => t.pm.held('playbackInfo'), 30000);
-            await wait(5);
+            await wait(5); // the cut-off reload's answer, and the fix's look at it a timer later, come first
             t.pm.unhold('playbackInfo');
             t.pm.release('playbackInfo');
             await until(() => t.pm.streamInfos.length > before, 30000);
@@ -8533,6 +8534,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const made = t.elements, loading = t.loading;
         return Object.assign(t, {
             ev, handed,
+            // opts.hls: the hls.js instances made so far, and those of them not destroyed
+            hlsMade: () => t.Hls.instances.length, hlsLoading: () => t.Hls.instances.filter(h => !h.destroyed).length,
             next: async () => {
                 const before = handed.length;
                 pm.play({ items: [opts.song ? songItem('song2') : transcoded('film2')] });
@@ -8652,17 +8655,17 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // Stop while the change's play loads its new stream: the load the stop empties resolves (a plain source), or
         // never settles (hls.js destroyed), or carries on and plays on the element taken away (its source still to set).
         const runs = await Promise.all([{}, { hls: true }, { early: true }].map(opts => streamStops(['stream-stop'], opts)));
-        const hls = runs[1].Hls, had = hls.instances.length;
+        const hls = runs[1], had = hls.hlsMade();
         for (const t of runs) {
             await t.change();
             await t.info();
             await t.encodings();
         }
-        await until(() => hls.instances.length > had, 30000); // the player loads hls.js a timer after it is handed the stream
-        const loadingHls = hls.instances.length === had + 1 && !hls.instances[had].destroyed;
+        await until(() => hls.hlsMade() > had, 30000); // the player loads hls.js a timer after it is handed the stream
+        const loadingHls = hls.hlsLoading();
         await Promise.all(runs.map(t => t.stop()));
         check('stream-stop: a stop while the new stream loads: Jellyfin\'s own stop runs, once, its report at where the new stream starts (8:26; Jellyfin reads 0:00 then)', runs.every(t => stoppedAt(t, 5060000000) && !t.player.isChangingStream) &&
-            loadingHls && hls.instances.every(h => h.destroyed), runs.map(t => `${t.stops()} ${t.stopped()} ${t.videos()} ${t.player.isChangingStream}`).join(' | ') + ` ${loadingHls} ${hls.instances.map(h => h.destroyed)}`);
+            loadingHls === 1 && hls.hlsLoading() === 0, runs.map(t => `${t.stops()} ${t.stopped()} ${t.videos()} ${t.player.isChangingStream}`).join(' | ') + ` ${had} ${loadingHls} ${hls.hlsLoading()}`);
         // The load's answer withheld (Jellyfin has stopped): no progress report from Jellyfin's handler on it.
         check('stream-stop: ...the load\'s answer withheld: no progress reported', runs.every(t => !t.answered() && !t.errors()), runs.map(t => t.progress().join()).join(' | '));
         const early = runs[2], destroyed = early.destroyed();
@@ -8968,8 +8971,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.ev.on(t.pm, 'playbackstop', () => { throw new TypeError('Cannot read properties of null'); });
         await t.stop();
         const destroyed = t.destroyed();
-        await t.plays(); // the load ended by the stop plays after all
-        check('stream-stop: a playbackstop listener failing in the stop carried out: counted, the ended load\'s answer withheld', t.destroyed() === destroyed + 1 && t.stops() === 1 && t.stopped().join() === '5060000000' && !t.answered() && !t.playing() && t.left() === 1 && appliedCount(t.w, 'stream-stop') === 1, // left(): as above, wcf-stream-stop-early-load-plays-on
+        await t.plays(); // the load ended by the stop plays after all, on the element taken out of the page (left(): known, wcf-stream-stop-early-load-plays-on)
+        check('stream-stop: a playbackstop listener failing in the stop carried out: counted, the ended load\'s answer withheld', t.destroyed() === destroyed + 1 && t.stops() === 1 && t.stopped().join() === '5060000000' && !t.answered() && !t.playing() && t.left() === 1 && appliedCount(t.w, 'stream-stop') === 1,
             `${t.stops()} ${t.answered()} ${t.playing()} ${t.left()} ${appliedCount(t.w, 'stream-stop')}`);
     });
 
@@ -9115,14 +9118,16 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const runs = await Promise.all([['f=stream-early', {}], ['f=&c=stream-early', { hlsLate: true, subtitles: true }], ['f=', { hlsLate: true }],
             ['f=stream-early', { other: true }], ['f=stream-early', { bitrate: true }], ['f=stream-early', { subtitles: true }]].map(([f, o]) => earlyChange(f, Object.assign({ registered: true }, o))));
         const [fixed, late, off, other, unasked, subs] = runs;
+        // a change of subtitles (burned in) reached the player as asked: its audio track unset then, Jellyfin's default after
+        const burnedIn = t => /^undefined 4 /.test(t.asked()) && t.player.subtitleStreamIndex === 4;
         const atStart = runs.map(t => t.player.streamInfo);
         for (const t of runs) { await t.changePlays(); }
         // what Jellyfin reported as the change played: the play method of the player's stream then
         const reported = t => t.pm.reports.filter(r => r.kind === 'progress').map(r => r.PlayMethod).pop();
         check('stream-early: registered: the change made the player\'s stream with the tracks and bitrate it asked for', atStart[0] === fixed.change && fixed.player.streamInfo === fixed.change && fixed.tracks() === fixed.asked() && fixed.player.audioStreamIndex === 2 && appliedCount(fixed.w, 'stream-early') === 1 &&
-            subs.player.streamInfo === subs.change && /^undefined 4 /.test(subs.asked()) && subs.player.subtitleStreamIndex === 4, // a change of subtitles (burned in) too: its audio track is Jellyfin's default
+            subs.player.streamInfo === subs.change && burnedIn(subs),
             `${fixed.player.streamInfo.playMethod} ${fixed.asked()} > ${fixed.tracks()} | ${subs.asked()} > ${subs.tracks()}`);
-        check('stream-early: the change\'s source set after the first stream started: left at playbackstart, then the change made the player\'s stream as it played, before the progress report', late.seen[0] === late.first && atStart[1] === late.first && late.player.streamInfo === late.change && /^undefined 4 /.test(late.asked()) && late.player.subtitleStreamIndex === 4 && reported(late) === 'Transcode',
+        check('stream-early: the change\'s source set after the first stream started: left at playbackstart, then the change made the player\'s stream as it played, before the progress report', late.seen[0] === late.first && atStart[1] === late.first && late.player.streamInfo === late.change && burnedIn(late) && reported(late) === 'Transcode',
             `${atStart[1].playMethod} ${late.player.streamInfo.playMethod} ${late.asked()} > ${late.tracks()} ${reported(late)}`);
         check('stream-early check: ...the bug, once', checksOf(late) === 'stream-early:bug', checksOf(late));
         check('stream-early: off: the first stream and its default tracks kept over the change that plays (the bug the fix is for)', off.player.streamInfo === off.first && off.player.audioStreamIndex === 1 && reported(off) === 'DirectPlay', `${off.asked()} > ${off.tracks()} ${reported(off)}`);
