@@ -9779,6 +9779,176 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a TV remote's Back (dogear-tv-remote-gaps): LG's 461, Samsung's 10009, a gamepad's 196 and, on
+    // Hisense's VIDAA, Backspace close DogEar's top page or dialog, as Escape does. jellyfin-web's own listener
+    // (keyboardNavigation.js 12.4, on window) took them and left the app, home being under the page.
+    for (const [keyCode, key, ua] of [[461, 'GoBack'], [10009, 'XF86Back'], [196, 'GamepadB'], [8, 'Backspace', 'Mozilla/5.0 (Linux) Hisense VIDAA/6.0'], [8, 'Backspace']]) {
+        const { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv' });
+        if (ua) Object.defineProperty(w.navigator, 'userAgent', { value: ua, configurable: true });
+        const name = 'TV Back (' + keyCode + (ua ? ', VIDAA' : '') + '): ';
+        let jellyfins = 0;
+        w.addEventListener('keydown', () => { jellyfins++; });
+        const back = async () => { doc.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true })); await wait(250); };
+        const pages = () => doc.querySelectorAll('.abp-page').length;
+        await wait(900);
+        doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"]').click();
+        await wait(300);
+        if (keyCode === 8 && !ua) {
+            await back();
+            check(name + 'not a Back anywhere else: the page stays', pages() === 1 && jellyfins === 1, { pages: pages(), jellyfins });
+            w.close();
+            continue;
+        }
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await back();
+        check(name + 'closes the menu alone', !doc.querySelector('.abp-menu') && pages() === 1 && jellyfins === 0, { pages: pages(), jellyfins });
+        await back();
+        check(name + 'closes the page, jellyfin-web not told', pages() === 0 && jellyfins === 0, { pages: pages(), jellyfins });
+        await back();
+        check(name + 'with nothing of DogEar\'s open it is jellyfin-web\'s', jellyfins === 1, jellyfins);
+        w.close();
+    }
+
+    // ---------------- ... Back in a field typed in leaves the field, as Escape does, for the dialog's own Back button: a
+    // remote with the focus on nothing goes to the page's header
+    for (const tv of [true, false]) {
+        const { w, doc } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '' });
+        const name = 'Back in a field typed in (' + (tv ? 'TV' : 'mouse') + '): ';
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(300);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(400);
+        const form = doc.querySelector('.abp-dialog.formDialog'), field = form.querySelector('input[type="text"], input:not([type])');
+        field.focus();
+        field.value += ' x';
+        field.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'GoBack', keyCode: 461, bubbles: true, cancelable: true }));
+        await wait(250);
+        check(name + 'the form stays, the focus out of the field', form.isConnected && doc.activeElement === (tv ? form.querySelector('.btnCancel') : doc.body), doc.activeElement.outerHTML.slice(0, 100));
+        w.close();
+    }
+
+    // ---------------- TV layout: a page of DogEar's takes the remote's focus once it has drawn, and gives it back to what
+    // opened it as it closes (dogear-tv-remote-gaps). In the other layouts the focus is left alone.
+    for (const tv of [true, false]) {
+        const { w, doc, routes } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '', 'Audiobooks/Stats': { Days: [{ Date: '2026-12-23', Seconds: 60 }] },
+            'Audiobooks/Home': { ContinueListening: [], RecentlyAdded: [multi.Book, Object.assign({}, single.Book)], Sections: DEFAULT_SECTIONS } });
+        await wait(900);
+        const name = 'page focus (' + (tv ? 'TV' : 'mouse') + '): ';
+        const on = () => doc.activeElement.outerHTML.slice(0, 120);
+        const back = async () => { w.history.back(); await wait(250); };
+        const press = async n => { n.focus(); n.click(); await wait(300); };
+        const card = doc.querySelector('.abp-shelf-ra .abp-card' + (tv ? '' : ' [data-card-act="play"]'));
+        if (!tv) {
+            card.focus();
+            card.closest('.abp-card').querySelector('.cardText-first').click();
+            await wait(300);
+            check(name + 'a page opened doesn\'t take the focus', !!doc.querySelector('.abp-book .btnPlay') && doc.activeElement === card, on());
+            w.close();
+            continue;
+        }
+        await press(card);
+        const page = doc.querySelector('.abp-book');
+        check(name + 'a book page opened: its Play button has it', doc.activeElement === page.querySelector('.btnPlay'), on());
+        // A page over it, then Back.
+        const series = page.querySelector('[data-act="series"]');
+        await press(series);
+        check(name + 'the series page over it: its Play button has it', doc.activeElement === doc.querySelector('.abp-series .btnPlay'), on());
+        await back();
+        check(name + 'closed: what opened it has it, in the page before', doc.activeElement.getAttribute('data-act') === 'series' && page.contains(doc.activeElement), on());
+        await back();
+        check(name + 'the book page closed: its card on home has it', doc.activeElement === card, on());
+        // Focus moved on by the listener before the page has drawn: left there.
+        const header = doc.body.appendChild(doc.createElement('button'));
+        card.focus();
+        card.click();
+        header.focus();
+        await wait(300);
+        check(name + 'the header\'s button focused before the page has drawn keeps it', !!doc.querySelector('.abp-book') && doc.activeElement === header, on());
+        header.remove();
+        await back();
+        // The card gone from its row meanwhile (the book finished from its page): the row's first control.
+        await press(card);
+        routes['Audiobooks/Home'].RecentlyAdded.shift();
+        await press(doc.querySelector('.abp-book [data-act="favorite"]'));
+        await wait(500);
+        await back();
+        const ra = doc.querySelector('.abp-shelf-ra');
+        check(name + 'the card gone from its row meanwhile: the row has it', !ra.querySelector('[data-book="book2"]') && ra.contains(doc.activeElement), on());
+        // The library page: its first card. The listening stats: the first day.
+        await press(ra.querySelector('[data-act="browse"]'));
+        const browser = doc.querySelector('.abp-browser');
+        check(name + 'the library page opened: its first card has it', doc.activeElement === browser.querySelector('.abp-card'), on());
+        await press(browser.querySelector('[data-act="stats"]'));
+        check(name + 'the stats page opened: its first control has it', !!doc.activeElement.closest('.abp-stats'), on());
+        await back();
+        check(name + 'the stats page closed: the button that opened it has it', doc.activeElement === browser.querySelector('[data-act="stats"]'), on());
+        w.close();
+    }
+
+    // ---------------- ... the player on Now Playing: its Play button
+    {
+        const { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv' });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await openQueue(w);
+        check('page focus (TV): the player opened: its Play button has it', doc.activeElement === doc.querySelector('.abp-player .btnPlayPause'), doc.activeElement.outerHTML.slice(0, 100));
+        w.close();
+    }
+
+    // ---------------- a page drawn again keeps the focus where it was (dogear-tv-remote-gaps): the library page (the same
+    // book in two groups: the same one of them, and a group's title), the series page and the stats page
+    {
+        const { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv' });
+        await wait(900);
+        const on = () => doc.activeElement.outerHTML.slice(0, 120);
+        const press = async n => { n.focus(); n.click(); await wait(300); };
+        // Focused, the page drawn again by a change to a book (its menu's Favorite), and the same thing is asked for.
+        const redrawn = async (what, find) => {
+            const was = find();
+            was.focus();
+            await changeABook();
+            check('page drawn again: ' + what + ' keeps the focus', !was.isConnected && doc.activeElement === find(), { redrawn: !was.isConnected, on: on() });
+        };
+        const changeABook = async () => {
+            const at = doc.activeElement;
+            const card = doc.querySelector('.abp-page:not(.hide) .abp-card');
+            card.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+            at.focus();
+            await wait(50);
+            await pick(doc, 'favorite');
+            await wait(600);
+        };
+        await press(doc.querySelector('.abp-shelf-ra [data-act="browse"]'));
+        const browser = doc.querySelector('.abp-browser');
+        await redrawn('a card of the library page', () => [...browser.querySelectorAll('.abp-card')].pop());
+        await redrawn('a group\'s title of the library page', () => [...browser.querySelectorAll('.abp-group-title')].pop());
+        await press(browser.querySelector('.abp-card[data-book="book2"]'));
+        await press(doc.querySelector('.abp-book [data-act="series"]'));
+        await redrawn('a card of the series page', () => [...doc.querySelectorAll('.abp-series .abp-card')].pop());
+        await redrawn('the series page\'s Play button', () => doc.querySelector('.abp-series .btnPlay'));
+        w.close();
+    }
+
+    // ---------------- TV layout: Jellyfin's favorites sections have a plain title, no link (favorites.js 12.4, 291-292):
+    // the Audiobooks row still goes after Books (dogear-tv-remote-gaps)
+    {
+        const { w, doc } = await setup('#/home?tab=1', { __htmlClass: 'layout-tv' });
+        await wait(600);
+        const home = doc.createElement('div');
+        home.className = 'homePage';
+        home.innerHTML = '<div class="tabContent" id="favoritesTab" data-index="1"><div class="sections">' + ['Movies', 'Songs', 'Books', 'Channels'].map(n =>
+            '<div class="verticalSection hide"><div class="sectionTitleContainer sectionTitleContainer-cards padded-left"><h2 class="sectionTitle sectionTitle-cards">' + n + '</h2></div></div>').join('') + '</div></div>';
+        doc.body.appendChild(home);
+        await wait(300);
+        const row = doc.querySelector('#favoritesTab .abp-shelf-fav');
+        check('favorites (TV): placed right after Jellyfin\'s Books row', !!row && row.previousElementSibling.textContent === 'Books' && row.nextElementSibling.textContent === 'Channels', row && row.previousElementSibling.textContent);
+        w.close();
+    }
+
     // ---------------- the player's slider (dogear-slider-drag-stuck): a drag let go where it began sends no 'change', and
     // the slider then stood still; and a drag let go after the book has played on into the next chapter seeks in the
     // chapter the drag began in, the one the slider shows
