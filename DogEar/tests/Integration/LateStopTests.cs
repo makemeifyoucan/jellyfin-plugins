@@ -101,6 +101,16 @@ static class LateStopTests
         Back("when an earlier play of it had been stopped before its Start", "next", s => { s.Start(First, "a"); s.Stop(Next, null); s.Start(Next, null); s.Start(First, "a2"); s.Start(Next, null); s.Stop(First, "a2"); });
         Back("when it plays again after it ran out, which jellyfin-web stops twice", "next", s => { s.Start(Next, null); s.Stop(Next, null); s.Stop(Next, null); s.Start(First, "a"); s.Start(Next, null); s.Stop(First, "a"); });
 
+        // One of Jellyfin's 1 s ticks for the item before, under way as the next one started: it shows that item, until the
+        // next item's own tick.
+        var tick = newSession();
+        tick.Start(First, "a");
+        tick.Start(Next, "b", position: 30);
+        tick.Report(First, "a", position: 20, automated: true);
+        tick.Report(Next, "b", position: 31, automated: true);
+        tick.Stop(First, "a");
+        check("late stop: put back after a last tick of the item before", tick.Shows == "next at 31", tick.Shows);
+
         var (one, other) = (newSession(), newSession());
         one.Start(First, "a");
         other.Start(Third, "c");
@@ -133,6 +143,9 @@ static class LateStopTests
         Nothing("when neither it nor the item before had a play id", s => { s.Start(Song, "s"); s.Start(First, null); s.Stop(Next, null); s.Start(Next, null); s.Stop(Song, "s"); });
         Nothing("when another late Stop came between that Stop and its Start", s => { s.Start(First, "a"); s.Start(Third, "c"); s.Stop(Next, "b"); s.Stop(First, "a"); s.Start(Next, "b"); s.Stop(Third, "c"); });
         Nothing("when the next two items' Stops were each handled before their Starts", s => { s.Start(First, "a"); s.Stop(Next, "b"); s.Start(Next, "b"); s.Stop(Third, "c"); s.Start(Third, "c"); s.Stop(First, "a"); });
+        Nothing("when the last tick was one of the item before, which wrote its place over the next one's", s => { s.Start(First, "a"); s.Start(Next, "b", position: 30); s.Report(First, "a", position: 20, automated: true); s.Stop(First, "a"); });
+        Nothing("once such a tick, still being handled as the late Stop came, is done", s => { s.Start(First, "a"); s.Start(Next, "b", position: 30); s.Report(First, "a", position: 20, automated: true, beforeConsumers: () => s.Stop(First, "a")); });
+        Nothing("after the app's own report of another item, a tick of what started or not", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Report(Third, "c"); s.Report(Next, "b", automated: true); s.Stop(First, "a"); });
         Nothing("when a late report came before such a Stop", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Report(First, "a"); s.Stop(Third, "c"); s.Start(Third, "c"); s.Stop(First, "a"); });
         Nothing("when a third item's Start isn't done yet", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Start(Third, "c", beforeConsumers: () => s.Stop(First, "a")); });
         Nothing("when a report of a third item isn't done yet", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Report(Third, "c", beforeConsumers: () => s.Stop(First, "a")); });

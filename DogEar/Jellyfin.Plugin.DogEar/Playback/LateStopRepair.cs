@@ -102,6 +102,13 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             {
                 play.Remember(session);
             }
+            else if (eventArgs.IsAutomated)
+            {
+                // One of Jellyfin's own 1 s ticks for the item before, which run until this one starts (SessionInfo.cs
+                // lines 383-404), handled just after that. It says nothing of what the app plays, but wrote the item
+                // before and its place over this one (SessionManager.cs lines 429-458).
+                play.Forget(session);
+            }
             else
             {
                 // A late report of the item before, or an app that went on without a Start: which one plays is unknown.
@@ -203,6 +210,13 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             }
         }
 
+        /// <summary>Not put back until a report of it finds the session showing it again.</summary>
+        public void Forget(SessionInfo session)
+        {
+            TakeAway(session);
+            _shown = null;
+        }
+
         /// <summary>Never puts it back from here on: it stopped before its Start was handled, or may not be what plays.</summary>
         public void GiveUp(SessionInfo session)
         {
@@ -210,7 +224,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             _givenUp = true;
         }
 
-        /// <summary>Shows it again. False when it was given up, or no Start or report found the session showing it.</summary>
+        /// <summary>Shows it again. False when it was given up, or no Start or report since found the session showing it.</summary>
         public bool PutBack(SessionInfo session)
         {
             if (_givenUp || _shown is null)
