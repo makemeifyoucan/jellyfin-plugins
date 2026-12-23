@@ -252,18 +252,23 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         return (files, bytes);
     }
 
-    /// <summary>The codecs of the book's files as ffprobe names them (aac, mp3, opus, …), each once, in the book's order.</summary>
-    public async Task<string[]> CodecsAsync(Book book, CancellationToken ct)
+    /// <summary>
+    /// The codecs of the book's files as ffprobe names them (aac, mp3, opus, …), each once, in the book's order, and the
+    /// format they can be joined into at once, as they are (null: they would be encoded again, or measured first).
+    /// </summary>
+    public async Task<(string[] Codecs, string? JoinsInto)> FormatsAsync(Book book, CancellationToken ct)
     {
         try
         {
             var probes = await ProbeAllAsync(book, ct).ConfigureAwait(false);
-            return probes.OfType<ProbeInfo>().Select(p => p.Codec).Distinct(StringComparer.Ordinal).ToArray();
+            var read = probes.OfType<ProbeInfo>().ToList();
+            var joins = read.Count == probes.Length && read.All(p => p.StatedSeconds is not null) ? AudioFormat.All.FirstOrDefault(f => Copies(read, f)) : null;
+            return (read.Select(p => p.Codec).Distinct(StringComparer.Ordinal).ToArray(), joins?.Id);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogDebug(ex, "Could not read the formats of '{Title}'", book.Title);
-            return Array.Empty<string>();
+            return (Array.Empty<string>(), null);
         }
     }
 
