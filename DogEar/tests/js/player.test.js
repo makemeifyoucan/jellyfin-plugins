@@ -5320,20 +5320,15 @@ run(async () => {
             { held, item: t.hub.item() && t.hub.item().Id, elPaused: t.el().paused, events });
         done(t, 'pause: a song ends with a book queued');
     }
-    // The shared fake's list of players takes neither another device's player nor one with a queue of its own: those meet
-    // its stand-in for Jellyfin's player instead (fake-jellyfin.js, options.jellyfinPlayer).
-    const STAND_IN = { pm: { jellyfinPlayer: true } };
-    const others = [['another device', 'remote', STAND_IN], ['a local player with a queue of its own', 'queue', STAND_IN],
-        ['a local player playing an item of its own', 'playing', { own: true }]];
+    const others = [['another device', 'remote'], ['a local player with a queue of its own', 'queue'],
+        ['a local player playing an item of its own', 'playing']];
     for (const afterSong of [false, true]) {
-        for (const [what, kind, jellyfin] of others) {
+        for (const [what, kind] of others) {
             // A book's file loads (from idle, or after a song: Jellyfin's player is left current with nothing loaded),
             // then another player is made current: Pause, Play, play/pause and Stop are that player's, and it stays current.
             const B = book('b2', 20), other = otherPlayer(kind, kind);
-            const t = await setup({ items: { w0: book('w0', 30), b2: B }, ...jellyfin, durationOf: heldFile('b2') });
-            if (t.own) {
-                t.pm.attach(other); // one of playbackManager's players
-            }
+            const t = await setup({ items: { w0: book('w0', 30), b2: B }, own: true, durationOf: heldFile('b2') });
+            t.pm.attach(other); // one of playbackManager's players
             await watched(t);
             if (afterSong) {
                 await t.pm.play({ items: [song('s1')] });
@@ -5363,7 +5358,8 @@ run(async () => {
         // Pause, Play, play/pause and Stop naming a player that is neither current nor this one, while a book's file
         // loads after a song: each goes on as it came (to that player), and the book keeps loading.
         const B = book('b2', 20), other = otherPlayer('elsewhere', 'remote');
-        const t = await setup({ items: { w0: book('w0', 30), b2: B }, ...STAND_IN, durationOf: heldFile('b2') });
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, own: true, durationOf: heldFile('b2') });
+        t.pm.attach(other);
         await watched(t);
         await t.pm.play({ items: [song('s1')] });
         await turns();

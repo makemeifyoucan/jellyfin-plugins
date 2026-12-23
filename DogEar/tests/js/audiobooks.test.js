@@ -11562,7 +11562,7 @@ run(async () => {
     // play makes the book's files Jellyfin's new queue, and jellyfin-web's new queue is at Repeat off (playqueuemanager.js
     // 42); the mode read as the start plays is put back once its play has settled, while the queue holds the book.
     const repeatStart = async (opts = {}) => {
-        const t = await setup('#/home', { __own: !opts.onePlayer, __play: opts.play || atChapter(multi) });
+        const t = await setup('#/home', { __own: true, __play: opts.play || atChapter(multi) });
         await addAudio(t.w, MULTI_IDS[0], 60);
         await wait(300);
         if (opts.song) {
@@ -12603,19 +12603,27 @@ run(async () => {
         t.w.close();
     }
     for (const [what, how] of [
-        ['for another device\'s player (Now Playing controlling it)', t => t.pm.setCurrentPlaylistItem(t.pm.playlist[2].PlaylistItemId, { isLocalPlayer: false, name: 'Chromecast', id: 'chromecast' })],
-        ['in a SyncPlay group', t => { t.pm.syncPlayEnabled = true; return t.pm.setCurrentPlaylistItem(t.pm.playlist[2].PlaylistItemId); }]
+        ['for another device\'s player (Now Playing controlling it)', (t, id) => {
+            const asked = [], cast = { isLocalPlayer: false, name: 'Chromecast', id: 'chromecast', setCurrentPlaylistItem: entry => asked.push(entry) };
+            t.pm.attach(cast);
+            t.pm.setCurrentPlaylistItem(id, cast);
+            return () => asked.join() === id && playingItem(t) === MULTI_IDS[0]; // that player's, and nothing changes here
+        }],
+        ['in a SyncPlay group', (t, id) => {
+            t.pm.syncPlayEnabled = true;
+            t.pm.setCurrentPlaylistItem(id);
+            return () => playingItem(t) === MULTI_IDS[2]; // jellyfin-web's own move, as here SyncPlay has no player of its own
+        }]
     ]) {
         // Not this device's move, or SyncPlay's (its NoActivePlayer keeps playbackManager's wrapped function as its local
         // one, `syncPlay/ui/players/NoActivePlayer.js` 47): passed on to jellyfin-web (found: DogEar's start here).
-        // onePlayer: the shared fake's list of players takes no other device's player.
-        const t = await repeatStart({ onePlayer: true });
+        const t = await repeatStart();
         t.pm.pause();
         await wait(500);
-        Promise.resolve(how(t)).catch(() => {});
+        const passedOn = how(t, t.pm.playlist[2].PlaylistItemId);
         await wait(1500);
-        check('a paused book, a pick in Jellyfin\'s queue ' + what + ': passed on, no start of DogEar\'s', !posted(t.calls, 'Audiobooks/Books/book2/Play').length,
-            queueNow(t));
+        check('a paused book, a pick in Jellyfin\'s queue ' + what + ': passed on, no start of DogEar\'s',
+            !posted(t.calls, 'Audiobooks/Books/book2/Play').length && passedOn(), queueNow(t));
         t.w.close();
     }
 
