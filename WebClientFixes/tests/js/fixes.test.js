@@ -10266,11 +10266,12 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await t.plays('song1');
             t.ownStop(true, true);
             await t.midFade();
-            t.cutAt = t.elem.volume;
+            // The level at the cut itself: the play's stop comes a few turns into it, and a step of the fade may run first.
+            t.w.Events.on(t.player, 'stopped', () => { if (t.cutAt === undefined) { t.cutAt = t.elem.volume; } });
             await t.plays('song2');
             t.ticks(3);
         }));
-        check('audio-fade: a fade the fix didn\'t see, cut: the flag cleared at that stop, the next item\'s time reported, the volume left', runs.every(t => t.player._isFadingOut === false && t.player._currentTime === 3 && t.cutAt < 1 && t.elem.volume === t.cutAt && appliedDetails(t.w, 'audio-fade').join() === 'let the audio player report its time again after a stop cut its fade-out short'), runs.map(t => appliedDetails(t.w, 'audio-fade').join()).join(' | '));
+        check('audio-fade: a fade the fix didn\'t see, cut: the flag cleared at that stop, the next item\'s time reported, the volume left', runs.every(t => t.player._isFadingOut === false && t.player._currentTime === 3 && t.cutAt < 1 && t.elem.volume === t.cutAt && appliedDetails(t.w, 'audio-fade').join() === 'let the audio player report its time again after a stop cut its fade-out short'), runs.map(t => `${t.cutAt} ${t.elem.volume} ${appliedDetails(t.w, 'audio-fade').join()}`).join(' | '));
         check('audio-fade check: that is the bug', checksOf(runs[1]) === 'audio-fade:bug' && !checks(runs[0].posts).length);
     });
     test('audio-fade', async check => {
