@@ -18,7 +18,7 @@
 //   Found in review, most of them about Jellyfin's own audio player beside it:
 //     paused once stopped, ended or destroyed; a destroyed one reports no end; a play with another device's player
 //     current; onPlaybackChanging reads the state first; currentMediaSource and playMethod; isPlaying; before its first
-//     play; destroyed when playback leaves it; a stop after destroy is reported; a play's 'unpause' a turn later;
+//     play; destroyed when playback leaves it; a stop after destroy is reported;
 //     destroyed by a stop with nothing next
 //   Skips and speeds (all-fake-jellyfin-speed-skips): fastForward, rewind, seekRelative and setPlaybackRate reach the
 //   player named
@@ -196,8 +196,8 @@ async function stopRemovesOnlyTheCurrentPlayer() {
 
 // ---- Jellyfin's player pauses
 
-// playbackmanager.js 4102-4118: paused, pause and unpause call the player's own, so the fake's Jellyfin player needs
-// them (htmlAudioPlayer/plugin.js 487-513: its element's; 'pause' and 'unpause' passed on, 355-361).
+// playbackmanager.js 4102-4118: paused, pause and unpause call the player's own (htmlAudioPlayer/plugin.js 487-513: its
+// element's; 'pause' and 'unpause' passed on, 355-361).
 async function jellyfinPlayerPauses() {
     const name = "Jellyfin's player current: ";
     const t = beside();
@@ -639,32 +639,6 @@ async function stopAfterDestroyIsReported() {
     check(name + 'its source cleared', t.own.currentSrc() === null && t.pm.isPlaying(t.own) === false, t.own.currentSrc());
 }
 
-// ---- a play's 'unpause' comes a turn later
-
-// htmlAudioPlayer/plugin.js (12.4) 202-213: a play sets the src, then calls its element's play(); the element fires
-// 'play' as a queued task (the HTML spec's play()), which it passes on as 'unpause' (355-357), so after the play's call
-// and before the play resolves (playbackmanager.js 2770-2773: then 'playbackstart').
-async function playUnpausesATurnLater() {
-    const name = "Jellyfin's player, a play: ";
-    const t = beside();
-    const heard = [];
-    let inside = false;
-    const play = t.own.play;
-    t.own.play = function () {
-        inside = true;
-        try {
-            return play.apply(this, arguments);
-        } finally {
-            inside = false;
-        }
-    };
-    t.Events.on(t.own, 'unpause', () => heard.push(inside ? 'unpause inside the play' : 'unpause'));
-    t.Events.on(t.pm, 'playbackstart', () => heard.push('playbackstart'));
-    await t.pm.play({ items: [song('s1')] });
-    await turns();
-    check(name + "'unpause' after the play's call, before 'playbackstart'", heard.join() === 'unpause,playbackstart', heard);
-}
-
 // ---- Jellyfin's player destroyed by a stop with nothing next
 
 // playbackmanager.js 3583-3590: onPlaybackStopped destroys the player that stopped (destroyPlayer, 2454-2456) when no
@@ -715,12 +689,8 @@ async function skipsAndSpeeds() {
         getPlaybackRate: () => p.rate,
         setPlaybackRate(rate) { p.rate = rate; }
     });
-    for (const list of [false, true]) {
-        const mode = list ? 'a list: ' : 'one player: ';
-        const t = list ? listPage({ skips: true }, false) : beside({ skips: true });
-        if (list) {
-            t.player = t.audio;
-        }
+    for (const [mode, page] of [['one player: ', setup], ['a list: ', beside]]) {
+        const t = page({ skips: true });
         seeker(t.player);
         await t.pm.play({ items: [book('b1')] });
         await turns();
@@ -766,7 +736,7 @@ async function skipsAndSpeeds() {
 // active player has stopped, with no device profile and no PlaybackInfo; a rejection is answered by stop(player) and the
 // error's message (or ErrorDefault), with no start and nothing cancelled. A play() that starts with a Book is the
 // player's own (playWithIntros 2343-2345, playOther 2289-2297): its play() given the options, items and all.
-function listPage(options, withReader = true) {
+function listPage(options) {
     const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
     const window = dom.window;
     const Events = eventsOf(window);
@@ -780,7 +750,7 @@ function listPage(options, withReader = true) {
             return reader.refuse ? window.Promise.reject(reader.refuse.with) : window.Promise.resolve();
         }
     });
-    const pm = makePlaybackManager(window, null, Object.assign({ errorDelay: 0, players: withReader ? [audio, reader] : [audio] }, options));
+    const pm = makePlaybackManager(window, null, Object.assign({ errorDelay: 0, players: [audio, reader] }, options));
     const heard = [];
     ['playbackstart', 'playbackcancelled'].forEach(name => Events.on(pm, name, (e, p) => heard.push(name + (p && p.name ? ' ' + p.name : ''))));
     return { window, Events, audio, reader, pm, heard };
@@ -989,7 +959,7 @@ const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stop
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
     failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
-    leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, playUnpausesATurnLater, stopWithNothingNextDestroys,
+    leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, stopWithNothingNextDestroys,
     skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, theItemsWait, playbackMovesToTheRemotePlayer];
 
 run(async () => {

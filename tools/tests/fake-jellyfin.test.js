@@ -1863,14 +1863,12 @@ async function whatIsRefused() {
         made(undefined, { players: [] }),
         made(null, { players: { a } }),
         made(null, { players: [], videoPlayer: { name: 'ExoPlayer' } }),
-        made(null, { players: [], remotePlayers: [remote] }),
         made(null, { players: [a, a] })
     ], [
         'with options.players the second argument must be null',
         'with options.players the second argument must be null',
         'options.players must be an array',
         'options.videoPlayer cannot be used with options.players',
-        'options.remotePlayers cannot be used with options.players',
         'not modelled: a player listed twice (a)'
     ]);
     check('a list: a list that is refused leaves its players as they were',

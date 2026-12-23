@@ -10,7 +10,7 @@
 // Map of the sections, in order:
 //   shared helpers (turns, thrown, items, a player that keeps its queue here, one that doesn't, the page)
 //   A queue of its own: a play, its items handed over; songs, with the address each plays from; one over a playing item;
-//   reached through the queue; the item it says it started and stopped; one with less to say
+//   reached through the queue; one with less to say, and its events
 //   Another device: made current and left; pairing; what plays here goes on there; a play while it is current
 //   Both: the calls handed on; Add to queue and Play next; stop and seek; its own state, volume and tracks
 //   A player whose queue the manager keeps: its reports carry the queue
@@ -212,64 +212,25 @@ async function reachedThroughTheQueue() {
     ]);
 }
 
-// ---- a queue of its own: the item it says it started and stopped
-
-// bindToPlayer listens to 'itemstarted' and 'itemstopped' of such a player instead of its 'stopped' and 'error'
-// (3745-3746, 3652-3657): onPlaybackStartedFromSelfManagingPlayer (3403-3432) makes it current and reports the start,
-// onPlaybackStoppedFromSelfManagingPlayer (3434-3475) the stop, at the position given; it is destroyed and left only
-// when no next item is its own (3468-3474).
-async function theItemItStarted() {
-    const t = page();
-    const [f1, f2] = [film('f1'), film('f2', { playOptions: { fullscreen: false, isFirstItem: true } })];
-    const states = [];
-    t.Events.on(t.exo, 'playbackstart', (e, state) => states.push([state.IsFirstItem, state.IsFullscreen]));
-    t.Events.on(t.exo, 'playbackstop', (e, state) => states.push([state.NextMediaType, state.NextItem && state.NextItem.Id, state.PlayState.PositionTicks]));
-    t.exo.items = [f1, f2];
-    t.exo.ms = 3;
-    t.Events.trigger(t.exo, 'itemstarted', [f1, { Id: 'f1' }]);
-    pinned("own queue: 'itemstarted'", t.since().concat(t.current()), [
-        'pm playerchange: exo, was none',
-        'exo getRepeatMode()', 'exo getQueueShuffleMode()', 'exo getSubtitleStreamIndex()', 'exo getAudioStreamIndex()', 'exo getCurrentPlaylistItemId()', // its state
-        'report start: f1 at 30000, queue f1,f2',
-        'pm playbackstart: exo, f1',
-        'exo'
-    ]);
-    t.Events.trigger(t.exo, 'stopped');
-    t.Events.trigger(t.exo, 'error', [{ type: 'NETWORK_ERROR' }]);
-    await turns();
-    pinned("own queue: its 'stopped' and 'error' are not the manager's to hear", t.since().concat(t.pm.errors), []);
-    const stopped = async info => {
-        t.Events.trigger(t.exo, 'itemstopped', [Object.assign({ mediaSource: { Id: 'x' }, positionMs: 2 }, info)]);
-        await turns();
-        return t.since().filter(l => !/ get/.test(l)).concat(t.current());
-    };
-    pinned("own queue: 'itemstopped' with a next item of its own", await stopped({ item: f1, nextItem: { item: f2 }, nextMediaType: 'Video' }), [
-        'report stopped: f1 at 20000, queue f1,f2', 'pm playbackstop: exo, next f2', 'exo']);
-    t.pm.progress();
-    t.Events.trigger(t.exo, 'pause');
-    pinned('own queue: ...until it says it started that one, no progress is reported', [t.since().filter(l => l.startsWith('report')), t.pm.stops.map(i => i.nextItem.Id)], [[], ['f2']]);
-    t.Events.trigger(t.exo, 'itemstarted', [f2, { Id: 'f2' }]);
-    t.since();
-    pinned("own queue: 'itemstopped' with a next item another player takes: destroyed and left", await stopped({ item: f2, nextItem: { item: song('s1') }, nextMediaType: 'Audio' }), [
-        'report stopped: f2 at 20000, queue f1,f2', 'pm playbackstop: exo, next s1', 'exo destroy', 'pm playerchange: none, was exo', 'none']);
-    t.Events.trigger(t.exo, 'itemstarted', [f2, { Id: 'f2' }]);
-    t.since();
-    pinned("own queue: 'itemstopped' with nothing next: the same", await stopped({ item: f2, positionMs: undefined }), [
-        'report stopped: f2 at 0, queue f1,f2', 'pm playbackstop: exo, next nothing', 'exo destroy', 'pm playerchange: none, was exo', 'none']);
-    pinned("own queue: what its 'playbackstart' and 'playbackstop' say: the first item once, the next, the position", states, [
-        [null, true], ['Video', 'f2', 20000], [true, false], ['Audio', 's1', 20000], [false, false], [null, null, 0]]);
-}
-
 // ---- a queue of its own: one with less to say
 
-// The Android app's ExoPlayer has no getRepeatMode, getPlaylistSync or currentSrc: what 12.4 asks of a current player
-// throws on it (getPlayerState, 2188-2229; addPlaylistToPlaybackReport, 106-129; isPlaying, 987-991).
+// The Android app's ExoPlayer has no getRepeatMode or currentSrc: what 12.4 asks of a current player throws on it
+// (getPlayerState, 2188-2229; isPlaying, 987-991). The manager doesn't hear its 'stopped' and 'error' (3652-3657,
+// 3732-3757); the 'itemstarted' and 'itemstopped' it would hear, which ExoPlayer never triggers, are refused.
 async function oneWithLessToSay() {
     const t = page();
     ['getRepeatMode', 'currentSrc'].forEach(name => delete t.exo[name]);
     pinned('own queue: no getRepeatMode, no currentSrc: its state and isPlaying throw', [
         thrown(() => t.pm.getPlayerState(t.exo)), thrown(() => t.pm.isPlaying(t.exo))],
     ['TypeError: p[name] is not a function', 'TypeError: p.currentSrc is not a function']);
+    t.since();
+    t.pm.setActivePlayer(t.exo);
+    t.Events.trigger(t.exo, 'stopped');
+    t.Events.trigger(t.exo, 'error', [{ type: 'NETWORK_ERROR' }]);
+    await turns();
+    pinned("own queue: its 'stopped' and 'error' are not the manager's to hear", t.since().concat(t.current()), ['pm playerchange: exo, was none', 'exo']);
+    pinned("own queue: its 'itemstarted' and 'itemstopped' are refused", ['itemstarted', 'itemstopped'].map(name => thrown(() => t.Events.trigger(t.exo, name))),
+        ["Error: not modelled: a player's 'itemstarted' (exo)", "Error: not modelled: a player's 'itemstopped' (exo)"]);
 }
 
 // ---- another device: made current and left
@@ -524,7 +485,7 @@ async function reportsCarryTheQueue() {
 
 // ---- the run
 
-const SECTIONS = [itsItemsHandedOver, songsGetTheirAddress, overAPlayingItem, reachedThroughTheQueue, theItemItStarted, oneWithLessToSay,
+const SECTIONS = [itsItemsHandedOver, songsGetTheirAddress, overAPlayingItem, reachedThroughTheQueue, oneWithLessToSay,
     madeCurrentAndLeft, pairing, whatPlaysGoesOnThere, aPlayWhileItIsCurrent, theCallsHandedOn, addedToTheQueue, stopAndSeek, itsOwnState,
     reportsCarryTheQueue];
 run(async () => {
