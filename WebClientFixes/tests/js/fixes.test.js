@@ -10,8 +10,8 @@
 // block opens (setup) are closed when it ends.
 // Sections: the shared helpers (the runner; what a page did, and cases; the page (setup), events, media, requests; the
 // query cache and React; clocks, timers, players and playbackManager), the fixtures two sections use (the Chromecast
-// world, the library page, the video player, jellyfin-web's playback: the shared fake Jellyfin, which the sections
-// moved onto it use in place of a playbackManager of their own), then set-up, the reports, and a section per fix in the catalogue's order
+// world, the library page, the video player, jellyfin-web's playback: the shared fake Jellyfin, in place of a
+// playbackManager written for one section), then set-up, the reports, and a section per fix in the catalogue's order
 // (Fixes.cs, which fixes.js follows: its header maps the sections), playing-favorite's included; a set-up check holds
 // this file to that order.
 
@@ -829,8 +829,7 @@ async function speedChanges(fixes, opts = {}) {
 // elements (tools/fake-jellyfin.js and tools/fake-jellyfin-players.js say what they follow, and what they leave out),
 // in place of a playbackManager written for one fix: the page's media and Web Audio are the fake's, the script meets
 // playbackManager as a browser's page hands it out (Events.on). opts.tv: a TV's audio player (no fade); opts.players:
-// the list, from { audio, video } (both by default); opts.pm: options for the fake playbackManager (hold: the gates held
-// from the start); opts.settings and opts.features: the saved settings (volume) and the device's features.
+// the list, from { audio, video } (both by default). Every media element lasts 180 s, as a songItem.
 const songItem = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 1800000000, Container: 'mp3', AudioCodec: 'mp3' });
 const filmItem = id => ({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 6000000000, Container: 'mp4' });
 const DIRECT_PLAY = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
@@ -840,12 +839,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
         media = installFakeMedia(win);
         media.defaultDuration = 180;
         eventsOf(win);
-        if (opts.before) { opts.before(win); }
     } });
-    const w = s.w, deps = makeDeps(w, null, { profile: DIRECT_PLAY, settings: opts.settings, features: opts.features });
+    const w = s.w, deps = makeDeps(w, null, { profile: DIRECT_PLAY });
     const audio = makeHtmlAudioPlayer(w, deps, { tv: opts.tv }), video = makeHtmlVideoPlayer(w, deps);
     const players = opts.players ? opts.players({ audio, video }) : [audio, video];
-    const pm = makePlaybackManager(w, null, Object.assign({ players, errorDelay: 0 }, opts.pm));
+    const pm = makePlaybackManager(w, null, { players, errorDelay: 0 });
     deps.playbackManager = pm;
     w.Events.on(pm, 'playerchange', () => {});
     // stopReports(): where each stop was reported, in seconds.
@@ -10011,13 +10009,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // then puts the volume back and ends; a play over a song is onPlaybackChanging's stop(false), then the player's play,
     // and one of a film its stop(true), the film's play chained on it. Every stop begins with cancelFadeTimeout(). The
     // element's timeupdate and volumechange reach onTimeUpdate and onVolumeChange, which do nothing while the flag is
-    // set. opts.fixed: a Jellyfin whose stop ends a fade it cuts (the flag cleared, the volume put back; 'flag': only the
-    // flag cleared); opts.tv: no fade (supportsFade false); opts.id: another player, with the audio player's body.
+    // set. opts.fixed: a Jellyfin whose stop ends a fade it cuts (the flag cleared, the volume put back; 'flag': only
+    // the flag cleared); opts.tv: no fade (supportsFade false); opts.id: another player, with the audio player's body,
+    // the only one in the list.
     async function audioFades(fixes, opts = {}) {
-        const t = await jellyfinPlayback(fixes, { tv: opts.tv, players: p => {
-            if (opts.id) { p.audio.id = opts.id; }
-            return opts.id === 'htmlvideoplayer' ? [p.audio] : [p.audio, p.video];
-        } });
+        const t = await jellyfinPlayback(fixes, { tv: opts.tv, players: p => (opts.id ? [Object.assign(p.audio, { id: opts.id })] : [p.audio, p.video]) });
         const player = t.audio, STEP = 100;
         // The page's own element (the player takes one with this class), its volume's sets noted.
         const elem = t.w.document.createElement('audio'), volume = Object.getOwnPropertyDescriptor(t.w.HTMLMediaElement.prototype, 'volume');
@@ -10038,23 +10034,24 @@ async function jellyfinPlayback(fixes, opts = {}) {
             };
         }
         const ownStop = player.stop, ownPlay = player.play;
-        const counts = { timeupdates: 0, volumechanges: 0, filmPlays: 0 };
+        const counts = { timeupdates: 0, volumechanges: 0 };
         t.w.Events.on(player, 'timeupdate', () => { counts.timeupdates++; });
         t.w.Events.on(player, 'volumechange', () => { counts.volumechanges++; });
-        t.w.Events.on(t.pm, 'playbackstart', (e, p) => { if (p === t.video) { counts.filmPlays++; } });
-        // plays(id): playbackManager plays a song, over whatever plays (a film: plays(id, filmItem)), until it has started or,
-        // for a play that never does, its steps have run; ticks(s): the element plays on to s seconds.
-        const plays = async (id, item = songItem) => {
-            const starts = t.pm.reports.filter(r => r.kind === 'start').length;
-            t.pm.play({ items: [item(id)] });
-            await until(() => t.pm.reports.filter(r => r.kind === 'start').length > starts, 50);
+        // plays(id): playbackManager plays a song, over whatever plays, until it has started; ticks(s): the element
+        // plays on to s seconds; midFade(): two and a half steps, into a fade begun just before.
+        const starts = () => t.pm.reports.filter(r => r.kind === 'start').length;
+        const plays = async id => {
+            const before = starts();
+            t.pm.play({ items: [songItem(id)] });
+            await until(() => starts() > before);
             await wait(0);
         };
+        const midFade = () => wait(STEP * 2 + STEP / 2);
         const ticks = to => t.media.advance(elem, to - elem.currentTime);
-        // Stop, then a song played after `after` steps of its fade.
-        const quickChange = async (after = 2) => {
+        // Stop, then a song played two steps into its fade.
+        const quickChange = async () => {
             t.pm.stop();
-            await wait(STEP * after + STEP / 2);
+            await midFade();
             await plays('song2');
         };
         // playbackManager's stop, its whole fade, and on until its promise settles.
@@ -10064,7 +10061,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await wait(STEP * 20);
             await until(() => done);
         };
-        return Object.assign(t, { player, elem, ownStop, ownPlay, counts, plays, ticks, quickChange, fullStop, saved: () => Number(t.deps.appSettings.get('volume') || 1), STEP });
+        return Object.assign(t, { player, elem, ownStop, ownPlay, counts, plays, ticks, midFade, quickChange, fullStop, saved: () => Number(t.deps.appSettings.get('volume') || 1), STEP });
     }
     test('audio-fade', async check => {
         const t = await audioFades(['audio-fade']);
@@ -10093,7 +10090,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.plays('song1');
         t.ticks(30);
         t.pm.stop();
-        await wait(t.STEP * 2 + t.STEP / 2);
+        await t.midFade();
         held = true;
         let threw = null, answer = null;
         try { answer = t.player.stop(false); } catch (e) { threw = e; }
@@ -10128,7 +10125,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.plays('song1');
         t.ticks(30);
         t.pm.stop();
-        await wait(t.STEP * 2 + t.STEP / 2);
+        await t.midFade();
         let settled = false;
         t.pm.stop().then(() => { settled = true; });
         const elem = t.elem;
@@ -10200,9 +10197,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
             t.settled = [false, false];
             t.pm.stop().then(() => { t.settled[0] = true; });
             if (t === late) {
-                while (t.elem.volume > 0.15) { await sleep(1); }
+                while (t.elem.volume > 0.15) { await sleep(t.STEP / 4); }
             } else {
-                await wait(t.STEP * 2 + t.STEP / 2);
+                await t.midFade();
             }
             t.cutAt = t.elem.volume;
             t.pm.stop().then(() => { t.settled[1] = true; });
@@ -10231,7 +10228,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await t.plays('song1');
             t.settled = [];
             t.pm.stop().then(() => { t.settled.push(1); }, () => { t.settled.push('failed'); });
-            await wait(t.STEP * 2 + t.STEP / 2);
+            await t.midFade();
             if (t === twice) {
                 t.pm.stop().then(() => { t.settled.push(2); }, () => { t.settled.push('failed'); }); // cut at once
             }
@@ -10252,12 +10249,12 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await t.plays('song1');
             t.ticks(20);
             t.pm.play({ items: [filmItem('film1')] });
-            await wait(t.STEP * 2 + t.STEP / 2);
+            await t.midFade();
             await t.plays('song2');
             t.ticks(3);
             await wait(t.STEP * 20);
         }));
-        check('audio-fade: a switch cut by a song: the video never plays (on, as off)', on.counts.filmPlays === 0 && off.counts.filmPlays === 0 && [on, off].every(t => t.pm.streamInfos.every(si => si.item.MediaType === 'Audio')), on.counts.filmPlays + ' ' + off.counts.filmPlays);
+        check('audio-fade: a switch cut by a song: the video never plays (on, as off)', [on, off].every(t => t.pm.streamInfos.every(si => si.item.MediaType === 'Audio')), [on, off].map(t => t.pm.streamInfos.map(si => si.item.Id).join()).join(' | '));
         check('audio-fade: the song: the flag cleared, its time reported, the volume back at 1, saved', on.player._isFadingOut === false && on.player._currentTime === 3 && on.elem.volume === 1 && on.saved() === 1 && appliedDetails(on.w, 'audio-fade').join() === 'let the audio player report its time again after a stop cut its fade-out short, and put its volume back', appliedDetails(on.w, 'audio-fade').join());
         check('audio-fade: off: the song stuck (12.4)', off.player._isFadingOut === true && off.player._currentTime !== 3 && off.elem.volume < 1);
     });
@@ -10268,7 +10265,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await Promise.all(runs.map(async t => {
             await t.plays('song1');
             t.ownStop(true, true);
-            await wait(t.STEP * 2 + t.STEP / 2);
+            await t.midFade();
             t.cutAt = t.elem.volume;
             await t.plays('song2');
             t.ticks(3);
