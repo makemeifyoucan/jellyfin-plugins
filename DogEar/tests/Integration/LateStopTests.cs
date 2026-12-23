@@ -143,6 +143,7 @@ static class LateStopTests
         Nothing("when neither it nor the item before had a play id", s => { s.Start(Song, "s"); s.Start(First, null); s.Stop(Next, null); s.Start(Next, null); s.Stop(Song, "s"); });
         Nothing("when another late Stop came between that Stop and its Start", s => { s.Start(First, "a"); s.Start(Third, "c"); s.Stop(Next, "b"); s.Stop(First, "a"); s.Start(Next, "b"); s.Stop(Third, "c"); });
         Nothing("when the next two items' Stops were each handled before their Starts", s => { s.Start(First, "a"); s.Stop(Next, "b"); s.Start(Next, "b"); s.Stop(Third, "c"); s.Start(Third, "c"); s.Stop(First, "a"); });
+        Nothing("when the item skipped after one that ran out was stopped before its Start", s => { s.Start(First, "a"); s.Stop(First, "a"); s.Stop(Next, "b"); s.Start(Next, "b"); s.Stop(First, "a"); });
         Nothing("when the last tick was one of the item before, which wrote its place over the next one's", s => { s.Start(First, "a"); s.Start(Next, "b", position: 30); s.Report(First, "a", position: 20, automated: true); s.Stop(First, "a"); });
         Nothing("once such a tick, still being handled as the late Stop came, is done", s => { s.Start(First, "a"); s.Start(Next, "b", position: 30); s.Report(First, "a", position: 20, automated: true, beforeConsumers: () => s.Stop(First, "a")); });
         Nothing("after the app's own report of another item, a tick of what started or not", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Report(Third, "c"); s.Report(Next, "b", automated: true); s.Stop(First, "a"); });
