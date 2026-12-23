@@ -1,0 +1,28 @@
+'use strict';
+// Jellyfin's own players beside DogEar's, for player.test.js and audiobooks.test.js (not a suite itself): jellyfin-web
+// 12.4's audio player and video player (tools/fake-jellyfin-players.js), for the shared fake's list of players
+// (tools/fake-jellyfin.js, options.players). A song that is stopped, or gives way to another player's item, fades out
+// first, as in a browser: 0.6 s.
+const { makeHtmlAudioPlayer, makeHtmlVideoPlayer } = require('../../../tools/fake-jellyfin-players');
+
+// audio, video: the two players. plays: the ids of the items their play() was given, in order. pauses: how many times the
+// audio player's pause() was called. end(): the song plays to its end.
+function ownPlayers(window, deps, media) {
+    const audio = makeHtmlAudioPlayer(window, deps), video = makeHtmlVideoPlayer(window, deps), plays = [];
+    for (const player of [audio, video]) {
+        const play = player.play;
+        player.play = function (streamInfo) {
+            plays.push(streamInfo.item.Id);
+            return play.apply(this, arguments);
+        };
+    }
+    const own = { audio, video, plays, pauses: 0, end: () => media.finish(window.document.querySelector('.mediaPlayerAudio')) };
+    const pause = audio.pause;
+    audio.pause = function () {
+        own.pauses++;
+        return pause.apply(this, arguments);
+    };
+    return own;
+}
+
+module.exports = { ownPlayers };
