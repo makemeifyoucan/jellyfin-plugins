@@ -1,7 +1,7 @@
 'use strict';
 // Live check of DogEar's own player (Web/player.js) with the real injected scripts, in a real Jellyfin:
 //   ./build.sh --plugin DogEar
-//   flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+//   flock -o "$(tools/lock-path.sh)" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT; JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh &&
 //      ./tools/live-media.py --sets books,music && node DogEar/tools/live-player.js'
 // tools/live-media.py makes the Books library it reads (Live Author's Long Book, Multi Book and Live Book); run again,

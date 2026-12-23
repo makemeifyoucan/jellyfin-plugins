@@ -49,7 +49,10 @@ public sealed partial class BookService
         return list;
     }
 
-    private List<ChapterDto> BuildChapters(Book book, out bool embedded)
+    /// <summary>The book's chapters as its files really play: their lengths in ticks, where Jellyfin has one wrong.</summary>
+    public List<ChapterDto> ChaptersAtLengths(Book book, IReadOnlyList<long> lengths) => BuildChapters(book, out _, lengths);
+
+    private List<ChapterDto> BuildChapters(Book book, out bool embedded, IReadOnlyList<long>? lengths = null)
     {
         embedded = false;
         var list = new List<ChapterDto>();
@@ -62,7 +65,7 @@ public sealed partial class BookService
         for (var fi = 0; fi < book.Files.Count; fi++)
         {
             var file = book.Files[fi];
-            var runtime = file.RunTimeTicks ?? 0;
+            var runtime = lengths?[fi] ?? file.RunTimeTicks ?? 0;
             var marks = edits?.Marks?.GetValueOrDefault(fi);
             var ordered = MarkersOf(file, runtime, marks);
             if (ordered.Count > 1 || (marks is not null && ordered.Count == 1))

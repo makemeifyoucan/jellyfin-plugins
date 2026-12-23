@@ -7,5 +7,6 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 // decoder (its extradata), as an .m4a's AAC does and a .aac file doesn't. StatedSeconds: the
 // sound's own length as the file states it (another track can be longer), null when it states none (a .aac file, an mp3
 // with no Xing header): DurationSeconds and BitRate are then guesses from its first seconds, which can be many times off
-// (M4bCombiner.MeasureAsync). Layout: the names of its channels, "mono" or "stereo" but for the odd file.
-public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, string Profile, int Bits, string Codebooks, bool HasHeader, double? StatedSeconds, string Layout);
+// (M4bCombiner.MeasureAsync). Layout: the names of its channels, "mono" or "stereo" but for the odd file. Measured:
+// DurationSeconds is the length MeasureAsync found.
+public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, string Profile, int Bits, string Codebooks, bool HasHeader, double? StatedSeconds, string Layout, bool Measured = false);

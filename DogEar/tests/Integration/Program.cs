@@ -19,6 +19,7 @@ using MediaBrowser.Controller.Providers;
 using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Metadata;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Tasks;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Session;
@@ -2046,6 +2047,8 @@ Check("combine: refuses single files", M4bCombiner.CannotCombine(index.GetBooks(
 // its place, as loud as it was, and its chapter starts where it does.
 var aac = new[] { "-c:a", "aac" };
 var mp3Tone = new[] { "-c:a", "libmp3lame", "-b:a", "64k" };
+var mp3Stereo = mp3Tone.Concat(new[] { "-af", "pan=stereo|c0=c0|c1=c0" }).ToArray();
+var mp3NoLength = new[] { "-c:a", "libmp3lame", "-q:a", "6", "-write_xing", "0" }; // a variable bit rate, and no Xing header to say how long it plays
 var flac24 = new[] { "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24" };
 var opus24 = new[] { "-c:a", "libopus", "-b:a", "24k" };
 var vorbis0 = new[] { "-c:a", "libvorbis", "-q:a", "0" };
@@ -2063,7 +2066,10 @@ foreach (var (kind, format, expect, files) in new (string, AudioFormat, string, 
     ("mp3, FLAC, AAC and Opus into Opus", AudioFormat.Opus, "opus 48000 1", new[] { (".mp3", mp3Tone), (".flac", flac24), (".m4a", aac), (".opus", opus24) }),
     ("an mp3 then a 96 kHz FLAC, not all of it made 96 kHz", AudioFormat.Aac, "aac 48000 1", new[] { (".mp3", mp3Tone), (".flac", new[] { "-c:a", "flac", "-ar", "96000" }) }),
     ("Opus, AAC and mp3 into MP3", AudioFormat.Mp3, "mp3 48000 1", new[] { (".opus", opus24), (".m4a", aac), (".mp3", mp3Tone) }),
-    ("an mp3 of a variable bit rate that doesn't say its length, then an AAC file", AudioFormat.Aac, "aac 44100 1", new[] { (".mp3", new[] { "-c:a", "libmp3lame", "-q:a", "6", "-write_xing", "0" }), (".m4a", aac) }),
+    ("an mp3 of a variable bit rate that doesn't say its length, then an AAC file", AudioFormat.Aac, "aac 44100 1", new[] { (".mp3", mp3NoLength), (".m4a", aac) }),
+    // Read as one list, with "-ac 2": it made the mono one 3 dB quieter (dogear-combine-mp3-mono-quieter).
+    ("a mono mp3 then a stereo one, into MP3", AudioFormat.Mp3, "mp3 44100 2", new[] { (".mp3", mp3Tone), (".mp3", mp3Stereo) }),
+    ("a stereo mp3 then a mono one, into AAC", AudioFormat.Aac, "aac 44100 2", new[] { (".mp3", mp3Stereo), (".mp3", mp3Tone) }),
 })
 {
     var (mixBook, mixFiles) = await MixedBook("Mixed " + kind, files);
@@ -2073,11 +2079,32 @@ foreach (var (kind, format, expect, files) in new (string, AudioFormat, string, 
     var mixProbe = await ProbeAll(mixOut);
     Check($"combine: {kind}: combined", mixRefused is null && mixStatus.State == "done" && Audio(mixProbe) == expect && !mixFiles.Any(File.Exists),
         $"{mixRefused} {mixStatus.State} {mixStatus.Message} {Audio(mixProbe)}");
-    var starts = mixProbe.TryGetProperty("chapters", out var mixChapters) ? mixChapters.EnumerateArray().Select(c => double.Parse(c.GetProperty("start_time").GetString()!, CultureInfo.InvariantCulture)).ToList() : new();
+    var starts = ChapterStarts(mixProbe);
     var tones = await Tones(mixOut, files.Length);
     Check($"combine: {kind}: each file whole, as loud as it was, from where its chapter starts",
         starts.Count == files.Length && tones.Select((t, i) => Math.Abs(t.Start - starts[i]) < 0.06 && Math.Abs(t.Length - 3) < 0.12 && t.Level is > 0.11 and < 0.14).All(ok => ok) && Math.Abs(Seconds(mixProbe) - (3 * files.Length)) < 0.2,
         string.Join(" ", starts.Select(x => x.ToString("0.00", CultureInfo.InvariantCulture))) + " | " + string.Join(" ", tones) + " | " + Seconds(mixProbe));
+}
+
+// 30 s of noise but for its first 2 s, quiet (or the other way round, opening 1): in a file that doesn't state its length,
+// ffprobe guesses one many times off.
+string Misguessed(int opening) => $"anoisesrc=duration=30:sample_rate=44100,volume='if(lt(t,2),{opening},{1 - opening})':eval=frame";
+
+// A place at 10 s and a bookmark at 5 s of a book's second file, whose first plays 30 s and is guessed wrong: the guess.
+async Task<ProbeInfo> MarkSecond(Book b)
+{
+    var guess = (await FfTools.ProbeAsync("ffprobe", b.Files[0].Path, default))!;
+    b.Files[0].RunTimeTicks = TimeSpan.FromSeconds(guess.DurationSeconds).Ticks;
+    store.Set(user.Id, b.Files[1].Id, TimeSpan.FromSeconds(10).Ticks, false);
+    store.AddBookmark(user.Id, b.Id, 1, TimeSpan.FromSeconds(5).Ticks, "guessed");
+    return guess;
+}
+async Task CheckMarksMoved(string kind, Book b, CombineStatusDto done, string made)
+{
+    var item = FileItem(made, 60);
+    var moved = done.State == "done" ? await combiner.ApplyPendingAsync(new[] { OneFileBook(item, b.FolderPath!, b.Title) }) : 0;
+    var (place, mark) = (store.Get(user.Id, item.Id)?.P / 1e7, store.GetBookmarks(user.Id, item.Id).FirstOrDefault()?.PositionTicks / 1e7);
+    Check($"combine: {kind}: the place and the bookmark at the same moment", moved == 1 && Math.Abs(place - 40 ?? 9) < 0.1 && Math.Abs(mark - 35 ?? 9) < 0.1, $"{moved} {place} {mark}");
 }
 
 // The book's folder holds its files and nothing else.
@@ -2099,11 +2126,8 @@ bool Untouched(Book b, string[] files) => Directory.EnumerateFileSystemEntries(b
 foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
 {
     var (guessBook, guessFiles) = await MixedBook("Mixed guessed " + kind, new[] { (".aac", aac), (".m4a", new[] { "-c:a", "aac", "-b:a", "32k" }) }, 30);
-    await Make(guessFiles[0], $"anoisesrc=duration=30:sample_rate=44100,volume='if(lt(t,2),{opening},{1 - opening})':eval=frame", "-c:a", "aac", "-b:a", "64k");
-    var guess = await FfTools.ProbeAsync("ffprobe", guessFiles[0], default);
-    guessBook.Files[0].RunTimeTicks = TimeSpan.FromSeconds(guess!.DurationSeconds).Ticks;
-    store.Set(user.Id, guessBook.Files[1].Id, TimeSpan.FromSeconds(10).Ticks, false);
-    store.AddBookmark(user.Id, guessBook.Id, 1, TimeSpan.FromSeconds(5).Ticks, "guessed");
+    await Make(guessFiles[0], Misguessed(opening), "-c:a", "aac", "-b:a", "64k");
+    var guess = await MarkSecond(guessBook);
     var guessRefused = await combiner.StartAsync(guessBook, true, AudioFormat.Aac, default);
     var guessStatus = await Done(guessBook.Id);
     var guessOut = Path.Combine(guessBook.FolderPath!, guessBook.Title + ".m4b");
@@ -2111,10 +2135,101 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
     Check($"combine: mixed, a file whose length ffprobe guesses {kind}: combined in full, at its own bit rate",
         (kind == "long" ? guess.DurationSeconds > 400 : guess.DurationSeconds < 4) && guessRefused is null && guessStatus.State == "done" && guessMade is not null && Math.Abs(guessMade.DurationSeconds - 60) < 0.2 && (kind == "short" || guessMade.BitRate > 40_000),
         $"{guess.DurationSeconds} {guessRefused} {guessStatus.State} {guessStatus.Message} {guessMade}");
-    var guessItem = FileItem(guessOut, 60);
-    var guessMoved = guessStatus.State == "done" ? await combiner.ApplyPendingAsync(new[] { OneFileBook(guessItem, guessBook.FolderPath!, guessBook.Title) }) : 0;
-    var (guessPlace, guessMark) = (store.Get(user.Id, guessItem.Id)?.P / 1e7, store.GetBookmarks(user.Id, guessItem.Id).FirstOrDefault()?.PositionTicks / 1e7);
-    Check($"combine: mixed, a file whose length ffprobe guesses {kind}: the place and the bookmark at the same moment", guessMoved == 1 && Math.Abs(guessPlace - 40 ?? 9) < 0.1 && Math.Abs(guessMark - 35 ?? 9) < 0.1, $"{guessMoved} {guessPlace} {guessMark}");
+    await CheckMarksMoved($"mixed, a file whose length ffprobe guesses {kind}", guessBook, guessStatus, guessOut);
+}
+
+// A book in one format whose files state no length (dogear-combine-mp3-guessed-length): the guess failed the new file's
+// check, or put the second file's sound and chapter minutes late. Its files are still copied where the format is theirs.
+foreach (var (ext, encode, format, copy) in new[]
+{
+    (".mp3", mp3NoLength, AudioFormat.Mp3, true),
+    (".mp3", mp3NoLength, AudioFormat.Aac, false),
+    (".aac", new[] { "-c:a", "aac", "-b:a", "64k" }, AudioFormat.Aac, true),
+    (".aac", new[] { "-c:a", "aac", "-b:a", "64k" }, AudioFormat.Opus, false),
+})
+{
+    var kind = $"{ext[1..]} files that state no length, into {format.Name}";
+    var (unsaidBook, unsaidFiles) = await MixedBook("Unsaid " + kind, new[] { (ext, encode), (ext, encode) }, 30);
+    await Make(unsaidFiles[0], Misguessed(0), encode);
+    var unsaid = await MarkSecond(unsaidBook);
+    var unsaidList = Path.Combine(work, "unsaid.txt");
+    File.WriteAllText(unsaidList, ListOf(unsaidFiles));
+    // An .aac file's header on each packet goes when it is copied to an m4b.
+    var unsaidSound = copy ? await PacketHash(new[] { "-f", "concat", "-safe", "0", "-i", unsaidList }.Concat(ext == ".aac" ? new[] { "-bsf:a", "aac_adtstoasc" } : Array.Empty<string>()).ToArray()) : string.Empty;
+    var unsaidRefused = await combiner.StartAsync(unsaidBook, true, format, default);
+    var unsaidStatus = await Done(unsaidBook.Id);
+    var unsaidOut = Path.Combine(unsaidBook.FolderPath!, unsaidBook.Title + format.Extension);
+    var unsaidProbe = await ProbeAll(unsaidOut);
+    var unsaidTone = (await Tones(unsaidOut, 2))[1];
+    var unsaidChapter = ChapterStarts(unsaidProbe).ElementAtOrDefault(1);
+    Check($"combine: {kind}: in full, the second file's chapter where its sound starts",
+        Math.Abs(unsaid.DurationSeconds - 30) > 10 && unsaidRefused is null && unsaidStatus.State == "done" && Math.Abs(Seconds(unsaidProbe) - 60) < 0.3 && Math.Abs(unsaidChapter - 30) < 0.1 && Math.Abs(unsaidTone.Start + unsaidTone.Length - 60) < 0.2,
+        $"{unsaid.DurationSeconds} {unsaidRefused} {unsaidStatus.State} {unsaidStatus.Message} {Seconds(unsaidProbe)} {unsaidChapter} {unsaidTone}");
+    if (copy)
+    {
+        Check($"combine: {kind}: copied, not encoded again", unsaidSound.Length > 0 && await PacketHash("-i", unsaidOut) == unsaidSound);
+    }
+
+    await CheckMarksMoved(kind, unsaidBook, unsaidStatus, unsaidOut);
+}
+
+// Converted each on its own, such a file was refused the same way.
+{
+    var (eachBook, eachFiles) = await MixedBook("Unsaid converted", new[] { (".mp3", mp3NoLength), (".mp3", mp3Tone) }, 30);
+    await Make(eachFiles[0], Misguessed(0), mp3NoLength);
+    await MarkSecond(eachBook);
+    var eachRefused = await combiner.StartAsync(eachBook, false, AudioFormat.Opus, default);
+    var eachStatus = await Done(eachBook.Id);
+    var eachLengths = new List<double>();
+    foreach (var f in eachFiles) { eachLengths.Add(Seconds(await ProbeAll(Path.ChangeExtension(f, ".m4b")))); }
+    Check("convert: a file that states no length", eachRefused is null && eachStatus.State == "done" && eachLengths.All(s => Math.Abs(s - 30) < 0.2), $"{eachRefused} {eachStatus.State} {eachStatus.Message} {string.Join(" ", eachLengths)}");
+    var eachMade = eachFiles.Select(f => FileItem(Path.ChangeExtension(f, ".m4b"), 30)).ToList();
+    var eachNew = new Book { Key = eachBook.Key, Id = eachBook.Id, LibraryId = libId, Representative = eachBook.Representative, Files = eachMade, Title = eachBook.Title, FolderTitle = eachBook.Title, FolderPath = eachBook.FolderPath, DateAdded = DateTime.UtcNow, Keys = eachMade.Select(_ => (FileKey?)null).ToList() };
+    var eachMoved = eachStatus.State == "done" ? await combiner.ApplyPendingAsync(new[] { eachNew }) : 0;
+    var (eachPlace, eachMark) = (store.Get(user.Id, eachMade[1].Id)?.P / 1e7, store.GetBookmarks(user.Id, eachNew.Id).FirstOrDefault());
+    Check("convert: a file that states no length: the place and the bookmark in the file after it stay there", eachMoved == 1 && eachPlace is > 9.9 and < 10.1 && eachMark is { FileIndex: 1, PositionTicks: > 49_000_000 and < 51_000_000 }, $"{eachMoved} {eachPlace} {eachMark?.FileIndex} {eachMark?.PositionTicks}");
+}
+
+// A length guessed too short: Jellyfin has the file's later chapters, past the end it takes the file to have.
+foreach (var oneFile in new[] { false, true })
+{
+    var (shortBook, shortFiles) = await MixedBook("Guessed short " + oneFile, new[] { (".mp3", mp3NoLength), (".mp3", mp3NoLength) }, 30);
+    await Make(shortFiles[0], Misguessed(1), mp3NoLength);
+    await MarkSecond(shortBook);
+    chapters[shortBook.Files[0].Id] = Enumerable.Range(0, 6).Select(n => new ChapterInfo { Name = "Part " + n, StartPositionTicks = TimeSpan.FromSeconds(5 * n).Ticks }).ToList();
+    var shortRefused = await combiner.StartAsync(shortBook, oneFile, AudioFormat.Opus, default);
+    var shortStatus = await Done(shortBook.Id);
+    var shortStarts = ChapterStarts(await ProbeAll(oneFile ? Path.Combine(shortBook.FolderPath!, shortBook.Title + ".m4b") : Path.ChangeExtension(shortFiles[0], ".m4b")));
+    Check($"{(oneFile ? "combine" : "convert")}: a file whose length is guessed too short keeps its last chapters",
+        shortBook.Files[0].RunTimeTicks < TimeSpan.FromSeconds(24).Ticks && shortStarts.Take(6).Select(x => Math.Round(x)).SequenceEqual(new double[] { 0, 5, 10, 15, 20, 25 }),
+        $"{shortBook.Files[0].RunTimeTicks} {shortRefused} {shortStatus.State} {shortStatus.Message} {string.Join(" ", shortStarts)}");
+}
+
+// File names near Linux's 255 bytes, three a character here (dogear-convert-long-file-name): the partial file's ending didn't
+// fit. The new files keep the names, as the book's order goes by them; only one that needs a longer name is refused.
+var longName = string.Concat(Enumerable.Repeat("\u7b2c", 81));
+var longNames = new[] { 1, 2, 10 }.Select(n => $"{longName} {n}").ToArray();
+var (longMade, longSaid) = await ConvertedNames("Long names", ".mp3", longNames);
+Check("convert: long file names, the same but for their ends: kept", longMade.SequenceEqual(longNames.Order(StringComparer.Ordinal)), longSaid + string.Join(" | ", longMade));
+var (longM4b, longM4bSaid) = await ConvertedNames("Long name", ".m4b", longName + " 12");
+var longTaken = true; // on NTFS and exFAT, which count characters, not bytes: run with TMPDIR on one to check it
+try { File.WriteAllText(Path.Combine(work, longName + " 12 (Opus).m4b"), string.Empty); } catch (PathTooLongException) { longTaken = false; }
+Check("convert: a long file name with no room for the format's name after it: " + (longTaken ? "converted, as the file system takes it" : "refused, saying so, nothing changed"),
+    longTaken ? longM4b.SequenceEqual(new[] { longName + " 12 (Opus)" }) : longM4b.SequenceEqual(new[] { longName + " 12" }) && longM4bSaid.Contains(" (Opus).m4b\" is too long a file name: give the file a shorter one first.", StringComparison.Ordinal), longM4bSaid + string.Join(" | ", longM4b));
+
+// The names, without their extension, of the m4b files in a book's folder once its files of the given names are converted to Opus.
+async Task<(List<string> Names, string Said)> ConvertedNames(string title, string ext, params string[] names)
+{
+    var (book, files) = await MixedBook(title, names.Select(_ => (ext, ext == ".mp3" ? mp3Tone : aac)).ToArray(), 1);
+    foreach (var (i, name) in names.Index())
+    {
+        book.Files[i].Path = Path.Combine(book.FolderPath!, name + ext);
+        File.Move(files[i], book.Files[i].Path);
+    }
+
+    var refused = await combiner.StartAsync(book, false, AudioFormat.Opus, default);
+    var status = await Done(book.Id);
+    return (Directory.EnumerateFiles(book.FolderPath!, "*.m4b").Select(f => Path.GetFileNameWithoutExtension(f)).Order(StringComparer.Ordinal).ToList(), $"{refused} {status.State} {status.Message} ");
 }
 
 // Files that look damaged or are, or whose bit rate is easily misread, beside another. An mp3 with no Xing header states no
@@ -2311,7 +2426,7 @@ Check("combine: delete originals refused, with its reason, while Jellyfin still 
     notCaughtUp == "One of the book's files isn't where Jellyfin lists it: right after a change, try again once Jellyfin has scanned the book (about a minute)." && combiner.DeleteOriginals(combBook) == notCaughtUp && Directory.Exists(origDir), notCaughtUp);
 Check("combine: delete originals", combiner.CannotDeleteOriginals(singleNew) is null && combiner.DeleteOriginals(singleNew) is null && !Directory.Exists(origDir));
 Check("combine: no originals left to delete, said so", combiner.CannotDeleteOriginals(singleNew) == "This book has no original files to delete.");
-Check("ffmetadata escaping", FfTools.Escape("a=b;c#d\\e\nf") == "a\\=b\\;c\\#d\\\\e\\\nf" && FfTools.ConcatList(new[] { "/x/it's.mp3" }).Contains("file '/x/it'\\''s.mp3'"));
+Check("ffmetadata escaping", FfTools.Escape("a=b;c#d\\e\nf") == "a\\=b\\;c\\#d\\\\e\\\nf" && ListOf("/x/it's.mp3").Contains("file '/x/it'\\''s.mp3'"));
 Directory.Delete(work, true);
 
 // ================================================================ 1.8.1 review
@@ -2778,7 +2893,9 @@ string Audio(JsonElement p) => p.TryGetProperty("streams", out var s)
     ? string.Join(" ", s.EnumerateArray().Where(x => x.GetProperty("codec_type").GetString() == "audio").Select(x => $"{x.GetProperty("codec_name").GetString()} {x.GetProperty("sample_rate").GetString()} {x.GetProperty("channels").GetInt32()}")) : "";
 bool Cover(JsonElement p) => p.TryGetProperty("streams", out var s) && s.EnumerateArray().Any(x => x.GetProperty("codec_type").GetString() == "video" && x.GetProperty("disposition").GetProperty("attached_pic").GetInt32() == 1);
 string Chapters(JsonElement p) => p.TryGetProperty("chapters", out var c) ? string.Join("|", c.EnumerateArray().Select(x => x.TryGetProperty("tags", out var t) && t.TryGetProperty("title", out var n) ? n.GetString() : "")) : "";
+List<double> ChapterStarts(JsonElement p) => p.TryGetProperty("chapters", out var c) ? c.EnumerateArray().Select(x => double.Parse(x.GetProperty("start_time").GetString()!, CultureInfo.InvariantCulture)).ToList() : new();
 double Seconds(JsonElement p) => p.TryGetProperty("format", out var f) && double.TryParse(f.GetProperty("duration").GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0;
+string ListOf(params string[] files) => FfTools.ConcatList(files.Select(f => (f, (double?)null)));
 async Task<string> PacketHash(params string[] input)
 {
     var (_, hash, _) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error" }.Concat(input).Concat(new[] { "-map", "0:a", "-c", "copy", "-f", "streamhash", "-hash", "md5", "-" }), null, default);
@@ -3081,7 +3198,7 @@ var opFiles = new[] { Path.Combine(opDir, "01 A.opus"), Path.Combine(opDir, "02 
 await Make(opFiles[0], "sine=frequency=300:duration=3", "-ac", "1", "-c:a", "libopus", "-b:a", "24k");
 await Make(opFiles[1], "sine=frequency=600:duration=2", "-ac", "1", "-c:a", "libopus", "-b:a", "24k");
 var opList = Path.Combine(cvWork, "opus-list.txt");
-File.WriteAllText(opList, FfTools.ConcatList(opFiles));
+File.WriteAllText(opList, ListOf(opFiles));
 var opSourceHash = await PacketHash("-f", "concat", "-safe", "0", "-i", opList);
 var opItems = opFiles.Select((f, i) => FileItem(f, 3 - i)).ToList();
 var opRep = new Folder { Id = Guid.NewGuid(), Path = opDir, Name = "Already Opus" };
@@ -5436,6 +5553,11 @@ allItems.Add(ctMemory);
 index.Invalidate();
 Check("new in series: in the library, it isn't new any more", news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }));
 await news.CheckAsync(default);
+// Jellyfin counts an interval again from each start (12.4's IntervalTrigger.cs:51): on a server restarted every day, a day of
+// it never passes (dogear-series-task-interval).
+Check("daily tasks: at a time of day, so a restart every day doesn't put them off for good, and not at one a restart is likely set to",
+    new[] { new NewInSeriesTask(news).GetDefaultTriggers(), new AudiobookScanTask(index, null!, null!, null!).GetDefaultTriggers() }
+        .All(t => t.Single() is { Type: TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks: { } at } && TimeSpan.FromTicks(at) is { Hours: >= 17 and < 22, Minutes: not 0 and not 30 }));
 var newsAgain = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: kept across restarts", newsAgain.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }) && await newsAgain.CheckAsync(default) == 0);
 Release(newsAgain);

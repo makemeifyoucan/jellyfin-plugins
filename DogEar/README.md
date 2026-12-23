@@ -101,9 +101,11 @@ Nothing in Jellyfin itself is changed. The server adds the player script to the 
 
 ## Install
 
-**From the plugin repository (recommended).** In Jellyfin, open Dashboard › Plugins › Repositories. Add a repository
-with any name and the URL `https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`.
-Then open the Catalog, install **DogEar** and restart Jellyfin. Later versions show up there as updates.
+**From the plugin repository (recommended).** In Jellyfin, open Dashboard › Plugins › Manage Repositories. Add a
+repository with any name and the URL
+`https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`. Then install **DogEar** on the
+Plugins page (under *Available*) and restart Jellyfin. It doesn't update by itself: install a newer version from
+DogEar's own page there, under *Revision History*, then restart Jellyfin.
 
 **By hand.** Download `dogear_<version>.zip` from the repository's Releases page. Unzip it into a new folder called
 `DogEar_<version>` in Jellyfin's `plugins` folder, and restart Jellyfin. The `plugins` folder is in Jellyfin's
@@ -247,10 +249,10 @@ From the repository root, `./build.sh --plugin DogEar` builds and tests DogEar a
 
 Build the plugin in Release first. The .NET tests take the same `-p:JellyfinRefDir=...` switch, or use NuGet without
 it.
-- `tests/Harness`: parsing, resume maths, chapter files and matching. It also runs live HTTP tests of the page injection and of the scripts and styles as DogEar sends them, with the scripts' size budgets. It runs the repository's `tools/strip.js` on the scripts, so it needs Node. Run it from its own folder: `cd tests/Harness && dotnet run -c Release`.
+- `tests/Harness`: parsing, resume maths, chapter files and matching. It also runs live HTTP tests of the page injection and of the scripts and styles as DogEar sends them, with the scripts' size budgets. Run it from its own folder: `cd tests/Harness && dotnet run -c Release`.
 - `tests/Integration`: the book index, resume and auto-resume, credits, next book, smart rewind, the health report, the series listing and metadata fallbacks, against Jellyfin's entities. It also runs real ffmpeg combines and conversions to each format, including books in mixed formats, putting everything back when one fails, and a missing encoder. Run `cd tests/Integration && dotnet run -c Release`.
 - `tests/js`: the scripts in a simulated jellyfin-web page. Run `npm ci` at the repository root, then `node tests/js/<suite>.test.js`. `player.test.js` tests the player (`player.js`), `audiobooks.test.js` the page script (`audiobooks.js`) on it, and `page.test.js` the settings page. The repository's `tools/checks.js` counts the three suites' checks and ends their runs, and its `tools/fake-jellyfin.js` fakes the browser's media elements and jellyfin-web's playbackManager for the first two; a test in which a song or a video plays puts Jellyfin's own players beside DogEar's (`own-players.js`), its audio player with its 0.6 s fade-out.
-- `tools/live-player.js`: the player in a real Jellyfin, through the scripts the server injects. Run it at the repository root, inside the build lock that `tools/live-server.sh` needs: `flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c 'trap "./tools/live-server.sh stop" EXIT; JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh && ./tools/live-media.py --sets books,music && node DogEar/tools/live-player.js'`. `live-media.py` makes the books it plays, and the songs of its last step. It checks:
+- `tools/live-player.js`: the player in a real Jellyfin, through the scripts the server injects. Run it at the repository root, inside the build lock that `tools/live-server.sh` needs: `flock -o "$(tools/lock-path.sh)" bash -c 'trap "./tools/live-server.sh stop" EXIT; JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh && ./tools/live-media.py --sets books,music && node DogEar/tools/live-player.js'`. `live-media.py` makes the books it plays, and the songs of its last step. It checks:
   - direct play across files, speed, smart rewind, the sleep fade, voice boost, stop, a transcode, and Jellyfin Desktop's device profile
   - the book's end, and a leftover player after a video (`jellyfin-web #8900`, on a page whose first play was the book): let go before the next play, and at the stop jellyfin-web makes for a video in a stand-in for the Android app's own player
   - a book queued after a book: at the end of its last file, at its skipped end credits, and through a start of DogEar's in the book's other file
