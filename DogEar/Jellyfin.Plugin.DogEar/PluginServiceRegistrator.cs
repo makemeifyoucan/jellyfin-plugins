@@ -44,6 +44,10 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<DeviceTurns>();
         serviceCollection.AddTransient<IStartupFilter, DeviceTurnsFilter>();
         serviceCollection.AddScoped<IEventConsumer<PlaybackStartEventArgs>, StartTurnConsumer>();
+        serviceCollection.AddSingleton<LateStopRepair>();
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackStartEventArgs>>(sp => sp.GetRequiredService<LateStopRepair>());
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackProgressEventArgs>>(sp => sp.GetRequiredService<LateStopRepair>());
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackStopEventArgs>>(sp => sp.GetRequiredService<LateStopRepair>());
         serviceCollection.AddHostedService<PlaybackMonitor>();
         serviceCollection.AddSingleton<LibraryIntegration>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<LibraryIntegration>());
