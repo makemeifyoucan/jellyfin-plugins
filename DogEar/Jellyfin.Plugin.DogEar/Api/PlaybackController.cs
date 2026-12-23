@@ -33,7 +33,7 @@ public sealed class PlaybackController : DogEarControllerBase
     /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart.
     /// </summary>
     [HttpPost("Books/{id}/Play")]
-    public async Task<ActionResult<PlayPlanDto>> Play(
+    public async Task<ActionResult<PlayPlanDto>> PlayAsync(
         [FromRoute] Guid id,
         [FromQuery] int? chapterIndex,
         [FromQuery] long? bookPositionTicks,
@@ -42,8 +42,7 @@ public sealed class PlaybackController : DogEarControllerBase
         [FromQuery] bool deliver = true,
         CancellationToken ct = default)
     {
-        var (user, book, error) = Resolve(id);
-        if (error is not null)
+        if (!TryResolve(id, out var user, out var book, out var error))
         {
             return error;
         }
@@ -52,10 +51,10 @@ public sealed class PlaybackController : DogEarControllerBase
         // Any other play of the book drops one still waiting.
         if (!fromStart)
         {
-            Books.CancelStartOver(book!, user!);
+            Books.CancelStartOver(book, user);
         }
 
-        var plan = Books.BuildPlan(book!, user!, chapterIndex, bookPositionTicks, fromStart);
+        var plan = Books.BuildPlan(book, user, chapterIndex, bookPositionTicks, fromStart);
         if (plan.Error is not null)
         {
             return Ok(plan); // nothing to start: the page says why
@@ -66,17 +65,17 @@ public sealed class PlaybackController : DogEarControllerBase
             // The page starts playback itself, in DogEar's player: only the plan is needed.
             if (fromStart)
             {
-                Books.AwaitStartOver(book!, user!, DeviceId);
+                Books.AwaitStartOver(book, user, DeviceId);
             }
 
-            Books.RecordIntent(user!.Id, plan);
+            Books.RecordIntent(user.Id, plan);
             return Ok(plan);
         }
 
         // Default: the device that made this request. Optionally another of the user's sessions ("play on").
         var session = string.IsNullOrEmpty(sessionId)
-            ? Books.FindSession(user!.Id, DeviceId)
-            : Books.FindSessionById(user!.Id, sessionId);
+            ? Books.FindSession(user.Id, DeviceId)
+            : Books.FindSessionById(user.Id, sessionId);
 
         try
         {
@@ -88,14 +87,14 @@ public sealed class PlaybackController : DogEarControllerBase
 
             if (fromStart)
             {
-                Books.AwaitStartOver(book!, user, session.DeviceId); // before the send: the start can come back first
+                Books.AwaitStartOver(book, user, session.DeviceId); // before the send: the start can come back first
             }
 
             await Books.SendPlanAsync(session, user.Id, plan, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "DogEar: could not start '{Title}' on {Device}", book!.Title, LogText.Clean(session!.DeviceName, 100));
+            _logger.LogWarning(ex, "DogEar: could not start '{Title}' on {Device}", book.Title, LogText.Clean(session?.DeviceName, 100));
             plan.Error = "the server log says why."; // any user sees it: not the exception's own words
         }
         finally
@@ -104,7 +103,7 @@ public sealed class PlaybackController : DogEarControllerBase
             // own Resume, another device) doesn't clear the listener's place.
             if (!plan.Sent)
             {
-                Books.CancelStartOver(book!, user!);
+                Books.CancelStartOver(book, user);
             }
         }
 
@@ -113,7 +112,7 @@ public sealed class PlaybackController : DogEarControllerBase
 
     /// <summary>Seek / stop / pause etc. on the calling device's player.</summary>
     [HttpPost("Control")]
-    public async Task<ActionResult> Control([FromBody] ControlRequest request, CancellationToken ct)
+    public async Task<ActionResult> ControlAsync([FromBody] ControlRequest request, CancellationToken ct)
     {
         var user = CurrentUser();
         if (user is null)

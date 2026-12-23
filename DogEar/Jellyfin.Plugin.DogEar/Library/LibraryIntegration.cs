@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Plugins;
@@ -169,36 +170,7 @@ public sealed class LibraryIntegration : IHostedService
             {
                 try
                 {
-                    var userConfig = _users.GetUserDto(user).Configuration;
-                    var excludes = (userConfig.LatestItemsExcludes ?? Array.Empty<Guid>()).ToHashSet();
-                    var added = record.TryGetValue(user.Id, out var known) ? new HashSet<Guid>(known) : new HashSet<Guid>();
-                    var before = excludes.Count;
-                    var changed = false;
-
-                    // Take out only what the plugin added and no longer wants; a library the user excluded themselves
-                    // was never the plugin's to add, so it is never recorded and never removed.
-                    foreach (var id in added.Where(id => !wanted.Contains(id)).ToList())
-                    {
-                        changed |= excludes.Remove(id);
-                        added.Remove(id);
-                    }
-
-                    foreach (var id in wanted)
-                    {
-                        if (excludes.Add(id))
-                        {
-                            added.Add(id);
-                            changed = true;
-                        }
-                    }
-
-                    if (changed)
-                    {
-                        userConfig.LatestItemsExcludes = excludes.ToArray();
-                        await _users.UpdateConfigurationAsync(user.Id, userConfig).ConfigureAwait(false);
-                        _logger.LogInformation("DogEar: updated Recently Added exclusions for {User} ({Before} -> {After})", user.Username, before, excludes.Count);
-                    }
-
+                    var added = await ApplyToAsync(user, record.TryGetValue(user.Id, out var known) ? known : new HashSet<Guid>(), wanted).ConfigureAwait(false);
                     if (added.Count > 0)
                     {
                         next[user.Id] = added;
@@ -235,6 +207,43 @@ public sealed class LibraryIntegration : IHostedService
         {
             _gate.Release();
         }
+    }
+
+    // Brings one user's exclusions in line with the libraries wanted, and returns what of them the plugin added, from
+    // what it had added before (known).
+    private async Task<HashSet<Guid>> ApplyToAsync(User user, HashSet<Guid> known, HashSet<Guid> wanted)
+    {
+        var userConfig = _users.GetUserDto(user).Configuration;
+        var excludes = (userConfig.LatestItemsExcludes ?? Array.Empty<Guid>()).ToHashSet();
+        var added = new HashSet<Guid>(known);
+        var before = excludes.Count;
+        var changed = false;
+
+        // Take out only what the plugin added and no longer wants; a library the user excluded themselves was never the
+        // plugin's to add, so it is never recorded and never removed.
+        foreach (var id in added.Where(id => !wanted.Contains(id)).ToList())
+        {
+            changed |= excludes.Remove(id);
+            added.Remove(id);
+        }
+
+        foreach (var id in wanted)
+        {
+            if (excludes.Add(id))
+            {
+                added.Add(id);
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            userConfig.LatestItemsExcludes = excludes.ToArray();
+            await _users.UpdateConfigurationAsync(user.Id, userConfig).ConfigureAwait(false);
+            _logger.LogInformation("DogEar: updated Recently Added exclusions for {User} ({Before} -> {After})", user.Username, before, excludes.Count);
+        }
+
+        return added;
     }
 
     // Whether the saved record holds the same additions as the new one (which has no users with none).

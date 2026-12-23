@@ -224,9 +224,15 @@ function followTrigger(Events) {
 }
 // Another script's wrapper on Events.trigger. keepMarks: given the marks of the function it wraps, as Web Client Fixes'
 // wrappers are (fixes.js keepMarks: its own enumerable properties holding a plain value).
+// Its seen, when set, is called with each event first.
 function wrapTrigger(Events, keepMarks) {
     const inner = Events.trigger;
-    const wrapper = function () { return inner.apply(this, arguments); };
+    const wrapper = function () {
+        if (wrapper.seen) {
+            wrapper.seen.apply(this, arguments);
+        }
+        return inner.apply(this, arguments);
+    };
     if (keepMarks) {
         Object.keys(inner).forEach(key => {
             const d = Object.getOwnPropertyDescriptor(inner, key);
@@ -236,9 +242,10 @@ function wrapTrigger(Events, keepMarks) {
         });
     }
     Events.trigger = wrapper;
+    return wrapper;
 }
-// jellyfin-web's start, as far as its plugins go (index.ts init and loadPlugins, pluginManager.loadPlugin): player.js is
-// on the page first; window.Events is set as jellyfin-web's script runs (its load event comes after); then, a few
+// jellyfin-web's start, as far as its plugins go (index.jsx init and loadPlugins, pluginManager.loadPlugin): player.js
+// is on the page first; window.Events is set as jellyfin-web's script runs (its load event comes after); then, a few
 // requests later, every name on the plugin list is loaded at once, each from window, made with jellyfin-web's parts and
 // registered ('registered' triggered on pluginManager). OtherPlugin stands for the rest (the Android app's are on window
 // too). o: config (the server's answer to a request, see answerRequests: config.json without the player by default),
@@ -254,17 +261,17 @@ async function startLikeJellyfin(list, o = {}) {
     answerRequests(w, o.config || (() => ({ status: 200, body: '{"plugins":["OtherPlugin"]}' })), asked);
     w.OtherPlugin = () => Promise.resolve(function OtherPlugin() { this.id = 'other'; this.type = 'general'; });
     let Events = o.eventsFirst ? eventsOf(w) : null;
-    let chain = Events && followTrigger(Events);
+    let chain = Events && followTrigger(Events), beneath = null;
     w.eval(SRC);
     await turns(3);
     if (o.eventsLate) {
         await new Promise(r => setTimeout(r, o.eventsLate)); // jellyfin-web's script added this long after (the Android app)
     }
     if (!Events) {
-        Events = eventsOf(w); // as jellyfin-web's script runs (index.ts init)
+        Events = eventsOf(w); // as jellyfin-web's script runs (index.jsx init)
         chain = followTrigger(Events);
         if (o.wrapFirst) {
-            wrapTrigger(Events, false);
+            beneath = wrapTrigger(Events, false);
         }
         const script = w.document.createElement('script');
         w.document.head.appendChild(script);
@@ -301,7 +308,7 @@ async function startLikeJellyfin(list, o = {}) {
     };
     await Promise.all(list.map(spec => pluginManager.loadPlugin(spec)));
     await turns(10);
-    return { w, hub, rec, Events, chain, pluginManager, loads, afterRegistered, afterAsked, asked, errors, close: () => w.close() };
+    return { w, hub, rec, Events, chain, pluginManager, loads, afterRegistered, afterAsked, asked, errors, beneath, close: () => w.close() };
 }
 const reportsOf = (t, kind, itemId) => t.pm.reports.filter(r => r.kind === kind && (!itemId || r.ItemId === itemId));
 const lastProgress = t => last(reportsOf(t, 'progress'));
@@ -410,6 +417,28 @@ run(async () => {
         await turns(2);
         const held = escaped === null && after === 1 && t.errors.length === 1 && /a playbackstop listener failing/.test(t.errors[0]);
         return { held, escaped: String(escaped), errors: t.errors.splice(0) };
+    }
+    {
+        // Another plugin's wrapper on Events.trigger beneath DogEar's: it sees this player's 'playbackstop' too, once, as
+        // it sees every event; and its own failure neither escapes into jellyfin-web nor keeps the listeners changed.
+        const t = await startLikeJellyfin(['OtherPlugin'], { wrapFirst: true });
+        const player = t.hub.player, heard = [];
+        t.Events.on(player, 'playbackstop', () => heard.push('listener'));
+        t.beneath.seen = (obj, type, args) => { if (type === 'playbackstop') { heard.push('beneath ' + (obj === player) + ' ' + args[0].n); } };
+        t.Events.trigger(player, 'playbackstop', [{ n: 7 }]);
+        check('another plugin\'s wrapper beneath the stop guard sees the player\'s stop, once', heard.join() === 'beneath true 7,listener', heard.join());
+        const list = player._callbacks.playbackstop, was = list.slice();
+        t.beneath.seen = (obj, type) => { if (type === 'playbackstop') { throw new Error('a wrapper beneath failing'); } };
+        let escaped = null;
+        try {
+            t.Events.trigger(player, 'playbackstop', [{}]);
+        } catch (e) {
+            escaped = e;
+        }
+        await turns(2);
+        check('... failing itself: nothing escapes, the failure on the console, the listeners as they were', escaped === null
+            && t.errors.splice(0).join().includes('a wrapper beneath failing') && player._callbacks.playbackstop === list && list.every((fn, i) => fn === was[i]) && list.length === was.length, String(escaped));
+        t.close();
     }
     // The watch on from the moment player.js runs (window.Events there), then another plugin's wrapper on top of it
     // before jellyfin-web asks for the player (Web Client Fixes', which keeps the marks of the function it wraps, or
@@ -6620,6 +6649,25 @@ run(async () => {
         new t.Player(t.deps); // eslint-disable-line no-new
         check('playbackstop guard: Events.trigger wrapped once', events.trigger === trigger);
         done(t, 'playbackstop guard elsewhere');
+    }
+    {
+        // Listeners that come and go as the event goes round (utils/events.ts 12.4 lines 41-48): each registered as it
+        // began is called once, with the player as this; one taken off by itself or by another is off for good, one put on is called from the next.
+        const t = await setup({ items: {} });
+        const events = t.deps.events, player = t.player, calls = [];
+        const once = function (e, info) { calls.push(['once', this === player, e.type, info.n].join()); events.off(player, 'playbackstop', once); };
+        const late = () => calls.push('late');
+        const last = () => calls.push('last');
+        const puts = () => { calls.push('puts'); events.on(player, 'playbackstop', late); events.off(player, 'playbackstop', puts); events.off(player, 'playbackstop', last); };
+        [once, puts, nowPlayingThrows, last].forEach(fn => events.on(player, 'playbackstop', fn));
+        events.trigger(player, 'playbackstop', [{ n: 1 }]);
+        const first = calls.splice(0).join(' ');
+        events.trigger(player, 'playbackstop', [{ n: 2 }]);
+        await turns();
+        check('playbackstop guard: listeners put on and taken off as the event goes round, as with Jellyfin\'s own', first === 'once,true,playbackstop,1 puts last'
+            && calls.join(' ') === 'late', { first, second: calls.join(' ') });
+        t.errors.length = 0;
+        done(t, 'playbackstop guard, listeners that come and go');
     }
     {
         const A = book('a1', 30);

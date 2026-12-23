@@ -223,7 +223,7 @@ public sealed class RenameTracker : IHostedService
             // Bookmarks that can't be placed by their file go along with most of the others rather than being lost: into
             // the file their old file number now is (a one-file book's file 0 needn't be the folder's first file), else
             // that number.
-            var main = targets.Values.MaxBy(t => t.Bookmarks.Count)!;
+            var main = targets.Values.MaxBy(t => t.Bookmarks.Count)!; // ! : there is one (above)
             foreach (var bm in unmatched)
             {
                 bm.FileIndex = main.NewIndex.TryGetValue(bm.FileIndex, out var mapped) ? mapped : Math.Clamp(bm.FileIndex, 0, main.Book.Files.Count - 1);

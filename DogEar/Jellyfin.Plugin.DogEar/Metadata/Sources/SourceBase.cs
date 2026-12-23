@@ -39,7 +39,7 @@ public abstract class SourceBase : IBookMetadataSource
     /// <remarks>
     /// Jellyfin's own, so requests connect as Jellyfin's network settings say: IPv4 alone while IPv6 is off, its
     /// default, and with it on IPv4 too once IPv6 hasn't answered in 200 ms (its handler's ConnectCallback:
-    /// jellyfin-server Jellyfin.Server/Startup.cs:88-108, src/Jellyfin.Networking/HappyEyeballs/
+    /// jellyfin-server 12.4 Jellyfin.Server/Startup.cs:88-108, src/Jellyfin.Networking/HappyEyeballs/
     /// HttpClientExtension.cs:53-75). A client of the plugin's own would wait on a broken IPv6 route until the timeout.
     /// Made for each request, so the timeout and cap set on it are its own (`IHttpClientFactory` makes a new one each
     /// time; Jellyfin sets its own on one the same way: `src/Jellyfin.LiveTv/Listings/XmlTvListingsProvider.cs:104-105`).

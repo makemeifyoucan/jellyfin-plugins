@@ -302,7 +302,7 @@ public sealed class JsonFile : IDisposable
                     ? KeepUnread(Answer.MissingOnce)
                     : Outcome.Fresh;
             case StoredAnswer.Corrupt:
-                return Broken(error!, again);
+                return Broken(error!, again); // ! : Corrupt gives its error
             default:
                 Unreadable(error, "it can't be read just now");
                 return KeepUnread(Answer.Unavailable);

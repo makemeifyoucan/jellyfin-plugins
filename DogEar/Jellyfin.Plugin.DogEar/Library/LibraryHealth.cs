@@ -50,61 +50,80 @@ public sealed partial class LibraryHealth
 
         foreach (var b in books)
         {
-            var rep = b.Representative;
-            if (!rep.HasProviderId(ProviderKeys.Match) && !rep.HasProviderId(ProviderKeys.Audible))
-            {
-                Add(b, "nomatch", "No online metadata match");
-            }
-
-            if (b.CoverItem is null)
-            {
-                Add(b, "nocover", "No cover");
-            }
-
-            if (b.FolderPath is null)
-            {
-                Add(b, "layout", b.Author is null ? "Loose file in the library folder; move it to Author/Book/" : "Loose file in the author folder; move it to its own book folder");
-            }
-            else if (b.Series is not null && b.SeriesIndex is null)
-            {
-                Add(b, "layout", "In a series folder but the folder name has no book number (e.g. \"01 - Title\")");
-            }
-
-            var unprobed = b.Files.Count(f => (f.RunTimeTicks ?? 0) <= 0);
-            if (unprobed > 0)
-            {
-                Add(b, "unprobed", unprobed == 1 && b.Files.Count == 1 ? "Jellyfin hasn't read the file's length yet" : $"{unprobed} of {b.Files.Count} files have no length yet");
-            }
-
-            if (b.Files.Count > 1 && Gaps(b) is { Length: > 0 } gaps)
-            {
-                Add(b, "gap", "Missing part numbers: " + gaps);
-            }
-
-            if (b.Files.Count == 1 && TimeSpan.FromTicks(b.DurationTicks) > LongBook && ChapterCount(b) <= 1)
-            {
-                Add(b, "nochapters", $"One {TimeSpan.FromTicks(b.DurationTicks).TotalHours:0.#} h file without chapters");
-            }
+            CheckBook(b, Add);
         }
 
+        CheckFoldersInside(books, Add);
+        CheckDuplicates(books, Add);
+        return issues
+            .OrderBy(i => Array.IndexOf(Order, i.Kind))
+            .ThenBy(i => i.Author, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(i => i.Title, NaturalStringComparer.Instance)
+            .ToList();
+    }
+
+    private void CheckBook(Book b, Action<Book, string, string> add)
+    {
+        var rep = b.Representative;
+        if (!rep.HasProviderId(ProviderKeys.Match) && !rep.HasProviderId(ProviderKeys.Audible))
+        {
+            add(b, "nomatch", "No online metadata match");
+        }
+
+        if (b.CoverItem is null)
+        {
+            add(b, "nocover", "No cover");
+        }
+
+        if (b.FolderPath is null)
+        {
+            add(b, "layout", b.Author is null ? "Loose file in the library folder; move it to Author/Book/" : "Loose file in the author folder; move it to its own book folder");
+        }
+        else if (b.Series is not null && b.SeriesIndex is null)
+        {
+            add(b, "layout", "In a series folder but the folder name has no book number (e.g. \"01 - Title\")");
+        }
+
+        var unprobed = b.Files.Count(f => (f.RunTimeTicks ?? 0) <= 0);
+        if (unprobed > 0)
+        {
+            add(b, "unprobed", unprobed == 1 && b.Files.Count == 1 ? "Jellyfin hasn't read the file's length yet" : $"{unprobed} of {b.Files.Count} files have no length yet");
+        }
+
+        if (b.Files.Count > 1 && Gaps(b) is { Length: > 0 } gaps)
+        {
+            add(b, "gap", "Missing part numbers: " + gaps);
+        }
+
+        if (b.Files.Count == 1 && TimeSpan.FromTicks(b.DurationTicks) > LongBook && ChapterCount(b) <= 1)
+        {
+            add(b, "nochapters", $"One {TimeSpan.FromTicks(b.DurationTicks).TotalHours:0.#} h file without chapters");
+        }
+    }
+
+    private static void CheckFoldersInside(IReadOnlyList<Book> books, Action<Book, string, string> add)
+    {
         // Audio files sitting next to other book folders: the outer folder became a book too. Sorted by path, a
         // folder's sub-folders come straight after it, so each only needs comparing with its neighbour.
         var folders = books.Where(b => b.FolderPath is not null)
-            .Select(b => (Book: b, Path: PathUtil.WithSeparator(b.FolderPath!)))
+            .Select(b => (Book: b, Path: PathUtil.WithSeparator(b.FolderPath!))) // ! : those without one are left out above
             .OrderBy(f => f.Path, StringComparer.Ordinal)
             .ToList();
         for (var i = 0; i + 1 < folders.Count; i++)
         {
             if (folders[i + 1].Path.StartsWith(folders[i].Path, StringComparison.Ordinal) && folders[i + 1].Path.Length > folders[i].Path.Length)
             {
-                Add(folders[i].Book, "layout", $"Has audio files next to another book's folder ({folders[i + 1].Book.Title})");
+                add(folders[i].Book, "layout", $"Has audio files next to another book's folder ({folders[i + 1].Book.Title})");
             }
         }
+    }
 
+    private static void CheckDuplicates(IReadOnlyList<Book> books, Action<Book, string, string> add)
+    {
         // Duplicates: the same Audible book, or the same author, title and number.
         var reported = new HashSet<Guid>();
         foreach (var g in books.Where(b => b.Representative.GetProviderId(ProviderKeys.Audible) is { Length: > 0 })
-                     .GroupBy(b => b.Representative.GetProviderId(ProviderKeys.Audible)!, StringComparer.OrdinalIgnoreCase)
+                     .GroupBy(b => b.Representative.GetProviderId(ProviderKeys.Audible)!, StringComparer.OrdinalIgnoreCase) // ! : those without one are left out above
                      .Concat(books.GroupBy(b => TextMatch.Normalise(b.Author) + "|" + TextMatch.Normalise(b.Title) + "|" + b.SeriesIndex, StringComparer.Ordinal))
                      .Where(g => g.Count() > 1))
         {
@@ -113,16 +132,10 @@ public sealed partial class LibraryHealth
                 var others = g.Where(o => o != b).Select(o => o.FolderPath ?? o.Files[0].Path).Distinct().ToList();
                 if (reported.Add(b.Id))
                 {
-                    Add(b, "duplicate", "Same book as " + string.Join(", ", others));
+                    add(b, "duplicate", "Same book as " + string.Join(", ", others));
                 }
             }
         }
-
-        return issues
-            .OrderBy(i => Array.IndexOf(Order, i.Kind))
-            .ThenBy(i => i.Author, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(i => i.Title, NaturalStringComparer.Instance)
-            .ToList();
     }
 
     // Part numbers per folder (disc folders restart their numbering); only when most files are numbered.

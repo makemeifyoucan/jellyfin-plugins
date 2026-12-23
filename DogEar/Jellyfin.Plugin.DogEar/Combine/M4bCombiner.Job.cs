@@ -31,7 +31,7 @@ public sealed partial class M4bCombiner
             return;
         }
 
-        var folder = book.FolderPath!;
+        var folder = book.FolderPath!; // ! : CannotConvert refuses a book without its own folder
         var work = Path.Combine(Path.GetTempPath(), "abp-combine-" + book.Id.ToString("N"));
         var outputs = new List<Output>();
         var noted = false; // this job's record is written: the job deletes it when it ends
@@ -234,9 +234,10 @@ public sealed partial class M4bCombiner
         var outputs = new List<Output>();
         if (oneFile)
         {
+            var folder = book.FolderPath!; // ! : CannotConvert refuses a book without its own folder
             var name = FfTools.SafeFileName(book.Title);
-            var final = FreeName(book.FolderPath!, name, "combined", format.Extension, claimed);
-            outputs.Add(NewOutput(Enumerable.Range(0, probes.Count).ToList(), final, Path.Combine(book.FolderPath!, name + PartialExtension), Tags(book, format, null)));
+            var final = FreeName(folder, name, "combined", format.Extension, claimed);
+            outputs.Add(NewOutput(Enumerable.Range(0, probes.Count).ToList(), final, Path.Combine(folder, name + PartialExtension), Tags(book, format, null)));
             return outputs;
         }
 
@@ -248,7 +249,7 @@ public sealed partial class M4bCombiner
             }
 
             var source = book.Files[i].Path;
-            var dir = Path.GetDirectoryName(source)!;
+            var dir = Path.GetDirectoryName(source)!; // ! : a file's path always has a folder
             var stem = WithoutFormatName(Path.GetFileNameWithoutExtension(source));
             var final = FreeName(dir, stem, format.Name, format.Extension, claimed);
             var own = chapters.Where(c => c.FileIndex == i).ToList();
@@ -462,7 +463,7 @@ public sealed partial class M4bCombiner
         foreach (var f in files)
         {
             var dest = OriginalsTarget(folder, f);
-            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!); // ! : a file's path always has a folder
             File.Move(f, dest, false);
             moved.Add((f, dest));
             if (Path.GetDirectoryName(f) is { } d && d != folder)
@@ -544,7 +545,7 @@ public sealed partial class M4bCombiner
             var (from, to) = moved[i];
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(from)!);
+                Directory.CreateDirectory(Path.GetDirectoryName(from)!); // ! : a file's path always has a folder
                 File.Move(to, from, false);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

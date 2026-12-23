@@ -54,7 +54,7 @@ public sealed class NewInSeries : IDisposable
     /// <summary>Tries a last save, and stops reading the file again.</summary>
     public void Dispose() => _save.Dispose();
 
-    public static string KeyOf(string series, string? author) => series.Trim().ToLowerInvariant() + "\n" + (author ?? string.Empty).Trim().ToLowerInvariant();
+    public static string KeyOf(string? series, string? author) => (series ?? string.Empty).Trim().ToLowerInvariant() + "\n" + (author ?? string.Empty).Trim().ToLowerInvariant();
 
     /// <summary>Looks for new books in every series someone has started. Returns how many it found.</summary>
     public async Task<int> CheckAsync(CancellationToken ct)
@@ -65,7 +65,7 @@ public sealed class NewInSeries : IDisposable
         }
 
         // A series counts once anyone who can see it has started it: per user, only the series not counted yet are looked at.
-        var bySeries = _books.Index.GetBooks().Where(b => !string.IsNullOrWhiteSpace(b.Series)).ToLookup(b => KeyOf(b.Series!, b.Author));
+        var bySeries = _books.Index.GetBooks().Where(b => !string.IsNullOrWhiteSpace(b.Series)).ToLookup(b => KeyOf(b.Series, b.Author));
         var started = new Dictionary<string, (string Series, string? Author)>(StringComparer.Ordinal);
         foreach (var user in _users.GetUsers())
         {
@@ -83,7 +83,7 @@ public sealed class NewInSeries : IDisposable
             {
                 if (series.FirstOrDefault(b => HasListened(b, user) && _books.CanList(b, user, libraries)) is { } book)
                 {
-                    started[series.Key] = (book.Series!, book.Author);
+                    started[series.Key] = (book.Series!, book.Author); // ! : the lookup holds only books with a series
                 }
             }
         }
@@ -202,7 +202,7 @@ public sealed class NewInSeries : IDisposable
                 .Select(b => (Book: b, Resume: _books.GetResume(b, user)))
                 .ToList())
             .Where(x => !string.IsNullOrWhiteSpace(x.Book.Series))
-            .ToLookup(x => KeyOf(x.Book.Series!, x.Book.Author));
+            .ToLookup(x => KeyOf(x.Book.Series, x.Book.Author));
         var list = new List<NewBookDto>();
         foreach (var (key, watch, fresh) in watched)
         {
