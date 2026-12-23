@@ -21,8 +21,7 @@
 //     player does itself; a seek that changes the stream; a play that fails; an item the player does not take; a next item the player does not
 //     take; the public methods with no current player; the waits of a play; a player attached later; a player that
 //     pm.attach replaced; a player that pm.attach replaced inside a handler
-//   The stand-ins (options.jellyfinPlayer, options.videoPlayer):
-//     Jellyfin's own player; the Android app's video player
+//   The stand-in for the Android app's video player (options.videoPlayer)
 //   A list of players (options.players):
 //     the order by priority; the player for an item; from one player to another and back; a queue across two players; a
 //     next item nobody takes; a next item the list does not model, and a Book next; a first item nobody takes; a play
@@ -164,7 +163,6 @@ function traced(pm, Events, log, tags) {
     record(pm.changes, c => `pm changes the stream at ${c.ticks}${Object.keys(c.params).length ? ' ' + JSON.stringify(c.params) : ''}`);
     record(pm.failedPlays, f => `a play fails inside playInternal: ${f.itemId}`);
     record(pm.videoPlays, id => `the video player plays ${id}`);
-    record(pm.jellyfinPlays, id => `Jellyfin's player plays ${id}`);
 }
 
 // A page: its window, its trace, and stand-ins made under a tag (add), each with its own 'playbackstart' and
@@ -185,9 +183,6 @@ function page() {
         return p;
     };
     const manage = pm => {
-        if (pm.jellyfinPlayer) {
-            tags.set(pm.jellyfinPlayer, "Jellyfin's");
-        }
         traced(pm, Events, log, tags);
         return () => {
             const lines = trace.splice(0);
@@ -830,66 +825,6 @@ async function aPlayerReplacedInAHandler() {
         'pm playbackstop: pin, b1, next nothing',
         'next destroy',
         'pm playerchange: none, was pin',
-        '(current: none; queue: empty at -1)'
-    ]);
-}
-
-// ---- Jellyfin's own player (options.jellyfinPlayer)
-
-// It takes what the attached player does not. tools/tests/fake-jellyfin-differences.test.js has it in detail.
-async function jellyfinsOwnPlayer() {
-    const t = setup({ jellyfinPlayer: true });
-    const song = (id, more) => book(id, Object.assign({ notMine: true }, more));
-    await t.pm.play({ items: [song('s1'), book('b1')] });
-    await turns();
-    pinned("Jellyfin's player: an item the attached player does not take", t.since(), [
-        'pin getDeviceProfile s1',
-        "Jellyfin's player plays s1",
-        "pm playerchange: Jellyfin's, was none",
-        "pm playbackstart: Jellyfin's, nothing",
-        "(current: Jellyfin's; queue: s1,b1 at 0)"
-    ]);
-    t.pm.jellyfinEnded();
-    await turns();
-    pinned("Jellyfin's player: its item ends, the next goes to the attached player", t.since(), [
-        "pm playbackstop: Jellyfin's, nothing, next b1",
-        "pm playbackstop: Jellyfin's, nothing, next b1@1",
-        'pin getDeviceProfile b1',
-        "pm playbackstop: Jellyfin's, nothing, next b1",
-        'pin play b1 DirectPlay from 0',
-        "pm playerchange: pin, was Jellyfin's",
-        'report start: b1 at 0',
-        'pin playbackstart: b1',
-        'pm playbackstart: pin, b1',
-        '(current: pin; queue: s1,b1 at 1)'
-    ]);
-    await t.pm.play({ items: [song('s2')] });
-    await turns();
-    pinned("Jellyfin's player: a play over the attached player's item", t.since(), [
-        'pin stop(true)',
-        'pin destroy',
-        'pin getDeviceProfile s2',
-        'report stopped: b1 at 0, changing',
-        'pm playbackstop: pin, b1, next s2',
-        "Jellyfin's player plays s2",
-        "pm playerchange: Jellyfin's, was pin",
-        "pm playbackstart: Jellyfin's, nothing",
-        "(current: Jellyfin's; queue: s2 at 0)"
-    ]);
-    await t.pm.stop();
-    await turns();
-    pinned("Jellyfin's player: stop()", t.since(), [
-        "pm playbackstop: Jellyfin's, nothing, next nothing",
-        "pm playerchange: none, was Jellyfin's",
-        '(current: none; queue: empty at -1)'
-    ]);
-    await t.pm.play({ items: [song('s3', { refused: true })] });
-    await turns();
-    pinned("Jellyfin's player: an item the server refuses", t.since(), [
-        'pin getDeviceProfile s3',
-        'pm playbackcancelled',
-        'message ErrorDefault',
-        'a play fails inside playInternal: s3',
         '(current: none; queue: empty at -1)'
     ]);
 }
@@ -1922,55 +1857,39 @@ async function whatIsRefused() {
     const t = page();
     const a = t.add('a', { name: 'a', id: 'a' });
     const remote = { name: 'Chromecast', isLocalPlayer: false };
-    const queueing = t.add('q', { name: 'ExoPlayer', id: 'q', getPlaylist: () => [] });
     const made = (second, options) => thrown(() => makePlaybackManager(t.window, second, options));
     pinned('a list: what the manager refuses as it is made', [
         made(a, { players: [] }),
         made(undefined, { players: [] }),
         made(null, { players: { a } }),
-        made(null, { players: [], jellyfinPlayer: true }),
         made(null, { players: [], videoPlayer: { name: 'ExoPlayer' } }),
-        made(null, { players: [], remotePlayers: [remote] }),
-        made(null, { players: [a, remote] }),
-        made(null, { players: [queueing] })
+        made(null, { players: [a, a] })
     ], [
         'with options.players the second argument must be null',
         'with options.players the second argument must be null',
         'options.players must be an array',
-        'options.jellyfinPlayer cannot be used with options.players',
         'options.videoPlayer cannot be used with options.players',
-        'options.remotePlayers cannot be used with options.players',
-        "not modelled: another device's player (Chromecast)",
-        'not modelled: a player that manages its own queue (ExoPlayer)'
+        'not modelled: a player listed twice (a)'
     ]);
     check('a list: a list that is refused leaves its players as they were',
         a.isLocalPlayer === undefined && a.currentState === undefined && a._callbacks.error === undefined, [a.isLocalPlayer, Object.keys(a._callbacks)]);
     const pm = makePlaybackManager(t.window, null, { players: [a], errorDelay: 0 });
     const since = t.manage(pm);
-    pinned('a list: the players it refuses later', [
-        thrown(() => pm.attach(remote)),
-        thrown(() => pm.attach(queueing)),
+    const later = [
         thrown(() => pm.setActivePlayer(remote, { id: 'tv' })),
         thrown(() => pm.trySetActivePlayer(remote, { id: 'tv' })),
         thrown(() => pm.setActivePlayer('Chromecast', { id: 'tv' })),
-        `players: ${pm.getPlayers().map(p => p.name).join()}`
-    ].concat(since()), [
-        "not modelled: another device's player (Chromecast)",
-        'not modelled: a player that manages its own queue (ExoPlayer)',
-        "not modelled: another device's player (Chromecast)",
-        "not modelled: another device's player (Chromecast)",
-        'null player',
-        'players: a',
-        '(current: none; queue: empty at -1)'
-    ]);
-    pinned('a list: a player that is not in the list cannot be made current', [
         thrown(() => pm.setActivePlayer({ name: 'exo', isLocalPlayer: true, getPlaylist: () => [] })),
         thrown(() => pm.setActivePlayer({ name: 'stray', isLocalPlayer: true })),
-        thrown(() => pm.trySetActivePlayer({ name: 'stray' }, { id: 'stray' }))
-    ].concat(since()), [
-        'not modelled: a player that manages its own queue (exo)',
+        `players: ${pm.getPlayers().map(p => p.name).join()}`
+    ];
+    pinned('a list: a player that is not in the list cannot be made current', later.concat(since()), [
+        'not modelled: a player that is not in the list (Chromecast)',
+        'not modelled: a player that is not in the list (Chromecast)',
+        'null player',
+        'not modelled: a player that is not in the list (exo)',
         'not modelled: a player that is not in the list (stray)',
-        'not modelled: a player that is not in the list (stray)',
+        'players: a',
         '(current: none; queue: empty at -1)'
     ]);
     const byUrl = { Name: 'A radio', Url: 'http://radio/stream.mp3', MediaType: 'Audio' };
@@ -2025,7 +1944,7 @@ async function aPlayerNotInTheListGiven() {
         ['currentItem', 'currentMediaSource', 'playMethod', 'getPlaylist', 'isPlaying', 'isPlayingVideo', 'isPlayingAudio',
             'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates', 'getPlaybackRate', 'getVolume',
             'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks', 'currentTime', 'duration',
-            'getCurrentPlaylistIndex', 'getRepeatMode', 'nextTrack', 'previousTrack', 'stop', 'paused', 'pause', 'unpause',
+            'getCurrentPlaylistIndex', 'getRepeatMode', 'getQueueShuffleMode', 'beginPlayerUpdates', 'endPlayerUpdates', 'nextTrack', 'previousTrack', 'stop', 'paused', 'pause', 'unpause',
             'playPause', 'fastForward', 'rewind', 'audioTracks', 'subtitleTracks', 'getSubtitleStream', 'getAudioStreamIndex',
             'getSubtitleStreamIndex', 'getSecondarySubtitleStreamIndex', 'getMaxStreamingBitrate',
             'enableAutomaticBitrateDetection', 'playSessionId', 'playbackStartTime', 'getCurrentPlaylistItemId',
@@ -2054,11 +1973,11 @@ async function aPlayerNotInTheListGiven() {
         `pause(the listed player): ${thrown(() => t.pm.pause(t.by.audio))}`);
     await turns();
     pinned('a list: a player that is not in the list, given to a method, is refused', answers.concat(t.since()), [
-        '60 methods: not modelled: a player that is not in the list (stray)',
-        'the other methods: setActivePlayer,trySetActivePlayer,getPlayerInfo,hold,unhold,held,release,attach,jellyfinEnded,play,getCurrentPlayer,progress,getPlayers',
-        "nextTrack(another device's): not modelled: another device's player (Chromecast)",
-        "seek(ticks, another device's): not modelled: another device's player (Chromecast)",
-        'getPlaylist(one with its own queue): not modelled: a player that manages its own queue (exo)',
+        '63 methods: not modelled: a player that is not in the list (stray)',
+        'the other methods: setActivePlayer,trySetActivePlayer,getPlayerInfo,hold,unhold,held,release,attach,play,getCurrentPlayer,progress,getPlayers,setDefaultPlayerActive,removeActivePlayer,removeActiveTarget',
+        "nextTrack(another device's): not modelled: a player that is not in the list (Chromecast)",
+        "seek(ticks, another device's): not modelled: a player that is not in the list (Chromecast)",
+        'getPlaylist(one with its own queue): not modelled: a player that is not in the list (exo)',
         'pause(the listed player): nothing thrown',
         'report progress: b1 at 0, paused, on pause',
         '(current: audio; queue: b1,b2 at 0)'
@@ -2437,7 +2356,7 @@ async function theGatesNames() {
 const SECTIONS = [aPlay, tracksWithoutAList, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
     anItemThePlayerDoesNotTake, aNextItemThePlayerDoesNotTake, methodsWithNoCurrentPlayer, theWaitsOfAPlay, aPlayerAttachedLater,
     aReplacedPlayersEvents, aPlayerReplacedInAHandler,
-    jellyfinsOwnPlayer, theVideoPlayer,
+    theVideoPlayer,
     theOrderByPriority, thePlayerForAnItem, fromOnePlayerToAnother, aQueueAcrossTwoPlayers, aNextItemNobodyTakes, aNextItemNotModelled,
     aFirstItemNobodyTakes,
     aPlayRejectedOnItsWay, aListedPlayersErrors, aStopFromAPlayerNotCurrent, theProgressTick, aChangeToTheQueue, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData, theManagersOtherCalls,

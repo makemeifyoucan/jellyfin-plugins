@@ -47,7 +47,7 @@ const sortTracks = (a, b) => [a.IsExternal - b.IsExternal, b.IsForced - a.IsForc
 const deliveryMethod = stream => stream.DeliveryMethod || (stream.IsExternal ? 'External' : 'Embed');
 
 function addStreamMethods(pm, manager, options) {
-    const { cur, getCurrentTicks, changeStream, later, playerData, held, ofPlayer, failedChange, settings, Promise } = manager;
+    const { cur, manages, getCurrentTicks, changeStream, later, playerData, held, ofPlayer, failedChange, settings, Promise } = manager;
     const inNetwork = options.inNetwork !== false;
 
     // ---- the tracks (4166-4196, 877-922)
@@ -99,7 +99,17 @@ function addStreamMethods(pm, manager, options) {
 
     // ---- the subtitles (1485-1623)
     pm.getSubtitleStreamIndex = p => playerData(p || cur()).subtitleStreamIndex;
-    pm.getSecondarySubtitleStreamIndex = p => playerData(p || cur()).secondarySubtitleStreamIndex;
+    pm.getSecondarySubtitleStreamIndex = function (p) { // 1499-1515
+        p = p || cur();
+        try {
+            if (p && !manages(p)) {
+                return p.getSecondarySubtitleStreamIndex();
+            }
+        } catch (e) {
+            // 12.4 logs it and goes on: the player has none
+        }
+        return playerData(p).secondarySubtitleStreamIndex;
+    };
     pm.setSubtitleStreamIndex = function (index, p) { // 1526-1583
         p = p || cur();
         const old = currentSubtitle(p), next = pm.getSubtitleStream(p, index);
@@ -130,11 +140,18 @@ function addStreamMethods(pm, manager, options) {
     pm.setSecondarySubtitleStreamIndex = function (index, p) { // 1585-1618
         p = p || cur();
         if (!pm.playerHasSecondarySubtitleSupport(p)) {
-            return;
+            return undefined;
+        }
+        try {
+            if (!manages(p)) {
+                return p.setSecondarySubtitleStreamIndex(index);
+            }
+        } catch (e) {
+            // 12.4 logs it and goes on
         }
         const next = pm.getSubtitleStream(p, index);
         if ((!currentSubtitle(p, true) && !next) || (next && !pm.trackHasSecondarySubtitleSupport(next, p))) {
-            return;
+            return undefined;
         }
         try {
             p.setSecondarySubtitleStreamIndex(index);
@@ -142,6 +159,7 @@ function addStreamMethods(pm, manager, options) {
         } catch (e) {
             // 12.4 logs it and goes on
         }
+        return undefined;
     };
 
     // ---- the quality (1366-1454)
@@ -194,7 +212,7 @@ function addStreamMethods(pm, manager, options) {
 
     // ---- the rest of a player's data that its state reports
     pm.playSessionId = ofPlayer('playSessionId', 'playSessionId'); // 773-784
-    pm.playbackStartTime = (p = cur()) => held(playerData(p), 'playbackStartTimeTicks'); // 3819-3826
+    pm.playbackStartTime = (p = cur()) => (p && !p.isLocalPlayer ? p.playbackStartTime() : held(playerData(p), 'playbackStartTimeTicks')); // 3819-3826
 
     // detectBitrate (2606-2633), for playInternal: the connection's, saved, for a video or an audio item where the
     // quality is automatic; else the quality saved.

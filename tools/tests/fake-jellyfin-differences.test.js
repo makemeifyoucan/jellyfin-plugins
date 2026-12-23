@@ -1,23 +1,24 @@
 'use strict';
 // tools/fake-jellyfin.js where it once differed from jellyfin-web 12.4: each section pins one such place to 12.4's
 // behaviour, citing the lines of src/components/playback/playbackmanager.js (v12.4) it follows, with a small stand-in
-// for DogEar's player (DogEar's own suites test DogEar's player on the fake).
+// for DogEar's player (DogEar's own suites test DogEar's player on the fake), alone or in a list beside Jellyfin's own
+// audio player (tools/fake-jellyfin-players.js).
 // npm ci (once, at the repository root), then: node tools/tests/fake-jellyfin-differences.test.js
 // FAKE_JELLYFIN=<file>: another copy of the fake (the one before a fix, to see the fix's test fail on it).
 // A new section: a function of its own under a "// ---- " header, added to SECTIONS at the end and to this map.
 //
 // Map of the sections, in order:
-//   shared helpers (turns, thrown, book and song items, the stand-in for DogEar's player, setup)
+//   shared helpers (turns, thrown, book and song items, the stand-in for DogEar's player, setup, beside)
 //   The current player (Plugin TODOs all-fake-jellyfin-current-player):
 //     currentItem answers for the player given; onPlaybackChanging reads the current player's item first; a stop with
 //     nothing next removes only the current player; Jellyfin's player pauses; pause, unpause and playPause reach the
 //     player given; a refused play destroys the current player
 //   The media element and the server (all-fake-jellyfin-differences):
 //     an empty src loads nothing; a play that always fails ends in 'playbackerror'; an audio HLS transcode's address
-//   Found in review, most of them about the stand-in for Jellyfin's own player (options.jellyfinPlayer):
+//   Found in review, most of them about Jellyfin's own audio player beside it:
 //     paused once stopped, ended or destroyed; a destroyed one reports no end; a play with another device's player
 //     current; onPlaybackChanging reads the state first; currentMediaSource and playMethod; isPlaying; before its first
-//     play; destroyed when playback leaves it; a stop after destroy is reported; a play's 'unpause' a turn later;
+//     play; destroyed when playback leaves it; a stop after destroy is reported;
 //     destroyed by a stop with nothing next
 //   Skips and speeds (all-fake-jellyfin-speed-skips): fastForward, rewind, seekRelative and setPlaybackRate reach the
 //   player named
@@ -31,7 +32,8 @@ const virtualClock = require('../virtual-clock');
 const path = require('path');
 const { JSDOM } = require('jsdom');
 const { checks } = require('../checks');
-const { makePlaybackManager, eventsOf, installFakeMedia } = require(process.env.FAKE_JELLYFIN ? path.resolve(process.env.FAKE_JELLYFIN) : '../fake-jellyfin');
+const { makePlaybackManager, eventsOf, installFakeMedia, makeDeps } = require(process.env.FAKE_JELLYFIN ? path.resolve(process.env.FAKE_JELLYFIN) : '../fake-jellyfin');
+const { makeHtmlAudioPlayer } = require('../fake-jellyfin-players');
 
 // A passing check is progress for the clock (tools/checks.js says why).
 const { check, run } = checks({ onPass: () => virtualClock.progress() });
@@ -59,8 +61,8 @@ function remoteOf(t) {
 }
 const target = { id: 'sessB', deviceName: 'B', supportedCommands: [] };
 
-// DogEar's player, as far as playbackManager sees it: it plays books (AudioBook items) only, so a song goes to the
-// fake's Jellyfin player (options.jellyfinPlayer). Its stop reports 'stopped', as an HTML player's does.
+// DogEar's player, as far as playbackManager sees it: it plays books (AudioBook items) only. Its stop reports 'stopped',
+// as an HTML player's does.
 function standIn(window, Events) {
     const p = {
         name: 'Stand-in Audio Player', id: 'standinplayer', useServerPlaybackInfoForAudio: true, isLocalPlayer: true, isPaused: false, destroys: 0, stops: 0,
@@ -78,7 +80,7 @@ function standIn(window, Events) {
         currentSrc: () => (p.streamInfo ? p.streamInfo.url : null),
         currentTime: () => 0,
         duration: () => 3600,
-        getVolume: () => 1,
+        getVolume: () => 1, setVolume() {},
         isMuted: () => false,
         paused: () => p.isPaused,
         pause() { p.isPaused = true; },
@@ -87,14 +89,34 @@ function standIn(window, Events) {
     return p;
 }
 
-// A page with the fake's playbackManager, the stand-in attached and Jellyfin's own player beside it.
+// A page with the fake's playbackManager and the stand-in, its one player.
 function setup(options) {
     const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
     const window = dom.window;
     const Events = eventsOf(window);
     const player = standIn(window, Events);
-    const pm = makePlaybackManager(window, player, Object.assign({ errorDelay: 0, jellyfinPlayer: true }, options));
-    return { window, Events, player, pm, own: pm.jellyfinPlayer };
+    return { window, Events, player, pm: makePlaybackManager(window, player, Object.assign({ errorDelay: 0 }, options)) };
+}
+
+// A page with a list of players: the stand-in, which takes the books, and Jellyfin's own audio player (own), which takes
+// the songs, on a TV, where a stop is over at once (no fade). plays: the ids of the songs it was given; own.destroys: how
+// many times it was destroyed; ended(): its song plays to its end.
+function beside(options) {
+    const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
+    const window = dom.window;
+    const media = installFakeMedia(window);
+    media.defaultDuration = 180;
+    const Events = eventsOf(window);
+    const player = standIn(window, Events), plays = [];
+    const deps = makeDeps(window, null, { profile: { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }], TranscodingProfiles: [] } });
+    const own = makeHtmlAudioPlayer(window, deps, { tv: true });
+    const { play, destroy } = own;
+    own.play = info => { plays.push(info.item.Id); return play.call(own, info); };
+    own.destroys = 0;
+    own.destroy = () => { own.destroys++; return destroy.call(own); };
+    const pm = makePlaybackManager(window, null, Object.assign({ errorDelay: 0, players: [player, own] }, options));
+    deps.playbackManager = pm;
+    return { window, Events, player, own, plays, pm, ended: () => media.finish(window.document.querySelector('.mediaPlayerAudio')) };
 }
 
 // ---- currentItem answers for the player given
@@ -103,7 +125,7 @@ function setup(options) {
 // player data's streamInfo (getPlayerData, 2163-2179, returns the player itself; a player with no name throws there).
 async function currentItemOfThePlayerGiven() {
     const name = 'currentItem: ';
-    const t = setup();
+    const t = beside();
     check(name + 'with no player given, it throws', thrown(() => t.pm.currentItem()) === 'player cannot be null');
     await t.pm.play({ items: [book('b1')] });
     await turns();
@@ -111,11 +133,12 @@ async function currentItemOfThePlayerGiven() {
     check(name + "nothing, for Jellyfin's player, which holds nothing", t.pm.currentItem(t.own) === null);
     await t.pm.play({ items: [song('s1')] });
     await turns();
-    check(name + "the song, for Jellyfin's player playing it", (t.pm.currentItem(t.own) || {}).Id === 's1', t.pm.jellyfinPlays);
+    check(name + "the song, for Jellyfin's player playing it", (t.pm.currentItem(t.own) || {}).Id === 's1', t.plays);
     check(name + 'nothing, for the stand-in, stopped for the song', t.pm.currentItem(t.player) === null);
+    const one = setup(); // a player that is in no list
     const telling = { name: 'Telling', currentItem: () => ({ Id: 'told' }), streamInfo: { item: { Id: 'data' } } };
-    check(name + 'a player with its own currentItem is asked', (t.pm.currentItem(telling) || {}).Id === 'told');
-    check(name + 'a player with no name that cannot tell throws', thrown(() => t.pm.currentItem({ streamInfo: { item: { Id: 'data' } } })) === 'player name cannot be null');
+    check(name + 'a player with its own currentItem is asked', (one.pm.currentItem(telling) || {}).Id === 'told');
+    check(name + 'a player with no name that cannot tell throws', thrown(() => one.pm.currentItem({ streamInfo: { item: { Id: 'data' } } })) === 'player name cannot be null');
 }
 
 // ---- onPlaybackChanging reads the current player's item first, whichever player it is
@@ -126,7 +149,7 @@ async function currentItemOfThePlayerGiven() {
 // onPlaybackRejection's catch (2409-2410) but in playInternal's last one, which swallows it (2412-2416): nothing plays.
 async function changingReadsTheCurrentItem() {
     const name = "onPlaybackChanging, Jellyfin's player current with nothing loaded: ";
-    const t = setup();
+    const t = beside();
     await t.pm.play({ items: [song('s1')] });
     await turns();
     let open;
@@ -142,7 +165,7 @@ async function changingReadsTheCurrentItem() {
     check(name + 'and stops nothing', t.pm.stops.length === stops, t.pm.stops.length);
     open();
     await turns();
-    check(name + 'the song never plays', t.pm.jellyfinPlays.join() === 's1', t.pm.jellyfinPlays);
+    check(name + 'the song never plays', t.plays.join() === 's1', t.plays);
     check(name + 'the book plays', t.pm.getCurrentPlayer() === t.player && (t.pm.currentItem(t.player) || {}).Id === 'b1');
 }
 
@@ -152,7 +175,7 @@ async function changingReadsTheCurrentItem() {
 // the current player only when the one that stopped is it (by id), or none is current (945-951).
 async function stopRemovesOnlyTheCurrentPlayer() {
     const name = 'a stop with nothing next: ';
-    const t = setup();
+    const t = beside();
     await t.pm.play({ items: [song('s1')] });
     await turns();
     const changes = [];
@@ -163,7 +186,7 @@ async function stopRemovesOnlyTheCurrentPlayer() {
     await t.pm.play({ items: [book('b1')] });
     await turns();
     changes.length = 0;
-    t.pm.jellyfinEnded();
+    t.ended();
     await turns();
     check(name + "Jellyfin's player's, the stand-in current: it stays current", t.pm.getCurrentPlayer() === t.player && !changes.length, changes);
     t.Events.trigger(t.player, 'stopped');
@@ -173,11 +196,11 @@ async function stopRemovesOnlyTheCurrentPlayer() {
 
 // ---- Jellyfin's player pauses
 
-// playbackmanager.js 4102-4118: paused, pause and unpause call the player's own, so the fake's Jellyfin player needs
-// them (htmlAudioPlayer/plugin.js 487-513: its element's; 'pause' and 'unpause' passed on, 355-361).
+// playbackmanager.js 4102-4118: paused, pause and unpause call the player's own (htmlAudioPlayer/plugin.js 487-513: its
+// element's; 'pause' and 'unpause' passed on, 355-361).
 async function jellyfinPlayerPauses() {
     const name = "Jellyfin's player current: ";
-    const t = setup();
+    const t = beside();
     await t.pm.play({ items: [song('s1')] });
     await turns();
     const heard = [];
@@ -205,22 +228,20 @@ async function jellyfinPlayerPauses() {
 
 // playbackmanager.js 4088-4118: the player given, or the current one when the argument is undefined (a default
 // parameter: a null reaches nobody); playPause calls the player's own playPause when it has one (4090-4092), else
-// this.unpause or this.pause with that player. Jellyfin's player has played a song first: before its first play it has
-// no media element, and pauses nothing (htmlAudioPlayer/plugin.js 487-513; "Jellyfin's player before its first play").
+// this.unpause or this.pause with that player.
 async function pauseReachesThePlayerGiven() {
     const name = 'the stand-in current, ';
-    const t = setup();
+    const t = beside();
     await t.pm.play({ items: [song('s1')] });
     await turns();
-    await t.pm.play({ items: [book('b1')] });
-    await turns();
-    const ready = t.pm.getCurrentPlayer() === t.player && t.own.paused() === true;
-    t.pm.unpause(t.own);
-    check(name + "unpause(Jellyfin's player, stopped for the book): that player plays", ready && !t.own.paused() && t.pm.paused(t.own) === false && !t.player.isPaused,
-        { ready, own: t.own.paused() });
+    t.pm._currentPlayer = t.player; // by hand, so the song stays loaded: its element can play
     t.pm.pause(t.own);
-    check(name + "pause(Jellyfin's player): that player pauses, not the stand-in", t.own.paused() && !t.player.isPaused && t.pm.paused(t.own) === true);
+    check(name + "pause(Jellyfin's player, playing a song): that player pauses, not the stand-in", t.own.paused() && !t.player.isPaused && t.pm.paused(t.own) === true);
+    t.player.isPaused = true;
     t.pm.unpause(t.own);
+    check(name + "unpause(Jellyfin's player): that player plays, not the stand-in", !t.own.paused() && t.player.isPaused && t.pm.paused(t.own) === false);
+    t.player.isPaused = false;
+    await turns();
     t.pm.pause(null);
     check(name + 'pause(null): no player pauses', !t.player.isPaused && !t.own.paused());
     t.pm.playPause(t.own);
@@ -231,6 +252,7 @@ async function pauseReachesThePlayerGiven() {
     check(name + "playPause(): pause asked, through the object, for the stand-in", asked.join() === 'standinplayer', asked);
     let own = 0;
     const toggling = { id: 'toggling', paused: () => false, pause() {}, unpause() {}, playPause() { own++; return 'its own'; } };
+    t.pm.attach(toggling);
     const answer = t.pm.playPause(toggling);
     check(name + "playPause(a player with its own playPause): its own is called", own === 1 && answer === 'its own' && asked.length === 1, { own, answer, asked });
 }
@@ -240,13 +262,15 @@ async function pauseReachesThePlayerGiven() {
 // playbackmanager.js 2436-2452: onPlaybackRejection calls cancelPlayback (2419-2428), which destroys the current
 // player, whichever it is, and removes it (removeCurrentPlayer, 945-951), then announces 'playbackcancelled'.
 async function rejectionDestroysTheCurrentPlayer() {
-    const name = 'a play the server refuses, ';
-    const t = setup();
+    const name = 'a play refused on its way, ';
+    const t = beside();
+    const refused = p => { p.getDeviceProfile = () => t.window.Promise.reject(new Error('refused')); };
     const cancelled = [];
     t.Events.on(t.pm, 'playbackcancelled', () => cancelled.push(t.pm.getCurrentPlayer()));
     await t.pm.play({ items: [song('s1')] });
     await turns();
-    await t.pm.play({ items: [Object.assign(song('s2'), { refused: true })] });
+    refused(t.own);
+    await t.pm.play({ items: [song('s2')] });
     await turns();
     check(name + "Jellyfin's player current: it is destroyed, not the stand-in, and none is current",
         t.own.destroys === 1 && t.player.destroys === 0 && t.pm.getCurrentPlayer() === null, { own: t.own.destroys, standIn: t.player.destroys });
@@ -254,7 +278,8 @@ async function rejectionDestroysTheCurrentPlayer() {
         cancelled.length === 1 && cancelled[0] === null && t.pm.messages.includes('ErrorDefault'), { cancelled: cancelled.length, messages: t.pm.messages });
     await t.pm.play({ items: [book('b1')] });
     await turns();
-    await t.pm.play({ items: [Object.assign(song('s3'), { refused: true })] });
+    refused(t.player);
+    await t.pm.play({ items: [book('b2')] });
     await turns();
     check(name + 'the stand-in current: it is destroyed, and none is current',
         t.own.destroys === 1 && t.player.destroys === 1 && t.pm.getCurrentPlayer() === null, { own: t.own.destroys, standIn: t.player.destroys });
@@ -263,7 +288,7 @@ async function rejectionDestroysTheCurrentPlayer() {
 // playbackmanager.js 2650-2657: an item no player takes ends in cancelPlayback too (2652), before the message.
 async function noPlayerCancelsPlayback() {
     const name = 'an item no player takes, the stand-in current: ';
-    const t = setup({ jellyfinPlayer: false });
+    const t = setup();
     const cancelled = [];
     t.Events.on(t.pm, 'playbackcancelled', () => cancelled.push(t.pm.getCurrentPlayer()));
     await t.pm.play({ items: [book('b1')] });
@@ -393,7 +418,7 @@ async function hlsTranscodeUrl() {
 // fires 'play', passed on as 'unpause' (355-357), whatever it was before.
 async function jellyfinPlayerPausedWhenOver() {
     const name = "Jellyfin's player: ";
-    const t = setup();
+    const t = beside();
     const heard = [];
     t.Events.on(t.own, 'pause', () => heard.push('pause'));
     t.Events.on(t.own, 'unpause', () => heard.push('unpause'));
@@ -416,7 +441,7 @@ async function jellyfinPlayerPausedWhenOver() {
     await t.pm.play({ items: [song('s3')] });
     await turns();
     n = heard.length;
-    t.pm.jellyfinEnded();
+    t.ended();
     const atOnce = since(n);
     await turns();
     check(name + "ended: paused, its 'pause' at once", t.pm.paused(t.own) === true && atOnce === 'pause' && since(n) === 'pause', heard.slice(n));
@@ -437,19 +462,19 @@ async function jellyfinPlayerPausedWhenOver() {
 // it (onEnded, 320-322) until its next play binds them again (111-114).
 async function destroyedReportsNoEnd() {
     const name = "Jellyfin's player destroyed: ";
-    const t = setup();
+    const t = beside();
     await t.pm.play({ items: [song('s1'), song('s2')] });
     await turns();
     t.own.destroy();
     const stops = t.pm.stops.length;
-    t.pm.jellyfinEnded();
+    t.ended();
     await turns();
-    check(name + 'an end reports no stop, the queue kept', t.pm.stops.length === stops && t.pm.playlist.length === 2 && t.pm.jellyfinPlays.join() === 's1',
-        { stops: t.pm.stops.length - stops, playlist: t.pm.playlist.length, plays: t.pm.jellyfinPlays });
+    check(name + 'an end reports no stop, the queue kept', t.pm.stops.length === stops && t.pm.playlist.length === 2 && t.plays.join() === 's1',
+        { stops: t.pm.stops.length - stops, playlist: t.pm.playlist.length, plays: t.plays });
     await t.pm.play({ items: [song('s3')] });
     await turns();
     const again = t.pm.stops.length;
-    t.pm.jellyfinEnded();
+    t.ended();
     await turns();
     check(name + 'after its next play, an end reports its stop', t.pm.stops.length === again + 1 && t.pm.getCurrentPlayer() === null, t.pm.stops.length - again);
 }
@@ -467,7 +492,7 @@ async function playWithARemotePlayer() {
     const answer = await t.pm.play(o);
     await turns();
     check(name + 'its play() is given the options, and answers', asked.length === 1 && asked[0] === o && answer === 'sent', { asked: asked.length, answer });
-    check(name + 'nothing plays here, nothing fails', !t.pm.streamInfos.length && !t.pm.jellyfinPlays.length && !t.pm.failedPlays.length
+    check(name + 'nothing plays here, nothing fails', !t.pm.streamInfos.length && !t.pm.failedPlays.length
         && t.pm.getCurrentPlayer() === remote, { streams: t.pm.streamInfos.length, failed: t.pm.failedPlays });
     const why = p => p.then(() => null, e => String((e && e.message) || e));
     const disabled = await why(t.pm.play({ items: [book('b2')], enableRemotePlayers: false }));
@@ -499,7 +524,7 @@ async function changingReadsTheStateFirst() {
 // (player.currentMediaSource, player.playMethod) is asked; else its player data's streamInfo.
 async function mediaSourceOfThePlayerGiven() {
     const name = 'currentMediaSource and playMethod: ';
-    const t = setup();
+    const t = beside();
     check(name + 'with no player given, they throw', thrown(() => t.pm.currentMediaSource()) === 'player cannot be null'
         && thrown(() => t.pm.playMethod()) === 'player cannot be null');
     await t.pm.play({ items: [book('b1')] });
@@ -507,8 +532,9 @@ async function mediaSourceOfThePlayerGiven() {
     const source = t.pm.currentMediaSource(t.player), method = t.pm.playMethod(t.player);
     check(name + "the stand-in's, for the stand-in", !!source && source.Id === 'b1' && method === 'DirectPlay', { source: source && source.Id, method });
     check(name + "nothing, for Jellyfin's player, which holds nothing", t.pm.currentMediaSource(t.own) == null && t.pm.playMethod(t.own) == null);
+    const one = setup(); // a player that is in no list
     const telling = { currentMediaSource: () => ({ Id: 'told' }), playMethod: () => 'Transcode', streamInfo: { mediaSource: { Id: 'data' }, playMethod: 'DirectPlay' } };
-    check(name + 'a player that can tell is asked', (t.pm.currentMediaSource(telling) || {}).Id === 'told' && t.pm.playMethod(telling) === 'Transcode');
+    check(name + 'a player that can tell is asked', (one.pm.currentMediaSource(telling) || {}).Id === 'told' && one.pm.playMethod(telling) === 'Transcode');
 }
 
 // ---- isPlaying with Jellyfin's player
@@ -518,7 +544,7 @@ async function mediaSourceOfThePlayerGiven() {
 // (195, 208), null after onEndedInternal (htmlMediaHelper.js 342-361: a stop or an end); destroy (270-273) keeps it.
 async function isPlayingWithJellyfinsPlayer() {
     const name = "isPlaying, Jellyfin's player: ";
-    const t = setup();
+    const t = beside();
     check(name + 'before any play, nothing plays', thrown(() => t.pm.isPlaying(t.own)) === null && t.pm.isPlaying(t.own) === false && t.pm.isPlaying() === false);
     await t.pm.play({ items: [song('s1')] });
     await turns();
@@ -530,14 +556,14 @@ async function isPlayingWithJellyfinsPlayer() {
     check(name + 'stopped: false', t.pm.isPlaying(t.own) === false && t.own.currentSrc() === null);
     await t.pm.play({ items: [song('s2')] });
     await turns();
-    t.pm.jellyfinEnded();
+    t.ended();
     await turns();
     check(name + 'ended: false', t.pm.isPlaying(t.own) === false);
     await t.pm.play({ items: [song('s3')] });
     await turns();
     t.own.destroy();
     check(name + 'destroyed: its source kept, so true', t.pm.isPlaying(t.own) === true);
-    check(name + "a player's own isPlaying is asked", t.pm.isPlaying({ isPlaying: () => 'its own', currentSrc: () => null }) === 'its own');
+    check(name + "a player's own isPlaying is asked", setup().pm.isPlaying({ isPlaying: () => 'its own', currentSrc: () => null }) === 'its own');
 }
 
 // ---- Jellyfin's player before its first play
@@ -546,7 +572,7 @@ async function isPlayingWithJellyfinsPlayer() {
 // until then pause() and unpause() do nothing and paused() is false (487-513: each only with an element).
 async function neverPlayedPausesNothing() {
     const name = "Jellyfin's player before its first play: ";
-    const t = setup();
+    const t = beside();
     const heard = [];
     t.Events.on(t.own, 'pause', () => heard.push('pause'));
     t.Events.on(t.own, 'unpause', () => heard.push('unpause'));
@@ -568,14 +594,14 @@ async function neverPlayedPausesNothing() {
 // stop(true, true).
 async function leavingDestroysJellyfinsPlayer() {
     const name = "Jellyfin's player, playback moving on: ";
-    const t = setup();
+    const t = beside();
     const heard = [];
     t.Events.on(t.own, 'unpause', () => heard.push('unpause'));
     await t.pm.play({ items: [song('s1')] });
     await turns();
     await t.pm.play({ items: [song('s2')] });
     await turns();
-    check(name + 'to its own next item: stopped, not destroyed', t.own.destroys === 0 && t.pm.jellyfinPlays.join() === 's1,s2', { destroys: t.own.destroys, plays: t.pm.jellyfinPlays });
+    check(name + 'to its own next item: stopped, not destroyed', t.own.destroys === 0 && t.plays.join() === 's1,s2', { destroys: t.own.destroys, plays: t.plays });
     await t.pm.play({ items: [book('b1')] });
     await turns();
     check(name + "to the stand-in's book: destroyed", t.own.destroys === 1 && t.pm.getCurrentPlayer() === t.player, t.own.destroys);
@@ -601,7 +627,7 @@ async function leavingDestroysJellyfinsPlayer() {
 // (bindStopped, playbackmanager.js 3652-3657), then clears _currentSrc.
 async function stopAfterDestroyIsReported() {
     const name = "Jellyfin's player destroyed, then stopped: ";
-    const t = setup();
+    const t = beside();
     await t.pm.play({ items: [song('s1')] });
     await turns();
     t.own.destroy();
@@ -613,41 +639,6 @@ async function stopAfterDestroyIsReported() {
     check(name + 'its source cleared', t.own.currentSrc() === null && t.pm.isPlaying(t.own) === false, t.own.currentSrc());
 }
 
-// ---- a play's 'unpause' comes a turn later
-
-// htmlAudioPlayer/plugin.js (12.4) 202-213: a play sets the src, then calls its element's play(); the element fires
-// 'play' as a queued task (the HTML spec's play()), which it passes on as 'unpause' (355-357), so after the play's call
-// and before the play resolves (playbackmanager.js 2770-2773: then 'playbackstart'). A load before that task (a stop's
-// resetSrc, htmlMediaHelper.js 188-192) drops it.
-async function playUnpausesATurnLater() {
-    const name = "Jellyfin's player, a play: ";
-    const t = setup();
-    const heard = [];
-    let inside = false;
-    const play = t.own.play;
-    t.own.play = function () {
-        inside = true;
-        try {
-            return play.apply(this, arguments);
-        } finally {
-            inside = false;
-        }
-    };
-    t.Events.on(t.own, 'unpause', () => heard.push(inside ? 'unpause inside the play' : 'unpause'));
-    t.Events.on(t.pm, 'playbackstart', () => heard.push('playbackstart'));
-    await t.pm.play({ items: [song('s1')] });
-    await turns();
-    check(name + "'unpause' after the play's call, before 'playbackstart'", heard.join() === 'unpause,playbackstart', heard);
-    const u = setup();
-    const dropped = [];
-    u.Events.on(u.own, 'unpause', () => dropped.push('unpause'));
-    u.own.play(song('s2'), () => {});
-    const atOnce = dropped.length;
-    u.own.stop();
-    await turns();
-    check(name + "stopped at once: its 'unpause' dropped by the stop's load", atOnce === 0 && !dropped.length, { atOnce, dropped });
-}
-
 // ---- Jellyfin's player destroyed by a stop with nothing next
 
 // playbackmanager.js 3583-3590: onPlaybackStopped destroys the player that stopped (destroyPlayer, 2454-2456) when no
@@ -655,15 +646,15 @@ async function playUnpausesATurnLater() {
 // itself, htmlAudioPlayer/plugin.js 248-250: twice in all). An end with a next item of its own destroys nothing.
 async function stopWithNothingNextDestroys() {
     const name = "Jellyfin's player, a stop with nothing next: ";
-    const t = setup();
+    const t = beside();
     const heard = [];
     t.Events.on(t.own, 'unpause', () => heard.push('unpause'));
     await t.pm.play({ items: [song('s1'), song('s2')] });
     await turns();
-    t.pm.jellyfinEnded();
+    t.ended();
     await turns();
-    check(name + '(an end with a song next: not destroyed, the song plays)', t.own.destroys === 0 && t.pm.jellyfinPlays.join() === 's1,s2', { destroys: t.own.destroys, plays: t.pm.jellyfinPlays });
-    t.pm.jellyfinEnded();
+    check(name + '(an end with a song next: not destroyed, the song plays)', t.own.destroys === 0 && t.plays.join() === 's1,s2', { destroys: t.own.destroys, plays: t.plays });
+    t.ended();
     await turns();
     const n = heard.length;
     t.pm.unpause(t.own);
@@ -698,12 +689,8 @@ async function skipsAndSpeeds() {
         getPlaybackRate: () => p.rate,
         setPlaybackRate(rate) { p.rate = rate; }
     });
-    for (const list of [false, true]) {
-        const mode = list ? 'a list: ' : 'one player: ';
-        const t = list ? listPage({ skips: true }, false) : setup({ skips: true });
-        if (list) {
-            t.player = t.audio;
-        }
+    for (const [mode, page] of [['one player: ', setup], ['a list: ', beside]]) {
+        const t = page({ skips: true });
         seeker(t.player);
         await t.pm.play({ items: [book('b1')] });
         await turns();
@@ -721,23 +708,24 @@ async function skipsAndSpeeds() {
         check(name + mode + 'fastForward with no player at all throws, as 12.4 reads player.fastForward',
             thrown(() => t.pm.fastForward(null)) !== null && thrown(() => t.pm.rewind(null)) !== null);
     }
-    // Without a list: Jellyfin's own player current (a song), the stand-in named
-    const t = setup({ skips: true });
+    // Jellyfin's own player current (a song), the stand-in named
+    const t = beside({ skips: true });
     seeker(t.player);
     await t.pm.play({ items: [book('b1')] });
     await turns();
     await t.pm.play({ items: [song('s1')] });
     await turns();
-    check(name + "(Jellyfin's player current, playing the song)", t.pm.getCurrentPlayer() === t.own, t.pm.jellyfinPlays);
+    check(name + "(Jellyfin's player current, playing the song)", t.pm.getCurrentPlayer() === t.own, t.plays);
     t.pm.setPlaybackRate(1.5, t.player);
     check(name + 'setPlaybackRate naming the stand-in reaches it, not the current player', t.player.rate === 1.5, t.player.rate);
     check(name + 'getPlaybackRate naming the stand-in asks it', t.pm.getPlaybackRate(t.player) === 1.5, t.pm.getPlaybackRate(t.player));
     t.player.ms = 60000;
     check(name + "seekRelative naming the stand-in, stopped for the song, throws reading its stream (canPlayerSeek, 1693)",
         /null/.test(thrown(() => t.pm.seekRelative(100000000, t.player)) || '') && t.player.ms === 60000, t.player.ms);
-    const refused = thrown(() => t.pm.fastForward());
-    check(name + "a skip with Jellyfin's player current and none named: refused (its position is not modelled), the stand-in left alone",
-        /not modelled/.test(refused || '') && t.player.ms === 60000, [refused, t.player.ms]);
+    t.pm.fastForward();
+    await turns();
+    check(name + "a skip with Jellyfin's player current and none named: its song's, the stand-in left alone", t.own.currentTime() === 30000 && t.player.ms === 60000,
+        [t.own.currentTime(), t.player.ms]);
 }
 
 // ---- a Book plays by its address
@@ -748,7 +736,7 @@ async function skipsAndSpeeds() {
 // active player has stopped, with no device profile and no PlaybackInfo; a rejection is answered by stop(player) and the
 // error's message (or ErrorDefault), with no start and nothing cancelled. A play() that starts with a Book is the
 // player's own (playWithIntros 2343-2345, playOther 2289-2297): its play() given the options, items and all.
-function listPage(options, withReader = true) {
+function listPage(options) {
     const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
     const window = dom.window;
     const Events = eventsOf(window);
@@ -762,7 +750,7 @@ function listPage(options, withReader = true) {
             return reader.refuse ? window.Promise.reject(reader.refuse.with) : window.Promise.resolve();
         }
     });
-    const pm = makePlaybackManager(window, null, Object.assign({ errorDelay: 0, players: withReader ? [audio, reader] : [audio] }, options));
+    const pm = makePlaybackManager(window, null, Object.assign({ errorDelay: 0, players: [audio, reader] }, options));
     const heard = [];
     ['playbackstart', 'playbackcancelled'].forEach(name => Events.on(pm, name, (e, p) => heard.push(name + (p && p.name ? ' ' + p.name : ''))));
     return { window, Events, audio, reader, pm, heard };
@@ -938,6 +926,19 @@ async function playbackMovesToTheRemotePlayer() {
             && t.player.stops === 0, { fromNone, asked: remote.asked.length, stops: t.player.stops });
     }
     {
+        // the fake knows the state of the one attached only: what that one plays isn't the other's to give
+        const t = setup(), remote = remoteOf(t), stops = [];
+        await t.pm.play({ items: [book('b1')] });
+        await turns();
+        t.pm.setActivePlayer({ name: 'Another', id: 'another', isLocalPlayer: true, stop: () => { stops.push('stop'); return t.window.Promise.resolve(); } });
+        t.pm.setActivePlayer(remote, target);
+        await turns();
+        const none = makePlaybackManager(t.window, null, { errorDelay: 0 });
+        none.setActivePlayer({ name: 'Another', id: 'another', isLocalPlayer: true });
+        check(name + 'from another local player than the one attached: nothing moves, nor with none attached', !stops.length && !remote.asked.length
+            && t.player.stops === 0 && thrown(() => none.setActivePlayer(remote, target)) === null, { stops, asked: remote.asked });
+    }
+    {
         const t = setup(), first = remoteOf(t), second = Object.assign(remoteOf(t), { id: 'remote2' });
         t.pm.setActivePlayer(first, target);
         t.pm.setActivePlayer(second, { id: 'sessC', deviceName: 'C', supportedCommands: [] });
@@ -954,12 +955,13 @@ async function playbackMovesToTheRemotePlayer() {
         check(name + 'a remote stand-in without play(): the book stopped', t.player.stops === 1 && t.pm.getCurrentPlayer() === remote, t.player.stops);
     }
     {
-        const t = setup({ jellyfinPlayer: true }), remote = remoteOf(t);
+        const t = beside(), remote = remoteOf(t);
+        t.pm.attach(remote);
         await t.pm.play({ items: [song('s1')] });
         await turns();
         t.pm.setActivePlayer(remote, target);
         await turns();
-        check(name + "a song in Jellyfin's own player: stopped, and played there", t.pm.jellyfinPlayer.currentSrc() === null && remote.asked.length === 1
+        check(name + "a song in Jellyfin's own player: stopped, and played there", t.own.currentSrc() === null && remote.asked.length === 1
             && remote.asked[0].ids.join() === 's1' && remote.asked[0].startPositionTicks === 0, remote.asked);
     }
 }
@@ -970,7 +972,7 @@ const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stop
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
     failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
-    leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, playUnpausesATurnLater, stopWithNothingNextDestroys,
+    leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, stopWithNothingNextDestroys,
     skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, theItemsWait, playbackMovesToTheRemotePlayer];
 
 run(async () => {
