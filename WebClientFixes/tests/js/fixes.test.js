@@ -10,7 +10,7 @@
 // block opens (setup) are closed when it ends.
 // Sections: the shared helpers (the runner; what a page did, and cases; the page (setup), events, media, requests; the
 // query cache and React; clocks, timers, players and playbackManager), the fixtures two sections use (the Chromecast
-// world, the library page, the video player, jellyfin-web's playback: the shared fake Jellyfin, in place of a
+// world, the library page, jellyfin-web's playback: the shared fake Jellyfin, in place of a
 // playbackManager written for one section), then set-up, the reports, and a section per fix in the catalogue's order
 // (Fixes.cs, which fixes.js follows: its header maps the sections), playing-favorite's included; a set-up check holds
 // this file to that order.
@@ -36,8 +36,9 @@ const fs = require('fs');
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
 const { JSDOM } = require('jsdom');
-const { installFakeMedia, makeDeps, eventsOf, makePlaybackManager } = require('../../../tools/fake-jellyfin');
+const { installFakeMedia, makeDeps, eventsOf, makePlaybackManager, makePluginManager } = require('../../../tools/fake-jellyfin');
 const { makeHtmlAudioPlayer, makeHtmlVideoPlayer } = require('../../../tools/fake-jellyfin-players');
+const { makeHls } = require('../../../tools/fake-hls');
 const opened = new AsyncLocalStorage(); // the running block's windows
 
 const SCRIPT = fs.readFileSync(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
@@ -51,6 +52,11 @@ const wait = ms => sleep(0).then(() => sleep(ms)).then(() => sleep(0));
 // back ahead of its last steps while the blocks run at once, another block's timer of the same delay running its sleep
 // early; 0 ms timers keep their order with the chain's.
 const settle = async () => { for (let i = 0; i < 8; i++) { await sleep(0); } };
+// What needs no timer (a chain of promises): no time passes, and no other block's timer runs.
+const turns = async () => { for (let i = 0; i < 50; i++) { await null; } };
+// A media element of the shared fake from its length known to playing, or to its play refused: its events come a timer's
+// turn apart (four of them), then what hangs on its play's promise.
+const elementTurns = async () => { for (let i = 0; i < 4; i++) { await sleep(0); } await turns(); };
 // Until cond() holds, looked at every 5 ms, for at most ms: after a fixed wait for the end of a chain of timers, which a
 // busy machine (the blocks running at once, other work) can stretch past it. The check after it still decides.
 const until = async (cond, ms = 3000) => { const end = Date.now() + ms; while (!cond() && Date.now() < end) { await sleep(5); } };
@@ -737,99 +743,17 @@ const backToSorted = async p => {
     await p.go('X', 'movies');
 };
 
-// ================================================================ fixture: the video player
-// jellyfin-web 12.4's video player (htmlVideoPlayer), for stream-speed's and stream-stop's tests (opts.player: its
-// parts changed). play(streamInfo) gives its <video> in .videoPlayerContainer a new source, making a new one if a stop
-// took it away (createMediaElement): the element back at defaultPlaybackRate (the HTML spec's load algorithm; jsdom
-// doesn't, so play does) and at 0 until the new stream plays. It answers a promise that resolves once the new source
-// plays, as the element fires playing (playWithPromise), or rejects when it can't (loads: those still waiting, all:
-// every one). Its position and speed are the element's (none without one). stop pauses, empties the element (a load
-// waiting on it resolves, as playWithPromise swallows the abort; with hls.js, opts.hls, it never settles; opts.early:
-// a load still to set its source carries on, on the element taken away), fires 'stopped' (onEndedInternal), and,
-// destroying, takes the element away.
-function videoPlayer(s, opts) {
-    const doc = s.doc;
-    const box = () => {
-        const div = doc.body.appendChild(doc.createElement('div'));
-        div.className = 'videoPlayerContainer';
-        div.innerHTML = '<video class="htmlvideoplayer"></video>';
-        return div.querySelector('video');
-    };
-    return Object.assign({
-        id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, sets: [], loads: [], all: [], destroyed: 0, ms: 506000, elem: box(),
-        currentTime() { return this.elem ? this.ms : undefined; },
-        play(streamInfo) {
-            this.elem = this.elem || box();
-            this.elem.playbackRate = this.elem.defaultPlaybackRate;
-            this.ms = 0;
-            this.elem.dispatchEvent(new s.w.Event('loadstart'));
-            const load = { streamInfo, elem: this.elem };
-            load.promise = new Promise((resolve, reject) => Object.assign(load, { resolve, reject }));
-            this.loads.push(load);
-            this.all.push(load);
-            return load.promise;
-        },
-        setPlaybackRate(v) { this.sets.push(Number(v)); if (this.elem) { this.elem.playbackRate = v; } },
-        getPlaybackRate() { return this.elem ? this.elem.playbackRate : null; },
-        stop(destroy) {
-            if (this.elem) {
-                this.all.forEach(l => { l.playing = false; });
-                this.loads.filter(l => l.elem === this.elem && !opts.early).forEach(l => {
-                    l.aborted = true;
-                    if (!opts.hls) { l.resolve(); }
-                });
-                s.w.Events.trigger(this, 'stopped', [{ src: 'http://srv/Videos/film1/master.m3u8' }]);
-            }
-            if (destroy) { this.destroy(); }
-            return Promise.resolve();
-        },
-        destroy() {
-            this.destroyed++;
-            this.all.forEach(l => { l.playing = false; });
-            if (this.elem) { this.elem.parentNode.remove(); this.elem = null; }
-        }
-    }, opts.player);
-}
-// playbackManager announces playbackstart with the video player (the video page then sets the speed its
-// setPlaybackRate keeps in sessionStorage), and reloads the same item, whatever the cause (a quality, audio or subtitle
-// change, a seek the stream can't make, the retry after an error), through changeStream: play with
-// resetSubtitleOffset false, the server asked first. Its changes read the position as stream-position's tests' do, for
-// the two fixes together.
-async function speedChanges(fixes, opts = {}) {
-    const s = await setup(fixes, { before: win => {
-        win.Events = jellyfinEvents();
-        if (opts.speed !== null) { win.sessionStorage.setItem('playbackRateSpeed', opts.speed || '1.5'); }
-        if (opts.before) { opts.before(win); }
-    } });
-    const player = videoPlayer(s, opts), ownPlay = player.play, video = player.elem;
-    const media = type => video.dispatchEvent(new s.w.Event(type));
-    const pm = fakePm({
-        item: 'film1', reads: [],
-        getCurrentPlayer: () => player,
-        getPlayerState(p) { return { NowPlayingItem: { Id: this.item }, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) } }; },
-        setMaxStreamingBitrate(o, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
-        setAudioStreamIndex(i, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
-        setPlaybackRate(v, p) { (p || player).setPlaybackRate(v); s.w.sessionStorage.setItem('playbackRateSpeed', v); }
-    });
-    s.w.Events.on(pm, 'playerchange', () => {});
-    video.playbackRate = Number(s.w.sessionStorage.getItem('playbackRateSpeed')) || 1;
-    s.w.Events.trigger(pm, 'playbackstart', [player, {}]);
-    // reload(): changeStream's new stream into the player; plays(): the oldest load still waiting plays (false: fails).
-    const reload = () => player.play({ item: { Id: 'film1' }, resetSubtitleOffset: false });
-    const plays = async (ok = true) => {
-        const load = player.loads.shift();
-        if (ok) { media('playing'); load.resolve(); } else { load.reject(new Error('MEDIA_ERR_DECODE')); }
-        await wait(20);
-    };
-    return Object.assign(s, { pm, player, ownPlay, video, media, reload, plays, reloads: async () => { reload(); await plays(); } });
-}
-
 // ================================================================ fixture: jellyfin-web's playback (the shared fake)
 // jellyfin-web 12.4's playbackManager with Jellyfin's own audio and video players in its list, on the page's media
 // elements (tools/fake-jellyfin.js and tools/fake-jellyfin-players.js say what they follow, and what they leave out),
 // in place of a playbackManager written for one fix: the page's media and Web Audio are the fake's, the script meets
 // playbackManager as a browser's page hands it out (Events.on). opts.tv: a TV's audio player (no fade); opts.players:
-// the list, from { audio, video } (both by default). Every media element lasts 180 s, as a songItem.
+// the list, from { audio, video, another } (both by default; another(id, kind): another plugin's player, with the
+// body of Jellyfin's audio player or, kind 'video', its video player); opts.pm: options for the fake playbackManager;
+// opts.profile: the device's profile (DIRECT_PLAY by default); opts.before(window): as setup's; opts.made(pm, { audio, video }): before the script
+// meets playbackManager (a Jellyfin that differs: its methods wrapped under the fix's). t.atPlay: a function to run,
+// once, as playbackManager next hands a player a stream (the stream set on the player, its element not yet touched).
+// Every media element lasts 180 s, as a songItem.
 const songItem = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 1800000000, Container: 'mp3', AudioCodec: 'mp3' });
 const filmItem = id => ({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 6000000000, Container: 'mp4' });
 const DIRECT_PLAY = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
@@ -839,16 +763,48 @@ async function jellyfinPlayback(fixes, opts = {}) {
         media = installFakeMedia(win);
         media.defaultDuration = 180;
         eventsOf(win);
+        if (opts.before) { opts.before(win); }
     } });
-    const w = s.w, deps = makeDeps(w, null, { profile: DIRECT_PLAY });
-    const audio = makeHtmlAudioPlayer(w, deps, { tv: opts.tv }), video = makeHtmlVideoPlayer(w, deps);
-    const players = opts.players ? opts.players({ audio, video }) : [audio, video];
-    const pm = makePlaybackManager(w, null, { players, errorDelay: 0 });
+    const w = s.w, deps = makeDeps(w, null, { profile: opts.profile || DIRECT_PLAY });
+    const Hls = opts.hls ? makeHls(w) : undefined; // a browser playing HLS through hls.js
+    const audio = makeHtmlAudioPlayer(w, deps, { tv: opts.tv, hls: Hls }), video = makeHtmlVideoPlayer(w, deps, { hls: Hls });
+    const another = (id, kind) => Object.assign((kind === 'video' ? makeHtmlVideoPlayer : makeHtmlAudioPlayer)(w, deps), { id, name: 'Other Player' });
+    const players = opts.players ? opts.players({ audio, video, another }) : [audio, video];
+    players.forEach(player => {
+        const play = player.play;
+        player.play = function () { const during = s.atPlay; s.atPlay = null; if (during) { during(); } return play.apply(this, arguments); };
+    });
+    // opts.registered: pluginManager registers the players once the fixes are there, as jellyfin-web registers a plugin
+    // loaded after them; else playbackManager has them from the start.
+    const pluginManager = makePluginManager(w);
+    const pm = makePlaybackManager(w, null, Object.assign({ players: opts.registered ? [] : players, pluginManager, errorDelay: 0 }, opts.pm));
     deps.playbackManager = pm;
+    if (opts.registered) { players.forEach(player => pluginManager.register(player)); }
+    if (opts.made) { opts.made(pm, { audio, video }); }
     w.Events.on(pm, 'playerchange', () => {});
-    // stopReports(): where each stop was reported, in seconds.
+    // stopReports(): where each stop was reported, in seconds; starts(): how many starts were reported; started(n):
+    // once there are more than n.
     const stopReports = () => pm.reports.filter(r => r.kind === 'stopped').map(r => r.PositionTicks / 10000000);
-    return Object.assign(s, { media, deps, pm, audio, video, stopReports });
+    const starts = () => pm.reports.filter(r => r.kind === 'start').length;
+    const started = async n => { await until(() => starts() > n, 30000); await wait(0); };
+    // The media elements given a source so far, in the page or taken out of it; those of them still loading; the last
+    // one given a source.
+    const elements = () => Array.from(new Set(media.loads.map(l => l.el)));
+    const loading = () => elements().filter(el => el.getAttribute('src') && el.readyState === 0 && !el.error);
+    const lastElement = () => media.loads[media.loads.length - 1].el;
+    // With opts.hls: each playlist hls.js still waits for is parsed (after Hls.hold = true).
+    const manifests = () => { if (Hls) { Hls.instances.filter(h => !h.destroyed).forEach(h => h.manifest()); } };
+    // The server answers a change of stream held at pm.hold's changeInfo, then, where playbackManager waits for it, the
+    // stopActiveEncodings held at stopEncoding: the player has the new stream, and no timer has passed.
+    const answerChange = async () => {
+        pm.release('changeInfo');
+        await turns();
+        if (pm.held('stopEncoding')) { pm.release('stopEncoding'); }
+        await turns();
+    };
+    return Object.assign(s, {
+        media, deps, pm, audio, video, Hls, stopReports, starts, started, elements, loading, lastElement, manifests, answerChange
+    });
 }
 
 (async () => {
@@ -7307,136 +7263,129 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
 
     // ================================================================ repeat-mode (#6908, #8595)
-    // playbackManager as far as the repeat mode goes (jellyfin-web v12.4 playbackmanager.js, playqueuemanager.js): once
-    // the test settles it, a play starts its item in its player (the current one, or o.to: its streamInfo set on it,
-    // then play(streamInfo)), then hands its items to the queue's setPlaylist, which gives them new PlaylistItemIds and sets RepeatNone (opts.keeps:
-    // a Jellyfin that keeps the mode); then that player is made current and the start reported (playbackstart) with the
-    // mode then (startedWith), its stream marked started, and play's promise settles. getPlayers: every player seen. setRepeatMode sets the queue's mode and triggers
-    // repeatmodechange on the player.
-    const tracks = (...ids) => ids.map(song);
-    let repeatEntry = 0;
-    const repeatPm = (ev, player, opts = {}) => {
-        const queue = {
-            list: [], mode: 'RepeatNone',
-            getPlaylist() { return this.list.slice(); },
-            setPlaylist(items) {
-                this.list = items.map(i => Object.assign({}, i, { PlaylistItemId: 'playlistItem' + (repeatEntry++) }));
-                if (!opts.keeps) { this.mode = 'RepeatNone'; }
-            },
-            getRepeatMode() { return this.mode; },
-            setRepeatMode(mode) { this.mode = mode; }
-        };
-        return currentPm(player, {
-            _playQueueManager: queue, starts: [], players: player ? [player] : [],
-            getPlayers() { return this.players.slice(); },
-            play(o) {
-                let go;
-                const started = new Promise((resolve, reject) => { go = { resolve, reject }; });
-                this.starts.push(go);
-                // playWithIntros sets the first item's playOptions (playbackmanager.js 2353); o.copy: an item with versions,
-                // whose stream holds a copy (getItemOfMediaSource, 3002-3007)
-                // o.intros: playWithIntros puts them first (2362), without playOptions, and the stream starts with the first
-                const first = o.items[o.startIndex || 0];
-                first.playOptions = {};
-                const played = o.intros ? o.intros[0] : o.copy ? Object.assign({}, first) : first;
-                if (o.intros) { o.items = o.intros.concat(o.items); }
-                const to = o.to || this._currentPlayer, streamInfo = { item: played, resetSubtitleOffset: true };
-                if (to && this.players.indexOf(to) < 0) { this.players.push(to); }
-                if (to) { to.streamInfo = streamInfo; }
-                return started.then(() => {
-                    queue.setPlaylist(o.items);
-                    this.startedWith = queue.getRepeatMode();
-                    if (to) {
-                        this._currentPlayer = to;
-                        ev.trigger(this, 'playbackstart', [to]);
-                        streamInfo.started = true;
-                    }
-                });
-            },
-            getRepeatMode() { return queue.getRepeatMode(); },
-            setRepeatMode(mode) { queue.setRepeatMode(mode); ev.trigger(this._currentPlayer, 'repeatmodechange'); }
-        });
-    };
-    // A page with an album of four queued in Jellyfin's audio player (opts.player: another), Repeat as given.
+    // jellyfin-web 12.4's playbackManager and its queue (jellyfinPlayback): a play starts its item in its player (its
+    // stream set on the player, then the player's play), then hands its items to the queue's setPlaylist, which gives
+    // new items their PlaylistItemIds and sets RepeatNone (opts.keeps: a Jellyfin that keeps the mode); then that player
+    // is made current and the start announced (playbackstart: startedWith, the mode then), its stream marked started.
+    // The players: Jellyfin's audio and video players, and another plugin's (other: the audio player's body under
+    // another id), which takes the songs while other.takes is set.
+    const tracks = (...ids) => ids.map(songItem);
+    // A page with an album of four queued and playing in Jellyfin's audio player (opts.queue: other items; opts.other:
+    // in the other plugin's player; opts.idle: nothing played, the queue set and no player current), Repeat as given.
     const repeatPage = async (fixes, mode, opts = {}) => {
-        const ev = jellyfinEvents();
-        const r = await setup(fixes, { events: ev });
-        const pm = repeatPm(ev, 'player' in opts ? opts.player : htmlAudioPlayer(), opts);
-        r.w.Events.on(pm, 'playbackstart', () => {});
-        pm._playQueueManager.setPlaylist(opts.queue || tracks('a', 'b', 'c', 'd'));
-        pm._playQueueManager.mode = mode;
-        if (pm._currentPlayer) {
-            pm._currentPlayer.streamInfo = { item: pm._playQueueManager.list[0], started: true }; // the queue's first item
+        let other = null;
+        const t = await jellyfinPlayback(fixes, {
+            pm: { intros: opts.intros },
+            players: p => {
+                other = Object.assign(p.another('otherplayer'), { takes: !!opts.other });
+                other.canPlayItem = () => other.takes;
+                return [other, p.audio, p.video];
+            },
+            made: pm => {
+                if (opts.keeps) {
+                    const queue = pm._playQueueManager, setPlaylist = queue.setPlaylist;
+                    queue.setPlaylist = function () { const kept = this.getRepeatMode(); setPlaylist.apply(this, arguments); this._repeatMode = kept; };
+                }
+            }
+        });
+        t.other = other;
+        t.w.Events.on(t.pm, 'playbackstart', () => { t.startedWith = t.pm.getRepeatMode(); });
+        if (opts.idle) {
+            t.pm._playQueueManager.setPlaylist(tracks('a', 'b', 'c', 'd'));
+            t.pm._playQueueManager.setRepeatMode(mode);
+        } else {
+            t.pm.play({ items: opts.queue || tracks('a', 'b', 'c', 'd') });
+            await t.started(0);
+            t.pm.setRepeatMode(mode);
         }
-        return Object.assign(r, { ev, pm });
+        return t;
     };
-    // A play of items (from the server: new objects): during(pm) while it loads, then its player's play settled (or,
-    // with fail, failed before the queue is replaced).
-    const replay = async (pm, items, during, fail, to, copy) => {
-        const played = pm.play({ items, startIndex: Math.min(2, items.length - 1), to, copy });
-        if (during) { during(pm); }
-        const start = pm.starts[pm.starts.length - 1];
-        if (fail) { start.reject(new Error('stopped')); } else { start.resolve(); }
-        await played.catch(() => {});
-        await wait(0);
+    // A play of items (from the server: new objects), from the third: during(pm) while it loads (its stream on its
+    // player), then its start; o.fail: the server refusing its PlaybackInfo, so that it fails before the queue is
+    // replaced (and Jellyfin lets the current player go); o.other: it goes to the other plugin's player; o.version: of
+    // another version of the item (its stream holds a copy).
+    const replay = async (t, items, during, o = {}) => {
+        const before = t.starts();
+        t.other.takes = !!o.other;
+        t.atPlay = during ? () => during(t.pm) : null;
+        if (o.fail) { t.pm.hold('playbackInfo'); }
+        t.pm.play(Object.assign({ items, startIndex: Math.min(2, items.length - 1) }, o.version ? { mediaSourceId: 'version2' } : {})).catch(() => {});
+        if (o.fail) {
+            await until(() => t.pm.held('playbackInfo'));
+            t.pm.unhold('playbackInfo');
+            t.pm.release('playbackInfo', new Error('stopped'));
+            await wait(20);
+        } else {
+            await t.started(before);
+        }
     };
+    const firstEntry = t => t.pm._playQueueManager.getPlaylist()[0].PlaylistItemId;
     test('repeat-mode', async check => {
-        const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll');
+        const t = await repeatPage(['repeat-mode'], 'RepeatAll'), { w, pm } = t;
         check('repeat-mode: the queue\'s setPlaylist stepped into', pm._playQueueManager.setPlaylist.__wcfRepeat === true);
         let loading = null;
-        await replay(pm, tracks('a', 'b', 'c', 'd'), p => { loading = p.getRepeatMode(); });
+        const entry = firstEntry(t);
+        await replay(t, tracks('a', 'b', 'c', 'd'), p => { loading = p.getRepeatMode(); });
         check('repeat-mode: while the play loads, the mode is as it was', loading === 'RepeatAll');
-        check('repeat-mode: the queued album played again from track 3 keeps Repeat all', pm.getRepeatMode() === 'RepeatAll' && pm._playQueueManager.list[0].PlaylistItemId !== 'playlistItem0', pm.getRepeatMode());
-        check('repeat-mode: the start is reported with Repeat all already back', pm.startedWith === 'RepeatAll', pm.startedWith);
+        check('repeat-mode: the queued album played again from track 3 keeps Repeat all', pm.getRepeatMode() === 'RepeatAll' && firstEntry(t) !== entry, pm.getRepeatMode());
+        check('repeat-mode: the start is reported with Repeat all already back', t.startedWith === 'RepeatAll', t.startedWith);
         check('repeat-mode: counted', appliedCount(w, 'repeat-mode') === 1 && logDetail(w, 0) === 'put back RepeatAll', logDetail(w, 0));
         pm.setRepeatMode('RepeatOne');
-        await replay(pm, tracks('a', 'b', 'c', 'd'));
+        await replay(t, tracks('a', 'b', 'c', 'd'));
         check('repeat-mode: Repeat one too', pm.getRepeatMode() === 'RepeatOne' && appliedCount(w, 'repeat-mode') === 2);
-        await replay(pm, tracks('d', 'b'));
+        await replay(t, tracks('d', 'b'));
         check('repeat-mode: a play of other items starts with Repeat off, as Jellyfin has it', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 2);
-        pm._playQueueManager.setPlaylist(tracks('a', 'b', 'c', 'd'));
+        await replay(t, tracks('a', 'b', 'c', 'd'));
         pm.setRepeatMode('RepeatAll');
-        await replay(pm, tracks('b', 'a', 'c', 'd'));
+        await replay(t, tracks('b', 'a', 'c', 'd'));
         check('repeat-mode: the same items in another order are other items', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 2);
     });
     test('repeat-mode', async check => {
-        const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll');
-        await replay(pm, tracks('a', 'b', 'c', 'd'), p => p.setRepeatMode('RepeatOne'));
+        const t = await repeatPage(['repeat-mode'], 'RepeatAll'), { w, pm } = t;
+        await replay(t, tracks('a', 'b', 'c', 'd'), p => p.setRepeatMode('RepeatOne'));
         check('repeat-mode: Repeat changed while the play loads: the change is kept', pm.getRepeatMode() === 'RepeatOne', pm.getRepeatMode());
-        await replay(pm, tracks('a', 'b', 'c', 'd'), p => p.setRepeatMode('RepeatNone'));
+        await replay(t, tracks('a', 'b', 'c', 'd'), p => p.setRepeatMode('RepeatNone'));
         check('repeat-mode: ...Repeat turned off while it loads stays off', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 1);
         pm.setRepeatMode('RepeatAll');
-        await replay(pm, tracks('a', 'b', 'c', 'd'), null, true);
+        await replay(t, tracks('a', 'b', 'c', 'd'), null, { fail: true });
         check('repeat-mode: a play that failed before replacing the queue: left alone', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 1 && !w.__webClientFixes.failed.length, w.__webClientFixes.failed.join());
     });
     test('repeat-mode', async check => {
-        for (const [label, player] of [['another plugin\'s player', otherPlayer()], ['a remote player', { name: 'Chromecast', id: 'chromecast', isLocalPlayer: false }], ['no player', null]]) {
-            const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll', { player });
-            await replay(pm, tracks('a', 'b', 'c', 'd'));
+        // Another device's player isn't one the fake's list takes: here Jellyfin's audio player plays, and
+        // playbackManager names a remote player as its current one while the queue is replaced.
+        const remote = { name: 'Chromecast', id: 'chromecast', isLocalPlayer: false };
+        for (const [label, opts] of [['another plugin\'s player', { other: true }], ['a remote player', { remote }], ['no player', { idle: true }]]) {
+            const t = await repeatPage(['repeat-mode'], 'RepeatAll', opts), { w, pm } = t;
+            const current = pm.getCurrentPlayer;
+            await replay(t, tracks('a', 'b', 'c', 'd'), opts.remote && (() => { pm.getCurrentPlayer = () => remote; }), { other: opts.other });
+            pm.getCurrentPlayer = current;
             check('repeat-mode: ' + label + ' current: left alone', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 0 && !w.__webClientFixes.failed.length, w.__webClientFixes.failed.join());
         }
     });
     test('repeat-mode', async check => {
-        const { w, pm, posts } = await repeatPage('f=&c=repeat-mode', 'RepeatAll');
-        await replay(pm, tracks('a', 'b', 'c', 'd'));
+        const t = await repeatPage('f=&c=repeat-mode', 'RepeatAll'), { pm, posts } = t;
+        await replay(t, tracks('a', 'b', 'c', 'd'));
         await wait(20);
         check('repeat-mode check: the mode turned off is the bug, and put back', checks(posts).join() === 'repeat-mode:bug' && pm.getRepeatMode() === 'RepeatAll', checks(posts).join());
+        // A play that fails before the queue is replaced leaves no player current (Jellyfin cancels what played), so
+        // the items are played once more before the play that tells.
         const kept = await repeatPage('f=&c=repeat-mode', 'RepeatAll', { keeps: true });
-        await replay(kept.pm, tracks('d', 'b'));
-        await replay(kept.pm, tracks('d', 'b'), null, true);
+        await replay(kept, tracks('d', 'b'));
+        await replay(kept, tracks('d', 'b'), null, { fail: true });
+        await replay(kept, tracks('d', 'b'));
         await wait(20);
         check('repeat-mode check: no clean pass for other items, nor a play that didn\'t replace the queue', !checks(kept.posts).length, checks(kept.posts).join());
-        await replay(kept.pm, tracks('d', 'b'));
+        await replay(kept, tracks('d', 'b'));
         await wait(20);
         check('repeat-mode check: the queue replaced with the same items, the mode kept: a clean pass', checks(kept.posts).join() === 'repeat-mode:clean' && kept.pm.getRepeatMode() === 'RepeatAll', checks(kept.posts).join());
     });
     test('repeat-mode', async check => {
-        const { w, pm, posts } = await repeatPage('f=&w=repeat-mode', 'RepeatAll');
-        await replay(pm, tracks('a', 'b', 'c', 'd'));
+        const t = await repeatPage('f=&w=repeat-mode', 'RepeatAll'), { w, pm, posts } = t;
+        await replay(t, tracks('a', 'b', 'c', 'd'));
         await wait(20);
         check('repeat-mode watch: the bug reported, and the fix back on: the mode put back', checks(posts).join() === 'repeat-mode:bug' && pm.getRepeatMode() === 'RepeatAll' && modeOf(w, 'repeat-mode') === 'fix' && appliedCount(w, 'repeat-mode') === 1, checks(posts).join());
         const quiet = await repeatPage('f=&w=repeat-mode', 'RepeatAll');
-        await replay(quiet.pm, tracks('d', 'b'));
+        await replay(quiet, tracks('d', 'b'));
         await wait(20);
         check('repeat-mode watch: a play of other items: nothing reported, still watching', !checks(quiet.posts).length && modeOf(quiet.w, 'repeat-mode') === 'watch');
     });
@@ -7444,63 +7393,78 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // Review round 1: the queue's player is Jellyfin's, the play's another plugin's (DogEar's, for an audiobook's
         // file in a playlist): the player current at setPlaylist is still the old one (onPlaybackStarted makes the new
         // one current after it, playbackmanager.js 3366).
-        const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll');
-        const audio = pm._currentPlayer;
-        await replay(pm, tracks('a', 'b', 'c', 'd'), null, false, otherPlayer());
-        check('repeat-mode: the queued items played again in another plugin\'s player: left alone', pm.getRepeatMode() === 'RepeatNone' && pm._currentPlayer.id === 'otherplayer' && appliedCount(w, 'repeat-mode') === 0, pm.getRepeatMode());
-        pm._currentPlayer = audio;
+        const t = await repeatPage(['repeat-mode'], 'RepeatAll'), { w, pm } = t;
+        await replay(t, tracks('a', 'b', 'c', 'd'), null, { other: true });
+        check('repeat-mode: the queued items played again in another plugin\'s player: left alone', pm.getRepeatMode() === 'RepeatNone' && pm.getCurrentPlayer().id === 'otherplayer' && appliedCount(w, 'repeat-mode') === 0, pm.getRepeatMode());
+        await replay(t, tracks('a', 'b', 'c', 'd'));
         pm.setRepeatMode('RepeatAll');
-        await replay(pm, tracks('a', 'b', 'c', 'd'));
-        check('repeat-mode: ...then in Jellyfin\'s player again: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 1, pm.getRepeatMode());
+        await replay(t, tracks('a', 'b', 'c', 'd'));
+        check('repeat-mode: ...then in Jellyfin\'s player again: kept', pm.getRepeatMode() === 'RepeatAll' && pm.getCurrentPlayer() === t.audio && appliedCount(w, 'repeat-mode') === 1, pm.getRepeatMode());
     });
     test('repeat-mode', async check => {
         // Fix round 1: a stream another plugin's player never started (a start that hung) is for other items: it says
         // nothing of this play. And a reload made while the item opens (a seek, an audio change: setSrcIntoPlayer puts
         // it on the player, playbackmanager.js 1806) is this play's stream in Jellyfin's player.
-        const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll');
-        const other = otherPlayer();
+        const t = await repeatPage(['repeat-mode'], 'RepeatAll'), { w, pm, audio, other } = t;
         other.streamInfo = { item: { Id: 'book1' }, resetSubtitleOffset: true };
-        pm.players.push(other);
-        await replay(pm, tracks('a', 'b', 'c', 'd'));
+        await replay(t, tracks('a', 'b', 'c', 'd'));
         check('repeat-mode: another plugin\'s player holding a stream of other items that never started: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 1, pm.getRepeatMode());
-        const audio = pm._currentPlayer;
         // changeStream's reload holds the item the player plays (currentItem: its stream's item, playbackmanager.js
         // 742-743, 1763)
-        await replay(pm, tracks('a', 'b', 'c', 'd'), () => { audio.streamInfo = { item: audio.streamInfo.item, resetSubtitleOffset: false }; });
+        await replay(t, tracks('a', 'b', 'c', 'd'), () => { audio.streamInfo = Object.assign({}, audio.streamInfo, { resetSubtitleOffset: false }); });
         check('repeat-mode: a reload made while the item opens: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 2, pm.getRepeatMode());
         // Final round: such a stream of one of the items again (an audiobook's file in the playlist, its start hung
         // earlier) is still not this play's, whose stream holds the play's own item object (getItemOfMediaSource,
         // playbackmanager.js 2988-2991).
-        other.streamInfo = { item: song('b'), resetSubtitleOffset: true };
-        await replay(pm, tracks('a', 'b', 'c', 'd'));
+        other.streamInfo = { item: songItem('b'), resetSubtitleOffset: true };
+        await replay(t, tracks('a', 'b', 'c', 'd'));
         check('repeat-mode: another plugin\'s player holding a hung stream of one of the items: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 3, pm.getRepeatMode());
-        // Round 5: Jellyfin's player holding a hung stream of one of the items, and the play going to another plugin's
-        // player with an item that has versions (its stream holds a copy of the play's item): left alone.
-        audio.streamInfo = { item: song('a'), resetSubtitleOffset: true };
-        await replay(pm, tracks('a', 'b', 'c', 'd'), null, false, other, true);
-        check('repeat-mode: a play of an item with versions into another plugin\'s player: left alone', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 3, pm.getRepeatMode());
+        // Round 5: a play of another version of its item (mediaSourceId), into another plugin's player: left alone.
+        // What the check needs built, each part asserted below:
+        // - the stream that play makes holds a copy of the item, not the item (the other player asks the server about
+        //   a song, as DogEar's does: without that a song gets no copy);
+        // - Jellyfin's video player holds a stream that never started, of the very item the play starts with (the
+        //   video player because it isn't current: a stop empties the current one).
+        // So the fix has to know the copy for this play's stream, and must not take the hung one for it.
+        const played = tracks('a', 'b', 'c', 'd');
+        t.video.streamInfo = { item: played[2], resetSubtitleOffset: true }; // the very item the play starts with
+        other.useServerPlaybackInfoForAudio = true;
+        let hung = false;
+        await replay(t, played, () => { hung = !!t.video.streamInfo && !t.video.streamInfo.started; }, { other: true, version: true });
+        check('repeat-mode: a play of an item with versions into another plugin\'s player: left alone', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 3 &&
+            hung && other.streamInfo.item !== played[2] && other.streamInfo.item.Id === 'c', `${pm.getRepeatMode()} ${hung} ${other.streamInfo.item === played[2]}`);
+        // The same in Jellyfin's own player (a film's other version: its stream holds a copy too): kept.
+        const films = await repeatPage(['repeat-mode'], 'RepeatAll', { queue: [filmItem('movie')] }), film = filmItem('movie');
+        await replay(films, [film], null, { version: true });
+        check('repeat-mode: a play of an item with versions in Jellyfin\'s own player: kept', films.pm.getRepeatMode() === 'RepeatAll' && appliedCount(films.w, 'repeat-mode') === 1 && films.video.streamInfo.item !== film,
+            `${films.pm.getRepeatMode()} ${films.video.streamInfo.item === film}`);
     });
     test('repeat-mode', async check => {
         // Round 6: a movie queued after its pre-roll (cinema mode), played again: the stream starts with the intro, which
         // has no playOptions (playbackmanager.js 2353, 2362, 1743).
-        const videos = (...ids) => ids.map(id => ({ Id: id, MediaType: 'Video' }));
-        const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll', { player: htmlVideoPlayer(), queue: videos('preroll', 'movie') });
-        const played = pm.play({ items: videos('movie'), intros: videos('preroll') });
-        pm.starts[0].resolve();
-        await played;
-        await wait(0);
-        check('repeat-mode: the movie played again after its intro: Repeat kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 1, pm.getRepeatMode());
+        const intros = () => [filmItem('preroll')];
+        const t = await repeatPage(['repeat-mode'], 'RepeatAll', { queue: [filmItem('movie')], intros }), { w, pm } = t;
+        const queued = pm._playQueueManager.getPlaylist().map(i => i.Id).join();
+        const before = t.starts();
+        pm.play({ items: [filmItem('movie')] });
+        await t.started(before);
+        check('repeat-mode: the movie played again after its intro: Repeat kept', queued === 'preroll,movie' && pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 1, queued + ' ' + pm.getRepeatMode());
     });
     test('repeat-mode', async check => {
-        // Review round 1: items with no Id (playTrailers' remote trailers: Name and Url) are not the same items.
+        // Review round 1: items with no Id (playTrailers' remote trailers: Name and Url) are not the same items. The
+        // fake plays no item without an Id, so the queue is handed them as a play would: a film playing in Jellyfin's
+        // video player, the queue holding trailers, the player given a trailer's stream, not started yet.
         const urls = (...names) => names.map(n => ({ Name: n, Url: 'https://example.org/' + n, MediaType: 'Video', Type: 'Trailer' }));
-        const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll', { player: htmlVideoPlayer(), queue: urls('x1', 'x2') });
-        await replay(pm, urls('y1', 'y2'));
+        const t = await repeatPage(['repeat-mode'], 'RepeatAll', { queue: [filmItem('film1')] }), { w, pm } = t;
+        const queue = pm._playQueueManager, again = urls('y1', 'y2');
+        queue._playlist = urls('x1', 'x2');
+        t.video.streamInfo = { item: again[0], resetSubtitleOffset: true };
+        queue.setPlaylist(again);
         check('repeat-mode: items with no Id: another list, Repeat off as Jellyfin has it', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 0, pm.getRepeatMode());
     });
     test('repeat-mode', async check => {
-        const { pm } = await repeatPage([], 'RepeatAll');
-        await replay(pm, tracks('a', 'b', 'c', 'd'));
+        const t = await repeatPage([], 'RepeatAll'), { pm } = t;
+        await replay(t, tracks('a', 'b', 'c', 'd'));
         check('repeat-mode: off: the queued album played again turns Repeat off (the bug the fix is for)', pm.getRepeatMode() === 'RepeatNone' && !pm._playQueueManager.setPlaylist.__wcfRepeat);
     });
 
@@ -8065,296 +8029,427 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
 
     // ================================================================ stream-position (#8725)
-    // playbackManager reads the position as floor(10000 * player.currentTime()) + the stream's transcoding offset; while
-    // a reload loads, the video element is at 0 (and the offset is the old stream's or the new one's, 0 for HLS). The player
-    // is jellyfin-web's video player with its <video class="htmlvideoplayer"> (opts.player: its parts changed;
-    // opts.videoClass: its element's class).
-    async function streamChanges(fixes, startOffset = 0, opts = {}) {
-        let clock = 7000000;
-        const player = Object.assign({ id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, ms: 506000 - startOffset / 10000, currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; }, play: () => Promise.resolve() }, opts.player);
-        const pm = fakePm({
-            offset: startOffset, reads: [], item: 'film1',
-            getCurrentPlayer: () => player,
-            getPlayerState(p) { return { NowPlayingItem: { Id: this.item }, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) + this.offset } }; },
-            seek(ticks) { this.sought = ticks; },
-            changeStream(p) { this.reads.push(this.getPlayerState(p).PlayState.PositionTicks); }, // changeStream(player, getCurrentTicks(player), ...)
-            setMaxStreamingBitrate(o, p) { this.changeStream(p || player); },
-            setAudioStreamIndex(i, p) { this.changeStream(p || player); },
-            setSubtitleStreamIndex(i, p) { this.changeStream(p || player); }
+    // jellyfin-web 12.4's playbackManager and video player (jellyfinPlayback) with a film the server transcodes, at 8:26.
+    // playbackManager reads the position as floor(10000 * player.currentTime()) + the stream's transcoding offset. A
+    // change of quality, audio track or burned-in subtitles asks the server (reload(): its answer), then hands the
+    // player the item's new stream (setSrcIntoPlayer: resetSubtitleOffset false), and the video element, back at 0,
+    // loads it until plays(). Over HLS a stream's offset is 0, so a change during the reload reads 0:00; opts.http: a
+    // transcode that isn't HLS, whose offset is where it starts (opts.start, in ticks), so that Jellyfin's own reading
+    // is right once the element is back at 0. Tracks: audio 1 and 2, subtitles 3 (text, beside the stream: no reload)
+    // and 4 (burned in). opts.other: the film plays in another plugin's player, with a video element of its own;
+    // opts.id: Jellyfin's video player under another id; opts.parts(player): the video player's parts changed;
+    // opts.speed: the speed the user picked, kept for the session and set as the film starts (the video page does that
+    // on playbackstart); opts.before(window): as setup's. reads(): the position of each change of stream, in order;
+    // sets: the speeds the player's setPlaybackRate was given since the start.
+    const AT_826 = 5060000000;
+    const PLAYED_ON = AT_826 / 10000 + 20000; // the player's time, in ms, 20 s on from the kept position
+    const TRACKS = [{ Type: 'Video', Index: 0, Codec: 'h264' }, { Type: 'Audio', Index: 1, Codec: 'aac', IsDefault: true }, { Type: 'Audio', Index: 2, Codec: 'aac' },
+        { Type: 'Subtitle', Index: 3, Codec: 'srt', DeliveryMethod: 'External', IsExternal: true }, { Type: 'Subtitle', Index: 4, Codec: 'pgssub', DeliveryMethod: 'Encode' }];
+    const transcoded = id => Object.assign(filmItem(id), { Container: 'mkv', MediaStreams: TRACKS, DefaultAudioStreamIndex: 1 });
+    const HTTP_TS = { DirectPlayProfiles: [], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'http', VideoCodec: 'h264', AudioCodec: 'aac' }] };
+    async function streamChanges(fixes, opts = {}) {
+        const t = await jellyfinPlayback(fixes, {
+            pm: { hold: ['changeInfo', 'stopEncoding'] }, profile: opts.http ? HTTP_TS : null, hls: opts.hls,
+            before: win => {
+                if (opts.speed) { win.sessionStorage.setItem('playbackRateSpeed', opts.speed); }
+                if (opts.before) { opts.before(win); }
+            },
+            players: p => {
+                const used = opts.other ? p.another('otherplayer', 'video') : opts.song ? p.audio : p.video;
+                if (opts.id) { used.id = opts.id; }
+                if (opts.parts) { opts.parts(used); }
+                return opts.other || opts.id ? [used] : [p.audio, p.video];
+            }
         });
-        const s = await setup(fixes, { before: win => { win.Date.now = () => clock; win.Events = jellyfinEvents(); win.document.body.innerHTML = '<video class="' + (opts.videoClass || 'htmlvideoplayer') + '"></video>'; } });
-        s.w.Events.on(pm, 'playerchange', () => {});
-        const video = s.doc.querySelector('video');
-        const media = type => video.dispatchEvent(new s.w.Event(type));
-        // setSrcIntoPlayer handing the player a stream: the item's new one (a change's reload: resetSubtitleOffset false), or
-        // a new item's first; then it loads, the element back at 0.
-        const play = streamInfo => { player.play(streamInfo); media('loadstart'); player.ms = 0; };
-        const reload = () => play({ resetSubtitleOffset: false });
-        const start = () => play({});
-        return Object.assign(s, { pm, player, media, reload, start, tick: ms => { clock += ms; } });
+        let loads = !opts.loading; // whether a stream loads at once
+        t.media.defaultDuration = undefined;
+        t.media.durations = () => (loads ? 600 : undefined);
+        if (opts.http) { t.media.seekables = () => []; } // a progressive transcode: no seeking in the element
+        const kind = opts.song ? 'audio' : 'video', first = opts.song ? songItem('song1') : transcoded('film1');
+        const player = t.pm.getPlayers().find(p => p.canPlayMediaType(opts.song ? 'Audio' : 'Video')), start = opts.start || 0, ownPlay = player.play, sets = [];
+        t.pm.play({ items: [first], startPositionTicks: start });
+        if (opts.loading) { // its first stream still loading
+            await until(() => t.doc.querySelector(kind));
+            await settle();
+        } else {
+            await t.started(0);
+        }
+        loads = false;
+        const video = t.doc.querySelector(kind);
+        if (opts.other) { video.className = 'otherPlayerVideo'; }
+        if (!opts.loading) { t.media.advance(video, (AT_826 - start) / 10000000 - video.currentTime); }
+        if (opts.speed) { video.playbackRate = Number(opts.speed); }
+        const setRate = player.setPlaybackRate;
+        player.setPlaybackRate = function (v) { sets.push(Number(v)); return setRate.apply(this, arguments); };
+        // change(fn): a change made, as far as playbackManager's question to the server; reload(): the server answers
+        // the oldest one, and the player has its stream, the element back at 0 and loading; plays(): the element plays
+        // (false: it fails, and playbackManager asks the server for its retry).
+        // Each as far as it goes with no timer (playbackManager's two waits are held, and answered here), but for the
+        // element's own events, a timer's turn after: little time passes, whatever the clock does (VCLOCK_ switches).
+        const change = async fn => { fn(); await turns(); };
+        const reload = t.answerChange;
+        const plays = async (ok = true) => {
+            const el = t.doc.querySelector(kind);
+            if (ok) { t.media.metadata(el, 600); } else { t.media.fail(el, 4); } // 4: the source refused, so the play rejects
+            await elementTurns();
+        };
+        const ownTime = () => Object.getPrototypeOf(player).currentTime.call(player);
+        const position = () => t.pm.getPlayerState(player).PlayState.PositionTicks;
+        return Object.assign(t, { player, elem: video, ownPlay, sets, change, reload, plays, ownTime, position, reads: () => t.pm.changes.map(c => c.ticks) });
     }
+    const bitrate = t => t.change(() => t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }));
+    const audioTrack = t => t.change(() => t.pm.setAudioStreamIndex(2));
+    const subtitles = (t, index) => t.change(() => t.pm.setSubtitleStreamIndex(index));
     test('stream-position', async check => {
         const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
-        check('0.15 stream-position: a second change while the new stream loads reloads at 8:26, not 0:00', t.pm.reads.length === 2 && t.pm.reads[0] === 5060000000 && t.pm.reads[1] === 5060000000, t.pm.reads.join());
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t);
+        check('0.15 stream-position: a second change while the new stream loads reloads at 8:26, not 0:00', t.reads().length === 2 && t.reads()[0] === AT_826 && t.reads()[1] === AT_826, t.reads().join());
         check('0.15 stream-position: counted, with what Jellyfin read', appliedCount(t.w, 'stream-position') === 1 && /kept 8:26 \(Jellyfin read 0:00\)/.test(logDetail(t.w, 0)), t.w.__webClientFixes.log.map(l => l.detail).join());
-        t.reload();
-        t.pm.setSubtitleStreamIndex(1);
-        check('0.15 stream-position: and a third', t.pm.reads[2] === 5060000000, t.pm.reads.join());
-        t.reload(); // the third change's reload
-        t.pm.offset = 5060000000; // the new stream started at the kept position
-        t.media('playing');
-        check('0.15 stream-position: once the last reload plays, the player\'s own time again', t.player.currentTime() === 0 && !t.player.__wcfCurrentTime && t.pm.getPlayerState(t.player).PlayState.PositionTicks === 5060000000);
+        await t.reload();
+        await subtitles(t, 4);
+        check('0.15 stream-position: and a third', t.reads()[2] === AT_826, t.reads().join());
+        await t.reload(); // the third change's reload
+        await t.plays(); // the new stream, from the kept position
+        const position = t.position();
+        t.media.advance(t.elem, 20); // on from the kept position, which the player's own time now tells apart
+        check('0.15 stream-position: once the last reload plays, the player\'s own time again', t.player.currentTime() === PLAYED_ON && t.ownTime() === PLAYED_ON && !t.player.__wcfCurrentTime && position === AT_826, `${t.player.currentTime()} ${position}`);
     });
     test('stream-position', async check => {
         // Another script wrapping the player's currentTime while a reload runs (after this fix's wrapper went on).
         const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t);
         const under = t.player.currentTime;
         let heard = 0;
         const theirs = function () { heard++; return under.apply(this, arguments); };
         t.player.currentTime = theirs;
-        t.reload();
-        t.pm.offset = 5060000000;
-        t.media('playing');
-        check('stream-position: a wrapper put over the player\'s currentTime during a reload stays once it plays, reading the player\'s own time', t.pm.reads[1] === 5060000000 && t.player.currentTime === theirs && t.player.currentTime() === 0 && heard === 1, t.pm.reads.join() + ' ' + heard);
+        await t.reload();
+        await t.plays();
+        t.media.advance(t.elem, 20); // on from the kept position, which the player's own time now tells apart
+        heard = 0;
+        const time = t.player.currentTime();
+        check('stream-position: a wrapper put over the player\'s currentTime during a reload stays once it plays, reading the player\'s own time', t.reads()[1] === AT_826 && t.player.currentTime === theirs && time === PLAYED_ON && t.ownTime() === PLAYED_ON && heard === 1, `${t.reads()} ${time} ${heard}`);
     });
     test('stream-position', async check => {
-        // A player whose currentTime is its class's (htmlVideoPlayer's): the class's again once the reload plays.
-        class Player { currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; } }
+        // The player's currentTime is its class's (htmlVideoPlayer's): the class's again once the reload plays. And one
+        // of the player's own (another script's, put on before): that one again.
+        const [classes, own] = await Promise.all([1, 2].map(() => streamChanges(['stream-position'])));
+        const proto = Object.getPrototypeOf(own.player), theirs = function () { return proto.currentTime.apply(this, arguments); };
+        own.player.currentTime = theirs;
+        for (const t of [classes, own]) {
+            await bitrate(t);
+            await t.reload();
+            await audioTrack(t);
+            t.wrapped = Object.prototype.hasOwnProperty.call(t.player, 'currentTime') && t.player.currentTime !== theirs;
+            await t.reload();
+            await t.plays();
+        }
+        check('stream-position: a class\'s currentTime: wrapped on the player during the reload, the class\'s again after', classes.reads()[1] === AT_826 && classes.wrapped && !Object.prototype.hasOwnProperty.call(classes.player, 'currentTime'), classes.reads().join());
+        check('stream-position: a currentTime of the player\'s own: wrapped during the reload, the player\'s own again after', own.reads()[1] === AT_826 && own.wrapped && own.player.currentTime === theirs, own.reads().join());
+    });
+    test('stream-position', async check => {
+        // A transcode that isn't HLS, begun at 5:00: its offset is where it starts, and the new stream's is where the
+        // change was made, so with the element back at 0 Jellyfin's own reading is right.
+        const t = await streamChanges(['stream-position'], { http: true, start: 3000000000 });
+        await bitrate(t);
+        await t.reload();
+        await bitrate(t);
+        check('0.15 stream-position: a stream that isn\'t HLS, begun at 5:00: Jellyfin reads 8:26 itself during the reload, untouched', t.reads()[1] === AT_826 && !appliedCount(t.w, 'stream-position'), t.reads().join());
+    });
+    test('stream-position', async check => {
         const t = await streamChanges(['stream-position']);
-        Object.setPrototypeOf(t.player, Player.prototype);
-        delete t.player.currentTime; // the helper gave it its own
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
-        const wrapped = Object.prototype.hasOwnProperty.call(t.player, 'currentTime');
-        t.reload();
-        t.pm.offset = 5060000000;
-        t.media('playing');
-        check('stream-position: a class\'s currentTime: wrapped on the player during the reload, the class\'s again after', t.pm.reads[1] === 5060000000 && wrapped && !Object.prototype.hasOwnProperty.call(t.player, 'currentTime') && t.player.currentTime === Player.prototype.currentTime, t.pm.reads.join());
-    });
-    test('stream-position', async check => {
-        const t = await streamChanges(['stream-position'], 3000000000); // the current stream itself started at 5:00
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
-        check('0.15 stream-position: with an old offset of 5:00 Jellyfin would read 5:00; it reads 8:26', t.pm.reads[1] === 5060000000, t.pm.reads.join());
-    });
-    test('stream-position', async check => {
-        const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.pm.setAudioStreamIndex(2); // before the reload began: Jellyfin's position is still right
-        check('0.15 stream-position: two changes before the reload starts: Jellyfin\'s own position, untouched', t.pm.reads[1] === 5060000000 && !appliedCount(t.w, 'stream-position'));
+        await bitrate(t);
+        await audioTrack(t); // before the reload began: Jellyfin's position is still right
+        check('0.15 stream-position: two changes before the reload starts: Jellyfin\'s own position, untouched', t.reads()[1] === AT_826 && !appliedCount(t.w, 'stream-position'));
     });
     test('stream-position', async check => {
         const t = await streamChanges([]);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
-        check('0.15 stream-position: off: the second change reloads at 0:00 (the bug the fix is for)', t.pm.reads[1] === 0, t.pm.reads.join());
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t);
+        check('0.15 stream-position: off: the second change reloads at 0:00 (the bug the fix is for)', t.reads()[1] === 0, t.reads().join());
     });
     test('stream-position', async check => {
         // Another plugin's player, with a video element of its own, changing its stream again while that reloads: left to
         // Jellyfin (0:00, as the bug has it), nothing kept, answered, counted or judged.
-        const runs = await Promise.all(['f=stream-position', 'f=&c=stream-position'].map(f => streamChanges(f, 0, { player: { id: 'otherplayer', name: 'Other Player' }, videoClass: 'otherPlayerVideo' })));
+        const runs = await Promise.all(['f=stream-position', 'f=&c=stream-position'].map(f => streamChanges(f, { other: true })));
         for (const t of runs) {
-            t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-            t.reload();
-            t.pm.setAudioStreamIndex(2);
+            await bitrate(t);
+            await t.reload();
+            await audioTrack(t);
         }
         await wait(30);
-        check('stream-position: another plugin\'s player: its second change during the reload read as Jellyfin reads it, nothing done or told', runs.every(t => t.pm.reads.join() === '5060000000,0' && !t.player.__wcfCurrentTime && !appliedCount(t.w, 'stream-position') && !checks(t.posts).length), runs.map(t => t.pm.reads.join() + ' ' + checksOf(t)).join(' | '));
+        check('stream-position: another plugin\'s player: its second change during the reload read as Jellyfin reads it, nothing done or told', runs.every(t => t.reads().join() === AT_826 + ',0' && !t.player.__wcfCurrentTime && !appliedCount(t.w, 'stream-position') && !checks(t.posts).length), runs.map(t => t.reads().join() + ' ' + checksOf(t)).join(' | '));
     });
     test('stream-position', async check => {
         // Another plugin's video element starting to load while a change of Jellyfin's video player waits for its reload:
         // not that reload (Jellyfin's element plays on), so a second change is Jellyfin's as it is, and says nothing.
         const t = await streamChanges('f=&c=stream-position');
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        await bitrate(t);
         const theirs = t.doc.body.appendChild(t.doc.createElement('video'));
         theirs.className = 'otherPlayerVideo';
         theirs.dispatchEvent(new t.w.Event('loadstart'));
-        t.pm.setAudioStreamIndex(2);
+        await audioTrack(t);
         await wait(30);
-        check('stream-position check: another plugin\'s video loading isn\'t Jellyfin\'s reload: nothing judged', t.pm.reads.join() === '5060000000,5060000000' && !checks(t.posts).length && !appliedCount(t.w, 'stream-position'), checksOf(t));
+        check('stream-position check: another plugin\'s video loading isn\'t Jellyfin\'s reload: nothing judged', t.reads().join() === AT_826 + ',' + AT_826 && !checks(t.posts).length && !appliedCount(t.w, 'stream-position'), checksOf(t));
     });
     // A kept position applies only to its own change's reload (bug review). Each case: the later change during a reload
-    // reads what Jellyfin reads (0:00 here), as there is nothing right to keep.
+    // reads what Jellyfin reads, as there is nothing right to keep.
     test('stream-position', async check => {
-        // A change that reloads nothing (a text subtitle), then 20 s later a reload of the same video for another reason.
+        // A change that reloads nothing (a text subtitle), then 20 s later a reload of the same video for another reason
+        // (the element failing: playbackManager's retry).
         const t = await streamChanges(['stream-position']);
-        t.pm.setSubtitleStreamIndex(3);
-        t.tick(20000);
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
-        check('0.15 stream-position: a change that reloaded nothing doesn\'t hand its position to a later reload', t.pm.reads[1] === 0 && !appliedCount(t.w, 'stream-position'), t.pm.reads.join());
+        await subtitles(t, 3);
+        await wait(20000);
+        t.media.fail(t.elem, 3);
+        await wait(10);
+        const retry = t.reads().length === 1;
+        await t.reload();
+        await audioTrack(t);
+        check('0.15 stream-position: a change that reloaded nothing doesn\'t hand its position to a later reload', retry && t.reads()[1] === 0 && !appliedCount(t.w, 'stream-position'), t.reads().join());
     });
     test('stream-position', async check => {
         // A change at 8:26 in one video, then the next video starting within seconds.
         const t = await streamChanges(['stream-position']);
-        t.pm.setSubtitleStreamIndex(3);
-        t.tick(3000);
-        t.pm.item = 'film2';
-        t.start();
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
-        check('0.15 stream-position: another video\'s reload doesn\'t take the kept position', t.pm.reads[1] === 0 && !appliedCount(t.w, 'stream-position'), t.pm.reads.join());
+        await subtitles(t, 3);
+        await wait(3000);
+        const before = t.pm.streamInfos.length;
+        t.pm.play({ items: [transcoded('film2')], startPositionTicks: 1 }); // (a start position: no intros asked for)
+        await until(() => t.pm.streamInfos.length > before);
+        await settle();
+        await bitrate(t);
+        check('0.15 stream-position: another video\'s reload doesn\'t take the kept position', t.pm.streamInfos[before].item.Id === 'film2' && t.reads().join() === '0' && !appliedCount(t.w, 'stream-position'), t.reads().join());
     });
     test('stream-position', async check => {
-        // A change, then a seek elsewhere before it settles: the seek's position wins over the kept one.
-        const t = await streamChanges(['stream-position']);
-        t.pm.setSubtitleStreamIndex(3);
-        t.pm.seek(9000000000);
-        t.reload();
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
-        check('0.15 stream-position: a seek drops the kept position', t.pm.sought === 9000000000 && t.pm.reads[1] === 0 && !appliedCount(t.w, 'stream-position'), t.pm.reads.join());
+        // A change, then a seek elsewhere before it settles: the seek's position wins over the kept one. A transcode
+        // that isn't HLS: the seek reloads it, from 5:00, which Jellyfin reads itself during that reload.
+        const t = await streamChanges(['stream-position'], { http: true });
+        await subtitles(t, 3);
+        await t.change(() => t.pm.seek(3000000000));
+        await t.reload();
+        await bitrate(t);
+        check('0.15 stream-position: a seek drops the kept position', t.reads().join() === '3000000000,3000000000' && !appliedCount(t.w, 'stream-position'), t.reads().join());
     });
     test('stream-position', async check => {
-        // A change on a stream that started at 5:00: playbackManager hands the player the new stream (offset 0, HLS)
-        // before the element lets go of the old one, still at 3:26.
-        const t = await streamChanges(['stream-position'], 3000000000);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.pm.offset = 0;
-        t.player.play({ resetSubtitleOffset: false });
-        t.pm.setAudioStreamIndex(2);
-        check('stream-position: a change as the reload is handed its stream, the element not yet reset, reloads at 8:26, not 3:26', t.pm.reads[1] === 5060000000, t.pm.reads.join());
+        // A change on a stream that isn't HLS and started at 5:00: playbackManager hands the player the new stream (its
+        // offset 8:26) before the element lets go of the old one, still at 3:26.
+        const t = await streamChanges(['stream-position'], { http: true, start: 3000000000 });
+        await bitrate(t);
+        t.atPlay = () => t.pm.setAudioStreamIndex(2);
+        await t.reload();
+        check('stream-position: a change as the reload is handed its stream, the element not yet reset, reloads at 8:26, not 11:52', t.reads()[1] === AT_826 && appliedCount(t.w, 'stream-position') === 1 && /Jellyfin read 11:52/.test(logDetail(t.w, 0)), t.reads().join() + ' ' + logDetail(t.w, 0));
+        // The same after the film played 20 s on during the first change (to 8:46), the stream handed over being that
+        // first change's, which starts at 8:26: the answer for the kept 8:46 is the player's own part of it, 20 s, not 0.
+        const on = await streamChanges(['stream-position'], { http: true });
+        await bitrate(on);
+        on.media.advance(on.elem, 20);
+        await audioTrack(on);
+        on.atPlay = () => on.pm.setSubtitleStreamIndex(4);
+        await on.reload();
+        check('stream-position: ...and of a film 20 s on by then: reloads at 8:46', on.reads().join() === [AT_826, AT_826 + 200000000, AT_826 + 200000000].join() && appliedCount(on.w, 'stream-position') === 1, on.reads().join() + ' ' + logDetail(on.w, 0));
     });
     test('stream-position', async check => {
         // A slow server: the reload starts 10 s after the change, still the change's own.
         const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.tick(10000);
-        t.reload();
-        t.tick(20000); // the new stream takes its time
-        t.pm.setAudioStreamIndex(2);
-        check('0.15 stream-position: a reload that starts 10 s after its change still keeps the position', t.pm.reads[1] === 5060000000, t.pm.reads.join());
+        await bitrate(t);
+        await wait(10000);
+        await t.reload();
+        await wait(20000); // the new stream takes its time
+        await audioTrack(t);
+        check('0.15 stream-position: a reload that starts 10 s after its change still keeps the position', t.reads()[1] === AT_826, t.reads().join());
     });
     test('stream-position', async check => {
         // The first reload starts playing before the second change's reload has started loading (playbackManager asks
         // the server first); a third change during that second reload (bug review).
         const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2); // during the first reload: answered from 8:26
-        t.player.ms = 506000; // the first reload plays, at 8:26
-        t.media('playing');
-        check('0.15 stream-position: a reload playing while a later change\'s is still to come: the player\'s own time meanwhile', t.player.currentTime() === 506000, String(t.player.currentTime()));
-        t.reload(); // the second change's reload: the element back at 0
-        t.pm.setSubtitleStreamIndex(1);
-        check('0.15 stream-position: a third change during the second reload still reloads at 8:26, not 0:00', t.pm.reads.length === 3 && t.pm.reads[2] === 5060000000, t.pm.reads.join());
-        t.reload();
-        t.media('playing');
-        check('0.15 stream-position: ...and once the last one plays, the kept position is let go', !t.player.__wcfCurrentTime && t.player.currentTime() === 0);
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t); // during the first reload: answered from 8:26
+        await t.plays(); // the first reload plays, at 8:26
+        check('0.15 stream-position: a reload playing while a later change\'s is still to come: the player\'s own time meanwhile', t.player.currentTime() === t.ownTime() && t.position() === AT_826, String(t.player.currentTime()));
+        await t.reload(); // the second change's reload: the element back at 0
+        await subtitles(t, 4);
+        check('0.15 stream-position: a third change during the second reload still reloads at 8:26, not 0:00', t.reads().length === 3 && t.reads()[2] === AT_826, t.reads().join());
+        await t.reload();
+        await t.plays();
+        check('0.15 stream-position: ...and once the last one plays, the kept position is let go', !t.player.__wcfCurrentTime && t.position() === AT_826);
     });
     test('stream-position', async check => {
         // A change during a reload that reloads nothing (a text subtitle): no reload of its own comes, and 20 s on, a
         // change reads Jellyfin's own position again.
         const t = await streamChanges(['stream-position']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setSubtitleStreamIndex(3);
-        t.player.ms = 506000;
-        t.media('playing');
-        t.tick(20000);
-        t.player.ms = 526000; // played on for 20 s
-        t.pm.setAudioStreamIndex(2);
-        check('0.15 stream-position: a change that reloaded nothing leaves no kept position behind', t.pm.reads[2] === 5260000000 && !t.player.__wcfCurrentTime, t.pm.reads.join());
+        await bitrate(t);
+        await t.reload();
+        await subtitles(t, 3);
+        await t.plays();
+        await wait(20000);
+        t.media.advance(t.elem, 20); // played on for 20 s
+        await audioTrack(t);
+        check('0.15 stream-position: a change that reloaded nothing leaves no kept position behind', t.reads()[1] === AT_826 + 200000000 && !t.player.__wcfCurrentTime, t.reads().join());
     });
     test('stream-position', async check => {
         const t = await streamChanges('f=&c=stream-position');
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t);
         await wait(20);
-        check('0.15 stream-position check: Jellyfin reading 0:00 during the reload is the bug (and repaired)', checks(t.posts).includes('stream-position:bug') && t.pm.reads[1] === 5060000000, checksOf(t));
+        check('0.15 stream-position check: Jellyfin reading 0:00 during the reload is the bug (and repaired)', checks(t.posts).includes('stream-position:bug') && t.reads()[1] === AT_826, checksOf(t));
     });
     test('stream-position', async check => {
-        const t = await streamChanges('f=&c=stream-position');
-        t.pm.getPlayerState = function () { return { PlayState: { PositionTicks: 5060000000 } }; }; // a Jellyfin that keeps the position itself
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2);
+        // A stream that isn't HLS: Jellyfin's own reading during the reload is right (its offset where the change was).
+        const t = await streamChanges('f=&c=stream-position', { http: true });
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t);
         await wait(20);
-        check('0.15 stream-position check: Jellyfin keeping the position itself is a clean pass', checks(t.posts).includes('stream-position:clean') && !checks(t.posts).includes('stream-position:bug'), checksOf(t));
+        check('0.15 stream-position check: Jellyfin keeping the position itself is a clean pass', checks(t.posts).includes('stream-position:clean') && !checks(t.posts).includes('stream-position:bug') && t.reads()[1] === AT_826, checksOf(t));
     });
 
     // ================================================================ stream-speed (not reported; jellyfin-android #1023 is the app's own player's)
-    // On jellyfin-web's video player and its changes (videoPlayer, speedChanges: in the shared helpers).
+    // On jellyfin-web's video player and playbackManager's changes of stream (streamChanges, in stream-position's
+    // section), the film playing at 1.5x, the user's speed (opts.speed: another, or null: none ever picked). A reload
+    // gives the element a new source, which sets its speed back to 1. changes(): a change of quality, answered by the
+    // server (the element loading its stream); reloads(): that, and the element plays; handed(): the player's play called
+    // as setSrcIntoPlayer calls it, with the item's stream for a reload, answering { answer, inner: what Jellyfin's own
+    // play answered }.
+    async function speedChanges(fixes, opts = {}) {
+        const answers = [];
+        const t = await streamChanges(fixes, Object.assign({}, opts, { speed: opts.speed === undefined ? '1.5' : opts.speed, parts: player => {
+            if (opts.parts) { opts.parts(player); }
+            const play = player.play;
+            player.play = function () { const answer = play.apply(this, arguments); answers.push(answer); return answer; };
+        } }));
+        const rate = () => t.doc.querySelector('video').playbackRate;
+        const changes = async () => { await bitrate(t); await t.reload(); };
+        const reloads = async () => { await changes(); await t.plays(); };
+        const handed = () => {
+            const answer = t.player.play(Object.assign({}, t.player.streamInfo, { resetSubtitleOffset: false }));
+            return { answer, inner: answers[answers.length - 1] };
+        };
+        return Object.assign(t, { rate, changes, reloads, handed });
+    }
     test('stream-speed', async check => {
         const t = await speedChanges(['stream-speed']);
-        const answer = t.reload();
-        check('stream-speed: the reload loads at 1x (as jellyfin-web 12.4 leaves it); Jellyfin\'s play had its stream and answers its own promise', t.video.playbackRate === 1 && t.player.loads.length === 1 && t.player.loads[0].streamInfo.item.Id === 'film1' && answer === t.player.loads[0].promise);
-        await t.plays();
-        check('stream-speed: once it plays, 1.5x again, through the player\'s own setPlaybackRate', t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5', t.player.sets.join());
-        check('stream-speed: counted', appliedCount(t.w, 'stream-speed') === 1 && appliedDetails(t.w, 'stream-speed')[0] === 'set 1.5x again after the video reloaded its stream', appliedDetails(t.w, 'stream-speed').join());
         const wrapped = t.player.play;
+        await t.changes();
+        const last = t.pm.streamInfos[t.pm.streamInfos.length - 1];
+        const { answer, inner } = t.handed();
+        await settle();
+        check('stream-speed: the reload loads at 1x (as jellyfin-web 12.4 leaves it); Jellyfin\'s play had its stream and answers its own promise', t.rate() === 1 && last.item.Id === 'film1' && last.resetSubtitleOffset === false && answer === inner && typeof answer.then === 'function');
+        await t.plays();
+        check('stream-speed: once it plays, 1.5x again, through the player\'s own setPlaybackRate', t.rate() === 1.5 && t.sets.join() === '1.5', t.sets.join());
+        check('stream-speed: counted', appliedCount(t.w, 'stream-speed') === 1 && appliedDetails(t.w, 'stream-speed')[0] === 'set 1.5x again after the video reloaded its stream', appliedDetails(t.w, 'stream-speed').join());
         t.w.Events.trigger(t.pm, 'playbackstart', [t.player, {}]); // the next item: the player wrapped once
         await t.reloads();
         await t.reloads();
-        check('stream-speed: and each reload after it', t.player.play === wrapped && t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5,1.5,1.5' && appliedCount(t.w, 'stream-speed') === 3, t.player.sets.join());
+        check('stream-speed: and each reload after it', t.player.play === wrapped && wrapped !== t.ownPlay && t.rate() === 1.5 && t.sets.join() === '1.5,1.5,1.5' && appliedCount(t.w, 'stream-speed') === 3, t.sets.join());
     });
     test('stream-speed', async check => {
         const t = await speedChanges([]);
         await t.reloads();
-        check('stream-speed: off: the reload plays on at 1x (the bug the fix is for), the player\'s play untouched', t.video.playbackRate === 1 && !t.player.sets.length && t.player.play === t.ownPlay);
+        check('stream-speed: off: the reload plays on at 1x (the bug the fix is for), the player\'s play untouched', t.rate() === 1 && !t.sets.length && t.player.play === t.ownPlay);
     });
     test('stream-speed', async check => {
         // Checking: 12.4 (back at 1x), a Jellyfin that sets the speed again on the element's playing (after this fix's
         // capturing listener), one that sets it half a second later, and 12.4 with a second reload within that second.
         const runs = await Promise.all([1, 2, 3, 4].map(() => speedChanges('f=&c=stream-speed')));
         const [buggy, onPlaying, later, again] = runs;
-        onPlaying.video.addEventListener('playing', () => { onPlaying.video.playbackRate = 1.5; });
-        later.video.addEventListener('playing', () => setTimeout(() => { later.video.playbackRate = 1.5; }, 500));
+        onPlaying.elem.addEventListener('playing', () => { onPlaying.elem.playbackRate = 1.5; });
+        later.elem.addEventListener('playing', () => setTimeout(() => { later.elem.playbackRate = 1.5; }, 500));
+        const atPlay = []; // as each reload plays: what was judged by then, and 12.4's speed
+        runs.forEach(t => t.elem.addEventListener('playing', () => atPlay.push(checks(t.posts).length + (t === buggy ? ' ' + t.rate() : ''))));
         await Promise.all(runs.map(t => t.reloads()));
         await again.reloads(); // at 1x: the first one's speed, judged once this one plays
-        check('stream-speed check: Jellyfin gets a second to set the speed again itself', buggy.video.playbackRate === 1 && !runs.some(t => checks(t.posts).length));
+        check('stream-speed check: Jellyfin gets a second to set the speed again itself', atPlay.sort().join() === '0,0,0,0,0 1', atPlay.join());
         await wait(1100);
-        check('stream-speed check: 12.4: the bug, and 1.5x again (once, for two reloads in a row)', [buggy, again].every(t => checksOf(t) === 'stream-speed:bug' && t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5'), [buggy, again].map(t => checksOf(t) + ' ' + t.player.sets.join()).join(' | '));
-        check('stream-speed check: a Jellyfin setting it on the element\'s playing, or half a second later: clean passes, nothing set', [onPlaying, later].every(t => checksOf(t) === 'stream-speed:clean' && t.video.playbackRate === 1.5 && !t.player.sets.length && !appliedCount(t.w, 'stream-speed')), runs.map(t => checksOf(t)).join(' | '));
+        check('stream-speed check: 12.4: the bug, and 1.5x again (once, for two reloads in a row)', [buggy, again].every(t => checksOf(t) === 'stream-speed:bug' && t.rate() === 1.5 && t.sets.join() === '1.5'), [buggy, again].map(t => checksOf(t) + ' ' + t.sets.join()).join(' | '));
+        check('stream-speed check: a Jellyfin setting it on the element\'s playing, or half a second later: clean passes, nothing set', [onPlaying, later].every(t => checksOf(t) === 'stream-speed:clean' && t.rate() === 1.5 && !t.sets.length && !appliedCount(t.w, 'stream-speed')), runs.map(t => checksOf(t)).join(' | '));
     });
     test('stream-speed', async check => {
         const runs = await Promise.all([speedChanges('f=&w=stream-speed'), speedChanges('f=&w=stream-speed')]);
         const [buggy, fixed] = runs;
-        fixed.video.defaultPlaybackRate = 1.5; // a Jellyfin whose reloads keep the speed
+        fixed.elem.defaultPlaybackRate = 1.5; // a Jellyfin whose reloads keep the speed
         await Promise.all(runs.map(t => t.reloads()));
         await wait(1100);
-        check('stream-speed watch: 12.4: the bug reported, the fix back on, 1.5x again', checksOf(buggy) === 'stream-speed:bug' && modeOf(buggy.w, 'stream-speed') === 'fix' && buggy.video.playbackRate === 1.5, checksOf(buggy));
-        check('stream-speed watch: a Jellyfin without the bug: nothing reported, still watching', !fixed.posts.length && modeOf(fixed.w, 'stream-speed') === 'watch' && fixed.video.playbackRate === 1.5 && !fixed.player.sets.length);
+        check('stream-speed watch: 12.4: the bug reported, the fix back on, 1.5x again', checksOf(buggy) === 'stream-speed:bug' && modeOf(buggy.w, 'stream-speed') === 'fix' && buggy.rate() === 1.5, checksOf(buggy));
+        check('stream-speed watch: a Jellyfin without the bug: nothing reported, still watching', !fixed.posts.length && modeOf(fixed.w, 'stream-speed') === 'watch' && fixed.rate() === 1.5 && !fixed.sets.length);
     });
     test('stream-speed', async check => {
         // Not the user's speed when the reload came: SyncPlay catching up (1.07x, the session keeping 1.5x), 1x picked,
         // or no speed ever picked (nothing kept for the session).
         const runs = await Promise.all([speedChanges(['stream-speed']), speedChanges(['stream-speed'], { speed: '1' }), speedChanges(['stream-speed'], { speed: null })]);
-        runs[0].video.playbackRate = 1.07;
+        runs[0].elem.playbackRate = 1.07;
         await Promise.all(runs.map(t => t.reloads()));
-        check('stream-speed: a speed that wasn\'t the user\'s (SyncPlay\'s, 1x, none kept): the reload left at 1x', runs.every(t => t.video.playbackRate === 1 && !t.player.sets.length && !appliedCount(t.w, 'stream-speed')));
+        check('stream-speed: a speed that wasn\'t the user\'s (SyncPlay\'s, 1x, none kept): the reload left at 1x', runs.every(t => t.rate() === 1 && !t.sets.length && !appliedCount(t.w, 'stream-speed')));
     });
     test('stream-speed', async check => {
         // While it reloads: the user picks 1.25x (after the new source), or 1x; SyncPlay sets 1.07x.
         const runs = await Promise.all([1, 2, 3].map(() => speedChanges('f=&c=stream-speed')));
-        runs.forEach(t => t.reload());
+        await Promise.all(runs.map(t => t.changes()));
         runs[0].pm.setPlaybackRate(1.25);
         runs[1].pm.setPlaybackRate(1);
         runs[2].player.setPlaybackRate(1.07);
         await Promise.all(runs.map(t => t.plays()));
         await wait(1100);
-        check('stream-speed: a speed picked while it reloads stays (1.25x, 1x), and so does SyncPlay\'s: nothing set, nothing judged', runs.map(t => t.video.playbackRate).join() === '1.25,1,1.07' && runs.every(t => t.player.sets.length === 1 && !checks(t.posts).length), runs.map(t => t.video.playbackRate + ' ' + checks(t.posts)).join(' | '));
+        check('stream-speed: a speed picked while it reloads stays (1.25x, 1x), and so does SyncPlay\'s: nothing set, nothing judged', runs.map(t => t.rate()).join() === '1.25,1,1.07' && runs.every(t => t.sets.length === 1 && !checks(t.posts).length), runs.map(t => t.rate() + ' ' + checks(t.posts)).join(' | '));
     });
     test('stream-speed', async check => {
-        // The next item (playbackManager's play of its first stream: its playbackstart sets the speed), also while a
-        // reload still loads.
-        const runs = await Promise.all([speedChanges(['stream-speed']), speedChanges(['stream-speed'])]);
-        const [next, during] = runs;
-        next.player.play({ item: { Id: 'film2' } });
-        await next.plays();
-        during.reload();
-        during.player.play({ item: { Id: 'film2' } });
-        await during.plays(); // the reload's play ends as the next item's source replaces it
-        await during.plays();
-        check('stream-speed: the next item, even with a reload still loading: left to Jellyfin', runs.every(t => t.video.playbackRate === 1 && !t.player.sets.length));
+        // The next item: playbackManager's play of its first stream, whose speed the video page sets at its
+        // playbackstart. Three runs, the next item's answer from the server a round trip away in each (nextItem):
+        // - next: nothing reloading;
+        // - during: a reload still loading, the fix on. It looks at the reload at once, before the next item is there;
+        // - looking: the same, checking. It looks a second later, after the next item's own play (answered at once, so
+        //   that the second can't pass first however slow the timers).
+        const runs = await Promise.all([speedChanges(['stream-speed']), speedChanges(['stream-speed']), speedChanges('f=&c=stream-speed')]);
+        const [next, during, looking] = runs;
+        // atOnce: the answer comes as soon as it is asked for, with no timer passed since the stop.
+        const nextItem = async (t, atOnce) => {
+            const before = t.pm.streamInfos.length, stop = t.player.stop;
+            if (atOnce) {
+                t.player.stop = function () {
+                    t.player.stop = stop;
+                    (async () => {
+                        for (let i = 0; i < 20 && !t.pm.held('playbackInfo'); i++) { await turns(); }
+                        t.atOnce = t.pm.held('playbackInfo');
+                        t.pm.unhold('playbackInfo');
+                        t.pm.release('playbackInfo');
+                    })();
+                    return stop.apply(this, arguments);
+                };
+            }
+            // The server's answer for the next item held past the stop of the one before, as a real round trip is:
+            // 12.4 sends that request only once the stop has settled (playbackmanager.js 2683, 2738).
+            t.pm.hold('playbackInfo');
+            t.pm.play({ items: [transcoded('film2')], startPositionTicks: 1 });
+            if (!atOnce) {
+                await until(() => t.pm.held('playbackInfo'), 30000);
+                await wait(5); // the cut-off reload's answer, and the fix's look at it a timer later, come first
+                t.pm.unhold('playbackInfo');
+                t.pm.release('playbackInfo');
+            }
+            await until(() => t.pm.streamInfos.length > before, 30000);
+            await settle();
+            await t.plays();
+        };
+        await nextItem(next);
+        await during.changes();
+        await nextItem(during);
+        // Checking, the fix looks a second after the reload plays: the next item's own play comes first, and takes the look away.
+        await looking.changes();
+        await nextItem(looking, true);
+        await wait(1100);
+        const last = t => t.pm.streamInfos[t.pm.streamInfos.length - 1].item.Id;
+        check('stream-speed: the next item: left to Jellyfin', last(next) === 'film2' && next.rate() === 1 && !next.sets.length, `${next.rate()} ${next.sets}`);
+        // Known (wcf-stream-speed-next-during-reload): the reload's play, cut off by the next item's stop, still
+        // answers (playWithPromise takes an AbortError for a play, htmlMediaHelper.js v12.4 201-208), so the fix judges
+        // it on the stopped player: 1x there, set to 1.5x and counted as the bug. The next item then loads at 1x.
+        check('stream-speed: the next item as a reload still loads: it plays at Jellyfin\'s speed, after the reload cut off was judged on the stopped player (set and counted once)',
+            last(during) === 'film2' && during.rate() === 1 && during.sets.join() === '1.5' && appliedCount(during.w, 'stream-speed') === 1, `${during.rate()} ${during.sets} ${appliedDetails(during.w, 'stream-speed')}`);
+        check('stream-speed check: the next item as a reload still loads, begun before the look at that reload: nothing judged, nothing set', last(looking) === 'film2' && looking.atOnce === 1 && !looking.sets.length && !checks(looking.posts).length && !appliedCount(looking.w, 'stream-speed'),
+            `${looking.rate()} ${looking.sets} ${checksOf(looking)}`);
     });
     test('stream-speed', async check => {
         // Reloads in a row: one begun once the one before plays (at 1.5x again), one begun while it still loads (at 1x:
@@ -8363,189 +8458,179 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const [after, during, retry] = runs;
         await after.reloads();
         await after.reloads();
-        during.reload();
-        during.reload();
-        await during.plays(); // the first one's play ends as the second's source replaces it
-        check('stream-speed: a reload begun while another loads: nothing set as the first one\'s play ends', during.video.playbackRate === 1 && !during.player.sets.length);
+        await during.changes();
+        await during.changes(); // the first one's play ends as the second's source replaces it
+        await wait(5);
+        check('stream-speed: a reload begun while another loads: nothing set as the first one\'s play ends', during.rate() === 1 && !during.sets.length);
         await during.plays();
-        retry.reload();
+        await retry.changes();
         await retry.plays(false);
-        await retry.reloads();
-        check('stream-speed: after another, during another, or retrying a failed one: 1.5x again, once for each that played', after.player.sets.join() === '1.5,1.5' && during.player.sets.join() === '1.5' && retry.player.sets.join() === '1.5' && runs.every(t => t.video.playbackRate === 1.5), runs.map(t => t.player.sets.join()).join(' | '));
+        const retried = retry.reads().length === 2;
+        await retry.reload();
+        await retry.plays();
+        check('stream-speed: after another, during another, or retrying a failed one: 1.5x again, once for each that played', retried && after.sets.join() === '1.5,1.5' && during.sets.join() === '1.5' && retry.sets.join() === '1.5' && runs.every(t => t.rate() === 1.5), runs.map(t => t.sets.join()).join(' | ') + ' ' + retried);
     });
     test('stream-speed', async check => {
         // With stream-position, which wraps playbackManager's changes and the player's currentTime: each does its part.
         const t = await speedChanges(['stream-position', 'stream-speed']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2); // during the reload: stream-position answers 8:26
+        await bitrate(t);
+        await t.reload();
+        await audioTrack(t); // during the reload: stream-position answers 8:26
         await t.plays();
-        await t.reloads(); // the second change's
-        check('stream-speed with stream-position: both changes at 8:26, each reload playing at 1.5x', t.pm.reads.join() === '5060000000,5060000000' && t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5,1.5' && appliedCount(t.w, 'stream-position') === 1 && appliedCount(t.w, 'stream-speed') === 2, t.pm.reads.join());
+        await t.reload(); // the second change's
+        await t.plays();
+        check('stream-speed with stream-position: both changes at 8:26, each reload playing at 1.5x', t.reads().join() === AT_826 + ',' + AT_826 && t.rate() === 1.5 && t.sets.join() === '1.5,1.5' && appliedCount(t.w, 'stream-position') === 1 && appliedCount(t.w, 'stream-speed') === 2, t.reads().join() + ' ' + t.sets.join());
     });
     test('stream-speed', async check => {
-        // Other players, as playbackManager announces playbackstart with them: the audio player, a remote one, the Android
-        // app's own (ExoPlayer); and the app with its Web player, jellyfin-web's own.
+        // Other players, as playbackManager announces playbackstart with them (here the video player's body under their
+        // ids): the audio player, a remote one, the Android app's own (ExoPlayer); and the app with its Web player,
+        // jellyfin-web's own.
         const app = win => { win.NativeInterface = {}; };
-        const others = await Promise.all([{ id: 'htmlaudioplayer' }, { id: 'chromecast', isLocalPlayer: false }, { id: 'exoplayer' }].map(player => speedChanges(['stream-speed'], { player, before: player.id === 'exoplayer' ? app : null })));
+        const others = await Promise.all(['htmlaudioplayer', 'chromecast', 'exoplayer'].map(id => speedChanges(['stream-speed'], { id, before: id === 'exoplayer' ? app : null })));
         const web = await speedChanges(['stream-speed'], { before: app });
         await Promise.all(others.concat(web).map(t => t.reloads()));
-        check('stream-speed: the audio player, a remote one and the app\'s own: their play untouched, nothing set', others.every(t => t.player.play === t.ownPlay && t.video.playbackRate === 1 && !t.player.sets.length && !appliedCount(t.w, 'stream-speed')));
-        check('stream-speed: the app with its Web player: 1.5x again', web.video.playbackRate === 1.5 && web.player.sets.join() === '1.5');
+        check('stream-speed: the audio player, a remote one and the app\'s own: their play untouched, nothing set', others.every(t => t.player.play === t.ownPlay && t.rate() === 1 && !t.sets.length && !appliedCount(t.w, 'stream-speed')));
+        check('stream-speed: the app with its Web player: 1.5x again', web.rate() === 1.5 && web.sets.join() === '1.5');
     });
     test('stream-speed', async check => {
-        // jellyfin-web's internals differing: a player without getPlaybackRate, one whose getPlaybackRate fails, a play
-        // answering no promise, playbackstart without a player.
-        const runs = await Promise.all([{ getPlaybackRate: undefined }, { getPlaybackRate() { throw new Error('no element'); } }, { play() { this.loads.push({}); } }].map(player => speedChanges(['stream-speed'], { player })));
-        const [none, failing, noPromise] = runs;
+        // jellyfin-web's internals differing: a player without getPlaybackRate, one whose getPlaybackRate fails as a
+        // reload is handed over, a play answering no promise, playbackstart without a player.
+        const silent = player => { const play = player.play; player.play = function () { if (player.silent) { player.unanswered = (player.unanswered || 0) + 1; return undefined; } return play.apply(this, arguments); }; };
+        const [none, failing, noPromise] = await Promise.all([{ parts: player => { player.getPlaybackRate = undefined; } }, {}, { parts: silent }].map(o => speedChanges(['stream-speed'], o)));
         let heard = 0;
         none.w.Events.on(none.pm, 'playbackstart', () => { heard++; });
         none.w.Events.trigger(none.pm, 'playbackstart', []);
         await none.reloads();
-        await failing.reloads();
-        const answer = noPromise.reload();
+        const rate = failing.player.getPlaybackRate;
+        failing.player.getPlaybackRate = () => { throw new Error('no element'); };
+        failing.handed();
+        failing.player.getPlaybackRate = rate;
+        await failing.plays();
+        noPromise.player.silent = true;
+        const { answer } = noPromise.handed();
         await wait(20);
-        check('stream-speed: jellyfin-web\'s internals differing: Jellyfin\'s play and listeners run as they are, nothing set', none.player.play === none.ownPlay && heard === 1 && failing.player.play !== failing.ownPlay && answer === undefined && noPromise.player.loads.length === 1 && runs.every(t => !t.player.sets.length));
+        check('stream-speed: jellyfin-web\'s internals differing: Jellyfin\'s play and listeners run as they are, nothing set', none.player.play === none.ownPlay && heard === 1 && failing.player.play !== failing.ownPlay && answer === undefined && noPromise.player.unanswered === 1 && [none, failing, noPromise].every(t => !t.sets.length));
     });
     test('stream-speed', async check => {
-        // The fix failing on the player's speed: before the reload (getPlaybackRate failing), or once it plays (failing
-        // only then): the reload plays as Jellyfin leaves it (1x), Jellyfin's play answering its own promise, nothing
-        // thrown, the failure listed.
-        const rate = function () { if (this.broken) { throw new Error('no element'); } return this.elem ? this.elem.playbackRate : null; };
-        const [before, after] = await Promise.all([speedChanges(['stream-speed'], { player: { getPlaybackRate: rate, broken: true } }), speedChanges(['stream-speed'], { player: { getPlaybackRate: rate } })]);
-        const reload = t => { try { return { answer: t.reload() }; } catch (e) { return { threw: e }; } };
-        const r = [reload(before), reload(after)];
-        after.player.broken = true; // the speed kept, unreadable by the time the reload plays
+        // The fix failing on the player's speed: before the reload (getPlaybackRate failing as the stream is handed
+        // over), or once it plays (failing only then): the reload plays as Jellyfin leaves it (1x), Jellyfin's play
+        // answering its own promise, nothing thrown, the failure listed.
+        const [before, after] = await Promise.all([1, 2].map(() => speedChanges(['stream-speed'])));
+        const breaks = t => { const rate = t.player.getPlaybackRate; t.player.getPlaybackRate = () => { throw new Error('no element'); }; return () => { t.player.getPlaybackRate = rate; }; };
+        const handed = t => { try { return t.handed(); } catch (e) { return { threw: e }; } };
+        const mend = breaks(before);
+        const r = [handed(before), handed(after)];
+        mend();
+        // The speed kept, unreadable by the time the reload plays: from the play's answer (heard after the fix heard
+        // it) until the fix has looked.
+        r[1].answer.then(() => { const mended = breaks(after); setTimeout(mended, 1); });
         await before.plays();
         await after.plays();
         const failedOf = t => t.w.__webClientFixes.failed;
-        check('stream-speed: the fix failing on the speed before the reload or once it plays: 1x as Jellyfin leaves it, Jellyfin\'s promise answered, nothing thrown, the failure listed', [before, after].every((t, i) => !r[i].threw && r[i].answer === t.player.all[0].promise && t.video.playbackRate === 1 && !t.player.sets.length && failedOf(t).includes('could not hook the playback speed: no element')),
-            [before, after].map((t, i) => r[i].threw + ' ' + t.video.playbackRate + ' ' + t.player.sets.join() + ' ' + failedOf(t).join(' | ')).join(' || '));
+        check('stream-speed: the fix failing on the speed before the reload or once it plays: 1x as Jellyfin leaves it, Jellyfin\'s promise answered, nothing thrown, the failure listed', [before, after].every((t, i) => !r[i].threw && r[i].answer === r[i].inner && t.rate() === 1 && !t.sets.length && failedOf(t).includes('could not hook the playback speed: no element')),
+            [before, after].map((t, i) => r[i].threw + ' ' + t.rate() + ' ' + t.sets.join() + ' ' + failedOf(t).join(' | ')).join(' || '));
     });
 
     // ================================================================ stream-stop (not reported)
-    // playbackManager 12.4 as far as a stop during a stream change goes, keeping its data for a player on the player itself
-    // (getPlayerData returns the player): isChangingStream and streamInfo. changeStream asks the server (getPlaybackInfo,
-    // info()), then changeStreamToUrl sets isChangingStream and, with a stream playing, waits for
-    // apiClient.stopActiveEncodings (encodings()) before setSrcIntoPlayer hands the new stream to player.play
-    // (resetSubtitleOffset false, playerStartPositionTicks where it starts), clearing the flag once that play settles
-    // (and reporting progress). stop(player) is player.stop(true, true). The player's 'stopped' goes to onPlaybackStopped,
-    // which returns at once while the flag is set (opts.handles: a Jellyfin that doesn't, and drops a change stopped
-    // before its play), and otherwise reports the stop (stopReports: its position), fires playbackstop on the player and
-    // on playbackManager, resets the queue and destroys the player. The video player is videoPlayer's, in the shared
-    // helpers (plays(): the oldest load still waiting plays, unless a stop emptied it; opts.speed: playing at that speed,
-    // the user's).
-    // Its position: the element's time (0 while a new stream loads) plus the stream's offset (0, HLS).
+    // jellyfin-web 12.4's playbackManager and players (streamChanges, above) through a stop during a change of stream.
+    // change(): a change of quality (or change(fn): another), as far as playbackManager's question to the server;
+    // info(): the server's answer, on which changeStreamToUrl sets the player's isChangingStream and, with a stream
+    // playing, waits for apiClient.stopActiveEncodings; encodings(): that answered, and setSrcIntoPlayer hands the new
+    // stream to the player's play; plays(): every source still loading plays (with hls.js, its playlist parsed first);
+    // fails(): refused instead. stop(): playbackManager.stop(player). next(): another item of the same kind picked;
+    // elsewhere(): a song, for the audio player.
+    // opts.song: a song on the audio player (which fades out for a stop) instead of the film; opts.other: the film on
+    // another plugin's player; opts.hls: a browser playing HLS through hls.js, a playlist's answer waiting for plays();
+    // opts.unannounced: the film's first stream still loading; opts.speed: the user's; opts.parts(player): as
+    // streamChanges'. opts.early: the stop comes as the player's play has just been handed the stream, before the element
+    // has its source (encodings() only arms it, stop() does both): the load carries on, on the element the stop took
+    // out of the page (htmlVideoPlayer/plugin.js v12.4 lines 516-520, 654-663).
+    // opts.handles: a Jellyfin whose onPlaybackStopped doesn't return while the flag is set, and which drops a change
+    // stopped before its play (encodings() then answers nothing).
+    // stops(): playbackManager's playbackstop events; stopped(): where each stop was reported, in ticks; answered(): the
+    // reloads Jellyfin's handler took as started (it then reports progress); loaded(): the streams handed to the
+    // player's own play since the harness began; playing(): an element in the page plays; left(): elements taken out
+    // of the page that play; destroyed(): calls of the player's destroy.
     async function streamStops(fixes, opts = {}) {
-        const s = await setup(fixes, { before: win => {
-            win.Events = jellyfinEvents();
-            if (opts.speed) { win.sessionStorage.setItem('playbackRateSpeed', opts.speed); }
-        } });
-        const ev = s.w.Events, doc = s.doc;
-        const deferred = list => { const d = {}; d.promise = new Promise(r => { d.resolve = r; }); list.push(d); return d.promise; };
-        const player = Object.assign(videoPlayer(s, opts), { isChangingStream: false, streamInfo: { item: { Id: 'film1' }, started: true } });
-        const ownPlay = player.play;
-        player.elem.playbackRate = Number(opts.speed) || 1;
-        const pm = {
-            _currentPlayer: player, queue: ['film1'],
-            infos: [], encs: [], stopReports: [], progress: [], stops: 0, errors: 0,
-            getCurrentPlayer() { return this._currentPlayer; },
-            play() { return Promise.resolve(); },
-            getPlayerState(p) {
-                const si = p.streamInfo;
-                return { NowPlayingItem: si ? { Id: si.item.Id } : null, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) + ((si && si.offset) || 0) } };
-            },
-            stop(p) { p = p || this._currentPlayer; return p ? p.stop(true, true) : Promise.resolve(); },
-            changeStream(ticks = 5060000000) {
-                const p = this._currentPlayer, item = p.streamInfo.item;
-                deferred(this.infos).then(() => {
-                    Object.assign(p, { audioStreamIndex: 3, subtitleStreamIndex: 5 }); // the tracks it asked for
-                    this.changeStreamToUrl(p, { item, resetSubtitleOffset: false, playerStartPositionTicks: ticks, offset: 0 });
-                });
-            },
-            changeStreamToUrl(p, streamInfo) {
-                p.isChangingStream = true;
-                if (p.streamInfo) {
-                    deferred(this.encs).then(() => {
-                        if (opts.handles && this._currentPlayer !== p) { return; } // stopped meanwhile: the change dropped
-                        const after = () => {};
-                        this.setSrcIntoPlayer(p, streamInfo).then(after, after);
-                    });
-                } else {
-                    this.setSrcIntoPlayer(p, streamInfo);
-                }
-            },
-            setSrcIntoPlayer(p, streamInfo) {
-                p.streamInfo = streamInfo;
-                return p.play(streamInfo).then(() => {
-                    p.isChangingStream = false;
-                    streamInfo.started = true;
-                    streamInfo.ended = false;
-                    const st = this.getPlayerState(p);
-                    if (st.NowPlayingItem && p.streamInfo && p.streamInfo.started && !p.streamInfo.ended) { this.progress.push(st.PlayState.PositionTicks); }
-                }, () => { p.isChangingStream = false; this.errors++; });
-            },
-            onPlaybackStopped(p) {
-                if (p.isChangingStream && !opts.handles) { return; }
-                const state = this.getPlayerState(p), si = p.streamInfo;
-                if (si) { si.ended = true; this.stopReports.push(state.PlayState.PositionTicks); }
-                this.queue = [];
-                ev.trigger(p, 'playbackstop', [state]);
-                ev.trigger(this, 'playbackstop', [{ player: p, state }]);
-                p.streamInfo = null;
-                p.destroy();
-                this._currentPlayer = null;
+        const handed = [];
+        let destroyed = 0, win = null, stops = 0, early = false, set = false;
+        const t = await streamChanges(fixes, {
+            hls: opts.hls, speed: opts.speed, other: opts.other, song: opts.song, loading: opts.unannounced,
+            before: w => { win = w; },
+            parts: player => {
+                const play = player.play, destroy = player.destroy;
+                player.play = function (streamInfo) { handed.push(streamInfo); return play.apply(this, arguments); };
+                player.destroy = function () { destroyed++; return destroy.apply(this, arguments); };
+                // before playbackManager's own listener: the flag out of its way, and back once it has stopped (below)
+                if (opts.handles) { win.Events.on(player, 'stopped', () => { set = player.isChangingStream; player.isChangingStream = false; }); }
+                if (opts.parts) { opts.parts(player); }
             }
-        };
-        const onStopped = function () { pm.onPlaybackStopped(this); };
-        ev.on(player, 'stopped', onStopped);
-        ev.on(pm, 'playbackstop', () => { pm.stops++; });
-        const step = async fn => { fn(); await wait(10); };
-        const announce = () => step(() => ev.trigger(pm, 'playbackstart', [player]));
-        if (!opts.unannounced) { await announce(); }
-        return Object.assign(s, {
-            pm, player, ev, ownPlay, announce,
-            // The next item on the player, as 12.4's playInternal plays it: the flag cleared, its stream kept, then play.
-            next: () => step(() => {
-                Object.assign(player, { isChangingStream: false, streamInfo: { item: { Id: 'film2' } } });
-                Object.assign(pm, { _currentPlayer: player, queue: ['film2'] });
-                player.play({ item: { Id: 'film2' } });
+        });
+        const ev = t.w.Events, pm = t.pm, player = t.player, change = t.change;
+        ev.on(pm, 'playbackstop', () => { stops++; });
+        if (opts.handles) { ev.on(player, 'stopped', () => { player.isChangingStream = set; }); }
+        if (t.Hls) { t.Hls.hold = true; }
+        const first = handed.length, reported = pm.reports.length, given = pm.streamInfos.length;
+        const since = kind => pm.reports.slice(reported).filter(r => r.kind === kind).map(r => r.PositionTicks);
+        const step = change;
+        const made = t.elements, loading = t.loading;
+        return Object.assign(t, {
+            ev, handed,
+            // opts.hls: the hls.js instances made so far, and those of them not destroyed
+            hlsMade: () => t.Hls.instances.length, hlsLoading: () => t.Hls.instances.filter(h => !h.destroyed).length,
+            next: async () => {
+                const before = handed.length;
+                pm.play({ items: [opts.song ? songItem('song2') : transcoded('film2')] });
+                await until(() => handed.length > before, 30000);
+                await turns();
+            },
+            elsewhere: async () => {
+                const before = pm.streamInfos.length;
+                pm.play({ items: [songItem('song1')] });
+                await until(() => pm.streamInfos.length > before, 30000);
+                await turns();
+            },
+            change: fn => change(fn || (() => pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }))),
+            info: () => step(() => pm.release('changeInfo')),
+            encodings: () => step(() => {
+                if (opts.early) { early = true; } else if (!opts.handles || pm._currentPlayer === player) { pm.release('stopEncoding'); }
             }),
-            // Another item picked for another player (onPlaybackChanging): this one stopped with its 'stopped' unbound and
-            // its stream cleared, then playbackManager's playbackstop for it, naming the next item.
-            elsewhere: () => step(() => {
-                ev.off(player, 'stopped', onStopped);
-                player.stop(true);
-                player.streamInfo = null;
-                ev.on(player, 'stopped', onStopped);
-                pm._currentPlayer = htmlAudioPlayer();
-                ev.trigger(pm, 'playbackstop', [{ player, state: {}, nextItem: { Id: 'song1' } }]);
+            plays: async () => {
+                t.manifests();
+                loading().forEach(v => t.media.metadata(v, 600));
+                await elementTurns();
+            },
+            stop: () => step(() => {
+                if (!early) { pm.stop(player); return; }
+                early = false;
+                t.atPlay = () => t.w.queueMicrotask(() => { pm.stop(player); });
+                pm.release('stopEncoding');
             }),
-            change: ticks => step(() => pm.changeStream(ticks)),
-            info: () => step(() => pm.infos.shift().resolve()),
-            encodings: () => step(() => pm.encs.shift().resolve()),
-            plays: () => step(() => { const l = player.loads.shift(); if (!l.aborted) { l.playing = true; } l.resolve(); }),
-            stop: () => step(() => pm.stop(player)),
-            playing: () => player.all.some(l => l.playing),
-            videos: () => doc.querySelectorAll('video').length,
-            // How many streams reached Jellyfin's own play (the player loading them).
-            loaded: () => player.all.length
+            stops: () => stops, stopped: () => since('stopped'), progress: () => since('progress'), errors: () => pm.errors.length,
+            queue: () => pm._playQueueManager.getPlaylist().length, destroyed: () => destroyed,
+            // over the streams playbackManager gave the player (above the fixes' wrappers of its play: one a fix withholds counts)
+            answered: () => pm.streamInfos.slice(given).filter(streamInfo => streamInfo.resetSubtitleOffset === false && streamInfo.started).length,
+            fails: async () => { loading().forEach(v => t.media.fail(v, 4)); await elementTurns(); },
+            playing: () => made().some(v => v.isConnected && !v.paused && v.readyState > 0),
+            left: () => made().filter(v => !v.isConnected && !v.paused && v.readyState > 0).length,
+            videos: () => t.doc.querySelectorAll('video').length,
+            loaded: () => handed.length - first
         });
     }
     // Stopped as any stop is: one playbackstop, one stop report at pos, the queue cleared, nothing current, no video.
-    const stoppedAt = (t, pos) => t.pm.stops === 1 && t.pm.stopReports.join() === String(pos) && !t.pm.queue.length && !t.pm._currentPlayer && !t.playing() && !t.videos();
+    const stoppedAt = (t, pos) => t.stops() === 1 && t.stopped().join() === String(pos) && !t.queue() && !t.pm._currentPlayer && !t.playing() && !t.videos();
     test('stream-stop', async check => {
         // Stop while stopActiveEncodings is on its way (the change's play still to come).
         const t = await streamStops(['stream-stop']);
         await t.change();
         await t.info();
         await t.stop();
-        check('stream-stop: a stop during the stopActiveEncodings wait: set aside by Jellyfin (as 12.4 does), then Jellyfin\'s own within that \'stopped\': one report at 8:26, playbackstop, the queue cleared', stoppedAt(t, 5060000000) && !t.player.isChangingStream, `${t.pm.stops} ${t.pm.stopReports} ${t.videos()}`);
+        check('stream-stop: a stop during the stopActiveEncodings wait: set aside by Jellyfin (as 12.4 does), then Jellyfin\'s own within that \'stopped\': one report at 8:26, playbackstop, the queue cleared', stoppedAt(t, 5060000000) && !t.player.isChangingStream, `${t.stops()} ${t.stopped()} ${t.videos()}`);
         check('stream-stop: counted', appliedDetails(t.w, 'stream-stop').join() === 'carried out a Stop Jellyfin set aside during a stream change', appliedDetails(t.w, 'stream-stop').join());
         await t.encodings();
-        check('stream-stop: ...the change then left over: its new stream not started, nothing reported after the stop (counted too)', !t.loaded() && stoppedAt(t, 5060000000) && !t.pm.progress.length && appliedCount(t.w, 'stream-stop') === 2 && appliedDetails(t.w, 'stream-stop')[1] === 'kept a stream change from playing after the player stopped', `${t.loaded()} ${t.pm.stops} ${t.pm.stopReports} ${t.videos()}`);
+        check('stream-stop: ...the change then left over: its new stream not started, nothing reported after the stop (counted too)', !t.loaded() && stoppedAt(t, 5060000000) && !t.answered() && appliedCount(t.w, 'stream-stop') === 2 && appliedDetails(t.w, 'stream-stop')[1] === 'kept a stream change from playing after the player stopped', `${t.loaded()} ${t.stops()} ${t.stopped()} ${t.videos()}`);
         await wait(50);
-        check('stream-stop: ...and that once', t.pm.stops === 1 && t.pm.stopReports.length === 1 && appliedCount(t.w, 'stream-stop') === 2);
+        check('stream-stop: ...and that once', t.stops() === 1 && t.stopped().length === 1 && appliedCount(t.w, 'stream-stop') === 2);
     });
     test('stream-stop', async check => {
         // A fix failing after it has handed a play on (onPlay; here stream-stop marking the reload on a player that
@@ -8557,7 +8642,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.encodings();
         await t.plays();
         const failed = t.w.__webClientFixes.failed;
-        check('stream-stop: the fix failing after the change\'s play went on: it plays, no error from Jellyfin\'s play, the failure listed', t.loaded() === 1 && t.pm.errors === 0 && t.pm.progress.length === 1 && failed.includes('could not hook a player\'s play: no reload'), t.loaded() + ' ' + t.pm.errors + ' ' + t.pm.progress.join() + ' ' + failed.join(' | '));
+        check('stream-stop: the fix failing after the change\'s play went on: it plays, no error from Jellyfin\'s play, the failure listed', t.loaded() === 1 && t.errors() === 0 && t.answered() === 1 && failed.includes('could not hook a player\'s play: no reload'), t.loaded() + ' ' + t.errors() + ' ' + t.progress().join() + ' ' + failed.join(' | '));
     });
     test('stream-stop', async check => {
         // A fix's playback event listener failing (here stream-stop's playbackstop, with a player that can't be read):
@@ -8582,7 +8667,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.plays();
         await wait(20);
         const failed = t.w.__webClientFixes.failed;
-        check('stream-stop: the player failing to be torn down after the stop: no error for Jellyfin, the failure listed', t.pm.errors === 0 && failed.includes('could not hook a player\'s play: no destroy'), t.pm.errors + ' ' + failed.join(' | '));
+        check('stream-stop: the player failing to be torn down after the stop: no error for Jellyfin, the failure listed', t.errors() === 0 && failed.includes('could not hook a player\'s play: no destroy'), t.errors() + ' ' + failed.join(' | '));
     });
     test('stream-stop', async check => {
         // The fix failing as it judges the user's 'stopped' (here the player's mark for a reload unreadable), Jellyfin
@@ -8595,7 +8680,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         let threw = null;
         try { await t.stop(); } catch (e) { threw = e; }
         const failed = t.w.__webClientFixes.failed;
-        check('stream-stop: the fix failing on the user\'s \'stopped\': set aside as Jellyfin left it, nothing thrown, the failure listed', !threw && t.pm.stops === 0 && t.player.isChangingStream === true && t.pm.queue.length === 1 && !appliedCount(t.w, 'stream-stop') && failed.includes('could not hook a stop after its listeners: no reload'), threw + ' ' + t.pm.stops + ' ' + t.player.isChangingStream + ' ' + failed.join(' | '));
+        check('stream-stop: the fix failing on the user\'s \'stopped\': set aside as Jellyfin left it, nothing thrown, the failure listed', !threw && t.stops() === 0 && t.player.isChangingStream === true && t.queue() === 1 && !appliedCount(t.w, 'stream-stop') && failed.includes('could not hook a stop after its listeners: no reload'), threw + ' ' + t.stops() + ' ' + t.player.isChangingStream + ' ' + failed.join(' | '));
     });
     test('stream-stop', async check => {
         // A listener of Jellyfin's failing as the fix hands the user's 'stopped' to Jellyfin again: the stop carried out
@@ -8607,30 +8692,37 @@ async function jellyfinPlayback(fixes, opts = {}) {
         let threw = null;
         try { await t.stop(); } catch (e) { threw = e; }
         const failed = t.w.__webClientFixes.failed;
-        check('stream-stop: a listener of Jellyfin\'s failing on the \'stopped\' handed on again: carried out and counted, nothing thrown, nothing listed', !threw && t.pm.stops === 1 && appliedCount(t.w, 'stream-stop') === 1 && !failed.length, threw + ' ' + t.pm.stops + ' ' + appliedCount(t.w, 'stream-stop') + ' ' + failed.join(' | '));
+        check('stream-stop: a listener of Jellyfin\'s failing on the \'stopped\' handed on again: carried out and counted, nothing thrown, nothing listed', !threw && t.stops() === 1 && appliedCount(t.w, 'stream-stop') === 1 && !failed.length, threw + ' ' + t.stops() + ' ' + appliedCount(t.w, 'stream-stop') + ' ' + failed.join(' | '));
     });
     test('stream-stop', async check => {
         // Stop while the change's play loads its new stream: the load the stop empties resolves (a plain source), or
         // never settles (hls.js destroyed), or carries on and plays on the element taken away (its source still to set).
         const runs = await Promise.all([{}, { hls: true }, { early: true }].map(opts => streamStops(['stream-stop'], opts)));
+        const hls = runs[1], had = hls.hlsMade();
         for (const t of runs) {
             await t.change();
             await t.info();
             await t.encodings();
         }
+        await until(() => hls.hlsMade() > had, 30000); // the player loads hls.js a timer after it is handed the stream
+        const loadingHls = hls.hlsLoading();
         await Promise.all(runs.map(t => t.stop()));
-        check('stream-stop: a stop while the new stream loads: Jellyfin\'s own stop runs, once, its report at where the new stream starts (8:26; Jellyfin reads 0:00 then)', runs.every(t => stoppedAt(t, 5060000000) && !t.player.isChangingStream), runs.map(t => `${t.pm.stops} ${t.pm.stopReports} ${t.videos()} ${t.player.isChangingStream}`).join(' | '));
+        check('stream-stop: a stop while the new stream loads: Jellyfin\'s own stop runs, once, its report at where the new stream starts (8:26; Jellyfin reads 0:00 then)', runs.every(t => stoppedAt(t, 5060000000) && !t.player.isChangingStream) &&
+            loadingHls === 1 && hls.hlsLoading() === 0, runs.map(t => `${t.stops()} ${t.stopped()} ${t.videos()} ${t.player.isChangingStream}`).join(' | ') + ` ${had} ${loadingHls} ${hls.hlsLoading()}`);
         // The load's answer withheld (Jellyfin has stopped): no progress report from Jellyfin's handler on it.
-        check('stream-stop: ...the load\'s answer withheld: no progress reported', runs.every(t => !t.pm.progress.length && !t.pm.errors), runs.map(t => t.pm.progress.join()).join(' | '));
-        const early = runs[2], destroyed = early.player.destroyed;
+        check('stream-stop: ...the load\'s answer withheld: no progress reported', runs.every(t => !t.answered() && !t.errors()), runs.map(t => t.progress().join()).join(' | '));
+        const early = runs[2], destroyed = early.destroyed();
         await early.plays(); // the load on the element taken away plays after all
-        check('stream-stop: a load that plays after all, on the player stopped meanwhile: torn down with its destroy', early.player.destroyed === destroyed + 1 && !early.playing() && early.pm.stops === 1 && !early.pm.progress.length, `${early.player.destroyed} ${early.playing()}`);
+        // Known (wcf-stream-stop-early-load-plays-on): the destroy finds no element on the player any more
+        // (htmlVideoPlayer/plugin.js v12.4 963-1006), so the one taken out of the page plays on (left() is 1).
+        check('stream-stop: a load that plays after all, on the player stopped meanwhile: the player\'s destroy called, nothing in the page plays, the element taken out of it left playing', early.destroyed() === destroyed + 1 && !early.playing() && early.left() === 1 && early.stops() === 1 && !early.answered(),
+            `${early.destroyed()} ${early.playing()} ${early.left()}`);
         check('stream-stop: counted once each', runs.every(t => appliedDetails(t.w, 'stream-stop').join() === 'carried out a Stop Jellyfin set aside while a stream change loaded'), runs.map(t => appliedDetails(t.w, 'stream-stop').join()).join(' | '));
     });
     test('stream-stop', async check => {
-        // The same, its load failing after the stop (hls.js's error, say), or playing after all once the player has begun
-        // the next item.
-        const runs = await Promise.all([{ hls: true }, { early: true }].map(opts => streamStops(['stream-stop'], opts)));
+        // The same, its load failing after the stop (its source refused, on the element taken away: hls.js, destroyed,
+        // reports nothing more), or playing after all once the player has begun the next item.
+        const runs = await Promise.all([{ early: true }, { early: true }].map(opts => streamStops(['stream-stop'], opts)));
         const [failing, later] = runs;
         for (const t of runs) {
             await t.change();
@@ -8638,27 +8730,26 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await t.encodings();
             await t.stop();
         }
-        failing.player.loads.shift().reject(new Error('manifestLoadError'));
+        await failing.fails();
         await wait(20);
-        check('stream-stop: a load failing after the stop: Jellyfin not told (no playback error after a Stop)', !failing.pm.errors && stoppedAt(failing, 5060000000), `${failing.pm.errors}`);
+        check('stream-stop: a load failing after the stop: Jellyfin not told (no playback error after a Stop)', !failing.errors() && stoppedAt(failing, 5060000000), `${failing.errors()}`);
         await later.next();
-        const destroyed = later.player.destroyed;
-        await later.plays(); // the abandoned load plays after all, on the element taken away
-        await later.plays(); // the next item's
-        check('stream-stop: a load playing after all once the next item has begun: that item left playing', later.player.destroyed === destroyed && later.videos() === 1 && later.player.all[1].playing && appliedCount(later.w, 'stream-stop') === 1, `${later.player.destroyed - destroyed} ${later.videos()}`);
+        const destroyed = later.destroyed();
+        await later.plays(); // the abandoned load plays after all, on the element taken away, and the next item's
+        check('stream-stop: a load playing after all once the next item has begun: that item left playing', later.destroyed() === destroyed && later.videos() === 1 && later.playing() && later.left() === 1 && appliedCount(later.w, 'stream-stop') === 1, `${later.destroyed() - destroyed} ${later.videos()} ${later.playing()} ${later.left()}`);
     });
     test('stream-stop', async check => {
         // Another plugin's player that playbackManager drives the same way (a stream change with isChangingStream): Stop
         // during its change is left to Jellyfin as it is (12.4 sets it aside; that plugin handles it for itself): its play
         // isn't wrapped, nothing is carried out, kept from playing, counted or judged.
-        const runs = await Promise.all(['f=stream-stop', 'f=&c=stream-stop'].map(f => streamStops(f, { player: { id: 'otherplayer', name: 'Other Player' } })));
+        const runs = await Promise.all(['f=stream-stop', 'f=&c=stream-stop'].map(f => streamStops(f, { other: true })));
         for (const t of runs) {
             await t.change();
             await t.info();
             await t.stop();
         }
         check('stream-stop: another plugin\'s player stopped during a change: its play not wrapped', runs.every(t => t.player.play === t.ownPlay && !t.player.__wcfStop));
-        check('stream-stop: ...the stop set aside by Jellyfin, as 12.4 does: not carried out here', runs.every(t => !t.pm.stops && !t.pm.stopReports.length && t.pm._currentPlayer === t.player && t.player.isChangingStream === true && !appliedCount(t.w, 'stream-stop')), runs.map(t => `${t.pm.stops} ${t.pm.stopReports} ${t.player.isChangingStream}`).join(' | '));
+        check('stream-stop: ...the stop set aside by Jellyfin, as 12.4 does: not carried out here', runs.every(t => !t.stops() && !t.stopped().length && t.pm._currentPlayer === t.player && t.player.isChangingStream === true && !appliedCount(t.w, 'stream-stop')), runs.map(t => `${t.stops()} ${t.stopped()} ${t.player.isChangingStream}`).join(' | '));
         for (const t of runs) { await t.encodings(); }
         check('stream-stop: ...the change then going on into Jellyfin\'s play, not kept from it; nothing counted or told', runs.every(t => t.loaded() === 1 && !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length), runs.map(t => `${t.loaded()} ${checks(t.posts)}`).join(' | '));
     });
@@ -8675,8 +8766,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await loading.info();
         await loading.encodings();
         await loading.stop();
-        check('stream-stop: off, stopped during the stopActiveEncodings wait: the new stream plays in a new video, no stop reported (the bug the fix is for)', waiting.playing() && waiting.videos() === 1 && !waiting.pm.stops && !waiting.pm.stopReports.length && waiting.pm._currentPlayer === waiting.player && waiting.pm.queue.length === 1);
-        check('stream-stop: off, stopped while it loads: nothing plays, yet playbackManager still has it, no stop reported', !loading.playing() && !loading.videos() && !loading.pm.stops && loading.pm._currentPlayer === loading.player && loading.pm.queue.length === 1);
+        check('stream-stop: off, stopped during the stopActiveEncodings wait: the new stream plays in a new video, no stop reported (the bug the fix is for)', waiting.playing() && waiting.videos() === 1 && !waiting.stops() && !waiting.stopped().length && waiting.pm._currentPlayer === waiting.player && waiting.queue() === 1, `${waiting.playing()} ${waiting.videos()} ${waiting.stops()} ${waiting.stopped()} ${waiting.queue()}`);
+        check('stream-stop: off, stopped while it loads: nothing plays, yet playbackManager still has it, no stop reported', !loading.playing() && !loading.videos() && !loading.stops() && loading.pm._currentPlayer === loading.player && loading.queue() === 1);
         check('stream-stop: off: the player\'s play untouched', runs.every(t => t.player.play === t.ownPlay && !appliedCount(t.w, 'stream-stop')));
     });
     test('stream-stop', async check => {
@@ -8697,8 +8788,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         }
         await waiting.encodings();
         await handlesWaiting.encodings();
-        check('stream-stop check: 12.4: the bug (the change left over after the stop counted, not told again), and stopped', [waiting, loading].every(t => checksOf(t) === 'stream-stop:bug' && stoppedAt(t, 5060000000)), [waiting, loading].map(t => checksOf(t) + ' ' + t.pm.stops).join(' | '));
-        check('stream-stop check: a Jellyfin stopping during a change, at either moment: a clean pass, nothing done', [handlesWaiting, handlesLoading].every(t => checksOf(t) === 'stream-stop:clean' && t.pm.stops === 1 && !appliedCount(t.w, 'stream-stop')), [handlesWaiting, handlesLoading].map(t => checksOf(t)).join(' | '));
+        check('stream-stop check: 12.4: the bug (the change left over after the stop counted, not told again), and stopped', [waiting, loading].every(t => checksOf(t) === 'stream-stop:bug' && stoppedAt(t, 5060000000)), [waiting, loading].map(t => checksOf(t) + ' ' + t.stops()).join(' | '));
+        check('stream-stop check: a Jellyfin stopping during a change, at either moment: a clean pass, nothing done', [handlesWaiting, handlesLoading].every(t => checksOf(t) === 'stream-stop:clean' && t.stops() === 1 && !appliedCount(t.w, 'stream-stop')), [handlesWaiting, handlesLoading].map(t => checksOf(t)).join(' | '));
     });
     test('stream-stop', async check => {
         const runs = await Promise.all([{}, { handles: true }].map(opts => streamStops('f=&w=stream-stop', opts)));
@@ -8710,7 +8801,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         }
         const [buggy, fixed] = runs;
         check('stream-stop watch: 12.4: the bug reported, the fix back on, and stopped', checksOf(buggy) === 'stream-stop:bug' && modeOf(buggy.w, 'stream-stop') === 'fix' && stoppedAt(buggy, 5060000000), checksOf(buggy));
-        check('stream-stop watch: a Jellyfin without the bug: nothing reported, still watching, stopped by Jellyfin', !fixed.posts.length && modeOf(fixed.w, 'stream-stop') === 'watch' && fixed.pm.stops === 1 && !appliedCount(fixed.w, 'stream-stop'));
+        check('stream-stop watch: a Jellyfin without the bug: nothing reported, still watching, stopped by Jellyfin', !fixed.posts.length && modeOf(fixed.w, 'stream-stop') === 'watch' && fixed.stops() === 1 && !appliedCount(fixed.w, 'stream-stop'));
     });
     test('stream-stop', async check => {
         // A change with no stop, a stop with no change, and the player's own 'stopped' during a change (not the user's).
@@ -8720,7 +8811,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await change.info();
         await change.encodings();
         await change.plays();
-        check('stream-stop: a change with no stop: its new stream plays, Jellyfin\'s handler runs on its play (progress reported)', change.playing() && change.loaded() === 1 && !change.player.isChangingStream && change.pm.progress.length === 1 && change.pm._currentPlayer === change.player && !change.pm.stops);
+        check('stream-stop: a change with no stop: its new stream plays, Jellyfin\'s handler runs on its play (progress reported)', change.playing() && change.loaded() === 1 && !change.player.isChangingStream && change.answered() === 1 && change.pm._currentPlayer === change.player && !change.stops(), `${change.playing()} ${change.loaded()} ${change.progress()} ${change.stops()}`);
         await plain.stop();
         check('stream-stop: a stop with no change: Jellyfin\'s own, as it is', stoppedAt(plain, 5060000000));
         await own.change();
@@ -8729,7 +8820,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         own.ev.trigger(own.player, 'stopped', [{}]); // the player's own, as the old stream ends, say
         await wait(20);
         await own.plays();
-        check('stream-stop: the player\'s own \'stopped\' during a change: left to Jellyfin, which plays the new stream', own.playing() && !own.pm.stops && own.pm._currentPlayer === own.player);
+        check('stream-stop: the player\'s own \'stopped\' during a change: left to Jellyfin, which plays the new stream', own.playing() && !own.stops() && own.pm._currentPlayer === own.player, `${own.playing()} ${own.stops()} ${own.loaded()}`);
         check('stream-stop: none of them counted or judged', runs.every(t => !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length));
     });
     test('stream-stop', async check => {
@@ -8742,10 +8833,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await t.stop();
             await t.info();
         }
-        check('stream-stop: a stop during the change\'s PlaybackInfo request: Jellyfin\'s own stop (as 12.4 does)', runs.every(t => t.pm.stops === 1 && t.pm.stopReports.join() === '5060000000'));
+        check('stream-stop: a stop during the change\'s PlaybackInfo request: Jellyfin\'s own stop (as 12.4 does)', runs.every(t => t.stops() === 1 && t.stopped().join() === '5060000000'));
         await off.plays();
-        check('stream-stop: off: the change then plays its new stream in a new video, and Jellyfin reports the item playing again', off.playing() && off.videos() === 1 && off.pm.progress.length === 1);
-        check('stream-stop: on: the change left over isn\'t started, nothing reported after the stop', [on, checking].every(t => !t.loaded() && !t.videos() && !t.pm.progress.length && appliedCount(t.w, 'stream-stop') === 1));
+        check('stream-stop: off: the change then plays its new stream in a new video, and Jellyfin reports the item playing again', off.playing() && off.videos() === 1 && off.answered() === 1, `${off.playing()} ${off.videos()} ${off.progress()} ${off.loaded()}`);
+        check('stream-stop: on: the change left over isn\'t started, nothing reported after the stop', [on, checking].every(t => !t.loaded() && !t.videos() && !t.answered() && appliedCount(t.w, 'stream-stop') === 1));
         check('stream-stop check: that is the bug', checksOf(checking) === 'stream-stop:bug' && !checks(on.posts).length);
         // The next item on that player: played as Jellyfin plays it, and its own changes too.
         await on.next();
@@ -8754,45 +8845,33 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await on.info();
         await on.encodings();
         await on.plays();
-        check('stream-stop: the next item, and a change in it: played', on.playing() && on.loaded() === 2 && on.pm.progress.length === 1 && appliedCount(on.w, 'stream-stop') === 1, `${on.loaded()} ${on.pm.progress}`);
+        const last = on.handed[on.handed.length - 1];
+        check('stream-stop: the next item, and a change in it: played', on.playing() && on.loaded() === 2 && on.answered() === 1 && last.item.Id === 'film2' && last.resetSubtitleOffset === false && last.started && appliedCount(on.w, 'stream-stop') === 1, `${on.loaded()} ${on.answered()}`);
     });
     test('stream-stop', async check => {
         // The audio player fading out (12.4's htmlAudioPlayer): its 'stopped' comes as its stop settles, the change's
         // play having begun during the fade.
-        let fade = null, t = null;
-        t = await streamStops(['stream-stop'], { player: {
-            id: 'htmlaudioplayer', name: 'Html Audio Player',
-            stop(destroy) {
-                return new Promise(r => {
-                    fade = () => {
-                        this.loads.forEach(l => { l.aborted = true; l.resolve(); });
-                        this.all.forEach(l => { l.playing = false; });
-                        t.ev.trigger(this, 'stopped', [{}]);
-                        if (destroy) { this.destroy(); }
-                        r();
-                    };
-                });
-            }
-        } });
+        const t = await streamStops(['stream-stop'], { song: true });
         await t.change();
         await t.info();
         await t.stop();
         await t.encodings(); // the change's play, as it fades out
-        fade();
+        const during = `${t.stops()} ${t.player._isFadingOut}`;
+        await until(() => t.stops(), 30000);
         await wait(20);
-        check('stream-stop: the audio player\'s fade: its \'stopped\' after the change\'s play began: stopped, once', t.pm.stops === 1 && t.pm.stopReports.join() === '5060000000' && !t.pm._currentPlayer && appliedCount(t.w, 'stream-stop') === 1, `${t.pm.stops} ${t.pm.stopReports}`);
+        check('stream-stop: the audio player\'s fade: its \'stopped\' after the change\'s play began: stopped, once', t.stops() === 1 && t.stopped().join() === '5060000000' && !t.pm._currentPlayer && appliedCount(t.w, 'stream-stop') === 1 && during === '0 true', `${t.stops()} ${t.stopped()} ${during} ${appliedDetails(t.w, 'stream-stop')}`);
     });
     test('stream-stop', async check => {
         // With stream-position and stream-speed, which wrap playbackManager's changes, the player's currentTime and (the
-        // video player's) play: the three share the play's wrapper, each doing its part (speedChanges, in the shared
-        // helpers).
+        // video player's) play: the three share the play's wrapper, each doing its part (speedChanges, in stream-speed's
+        // tests).
         const t = await speedChanges(['stream-position', 'stream-speed', 'stream-stop']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2); // during the reload: stream-position answers 8:26
+        await t.changes();
+        await audioTrack(t); // during the reload: stream-position answers 8:26
         await t.plays();
-        await t.reloads(); // the second change's
-        check('stream-stop with stream-position and stream-speed: both changes at 8:26, each reload playing at 1.5x', t.pm.reads.join() === '5060000000,5060000000' && t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5,1.5' && appliedCount(t.w, 'stream-position') === 1 && appliedCount(t.w, 'stream-speed') === 2 && !appliedCount(t.w, 'stream-stop'), t.pm.reads.join());
+        await t.reload(); // the second change's
+        await t.plays();
+        check('stream-stop with stream-position and stream-speed: both changes at 8:26, each reload playing at 1.5x', t.reads().join() === '5060000000,5060000000' && t.rate() === 1.5 && t.sets.join() === '1.5,1.5' && appliedCount(t.w, 'stream-position') === 1 && appliedCount(t.w, 'stream-speed') === 2 && !appliedCount(t.w, 'stream-stop'), t.reads().join() + ' ' + t.sets.join());
         const wrapped = t.player.play;
         t.w.Events.trigger(t.pm, 'playbackstart', [t.player, {}]);
         check('stream-stop with stream-speed: one wrapper on the player\'s play, put there once', wrapped === t.player.play && wrapped !== t.ownPlay);
@@ -8817,33 +8896,41 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.encodings();
         await t.plays();
         await wait(20);
-        check('stream-stop with stream-speed: a change that plays: 1.5x again, Jellyfin answered (progress reported), no stop', t.player.getPlaybackRate() === 1.5 && t.player.sets.join() === '1.5' && t.pm.progress.length === 1 && !t.pm.stops && appliedCount(t.w, 'stream-speed') === 1 && !appliedCount(t.w, 'stream-stop'), `${t.player.sets} ${t.pm.progress}`);
+        check('stream-stop with stream-speed: a change that plays: 1.5x again, Jellyfin answered (progress reported), no stop', t.player.getPlaybackRate() === 1.5 && t.sets.join() === '1.5' && t.answered() === 1 && !t.stops() && appliedCount(t.w, 'stream-speed') === 1 && !appliedCount(t.w, 'stream-stop'), `${t.sets} ${t.progress()}`);
         await t.change();
         await t.info();
         await t.encodings();
         await t.stop();
         await wait(20);
-        check('stream-stop with stream-speed: the next stopped while it loads: stopped, once, at 8:26, no speed set on the player torn down', stoppedAt(t, 5060000000) && appliedCount(t.w, 'stream-stop') === 1 && t.player.sets.join() === '1.5' && t.pm.progress.length === 1, `${t.pm.stops} ${t.pm.stopReports} ${t.player.sets}`);
+        check('stream-stop with stream-speed: the next stopped while it loads: stopped, once, at 8:26, no speed set on the player torn down', stoppedAt(t, 5060000000) && appliedCount(t.w, 'stream-stop') === 1 && t.sets.join() === '1.5' && t.answered() === 1, `${t.stops()} ${t.stopped()} ${t.sets}`);
     });
     test('stream-stop', async check => {
-        // A stop whose promise never settles (12.4's audio player, its fade cut short by another stop), then the next item
-        // and a change in it, and the player's own 'stopped' during that change (not the user's: left to Jellyfin).
-        let t = null;
-        t = await streamStops('f=&c=stream-stop', { player: { stop(destroy) {
-            if (this.elem) { t.ev.trigger(this, 'stopped', [{}]); }
-            if (destroy) { this.destroy(); }
-            return new Promise(() => {});
-        } } });
-        await t.stop();
-        await t.next();
-        await t.plays();
-        await t.change();
-        await t.info();
-        await t.encodings();
-        t.ev.trigger(t.player, 'stopped', [{}]);
-        await wait(20);
-        await t.plays();
-        check('stream-stop: after a stop that never settles, the player\'s own \'stopped\' during a change: left to Jellyfin, which plays the new stream', t.playing() && t.pm.stops === 1 && t.pm._currentPlayer === t.player && t.pm.progress.length === 1 && !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length, `${t.pm.stops} ${checks(t.posts)}`);
+        // A stop whose promise never settles, then the next item and a change in it, and the player's own 'stopped'
+        // during that change (not the user's: left to Jellyfin). Two such stops:
+        // - cut: 12.4's audio player, its fade cut short by the next item's stop, whose 'stopped' Jellyfin doesn't hear
+        //   (onPlaybackChanging unbinds it): no playbackstop before the next item's;
+        // - heard: a video player whose stop fires its 'stopped', which Jellyfin hears, and answers nothing (a stand-in).
+        const run = async (opts, before) => {
+            const t = await streamStops('f=&c=stream-stop', opts), settled = [];
+            t.pm.stop(t.player).then(() => settled.push(1), () => settled.push(1));
+            await turns();
+            const stopped = t.stops();
+            await t.next();
+            await t.plays();
+            await t.change();
+            await t.info();
+            await t.encodings();
+            t.ev.trigger(t.player, 'stopped', [{}]);
+            await wait(20);
+            await t.plays();
+            return { ok: !settled.length && stopped === before && t.playing() && t.stops() === 1 && t.pm._currentPlayer === t.player && t.answered() === 1 && !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length,
+                detail: `${settled.length} ${stopped} ${t.playing()} ${t.stops()} ${t.answered()} ${checks(t.posts)}` };
+        };
+        const [cut, heard] = await Promise.all([run({ song: true }, 0), run({ parts: player => {
+            const stop = player.stop;
+            player.stop = function () { stop.apply(this, arguments); return new Promise(() => {}); };
+        } }, 1)]);
+        check('stream-stop: after a stop that never settles, the player\'s own \'stopped\' during a change: left to Jellyfin, which plays the new stream', cut.ok && heard.ok, `${cut.detail} | ${heard.detail}`);
     });
 
     test('stream-stop', async check => {
@@ -8852,29 +8939,29 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // Fixed and checked: not started, the next item left playing and the player's stream and flag as that item has
         // them (its own Stop then carried out by Jellyfin); off, the old item's stream plays over the next one.
         const runs = await Promise.all(['f=stream-stop', 'f=&c=stream-stop', 'f=stream-stop', 'f='].map(f => streamStops(f)));
-        const [stopped, asked, unstopped, off] = runs;
+        const [stopped, asked, unstopped, off] = runs, own = new Map();
+        const item = t => (t.pm.getPlayerState(t.player).NowPlayingItem || {}).Id;
+        const tracks = t => `${t.player.audioStreamIndex} ${t.player.subtitleStreamIndex} ${t.player.maxStreamingBitrate}`;
         for (const t of runs) {
-            await t.change();
+            // the film's other audio track (the next film's own is 1), or its subtitles to burn in (the next film's: none)
+            await t.change(() => (t === asked || t === unstopped ? t.pm.setSubtitleStreamIndex(4) : t.pm.setAudioStreamIndex(2)));
             if (t !== unstopped) { await t.stop(); }
             await t.next();
             await t.plays();
-            Object.assign(t.player, { audioStreamIndex: 1, subtitleStreamIndex: -1, maxStreamingBitrate: 8000000 }); // onPlaybackStarted: its media source's
-            await t.announce();
+            own.set(t, tracks(t)); // as onPlaybackStarted set them, from its media source
             await t.info();
             await t.encodings();
         }
-        const item = t => (t.pm.getPlayerState(t.player).NowPlayingItem || {}).Id;
-        const tracks = t => `${t.player.audioStreamIndex} ${t.player.subtitleStreamIndex} ${t.player.maxStreamingBitrate}`;
         const fixed = [stopped, asked, unstopped];
         check('stream-stop: a change of the item before reaching the player after the next item\'s first play: not started, the next item left playing', fixed.every(t => t.loaded() === 1 && t.playing() && item(t) === 'film2'),
             fixed.map(t => `${t.loaded()} ${item(t)}`).join(' | '));
-        check('stream-stop: ...with the next item\'s tracks and bitrate, not the ones the old change asked for', fixed.every(t => tracks(t) === '1 -1 8000000'), fixed.map(tracks).join(' | '));
+        check('stream-stop: ...with the next item\'s tracks and bitrate, not the ones the old change asked for', fixed.every(t => tracks(t) === own.get(t) && t.player.audioStreamIndex === 1 && t.player.subtitleStreamIndex === undefined) && tracks(off) !== own.get(off), fixed.concat(off).map(t => own.get(t) + ' > ' + tracks(t)).join(' | '));
         check('stream-stop: ...the player\'s flag cleared, counted once (after a Stop or without one)', fixed.every(t => t.player.isChangingStream === false && appliedCount(t.w, 'stream-stop') === 1) &&
             /item before/.test(appliedDetails(unstopped.w, 'stream-stop')[0]), fixed.map(t => `${t.player.isChangingStream} ${appliedCount(t.w, 'stream-stop')}`).join(' | '));
         check('stream-stop check: ...judged the bug', checksOf(asked) === 'stream-stop:bug', checksOf(asked));
-        const stops = unstopped.pm.stops;
+        const stops = unstopped.stops(), reports = unstopped.stopped().length; // the item before had its own, as the next was picked
         await unstopped.stop();
-        check('stream-stop: ...and the next item\'s own Stop then carried out by Jellyfin', unstopped.pm.stops === stops + 1 && unstopped.pm.stopReports.length === 1, `${unstopped.pm.stops}`);
+        check('stream-stop: ...and the next item\'s own Stop then carried out by Jellyfin', unstopped.stops() === stops + 1 && unstopped.stopped().length === reports + 1, `${unstopped.stops()} ${unstopped.stopped()}`);
         check('stream-stop: off: the old item\'s stream plays over the next one, which Jellyfin then has as playing (the bug the fix is for)', off.loaded() === 2 && item(off) === 'film1', `${off.loaded()} ${item(off)}`);
     });
     test('stream-stop', async check => {
@@ -8897,37 +8984,40 @@ async function jellyfinPlayback(fixes, opts = {}) {
     test('stream-stop', async check => {
         // A player stopped before its first playbackstart (a first load stopped while it loads), so before its play is
         // wrapped: then its next item, and a change in it.
-        const t = await streamStops('f=&c=stream-stop', { unannounced: true });
+        // The first play never settles, as hls.js destroyed while it loads leaves it: no start is announced for it.
+        let plays = 0;
+        const t = await streamStops('f=&c=stream-stop', { unannounced: true, parts: player => {
+            const play = player.play;
+            player.play = function () { const answer = play.apply(this, arguments); return plays++ ? answer : new Promise(() => {}); };
+        } });
         await t.stop();
+        const wrapped = !!t.player.__wcfStop;
         await t.next();
         await t.plays();
-        await t.announce();
         await t.change();
         await t.info();
         await t.encodings();
         await t.plays();
-        check('stream-stop: a player stopped before its play was wrapped, then a change in its next item: played, nothing judged', t.playing() && t.loaded() === 2 && t.pm.progress.length === 1 && !t.player.isChangingStream && t.pm._currentPlayer === t.player && !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length, `${t.loaded()} ${t.pm.progress} ${checks(t.posts)}`);
+        check('stream-stop: a player stopped before its play was wrapped, then a change in its next item: played, nothing judged', !wrapped && t.playing() && t.loaded() === 2 && t.answered() === 1 && !t.player.isChangingStream && t.pm._currentPlayer === t.player && !appliedCount(t.w, 'stream-stop') && !checks(t.posts).length, `${t.loaded()} ${t.progress()} ${checks(t.posts)}`);
     });
     test('stream-stop', async check => {
         // 12.4's audio player fading out for a Stop during a change, then another song picked within the fade:
         // onPlaybackChanging unbinds onPlaybackStopped and stops the player (stop(false)), which fires 'stopped'.
-        let t = null;
-        t = await streamStops('f=&c=stream-stop', { player: { stop(destroy) {
-            if (!this.fading) {
-                this.fading = true;
-                return new Promise(() => {}); // the fade, cut short below
-            }
-            t.ev.trigger(this, 'stopped', [{}]);
-            if (destroy) { this.destroy(); }
-            return Promise.resolve();
-        } } });
+        let t = null, after = null; // after Jellyfin's own stop(false): whether a stop was carried out, and the flag
+        t = await streamStops('f=&c=stream-stop', { song: true, parts: player => {
+            const stop = player.stop;
+            player.stop = function (destroy) {
+                const before = t && t.stops(), answer = stop.apply(this, arguments);
+                if (destroy === false) { after = `${t.stops() - before} ${player.isChangingStream}`; }
+                return answer;
+            };
+        } });
         await t.change();
         await t.info();
         await t.stop();
-        t.player._callbacks.stopped.splice(0); // Events.off(player, 'stopped', onPlaybackStopped)
-        t.player.stop(false);
-        await wait(20);
-        check('stream-stop check: a \'stopped\' Jellyfin isn\'t listening to (onPlaybackChanging\'s stop during a fade): not the bug, the flag left to Jellyfin', !checks(t.posts).length && t.player.isChangingStream === true && !appliedCount(t.w, 'stream-stop') && !t.pm.stops, `${checks(t.posts)} ${t.player.isChangingStream}`);
+        const fading = t.player._isFadingOut;
+        await t.next();
+        check('stream-stop check: a \'stopped\' Jellyfin isn\'t listening to (onPlaybackChanging\'s stop during a fade): not the bug, the flag left to Jellyfin', fading && after === '0 true' && !checks(t.posts).length && !appliedCount(t.w, 'stream-stop'), `${fading} ${after} ${checks(t.posts)}`);
     });
     test('stream-stop', async check => {
         // Stop while the change's play loads, one of Jellyfin's playbackstop listeners throwing (remotecontrol.js's, with
@@ -8938,43 +9028,99 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.encodings();
         t.ev.on(t.pm, 'playbackstop', () => { throw new TypeError('Cannot read properties of null'); });
         await t.stop();
-        await t.plays(); // the load ended by the stop plays after all
-        check('stream-stop: a playbackstop listener failing in the stop carried out: counted, the ended load\'s answer withheld', t.pm.stops === 1 && t.pm.stopReports.join() === '5060000000' && !t.pm.progress.length && !t.playing() && appliedCount(t.w, 'stream-stop') === 1, `${t.pm.stops} ${t.pm.progress} ${t.playing()} ${appliedCount(t.w, 'stream-stop')}`);
+        const destroyed = t.destroyed();
+        await t.plays(); // the load ended by the stop plays after all, on the element taken out of the page (left(): known, wcf-stream-stop-early-load-plays-on)
+        check('stream-stop: a playbackstop listener failing in the stop carried out: counted, the ended load\'s answer withheld', t.destroyed() === destroyed + 1 && t.stops() === 1 && t.stopped().join() === '5060000000' && !t.answered() && !t.playing() && t.left() === 1 && appliedCount(t.w, 'stream-stop') === 1,
+            `${t.stops()} ${t.answered()} ${t.playing()} ${t.left()} ${appliedCount(t.w, 'stream-stop')}`);
     });
 
     // ================================================================ stream-early (not reported)
-    // jellyfin-web 12.4's playAfterBitrateDetect and changeStream, for an item whose first stream (first: Direct Play)
-    // hasn't played yet when a change (a transcode) is made: setSrcIntoPlayer makes the change's stream the player's and
-    // hands it to the player, which sets its source (_currentPlayOptions, currentSrc: the change's, or with opts.firstLast
-    // the first's, its source set after); then the first play settles and onPlaybackStarted puts the first stream back
-    // (unless opts.kept: a Jellyfin that keeps the change), stamps its start, and fires the player's playbackstart and
-    // playbackManager's. Jellyfin's own listener on the player's playbackstart notes the stream it sees. opts.noChange: the
-    // first play settles with no change made.
+    // jellyfin-web 12.4's playbackManager and video player (jellyfinPlayback) with a film whose first stream plays
+    // directly and loads until firstPlays(), and a change of audio track (opts.bitrate: of quality, asking for no
+    // track) made before then, which the server answers with a transcode: setSrcIntoPlayer makes the change's stream
+    // the player's and hands it to the player, whose new source ends the first play; that play's answer then has
+    // onPlaybackStarted put the first stream back, with its media source's default tracks. changePlays(): the change's
+    // stream plays. seen: the player's stream at each playbackstart, as a listener of Jellyfin's sees it; asked: the
+    // tracks and bitrate on the player as the change was handed to it; tracks(): those it has now.
+    // opts.registered: the player registered once the fixes are there, so that its play is wrapped from the first item
+    // on (else it has been playbackManager's from the start). opts.hlsLate: a browser playing HLS through hls.js, which
+    // the video player loads before the change has its source, the first stream playing meanwhile. opts.firstLast: the
+    // first stream's source set after the change's (its play held back). opts.kept: a Jellyfin that keeps the change
+    // (a stand-in: the player refuses the first stream over a reload of the same item). opts.other: another plugin's
+    // player. opts.noChange: no change made. opts.before: the film before still has a change on its way as this one
+    // starts, which then reaches the player.
+    // a browser that plays the film as it is, but only with its first audio track: the other is the server's to transcode
+    const EITHER = { DirectPlayProfiles: DIRECT_PLAY.DirectPlayProfiles, TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', VideoCodec: 'h264', AudioCodec: 'aac' }],
+        CodecProfiles: [{ Type: 'VideoAudio', Conditions: [{ Condition: 'Equals', Property: 'IsSecondaryAudio', Value: 'false' }] }] };
+    const twoTracks = id => Object.assign(filmItem(id), { MediaStreams: TRACKS, DefaultAudioStreamIndex: 1 });
     async function earlyChange(fixes, opts = {}) {
-        const s = await setup(fixes, { events: jellyfinEvents() });
-        const ev = s.w.Events, pm = fakePm(), seen = [];
-        const item = { Id: 'film1' };
-        const first = { item, url: 'http://srv/Videos/film1/stream.mkv?Static=true', playMethod: 'DirectPlay', playSessionId: 'p1' };
-        const change = { item: opts.otherItem ? { Id: 'film0' } : item, url: 'http://srv/videos/film1/master.m3u8?PlaySessionId=p2', playMethod: 'Transcode', playSessionId: 'p2', resetSubtitleOffset: false };
-        const player = Object.assign({ id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, src: null, currentSrc() { return this.src; } }, opts.player);
-        ev.on(player, 'playbackstart', () => seen.push(player.streamInfo));
-        const setSource = si => { player._currentPlayOptions = si; player.src = si.url + (si === first ? '#t=60' : ''); };
-        // playAfterBitrateDetect: the first stream the player's, its play begun
-        player.streamInfo = first;
-        setSource(first);
-        // changeStream before it settles: setSrcIntoPlayer
-        if (!opts.noChange) {
-            player.streamInfo = change;
-            setSource(change);
+        const handed = [], seen = [];
+        let heldBack = null, asked = null;
+        const choices = player => `${player.audioStreamIndex} ${player.subtitleStreamIndex} ${player.maxStreamingBitrate}`;
+        const t = await jellyfinPlayback(fixes, {
+            profile: EITHER, hls: opts.hlsLate, registered: opts.registered, pm: { hold: ['changeInfo', 'stopEncoding'] },
+            players: p => {
+                const used = opts.other ? p.another('otherplayer', 'video') : p.video, play = used.play;
+                used.play = function (streamInfo) {
+                    handed.push(streamInfo);
+                    if (streamInfo.resetSubtitleOffset === false) { asked = choices(used); }
+                    if (opts.firstLast && handed.length === 1) {
+                        return new Promise(resolve => { heldBack = () => resolve(play.call(used, streamInfo)); });
+                    }
+                    return play.apply(this, arguments);
+                };
+                if (opts.kept) {
+                    let stream = null;
+                    Object.defineProperty(used, 'streamInfo', { configurable: true, get: () => stream, set: v => {
+                        if (!(stream && v && stream.resetSubtitleOffset === false && v.resetSubtitleOffset !== false && v.item.Id === stream.item.Id)) { stream = v; }
+                    } });
+                }
+                return opts.other ? [used] : [p.audio, used];
+            }
+        });
+        const pm = t.pm, player = pm.getPlayers().find(p => p.canPlayMediaType('Video'));
+        t.media.defaultDuration = undefined;
+        t.w.Events.on(player, 'playbackstart', () => seen.push(player.streamInfo));
+        const answered = t.answerChange, element = t.lastElement;
+        // the change: the film's other audio track; opts.subtitles: its subtitles to burn in; opts.bitrate: a lower quality
+        const ask = () => {
+            if (opts.bitrate) { pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }, player); } else if (opts.subtitles) { pm.setSubtitleStreamIndex(4, player); } else { pm.setAudioStreamIndex(2, player); }
+        };
+        if (opts.before) {
+            t.media.defaultDuration = 600;
+            pm.play({ items: [twoTracks('film0')] });
+            await t.started(0);
+            t.media.defaultDuration = undefined;
+            pm.setAudioStreamIndex(2, player);
+            await turns();
         }
-        if (opts.firstLast) { setSource(first); }
-        // the first play settles: onPlaybackStarted
-        if (!opts.kept) { player.streamInfo = first; }
-        first.playbackStartTimeTicks = 123;
-        ev.trigger(player, 'playbackstart', [{}]);
-        ev.trigger(pm, 'playbackstart', [player, {}]);
-        await wait(10);
-        return Object.assign(s, { player, first, change, seen });
+        pm.play({ items: [twoTracks('film1')] });
+        await until(() => handed.some(streamInfo => streamInfo.item.Id === 'film1'), 30000);
+        await turns();
+        const first = handed[handed.length - 1];
+        if (opts.hlsLate) {
+            // the first stream's 'playing' is the fake element's third timer from here: the change is handed to the player
+            // a timer before it, so hls.js (a timer's turn to load) has the change's source after the first stream started
+            t.media.metadata(element(), 600);
+            ask();
+            for (let i = 0; i < 2; i++) { await sleep(0); }
+            await answered();
+        } else if (!opts.noChange) {
+            if (!opts.before) { ask(); }
+            await turns();
+            await answered();
+        }
+        if (heldBack) { heldBack(); await turns(); }
+        if (opts.noChange || opts.firstLast) { t.media.metadata(element(), 600); }
+        await until(() => seen.length, 30000);
+        await turns();
+        const change = handed.find(streamInfo => streamInfo.resetSubtitleOffset === false) || null;
+        const changePlays = async () => {
+            t.manifests();
+            t.media.metadata(element(), 600);
+            await elementTurns();
+        };
+        return Object.assign(t, { player, first, change, seen, changePlays, asked: () => asked, tracks: () => choices(player) });
     }
     test('stream-early', async check => {
         // A fix failing on a player as pluginManager registers it (here a player whose id can't be read): the player as
@@ -9002,87 +9148,48 @@ async function jellyfinPlayback(fixes, opts = {}) {
     test('stream-early', async check => {
         const runs = await Promise.all(['f=stream-early', 'f=&c=stream-early', 'f=&w=stream-early', 'f='].map(f => earlyChange(f)));
         const [fixed, asked, watched, off] = runs;
-        check('stream-early: the first stream put back over a change that plays: the change made the player\'s stream again, before Jellyfin\'s listeners', [fixed, asked].every(t => t.player.streamInfo === t.change && t.seen[0] === t.change),
-            [fixed, asked].map(t => `${t.player.streamInfo.playSessionId} ${t.seen[0] && t.seen[0].playSessionId}`).join(' | '));
-        check('stream-early: ...with the start stamped on the first stream, counted once', fixed.change.playbackStartTimeTicks === 123 && appliedCount(fixed.w, 'stream-early') === 1 &&
+        check('stream-early: the first stream put back over a change that plays: the change made the player\'s stream again, before Jellyfin\'s listeners', [fixed, asked].every(t => t.change && t.player.streamInfo === t.change && t.seen[0] === t.change),
+            [fixed, asked].map(t => `${t.player.streamInfo.playMethod} ${t.seen[0] && t.seen[0].playMethod}`).join(' | '));
+        check('stream-early: ...with the start stamped on the first stream, counted once', fixed.first.playbackStartTimeTicks > 0 && fixed.change.playbackStartTimeTicks === fixed.first.playbackStartTimeTicks && appliedCount(fixed.w, 'stream-early') === 1 &&
             /Transcode, not the first stream's DirectPlay/.test(appliedDetails(fixed.w, 'stream-early')[0]), appliedDetails(fixed.w, 'stream-early').join());
         check('stream-early check: ...the bug', checksOf(asked) === 'stream-early:bug', checksOf(asked));
         check('stream-early watch: the bug reported, and the fix back on (repaired)', checksOf(watched) === 'stream-early:bug' && watched.player.streamInfo === watched.change && modeOf(watched.w, 'stream-early') === 'fix',
             checksOf(watched));
-        check('stream-early: off: Jellyfin goes back to the first stream (the bug the fix is for)', off.player.streamInfo === off.first && off.seen[0] === off.first);
+        check('stream-early: off: Jellyfin goes back to the first stream (the bug the fix is for)', off.change && off.player.streamInfo === off.first && off.seen[0] === off.first);
     });
     test('stream-early', async check => {
         // A Jellyfin that keeps the change: a clean pass. The first stream's source set last (its player waited longer for
         // it): the first stream plays, and Jellyfin's books are right. A reload of another item; another plugin's player;
         // an item's first play with no change: all left as Jellyfin has them, nothing counted or judged.
-        const runs = await Promise.all([{ kept: true }, { firstLast: true }, { otherItem: true }, { player: otherPlayer() }, { noChange: true }].map(o => earlyChange('f=&c=stream-early', o)));
+        const runs = await Promise.all([{ kept: true }, { firstLast: true }, { before: true }, { other: true }, { noChange: true }].map(o => earlyChange('f=&c=stream-early', o)));
         const [kept, firstLast, otherItem, other, noChange] = runs;
-        check('stream-early check: Jellyfin keeping the change: a clean pass', kept.player.streamInfo === kept.change && checksOf(kept) === 'stream-early:clean' && !appliedCount(kept.w, 'stream-early'), checksOf(kept));
-        check('stream-early: the first stream\'s source set last: the first stream left as the player\'s, nothing judged', firstLast.player.streamInfo === firstLast.first && !checks(firstLast.posts).length && !appliedCount(firstLast.w, 'stream-early'), checksOf(firstLast));
-        check('stream-early: a reload of another item, another plugin\'s player, or an item\'s first play with no change: left alone', [otherItem, other, noChange].every(t => t.player.streamInfo === t.first && !checks(t.posts).length && !appliedCount(t.w, 'stream-early')),
-            [otherItem, other, noChange].map(t => checksOf(t)).join(' | '));
+        check('stream-early check: Jellyfin keeping the change: a clean pass', kept.change && kept.player.streamInfo === kept.change && checksOf(kept) === 'stream-early:clean' && !appliedCount(kept.w, 'stream-early'), checksOf(kept));
+        check('stream-early: the first stream\'s source set last: the first stream left as the player\'s, nothing judged', firstLast.change && firstLast.player.currentSrc().indexOf(firstLast.first.url) === 0 && firstLast.player.streamInfo === firstLast.first && !checks(firstLast.posts).length && !appliedCount(firstLast.w, 'stream-early'), checksOf(firstLast));
+        check('stream-early: a reload of another item, another plugin\'s player, or an item\'s first play with no change: left alone', otherItem.change.item.Id === 'film0' && other.change && !noChange.change && [otherItem, other, noChange].every(t => t.player.streamInfo === t.first && !checks(t.posts).length && !appliedCount(t.w, 'stream-early')),
+            [otherItem, other, noChange].map(t => `${t.player.streamInfo === t.first} ${t.change && t.change.item.Id} ${checksOf(t)}`).join(' | '));
     });
-
-    // As earlyChange, the player registered first (pluginManager's 'registered', playbackManager's listener making it
-    // local), so its play is the one the fixes wrapped then, from the first item on: playAfterBitrateDetect hands it the
-    // first stream; changeStream's answer sets the change's tracks and bitrate; setSrcIntoPlayer hands it the change,
-    // whose source it sets at once (opts.hlsLate: once the first stream has started, hls.js loading meanwhile); the first
-    // play settles, and onPlaybackStarted puts back the first stream and its media source's default tracks; then the
-    // change's play settles (setSrcIntoPlayer then reporting progress with the player's stream). opts.unasked: the change
-    // asks for no tracks (none on the player yet: the server's defaults play).
-    async function earlyPlays(fixes, opts = {}) {
-        const s = await setup(fixes, { events: jellyfinEvents() });
-        const ev = s.w.Events, pm = fakePm(), pluginManager = {}, loads = [], reported = [];
-        ev.on(pluginManager, 'registered', (e, plugin) => { if (plugin.isLocalPlayer !== false) { plugin.isLocalPlayer = true; } });
-        const item = { Id: 'film1' }, mediaSource = { DefaultAudioStreamIndex: 1, DefaultSubtitleStreamIndex: -1, DefaultSecondarySubtitleStreamIndex: -1 };
-        const first = { item, mediaSource, url: 'http://srv/Videos/film1/stream.mkv?Static=true', playMethod: 'DirectPlay', playSessionId: 'p1' };
-        const change = { item, mediaSource, url: 'http://srv/videos/film1/master.m3u8?PlaySessionId=p2', playMethod: 'Transcode', playSessionId: 'p2', resetSubtitleOffset: false };
-        const player = Object.assign({
-            id: 'htmlvideoplayer', name: 'Html Video Player', src: null, currentSrc() { return this.src; },
-            play(si) {
-                this._currentPlayOptions = si;
-                if (!(opts.hlsLate && si === change)) { this.src = si.url; }
-                return new Promise(resolve => loads.push(resolve));
-            }
-        }, opts.player);
-        ev.trigger(pluginManager, 'registered', [player]);
-        Object.assign(player, { maxStreamingBitrate: 8000000, streamInfo: first });
-        const firstPlayed = player.play(first).then(() => {
-            player.streamInfo = first;
-            first.playbackStartTimeTicks = 123;
-            Object.assign(player, { audioStreamIndex: 1, subtitleStreamIndex: -1, secondarySubtitleStreamIndex: -1 });
-            ev.trigger(player, 'playbackstart', [{}]);
-            ev.trigger(pm, 'playbackstart', [player, {}]);
-            first.started = true;
-        });
-        Object.assign(player, opts.unasked ? { audioStreamIndex: undefined, subtitleStreamIndex: null, secondarySubtitleStreamIndex: undefined, maxStreamingBitrate: 3000000 }
-            : { audioStreamIndex: 2, subtitleStreamIndex: 4, secondarySubtitleStreamIndex: -1, maxStreamingBitrate: 3000000 });
-        player.streamInfo = change;
-        const changePlayed = player.play(change).then(() => { reported.push(player.streamInfo.playSessionId); });
-        loads[0]();
-        await firstPlayed;
-        const atStart = player.streamInfo;
-        if (opts.hlsLate) { player.src = change.url; }
-        loads[1]();
-        await changePlayed;
-        await wait(10);
-        return Object.assign(s, { player, first, change, atStart, reported });
-    }
     test('stream-early', async check => {
-        // The player registered: the change's tracks and bitrate kept with its stream. Its source set after the first
-        // stream started (hls.js loading): left at playbackstart, the change made the player's stream as it plays, before
-        // Jellyfin's progress report. Another plugin's player registered: its play left alone.
-        const runs = await Promise.all([['f=stream-early', {}], ['f=&c=stream-early', { hlsLate: true }], ['f=', { hlsLate: true }],
-            ['f=stream-early', { player: { id: 'otherplayer', name: 'Other Player' } }], ['f=stream-early', { unasked: true }]].map(([f, o]) => earlyPlays(f, o)));
-        const [fixed, late, off, other, unasked] = runs;
-        const tracks = t => `${t.player.audioStreamIndex} ${t.player.subtitleStreamIndex} ${t.player.maxStreamingBitrate}`;
-        check('stream-early: registered: the change made the player\'s stream with the tracks and bitrate it asked for', fixed.player.streamInfo === fixed.change && tracks(fixed) === '2 4 3000000' && appliedCount(fixed.w, 'stream-early') === 1,
-            `${fixed.player.streamInfo.playSessionId} ${tracks(fixed)}`);
-        check('stream-early: the change\'s source set after the first stream started: left at playbackstart, then the change made the player\'s stream as it played, before the progress report', late.atStart === late.first && late.player.streamInfo === late.change && tracks(late) === '2 4 3000000' && late.reported.join() === 'p2',
-            `${late.atStart.playSessionId} ${late.player.streamInfo.playSessionId} ${tracks(late)} ${late.reported}`);
+        // The player registered once the fixes are there (its play wrapped from the first item on): the change's tracks
+        // and bitrate kept with its stream. Its source set after the first stream started (hls.js loading): left at
+        // playbackstart, the change made the player's stream as it plays, before Jellyfin's progress report. Another
+        // plugin's player registered: its play left alone.
+        const runs = await Promise.all([['f=stream-early', {}], ['f=&c=stream-early', { hlsLate: true, subtitles: true }], ['f=', { hlsLate: true }],
+            ['f=stream-early', { other: true }], ['f=stream-early', { bitrate: true }], ['f=stream-early', { subtitles: true }]].map(([f, o]) => earlyChange(f, Object.assign({ registered: true }, o))));
+        const [fixed, late, off, other, unasked, subs] = runs;
+        // a change of subtitles (burned in) reached the player as asked: its audio track unset then, Jellyfin's default after
+        const burnedIn = t => /^undefined 4 /.test(t.asked()) && t.player.subtitleStreamIndex === 4;
+        const atStart = runs.map(t => t.player.streamInfo);
+        for (const t of runs) { await t.changePlays(); }
+        // what Jellyfin reported as the change played: the play method of the player's stream then
+        const reported = t => t.pm.reports.filter(r => r.kind === 'progress').map(r => r.PlayMethod).pop();
+        check('stream-early: registered: the change made the player\'s stream with the tracks and bitrate it asked for', atStart[0] === fixed.change && fixed.player.streamInfo === fixed.change && fixed.tracks() === fixed.asked() && fixed.player.audioStreamIndex === 2 && appliedCount(fixed.w, 'stream-early') === 1 &&
+            subs.player.streamInfo === subs.change && burnedIn(subs),
+            `${fixed.player.streamInfo.playMethod} ${fixed.asked()} > ${fixed.tracks()} | ${subs.asked()} > ${subs.tracks()}`);
+        check('stream-early: the change\'s source set after the first stream started: left at playbackstart, then the change made the player\'s stream as it played, before the progress report', late.seen[0] === late.first && atStart[1] === late.first && late.player.streamInfo === late.change && burnedIn(late) && reported(late) === 'Transcode',
+            `${atStart[1].playMethod} ${late.player.streamInfo.playMethod} ${late.asked()} > ${late.tracks()} ${reported(late)}`);
         check('stream-early check: ...the bug, once', checksOf(late) === 'stream-early:bug', checksOf(late));
-        check('stream-early: off: the first stream and its default tracks kept over the change that plays (the bug the fix is for)', off.player.streamInfo === off.first && tracks(off) === '1 -1 3000000' && off.reported.join() === 'p1', `${tracks(off)} ${off.reported}`);
-        check('stream-early: a change that asked for no tracks: the defaults Jellyfin set kept, its bitrate put back', unasked.player.streamInfo === unasked.change && tracks(unasked) === '1 -1 3000000', tracks(unasked));
+        check('stream-early: off: the first stream and its default tracks kept over the change that plays (the bug the fix is for)', off.player.streamInfo === off.first && off.player.audioStreamIndex === 1 && reported(off) === 'DirectPlay', `${off.asked()} > ${off.tracks()} ${reported(off)}`);
+        check('stream-early: a change that asked for no tracks: the defaults Jellyfin set kept, its bitrate put back', unasked.player.streamInfo === unasked.change && unasked.player.audioStreamIndex === 1 && unasked.player.maxStreamingBitrate === 3e6, `${unasked.asked()} > ${unasked.tracks()}`);
         check('stream-early: another plugin\'s player: its play left as it is', !Object.prototype.hasOwnProperty.call(other.player, '__wcfEarlyPlay') && other.player.streamInfo === other.first && !appliedCount(other.w, 'stream-early'));
     });
 
@@ -9605,69 +9712,67 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
 
     // ================================================================ early-tracks (not reported)
-    // playbackManager 12.4 as a new item opens on a player that played another, the player registered first
-    // (pluginManager's 'registered', playbackManager's listener making it local): playAfterBitrateDetect makes the item's
-    // first stream (its media source's defaults: the tracks that play asked for) the player's and hands it to
-    // player.play; once that play settles, onPlaybackStarted sets the player's tracks from that media source. A
-    // changeStream meanwhile calls player.getDeviceProfile(item, { isRetry }) and, as it answers, asks the server for the
-    // player's audio and subtitle tracks (asked) unless it was given one, keeping them, with the secondary subtitles, as
-    // the player's. Alpha: audio 2, subtitles 4. opts.first: the player's first item (no tracks before), its tracks
-    // chosen on the item page (audio 3, subtitles 5); opts.same: the new item's tracks are Alpha's; opts.picked: an audio
-    // track picked as it loads (setAudioStreamIndex: changeStream given it, the player's set right after); opts.set:
-    // Jellyfin sets the new item's tracks before the change; opts.late: the change made once it has started;
-    // opts.player: another plugin's player.
+    // jellyfin-web 12.4's playbackManager and video player (jellyfinPlayback), the player registered once the fixes are
+    // there: Alpha plays with its second audio track and its burned-in subtitles (audio 2, subtitles 4: the tracks that
+    // play asked for, which onPlaybackStarted makes the player's), then Delta opens with its own (audio 1, no
+    // subtitles) and loads, and a change of quality is made on the player meanwhile: changeStream calls the player's
+    // getDeviceProfile and, as it answers, asks the server for the player's audio and subtitle tracks. asked: what
+    // that request asked for; atOpen: the player's tracks as Delta's first stream was handed to it.
+    // opts.first: Delta is the player's first item (no tracks before), opened with audio 2 and subtitles 4, as chosen
+    // on the item page; opts.same: Delta opens with Alpha's tracks; opts.picked: the change is an audio track picked
+    // (2); opts.set: a Jellyfin that gives the player Delta's tracks before the change (a stand-in: the test does);
+    // opts.late: the change made once Delta has started; opts.other: another plugin's player.
     async function earlyTrackChanges(fixes, opts = {}) {
-        const s = await setup(fixes, { events: jellyfinEvents() });
-        const ev = s.w.Events, pm = fakePm(), pluginManager = {}, loads = [], asked = [];
-        ev.on(pluginManager, 'registered', (e, plugin) => { if (plugin.isLocalPlayer !== false) { plugin.isLocalPlayer = true; } });
-        const player = Object.assign({
-            id: 'htmlvideoplayer', name: 'Html Video Player', profiles: 0,
-            getDeviceProfile() { this.profiles++; return Promise.resolve({}); },
-            play() { return new Promise(resolve => loads.push(resolve)); }
-        }, opts.player);
-        ev.trigger(pluginManager, 'registered', [player]);
-        const source = (audio, sub) => ({ DefaultAudioStreamIndex: audio, DefaultSubtitleStreamIndex: sub, DefaultSecondarySubtitleStreamIndex: -1 });
-        const giveTracks = ms => Object.assign(player, { audioStreamIndex: ms.DefaultAudioStreamIndex, subtitleStreamIndex: ms.DefaultSubtitleStreamIndex, secondarySubtitleStreamIndex: ms.DefaultSecondarySubtitleStreamIndex });
-        const open = (id, mediaSource) => {
-            const si = { item: { Id: id }, mediaSource, url: 'http://srv/Videos/' + id + '/master.m3u8' };
-            player.streamInfo = si;
-            const played = player.play(si).then(() => {
-                player.streamInfo = si;
-                giveTracks(mediaSource);
-                si.started = true;
-                ev.trigger(pm, 'playbackstart', [player, {}]);
-            });
-            return played;
-        };
-        if (!opts.first) {
-            const alpha = open('alpha', source(2, 4));
-            loads.shift()();
-            await alpha;
-        }
-        const want = opts.first ? source(3, 5) : opts.same ? source(2, 4) : source(1, -1);
-        const delta = open('delta', want);
-        const atOpen = [player.audioStreamIndex, player.subtitleStreamIndex, player.secondarySubtitleStreamIndex].join(' ');
-        if (opts.set) { giveTracks(want); }
-        if (opts.late) { loads.shift()(); await delta; }
-        const params = opts.picked ? { AudioStreamIndex: 7 } : {};
-        const changed = player.getDeviceProfile(player.streamInfo.item, { isRetry: false }).then(() => {
-            const audio = params.AudioStreamIndex == null ? player.audioStreamIndex : params.AudioStreamIndex;
-            asked.push(audio + ' ' + player.subtitleStreamIndex);
-            player.audioStreamIndex = audio;
+        const handed = [];
+        let atOpen = null;
+        const choices = player => [player.audioStreamIndex, player.subtitleStreamIndex, player.secondarySubtitleStreamIndex].join(' ');
+        const t = await jellyfinPlayback(fixes, {
+            profile: EITHER, registered: true, pm: { hold: ['changeInfo', 'stopEncoding'] },
+            players: p => {
+                const used = opts.other ? p.another('otherplayer', 'video') : p.video, play = used.play;
+                used.play = function (streamInfo) {
+                    handed.push(streamInfo);
+                    atOpen = choices(used);
+                    return play.apply(this, arguments);
+                };
+                return opts.other ? [used] : [p.audio, used];
+            }
         });
-        if (opts.picked) { player.audioStreamIndex = 7; }
-        await changed;
-        if (!opts.late) { loads.shift()(); await delta; }
-        await wait(10);
-        return Object.assign(s, { player, atOpen, asked: asked.join() });
+        const pm = t.pm, player = pm.getPlayers().find(p => p.canPlayMediaType('Video'));
+        // the tracks the server plays an item with: those remembered or chosen for it
+        const film = (id, audio, subtitles) => Object.assign(twoTracks(id), { DefaultAudioStreamIndex: audio, DefaultSubtitleStreamIndex: subtitles });
+        if (!opts.first) {
+            t.media.defaultDuration = 600;
+            pm.play({ items: [film('alpha', 2, 4)] });
+            await t.started(0);
+        }
+        t.media.defaultDuration = undefined;
+        pm.play({ items: [opts.first || opts.same ? film('delta', 2, 4) : film('delta', 1, -1)] });
+        await until(() => handed.some(streamInfo => streamInfo.item.Id === 'delta'), 30000);
+        await turns();
+        const first = handed[handed.length - 1], opened = atOpen, starts = t.starts();
+        const plays = async () => {
+            t.media.metadata(t.lastElement(), 600);
+            await until(() => t.starts() > starts, 30000);
+            await turns();
+        };
+        if (opts.set) { Object.assign(player, { audioStreamIndex: first.mediaSource.DefaultAudioStreamIndex, subtitleStreamIndex: first.mediaSource.DefaultSubtitleStreamIndex, secondarySubtitleStreamIndex: first.mediaSource.DefaultSecondarySubtitleStreamIndex }); }
+        if (opts.late) { await plays(); }
+        const requests = pm.playbackInfos.length;
+        if (opts.picked) { pm.setAudioStreamIndex(2, player); } else { pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }, player); }
+        await turns();
+        await t.answerChange();
+        const asked = pm.playbackInfos.slice(requests).map(q => q.audioStreamIndex + ' ' + q.subtitleStreamIndex).join();
+        if (!opts.late) { await plays(); }
+        return Object.assign(t, { player, first, atOpen: opened, asked });
     }
     test('early-tracks', async check => {
         // A change as Delta opens after Alpha: fixed, it asks for Delta's tracks (Delta given them as its play began);
         // checking and watching, Jellyfin's tracks are the bug, put right before the change reads them; off, the change
         // asks for Alpha's (the bug the fix is for). The player's first item, its tracks chosen on the item page: the
         // change asks for them, not the server's defaults (none asked).
-        const runs = await Promise.all([['f=early-tracks'], ['f=&c=early-tracks'], ['f=&w=early-tracks'], ['f='], ['f=early-tracks', { first: true }], ['f=', { first: true }]].map(([f, o]) => earlyTrackChanges(f, o)));
-        const [fixed, asked, watched, off, first, firstOff] = runs;
+        const runs = await Promise.all([['f=early-tracks'], ['f=&c=early-tracks'], ['f=&w=early-tracks'], ['f='], ['f=early-tracks', { first: true }], ['f=', { first: true }], ['f=&c=early-tracks', { first: true }]].map(([f, o]) => earlyTrackChanges(f, o)));
+        const [fixed, asked, watched, off, first, firstOff, firstAsked] = runs;
         check('early-tracks: a change as an item opens asks for its tracks, not the previous item\'s, counted once', fixed.asked === '1 -1' && appliedCount(fixed.w, 'early-tracks') === 1 &&
             /previous item's audio and subtitle tracks/.test(appliedDetails(fixed.w, 'early-tracks')[0]), `${fixed.asked} ${appliedCount(fixed.w, 'early-tracks')}`);
         check('early-tracks: ...given them as its play began (before onPlaybackStarted, which sets the same); checking and off, the player keeps the previous item\'s until then', fixed.atOpen === '1 -1 -1' && asked.atOpen === '2 4 -1' && off.atOpen === '2 4 -1',
@@ -9675,183 +9780,167 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('early-tracks check: the bug, once, and the change asks for the item\'s tracks', checksOf(asked) === 'early-tracks:bug' && asked.asked === '1 -1' && appliedCount(asked.w, 'early-tracks') === 1, `${checks(asked.posts)} ${asked.asked}`);
         check('early-tracks watch: the bug reported, the fix back on, and that change put right', checksOf(watched) === 'early-tracks:bug' && watched.asked === '1 -1' && modeOf(watched.w, 'early-tracks') === 'fix', `${checks(watched.posts)} ${watched.asked}`);
         check('early-tracks: off: the change asks for the previous item\'s tracks (the bug the fix is for)', off.asked === '2 4' && !checks(off.posts).length, off.asked);
-        check('early-tracks: the player\'s first item: the change asks for the tracks chosen for it, not none', first.asked === '3 5' && firstOff.asked === 'undefined undefined', `${first.asked} | ${firstOff.asked}`);
+        check('early-tracks: the player\'s first item: the change asks for the tracks chosen for it, not none', first.asked === '2 4' && firstOff.asked === 'undefined undefined', `${first.asked} | ${firstOff.asked}`);
+        // no item has started on the player yet: its play and getDeviceProfile were wrapped as it was registered
+        check('early-tracks check: the player\'s first item: the bug, and the change asks for its tracks', checksOf(firstAsked) === 'early-tracks:bug' && firstAsked.asked === '2 4', `${checksOf(firstAsked)} ${firstAsked.asked}`);
     });
     test('early-tracks', async check => {
         // Left alone: the same tracks on both items; a track picked as it loads (the change given it, the subtitles the
         // item's); a change once it has started; another plugin's player. Checking, Jellyfin setting the item's tracks
         // before the change: a clean pass.
-        const runs = await Promise.all([['f=&c=early-tracks', { same: true }], ['f=early-tracks', { picked: true }], ['f=&c=early-tracks', { late: true }], ['f=early-tracks', { player: { id: 'otherplayer', name: 'Other Player' } }],
+        const runs = await Promise.all([['f=&c=early-tracks', { same: true }], ['f=early-tracks', { picked: true }], ['f=&c=early-tracks', { late: true }], ['f=early-tracks', { other: true }],
             ['f=&c=early-tracks', { set: true }]].map(([f, o]) => earlyTrackChanges(f, o)));
         const [same, picked, late, other, set] = runs;
         check('early-tracks: the same tracks on both items, or a change once the item has started: nothing counted or judged', [same, late].every(t => !appliedCount(t.w, 'early-tracks') && !checks(t.posts).length) && same.asked === '2 4' && late.asked === '1 -1',
             [same, late].map(t => `${t.asked} ${checks(t.posts)}`).join(' | '));
-        check('early-tracks: a track picked as the item loads: the change asks for it, with the item\'s subtitles', picked.asked === '7 -1', picked.asked);
+        check('early-tracks: a track picked as the item loads: the change asks for it, with the item\'s subtitles', picked.asked === '2 -1', picked.asked);
         check('early-tracks: another plugin\'s player: its play and getDeviceProfile left as they are', !Object.prototype.hasOwnProperty.call(other.player, '__wcfTracksPlay') && other.asked === '2 4' && !appliedCount(other.w, 'early-tracks'), other.asked);
         check('early-tracks check: Jellyfin giving the item its tracks before the change: a clean pass, nothing counted', checksOf(set) === 'early-tracks:clean' && set.asked === '1 -1' && !appliedCount(set.w, 'early-tracks'), checksOf(set));
     });
 
     // ================================================================ early-pause (not reported)
-    // playbackManager 12.4 where a Pause meets an item on its way, keeping its data for a player on the player itself
-    // (streamInfo). pause, unpause and playPause act on the player named, or else the current one, playPause through
-    // this.pause and this.unpause. play(items) sets the queue and plays its first item; nextTrack, previousTrack and
-    // setCurrentPlaylistItem(i) play another of it. Each goes through playInternal: with a player current,
-    // onPlaybackChanging stops it (the ask is dropped when it holds no stream, as Jellyfin's throws there), clears its
-    // stream and fires playbackstop naming the new item; once the item is fetched (fetch()), its stream is set on its
-    // player and handed to player.play, whose answer either way is onPlaybackStarted (the player current, playbackstart, the stream marked
-    // started); a failed play of a video is retried after 100 ms as changeStream's reload (resetSubtitleOffset false),
-    // which marks its stream started as it plays. ends(player): the item ends (the stream marked ended, playbackstop
-    // naming the queue's next item, and once user() answers, nextTrack, then for another player a second playbackstop
-    // naming the queue's entry). changeStream(player): a quality change while the item plays, the element playing the
-    // new stream as it loads. The players (audio, video, and
-    // book, another plugin's, for the items marked book): play answers once load() lets the element play, or fail()
-    // refuses it; opts.refused: the browser refuses the play, which Jellyfin takes for a success, the element paused;
-    // stop pauses the element and ends its loads under way; pause on a paused element fires no event. opts.syncPlay: in a SyncPlay group.
-    // opts.wrapped: 'before' or 'after', another plugin's wrappers of the three commands (marked __otherPause), put
-    // on before the script finds playbackManager or after.
+    // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) where a Pause meets an item on its way: the
+    // audio and the video player, and book, another plugin's, which takes the items marked book; all registered once
+    // the fixes are there. play(items) sets the queue and plays its first item; nextTrack, previousTrack and
+    // setCurrentPlaylistItem play another of it. An item on its way waits for the server's answer (fetch(): then its
+    // stream is its player's and handed to the player's play), then its element loads until load() lets it play, or
+    // load('fail') has the browser refuse the source: a video's failed play is retried 100 ms later as a reload.
+    // arrive(): both. ends(player): its item ends, as far as playbackManager's playbackstop; the next item waits for
+    // user(). changes(player): a quality change while the item plays, as far as the reload handed to the player.
+    // opts.refused: the browser refuses every play (NotAllowedError, which Jellyfin takes for a success, the element
+    // left paused). opts.syncPlay: in a SyncPlay group. opts.wrapped: 'before' or 'after', another plugin's wrappers of
+    // the three commands (marked __otherPause), put on before the script finds playbackManager or after.
+    // For the checks: pm.starts, each start as playbackManager announced it (the item, and paused or playing); on each
+    // player, quiet (its element paused, or none), pauses (calls of its pause) and asked (the script's own calls of its
+    // paused);
+    // pm.pause answers 'paused', which Jellyfin's doesn't, to show the answer kept.
     const EARLY_COMMANDS = ['pause', 'unpause', 'playPause'];
     async function earlyPauses(fixes, opts = {}) {
-        const s = await setup(fixes, { events: jellyfinEvents() });
-        const ev = s.w.Events, pluginManager = {}, users = [], fetches = [], sent = [];
-        const makePlayer = id => ({
-            id, name: id, isLocalPlayer: true, streamInfo: null, quiet: true, pauses: 0, asked: 0, loads: [],
-            paused() { this.asked++; return this.quiet; },
-            pause() { this.pauses++; if (!this.quiet) { this.quiet = true; ev.trigger(this, 'pause'); } },
-            unpause() { this.quiet = false; ev.trigger(this, 'unpause'); },
-            play(si) {
-                return new Promise((resolve, reject) => this.loads.push({
-                    ok: () => { this.quiet = !!opts.refused; resolve(); },
-                    fail: () => reject(new Error('NotSupportedError'))
-                }));
+        const sent = [], starts = [], handed = [];
+        let book = null, elementOf = null;
+        const other = (pm, name) => { const below = pm[name]; pm[name] = Object.assign(function () { sent.push(name); return below.apply(this, arguments); }, { __otherPause: true }); };
+        const t = await jellyfinPlayback(fixes, {
+            profile: EITHER, registered: true, pm: { hold: ['playbackInfo', 'user'], errorDelay: 100 },
+            before: win => {
+                // a play() ended by a pause() rejects, which Jellyfin's unpause leaves uncaught: a browser only logs it
+                const play = win.HTMLMediaElement.prototype.play;
+                win.HTMLMediaElement.prototype.play = function () { const answer = play.apply(this, arguments); answer.catch(() => {}); return answer; };
             },
-            stop() { this.quiet = true; this.loads.length = 0; }
-        });
-        const audio = makePlayer('htmlaudioplayer'), video = makePlayer('htmlvideoplayer'), book = makePlayer('otherplayer');
-        const playerFor = item => item.book ? book : item.MediaType === 'Video' ? video : audio;
-        const other = name => { const below = pm[name]; pm[name] = Object.assign(function () { sent.push(name); return below.apply(this, arguments); }, { __otherPause: true }); };
-        const pm = {
-            _currentPlayer: null, queue: [], index: -1, syncPlayEnabled: !!opts.syncPlay, starts: [],
-            getCurrentPlayer() { return this._currentPlayer; },
-            getPlayerState(player) { return { PlayState: { IsPaused: !!player && player.quiet } }; },
-            pause(player) { player = player || this._currentPlayer; if (player) { player.pause(); } return 'paused'; },
-            unpause(player) { player = player || this._currentPlayer; if (player) { player.unpause(); } },
-            playPause(player) {
-                player = player || this._currentPlayer;
-                if (player) { if (player.quiet) { this.unpause(player); } else { this.pause(player); } }
-            },
-            play(o) { this.queue = o.items; this.index = 0; return this.playInternal(o.items[0]); },
-            move(index) { if (!this.queue[index]) { return undefined; } this.index = index; return this.playInternal(this.queue[index]); },
-            nextTrack() { return this.move(this.index + 1); },
-            previousTrack() { return this.move(this.index - 1); },
-            setCurrentPlaylistItem(index) { return this.move(index); },
-            playInternal(item) {
-                const active = this._currentPlayer, player = playerFor(item);
-                if (active) {
-                    if (!active.streamInfo) { return Promise.resolve(); } // onPlaybackChanging throws on the empty player
-                    active.stop();
-                    active.streamInfo = null;
-                    ev.trigger(this, 'playbackstop', [{ player: active, nextItem: item }]);
-                }
-                return new Promise(resolve => fetches.push(resolve)).then(() => {
-                    const si = { item, url: 'http://srv/' + item.Id };
-                    player.streamInfo = si;
-                    const started = () => this.onPlaybackStarted(player, si);
-                    return player.play(si).then(started, () => {
-                        started();
-                        if (player === video) { setTimeout(() => this.changeStream(player), 100); }
-                    });
+            players: p => {
+                book = p.another('otherplayer');
+                book.canPlayItem = item => !!item.book;
+                const list = [book, p.audio, p.video];
+                list.forEach(player => {
+                    const { play, pause, paused } = player;
+                    Object.assign(player, { pauses: 0, asked: 0 });
+                    player.play = function (streamInfo) { handed.push(streamInfo); return play.apply(this, arguments); };
+                    player.pause = function () { player.pauses++; return pause.apply(this, arguments); };
+                    // by the script itself (its code is eval'd in setup), not by Jellyfin, which asks for every state it reads
+                    player.paused = function () { if (/eval at setup/.test(new Error().stack.split('\n')[2])) { player.asked++; } return paused.apply(this, arguments); };
+                    Object.defineProperty(player, 'quiet', { get: () => { const el = elementOf(player); return !el || el.paused; } });
                 });
+                return list;
             },
-            onPlaybackStarted(player, si) {
-                this._currentPlayer = player;
-                player.streamInfo = si;
-                this.starts.push(si.item.Id + (player.quiet ? ' paused' : ' playing'));
-                ev.trigger(this, 'playbackstart', [player, this.getPlayerState(player)]);
-                si.started = true;
-            },
-            changeStream(player) {
-                const si = { item: player.streamInfo.item, url: player.streamInfo.url + '?again', resetSubtitleOffset: false };
-                player.streamInfo = si;
-                player.quiet = false;
-                return player.play(si).then(() => { si.started = true; si.ended = false; }, () => {});
-            },
-            ends(player) {
-                const si = player.streamInfo, next = this.queue[this.index + 1] || null;
-                player.stop();
-                if (si && si.item.Id) { si.ended = true; }
-                ev.trigger(this, 'playbackstop', [{ player, nextItem: next }]);
-                if (!next) { player.streamInfo = null; this._currentPlayer = null; return; }
-                new Promise(resolve => users.push(resolve)).then(() => {
-                    this.nextTrack();
-                    if (playerFor(next) !== player) { ev.trigger(this, 'playbackstop', [{ player, nextItem: { item: next, index: this.index } }]); }
-                });
+            made: pm => {
+                const pause = pm.pause;
+                pm.pause = function () { pause.apply(this, arguments); return 'paused'; };
+                if (opts.wrapped === 'before') { EARLY_COMMANDS.forEach(name => other(pm, name)); }
             }
+        });
+        const pm = t.pm, ev = t.w.Events;
+        elementOf = player => (player === t.video ? t.doc.querySelector('video') : player._mediaElement);
+        t.media.defaultDuration = undefined;
+        if (opts.refused) { t.media.playRejects = 'NotAllowedError'; }
+        if (opts.syncPlay) { pm.syncPlayEnabled = true; }
+        if (opts.wrapped === 'after') { EARLY_COMMANDS.forEach(name => other(pm, name)); }
+        pm.starts = starts;
+        ev.on(pm, 'playbackstart', (e, player, state) => starts.push(state.NowPlayingItem.Id + (state.PlayState.IsPaused ? ' paused' : ' playing')));
+        let stops = 0;
+        ev.on(pm, 'playbackstop', () => { stops++; });
+        const song = n => songItem('song' + n), film = n => filmItem('film' + n);
+        const playerFor = item => (item.book ? book : item.MediaType === 'Video' ? t.video : t.audio);
+        const loading = t.loading;
+        // act(), then until count() has grown, and what follows that with no timer.
+        const more = async (count, act) => {
+            const before = count();
+            if (act) { act(); }
+            await until(() => count() > before, 30000);
+            await turns();
         };
-        if (opts.wrapped === 'before') { EARLY_COMMANDS.forEach(other); }
-        [audio, video, book].forEach(player => ev.trigger(pluginManager, 'registered', [player]));
-        ev.on(pm, 'playbackstart', () => {}); // in a browser, how the script finds playbackManager
-        await wait(10);
-        if (opts.wrapped === 'after') { EARLY_COMMANDS.forEach(other); }
-        const song = n => ({ Id: 'song' + n, MediaType: 'Audio' }), film = n => ({ Id: 'film' + n, MediaType: 'Video' });
-        // The oldest item asked for fetched (its stream set, its player's play begun); the oldest load of player let
-        // play (or refused, with how 'fail'); the user's answer after an end: each with what follows it let settle.
-        const fetch = async () => { fetches.shift()(); await wait(5); };
-        const load = async (player, how = 'ok') => { player.loads.shift()[how](); await wait(5); };
-        const user = async () => { users.shift()(); await wait(5); };
-        // items played, the first of them playing: where most cases begin.
-        // The item on its way arriving: fetched, then its player's load let play.
-        const arrive = async player => { await fetch(); await load(player); };
-        const playing = async items => { pm.play({ items }); await arrive(playerFor(items[0])); };
-        const count = () => appliedCount(s.w, 'early-pause');
-        return Object.assign(s, { pm, audio, video, book, playerFor, sent, song, film, fetch, load, user, playing, arrive, count });
+        const handedCount = () => handed.length, stopCount = () => stops;
+        const fetch = async () => {
+            await until(() => pm.held('playbackInfo'), 30000);
+            await more(handedCount, () => pm.release('playbackInfo'));
+        };
+        const load = async (how = 'ok') => {
+            if (how === 'fail') { // the play refused at once: no timer passes before the retry's 100 ms begin
+                loading().forEach(el => t.media.fail(el, 4));
+                await turns();
+                return;
+            }
+            loading().forEach(el => t.media.metadata(el, 180));
+            await elementTurns();
+        };
+        const user = async () => { await until(() => pm.held('user'), 30000); pm.release('user'); await turns(); };
+        const arrive = async () => { await fetch(); await load(); };
+        const playing = async items => { pm.play({ items }); await arrive(); };
+        const ends = player => more(stopCount, () => t.media.finish(elementOf(player)));
+        const changes = player => more(handedCount, () => pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }, player));
+        // ask(), then Jellyfin's stop of the player before (a few timers after the ask, the item still on its way): a
+        // command after it finds that player with no stream.
+        const gone = ask => more(stopCount, ask);
+        const retried = () => more(handedCount);
+        const count = () => appliedCount(t.w, 'early-pause');
+        const entry = index => pm._playQueueManager.getPlaylist()[index].PlaylistItemId; // the queue's name for an item, which setCurrentPlaylistItem takes
+        return Object.assign(t, { book, playerFor, sent, song, film, entry, fetch, load, user, playing, arrive, ends, changes, gone, retried, count });
     }
     // What the fix leaves as Jellyfin has it, each with the fix on and off.
     test('early-pause', async check => {
-        const both = (name, play, ok, opts) => cases(check, f => earlyPauses(f, opts), play, [[name, [['early-pause']], ok], [name + ' (off)', ['f='], ok]], r => r.pm.starts.join() + ' ' + r.count());
+        const both = (name, play, ok, opts) => cases(check, f => earlyPauses(f, opts), play, [[name, [['early-pause']], ok], [name + ' (off)', ['f='], ok]], r => `${r.pm.starts} ${r.count()} ${r.answer} ${r.book.pauses}/${r.book.asked}`);
         await Promise.all([
-            both('early-pause: no Pause: the item plays, its player never paused, nothing counted', async r => { r.pm.play({ items: [r.song(1)] }); await r.arrive(r.audio); },
+            both('early-pause: no Pause: the item plays, its player never paused, nothing counted', async r => { r.pm.play({ items: [r.song(1)] }); await r.arrive(); },
                 r => r.pm.starts.join() === 'song1 playing' && !r.audio.quiet && r.audio.pauses === 0 && r.count() === 0),
-            both('early-pause: Play/Pause twice as a first item loads: it plays', async r => { r.pm.play({ items: [r.song(1)] }); r.pm.playPause(); r.pm.playPause(); await r.arrive(r.audio); },
+            both('early-pause: Play/Pause twice as a first item loads: it plays', async r => { r.pm.play({ items: [r.song(1)] }); r.pm.playPause(); r.pm.playPause(); await r.arrive(); },
                 r => !r.audio.quiet && r.count() === 0),
             both('early-pause: a Pause, then Next, Previous or a pick from the queue: the new item plays', async r => {
                 await r.playing([r.song(1), r.song(2), r.song(3)]);
-                for (const ask of [() => r.pm.nextTrack(), () => r.pm.previousTrack(), () => r.pm.setCurrentPlaylistItem(2)]) {
+                for (const ask of [() => r.pm.nextTrack(), () => r.pm.previousTrack(), () => r.pm.setCurrentPlaylistItem(r.entry(2))]) {
                     r.pm.pause();
                     ask();
-                    await r.arrive(r.audio);
+                    await r.arrive();
                 }
             }, r => r.pm.starts.join() === 'song1 playing,song2 playing,song1 playing,song3 playing' && r.count() === 0),
             both('early-pause: a paused song, Next, then the bar\'s button (it shows Play): the next song plays', async r => {
                 await r.playing([r.song(1), r.song(2)]);
                 r.pm.pause(r.audio);
-                r.pm.nextTrack();
+                await r.gone(() => r.pm.nextTrack());
                 r.pm.playPause(r.audio);
-                await r.arrive(r.audio);
+                await r.arrive();
             }, r => r.pm.starts[1] === 'song2 playing' && !r.audio.quiet && r.count() === 0),
             both('early-pause: the bar\'s button after a song\'s end (it shows Play): the next song plays', async r => {
                 await r.playing([r.song(1), r.song(2)]);
-                r.pm.ends(r.audio);
+                await r.ends(r.audio);
                 r.pm.playPause(r.audio);
                 await r.user();
-                await r.arrive(r.audio);
+                await r.arrive();
             }, r => r.pm.starts[1] === 'song2 playing' && !r.audio.quiet && r.count() === 0),
             both('early-pause: a quality change on a paused video: the reload plays as Jellyfin has it, not a start', async r => {
                 await r.playing([r.film(1)]);
                 r.pm.pause(r.video);
-                r.pm.changeStream(r.video);
-                await r.load(r.video);
+                await r.changes(r.video);
+                await r.load();
             }, r => !r.video.quiet && r.video.pauses === 1 && r.count() === 0),
-            both('early-pause: a play the browser refuses (the element paused): not paused again, nothing counted', async r => { r.pm.play({ items: [r.song(1)] }); r.pm.pause(); await r.arrive(r.audio); },
+            both('early-pause: a play the browser refuses (the element paused): not paused again, nothing counted', async r => { r.pm.play({ items: [r.song(1)] }); r.pm.pause(); await r.arrive(); },
                 r => r.pm.starts.join() === 'song1 paused' && r.audio.pauses === 0 && r.count() === 0, { refused: true }),
-            both('early-pause: in a SyncPlay group: a Pause as an item loads is left to SyncPlay', async r => { r.pm.play({ items: [r.song(1)] }); r.pm.pause(); await r.arrive(r.audio); },
+            both('early-pause: in a SyncPlay group: a Pause as an item loads is left to SyncPlay', async r => { r.pm.play({ items: [r.song(1)] }); r.pm.pause(); await r.arrive(); },
                 r => !r.audio.quiet && r.audio.pauses === 0 && r.count() === 0, { syncPlay: true }),
             both('early-pause: a Pause naming another plugin\'s player, or another player than the current one: not for the item on its way', async r => {
                 r.pm.play({ items: [r.song(1)] });
                 r.pm.pause(r.book);
-                await r.arrive(r.audio);
+                await r.arrive();
                 r.pm.play({ items: [r.film(1)] });
                 r.pm.pause(r.video);
-                await r.arrive(r.video);
+                await r.arrive();
             }, r => r.pm.starts.join() === 'song1 playing,film1 playing' && r.count() === 0),
             both('early-pause: another plugin\'s player current: its Pause reaches it as Jellyfin sends it, and it is never asked whether it is paused', async r => {
                 await r.playing([Object.assign(r.song(1), { book: true }), r.song(2)]);
@@ -9859,7 +9948,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
                 r.pm.playPause();
                 r.pm.nextTrack();
                 r.pm.pause();
-                await r.arrive(r.audio);
+                await r.arrive();
             }, r => r.answer === 'paused' && r.book.pauses === 2 && r.book.asked === 0 && r.pm.starts[1] === 'song2 playing' && r.count() === 0)
         ]);
     });
@@ -9872,7 +9961,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             r.pm.play({ items: [played] });
             if (late) { await r.fetch(); }
             press(r);
-            await (late ? r.load(player) : r.arrive(player));
+            await (late ? r.load() : r.arrive());
             r.came = r.pm.starts.join() + (player.quiet ? ' quiet' : ' sounding') + ' ' + player.pauses + ' ' + r.count();
             r.pm.unpause();
             return Object.assign(r, { player });
@@ -9891,35 +9980,39 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // Rule 1: an ask sets pausedBefore from the player with an item in hand (so the bar's button after Next on a
         // playing song is a Pause), leaves it when the current player holds none (a second Next, which Jellyfin drops),
         // and sets it to no with no player current (after a queue's end; after another plugin's player let go).
+        // The second Next is held before playbackManager acts on it (its first wait): 12.4 then drops it by cancelling
+        // what plays, the first Next's song with it (the ledger's web-second-play-lost), which would hide the rule.
         const run = async play => { const r = await earlyPauses(['early-pause']); await play(r); return r; };
+        const lettingGo = async r => {
+            await r.playing([r.song(1)]);
+            r.pm.pause();
+            await r.gone(() => r.pm.play({ items: [Object.assign(r.song(2), { book: true })] }));
+            await r.arrive();
+            await r.gone(() => r.pm.play({ items: [r.song(3)] }));
+            r.pm._currentPlayer = null; // that plugin lets its player go at the stop for another player's item
+            r.pm.playPause();
+            await r.arrive();
+        };
         const [next, button, second, ended, letGo] = await Promise.all([
-            run(async r => { await r.playing([r.song(1), r.song(2)]); r.pm.nextTrack(); r.pm.pause(); await r.arrive(r.audio); }),
-            run(async r => { await r.playing([r.song(1), r.song(2)]); r.pm.nextTrack(); r.pm.playPause(r.audio); await r.arrive(r.audio); }),
-            run(async r => { await r.playing([r.song(1), r.song(2), r.song(3)]); r.pm.nextTrack(); r.pm.nextTrack(); r.pm.playPause(r.audio); await r.arrive(r.audio); }),
+            run(async r => { await r.playing([r.song(1), r.song(2)]); await r.gone(() => r.pm.nextTrack()); r.pm.pause(); await r.arrive(); }),
+            run(async r => { await r.playing([r.song(1), r.song(2)]); await r.gone(() => r.pm.nextTrack()); r.pm.playPause(r.audio); await r.arrive(); }),
+            run(async r => { await r.playing([r.song(1), r.song(2), r.song(3)]); await r.gone(() => r.pm.nextTrack()); r.pm.hold('precheck'); r.pm.nextTrack(); r.pm.playPause(r.audio); await r.arrive(); r.waits = r.pm.held('precheck'); }),
             run(async r => {
                 await r.playing([r.song(1)]);
                 r.pm.pause();
-                r.pm.ends(r.audio);
+                await r.ends(r.audio);
                 r.pm.play({ items: [r.song(2)] });
                 r.pm.playPause();
-                await r.arrive(r.audio);
+                await r.arrive();
             }),
-            run(async r => {
-                await r.playing([r.song(1)]);
-                r.pm.pause();
-                r.pm.play({ items: [Object.assign(r.song(2), { book: true })] });
-                await r.arrive(r.book);
-                r.pm.play({ items: [r.song(3)] });
-                r.pm._currentPlayer = null; // that plugin lets its player go at the stop for another player's item
-                r.pm.playPause();
-                await r.arrive(r.audio);
-            })
+            run(lettingGo)
         ]);
-        check('early-pause: Next on a playing song, then a Pause, or the bar\'s button (it shows Pause): the next song comes paused', [next, button].every(r => r.pm.starts[1] === 'song2 paused' && r.audio.quiet && r.count() === 1),
-            [next, button].map(r => r.pm.starts.join()).join(' | '));
-        check('early-pause: ...a second Next meanwhile, which Jellyfin drops: the button still counts as Pause', second.pm.starts.join() === 'song1 playing,song2 paused' && second.count() === 1, second.pm.starts.join());
+        check('early-pause: Next on a playing song, then a Pause, or the bar\'s button (it shows Pause): the next song comes paused', [next, button].every(r => r.pm.starts[1] === 'song2 paused' && r.audio.quiet && r.count() === 1) &&
+            button.audio.asked > 0, // the count that "never asked" rests on does see the script's own questions
+            [next, button].map(r => `${r.pm.starts} ${r.audio.asked}`).join(' | '));
+        check('early-pause: ...a second Next meanwhile, which Jellyfin drops: the button still counts as Pause', second.pm.starts.join() === 'song1 playing,song2 paused' && second.count() === 1 && second.waits === 1, `${second.pm.starts} ${second.count()} ${second.waits}`);
         check('early-pause: no player current (a paused song\'s queue ended; another plugin\'s player let go): Play/Pause for the item picked counts as Pause', ended.pm.starts[1] === 'song2 paused' && letGo.pm.starts[2] === 'song3 paused' &&
-            letGo.book.asked === 0, ended.pm.starts.join() + ' | ' + letGo.pm.starts.join());
+            letGo.book.asked === 0, `${ended.pm.starts} | ${letGo.pm.starts} | ${letGo.book.asked}`);
     });
     test('early-pause', async check => {
         // Rule 2: a Pause between an item's end and the next one, which Jellyfin's own nextTrack doesn't drop, nor the
@@ -9927,10 +10020,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const gap = async (fixes, items) => {
             const r = await earlyPauses(fixes), list = items(r), [from, to] = list.map(r.playerFor);
             await r.playing(list);
-            r.pm.ends(from);
+            await r.ends(from);
             r.pm.pause();
             await r.user();
-            await r.arrive(to);
+            await r.arrive();
             return Object.assign(r, { to });
         };
         const songs = r => [r.song(1), r.song(2)], mixed = r => [r.song(1), r.film(2)];
@@ -9941,31 +10034,39 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
     test('early-pause', async check => {
         // Rule 5: a video's first play that fails pauses nothing and is reported as Jellyfin does; its retry is the
-        // start. Until then the video's button shows Play, so Play/Pause counts as Play. A paused video whose quality
-        // is changed has its item in hand while it reloads: Next then, and the button (it shows Pause) counts as Pause.
-        const failing = async (fixes, press) => {
+        // start. Until then the fix takes Play/Pause for Play (with or without a Pause pressed before, noPause).
+        // Known (wcf-early-pause-failed-play-button): the fix does so because the button would show Play. 12.4
+        // announces the failed play as playing and its player isn't paused, so the button shows Pause (shows, below):
+        // the press pauses the failed element, and the retry plays all the same.
+        // A paused video whose quality is changed has its item in hand while it reloads: Next then, and the button (it
+        // shows Pause) counts as Pause.
+        const failing = async (fixes, press, noPause) => {
             const r = await earlyPauses(fixes);
             r.pm.play({ items: [r.film(1)] });
-            r.pm.pause();
+            if (!noPause) { r.pm.pause(); }
             await r.fetch();
-            await r.load(r.video, 'fail');
+            await r.load('fail');
             r.atFail = r.pm.starts.join() + ' ' + r.video.pauses + ' ' + r.count();
+            r.shows = r.pm.getPlayerState(r.video).PlayState.IsPaused ? 'Play' : 'Pause';
             press(r);
-            await wait(110);
-            await r.load(r.video);
+            r.pressed = r.video.pauses;
+            await r.retried(); // 100 ms later, as changeStream's reload
+            await r.load();
             return r;
         };
-        const [kept, toggled, off] = await Promise.all([failing(['early-pause'], () => {}), failing(['early-pause'], r => r.pm.playPause(r.video)), failing('f=', () => {})]);
-        check('early-pause: a video\'s first play failing: nothing paused then; the retry comes paused, counted once', kept.atFail === 'film1 paused 0 0' && kept.video.quiet && kept.count() === 1, kept.atFail + ' ' + kept.count());
-        check('early-pause: ...Play/Pause before the retry (the button shows Play): the retry plays', !toggled.video.quiet && toggled.count() === 0);
+        const press = r => r.pm.playPause(r.video);
+        const [kept, toggled, off, alone] = await Promise.all([failing(['early-pause'], () => {}), failing(['early-pause'], press), failing('f=', () => {}), failing(['early-pause'], press, true)]);
+        check('early-pause: a video\'s first play failing: nothing paused then; the retry comes paused, counted once', kept.atFail === 'film1 playing 0 0' && kept.video.quiet && kept.count() === 1, kept.atFail + ' ' + kept.count());
+        check('early-pause: ...Play/Pause before the retry (taken for Play; the button shows Pause, and Jellyfin pauses the failed element): the retry plays', [toggled, alone].every(r => r.shows === 'Pause' && r.pressed === 1 && !r.video.quiet && r.count() === 0),
+            [toggled, alone].map(r => `${r.shows} ${r.pressed} ${r.video.quiet} ${r.count()}`).join(' | '));
         check('early-pause: ...off: the retry plays', !off.video.quiet && off.video.pauses === 0);
         const reloading = await earlyPauses(['early-pause']);
         await reloading.playing([reloading.film(1), reloading.film(2)]);
         reloading.pm.pause(reloading.video);
-        reloading.pm.changeStream(reloading.video);
-        reloading.pm.nextTrack();
+        await reloading.changes(reloading.video);
+        await reloading.gone(() => reloading.pm.nextTrack());
         reloading.pm.playPause(reloading.video);
-        await reloading.arrive(reloading.video);
+        await reloading.arrive();
         check('early-pause: Next as a paused video reloads, then its button (it shows Pause): the next video comes paused', reloading.pm.starts[1] === 'film2 paused' && reloading.count() === 1, reloading.pm.starts.join());
     });
     test('early-pause', async check => {
@@ -9975,7 +10076,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             const r = await earlyPauses(['early-pause'], { wrapped: how });
             r.pm.play({ items: [r.song(1)] });
             r.answer = r.pm.pause();
-            await r.arrive(r.audio);
+            await r.arrive();
             return r;
         };
         const runs = await Promise.all([wrapped('before'), wrapped('after')]);
@@ -10039,12 +10140,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.w.Events.on(player, 'volumechange', () => { counts.volumechanges++; });
         // plays(id): playbackManager plays a song, over whatever plays, until it has started; ticks(s): the element
         // plays on to s seconds; midFade(): two and a half steps, into a fade begun just before.
-        const starts = () => t.pm.reports.filter(r => r.kind === 'start').length;
         const plays = async id => {
-            const before = starts();
+            const before = t.starts();
             t.pm.play({ items: [songItem(id)] });
-            await until(() => starts() > before);
-            await wait(0);
+            await t.started(before);
         };
         const midFade = () => wait(STEP * 2 + STEP / 2);
         const ticks = to => t.media.advance(elem, to - elem.currentTime);
