@@ -9722,10 +9722,6 @@ async function jellyfinPlayback(fixes, opts = {}) {
         if (opts.slow) {
             t.media.defaultDuration = undefined;
         }
-        t.backs = [];
-        t.w.history.go = n => { t.backs.push(n); };
-        // shows(hash): jellyfin-web's router and viewManager showing a page (the address added, then its viewshow).
-        t.shows = hash => { t.w.history.pushState(null, '', hash); viewEvent(t.w.document.body, 'viewshow'); };
         t.item = opts.film ? filmItem('film1') : songItem('song1');
         t.startedItems = () => t.pm.reports.filter(r => r.kind === 'start').map(r => r.ItemId).join();
         t.pick = (item = t.item, more) => { const n = t.pm.held('playbackInfo'); t.pm.play(Object.assign({ items: [item] }, more)).catch(() => {}); return until(() => t.pm.held('playbackInfo') > n); };
@@ -9739,12 +9735,13 @@ async function jellyfinPlayback(fixes, opts = {}) {
     }
     test('next-stop', async check => {
         // Stop naming no player before the player's play: 12.4's stop has no player to act on, and the song plays.
-        const [on, off, checked, watched, named] = await Promise.all(['f=next-stop', 'f=', 'f=&c=next-stop', 'f=&c=&w=next-stop', 'f=next-stop'].map(f => firstStop(f)));
-        for (const t of [on, off, checked, watched]) {
+        const [on, off, checked, watched, named, film] = await Promise.all(['f=next-stop', 'f=', 'f=&c=next-stop', 'f=&c=&w=next-stop', 'f=next-stop'].map(f => firstStop(f)).concat(firstStop('f=next-stop', { film: true })));
+        for (const t of [on, off, checked, watched, film]) {
             await t.pick(); await t.pm.stop(); await t.fetched();
         }
         check('next-stop: a Stop while a first song is fetched, no player current: the song\'s play not started, nothing reported playing, counted once',
             !on.startedItems() && !on.plays() && !on.pm.getCurrentPlayer() && appliedCount(on.w, 'next-stop') === 1 && !on.w.__webClientFixes.failed.length, on.detail());
+        check('next-stop: ...a first film, fetched: the same', !film.startedItems() && !film.plays() && appliedCount(film.w, 'next-stop') === 1, film.detail());
         check('next-stop: ...off: the song plays, as Jellyfin has it', off.startedItems() === 'song1' && off.plays() && !appliedCount(off.w, 'next-stop'), off.detail());
         check('next-stop: ...checking: the bug, and repaired', !checked.startedItems() && checksOf(checked) === 'next-stop:bug', checked.detail());
         check('next-stop: ...watching: the bug reported, and repaired from then on', !watched.startedItems() && checksOf(watched) === 'next-stop:bug' && appliedCount(watched.w, 'next-stop') === 1, watched.detail());
@@ -9753,37 +9750,23 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: ...a stop naming a player: left to Jellyfin, the song plays, nothing counted', named.startedItems() === 'song1' && !appliedCount(named.w, 'next-stop'), named.detail());
     });
     test('next-stop', async check => {
-        // Stop once the player's play is under way (its file slow to come): the play's answer withheld, its media torn down.
-        const [song, film, off, clean, stays, away] = await Promise.all([firstStop('f=next-stop', { slow: true }), firstStop('f=next-stop', { slow: true, film: true }), firstStop('f=', { slow: true }),
-            firstStop('f=&c=next-stop', { slow: true }), firstStop('f=next-stop', { slow: true, film: true }), firstStop('f=next-stop', { slow: true, film: true })]);
-        for (const t of [song, film, off, stays, away]) {
+        // Stop once the player's play is under way (its file slow to come): a song's answer withheld, its media torn
+        // down. A film's is left to Jellyfin: its player asks for the video page as it begins to play, and that page,
+        // with no player, would go Home or stay empty.
+        const [song, film, off, clean] = await Promise.all([firstStop('f=next-stop', { slow: true }), firstStop('f=&c=next-stop', { slow: true, film: true }), firstStop('f=', { slow: true }), firstStop('f=&c=next-stop', { slow: true })]);
+        for (const t of [song, film, off]) {
             await t.pick(); await t.fetched();
             t.under = !!t.element();
             await t.pm.stop(); await t.arrive();
-            // The video page the film's player asked for as it began to play (12.4's: playback/video/index.js): on a
-            // page that has played nothing it goes Home for want of a player (1668-1714); once something has played
-            // it stays, empty (581-586).
-            if (t === film) {
-                t.shows('#/video'); t.shows('#/home');
-            } else if (t === stays) {
-                t.shows('#/video');
-            } else if (t === away) {
-                t.shows('#/music'); t.shows('#/video'); // a page the user went to first: theirs from there
-            } else {
-                t.shows('#/home'); // a song: a page the user went to
-            }
         }
-        await wait(700);
         check('next-stop: a Stop while a first song\'s file loads: not reported playing, its element emptied, counted once',
-            song.under && !song.startedItems() && !song.element() && !song.pm.getCurrentPlayer() && appliedCount(song.w, 'next-stop') === 1 && !song.backs.length, song.detail() + ' back ' + song.backs);
-        check('next-stop: ...a first film: the same, and back from Home, where the video page it asked for went, to the page the Stop was pressed on', film.under && !film.startedItems() && !film.element() && appliedCount(film.w, 'next-stop') === 1 && film.backs.join() === '-2', film.detail() + ' back ' + film.backs);
+            song.under && !song.startedItems() && !song.element() && !song.pm.getCurrentPlayer() && appliedCount(song.w, 'next-stop') === 1, song.detail());
+        check('next-stop: ...a first film\'s file: left to Jellyfin (the film plays), nothing counted or judged', film.under && film.startedItems() === 'film1' && film.leftAlone(), film.detail());
         check('next-stop: ...off: the song plays', off.under && off.startedItems() === 'song1' && off.plays(), off.detail());
         // No Stop: the first song plays, and a Stop once it plays is Jellyfin's own: nothing counted or judged.
         await clean.pick(); await clean.fetched(); await clean.arrive();
         const played = clean.startedItems() === 'song1' && clean.plays();
         await clean.pm.stop(); await wait(1200);
-        check('next-stop: ...the video page shown and staying, empty (something had played before): back one page', stays.backs.join() === '-1', 'back ' + stays.backs);
-        check('next-stop: ...another page shown first: the user\'s, left alone', !away.backs.length, 'back ' + away.backs);
         check('next-stop: a first song with no Stop plays; a Stop once it plays is Jellyfin\'s: nothing counted or judged', played && !clean.plays() && !appliedCount(clean.w, 'next-stop') && !checksOf(clean), clean.detail());
     });
     test('next-stop', async check => {
