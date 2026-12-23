@@ -4553,12 +4553,11 @@
         s.later = was ? was.later : {}; // see laterPart
         s.parts = {};
         s.focus = was ? was.focus : null; // what had the focus in it when it last showed (noteFocus)
-        s.from = isTvLayout() ? document.activeElement : null; // what opened it, until the page takes the focus (focusPage)
         if (!top) {
             // Reopened from another address, Jellyfin's page under it is built anew or shown again: back to where it was
             // then. By Forward from that page, it is where it is now.
             nativeScroll = was && opts.moved ? was.under : window.scrollY || 0;
-            nativeFocus = was && opts.moved ? was.underFocus : isTvLayout() ? noteFocus() : null;
+            nativeFocus = was && opts.moved ? was.underFocus : pageFocus();
         }
         if (opts.replay) {
             // Opened again by Forward (syncHistory): the history has its entry, so closing it goes back there. Without
@@ -4576,10 +4575,13 @@
         } else {
             if (top) {
                 top.scroll = top.place || window.scrollY || 0;
-                top.focus = noteFocus(top.el) || top.focus;
+                top.focus = pageFocus(top.el) || top.focus;
                 top.el.classList.add('hide');
             }
             screens.push(s);
+            if (isTvLayout() && document.activeElement) {
+                document.activeElement.blur(); // under the page now: the page takes the focus once drawn (focusPage)
+            }
         }
         pageHost().appendChild(s.el);
         document.documentElement.classList.add('abp-cover');
@@ -4608,7 +4610,7 @@
             var onTop = topScreen() === s;
             places[s.key] = {
                 y: s.place || (onTop ? window.scrollY : s.scroll) || 0,
-                focus: forgetNode((onTop && noteFocus(s.el)) || s.focus),
+                focus: forgetNode((onTop && pageFocus(s.el)) || s.focus),
                 under: nativeScroll,
                 underFocus: forgetNode(nativeFocus),
                 later: s.later
@@ -4645,6 +4647,7 @@
                     focusHome();
                 }
             }
+            nativeFocus = null;
         }
     }
 
@@ -4862,7 +4865,7 @@
     }
 
     // What has the focus in box, to find it again (refocus) once box was drawn again or shows again: the node, its key and
-    // which of the nodes with that key it is (a book can be in two narrators' groups), and which of box's controls. null
+    // which of the nodes with that key it is (a book can be in two narrators' groups), and which of box's controls (TV layout). null
     // when the focus isn't in it. Without box: the row, page or dialog of DogEar's it is in, if any.
     function noteFocus(box) {
         var had = document.activeElement;
@@ -4871,26 +4874,35 @@
         }
         box = box || had.closest('.abp-shelf, .abp-dialog, .abp-page');
         var key = box ? keyPath(had) : '', at = function (what) { return Array.prototype.indexOf.call(box.querySelectorAll(what), had); };
-        return { box: box, node: had, key: key, nth: key ? at(key) : 0, control: box ? at(CONTROLS) : -1 };
+        return { box: box, node: had, key: key, nth: key ? at(key) : 0, control: box && isTvLayout() ? at(CONTROLS) : -1 };
+    }
+
+    // What a page gives the focus back to, in the TV layout alone.
+    function pageFocus(box) {
+        return isTvLayout() ? noteFocus(box) : null;
     }
 
     // A note kept for a page opened again later (places): without the markup it was made in, which would stay in memory.
     function forgetNode(note) {
-        return note && { box: note.box && note.box.classList.contains('abp-shelf') ? note.box : null, key: note.key, nth: note.nth, control: note.control };
+        return note && Object.assign({}, note, { node: null, box: note.box && note.box.classList.contains('abp-shelf') ? note.box : null });
     }
 
     // The focus back on what was noted, in box (its own when left out). Gone from there (a book finished, a bookmark
     // deleted): in the TV layout, on the control now in its place. Returns whether it found one.
     // scroll: also scroll to it.
     function refocus(note, box, scroll) {
-        box = box || (note && note.box);
-        var to = note && note.node && note.node.isConnected ? note.node : null;
-        if (note && !to && box) {
-            var same = note.key ? box.querySelectorAll(note.key) : [], all = isTvLayout() && note.control >= 0 ? box.querySelectorAll(CONTROLS) : [];
-            for (var i = note.control; all[i] && !isShown(all[i]);) {
-                i++;
+        if (!note) {
+            return false;
+        }
+        box = box || note.box;
+        var to = note.node && note.node.isConnected ? note.node : null;
+        if (!to && box) {
+            var same = note.key ? box.querySelectorAll(note.key) : [];
+            to = same[note.nth] || same[0];
+            if (!to && note.control >= 0) {
+                var all = Array.prototype.slice.call(box.querySelectorAll(CONTROLS));
+                to = all.slice(note.control).filter(isShown)[0] || all.filter(isShown).pop();
             }
-            to = same[note.nth] || same[0] || all[i] || all[all.length - 1];
         }
         if (to) {
             to.focus({ preventScroll: !scroll });
@@ -4917,14 +4929,14 @@
     // scrolled (toPlace) stays there: jellyfin-web's TV layout scrolls to what takes the focus (scrollManager.js 581-588).
     function focusPage(s) {
         var had = document.activeElement;
-        if (!isTvLayout() || topScreen() !== s || dialogs.length || nativeDialogOpen() || (had && had !== document.body && had !== s.from)) {
+        if (!isTvLayout() || topScreen() !== s || dialogs.length || nativeDialogOpen() || (had && had !== document.body)) {
             return;
         }
         var to = !refocus(s.focus, s.el) && !s.place && (s.el.querySelector('.btnPlay, .btnPlayPause, button.card') || firstControl(s.el));
         if (to) {
             to.focus({ preventScroll: true });
         }
-        s.from = null;
+        s.focus = null;
     }
 
     // TV layout, home: what had the focus is gone and its row empty (its only book finished): another row's first card.
@@ -6754,7 +6766,7 @@
 
     function drawBrowser(s) {
         if (!s.closed) { // closed: typing or a menu's answer came late
-            redraw(s.el, function () { drawGroups(s); }, s);
+            redraw(s.el.querySelector('.abp-groups'), function () { drawGroups(s); }, s);
         }
     }
 
