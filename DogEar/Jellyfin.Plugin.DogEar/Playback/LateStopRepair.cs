@@ -210,7 +210,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         // Jellyfin updates the state it holds in place, and makes a new one only as it clears the session.
         public void Remember(SessionInfo session)
         {
-            if (session.NowPlayingItem is { } shown && shown.Id == Item.Id)
+            if (!_givenUp && session.NowPlayingItem is { } shown && shown.Id == Item.Id)
             {
                 _shown = shown;
                 _state = session.PlayState;
@@ -222,20 +222,21 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         public void Forget(SessionInfo session)
         {
             TakeAway(session);
+            _putBack = false;
             _shown = null;
         }
 
         /// <summary>Never puts it back from here on: it stopped before its Start was handled, or may not be what plays.</summary>
         public void GiveUp(SessionInfo session)
         {
-            TakeAway(session);
+            Forget(session);
             _givenUp = true;
         }
 
         /// <summary>Shows it again. False when it was given up, or no Start or report since found the session showing it.</summary>
         public bool PutBack(SessionInfo session)
         {
-            if (_givenUp || _shown is null)
+            if (_shown is null)
             {
                 return false;
             }
