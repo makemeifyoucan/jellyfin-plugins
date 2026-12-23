@@ -33,7 +33,7 @@ public sealed class PlaybackController : DogEarControllerBase
     /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart.
     /// </summary>
     [HttpPost("Books/{id}/Play")]
-    public async Task<ActionResult<PlayPlanDto>> Play(
+    public async Task<ActionResult<PlayPlanDto>> PlayAsync(
         [FromRoute] Guid id,
         [FromQuery] int? chapterIndex,
         [FromQuery] long? bookPositionTicks,
@@ -112,7 +112,7 @@ public sealed class PlaybackController : DogEarControllerBase
 
     /// <summary>Seek / stop / pause etc. on the calling device's player.</summary>
     [HttpPost("Control")]
-    public async Task<ActionResult> Control([FromBody] ControlRequest request, CancellationToken ct)
+    public async Task<ActionResult> ControlAsync([FromBody] ControlRequest request, CancellationToken ct)
     {
         var user = CurrentUser();
         if (user is null)

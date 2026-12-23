@@ -35,7 +35,7 @@ public sealed class EditController : DogEarControllerBase
 
     [HttpPost("Books/{id}/Edit")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public async Task<ActionResult> SaveEdit([FromRoute] Guid id, [FromBody] EditRequest request, CancellationToken ct)
+    public async Task<ActionResult> SaveEditAsync([FromRoute] Guid id, [FromBody] EditRequest request, CancellationToken ct)
     {
         if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
         {
@@ -63,7 +63,7 @@ public sealed class EditController : DogEarControllerBase
     [HttpPost("Books/{id}/Image")]
     [Authorize(Policy = Policies.RequiresElevation)]
     [RequestSizeLimit(25_000_000)]
-    public async Task<ActionResult> UploadImage([FromRoute] Guid id, CancellationToken ct)
+    public async Task<ActionResult> UploadImageAsync([FromRoute] Guid id, CancellationToken ct)
     {
         if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
         {
@@ -78,7 +78,7 @@ public sealed class EditController : DogEarControllerBase
 
     [HttpPost("Books/{id}/ImageUrl")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public async Task<ActionResult> ImageFromUrl([FromRoute] Guid id, [FromBody] ImageUrlRequest request, CancellationToken ct)
+    public async Task<ActionResult> ImageFromUrlAsync([FromRoute] Guid id, [FromBody] ImageUrlRequest request, CancellationToken ct)
     {
         if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld()) is not null)
         {
@@ -109,7 +109,7 @@ public sealed class EditController : DogEarControllerBase
     /// <summary>Searches every enabled source. Defaults to the book's own title and author.</summary>
     [HttpGet("Books/{id}/Metadata/Search")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public async Task<ActionResult<IEnumerable<SearchResultDto>>> SearchMetadata([FromRoute] Guid id, [FromQuery] string? title, [FromQuery] string? author, CancellationToken ct)
+    public async Task<ActionResult<IEnumerable<SearchResultDto>>> SearchMetadataAsync([FromRoute] Guid id, [FromQuery] string? title, [FromQuery] string? author, CancellationToken ct)
     {
         if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld(lookup: true)) is not null)
         {
@@ -142,7 +142,7 @@ public sealed class EditController : DogEarControllerBase
     /// <summary>Applies a chosen search result to the book (overwrites description, cover, people).</summary>
     [HttpPost("Books/{id}/Metadata/Apply")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public async Task<ActionResult> ApplyMetadata([FromRoute] Guid id, [FromBody] MatchRequest request, CancellationToken ct)
+    public async Task<ActionResult> ApplyMetadataAsync([FromRoute] Guid id, [FromBody] MatchRequest request, CancellationToken ct)
     {
         if (!TryResolve(id, out _, out var book, out var error) || (error = WhileHeld(lookup: true)) is not null)
         {

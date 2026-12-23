@@ -51,7 +51,7 @@ public sealed class ToolsController : DogEarControllerBase
 
     /// <summary>Books of a series that aren't in the library, from Audible; the ones out since it was first looked at are new.</summary>
     [HttpGet("Series/Missing")]
-    public async Task<ActionResult<List<MissingBookDto>>> GetMissing([FromQuery] string series, [FromQuery] string? author, CancellationToken ct)
+    public async Task<ActionResult<List<MissingBookDto>>> GetMissingAsync([FromQuery] string series, [FromQuery] string? author, CancellationToken ct)
     {
         var user = CurrentUser();
         if (user is null)
@@ -82,7 +82,7 @@ public sealed class ToolsController : DogEarControllerBase
     /// <summary>Starts combining a book's files into one, converting them to another format, or both (admins).</summary>
     [HttpPost("Books/{id}/Combine")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public async Task<ActionResult<CombineStatusDto>> StartCombine(
+    public async Task<ActionResult<CombineStatusDto>> StartCombineAsync(
         [FromRoute] Guid id,
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CombineRequest? request,
         CancellationToken ct)
@@ -109,7 +109,7 @@ public sealed class ToolsController : DogEarControllerBase
     /// <summary>Whether the book can be combined or converted, its files' codecs, the progress of a running job, and any originals kept aside.</summary>
     [HttpGet("Books/{id}/Combine")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public async Task<ActionResult<CombineStatusDto>> GetCombine([FromRoute] Guid id, CancellationToken ct)
+    public async Task<ActionResult<CombineStatusDto>> GetCombineAsync([FromRoute] Guid id, CancellationToken ct)
     {
         return TryResolve(id, out _, out var book, out var error) ? await InfoAsync(book, ct).ConfigureAwait(false) : error;
     }
