@@ -10041,6 +10041,105 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... and the rarer ways there (the review's second round)
+    {
+        const row = ['a', 'b', 'c'].map(i => Object.assign({}, single.Book, { Id: 'row' + i, Title: 'Row ' + i }));
+        const { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv', 'Audiobooks/Books/rowb': single, 'Audiobooks/Books/book2': Object.assign({}, multi, { Overview: 'Long.' }), 'Audiobooks/Home': { ContinueListening: row, RecentlyAdded: [multi.Book], Sections: DEFAULT_SECTIONS } });
+        const on = () => doc.activeElement.outerHTML.slice(0, 120);
+        const back = async (ms) => { w.history.back(); await wait(ms || 300); };
+        const press = async n => { n.focus(); n.click(); await wait(300); };
+        const away = async () => { w.location.hash = '#/details?id=person1&serverId=s'; await wait(300); };
+        const top = () => doc.querySelector('.abp-page:not(.hide)'), book2 = () => top().querySelector('.abp-card[data-book="book2"]');
+        const header = doc.body.appendChild(doc.createElement('button')); // Jellyfin's header, over DogEar's pages too
+        await wait(900);
+        await press(doc.querySelector('.abp-shelf-ra [data-act="browse"]'));
+        await press(book2());
+        header.focus();
+        await back();
+        check('page focus (TV): closed with the header\'s Back: what opened it has the focus', doc.activeElement === book2(), on());
+        await press(book2());
+        header.focus();
+        await away();
+        header.blur();
+        await back();
+        check('page focus (TV): opened again, left from the header: the focus is in the page', top().contains(doc.activeElement), on());
+        // Show more is drawn hidden: nothing to go back to at once.
+        const more = top().querySelector('[data-act="overview"]');
+        if (more) {
+            more.classList.remove('hide');
+            more.focus();
+        }
+        await away();
+        await back();
+        check('page focus (TV): opened again, left from what isn\'t shown yet: the focus on what shows', !!more && top().contains(doc.activeElement) && !doc.activeElement.closest('.hide'), on());
+        // Back twice, the second before the library's books have come again.
+        const get = w.ApiClient.getJSON;
+        await away();
+        w.ApiClient.getJSON = url => (/\/Audiobooks\/Books(\?|$)/.test(url) ? new Promise(resolve => setTimeout(resolve, 600)).then(() => get(url)) : get(url));
+        await back(100);
+        await back(1500);
+        check('page focus (TV): Back twice before the library has drawn: the card there has the focus', top().matches('.abp-browser') && doc.activeElement === book2(), on());
+        w.ApiClient.getJSON = get;
+        await back();
+        // A row that fits, its arrows disabled: they aren't controls a remote can be on, before or after it is drawn again.
+        const cl = doc.querySelector('.abp-shelf-cl');
+        cl.querySelectorAll('[data-scroll]').forEach(b => { b.disabled = true; });
+        await press(cl.querySelector('[data-book="rowb"]'));
+        row.splice(1, 1);
+        await press(top().querySelector('[data-act="favorite"]'));
+        await wait(600);
+        await back();
+        check('page focus (TV): its card gone from a row whose arrows were disabled: the card now in its place', !cl.querySelector('[data-book="rowb"]') && doc.activeElement === cl.querySelector('[data-book="rowc"]'), on());
+        w.close();
+    }
+
+    // ---------------- ... a page opened from Jellyfin's own page of a book, opened again and closed: that page has it
+    {
+        const { w, doc } = await setup('#/details?id=detailitem&serverId=s', { __htmlClass: 'layout-tv', __cfg: { OpenLibrariesInBrowser: false } });
+        await wait(900);
+        doc.querySelector('.page:not(.itemDetailPage)').classList.add('hide'); // as Jellyfin has the page left
+        const button = [...doc.querySelectorAll('.itemDetailPage .abp-detail-btn')].pop();
+        button.focus();
+        button.click();
+        await wait(300);
+        const opened = !!doc.querySelector('.abp-book');
+        w.location.hash = '#/details?id=person1&serverId=s';
+        await wait(300);
+        w.history.back();
+        await wait(300);
+        const again = !!doc.querySelector('.abp-book');
+        w.history.back();
+        await wait(300);
+        check('page focus (TV): over Jellyfin\'s own page of the book, opened again and closed: that page has the focus', opened && again && !doc.querySelector('.abp-book') && !!doc.activeElement.closest('.itemDetailPage'),
+            { opened, again, on: doc.activeElement.outerHTML.slice(0, 120) });
+        w.close();
+    }
+
+    // ---------------- ... the player closed and opened again by itself under an open menu (its book's details lost, then
+    // found): the menu keeps the focus, and closed gives it to the same button of the new player
+    {
+        const { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv', __items: { lost1: { Id: 'lost1', Type: 'AudioBook', MediaType: 'Audio', Name: 'Lost' } } });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await openQueue(w);
+        const first = doc.querySelector('.abp-player'), sleepButton = () => doc.querySelector('.abp-player [data-act="sleep"]');
+        sleepButton().focus();
+        sleepButton().click();
+        await wait(100);
+        const menu = doc.querySelector('.abp-menu');
+        await w.__t.pm.play({ items: [w.__t.itemFor('lost1')], startIndex: 0 });
+        await wait(1500);
+        const dropped = !first.isConnected;
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1500);
+        const anew = sleepButton() && !first.isConnected;
+        check('page focus (TV): the player opened anew under a menu: the menu keeps the focus', dropped && !!anew && menu.isConnected && menu.contains(doc.activeElement), { dropped, anew: !!anew, menu: menu.isConnected, on: doc.activeElement.outerHTML.slice(0, 120) });
+        w.history.back();
+        await wait(300);
+        check('page focus (TV): ... closed, the same button of the new player has it', doc.activeElement === sleepButton(), doc.activeElement.outerHTML.slice(0, 120));
+        w.close();
+    }
+
     // ---------------- TV layout: Jellyfin's favorites sections have a plain title, no link (favorites.js 12.4, 291-292):
     // the Audiobooks row still goes after Books (dogear-tv-remote-gaps)
     {
