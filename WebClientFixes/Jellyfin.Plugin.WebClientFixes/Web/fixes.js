@@ -6410,14 +6410,18 @@
         }
     }
 
-    // A <video> out of the page, of a load a stop ended: paused and emptied (the player's destroy empties one it still has).
+    // A <video> out of the page, of a load a stop ended: paused first, so that nothing failing after is heard. Then its
+    // hls.js, if that load made one: it is the player's by then (htmlVideoPlayer/plugin.js v12.4 567-582), goes on
+    // feeding the element, and nobody else ends it once the player has begun another play; its destroy can throw
+    // (jellyfin-web guards the call, htmlMediaHelper.js v12.4 234-245). Last, the element emptied, as the player's
+    // destroy empties one it still has.
     function silence(video, player) {
+        video.pause();
         var hls = player._hlsPlayer;
         if (hls && hls.media === video) {
-            player._hlsPlayer = null; // the ended load's own (plugin.js v12.4 567-582), which goes on feeding the element
-            hls.destroy();
+            player._hlsPlayer = null;
+            attempt('a player\'s play', hls.destroy.bind(hls), []);
         }
-        video.pause();
         video.removeAttribute('src');
         video.load();
     }

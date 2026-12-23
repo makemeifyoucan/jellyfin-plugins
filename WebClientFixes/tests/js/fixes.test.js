@@ -8741,6 +8741,26 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('stream-stop: a load playing after all once the next item has begun: that item left playing, the element taken out of the page silenced', later.destroyed() === destroyed && later.videos() === 1 && later.playing() && later.left() === 0 && appliedCount(later.w, 'stream-stop') === 1, `${later.destroyed() - destroyed} ${later.videos()} ${later.playing()} ${later.left()}`);
     });
     test('stream-stop', async check => {
+        // The ended load's own hls.js, feeding the element taken out of the page, with the next item begun (so the
+        // player's destroy isn't called): destroyed and taken off the player; and one whose destroy throws (hls.js's
+        // can: jellyfin-web guards the call, htmlMediaHelper.js v12.4 234-245): the element silenced all the same.
+        // Made by hand: the fake's player has no wait to hold past the next item's play.
+        const runs = await Promise.all([{ early: true }, { early: true }].map(opts => streamStops(['stream-stop'], opts)));
+        const [fine, throwing] = runs, calls = [];
+        for (const t of runs) {
+            await t.change();
+            await t.info();
+            await t.encodings();
+            await t.stop();
+            await t.next();
+            const out = t.elements().filter(v => !v.isConnected)[0];
+            t.player._hlsPlayer = { media: out, destroy() { calls.push(t === fine ? 'fine' : 'throwing'); if (t === throwing) { throw new Error('hls.js failing'); } } };
+            await t.plays();
+        }
+        check('stream-stop: the ended load\'s hls.js, feeding the element out of the page: destroyed and off the player, the element silenced, the next item left playing', calls.join() === 'fine,throwing' && runs.every(t => t.player._hlsPlayer === null && t.left() === 0 && t.playing() && t.videos() === 1), `${calls} ${runs.map(t => `${t.player._hlsPlayer === null} ${t.left()} ${t.playing()}`).join(' | ')}`);
+        check('stream-stop: ...its destroy throwing: listed, the element silenced all the same', !fine.w.__webClientFixes.failed.length && throwing.w.__webClientFixes.failed.length === 1 && throwing.left() === 0, `${fine.w.__webClientFixes.failed} | ${throwing.w.__webClientFixes.failed}`);
+    });
+    test('stream-stop', async check => {
         // Another plugin's player that playbackManager drives the same way (a stream change with isChangingStream): Stop
         // during its change is left to Jellyfin as it is (12.4 sets it aside; that plugin handles it for itself): its play
         // isn't wrapped, nothing is carried out, kept from playing, counted or judged.
