@@ -33,7 +33,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 ///    wait their turn too, until Jellyfin is done with it and with each one that waited. Each waits
 ///    <see cref="WaitLimit"/> at most, whether or not its app hangs up meanwhile. With none of that under way, a
 ///    Start or a Stop waits for nothing, as without the fix.
-/// 2. A Stop, its place taken, ends its transcode with Jellyfin's own call (KillTranscodingJobs): the part that waits
+/// 2. That Stop, its place taken, ends its transcode with Jellyfin's own call (KillTranscodingJobs): the part that waits
 ///    for ffmpeg runs first, the 1.5 seconds and the deleting go on beside the Stop. Jellyfin's own call then finds
 ///    nothing to end and handles the Stop at once. A call that fails is logged, and the Stop is still handled.
 /// 3. The Stop's answer still waits for the files to be gone; the next Start doesn't.
@@ -104,7 +104,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
         if (mode != FixMode.Active)
         {
             // Checked or watched, nothing waits: its play's first progress report would pass a Start held back 1.5 s.
-            return request.PlaySessionId is null ? next() : PassOnAsync(request, next);
+            return request.PlaySessionId is { } play ? PassOnAsync(request, play, next) : next();
         }
 
         return InTurnAsync(request, next);
@@ -148,11 +148,12 @@ public sealed class LateStopFilter : IAsyncActionFilter
     {
         var key = string.Join('\n', request.UserId, request.DeviceId, request.Client);
         var mine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var (turns, before, place, ordered) = TakePlace(key, mine.Task, IsTranscodedStop(request));
+        var transcoded = IsTranscodedStop(request);
+        var (turns, before, place) = TakePlace(key, mine.Task, transcoded);
         EndedStop? ended = null; // a Stop's whose transcode the fix ends
         try
         {
-            if (request.IsStop && request.PlaySessionId is not null)
+            if (transcoded)
             {
                 ended = new EndedStop(place, EndTranscodeAsync(request));
                 if (!ended.Ending.IsCompleted)
@@ -164,7 +165,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
                 }
             }
 
-            if (!before.IsCompleted)
+            if (before is { IsCompleted: false })
             {
                 try
                 {
@@ -189,7 +190,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
         }
         finally
         {
-            if (ordered)
+            if (before is not null)
             {
                 lock (_lock)
                 {
@@ -216,7 +217,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
     {
         try
         {
-            return request.IsStop && request.PlaySessionId is not null && _transcodes.GetTranscodingJob(request.PlaySessionId) is not null;
+            return request.PlaySessionId is not null && _transcodes.GetTranscodingJob(request.PlaySessionId) is not null;
         }
         catch (Exception ex)
         {
@@ -225,11 +226,11 @@ public sealed class LateStopFilter : IAsyncActionFilter
         }
     }
 
-    // The request's place in its sign-in's order, and the turn to wait for. It is ordered, and waits for the turn
-    // before it, when it is a transcoded Stop or an ordered request ahead of it isn't handled yet (so none overtakes
-    // one that still waits). Any other request waits for nothing, as without the fix, but a transcoded Stop behind it
-    // still waits for it: its turn ends only when it and the turns before it have.
-    private (Turns Turns, Task Before, long Place, bool Ordered) TakePlace(string key, Task mine, bool transcoded)
+    // The request's place in its sign-in's order, and the turn to wait for (null: none). It is ordered, and waits for
+    // the turn before it, when it is a transcoded Stop or an ordered request ahead of it isn't handled yet (so none
+    // overtakes one that still waits). Any other request waits for nothing, as without the fix, but a transcoded Stop
+    // behind it still waits for it: its turn ends only when it and the turns before it have.
+    private (Turns Turns, Task? Before, long Place) TakePlace(string key, Task mine, bool transcoded)
     {
         lock (_lock)
         {
@@ -247,7 +248,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
 
             turns.Requests++;
             turns.Last = ordered || before.IsCompleted ? mine : Task.WhenAll(before, mine);
-            return (turns, ordered ? before : Task.CompletedTask, turns.Next++, ordered);
+            return (turns, ordered ? before : null, turns.Next++);
         }
     }
 
@@ -291,22 +292,19 @@ public sealed class LateStopFilter : IAsyncActionFilter
         await _transcodes.KillTranscodingJobs(request.DeviceId ?? string.Empty, request.PlaySessionId, _ => true).ConfigureAwait(false);
 
     // Checked or watched: a Stop is passed on with its transcode noted, for Judge.
-    private async Task PassOnAsync(Request request, ActionExecutionDelegate next)
+    private async Task PassOnAsync(Request request, string playSessionId, ActionExecutionDelegate next)
     {
         Passed? passed = null;
-        if (request.PlaySessionId is not null)
+        try
         {
-            try
+            if (_transcodes.GetTranscodingJob(playSessionId) is { } job)
             {
-                if (_transcodes.GetTranscodingJob(request.PlaySessionId) is { } job)
-                {
-                    _passed.Value = passed = new Passed(job, request.PlaySessionId, request);
-                }
+                _passed.Value = passed = new Passed(job, playSessionId, request);
             }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Web Client Fixes: could not note a Stop's transcode");
-            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Web Client Fixes: could not note a Stop's transcode");
         }
 
         try

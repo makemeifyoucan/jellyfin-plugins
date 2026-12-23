@@ -1872,11 +1872,10 @@ using (var lsHttp = new HttpClient())
     Check("late-stop: two Stops of one play, then the Start while the files are still there: in order, counted once", LsHandled() == "stop:run-out stop:run-out start:next deleted:run-out" && LsStepped() == lsStepped + 1, $"{lsWorld.Log()} stepped {LsStepped() - lsStepped}");
 
     // What the filter keeps for a sign-in: only the Stops whose transcode is still being ended, however many it sends.
+    System.Collections.IDictionary LsOrders() => (System.Collections.IDictionary)typeof(LateStopFilter).GetField("_turns", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(lsApp.Services.GetRequiredService<LateStopFilter>())!;
     int LsKept()
     {
-        var filter = lsApp.Services.GetRequiredService<LateStopFilter>();
-        var turns = (System.Collections.IDictionary)typeof(LateStopFilter).GetField("_turns", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(filter)!;
-        return turns.Values.Cast<object>().Sum(order => (order.GetType().GetProperty("Stops")!.GetValue(order) as System.Collections.ICollection)?.Count ?? 0);
+        return LsOrders().Values.Cast<object>().Sum(order => (order.GetType().GetProperty("Stops")!.GetValue(order) as System.Collections.ICollection)?.Count ?? 0);
     }
 
     lsWorld.Clear();
@@ -1939,7 +1938,7 @@ using (var lsHttp = new HttpClient())
     var lsSecond = await LsSend("start", "b");
     var lsThird = await LsSend("stop", "b");
     await Task.WhenAll(lsFirst, lsSecond, lsThird);
-    var lsTogether = LsHandled().Replace(" deleted:a", string.Empty, StringComparison.Ordinal);
+    var lsTogether = LsWithoutDeleted();
     Check("late-stop: Stop, Start, Stop sent together are handled in that order", lsTogether == "stop:a start:b stop:b" && lsWorld.Playing("tv") is null, lsWorld.Log());
 
     // A transcoded Stop waits for every Start and Stop ahead of it that Jellyfin is still handling, also for ones
@@ -1958,7 +1957,6 @@ using (var lsHttp = new HttpClient())
 
     // With no transcoded Stop under way, nothing waits, as without the fix: a slow Start or Stop of an item played
     // directly doesn't hold up the next request. (A wait would show here as the limit, 600 ms.)
-    int LsOrders() => ((System.Collections.IDictionary)typeof(LateStopFilter).GetField("_turns", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(lsApp.Services.GetRequiredService<LateStopFilter>())!).Count;
     foreach (var (lsSlow, lsNext) in new[] { ("stop", "start"), ("start", "stop"), ("stop", "stop"), ("start", "start") })
     {
         lsWorld.Clear();
@@ -1972,7 +1970,7 @@ using (var lsHttp = new HttpClient())
         Check($"late-stop: a {lsNext} behind a slow {lsSlow}, neither a transcoded Stop, is handled at once", lsFreeLog == lsNext + ":next" && lsFreeMs < 400, $"{lsFreeLog} after {lsFreeMs} ms");
     }
 
-    Check("late-stop: no sign-in's order is kept once its requests are done", await LsUntil(() => LsOrders() == 0), LsOrders().ToString());
+    Check("late-stop: no sign-in's order is kept once its requests are done", await LsUntil(() => LsOrders().Count == 0), LsOrders().Count.ToString());
 
     // Behind a transcoded Stop that Jellyfin is still handling, every request waits its turn, a direct Stop too; once
     // it is handled, the next ones wait for nothing again, also while its files are still being deleted.
