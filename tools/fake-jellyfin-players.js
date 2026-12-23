@@ -48,7 +48,7 @@
  * the play rejects. Its supports() answers PlaybackRate, SetBrightness, SetAspectRatio and SecondarySubtitles
  * (V 1946-1976); the last three name parts that are absent.
  */
-const { eventsOf } = require('./fake-jellyfin');
+const { eventsOf, takesAny } = require('./fake-jellyfin');
 
 // ---- the media helper (H), on its element paths
 
@@ -590,7 +590,7 @@ function makeHtmlVideoPlayer(window, deps, options) {
     const h = mediaHelper(window, deps, Events, options.hls);
     // V 323, V 335 and the other private fields: variables here, never on the player
     let mediaElement = null, videoDialog = null, currentSrc = null, started = false, currentTime = null;
-    let supportedFeatures = null;
+    let supportedFeatures = null, lastProfile = null;
     const Hls = options.hls;
 
     // own: the fields and the handlers (V 241-255, V 1012-1233); every method, play, stop and destroy too, on proto
@@ -767,10 +767,12 @@ function makeHtmlVideoPlayer(window, deps, options) {
     proto.setSubtitleStreamIndex = () => { void self._currentPlayOptions.mediaSource.MediaStreams.length; };
     proto.setSecondarySubtitleStreamIndex = () => { void self._currentPlayOptions.mediaSource.MediaStreams.length; };
     proto.canSetAudioStreamIndex = () => !!(mediaElement && mediaElement.audioTracks); // V 2016-2023
-    // V 896-934: with two audio streams the element may play, the one given is the only one enabled. getSupportedAudioStreams
-    // (V 882-893) has no device profile here, so every stream counts.
+    // V 896-934: with two audio streams the element may play, the one given is the only one enabled.
     proto.setAudioStreamIndex = function (index) {
-        const streams = self._currentPlayOptions.mediaSource.MediaStreams.filter(s => s.Type === 'Audio');
+        const source = self._currentPlayOptions.mediaSource;
+        // getSupportedAudioStreams (V 859-894): those that the last device profile the player gave takes
+        const streams = source.MediaStreams.filter(s => s.Type === 'Audio').filter(s => !s.Codec || !lastProfile
+            || (lastProfile.DirectPlayProfiles || []).some(d => d.Type === 'Video' && takesAny(d.Container, source.Container) && takesAny(d.AudioCodec, s.Codec)));
         if (streams.length < 2) {
             return;
         }
@@ -783,7 +785,10 @@ function makeHtmlVideoPlayer(window, deps, options) {
     proto.canPlayMediaType = mediaType => (mediaType || '').toLowerCase() === 'video';
     proto.supportsPlayMethod = (playMethod, item) => (deps.appHost.supportsPlayMethod
         ? deps.appHost.supportsPlayMethod(playMethod, item) : true);
-    proto.getDeviceProfile = (item, options) => deps.appHost.getDeviceProfile(item, options);
+    proto.getDeviceProfile = (item, options) => deps.appHost.getDeviceProfile(item, options).then(profile => {
+        lastProfile = profile;
+        return profile;
+    });
     // V 1946-1976: no picture in picture or AirPlay here (no Safari, and jsdom has none of what V 1950-1959 looks for)
     proto.supports = feature => {
         if (!supportedFeatures) {

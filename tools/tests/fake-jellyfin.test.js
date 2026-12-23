@@ -82,6 +82,7 @@ function standIn(window, Events, log, tag, more) {
     const p = {
         name: 'Pin Player', id: 'pinplayer', ms: 0, length: 600, volume: 100, muted: false, isPaused: false, rate: 1, src: null,
         failing: null, canSeek: true, noProfile: false,
+        useServerPlaybackInfoForAudio: true, // as DogEar's player: an audio item is asked of the server too
         canPlayMediaType: type => type === 'Audio',
         canPlayItem: item => !item.notMine,
         getDeviceProfile(item, options) {
@@ -519,8 +520,8 @@ async function aNextItemThePlayerDoesNotTake() {
 // where 12.4's do nothing (1117, 1136); getVolume returns nothing, where 12.4's returns 1 (1198).
 // Each as a line: what it returned, or what it threw (an Error's message; of another kind, its name, as its message
 // is Node's own wording). An item or a media source in what it returned is written as its id.
-// (and the moment a play started, which moves with the clock, as <now>)
-const byId = (key, value) => (key === 'PlaybackStartTimeTicks' && value ? '<now>'
+// (and the moment a play started, which moves with the clock, as <now>, and an entry's id, one of the page's count)
+const byId = (key, value) => (key === 'PlaybackStartTimeTicks' && value ? '<now>' : key === 'PlaylistItemId' ? '<entry>'
     : value && typeof value === 'object' && value.Id ? '<' + value.Id + '>' : value);
 function called(pm, name, ...args) {
     try {
@@ -1711,7 +1712,7 @@ async function theListsMethods() {
     ]);
     let t = await playing();
     pinned('a list: the public methods with a current player', listMethods(t.pm), [
-        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":50000000,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":"DirectPlay","PlaySessionId":"","MediaSourceId":"b1","CanSeek":true,"RepeatMode":"RepeatNone","ShuffleMode":"Sorted","MaxStreamingBitrate":140000000,"PlaybackStartTimeTicks":"<now>","SecondarySubtitleStreamIndex":-1,"AudioStreamIndex":0,"PlaylistItemId":"playlistItem0"},"NowPlayingItem":"<b1>","MediaSource":"<b1>"}',
+        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":50000000,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":"DirectPlay","PlaySessionId":"","MediaSourceId":"b1","CanSeek":true,"RepeatMode":"RepeatNone","ShuffleMode":"Sorted","MaxStreamingBitrate":140000000,"PlaybackStartTimeTicks":"<now>","SecondarySubtitleStreamIndex":-1,"PlaylistItemId":"<entry>"},"NowPlayingItem":"<b1>","MediaSource":"<b1>"}',
         'currentItem: throws "player cannot be null"',
         'currentMediaSource: throws "player cannot be null"',
         'playMethod: throws "player cannot be null"',
@@ -1772,7 +1773,7 @@ async function theListsMethods() {
     ]);
     t = await playing();
     pinned('a list: the public methods with another player given', listMethods(t.pm, t.by.video), [
-        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":0,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":null,"PlaySessionId":null,"RepeatMode":"RepeatNone","ShuffleMode":"Sorted","MaxStreamingBitrate":1500000,"PlaybackStartTimeTicks":null,"PlaylistItemId":"playlistItem0"},"MediaSource":null}',
+        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":0,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":null,"PlaySessionId":null,"RepeatMode":"RepeatNone","ShuffleMode":"Sorted","MaxStreamingBitrate":1500000,"PlaybackStartTimeTicks":null,"PlaylistItemId":"<entry>"},"MediaSource":null}',
         'currentItem: null',
         'currentMediaSource: null',
         'playMethod: null',
@@ -1818,7 +1819,7 @@ async function theListsMethods() {
     // header lists which is which)
     t = await playing();
     pinned('a list: the public methods with a null given', listMethods(t.pm, null), [
-        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":50000000,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":"DirectPlay","PlaySessionId":"","MediaSourceId":"b1","CanSeek":true,"RepeatMode":"RepeatNone","ShuffleMode":"Sorted","MaxStreamingBitrate":140000000,"PlaybackStartTimeTicks":"<now>","SecondarySubtitleStreamIndex":-1,"AudioStreamIndex":0,"PlaylistItemId":"playlistItem0"},"NowPlayingItem":"<b1>","MediaSource":"<b1>"}',
+        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":50000000,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":"DirectPlay","PlaySessionId":"","MediaSourceId":"b1","CanSeek":true,"RepeatMode":"RepeatNone","ShuffleMode":"Sorted","MaxStreamingBitrate":140000000,"PlaybackStartTimeTicks":"<now>","SecondarySubtitleStreamIndex":-1,"PlaylistItemId":"<entry>"},"NowPlayingItem":"<b1>","MediaSource":"<b1>"}',
         'currentItem: throws "player cannot be null"',
         'currentMediaSource: throws "player cannot be null"',
         'playMethod: throws "player cannot be null"',
@@ -2297,7 +2298,7 @@ async function aVideoInTheServer() {
         'DirectPlay',
         '0',
         '[{"Type":"Audio","Codec":"aac","Index":0}]',
-        '0'
+        'undefined' // the server names no track of an audio item (StreamBuilder.cs 78-225)
     ]);
 }
 

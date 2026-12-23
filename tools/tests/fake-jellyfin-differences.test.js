@@ -63,7 +63,7 @@ const target = { id: 'sessB', deviceName: 'B', supportedCommands: [] };
 // fake's Jellyfin player (options.jellyfinPlayer). Its stop reports 'stopped', as an HTML player's does.
 function standIn(window, Events) {
     const p = {
-        name: 'Stand-in Audio Player', id: 'standinplayer', isLocalPlayer: true, isPaused: false, destroys: 0, stops: 0,
+        name: 'Stand-in Audio Player', id: 'standinplayer', useServerPlaybackInfoForAudio: true, isLocalPlayer: true, isPaused: false, destroys: 0, stops: 0,
         canPlayMediaType: type => type === 'Audio',
         canPlayItem: item => item.Type === 'AudioBook',
         gate: null, // a promise, to hold every play's device profile (the fake asks this player's for every play) until it settles

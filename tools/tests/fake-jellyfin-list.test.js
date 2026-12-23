@@ -9,12 +9,14 @@
 //
 // Map of the sections, in order:
 //   shared helpers (turns, the items, the stand-in player, the page)
-//   The queue: its manager alone; a move; its repeat mode; through playbackManager; a queue manager that a test replaces
+//   The queue: its manager alone; a move; its repeat mode; through playbackManager; one that a test sets; a queue
+//   manager that a test replaces
 //   Intros before a film; none where 12.4 asks for none
-//   Tracks: a start's; an audio track the player switches; one it can't; subtitles; two subtitles at once
+//   Tracks: a start's; the server's answers; a song that asks it nothing; an audio track the player switches; one it can't; subtitles; two subtitles at once
 //   Quality: a limit; Auto; a limit saved for the next play; a player that sets its own; a player's session
 //   A change of stream: what it asks for; a stop on its way; no address to play
-//   Plugins: interceptors by priority; one that refuses; a player registered later
+//   Plugins: interceptors by priority; one that refuses; one that gives no promise; a player
+//   registered later
 //   The spinner
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
@@ -54,12 +56,14 @@ const ASS_BESIDE = { Type: 'Subtitle', Codec: 'ass', Index: 7, DeliveryMethod: '
 const film = (id, more) => Object.assign({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 6000000000,
     Container: 'mp4', VideoCodec: 'h264', Bitrate: 8000000, MediaStreams: AUDIOS }, more);
 const PROFILE = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac,ac3' }],
-    TranscodingProfiles: [] };
+    TranscodingProfiles: [], // a browser that can't switch the element's tracks (browserDeviceProfile.js 1040-1060)
+    CodecProfiles: [{ Type: 'VideoAudio', Conditions: [{ Condition: 'Equals', Property: 'IsSecondaryAudio', Value: 'false' }] }] };
 
 // A player as playbackManager sees one, with its own state and no media element. calls: what it was told of tracks.
 function standIn(window, Events, type, more) {
     const p = {
         name: type + ' player', id: type, ms: 0, src: null, calls: [], infos: [], switches: false,
+        useServerPlaybackInfoForAudio: true,
         canPlayMediaType: t => t === type,
         getDeviceProfile: () => window.Promise.resolve(PROFILE),
         play(info) {
@@ -124,23 +128,22 @@ function theQueueAlone() {
     pinned('queue: an empty one', [q.getCurrentPlaylistItemId() === undefined, q.getCurrentPlaylistIndex(), q.getCurrentItem(), q.getNextItemInfo(), q.getRepeatMode()],
         [true, -1, null, null, 'RepeatNone']);
     q.setPlaylist(items);
-    pinned('queue: set, no entry plays', [q.getCurrentPlaylistItemId(), q.getCurrentPlaylistIndex(), items.map(i => i.PlaylistItemId)],
-        [null, -1, ['playlistItem0', 'playlistItem1', 'playlistItem0']]);
+    const [a, b] = items.map(i => i.PlaylistItemId);
+    pinned('queue: set, no entry plays', [q.getCurrentPlaylistItemId(), q.getCurrentPlaylistIndex(), /^playlistItem\d+$/.test(a), a !== b], [null, -1, true, true]);
     items.length = 1;
     pinned('queue: the array given is copied', q.getPlaylist().length, 3);
-    q.setPlaylistState('playlistItem0');
+    q.setPlaylistState(a);
     pinned('queue: an item that is there twice plays as its first entry', [q.getCurrentPlaylistIndex(), q.getCurrentItem() === items[0]], [0, true]);
     q.queueNext([song('n')]);
     q.queue([song('z')]);
-    pinned('queue: queueNext after the entry playing, queue at the end, each with an id', [ids(q.getPlaylist()), q.getPlaylist().map(i => i.PlaylistItemId.slice(12)).join()],
-        ['a,n,b,a,z', '0,2,1,0,3']);
+    pinned('queue: queueNext after the entry playing, queue at the end, each with an id', [ids(q.getPlaylist()), new Set(q.getPlaylist().map(i => i.PlaylistItemId)).size], ['a,n,b,a,z', 4]);
     q.setPlaylistState('gone');
     q.queueNext([song('y')]);
     pinned('queue: queueNext with no entry playing: at the end', ids(q.getPlaylist()), 'a,n,b,a,z,y');
     q.getPlaylist().length = 0;
     pinned('queue: getPlaylist gives a copy', q.getPlaylist().length, 6);
-    q.setPlaylistState('playlistItem1');
-    pinned('queue: the entry playing removed', [q.removeFromPlaylist(['playlistItem1', 'playlistItem2']), ids(q.getPlaylist())],
+    q.setPlaylistState(b);
+    pinned('queue: the entry playing removed', [q.removeFromPlaylist([b, q.getPlaylist()[1].PlaylistItemId]), ids(q.getPlaylist())],
         [{ result: 'removed', isCurrentIndex: true }, 'a,a,z,y']);
     pinned('queue: as many ids as entries: nothing removed', [q.removeFromPlaylist(['w', 'x', 'y', 'z']), q.getPlaylist().length], [{ result: 'empty' }, 4]);
     q.setPlaylistIndex(2);
@@ -163,10 +166,11 @@ function aMove() {
     const q = makePlayQueueManager();
     const after = (id, index) => [q.movePlaylistItem(id, index).result, ids(q.getPlaylist())];
     q.setPlaylist([song('a'), song('b'), song('c')]);
+    const [a, , c] = q.getPlaylist().map(i => i.PlaylistItemId);
     pinned('queue: a move down, up, to its own place, and of an id that is not there (the first entry goes)', [
-        after('playlistItem0', 2), after('playlistItem2', 0), after('playlistItem2', 0), after('gone', 1)
+        after(a, 2), after(c, 0), after(c, 0), after('gone', 1)
     ], [['moved', 'b,c,a'], ['moved', 'c,b,a'], ['noop', 'c,b,a'], ['moved', 'b,c,a']]);
-    pinned('queue: a move past the end', thrown(() => q.movePlaylistItem('playlistItem0', 3)), 'Error: newIndex out of bounds');
+    pinned('queue: a move past the end', thrown(() => q.movePlaylistItem(a, 3)), 'Error: newIndex out of bounds');
 }
 
 // ---- the queue: its repeat mode
@@ -195,23 +199,44 @@ function theRepeatMode() {
 async function theQueueThroughTheManager() {
     const t = page();
     await t.play(song('a'), song('b'), song('c'), song('d'));
+    const [a, b, c, d] = t.pm.playlist.map(i => i.PlaylistItemId);
     const names = async () => ids(await t.pm.getPlaylist()) + ' at ' + t.pm.getCurrentPlaylistIndex();
-    pinned('manager: the entry playing by its id', [t.pm.getCurrentPlaylistItemId(), t.pm._playQueueManager.getCurrentItem().Id], ['playlistItem0', 'a']);
-    t.pm.movePlaylistItem('playlistItem0', 2);
-    t.pm.movePlaylistItem('playlistItem0', 2); // no change: nothing told
-    pinned('manager: a move', [t.events.splice(0), await names()], [['playlistitemmove {"playlistItemId":"playlistItem0","newIndex":2}'], 'b,c,a,d at 2']);
+    pinned('manager: the entry playing by its id', [t.pm.getCurrentPlaylistItemId(), t.pm._playQueueManager.getCurrentItem().Id], [a, 'a']);
+    t.pm.movePlaylistItem(a, 2);
+    t.pm.movePlaylistItem(a, 2); // no change: nothing told
+    pinned('manager: a move', [t.events.splice(0), await names()], [[`playlistitemmove {"playlistItemId":"${a}","newIndex":2}`], 'b,c,a,d at 2']);
     t.pm.setRepeatMode('RepeatAll');
     pinned('manager: the repeat mode', [t.events.splice(0), t.pm.getRepeatMode()], [['repeatmodechange'], 'RepeatAll']);
-    await t.pm.removeFromPlaylist(['playlistItem1']);
-    pinned('manager: an entry removed', [t.events.splice(0), await names()], [['playlistitemremove {"playlistItemIds":["playlistItem1"]}'], 'c,a,d at 1']);
-    t.pm.removeFromPlaylist(['playlistItem0']);
+    await t.pm.removeFromPlaylist([b]);
+    pinned('manager: an entry removed', [t.events.splice(0), await names()], [[`playlistitemremove {"playlistItemIds":["${b}"]}`], 'c,a,d at 1']);
+    t.pm.removeFromPlaylist([a]);
     await turns();
     pinned('manager: the entry playing removed: the first plays', [await names(), t.audio.infos.map(i => i.item.Id).join()], ['c,d at 0', 'a,c']);
     t.events.length = 0;
-    await t.pm.removeFromPlaylist(['playlistItem2', 'playlistItem3']);
+    await t.pm.removeFromPlaylist([c, d]);
     await turns();
     pinned('manager: all removed: the player is stopped, and nothing told', [t.events, t.audio.src, t.pm.getCurrentPlayer(), await names()], [[], null, null, ' at -1']);
     pinned('manager: a removal of nothing', thrown(() => t.pm.removeFromPlaylist()), 'Error: Invalid playlistItemIds');
+}
+
+// ---- the queue: one that a test sets, and items that go from one queue to another
+
+async function aQueueSetByATest() {
+    const t = page();
+    const items = [song('a'), song('b'), song('c')];
+    t.pm.playlist = items;
+    const unset = t.pm.index;
+    t.pm.index = 1;
+    pinned('manager: a queue that a test sets', [unset, t.pm.index, t.pm._playQueueManager.getNextItemInfo().item.Id], [-1, 1, 'c']);
+    // 12.4 counts the entries of the whole page (Q 3), so an entry's id is no other's, whichever queue gave it
+    const first = page(), second = page(), b = song('b');
+    await first.play(b);
+    await second.play(song('a'), b, song('c'));
+    second.pm.nextTrack();
+    await turns();
+    second.pm.nextTrack();
+    await turns();
+    pinned('manager: an item from another queue', second.audio.infos.map(i => i.item.Id), ['a', 'b', 'c']);
 }
 
 // ---- the queue: a queue manager that a test replaces
@@ -309,6 +334,44 @@ async function aStartsTracks() {
     pinned('tracks: subtitles beside the stream are not in its address (StreamInfo.cs 949-959)', [t.pm.playMethod(t.video), /SubtitleStreamIndex/.test(t.video.src)], ['Transcode', false]);
 }
 
+// ---- what the server answers for an audio item, a container of several names, and a second audio track
+
+async function theServersAnswers() {
+    // StreamBuilder.cs 78-225: no track is named for audio
+    const t = page();
+    await t.play(song('s', { Container: 'flac', AudioCodec: 'flac', DefaultAudioStreamIndex: 0 }));
+    pinned('server: a song\'s transcode names no track', [t.audio.audioStreamIndex, /AudioStreamIndex/.test(t.audio.src), t.pm.playMethod(t.audio)], [undefined, false, 'Transcode']);
+    // 408-435 and 843: the first of the container's names that the profile takes
+    await t.play(film('f', { Container: 'mov,mp4,m4a,3gp,3g2,mj2' }));
+    const info = t.video.infos[0];
+    pinned('server: a container of several names', [info.playMethod, /\/stream\.mp4\?/.test(info.url), info.mimeType, info.mediaSource.Container], ['DirectPlay', true, 'video/mp4', 'mp4']);
+    // browserDeviceProfile.js 990-1047: only a browser that can't switch the element's tracks refuses a second one
+    const able = page(null, { getDeviceProfile: () => Promise.resolve(Object.assign({}, PROFILE, { CodecProfiles: [] })) });
+    const aacOnly = page(null, { getDeviceProfile: () => Promise.resolve(Object.assign({}, PROFILE, { CodecProfiles: [Object.assign({ Codec: 'aac' }, PROFILE.CodecProfiles[0])] })) });
+    const methods = [];
+    for (const p of [page(), able, aacOnly]) {
+        await p.pm.play({ items: [film('f')], audioStreamIndex: 2, mediaSourceId: 'f' });
+        await turns();
+        methods.push(p.pm.playMethod(p.video));
+    }
+    pinned('server: a second audio track, by the profile', methods, ['Transcode', 'DirectPlay', 'DirectPlay']);
+}
+
+// ---- a song on a player that asks the server nothing
+
+// 419-431 and 309-356: its universal address, from the profile, with the quality and the start; no tracks; 'Transcode'.
+async function aUniversalAddress() {
+    const t = page({ answer: () => { throw new Error('asked'); } });
+    t.audio.useServerPlaybackInfoForAudio = undefined;
+    await t.pm.play({ items: [song('s', { Container: 'flac' })], startPositionTicks: 50 });
+    await turns();
+    const info = t.audio.infos[0], url = new URL(info.url), q = k => url.searchParams.get(k);
+    pinned('a song: 12.4\'s universal address, without asking the server', [url.pathname, q('Container'), q('MaxStreamingBitrate'), q('StartTimeTicks'), q('TranscodingContainer'), q('PlaySessionId') === info.playSessionId,
+        t.pm.playbackInfos.length], ['/Audio/s/universal', 'mp3|mp3', '140000000', '50', 'mp3', true, 0]);
+    pinned('a song: its method, offset, type and tracks', [info.playMethod, info.transcodingOffsetTicks, info.playerStartPositionTicks, info.mimeType, t.pm.audioTracks(), t.audio.audioStreamIndex],
+        ['Transcode', 0, 50, 'audio/', [], undefined]);
+}
+
 // ---- tracks: an audio track the player switches
 
 // 1341-1364: a direct play, a player that can, and a codec its profile takes: the player is told, no change of stream.
@@ -371,7 +434,7 @@ async function subtitles() {
         '-1: subtitle -1; {"SubtitleStreamIndex":-1}; DirectPlay'
     ]);
     // a transcode with the file's subtitles in it: out of the stream, a new one (1546-1549)
-    const over = page({ bandwidth: 1000000 });
+    const over = page({ inNetwork: false, bandwidth: 1000000 });
     await over.play(film('f', { MediaStreams: AUDIOS.concat(SUBS), DefaultSubtitleStreamIndex: 5 }));
     over.pm.setSubtitleStreamIndex(-1);
     await turns();
@@ -430,7 +493,7 @@ async function aLimit() {
 
 // The connection is tested (gate 'bitrate') before the change, and the position read after it.
 async function auto() {
-    const t = page({ bandwidth: 6000000 });
+    const t = page({ inNetwork: false, bandwidth: 6000000 });
     await t.play(film('f'));
     const started = lastAnswer(t);
     t.pm.hold('bitrate');
@@ -443,6 +506,10 @@ async function auto() {
     pinned('quality: Auto', [started, waiting, lastAnswer(t), t.pm.enableAutomaticBitrateDetection()], [
         'Transcode at undefined, audio undefined, subtitle undefined, at most 6000000', [1, 0],
         'Transcode at 50000000, audio 1, subtitle undefined, at most 6000000', true]);
+    // bitrateTest.ts 188-189
+    const home = page({ bandwidth: 6000000 });
+    await home.play(film('f'));
+    pinned('quality: Auto on the server\'s own network: 140 Mbps at least', lastAnswer(home), 'DirectPlay at undefined, audio undefined, subtitle undefined, at most 140000000');
 }
 
 // ---- quality: a limit saved for the next play
@@ -487,6 +554,18 @@ async function itsSession() {
     const streams = [t.pm.playSessionId(t.video), t.pm.playSessionId(t.audio), t.pm.playbackStartTime(t.audio), thrown(() => t.pm.playSessionId({ isLocalPlayer: true }))];
     t.video.playSessionId = () => 'its own';
     pinned('a player\'s session', [streams, t.pm.playSessionId(t.video)], [['ps1', null, null, 'Error: not modelled: a player that is not in the list (undefined)'], 'its own']);
+    t.pm.hold('stopEncoding');
+    t.pm.setAudioStreamIndex(2);
+    await turns();
+    pinned('a player\'s own session: in its state and its reports, and a change of stream', [t.pm.getPlayerState().PlayState.PlaySessionId, t.pm.held('stopEncoding')], ['its own', 1]);
+    // asked before anything of the change (1722), even of a player whose stream has none
+    const direct = page();
+    await direct.play(film('f'));
+    direct.video.playSessionId = () => 'its own';
+    direct.pm.hold('stopEncoding');
+    direct.pm.setAudioStreamIndex(2);
+    await turns();
+    pinned('a player\'s own session is stopped as the stream changes', direct.pm.held('stopEncoding'), 1);
 }
 
 // ---- a change of stream: what it asks for
@@ -521,6 +600,15 @@ async function aStopOnTheWay() {
     profile(PROFILE);
     await turns();
     pinned('a change of stream after a stop: nothing asked, nothing plays', [t.pm.failedChanges, t.pm.playbackInfos.length, t.video.infos.length], [[{ error: "Cannot read properties of null (reading 'Id')" }], 1, 1]);
+    // a player that switches the track itself (1355-1362)
+    const own = page(null, { switches: true });
+    await own.play(film('f'));
+    own.video.getDeviceProfile = () => new own.window.Promise(resolve => { profile = resolve; });
+    own.pm.setAudioStreamIndex(2);
+    await own.pm.stop();
+    profile(PROFILE);
+    await turns();
+    pinned('a track switched after a stop: nothing is switched', [own.pm.failedChanges.length, own.video.calls], [1, []]);
 }
 
 // ---- a change of stream: no address to play
@@ -592,6 +680,19 @@ async function aRefusal() {
     pinned('interceptors: the refused play resolves', again, 'resolved');
 }
 
+// ---- plugins: an interceptor that gives no promise
+
+// 12.4 calls .then on what intercept() returns (2489): the first plugin's TypeError refuses the play (2459's promise).
+async function noPromise() {
+    const t = pluginPage(interceptor('careless', 1, () => undefined));
+    await t.pm.play({ items: [film('f')] });
+    await turns();
+    const thrower = pluginPage(interceptor('thrower', 1, () => { throw new Error('no'); }));
+    await thrower.pm.play({ items: [film('f')] });
+    await turns();
+    pinned('interceptors: one that returns no promise, or throws, refuses', [t, thrower].map(p => [p.video.infos.length, p.pm.failedPlays.length]), [[0, 1], [0, 1]]);
+}
+
 // ---- plugins: a player registered later
 
 // pluginManager.js 116-119 and 3764-3770: 'registered' for every plugin; a media player joins the list by its priority.
@@ -653,9 +754,9 @@ async function theSpinner() {
 
 // ---- the run
 
-const SECTIONS = [theQueueAlone, aMove, theRepeatMode, theQueueThroughTheManager, aReplacedQueueManager, introsFirst, noIntros,
-    aStartsTracks, anAudioTrackSwitched, anAudioTrackReloaded, subtitles, twoSubtitles, aLimit, auto, aSavedLimit, itsOwnQuality, itsSession,
-    whatAChangeAsks, aStopOnTheWay, noAddress, interceptorsInOrder, aRefusal, registeredLater, theSpinner];
+const SECTIONS = [theQueueAlone, aMove, theRepeatMode, theQueueThroughTheManager, aQueueSetByATest, aReplacedQueueManager, introsFirst, noIntros,
+    aStartsTracks, theServersAnswers, aUniversalAddress, anAudioTrackSwitched, anAudioTrackReloaded, subtitles, twoSubtitles, aLimit, auto, aSavedLimit, itsOwnQuality, itsSession,
+    whatAChangeAsks, aStopOnTheWay, noAddress, interceptorsInOrder, aRefusal, noPromise, registeredLater, theSpinner];
 
 run(async () => {
     for (const section of SECTIONS) {

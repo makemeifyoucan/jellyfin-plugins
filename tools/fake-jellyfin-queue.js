@@ -11,9 +11,21 @@
  * leaves no entry playing until setPlaylistState names one.
  *
  * Left out, and absent so that a test that calls one fails at once: shuffling (shufflePlaylist, sortShuffledPlaylist,
- * setShuffleMode, toggleShuffleMode) and clearPlaylist. getShuffleMode always answers 'Sorted'. 12.4 numbers the
- * entries of a whole page; a queue here numbers its own, so that two managers in one test share nothing.
+ * setShuffleMode, toggleShuffleMode) and clearPlaylist. getShuffleMode always answers 'Sorted'. As in 12.4 one
+ * counter numbers the entries of every queue (3), so an item that keeps its id from another queue meets no other
+ * entry's: a suite reads an id rather than writing it down.
  */
+
+let nextId = 0; // 3
+
+// addUniquePlaylistItemId (4-9), for each item
+function markEntries(items) {
+    items.forEach(item => {
+        if (!item.PlaylistItemId) {
+            item.PlaylistItemId = 'playlistItem' + nextId++;
+        }
+    });
+}
 
 class PlayQueueManager {
     constructor() { // 22-27
@@ -22,31 +34,23 @@ class PlayQueueManager {
         this._shuffleMode = 'Sorted';
         // 12.4 leaves it undefined until a queue is set
         this._currentPlaylistItemId = undefined;
-        this._nextId = 0; // 12.4's module variable (3)
-    }
-    _name(items) { // addUniquePlaylistItemId (4-9)
-        items.forEach(item => {
-            if (!item.PlaylistItemId) {
-                item.PlaylistItemId = 'playlistItem' + this._nextId++;
-            }
-        });
     }
     getPlaylist() { // 29-31
         return this._playlist.slice(0);
     }
     setPlaylist(items) { // 33-43
         items = items.slice(0);
-        this._name(items);
+        markEntries(items);
         this._currentPlaylistItemId = null;
         this._playlist = items;
         this._repeatMode = 'RepeatNone';
     }
     queue(items) { // 45-51
-        this._name(items);
+        markEntries(items);
         this._playlist.push(...items);
     }
     queueNext(items) { // 87-101: at the end when no entry is playing
-        this._name(items);
+        markEntries(items);
         const current = this.getCurrentPlaylistIndex();
         this._playlist.splice(current === -1 ? this._playlist.length : current + 1, 0, ...items);
     }
@@ -119,4 +123,4 @@ class PlayQueueManager {
 
 const makePlayQueueManager = () => new PlayQueueManager();
 
-module.exports = { makePlayQueueManager };
+module.exports = { makePlayQueueManager, markEntries };

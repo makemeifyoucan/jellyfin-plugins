@@ -284,10 +284,10 @@ async function underTheManager() {
     pm.stop();
     await sleep(1000);
     await turns();
-    pinned('audio: under the manager, a song plays from its direct URL and pm.stop() fades it out', [
-        startedOn, order.join(), el.volume, el.paused, pm.getCurrentPlayer() === null
+    pinned('audio: under the manager, a song plays from its universal address and pm.stop() fades it out', [
+        startedOn.split('?')[0], order.join(), el.volume, el.paused, pm.getCurrentPlayer() === null
     ], [
-        'http://srv/Audio/s1/stream.mp3?Static=true&mediaSourceId=s1&deviceId=dev1&ApiKey=token&Tag=etags1',
+        'http://srv/Audio/s1/universal',
         'pm playbackstart,pm playbackstop', 0.5, true, true
     ]);
 }
@@ -425,9 +425,9 @@ async function bothPlayersUnderTheManager() {
     const ids = [await step([song('s1')]), await step([movie('v1')]), await step([song('s2')])];
     pinned('both players under the manager: audio, then video, then audio', [ids,
         t.document.querySelector('video') ? t.document.querySelector('video').getAttribute('src') : 'no video element',
-        t.element().getAttribute('src')
+        t.element().getAttribute('src').split('?')[0]
     ], [['htmlaudioplayer', 'htmlvideoplayer', 'htmlaudioplayer'], 'no video element',
-        'http://srv/Audio/s2/stream.mp3?Static=true&mediaSourceId=s2&deviceId=dev1&ApiKey=token&Tag=etags2']);
+        'http://srv/Audio/s2/universal']);
     pinned('both players under the manager: each play starts, and stops the one before', order.map(l => l.trim()), [
         'playbackstart', 'playbackstop', 'playbackstart', 'playbackstop', 'playbackstart'
     ]);
@@ -686,6 +686,15 @@ async function videoTracks() {
     const enabled = index => { t.player.setAudioStreamIndex(index); return t.element().audioTracks.map(a => a.enabled); };
     pinned('video: an audio track, by its place among the audio streams (12.4: an unknown one is the last)', [none, plain, t.player.canSetAudioStreamIndex(), enabled(2), enabled(1), enabled(9)],
         [false, false, true, [false, true, false], [true, false, false], [false, false, true]]);
+    // V 882-894: a codec that the player's last profile does not take has no place
+    await t.player.getDeviceProfile(movie('v1'));
+    mediaSource.Container = 'mov,mp4';
+    ['h264', 'aac', 'dts', 'AAC'].forEach((codec, i) => { mediaSource.MediaStreams[i].Codec = codec; });
+    pinned('video: an audio track, past one the profile does not take', enabled(4), [false, true, false]);
+    mediaSource.MediaStreams[3].Codec = 'ac3';
+    pinned('video: one supported audio stream: left to the element', enabled(1), [false, true, false]);
+    mediaSource.MediaStreams.forEach(s => { s.Codec = ''; });
+    enabled(9);
     mediaSource.MediaStreams.length = 2;
     pinned('video: one audio stream: left to the element', enabled(1), [false, false, true]);
     t.player.setSubtitleStreamIndex(-1);

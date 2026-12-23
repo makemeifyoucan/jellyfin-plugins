@@ -11,7 +11,7 @@
  *     enableAutomaticBitrateDetection, playSessionId and playbackStartTime. It returns detectBitrate, which
  *     playInternal asks before a play. manager gives what they share with the rest of the manager: cur (the current
  *     player), getCurrentTicks, changeStream, later (a server round trip), playerData, held and ofPlayer (a player's
- *     data), failedChange, takesAll (a profile's list), settings and Promise.
+ *     data), failedChange, takesAny (a profile's list), settings and Promise.
  *
  * A player's tracks and quality are its data, which getPlayerData (2163-2179) keeps on the player itself:
  * audioStreamIndex, subtitleStreamIndex, secondarySubtitleStreamIndex, maxStreamingBitrate.
@@ -19,12 +19,13 @@
  * The device's settings (appSettings.js 56-89) are options.appSettings (makeDeps' appSettings: get and set; by
  * default this manager's own): 'enableautobitratebitrate-<type>-<in network>' and 'maxbitrate-<type>-<in network>'. The page is on
  * the server's network unless options.inNetwork is false, and a test of the connection answers options.bandwidth, or
- * 140 Mbps, which 12.4 takes for a local network at least (utils/bitrateTest.ts). The endpoint's answer is one
+ * 140 Mbps, which it is at least on the server's network (utils/bitrateTest.ts 188-189). The endpoint's answer is one
  * jellyfin-web has already (a promise resolved at once).
  *
  * Left out, and absent so that a test that calls one fails at once: changeAudioStream and changeSubtitleStream (the
  * next track, from a key or a remote control), secondarySubtitleTracks, isSubtitleStreamExternal and the subtitle
- * offset.
+ * offset. Also left out: autoSetNextTracks (2508-2604), by which 12.4 gives a next item the tracks closest to those of
+ * the one before, subtitles off included, unless the user's settings say not to; here a next item starts with its own.
  */
 
 const LAN_BITRATE = 140000000;
@@ -37,7 +38,7 @@ const sortTracks = (a, b) => [a.IsExternal - b.IsExternal, b.IsForced - a.IsForc
 const deliveryMethod = stream => stream.DeliveryMethod || (stream.IsExternal ? 'External' : 'Embed');
 
 function addStreamMethods(pm, manager, options) {
-    const { cur, getCurrentTicks, changeStream, later, playerData, held, ofPlayer, failedChange, takesAll, settings, Promise } = manager;
+    const { cur, getCurrentTicks, changeStream, later, playerData, held, ofPlayer, failedChange, takesAny, settings, Promise } = manager;
     const inNetwork = options.inNetwork !== false;
 
     // ---- the tracks (4166-4196, 877-922)
@@ -64,13 +65,12 @@ function addStreamMethods(pm, manager, options) {
 
     // ---- the audio track (1301-1370)
     pm.getAudioStreamIndex = p => playerData(p || cur()).audioStreamIndex;
-    // isAudioStreamSupported (1310-1339): by the profile's DirectPlayProfiles for a video. (12.4's includesAny also
-    // reads negated lists, '-...', left out.)
+    // isAudioStreamSupported (1310-1339): by the profile's DirectPlayProfiles for a video.
     function audioSupported(source, index, profile) {
         const stream = source.MediaStreams.find(s => s.Type === 'Audio' && s.Index === index);
         const codec = ((stream && stream.Codec) || '').toLowerCase();
         return !!codec && (profile.DirectPlayProfiles || []).some(d => d.Type === 'Video'
-            && takesAll(d.Container, source.Container) && takesAll(d.AudioCodec, codec));
+            && takesAny(d.Container, source.Container) && takesAny(d.AudioCodec, codec));
     }
     pm.setAudioStreamIndex = function (index, p) { // 1341-1364
         p = p || cur();
@@ -87,7 +87,7 @@ function addStreamMethods(pm, manager, options) {
                 reload();
             }
             p.audioStreamIndex = index;
-        });
+        }).catch(failedChange); // a stop on the way: a rejection nobody hears in 12.4
     };
 
     // ---- the subtitles (1485-1623)
@@ -150,7 +150,7 @@ function addStreamMethods(pm, manager, options) {
             settings.set(maxKey(type), bitrate);
         }
     };
-    const measured = () => options.bandwidth || LAN_BITRATE;
+    const measured = () => (inNetwork ? Math.max(options.bandwidth || 0, LAN_BITRATE) : options.bandwidth || LAN_BITRATE); // bitrateTest.ts 188-189
     const typeOf = p => held(playerData(p), 'mediaType');
     pm.getMaxStreamingBitrate = function (p) { // 1375-1392
         p = p || cur();
