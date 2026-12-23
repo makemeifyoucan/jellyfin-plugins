@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Security.Claims;
@@ -27,14 +27,17 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// next progress report.
 /// Here, an MVC action filter on ReportPlaybackStart and ReportPlaybackStopped alone (put there by
 /// <see cref="Register"/>). It changes no session and no saved place: it sets when Jellyfin handles the two.
-/// 1. One sign-in's (user, device id and app, upper and lower case alike: SessionManager.cs 481-482 and 64-65) Starts
-///    and Stops are handled one at a time, in the order they reach the filter: each waits until Jellyfin is done with
-///    the one before, <see cref="WaitLimit"/> at most, whether or not its app hangs up meanwhile.
-/// 2. A Stop, its place taken, ends its transcode with Jellyfin's own call (KillTranscodingJobs): the part that waits
+/// 1. A transcoded Stop (its play has a transcode listed as it arrives) is handled in its turn among its sign-in's
+///    (user, device id and app, upper and lower case alike: SessionManager.cs 481-482 and 64-65) Starts and Stops, in
+///    the order they reach the filter: it waits until Jellyfin is done with those before it, and those behind it
+///    wait their turn too, until Jellyfin is done with it and with each one that waited. Each waits
+///    <see cref="WaitLimit"/> at most, whether or not its app hangs up meanwhile. With none of that under way, a
+///    Start or a Stop waits for nothing, as without the fix.
+/// 2. That Stop, its place taken, ends its transcode with Jellyfin's own call (KillTranscodingJobs): the part that waits
 ///    for ffmpeg runs first, the 1.5 seconds and the deleting go on beside the Stop. Jellyfin's own call then finds
 ///    nothing to end and handles the Stop at once. A call that fails is logged, and the Stop is still handled.
 /// 3. The Stop's answer still waits for the files to be gone; the next Start doesn't.
-/// Checking and watching: the filter doesn't end the transcode (watching, nothing waits either). As it passes a Stop
+/// Checking and watching: the filter doesn't end the transcode, and nothing waits. As it passes a Stop
 /// on, it notes for that request the transcode Jellyfin lists for its play session (none for a blank play session id:
 /// Jellyfin ends no transcode for one, PlaystateController.cs 252). Jellyfin publishes the stop while it handles it
 /// (SessionManager.cs 1171), to <see cref="LateStopCheck"/> too, which asks <see cref="Judge"/>: the same transcode
@@ -54,12 +57,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
     private readonly FixLog _log;
     private readonly ILogger<LateStopFilter> _logger;
     private readonly TimeSpan _waitLimit;
-    private readonly object _lock = new();
-
-    // Each sign-in with a Start or a Stop in flight, or a Stop's transcode still being ended that no Start has
-    // counted. A sign-in's Turns is changed under _lock too.
-    private readonly Dictionary<string, Turns> _turns = new(StringComparer.OrdinalIgnoreCase); // under _lock
-
+    private readonly LateStopOrder _order = new();
     // The Stop this request passed on while checked or watched, for Judge: it flows into Jellyfin's action and what it awaits.
     private readonly AsyncLocal<Passed?> _passed = new();
 
@@ -98,12 +96,13 @@ public sealed class LateStopFilter : IAsyncActionFilter
             user.FindFirstValue(Claims.DeviceId),
             user.FindFirstValue(Claims.Device),
             user.FindFirstValue(Claims.Client));
-        if (mode == FixMode.Watching)
+        if (mode != FixMode.Active)
         {
-            return request.PlaySessionId is null ? next() : PassOnAsync(request, next); // watched, nothing waits
+            // Checked or watched, nothing waits: its play's first progress report would pass a Start held back 1.5 s.
+            return request.PlaySessionId is { } play ? PassOnAsync(request, play, next) : next();
         }
 
-        return InTurnAsync(request, next, mode == FixMode.Active);
+        return InTurnAsync(request, next);
     }
 
     /// <summary>
@@ -139,56 +138,55 @@ public sealed class LateStopFilter : IAsyncActionFilter
         }
     }
 
-    // Active or checked: the request waits for the one before it of its sign-in, then Jellyfin handles it.
-    private async Task InTurnAsync(Request request, ActionExecutionDelegate next, bool active)
+    // Active: Jellyfin handles the request in its turn. It waits for the turn before it only behind a transcoded Stop.
+    private async Task InTurnAsync(Request request, ActionExecutionDelegate next)
     {
         var key = string.Join('\n', request.UserId, request.DeviceId, request.Client);
         var mine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var (turns, before, place) = TakePlace(key, mine.Task);
-        EndedStop? ended = null; // a Stop's whose transcode the fix ends
+        // Places are taken in the order the requests arrive: each once the one before it has its place, or at the
+        // limit. A Stop's lookup can wait for the lock Jellyfin holds while it ends a transcode (TranscodeManager.cs
+        // 224 to 234, Jellyfin 12.4), and no Start, which looks nothing up, may take a place ahead of it meanwhile.
+        var placed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (turns, arrivedBefore) = _order.Arrive(key, placed.Task);
+        var left = await WaitAsync(arrivedBefore, _waitLimit).ConfigureAwait(false);
+        var transcoded = IsTranscodedStop(request);
+        var (before, place) = _order.TakePlace(turns, mine.Task, transcoded);
+        placed.SetResult();
+        LateStopOrder.EndedStop? ended = null; // a Stop's whose transcode the fix ends
         try
         {
-            if (active && request.IsStop && request.PlaySessionId is not null)
+            if (transcoded)
             {
-                ended = new EndedStop(place, EndTranscodeAsync(request));
+                ended = new LateStopOrder.EndedStop(place, EndTranscodeAsync(request));
                 if (!ended.Ending.IsCompleted)
                 {
-                    lock (_lock)
-                    {
-                        (turns.Stops ??= new List<EndedStop>()).Add(ended); // kept until its files are gone
-                    }
+                    _order.Keep(turns, ended); // until its files are gone
                 }
             }
 
-            if (!before.IsCompleted)
+            if (before is not null)
             {
-                try
-                {
-                    // No token: a request whose app hung up is still handled, in its turn, as Jellyfin would handle it.
-                    await before.WaitAsync(_waitLimit).ConfigureAwait(false);
-                }
-                catch (TimeoutException)
-                {
-                    // Past the limit, it goes on without waiting any longer.
-                }
+                await WaitAsync(before, left).ConfigureAwait(false);
             }
 
-            if (active && !request.IsStop)
+            // Stepped in, at a Start's turn.
+            if (!request.IsStop && _order.TakeStopsAhead(turns, place) is > 0 and var late)
             {
-                CountStopsAhead(turns, place, request);
+                _log.Record(FixId, request.Device, request.Client, "handled a transcoded item's Stop before the next item's Start, which it would have cleared", count: late);
             }
 
-            if (!active)
-            {
-                await PassOnAsync(request, next).ConfigureAwait(false);
-            }
-            else if (await next().ConfigureAwait(false) is { Exception: null, Canceled: false } && ended is not null)
+            if (await next().ConfigureAwait(false) is { Exception: null, Canceled: false } && ended is not null)
             {
                 ended.Handled = true; // an action that threw, or that another filter answered for, handled nothing
             }
         }
         finally
         {
+            if (before is not null)
+            {
+                _order.Handled(turns);
+            }
+
             mine.SetResult();
             try
             {
@@ -199,60 +197,45 @@ public sealed class LateStopFilter : IAsyncActionFilter
                 _logger.LogError(ex, "Web Client Fixes: could not end a stopped play's transcode. Its Stop was still handled");
             }
 
-            Leave(key, turns, ended);
+            _order.Leave(key, turns, ended);
         }
     }
 
-    // The request's place in its sign-in's order, and the turn before it.
-    private (Turns Turns, Task Before, long Place) TakePlace(string key, Task mine)
+    // The Stop the fix is for: Jellyfin would handle it 1.5 seconds late. When that can't be told, it counts as one.
+    private bool IsTranscodedStop(Request request)
     {
-        lock (_lock)
+        try
         {
-            if (!_turns.TryGetValue(key, out var turns))
-            {
-                _turns[key] = turns = new Turns();
-            }
-
-            var before = turns.Last;
-            turns.Last = mine;
-            return (turns, before, turns.Next++);
+            return request.PlaySessionId is not null && _transcodes.GetTranscodingJob(request.PlaySessionId) is not null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Web Client Fixes: could not look for a Stop's transcode");
+            return true;
         }
     }
 
-    // Stepped in, at a Start's turn: each Stop ahead of it that Jellyfin has handled and whose files are still there
-    // (Jellyfin would have handled that Stop after the Start). Each is counted once, by the first Start behind it. A
-    // Stop the Start didn't wait out isn't: it clears the Start when it is handled at last.
-    private void CountStopsAhead(Turns turns, long place, Request start)
+    // Waits for it, as long as the request has left to wait, and answers what is left then: a request waits the limit
+    // in all, and the time it works (its lookup, ending its transcode) doesn't count. Past that, it goes on. No token:
+    // a request whose app hung up is still handled, in its turn, as Jellyfin would handle it.
+    private static async Task<TimeSpan> WaitAsync(Task task, TimeSpan left)
     {
-        int late;
-        lock (_lock)
+        if (task.IsCompleted || left <= TimeSpan.Zero)
         {
-            late = turns.Stops?.RemoveAll(s => s.Place < place && s.Handled && !s.Ending.IsCompleted) ?? 0;
+            return left;
         }
 
-        if (late > 0)
+        var from = Stopwatch.GetTimestamp();
+        try
         {
-            _log.Record(FixId, start.Device, start.Client, "handled a transcoded item's Stop before the next item's Start, which it would have cleared", count: late);
+            await task.WaitAsync(left).ConfigureAwait(false);
         }
-    }
-
-    // The request is done: its Stop is no longer kept, and neither is its sign-in's order once nothing is left of it.
-    private void Leave(string key, Turns turns, EndedStop? ended)
-    {
-        lock (_lock)
+        catch (TimeoutException)
         {
-            if (ended is not null)
-            {
-                turns.Stops?.Remove(ended);
-            }
-
-            // Only its own: a request that ends past the limit can find a newer order under its sign-in.
-            if (turns.Last.IsCompleted && turns.Stops is not { Count: > 0 }
-                && _turns.TryGetValue(key, out var current) && ReferenceEquals(current, turns))
-            {
-                _turns.Remove(key);
-            }
+            // Past the limit.
         }
+
+        return left - Stopwatch.GetElapsedTime(from);
     }
 
     // Jellyfin's own call, made as the Stop arrives. It returns once ffmpeg has ended; its task ends with the files.
@@ -260,22 +243,19 @@ public sealed class LateStopFilter : IAsyncActionFilter
         await _transcodes.KillTranscodingJobs(request.DeviceId ?? string.Empty, request.PlaySessionId, _ => true).ConfigureAwait(false);
 
     // Checked or watched: a Stop is passed on with its transcode noted, for Judge.
-    private async Task PassOnAsync(Request request, ActionExecutionDelegate next)
+    private async Task PassOnAsync(Request request, string playSessionId, ActionExecutionDelegate next)
     {
         Passed? passed = null;
-        if (request.PlaySessionId is not null)
+        try
         {
-            try
+            if (_transcodes.GetTranscodingJob(playSessionId) is { } job)
             {
-                if (_transcodes.GetTranscodingJob(request.PlaySessionId) is { } job)
-                {
-                    _passed.Value = passed = new Passed(job, request.PlaySessionId, request);
-                }
+                _passed.Value = passed = new Passed(job, playSessionId, request);
             }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Web Client Fixes: could not note a Stop's transcode");
-            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Web Client Fixes: could not note a Stop's transcode");
         }
 
         try
@@ -293,29 +273,6 @@ public sealed class LateStopFilter : IAsyncActionFilter
 
     // A Start or a Stop, with its sign-in. PlaySessionId: a Stop's, null when blank.
     private sealed record Request(bool IsStop, string? PlaySessionId, string? UserId, string? DeviceId, string? Device, string? Client);
-
-    // A sign-in's order. Last: the turn of its latest Start or Stop, done once Jellyfin has handled it.
-    private sealed class Turns
-    {
-        public Task Last { get; set; } = Task.CompletedTask;
-
-        // The place its next Start or Stop takes.
-        public long Next { get; set; }
-
-        // Its Stops whose transcode the fix is still ending, and that no Start has counted.
-        public List<EndedStop>? Stops { get; set; }
-    }
-
-    // A Stop whose transcode the fix ends. Place: its place in its sign-in's order. Ending: done when the files are
-    // gone. Handled: Jellyfin has handled it.
-    private sealed class EndedStop(long place, Task ending)
-    {
-        public volatile bool Handled;
-
-        public long Place { get; } = place;
-
-        public Task Ending { get; } = ending;
-    }
 
     // A Stop passed on while checked or watched: the transcode listed for it then. Closed once its request is done.
     private sealed class Passed(TranscodingJob job, string playSessionId, Request from)
