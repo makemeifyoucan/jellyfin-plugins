@@ -1956,6 +1956,64 @@ using (var lsHttp = new HttpClient())
     await Task.WhenAll(lsOwnStart, lsDirect, lsOvertaker);
     Check("late-stop: a transcoded Stop waits for the Start and the direct Stop ahead of it, each until Jellyfin has handled it", lsWaitsForStart && LsWithoutDeleted().EndsWith("stop:t", StringComparison.Ordinal) && LsWithoutDeleted().Contains("start:t", StringComparison.Ordinal) && lsWorld.Playing("tv") is null, lsWorld.Log());
 
+    // With no transcoded Stop under way, nothing waits, as without the fix: a slow Start or Stop of an item played
+    // directly doesn't hold up the next request. (A wait would show here as the limit, 600 ms.)
+    int LsOrders() => ((System.Collections.IDictionary)typeof(LateStopFilter).GetField("_turns", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(lsApp.Services.GetRequiredService<LateStopFilter>())!).Count;
+    foreach (var (lsSlow, lsNext) in new[] { ("stop", "start"), ("start", "stop"), ("stop", "stop"), ("start", "start") })
+    {
+        lsWorld.Clear();
+        var lsSlowOne = await LsSend(lsSlow, "slow", "?hold=free-" + lsSlow + lsNext);
+        var lsFreeClock = System.Diagnostics.Stopwatch.StartNew();
+        await await LsSend(lsNext, "next");
+        var lsFreeMs = lsFreeClock.ElapsedMilliseconds;
+        var lsFreeLog = LsHandled();
+        lsWorld.Gate("free-" + lsSlow + lsNext).SetResult();
+        await lsSlowOne;
+        Check($"late-stop: a {lsNext} behind a slow {lsSlow}, neither a transcoded Stop, is handled at once", lsFreeLog == lsNext + ":next" && lsFreeMs < 400, $"{lsFreeLog} after {lsFreeMs} ms");
+    }
+
+    Check("late-stop: no sign-in's order is kept once its requests are done", await LsUntil(() => LsOrders() == 0), LsOrders().ToString());
+
+    // Behind a transcoded Stop that Jellyfin is still handling, every request waits its turn, a direct Stop too; once
+    // it is handled, the next ones wait for nothing again, also while its files are still being deleted.
+    lsWorld.Clear();
+    lsWorld.DeleteMs = 1500;
+    lsWorld.Transcode("t");
+    var lsUnderWay = await LsSend("stop", "t", "?hold=under-way");
+    var lsBehindStart = await LsSend("start", "u");
+    var lsBehindStop = await LsSend("stop", "u");
+    await Task.Delay(100);
+    var lsBothWait = LsWithoutDeleted().Length == 0;
+    lsWorld.Gate("under-way").SetResult();
+    await Task.WhenAll(lsBehindStart, lsBehindStop);
+    var lsInTurn = LsWithoutDeleted();
+    var lsHandledSlow = await LsSend("start", "v", "?hold=after-handled");
+    var lsAfterClock = System.Diagnostics.Stopwatch.StartNew();
+    await await LsSend("stop", "v");
+    var lsAfterMs = lsAfterClock.ElapsedMilliseconds;
+    var lsFilesStillThere = !lsWorld.Log().Contains("deleted:t", StringComparison.Ordinal);
+    lsWorld.Gate("after-handled").SetResult();
+    await Task.WhenAll(lsUnderWay, lsHandledSlow);
+    lsWorld.DeleteMs = 250;
+    Check("late-stop: behind a transcoded Stop still being handled, a Start and a direct Stop wait their turn", lsBothWait && lsInTurn == "stop:t start:u stop:u", $"{lsBothWait} {lsInTurn}");
+    Check("late-stop: once the transcoded Stop is handled, its files still being deleted, the next requests wait for nothing", lsFilesStillThere && lsAfterMs < 400, $"files there {lsFilesStillThere}, {lsAfterMs} ms: {lsWorld.Log()}");
+
+    // A quick double skip after a transcoded item: the transcoded Stop is handled while the Start behind it still
+    // waits its turn, so the requests after that Start wait theirs too. None overtakes one that still waits.
+    lsWorld.Clear();
+    lsWorld.Transcode("t");
+    var lsSkipped = await LsSend("stop", "t", "?slow=60");
+    var lsSkip1 = await LsSend("start", "one", "?hold=skip");
+    var lsSkip2 = await LsSend("stop", "one");
+    await LsUntil(() => lsWorld.Log().Contains("stop:t", StringComparison.Ordinal));
+    await Task.Delay(100);
+    var lsSkip3 = await LsSend("start", "two");
+    await Task.Delay(100);
+    var lsNoneOvertakes = LsWithoutDeleted() == "stop:t";
+    lsWorld.Gate("skip").SetResult();
+    await Task.WhenAll(lsSkipped, lsSkip1, lsSkip2, lsSkip3);
+    Check("late-stop: a Start that arrives once the transcoded Stop is handled, while requests ahead of it still wait their turn, waits its turn too", lsNoneOvertakes && LsWithoutDeleted() == "stop:t start:one stop:one start:two" && lsWorld.Playing("tv") == "two", $"{lsNoneOvertakes} {lsWorld.Log()}");
+
     // The limit (600 ms here): a Start goes on when the Stop before it doesn't end.
     lsWorld.Clear();
     lsWorld.Transcode("a");
