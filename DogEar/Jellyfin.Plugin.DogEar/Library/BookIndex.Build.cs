@@ -47,14 +47,14 @@ public sealed partial class BookIndex
     }
 
     /// <summary>
-    /// Orders the files of a book: natural filename order, or tag track numbers when no number tells the names apart
-    /// (none in them, or one in every name alike, as in a title: "Catch-22 - Chapter One").
+    /// Orders the files of a book: natural filename order, or tag track numbers when the numbers in the names don't tell
+    /// every file apart (none in them, or a title's: "Catch-22 - Chapter One", in numbered discs too).
     /// </summary>
     public static List<T> OrderFiles<T>(IEnumerable<T> files, Func<T, string> pathOf, Func<T, int?> disc, Func<T, int?> track)
     {
         var list = files.ToList();
         var numbered = list.Any(f => Path.GetFileNameWithoutExtension(pathOf(f)).Any(char.IsDigit))
-            && list.Select(f => NumbersIn(pathOf(f))).Distinct(StringComparer.Ordinal).Skip(1).Any(); // disc folders' too
+            && list.Select(f => NumbersIn(pathOf(f))).Distinct(StringComparer.Ordinal).Count() == list.Count; // disc folders' too
         var tracksUsable = list.All(f => track(f).HasValue)
             && list.Select(f => (disc(f) ?? 0, track(f))).Distinct().Count() == list.Count;
 
@@ -67,7 +67,7 @@ public sealed partial class BookIndex
     }
 
     // The numbers in a path without its extension (an ".mp3" is no number), in order.
-    private static string NumbersIn(string path) => NotDigits().Replace(WithoutExtension(path), " ");
+    private static string NumbersIn(string path) => NotDigits().Replace(WithoutExtension(path), " ").Trim();
 
     [GeneratedRegex(@"\D+")]
     private static partial Regex NotDigits();

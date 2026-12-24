@@ -440,13 +440,7 @@ public sealed partial class M4bCombiner
 
         // Converted each on their own: the old file i is m.Paths[i] now.
         var files = book.Files.Select(f => f.Path).ToList();
-        var at = m.Paths.Select(p => files.IndexOf(p)).ToList();
-        o.Chapters = new ChapterEdit
-        {
-            Files = book.FileKeys(),
-            Marks = c.Marks?.ToDictionary(kv => at[kv.Key], kv => kv.Value),
-            Titles = c.Titles?.ToDictionary(kv => at[kv.Key], kv => kv.Value)
-        };
+        o.Chapters = c.Moved(book.FileKeys(), m.Paths.Select(p => files.IndexOf(p)).ToList());
     }
 
     // Called under _pendingLock. A write that fails is tried again at the next index rebuild (ApplyPendingAsync) and at

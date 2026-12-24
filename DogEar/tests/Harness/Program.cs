@@ -144,6 +144,12 @@ Order("... in folders of discs", ("/b/CD/01.mp3", null, null), ("/b/CD/02.mp3", 
 Order("... whatever the formats", ("/b/Dune.mp3", null, null), ("/b/Dune 2.m4b", null, null), ("/b/Dune 3.flac", null, null));
 Order("a number in the title alone: the tags' order", ("/b/Catch-22 - Chapter One.mp3", null, 1), ("/b/Catch-22 - Chapter Two.mp3", null, 2),
     ("/b/Catch-22 - Chapter Three.mp3", null, 3), ("/b/Catch-22 - Chapter Four.mp3", null, 4));
+Order("... in numbered discs", ("/b/Disc 1/Catch-22 - Chapter One.mp3", 1, 1), ("/b/Disc 1/Catch-22 - Chapter Two.mp3", 1, 2), ("/b/Disc 1/Catch-22 - Chapter Three.mp3", 1, 3),
+    ("/b/Disc 2/Catch-22 - Chapter Four.mp3", 2, 1));
+Order("... with a number more in one of them", ("/b/Catch-22 - Chapter One.mp3", null, 1), ("/b/Catch-22 - Chapter Two.mp3", null, 2),
+    ("/b/Catch-22 - Interview 1970.mp3", null, 3));
+Order("... the first file named by the title alone", ("/b/1984.mp3", null, 1), ("/b/1984 - Part Two.mp3", null, 2), ("/b/1984 - Part Three.mp3", null, 3),
+    ("/b/1984 - Part Four.mp3", null, 4));
 Order("... and no usable tags: the names' order", ("/b/Catch-22 - Four.mp3", null, 1), ("/b/Catch-22 - One.mp3", null, 1), ("/b/Catch-22 - Two.mp3", null, 1));
 Order("numbers that tell the files apart win over the tags'", ("/b/Catch-22 01.mp3", null, 2), ("/b/Catch-22 02.mp3", null, 1));
 Order("... one of them without a number too", ("/b/Dune.mp3", null, 2), ("/b/Dune 2.mp3", null, 1));

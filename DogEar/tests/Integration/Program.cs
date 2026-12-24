@@ -3482,6 +3482,9 @@ var ffEach = FfEdit(ffOld);
 M4bCombiner.FollowFiles(ffEach, ffMove, ffBook);
 Check("follow files: converted each, by the new number", ffEach.ChaptersFor(ffBook) is { } ffC && ffC.Marks!.Keys.Single() == 0 && ffC.Marks[0][1].Title == "B2"
     && ffC.Titles![1] == "A" && ffEach.FirstFile == Fk(5, "b.mp3"));
+var ffReordered = FfEdit(Fk(9, "a.mp3"), Fk(5, "b.mp3")).ChaptersFor(ffBook);
+Check("a book's files in another order (dogear-bug-files-out-of-order): the edit follows them", ffReordered?.Marks!.Keys.Single() == 0 && ffReordered.Titles![1] == "A"
+    && FfEdit(Fk(9, "a.mp3"), Fk(4, "b.mp3")).ChaptersFor(ffBook) is null && FfEdit(Fk(5, "a.mp3"), Fk(5, "b.mp3")).ChaptersFor(ffBook) is null);
 var ffOne = new Book { Key = "/ff", Id = Guid.NewGuid(), LibraryId = libId, Representative = mxRep, Title = "F", DateAdded = DateTime.UtcNow,
     Files = new[] { FileItem("/ff/F.m4b", 12) }, Keys = new FileKey?[] { Fk(14, "f.m4b") } };
 var ffCombined = FfEdit(ffOld);

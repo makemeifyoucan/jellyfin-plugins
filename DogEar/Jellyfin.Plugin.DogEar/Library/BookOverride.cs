@@ -67,11 +67,11 @@ public sealed class BookOverride
     public ChapterEdit? Chapters { get; set; }
 
     /// <summary>
-    /// The admin's chapters while they fit the book: its files are the ones they were set on, in the same order, by size
-    /// (as a rename is followed: a renamed file still fits). A file added, removed or replaced since: they don't (markers
-    /// kept by file number would land on another file).
+    /// The admin's chapters while they fit the book: its files are the ones they were set on, by size (as a rename is
+    /// followed: a renamed file still fits), in any order (a new version of DogEar can order a book's files better). A
+    /// file added, removed or replaced since: they don't (markers kept by file number would land on another file).
     /// </summary>
-    public ChapterEdit? ChaptersFor(Book book) => Chapters is { } c && c.Fits(book.FileKeys()) ? c : null;
+    public ChapterEdit? ChaptersFor(Book book) => Chapters?.For(book.FileKeys());
 
     /// <summary>A copy to change: the stored ones are only replaced, under the store's lock.</summary>
     public BookOverride Copy()
@@ -101,6 +101,28 @@ public sealed class ChapterEdit
 
     /// <summary>Whether these are the files the chapters were set on: as many, in the same order, by size.</summary>
     public bool Fits(IReadOnlyList<FileKey?> keys) => Files.Count == keys.Count && Files.Select((k, i) => k?.Size == keys[i]?.Size).All(same => same);
+
+    /// <summary>These chapters on a book of these files; null when they aren't the files the chapters were set on.</summary>
+    public ChapterEdit? For(IReadOnlyList<FileKey?> keys)
+    {
+        if (Fits(keys))
+        {
+            return this;
+        }
+
+        var sizes = keys.Select(k => k?.Size).ToList();
+        var at = Files.Select(k => k is null ? -1 : sizes.IndexOf(k.Size)).ToList();
+        var sameFiles = at.Count == sizes.Count && !at.Contains(-1) && at.Distinct().Count() == at.Count; // each size its own
+        return sameFiles ? Moved(keys, at) : null;
+    }
+
+    /// <summary>These chapters on the same files in another order, or made anew: the old file i is number at[i] now.</summary>
+    public ChapterEdit Moved(IReadOnlyList<FileKey?> keys, IReadOnlyList<int> at) => new()
+    {
+        Files = keys.ToList(),
+        Marks = Marks?.ToDictionary(kv => at[kv.Key], kv => kv.Value),
+        Titles = Titles?.ToDictionary(kv => at[kv.Key], kv => kv.Value)
+    };
 
     public ChapterEdit Copy() => new()
     {
