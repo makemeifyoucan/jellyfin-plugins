@@ -6,6 +6,9 @@
 //   const w = pageWindow(html, '<the page's name>'), then Dashboard and ApiClient set on it as the case needs, then
 //   const errors = await start(w, '<the page's element id>'): its scripts run, the page shown, and from then on its
 //   script errors and the rejections while it is the last window started.
+// First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on a virtual
+// clock (tools/virtual-clock.js says how; VCLOCK_OFF=1 runs on real time).
+const virtualClock = require('../../../tools/virtual-clock');
 const { JSDOM } = require('jsdom');
 const { checks } = require('../../../tools/checks');
 
@@ -20,7 +23,8 @@ const loseFocus = doc => {
 };
 
 function pageChecks() {
-    const { check, run, watch } = checks({ pageErrors: true });
+    // A passing check is progress for the clock (tools/checks.js says why).
+    const { check, run, watch } = checks({ pageErrors: true, onPass: () => virtualClock.progress() });
     // A plugin page as jellyfin-web's dashboard opens it: at its configurationpage URL, scripts run by the suite.
     function pageWindow(html, name) {
         return new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=' + name, runScripts: 'outside-only', pretendToBeVisual: true }).window;

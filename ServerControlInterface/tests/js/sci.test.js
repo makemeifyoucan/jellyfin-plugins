@@ -2,6 +2,8 @@
 // answers 503 while it starts, and comes back with a new boot id.
 // Run: node sci.test.js (jsdom from the repository's node_modules)
 'use strict';
+// First, before jsdom: the run on a virtual clock, as the page suites' (pages.js).
+const virtualClock = require('../../../tools/virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM, ResourceLoader, VirtualConsole } = require('jsdom');
@@ -10,7 +12,7 @@ const { wait, loseFocus } = require('./pages');
 
 const code = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
 
-const { check, run } = checks();
+const { check, run } = checks({ onPass: () => virtualClock.progress() });
 async function until(fn, ms = 2000) {
     const end = Date.now() + ms;
     while (Date.now() < end) {

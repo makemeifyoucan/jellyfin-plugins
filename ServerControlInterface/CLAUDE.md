@@ -19,6 +19,17 @@ on an older commit, use a worktree at that commit (`git worktree add <dir> <comm
 old commit lacks or has older (for the C# suite: `tests/js/same-code.js`, `tools/strip.js`, `tools/check-served.js` and
 `tools/check-organization.js`), and run the test there.
 
+## Tests on a virtual clock
+
+The JS suites but `two-copies.test.js` (it waits on real processes) run on the shared virtual clock
+(`tools/virtual-clock.js`): page time moves on only while the process is idle, so minutes of it take seconds, the same
+way each time. `sci.test.js` requires it first, before jsdom, and `pages.js` does for the page suites. Its header says
+what it replaces, what stays real (`new Date()`, for one) and what stops a run.
+- Wait for the page time the code needs: a margin for a busy machine buys nothing. A check that something did *not*
+  happen still waits past the timer that would do it.
+- Run new timing tests under each of its switches too (`VCLOCK_FLIP=1`, `VCLOCK_LATE=5`, `VCLOCK_JITTER=3`,
+  `VCLOCK_CPU=2`).
+
 ## Its code
 
 - C#: a type per file, except small types only one other type uses (the root's rule) and the types of one JSON shape
