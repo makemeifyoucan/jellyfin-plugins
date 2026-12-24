@@ -209,6 +209,24 @@ public sealed class ListeningLog : IDisposable
         }
     }
 
+    /// <summary>Brings the key of the file each book's history is tied to up to date (<paramref name="tiedFile"/>: as ProgressStore's).</summary>
+    public void RefreshKeys(Func<Guid, Library.FileKey?, Library.FileKey?> tiedFile)
+    {
+        lock (_lock)
+        {
+            var changed = false;
+            foreach (var (id, book) in _data.Books)
+            {
+                changed |= book.Follow(tiedFile(id, book.Key));
+            }
+
+            if (changed)
+            {
+                MarkDirty();
+            }
+        }
+    }
+
     /// <summary>
     /// Moves everyone's history of a book to its new id (renamed, or combined into one file). A book that keeps its id
     /// with new files (each converted to another format) only takes its new first file, so the history follows it.

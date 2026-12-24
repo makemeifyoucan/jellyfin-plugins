@@ -21,13 +21,22 @@ public sealed partial class BookService
     /// <summary>The most chapters a book's edit may have.</summary>
     public const int MaxChapters = 2000;
 
+    /// <summary>Asked before a chapter edit is saved: why it can't be now, or null (M4bCombiner).</summary>
+    public event Func<Book, string?>? ChaptersHeld;
+
+    private const string ChaptersEditedSince = "The chapters changed while these were edited (another save, or a convert): reload the book and edit them again.";
+
     /// <summary>The shortest chapter an edit can make: a chapter it adds or moves is at least this far from its neighbours.</summary>
     public static readonly long MinChapterTicks = TimeSpan.FromSeconds(2).Ticks;
 
+    /// <summary>
+    /// What the edit dialog shows, and sends back whole at Save. So narrators Jellyfin can't give now (its database busy) are
+    /// a failure here, not none, which Save would keep; and a book of several files has only the edit's own, as Jellyfin
+    /// keeps no people for a folder (BaseItem.cs v12.4 line 814, LibraryManager.cs line 3738).
+    /// </summary>
     public EditInfoDto GetEditInfo(Book book)
     {
         var rep = book.Representative;
-        var people = TryPeople(rep) ?? Array.Empty<PersonInfo>();
         var o = _overrides.Get(book.Key);
         return new EditInfoDto
         {
@@ -41,7 +50,9 @@ public sealed partial class BookService
             Overview = rep.Overview,
             Genres = rep.Genres ?? Array.Empty<string>(),
             Publisher = rep.Studios?.FirstOrDefault(),
-            Narrators = people.Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).ToArray(),
+            Narrators = rep.SupportsPeople
+                ? _library.GetPeople(rep).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).ToArray()
+                : o?.Narrators ?? Array.Empty<string>(),
             Asin = rep.GetProviderId(Metadata.ProviderKeys.Audible),
             HasOverrides = o is not null
         };
@@ -94,8 +105,8 @@ public sealed partial class BookService
         o.Year = req.Year ?? (book.Year is not null || o.Year == 0 ? 0 : null);
         o.HasItemEdits = true;
         o.Overview = Trimmed(req.Overview);
-        o.Genres = (req.Genres ?? Array.Empty<string>()).Select(g => g.Trim()).Where(g => g.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        o.Narrators = SplitNames(string.Join(',', req.Narrators ?? Array.Empty<string>())).ToArray();
+        o.Genres = Names(req.Genres);
+        o.Narrators = Names(req.Narrators); // each whole: a name can hold a comma, and the dialog splits those typed
         o.Publisher = Trimmed(req.Publisher);
         o.Asin = Trimmed(req.Asin)?.ToUpperInvariant();
         o.TieTo(book.KeyAt(0), replace: true);
@@ -223,8 +234,17 @@ public sealed partial class BookService
     /// chapters are its files can only rename them (kept in the override: the titles come from the file names).
     /// Returns why the list can't be saved, or null.
     /// </summary>
-    public string? EditChapters(Book book, IReadOnlyList<ChapterEditDto> chapters)
+    /// <param name="book">The book.</param>
+    /// <param name="chapters">Its chapters from now on.</param>
+    /// <param name="from">Its chapters as they were edited from: a page open since before another edit has older ones, and
+    /// its list would undo that edit. Null: not told.</param>
+    public string? EditChapters(Book book, IReadOnlyList<ChapterEditDto> chapters, IReadOnlyList<ChapterEditDto>? from = null)
     {
+        if (ChaptersHeld?.Invoke(book) is { } held)
+        {
+            return held;
+        }
+
         if (chapters.Count == 0 || chapters.Count > MaxChapters)
         {
             return "A book has between 1 and " + MaxChapters.ToString(CultureInfo.InvariantCulture) + " chapters.";
@@ -242,7 +262,17 @@ public sealed partial class BookService
 
         var record = _overrides.Get(book.Key); // first: a change to the record from here on is seen at the save
         var read = (Chapters: System.Text.Json.JsonSerializer.Serialize(record?.Chapters), record?.FirstFile); // before the edit changes them
-        var current = GetChapters(book, out var embedded);
+        var current = GetChapters(book, out var embedded, out var unread);
+        if (unread)
+        {
+            return ChaptersNotRead; // the files' own markers would be taken for none, and replaced
+        }
+
+        if (from is not null && !from.Select(c => (c.FileIndex, c.StartTicks, c.Title)).SequenceEqual(current.Select(c => (c.FileIndex, c.StartTicks, (string?)c.Title))))
+        {
+            return ChaptersEditedSince;
+        }
+
         var edit = record?.ChaptersFor(book) ?? new ChapterEdit { Files = book.FileKeys() };
 
         var save = new List<(BaseItem File, IReadOnlyList<ChapterMark> Marks)>();
@@ -349,7 +379,7 @@ public sealed partial class BookService
             });
             if (changed)
             {
-                return "The chapters changed while these were edited (another save, or a convert): reload the book and edit them again.";
+                return ChaptersEditedSince;
             }
 
             foreach (var (file, marks) in save)
@@ -559,6 +589,9 @@ public sealed partial class BookService
 
     // An edited field as it is kept: trimmed, and null when left empty.
     private static string? Trimmed(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+
+    private static string[] Names(IEnumerable<string>? names) =>
+        (names ?? Array.Empty<string>()).Select(n => n.Trim()).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
     private static IEnumerable<string> SplitNames(string s) => SplitNames(s, ',', ';', '&');
 

@@ -24,6 +24,7 @@ public sealed partial class BookService
     // play plan, credits). Kept per Book object: an index rebuild (any change in the library) makes new Book
     // objects, so stale entries simply stop being found. The credits pattern and a ten-minute limit also count.
     private static readonly TimeSpan ChapterCacheLifetime = TimeSpan.FromMinutes(10);
+    private const string ChaptersNotRead = "Jellyfin couldn't read the book's chapters just now, so nothing was changed. Try again.";
     private static int _chapterVersion;
     private readonly ConditionalWeakTable<Book, ChapterCacheEntry> _chapterCache = new();
 
@@ -34,8 +35,12 @@ public sealed partial class BookService
     /// Embedded chapter markers where present (m4b/m4a/mp3 CHAP), otherwise one chapter per file. The list is shared:
     /// don't change it.
     /// </summary>
-    public List<ChapterDto> GetChapters(Book book, out bool embedded)
+    public List<ChapterDto> GetChapters(Book book, out bool embedded) => GetChapters(book, out embedded, out _);
+
+    /// <summary>The same; <paramref name="unread"/> when Jellyfin couldn't read the markers of some of its files just now (its database busy), so they have none here.</summary>
+    public List<ChapterDto> GetChapters(Book book, out bool embedded, out bool unread)
     {
+        unread = false;
         var pattern = Plugin.Config.CreditsPattern ?? string.Empty;
         var version = Volatile.Read(ref _chapterVersion);
         if (_chapterCache.TryGetValue(book, out var hit) && hit.Pattern == pattern && hit.Version == version && DateTime.UtcNow - hit.Built < ChapterCacheLifetime)
@@ -44,17 +49,31 @@ public sealed partial class BookService
             return hit.Chapters;
         }
 
-        var list = BuildChapters(book, out embedded);
-        _chapterCache.AddOrUpdate(book, new ChapterCacheEntry(pattern, version, DateTime.UtcNow, list, embedded));
+        var list = BuildChapters(book, out embedded, out var failure);
+        unread = failure is not null;
+        if (!unread)
+        {
+            _chapterCache.AddOrUpdate(book, new ChapterCacheEntry(pattern, version, DateTime.UtcNow, list, embedded));
+        }
+
         return list;
     }
 
-    /// <summary>The book's chapters as its files really play: their lengths in ticks, where Jellyfin has one wrong.</summary>
-    public List<ChapterDto> ChaptersAtLengths(Book book, IReadOnlyList<long> lengths) => BuildChapters(book, out _, lengths);
+    /// <summary>
+    /// The book's chapters as its files really play: their lengths in ticks, where Jellyfin has one wrong. For new files,
+    /// which are made with them: a read that fails (Jellyfin's database busy) throws, or they would have lost them.
+    /// </summary>
+    public List<ChapterDto> ChaptersAtLengths(Book book, IReadOnlyList<long> lengths)
+    {
+        var list = BuildChapters(book, out _, out var unread, lengths);
+        return unread is null ? list : throw new InvalidOperationException(ChaptersNotRead, unread);
+    }
 
-    private List<ChapterDto> BuildChapters(Book book, out bool embedded, IReadOnlyList<long>? lengths = null)
+    // unread: why some of its files' markers couldn't be read; those files then have none.
+    private List<ChapterDto> BuildChapters(Book book, out bool embedded, out Exception? unread, IReadOnlyList<long>? lengths = null)
     {
         embedded = false;
+        unread = null;
         var list = new List<ChapterDto>();
         long bookOffset = 0;
         var fileNames = book.Files.Select(f => f.Name ?? string.Empty).ToList();
@@ -67,7 +86,7 @@ public sealed partial class BookService
             var file = book.Files[fi];
             var runtime = lengths?[fi] ?? file.RunTimeTicks ?? 0;
             var marks = edits?.Marks?.GetValueOrDefault(fi);
-            var ordered = MarkersOf(file, runtime, marks);
+            var ordered = MarkersOf(file, runtime, marks, ref unread);
             if (ordered.Count > 1 || (marks is not null && ordered.Count == 1))
             {
                 embedded = true;
@@ -111,7 +130,7 @@ public sealed partial class BookService
     }
 
     // A file's chapter markers inside its length, in order: those an edit gave it (marks), or Jellyfin's.
-    private List<ChapterInfo> MarkersOf(BaseItem file, long runtime, IReadOnlyList<ChapterMark>? marks)
+    private List<ChapterInfo> MarkersOf(BaseItem file, long runtime, IReadOnlyList<ChapterMark>? marks, ref Exception? unread)
     {
         IReadOnlyList<ChapterInfo> markers = Array.Empty<ChapterInfo>();
         if (marks is not null)
@@ -127,6 +146,7 @@ public sealed partial class BookService
             catch (Exception ex)
             {
                 _logger.LogDebug(ex, "No chapters for {Id}", file.Id);
+                unread = ex;
             }
         }
 

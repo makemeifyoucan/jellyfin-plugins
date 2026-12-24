@@ -283,9 +283,12 @@ public sealed class BooksController : DogEarControllerBase
             return error;
         }
 
-        return Books.SetPosition(book, user, request.BookPositionTicks)
-            ? NoContent()
-            : Conflict("Jellyfin hasn't read how long this book's files are yet: try again after a library scan.");
+        return Books.SetPosition(book, user, request.BookPositionTicks) switch
+        {
+            PlaceSet.NoLength => Conflict("Jellyfin hasn't read how long this book's files are yet: try again after a library scan."),
+            PlaceSet.AllBut => Unavailable("Jellyfin couldn't clear all of the book's later progress just now. Try again."),
+            _ => NoContent()
+        };
     }
 
     /// <summary>
@@ -313,8 +316,7 @@ public sealed class BooksController : DogEarControllerBase
             return error;
         }
 
-        Books.MarkUnplayed(book, user);
-        return NoContent();
+        return Books.MarkUnplayed(book, user) ? NoContent() : Unavailable("Jellyfin couldn't clear all of the book's progress just now. Try again.");
     }
 
     /// <summary>Saves the user's speed or voice boost for a book (and their default speed), for every device.</summary>

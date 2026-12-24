@@ -286,6 +286,37 @@ public sealed class ProgressStore : IDisposable
 
     // ------------------------------------------------------------------ rename / move support
 
+    /// <summary>
+    /// Brings the keys of places and book settings up to date with their files as they are now: <paramref name="file"/>
+    /// gives a file's key, <paramref name="tiedFile"/> that of the file a book's settings are tied to, given the one stored
+    /// (RenameTracker.RefreshKeys; null: it stays).
+    /// A file's tags changed since its place was saved change its size, which a later rename is followed by.
+    /// </summary>
+    public void RefreshKeys(Func<Guid, Library.FileKey?> file, Func<Guid, Library.FileKey?, Library.FileKey?> tiedFile)
+    {
+        lock (_lock)
+        {
+            var changed = false;
+            foreach (var u in _users.Values)
+            {
+                foreach (var (id, p) in u.Items)
+                {
+                    changed |= p.Follow(file(id));
+                }
+
+                foreach (var (id, s) in u.Settings)
+                {
+                    changed |= s.Follow(tiedFile(id, s.Key));
+                }
+            }
+
+            if (changed)
+            {
+                MarkDirty();
+            }
+        }
+    }
+
     /// <summary>Copies of the tracked positions of the files <paramref name="include"/> picks (for re-keying after renames).</summary>
     public List<(Guid User, Guid Item, TrackedPosition Position)> AllPositions(Func<Guid, bool>? include = null)
     {
@@ -385,27 +416,34 @@ public sealed class ProgressStore : IDisposable
     }
 
     /// <summary>
-    /// Puts the keyed bookmarks of the books <paramref name="include"/> picks on the file number <paramref name="fileOf"/>
-    /// gives for their book and key (null: they stay), in place under the lock, and says how many moved.
+    /// Puts the keyed bookmarks on the file number <paramref name="fileOf"/> gives for their book and key (null: they
+    /// stay), with that file's key as it is now, in place under the lock, and says how many moved.
     /// </summary>
-    public int RepointBookmarks(Func<Guid, bool> include, Func<Guid, Library.FileKey, int?> fileOf)
+    public int RepointBookmarks(Func<Guid, Library.FileKey, (int Index, Library.FileKey? Key)?> fileOf)
     {
         lock (_lock)
         {
             var moved = 0;
-            foreach (var (book, list) in _users.Values.SelectMany(u => u.Bookmarks).Where(b => include(b.Key)))
+            var rekeyed = false;
+            foreach (var (book, list) in _users.Values.SelectMany(u => u.Bookmarks))
             {
                 foreach (var b in list)
                 {
-                    if (b.Key is { } key && fileOf(book, key) is int index && index != b.FileIndex)
+                    if (b.Key is not { } key || fileOf(book, key) is not { } file)
                     {
-                        b.FileIndex = index;
+                        continue;
+                    }
+
+                    rekeyed |= b.Follow(file.Key);
+                    if (file.Index != b.FileIndex)
+                    {
+                        b.FileIndex = file.Index;
                         moved++;
                     }
                 }
             }
 
-            if (moved > 0)
+            if (moved > 0 || rekeyed)
             {
                 MarkDirty();
             }

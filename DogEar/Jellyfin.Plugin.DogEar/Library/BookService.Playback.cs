@@ -37,8 +37,12 @@ public sealed partial class BookService
 
         if (chapterIndex is int ci)
         {
-            var chapters = GetChapters(book, out _);
-            if (ci >= 0 && ci < chapters.Count)
+            var chapters = GetChapters(book, out _, out var unread);
+            if (unread)
+            {
+                plan.Error = "chapters-unread"; // the stand-in list, a chapter a file, has another chapter at that number
+            }
+            else if (ci >= 0 && ci < chapters.Count)
             {
                 plan.StartIndex = chapters[ci].FileIndex;
                 plan.StartPositionTicks = chapters[ci].StartTicks;

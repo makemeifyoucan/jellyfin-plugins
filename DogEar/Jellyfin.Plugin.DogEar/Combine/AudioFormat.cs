@@ -35,6 +35,12 @@ public sealed record AudioFormat(string Id, string Name, string Extension, strin
     /// <summary>Gets a value indicating whether the format goes in an MP4 container (m4b), else in MP3's own.</summary>
     public bool Mp4 => Extension == ".m4b";
 
+    /// <summary>
+    /// How long the sound of a file it was encoded into is, from its frames, each as long as its encoder makes them: 1,024
+    /// samples of AAC, 20 ms of Opus.
+    /// </summary>
+    public double SecondsOf(long frames, int sampleRate) => Codec == Opus.Codec ? frames * 0.02 : frames * 1024.0 / sampleRate;
+
     public static AudioFormat? Find(string? id) => All.FirstOrDefault(f => string.Equals(f.Id, id?.Trim(), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The bitrate to encode at: the source's, within the format's range for the channel count (its top when the source's is unknown).</summary>

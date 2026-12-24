@@ -19,8 +19,8 @@ public sealed partial class BookService
     /// <summary>How soon after Mark played a Mark unplayed undoes it, finish and all (see <see cref="MarkUnplayed"/>).</summary>
     public static readonly TimeSpan MarkUndoWindow = TimeSpan.FromMinutes(10);
 
-    // Files marked finished moments ago, for a moment (see JustFinished).
-    private readonly Storage.ExpiringCache<(Guid User, Guid File), bool> _justFinished = new(TimeSpan.FromSeconds(30), 1000);
+    // Files marked finished moments ago, for a moment (see JustFinished): room for the longest books, of over 1,000 files.
+    private readonly Storage.ExpiringCache<(Guid User, Guid File), bool> _justFinished = new(TimeSpan.FromSeconds(30), 20_000);
 
     /// <summary>
     /// Records where the user is in one file of a book (playback, a stop, the queue moving on): a new listen of a finished
@@ -144,20 +144,29 @@ public sealed partial class BookService
     /// Mark unplayed: the book's progress cleared. Right after a Mark played (nothing heard since), that finish is taken
     /// back too: it was a slip, not a listen.
     /// </summary>
-    public void MarkUnplayed(Book book, User user)
+    /// <returns>Whether all of it was cleared (<see cref="ResetProgress"/>).</returns>
+    public bool MarkUnplayed(Book book, User user)
     {
         _listening.UndoFinish(user.Id, book.Id, MarkUndoWindow);
-        ResetProgress(book, user);
+        return ResetProgress(book, user);
     }
 
-    public void ResetProgress(Book book, User user)
+    /// <summary>Clears the book's progress.</summary>
+    /// <returns>
+    /// Whether Jellyfin's copies were cleared too: one it couldn't save (its database busy) is the file's place again, now
+    /// that DogEar has none.
+    /// </returns>
+    public bool ResetProgress(Book book, User user)
     {
         _store.Remove(user.Id, book.Files.Select(f => f.Id));
+        var all = true;
         foreach (var f in book.Files)
         {
             _justFinished.TryTake((user.Id, f.Id)); // its reports count again at once
-            ClearWatched(user, f);
+            all &= ClearWatched(user, f);
         }
+
+        return all;
     }
 
     /// <summary>
@@ -169,15 +178,19 @@ public sealed partial class BookService
     /// here" on that one's last chapter puts it), so the book goes on there. With no file measured no place can be told,
     /// and nothing changes.
     /// </summary>
-    /// <returns>Whether the place was set.</returns>
-    public bool SetPosition(Book book, User user, long bookPositionTicks)
+    /// <returns>
+    /// Whether the place was set. All but: a later file's copy of Jellyfin's couldn't be cleared (its database busy), and
+    /// counts as heard (<see cref="ResetProgress"/>).
+    /// </returns>
+    public PlaceSet SetPosition(Book book, User user, long bookPositionTicks)
     {
         var total = book.DurationTicks;
         if (total <= 0)
         {
-            return false;
+            return PlaceSet.NoLength;
         }
 
+        var cleared = true;
         var wasFinished = GetResume(book, user).IsFinished;
         bookPositionTicks = Math.Clamp(bookPositionTicks, 0, total);
         if (AtSkippedCredits(book, bookPositionTicks))
@@ -209,7 +222,7 @@ public sealed partial class BookService
             {
                 _justFinished.TryTake((user.Id, f.Id));
                 _store.Remove(user.Id, new[] { f.Id });
-                ClearWatched(user, f);
+                cleared &= ClearWatched(user, f);
             }
 
             acc += rt;
@@ -224,22 +237,39 @@ public sealed partial class BookService
             _listening.UndoFinish(user.Id, book.Id, MarkUndoWindow);
         }
 
-        return true;
+        return cleared ? PlaceSet.Yes : PlaceSet.AllBut;
     }
 
     // Jellyfin's own played flag and position for a file, so its pages and other apps agree with the book.
-    private void SaveWatched(User user, BaseItem file, bool played, long position, DateTime lastPlayed, UserDataSaveReason reason)
-    {
-        var ud = LiveUserData(user, file, out var live);
-        if (ud is null)
+    private void SaveWatched(User user, BaseItem file, bool played, long position, DateTime lastPlayed, UserDataSaveReason reason) =>
+        SaveCopy(user, file, reason, ud =>
         {
-            return;
-        }
+            ud.Played = played;
+            ud.PlaybackPositionTicks = position;
+            ud.LastPlayedDate = lastPlayed;
+            return true;
+        });
 
-        ud.Played = played;
-        ud.PlaybackPositionTicks = position;
-        ud.LastPlayedDate = lastPlayed;
-        _userData.SaveUserData(user, live, ud, reason, CancellationToken.None);
+    // Jellyfin's copy of a user's place in a file, changed (change returns whether there is anything to save). One that
+    // can't be read or saved (Jellyfin's database busy) is logged, and false returned: thrown, it left the rest of the
+    // book's files as they were, the other listeners' share of a report undone and its request failed (SessionManager.cs
+    // v12.4 line 961). With a record of DogEar's, that is what counts.
+    private bool SaveCopy(User user, BaseItem file, UserDataSaveReason reason, Func<UserItemData, bool> change)
+    {
+        try
+        {
+            if (LiveUserData(user, file, out var live) is { } ud && change(ud))
+            {
+                _userData.SaveUserData(user, live, ud, reason, CancellationToken.None);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't save Jellyfin's own place in {Path}", file.Path);
+            return false;
+        }
     }
 
     /// <summary>Whether Jellyfin has the file marked played for the user; false when that can't be read.</summary>
@@ -265,48 +295,33 @@ public sealed partial class BookService
     /// was cleared is cleared too; any other keeps its position, which may be the only one there is, but no date, so that
     /// it isn't the book's latest place. Jellyfin's played mark stays, from an earlier listen, unless
     /// <paramref name="dropMark"/>: a start over took it off, or this very Stop put it there (one with no position, or in
-    /// a book's last 5 minutes: SessionManager.cs line 1197, UserDataManager.cs lines 503-508). Saved as a progress: a toggle to unplayed would make WatchState drop a record set since. The record
-    /// is read last, after Jellyfin's copy, so a Mark played or unplayed, or a place set, while that copy is read isn't
-    /// written over. Known limit: one landing between the record's read and the save (no I/O there) is, until the next save.
+    /// a book's last 5 minutes: SessionManager.cs line 1197, UserDataManager.cs lines 503-508). Saved as a progress: a toggle
+    /// to unplayed would make WatchState drop a record set since. The record is read last, after Jellyfin's copy, so a Mark
+    /// played or unplayed, or a place set, while that copy is read isn't written over. Known limit: one landing between the
+    /// record's read and the save (no I/O there) is, until the next save.
     /// </summary>
-    public void PutBackJellyfinCopy(User user, BaseItem file, bool dropMark = false)
-    {
-        try
+    public void PutBackJellyfinCopy(User user, BaseItem file, bool dropMark = false) =>
+        SaveCopy(user, file, UserDataSaveReason.PlaybackProgress, ud =>
         {
-            var ud = LiveUserData(user, file, out var live);
-            if (ud is null)
-            {
-                return;
-            }
-
             var record = _store.Get(user.Id, file.Id);
             var finished = record is { F: true };
             var cleared = record is null && _store.Cleared(user.Id, file.Id);
             ud.Played = finished || (ud.Played && !dropMark && !cleared);
             ud.PlaybackPositionTicks = finished || cleared ? 0 : record?.P ?? ud.PlaybackPositionTicks;
             ud.LastPlayedDate = ResumeCalculator.Known(record?.T);
-            _userData.SaveUserData(user, live, ud, UserDataSaveReason.PlaybackProgress, CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            // Jellyfin's database busy: thrown on, it would leave the other listeners' share of the event undone, and fail
-            // a report's request (SessionManager.cs v12.4 line 961).
-            _logger.LogWarning(ex, "DogEar couldn't put back Jellyfin's place in {Item}", file.Id);
-        }
-    }
+            return true;
+        });
 
     // Clears Jellyfin's played flag, position and last played date, when there is something to clear.
-    private void ClearWatched(User user, BaseItem file)
-    {
-        var ud = LiveUserData(user, file, out var live);
-        if (ud is not null && (ud.Played || ud.PlaybackPositionTicks > 0 || ud.LastPlayedDate.HasValue))
+    private bool ClearWatched(User user, BaseItem file) =>
+        SaveCopy(user, file, UserDataSaveReason.TogglePlayed, ud =>
         {
+            var had = ud.Played || ud.PlaybackPositionTicks > 0 || ud.LastPlayedDate.HasValue;
             ud.Played = false;
             ud.PlaybackPositionTicks = 0;
             ud.LastPlayedDate = null;
-            _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
-        }
-    }
+            return had;
+        });
 
     /// <summary>
     /// The book's files Jellyfin marks played, with Jellyfin's play count and date, read from the live items (the index's

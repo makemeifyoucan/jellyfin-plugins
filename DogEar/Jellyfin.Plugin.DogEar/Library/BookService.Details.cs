@@ -120,6 +120,12 @@ public sealed partial class BookService
             detail.People.Add(ToPerson(p));
         }
 
+        if (!rep.SupportsPeople)
+        {
+            // A book of several files: Jellyfin keeps no people for its folder, so only an edit's narrators are known.
+            detail.People.AddRange(NarratorsOf(book).Take(20).Select(n => ToPerson(new PersonInfo { Name = n, Type = PersonKind.Narrator })));
+        }
+
         long offset = 0;
         for (var i = 0; i < book.Files.Count; i++)
         {
@@ -128,8 +134,9 @@ public sealed partial class BookService
             offset += f.RunTimeTicks ?? 0;
         }
 
-        detail.Chapters = GetChapters(book, out var embedded);
+        detail.Chapters = GetChapters(book, out var embedded, out var unread);
         detail.HasEmbeddedChapters = embedded;
+        detail.ChaptersUnread = unread;
         detail.NextBook = FindNextInSeries(book, user, libraries);
 
         detail.Book.Progress = ToProgressDto(rp, FindChapterIndex(detail.Chapters, rp.FileIndex, rp.PositionTicks));

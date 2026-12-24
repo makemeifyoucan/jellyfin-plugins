@@ -278,7 +278,7 @@ Books and progress:
 - `GET Resolve/{anyItemId}`, `GET Locate/{anyItemId}`.
 - `GET Series/Missing?series&author`: `IsNew` marks books found new.
 - `GET Stats?timeZone&offset`: the user's listening stats, counted in the IANA time zone given, or else the UTC offset in minutes (east positive).
-- `POST Books/{id}/Position {BookPositionTicks}`: listened up to here, without playing.
+- `POST Books/{id}/Position {BookPositionTicks}`: listened up to here, without playing. 503 when Jellyfin couldn't take back a later file's played mark.
 - `POST Books/{id}/Finished?played`. `played=true` means the player reached the end, so it counts as a listen.
 - `DELETE Books/{id}/Progress`.
 - `POST Books/{id}/Bookmarks` (at most 1,000 per book: 409 when full), `DELETE Books/{id}/Bookmarks/{bookmarkId}`.
@@ -293,7 +293,7 @@ Playback:
 Admin:
 - `GET|POST Books/{id}/Edit`: the edit form's fields, and saving them.
 - `POST Books/{id}/Image`: a cover, sent as the bytes of a JPEG, PNG, GIF or WebP image (anything else is refused with a 400; the Content-Type isn't read). `POST Books/{id}/ImageUrl {Url}`.
-- `POST Books/{id}/Chapters {Chapters: [{FileIndex, StartTicks, Title}]}`: the whole list. 400, with the reason, when it can't be saved.
+- `POST Books/{id}/Chapters {Chapters: [{FileIndex, StartTicks, Title}], From}`: the whole list. `From` (optional) is the list it was edited from: refused when the book's chapters have changed since. 400, with the reason, when it can't be saved.
 - `GET Books/{id}/Metadata/Search?title&author`, `POST Books/{id}/Metadata/Apply {Source, Id}`.
 - `GET Health`.
 - `GET Books/{id}/Combine`: the job's state and progress, the `CannotCombine` and `CannotConvert` reasons, the files' `Codecs`, the format they can be joined into at once, with no re-encoding or measuring (`JoinsInto`), and the originals kept.

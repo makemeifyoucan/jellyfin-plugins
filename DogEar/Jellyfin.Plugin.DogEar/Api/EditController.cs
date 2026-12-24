@@ -56,7 +56,7 @@ public sealed class EditController : DogEarControllerBase
             return error;
         }
 
-        return Books.EditChapters(book, request.Chapters ?? new List<ChapterEditDto>()) is { } why ? BadRequest(why) : Saved();
+        return Books.EditChapters(book, request.Chapters ?? new List<ChapterEditDto>(), request.From) is { } why ? BadRequest(why) : Saved();
     }
 
     /// <summary>Uploads a cover: send the bytes of a JPEG, PNG, GIF or WebP image as the body.</summary>

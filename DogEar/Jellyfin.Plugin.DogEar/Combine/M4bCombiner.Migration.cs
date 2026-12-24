@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -44,13 +45,18 @@ public sealed partial class M4bCombiner
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
         {
-            // When it was heard isn't known for a book Jellyfin marks played without a date: recorded as not known, not
-            // as now, which would make it the listener's latest activity once applied.
-            var rp = _books.GetResume(book, user);
-            if (rp.IsStarted || rp.IsFinished)
+            var inputs = _books.FileInputs(book, user);
+            var rp = ResumeCalculator.Calculate(inputs);
+            for (var i = 0; i < inputs.Count; i++)
             {
-                m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = startOf(rp.FileIndex) + rp.PositionTicks, Finished = rp.IsFinished, LastActivityUtc = rp.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
+                ResumeCalculator.Effective(inputs[i], out var pos, out var finished, out var time);
+                if (inputs[i].TrackedUpdatedUtc is null && time is { } heard)
+                {
+                    m.JellyfinOnly.Add(new PendingFile { UserId = user.Id, FileIndex = i, PositionTicks = pos, Finished = finished, HeardUtc = heard });
+                }
             }
+
+            RecordPlace(m, user.Id, rp, startOf);
 
             if (_books.IsFavoriteToRecord(user, book, ref indexOnly))
             {
@@ -91,6 +97,16 @@ public sealed partial class M4bCombiner
         }
     }
 
+    // When it was heard isn't known for a book Jellyfin marks played without a date: recorded as not known, not as now,
+    // which would make it the listener's latest activity once applied.
+    private static void RecordPlace(PendingMigration m, Guid userId, ResumePoint place, Func<int, long> startOf)
+    {
+        if (place.IsStarted)
+        {
+            m.Positions.Add(new PendingPosition { UserId = userId, BookPositionTicks = startOf(place.FileIndex) + place.PositionTicks, Finished = place.IsFinished, LastActivityUtc = place.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
+        }
+    }
+
     // A change that failed after recording its migration: there will be no new files to move anything to. The earlier
     // migrations it replaced go back: their files are as they were.
     // A record written before migrations had an Id names none (empty): it forgets the migration to exactly its new
@@ -110,7 +126,13 @@ public sealed partial class M4bCombiner
         }
     }
 
-    private void OnRebuilt(object? sender, EventArgs e) => _ = ApplyPendingAsync(_index.GetBooks());
+    // A cleanup that waited for its drive first (StuckJob): the scan that finds the drive back rebuilds the index, and a
+    // change the cleanup undoes takes its migration with it.
+    private void OnRebuilt(object? sender, EventArgs e)
+    {
+        _ = Stuck();
+        _ = ApplyPendingAsync(_index.GetBooks());
+    }
 
     /// <summary>
     /// Moves progress and bookmarks to new files that are now in the library. Not while DogEar holds its work
@@ -231,6 +253,7 @@ public sealed partial class M4bCombiner
     {
         var kept = book.Files.Select(f => f.Id).ToHashSet();
         var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
+        TakeChangesSince(m, book, gone);
 
         // Played marks first (files converted each on their own: the old file i is m.Paths[i] now), so a place that the
         // new lengths put a moment before the end of a played file doesn't keep the mark off it, and a finished book's
@@ -254,6 +277,10 @@ public sealed partial class M4bCombiner
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
+        // Whatever was heard or set in the book's files between the change and here is undone. That is a minute or so, until
+        // the scan has the new files, but longer (30 days at most: ApplyPendingAsync) when one stays unmeasured or a move
+        // fails. It can be a start from the wrong place, with the file that has the right one not listed yet, and nothing
+        // tells that from a listener who meant it. Known limit; a player still on the book sets its place again as it reports.
         MoveEach(m.Positions, p =>
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
@@ -284,6 +311,77 @@ public sealed partial class M4bCombiner
         _books.Listening.Flush();
 
         await MoveEditsAsync(m, book).ConfigureAwait(false);
+    }
+
+    // The book page lists the old files until the index holds the new ones (one to three minutes after the commit, live):
+    // Mark played or unplayed, or a place set there meanwhile, is on the old files, and replaces what was recorded of that
+    // listener in those files. Once for a migration: moving the places takes them off the old files, by hand as the store
+    // sees it. A record from before the old files' starts were kept can't place them. A place set in a file the change left
+    // as it was alone doesn't count (the place recorded comes back: MoveToNewFilesAsync). Known limit: the store doesn't
+    // know such a change after a restart in between, and the place recorded stands.
+    private void TakeChangesSince(PendingMigration m, Book book, IReadOnlyList<Guid> gone)
+    {
+        if (m.ChangesTaken || m.OldStarts.Count != m.OldFileIds.Count)
+        {
+            return;
+        }
+
+        foreach (var user in _users.GetUsers().Where(u => gone.Any(id => _store.ChangedByHandSince(u.Id, id, m.CreatedUtc))))
+        {
+            var places = _store.Get(user.Id, m.OldFileIds);
+            var changed = m.OldFileIds.Select(id => _store.ChangedByHandSince(user.Id, id, m.CreatedUtc)).ToList();
+            var jellyfins = m.JellyfinOnly.Where(f => f.UserId == user.Id).ToLookup(f => f.FileIndex);
+            var now = ResumeCalculator.Calculate(places.Select((p, i) =>
+            {
+                var jf = changed[i] ? null : jellyfins[i].FirstOrDefault();
+                return new FileProgressInput
+                {
+                    RuntimeTicks = Length(i),
+                    TrackedPositionTicks = p?.P,
+                    TrackedFinished = p?.F == true,
+                    TrackedUpdatedUtc = p?.T,
+                    JellyfinPositionTicks = jf?.PositionTicks ?? 0,
+                    JellyfinPlayed = jf?.Finished == true,
+                    JellyfinLastPlayedUtc = jf?.HeardUtc
+                };
+            }).ToList());
+            lock (_pendingLock)
+            {
+                m.Positions.RemoveAll(p => p.UserId == user.Id);
+                m.Played.RemoveAll(p => p.UserId == user.Id && changed.ElementAtOrDefault(p.FileIndex));
+                RecordPlace(m, user.Id, now, i => m.OldStarts[i]);
+
+                if (m.EachOnItsOwn)
+                {
+                    m.Played.AddRange(Enumerable.Range(0, changed.Count).Where(i => changed[i] && places[i]?.F == true)
+                        .Select(i => new PendingPlayed { UserId = user.Id, FileIndex = i, PlayCount = 1, LastPlayedUtc = places[i]!.T })); // ! : F was read
+                }
+            }
+        }
+
+        lock (_pendingLock)
+        {
+            m.ChangesTaken = true;
+        }
+
+        long Length(int i) => (i + 1 < m.OldStarts.Count ? m.OldStarts[i + 1] : book.DurationTicks) - m.OldStarts[i];
+    }
+
+    // Why a book's chapters can't be edited now: its files are being changed, or are changed and not listed yet (the listed
+    // ones are gone; put back by hand, they are the book again). The new ones have the chapters as they were when the job
+    // started, and an edit made meanwhile would be of the old ones (FollowFiles).
+    private string? ChaptersHeld(Book book)
+    {
+        bool busy, pending;
+        lock (_pendingLock)
+        {
+            busy = Busy(Status(book.Id));
+            pending = _pending.Any(m => m.OldFileIds.SequenceEqual(book.Files.Select(f => f.Id)));
+        }
+
+        return busy || (pending && book.Files.Any(f => !File.Exists(f.Path))) // the disk, which can be slow, asked outside the lock
+            ? "The book's files are being changed: edit its chapters once the new ones are here."
+            : null;
     }
 
     // An admin's edits of the book, moved to its new files and put on them.
@@ -490,6 +588,13 @@ public sealed partial class M4bCombiner
 
         public List<PendingPosition> Positions { get; set; } = new();
 
+        /// <summary>
+        /// Gets or sets what only Jellyfin knew of the old files (heard before DogEar, which has no record of them): its
+        /// copy goes with them, and a change made by hand before the scan has the book's place worked out again from every
+        /// file. Empty in a record from before this was kept.
+        /// </summary>
+        public List<PendingFile> JellyfinOnly { get; set; } = new();
+
         /// <summary>Gets or sets the migration's id, also on its job's record (empty in entries written before there was one).</summary>
         public Guid Id { get; set; }
 
@@ -497,6 +602,9 @@ public sealed partial class M4bCombiner
         public List<PendingMigration> Replaced { get; set; } = new();
 
         public List<PendingBookmark> Bookmarks { get; set; } = new();
+
+        /// <summary>Gets or sets a value indicating whether the changes made by hand since the record were taken into it (TakeChangesSince).</summary>
+        public bool ChangesTaken { get; set; }
 
         /// <summary>Gets or sets a value indicating whether the bookmarks have moved, in a migration that isn't finished.</summary>
         public bool BookmarksMoved { get; set; }
@@ -517,6 +625,21 @@ public sealed partial class M4bCombiner
         public bool Finished { get; set; }
 
         public DateTime LastActivityUtc { get; set; }
+    }
+
+    public sealed class PendingFile
+    {
+        public Guid UserId { get; set; }
+
+        /// <summary>Gets or sets the old file's place in the book.</summary>
+        public int FileIndex { get; set; }
+
+        public long PositionTicks { get; set; }
+
+        public bool Finished { get; set; }
+
+        /// <summary>Gets or sets when it was heard, for ordering (it can be ResumeCalculator.PlayedWithoutDate).</summary>
+        public DateTime HeardUtc { get; set; }
     }
 
     public sealed class PendingBookmark

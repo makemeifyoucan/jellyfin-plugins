@@ -26,7 +26,7 @@ public static partial class FfTools
         // At "warning", ffprobe says when it guesses the length (libavformat demux.c, estimate_timings_from_bit_rate).
         var (code, stdout, warnings) = await RunAsync(
             ffprobe,
-            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,channel_layout,duration,bit_rate,extradata:format=format_name,duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
+            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,channel_layout,duration,bit_rate,nb_frames,extradata:format=format_name,duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
             null,
             ct).ConfigureAwait(false);
         if (code != 0 || string.IsNullOrWhiteSpace(stdout))
@@ -64,7 +64,8 @@ public static partial class FfTools
             layout,
             JoinKind.Of(codec, audio.Str("profile") ?? string.Empty, rate, channels, layout, Dumped(audio.Str("extradata") ?? string.Empty), bare),
             bare,
-            Said(warnings));
+            Said(warnings),
+            Frames: (long)audio.Num("nb_frames"));
     }
 
     /// <summary>The bytes of a file's sound, read through: a cover or another track left out. For a bare one, SoundFrames.</summary>
@@ -288,11 +289,17 @@ public static partial class FfTools
     /// <summary>
     /// A name that is safe as a file name on any of Jellyfin's platforms: at most 150 characters, and 200 bytes as UTF-8,
     /// as Linux takes 255 bytes a name (a title in Chinese has three a character), the job's suffix and extension included.
+    /// And one Jellyfin lists: it passes over files whose names begin with a dot, or are or end in ".sample" or ".minta"
+    /// (IgnorePatterns.cs v12.4), so the book would be gone.
     /// </summary>
     public static string SafeFileName(string name)
     {
         var bad = Path.GetInvalidFileNameChars().Concat(new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*' }).ToHashSet();
-        var clean = new string(name.Select(c => bad.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
-        return clean.Length == 0 ? "Audiobook" : Library.TextCut.Utf8(Library.TextCut.Chars(clean, 150), 200);
+        var clean = new string(name.Select(c => bad.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).TrimStart('.', ' ').TrimEnd().TrimEnd('.');
+        clean = clean.Length == 0 ? "Audiobook" : Library.TextCut.Utf8(Library.TextCut.Chars(clean, 150), 200);
+        return PassedOver().IsMatch(clean) ? clean + " audiobook" : clean;
     }
+
+    [GeneratedRegex(@"(^|\.)(sample|minta)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PassedOver();
 }

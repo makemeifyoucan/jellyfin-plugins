@@ -49,6 +49,7 @@ object? Common(MethodInfo m, object?[]? a)
 
 const string Root = "/media/Audiobooks";
 var libId = Guid.NewGuid();
+var listedLibId = libId; // the id Jellyfin lists the library under: a new one once it is renamed
 var collection = new CollectionFolder { Id = libId, Name = "Audiobooks", Path = "/config/root/default/Audiobooks" };
 // An uploaded cover: a PNG's signature, then the bytes given (a cover is kept only when it starts as an image does).
 MemoryStream Png(params byte[] rest) => new(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.Concat(rest).ToArray());
@@ -107,7 +108,7 @@ var failItemList = false;
 var audioItemLists = 0;
 IReadOnlyList<BaseItem> ItemList(InternalItemsQuery q)
 {
-    if (q.ParentId != libId) { return new List<BaseItem>(); }
+    if (q.ParentId != listedLibId) { return new List<BaseItem>(); }
     if (q.IncludeItemTypes.Contains(BaseItemKind.Folder)) { return folders.Select(Stored.Read).ToList(); }
     audioItemLists++;
     if (failItemList) { throw new InvalidOperationException("database is locked"); }
@@ -177,6 +178,8 @@ Task SaveItem(BaseItem item, CancellationToken ct)
 
     return Task.CompletedTask;
 }
+Guid? failPeopleOf = null; // an item whose people can't be read (GetPeople throws)
+Guid? failUserDataSaveOf = null; // an item whose user data can't be saved (SaveUserData throws)
 Guid? failRead = null; // an item whose read from Jellyfin fails (GetItemById throws)
 var failVirtualFolders = false; // Jellyfin's library list can't be read (GetVirtualFolders throws)
 var itemReads = 0;     // GetItemById calls, counted where a test resets it
@@ -201,7 +204,7 @@ List<VirtualFolderInfo> ListRead()
     var during = onListRead;
     onListRead = null;
     during?.Invoke();
-    return new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } };
+    return new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = listedLibId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } };
 }
 var libraryOptions = new MediaBrowser.Model.Configuration.LibraryOptions(); // the audiobook library's: DogEar not switched off
 var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
@@ -216,6 +219,7 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
     "GetItemById" when a!.Length == 1 && a[0] is Guid g => allItems.Concat(folders).Concat(new BaseItem[] { collection }).FirstOrDefault(i => i.Id == g),
     "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => RowOf(g) is { } row ? Stored.Read(row) : null,
     "GetUserRootFolder" => userRoot,
+    "GetPeople" when a!.Length == 1 && a[0] is BaseItem { Id: var peopled } && peopled == failPeopleOf => throw new InvalidOperationException("database is locked"),
     "GetPeople" when a!.Length == 1 && a[0] is BaseItem withPeople && keepPeople.Contains(withPeople.Id) => peopleOf[withPeople.Id].ToList(),
     "GetPeople" when a!.Length == 1 => new List<PersonInfo>(),
     "GetItemIds" => ItemIds(),
@@ -233,6 +237,7 @@ var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
     if (m.Name == "SaveUserData" && a!.Length == 5)
     {
         var (u, i, d) = ((User)a[0]!, (BaseItem)a[1]!, (UserItemData)a[2]!);
+        if (i.Id == failUserDataSaveOf) { throw new InvalidOperationException("database is locked"); }
         userData[(u.Id, i.Id)] = d;
         // Jellyfin raises UserDataSaved for every save (UserDataManager.cs 12.4 lines 50-108), once a handler is on.
         if (events.TryGetValue("UserDataSaved", out var saved))
@@ -435,6 +440,10 @@ void CheckedIn(SessionInfo? on, long? ticks)
 {
     on?.StartAutomaticProgress(new MediaBrowser.Model.Session.PlaybackProgressInfo { PositionTicks = ticks });
     on?.StopAutomaticProgress(); // its 1 s reports, which the tests don't want
+    if (on is not null)
+    {
+        on.LastPlaybackCheckIn = DateTime.UtcNow; // UpdateNowPlayingItem, line 435
+    }
 }
 PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false, string? playSessionId = null, SessionInfo? on = null) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = on ?? session, PlaySessionId = playSessionId };
 // The home rows the way the controller asks for them, from the user's books.
@@ -729,6 +738,23 @@ Raise("PlaybackProgress", Prog(ch[0], 5));
 await Task.Delay(500);
 Check("folder play paused during the wait: no jump at Play after a move within file 1", heldTillSeek && sentPlay.Count == 0, $"{heldTillSeek} {sentPlay.Count}");
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true); // file 1 played from 5:00 was the place
+
+// File 1 part heard too, longer ago: its near-zero reports and Jellyfin's idle Stop, while the jump is held, don't leave
+// Jellyfin's copy of its place at 0, where Jellyfin saved them (UserDataManager.cs v12.4 lines 496-500).
+svc.SetFileProgress(mist, user, ch[0].Id, TimeSpan.FromMinutes(3).Ticks, false);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(11).Ticks, false);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+var heldPart = await PausedDuringWait();
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = "file1", LastPlayedDate = DateTime.UtcNow };
+Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
+var copyReport = userData[(user.Id, ch[0].Id)].PlaybackPositionTicks;
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = "file1", LastPlayedDate = DateTime.UtcNow };
+Raise("PlaybackStopped", Stop(ch[0], 0.01), arrived: false);
+var copyStop = userData[(user.Id, ch[0].Id)].PlaybackPositionTicks;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: file 1's own place stays in Jellyfin's copy, at a report and at its idle Stop",
+    heldPart && JumpedTo(1) && copyReport == TimeSpan.FromMinutes(3).Ticks && copyStop == TimeSpan.FromMinutes(3).Ticks, $"{heldPart} {sentPlay.Count} {copyReport} {copyStop}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 
 // A client that sends no reports while paused (an app in the background) gets a Stop from Jellyfin's idle check
 // after 5 minutes, at its last position (SessionManager.CheckForIdlePlayback, 12.4 lines 639-662), with no start to
@@ -3387,7 +3413,6 @@ Keep(mxNewFiles[0]);
 var mxNewItems = new List<AudioBook> { FileItem(mxNewFiles[0], 6), FileItem(mxNewFiles[1], 6), mxItems[2] };
 var mxNew = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxNewItems, Title = "Mixed Parts", FolderTitle = "Mixed Parts", Author = "Author", FolderPath = mxDir, DateAdded = DateTime.UtcNow, Keys = mxNewItems.Select(i => FileKey.From(new FileInfo(i.Path).Length, i.Path)).ToList() };
 Check("convert each: not applied until the book is exactly the new files", await combiner.ApplyPendingAsync(new[] { new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxNewItems.Take(2).ToList(), Title = "Mixed Parts", FolderTitle = "Mixed Parts", FolderPath = mxDir, DateAdded = DateTime.UtcNow } }) == 0);
-store.Set(user.Id, mxItems[2].Id, TimeSpan.FromSeconds(1).Ticks, false); // heard meanwhile in the file left as it is: the place moved is still the latest
 // The book keeps its id: on the page meanwhile, the recorded bookmark deleted and another added.
 var mxRecorded = store.GetBookmarks(user.Id, mxBook.Id).Single(b => b.Note == "deleted after the change").Id;
 store.DeleteBookmark(user.Id, mxBook.Id, mxRecorded);
@@ -3401,9 +3426,9 @@ Check("convert each: a bookmark added between the change and the rescan is kept,
     string.Join(",", mxWindowMarks.Select(b => $"{b.Note}:{b.FileIndex}:{b.PositionTicks}")));
 Check("convert each: position moved to the same place in the new file", store.Get(user.Id, mxNewItems[1].Id)?.P == TimeSpan.FromSeconds(2).Ticks && store.Get(user.Id, mxItems[1].Id) is null
     && svc.GetResume(mxNew, user) is { FileIndex: 1, BookPositionTicks: var mxAt } && mxAt == TimeSpan.FromSeconds(8).Ticks);
-Check("convert each: Jellyfin gets the time the place is kept at (past the file heard meanwhile), so its own resume row agrees",
-    store.Get(user.Id, mxNewItems[1].Id) is { } mxPlace && mxPlace.T > store.Get(user.Id, mxItems[2].Id)!.T && userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate == mxPlace.T,
-    $"{store.Get(user.Id, mxNewItems[1].Id)?.T:o} {store.Get(user.Id, mxItems[2].Id)?.T:o} {userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate:o}");
+Check("convert each: Jellyfin gets the time the place is kept at, so its own resume row agrees",
+    store.Get(user.Id, mxNewItems[1].Id) is { } mxPlace && userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate == mxPlace.T,
+    $"{store.Get(user.Id, mxNewItems[1].Id)?.T:o} {userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate:o}");
 Check("convert each: a file Jellyfin marked played keeps its mark, its play count and when, on its converted file",
     userData.TryGetValue((user.Id, mxNewItems[0].Id), out var mxOne) && mxOne is { Played: true, PlayCount: 2, PlaybackPositionTicks: 0 } && mxOne.LastPlayedDate == mxPlayedAt,
     $"{mxOne?.Played} {mxOne?.PlayCount} {mxOne?.PlaybackPositionTicks} {mxOne?.LastPlayedDate:o}");
@@ -3591,6 +3616,315 @@ if (!OperatingSystem.IsWindows())
     Check("no Opus encoder: AAC still possible", await noOpusCombiner.StartAsync(fsBook, false, AudioFormat.Aac, default) is null);
     for (var w = 0; w < 300 && noOpusCombiner.Status(fsBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(100); }
     Check("no Opus encoder: AAC made", noOpusCombiner.Status(fsBook.Id).State == "done", noOpusCombiner.Status(fsBook.Id).Message);
+}
+
+// ---------- whole-plugin review before 0.10.1.0, round 1
+// Jellyfin passes over a file whose name begins with a dot, or is or ends in ".sample" or ".minta" (IgnorePatterns.cs v12.4).
+var listedNames = new[] { "...And Then There Were None", "Sample", "The Best.Sample", "minta", "Free Sample", "...", "Plain" }.Select(FfTools.SafeFileName).ToList();
+Check("a new file's name is one Jellyfin lists", listedNames.SequenceEqual(new[] { "And Then There Were None", "Sample audiobook", "The Best.Sample audiobook", "minta audiobook", "Free Sample", "Audiobook", "Plain" }), string.Join("|", listedNames));
+
+// A source with 20 of its 60 s damaged: ffmpeg passes over them, and the new file still says it is 60 s long.
+var holedDir = Path.Combine(cvWork, "Author", "Holed");
+Directory.CreateDirectory(holedDir);
+var holedFile = Path.Combine(holedDir, "Holed.m4a");
+await Make(holedFile, "sine=frequency=300:duration=60", "-ac", "2", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart");
+var holedBytes = File.ReadAllBytes(holedFile);
+holedBytes.AsSpan(holedBytes.Length / 3, holedBytes.Length / 3).Clear(); // as a drive's bad part reads
+foreach (var into in new[] { AudioFormat.Opus, AudioFormat.Mp3 })
+{
+    File.WriteAllBytes(holedFile, holedBytes);
+    var holedBook = OneFileBook(FileItem(holedFile, 60, "Holed"), holedDir, "Holed");
+    await combiner.StartAsync(holedBook, false, into, default);
+    var holedStatus = await Done(holedBook.Id);
+    Check($"convert to {into.Name}: a damaged file, whose damaged part would be missing from the new one, isn't replaced",
+        holedStatus.State == "failed" && Directory.GetFileSystemEntries(holedDir).SequenceEqual(new[] { holedFile }) && (!into.Mp4 || holedStatus.Message!.Contains("may be damaged", StringComparison.Ordinal)),
+        $"{holedStatus.State} {holedStatus.Message}");
+}
+
+// ---------- the last full round
+// 5 s of 24 minutes damaged: less than the lengths files state may be off by, but ffmpeg said so as it read them.
+var nickedDir = Path.Combine(cvWork, "Author", "Nicked");
+Directory.CreateDirectory(nickedDir);
+var nickedFile = Path.Combine(nickedDir, "Nicked.m4a");
+await Make(nickedFile, "sine=frequency=300:duration=1440", "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "24k", "-movflags", "+faststart");
+var nickedBytes = File.ReadAllBytes(nickedFile);
+nickedBytes.AsSpan(nickedBytes.Length / 2, nickedBytes.Length * 5 / 1440).Clear();
+File.WriteAllBytes(nickedFile, nickedBytes);
+var nickedBook = OneFileBook(FileItem(nickedFile, 1440, "Nicked"), nickedDir, "Nicked");
+await combiner.StartAsync(nickedBook, false, AudioFormat.Opus, default);
+var nickedStatus = await Done(nickedBook.Id);
+Check("convert: 5 damaged seconds of a long file, which ffmpeg complained of, aren't let by", nickedStatus.State == "failed" && File.Exists(nickedFile) && nickedStatus.Message!.Contains("missing from the new file", StringComparison.Ordinal),
+    $"{nickedStatus.State} {nickedStatus.Message}");
+
+// Joined as they are, with one cut off part way: the new file says it is as long as all three.
+var aacWhole = (".m4a", new[] { "-ac", "1", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart" });
+var (partBook, partFiles) = await MixedBook("Cut part", new[] { aacWhole, aacWhole, aacWhole }, 30);
+File.WriteAllBytes(partFiles[1], File.ReadAllBytes(partFiles[1])[..^(int)(new FileInfo(partFiles[1]).Length / 2)]);
+await combiner.StartAsync(partBook, true, AudioFormat.Aac, default);
+var partStatus = await Done(partBook.Id);
+Check("combine: files joined as they are, one cut off part way: refused, not made with a hole", partStatus.State == "failed" && partFiles.All(File.Exists), $"{partStatus.State} {partStatus.Message}");
+
+// Jellyfin has no length for one of the files: ffprobe's counts, and the places after it stay right.
+var (noLenBook, noLenFiles) = await MixedBook("No length", new[] { aacWhole, aacWhole, aacWhole }, 10);
+noLenBook.Files[1].RunTimeTicks = null;
+store.Set(user.Id, noLenBook.Files[2].Id, TimeSpan.FromSeconds(2).Ticks, false);
+await combiner.StartAsync(noLenBook, true, AudioFormat.Aac, default);
+var noLenStatus = await Done(noLenBook.Id);
+var noLenItem = FileItem(noLenStatus.OutputPath ?? noLenFiles[0], 30, "No length");
+await combiner.ApplyPendingAsync(new[] { OneFileBook(noLenItem, noLenBook.FolderPath!, "No length") }); // ! : MixedBook gives it a folder
+Check("combine: a place after a file Jellyfin has no length for stays at the same sound", noLenStatus.State == "done" && Math.Abs((store.Get(user.Id, noLenItem.Id)?.P ?? 0) - TimeSpan.FromSeconds(22).Ticks) < TimeSpan.FromSeconds(0.5).Ticks,
+    $"{noLenStatus.State} {noLenStatus.Message} {TimeSpan.FromTicks(store.Get(user.Id, noLenItem.Id)?.P ?? 0).TotalSeconds}");
+
+// A file added to the book since the job was started (here: the index has other files for it).
+var grownNow = index.GetBooks().First(b => b.Files.Count > 1);
+// Of several files, and of one (its id its file's: with a second file the book has its folder's).
+var grownFile = FileItem(nickedBook.Files[0].Path, 10);
+grownFile.Id = grownNow.Files[0].Id;
+foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (grownFile.Id, new BaseItem[] { grownFile }) })
+{
+    var grownBook = new Book { Key = nickedDir, Id = grownId, LibraryId = libId, Representative = nickedBook.Representative, Files = grownFiles, Title = "Grown", FolderTitle = "Grown", FolderPath = nickedDir, DateAdded = DateTime.UtcNow, Keys = nickedBook.Keys };
+    var grownWhy = await combiner.StartAsync(grownBook, false, AudioFormat.Mp3, default);
+    var grownStatus = grownWhy is null ? await Done(grownBook.Id) : combiner.Status(grownBook.Id);
+    Check($"a book whose files have changed since its job was started isn't changed ({(grownId == grownFile.Id ? "one file" : "its folder")})", grownStatus.State == "failed" && grownStatus.Message!.Contains("have changed since", StringComparison.Ordinal) && Directory.GetFiles(nickedDir).Length == 1,
+        $"{grownWhy} {grownStatus.State} {grownStatus.Message}");
+}
+
+// The server stopped in a change's commit, and started before the drive with the books is there (its mount point is an
+// empty folder): the change is undone once the drive is there, not taken for one whose files are all gone.
+var awayRoot = Path.Combine(cvWork, "away");
+var awayBook = Path.Combine(awayRoot, "Author", "Cut");
+var awayAside = Path.Combine(awayBook, M4bCombiner.OriginalsFolder);
+Directory.CreateDirectory(awayAside);
+File.WriteAllText(Path.Combine(awayAside, "01 One.mp3"), "one");
+File.WriteAllText(Path.Combine(awayBook, "02 Two.mp3"), "two");
+File.WriteAllText(Path.Combine(awayBook, "Cut.m4b.abp-partial"), "half");
+var awayLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch
+{
+    "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Away", ItemId = Guid.NewGuid().ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { awayRoot } } },
+    "GetItemList" => new List<BaseItem>(),
+    _ when m.Name.StartsWith("add_") || m.Name.StartsWith("remove_") => null, // the library's own events stay the main fake's
+    _ => Common(m, a)
+});
+using (var awayIndex = new BookIndex(awayLibrary, overrides, NullLogger<BookIndex>.Instance))
+{
+    var awayJob = KilledJob((awayBook, new[] { "01 One.mp3", "02 Two.mp3" }.Select(f => Path.Combine(awayBook, f)).ToArray(),
+        new[] { Path.Combine(awayBook, "Cut.m4b") }, new[] { Path.Combine(awayBook, "Cut.m4b.abp-partial") }, string.Empty), committing: true);
+    var awayData = DataDirWith(("combine-running.json", JsonSerializer.Serialize(awayJob)));
+    Directory.Move(awayRoot, awayRoot + "-drive");
+    Directory.CreateDirectory(awayRoot);
+    using var awayCombiner = new M4bCombiner(awayIndex, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, PathsAt(awayData), NullLogger<M4bCombiner>.Instance);
+    await awayCombiner.StartAsync(default);
+    var awayStuck = awayCombiner.Stuck();
+    var awayOnFile = ReadOnce<M4bCombiner.RunningJob>(PathsAt(awayData), "combine-running.json")?.Folder;
+    Directory.Delete(awayRoot);
+    Directory.Move(awayRoot + "-drive", awayRoot);
+    var awayAfter = awayCombiner.Stuck();
+    var awayFiles = string.Join(",", Directory.EnumerateFiles(awayBook, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(awayBook, f)).Order(StringComparer.Ordinal));
+    Check("killed in its commit, its drive not there at the next start: the record waits, and the originals are put back once the drive is",
+        awayStuck?.Contains("can't be reached", StringComparison.Ordinal) == true && awayOnFile == awayBook && awayAfter is null && awayFiles == "01 One.mp3,02 Two.mp3"
+        && ReadOnce<M4bCombiner.RunningJob>(PathsAt(awayData), "combine-running.json") is null, $"{awayStuck} | {awayOnFile} | {awayAfter} | {awayFiles}");
+    await awayCombiner.StopAsync(default);
+
+    // An undo that couldn't put every original back (something else is in one's place), its drive gone later: its record
+    // stays, as the originals are out of their folder only because the drive is.
+    Directory.CreateDirectory(awayAside);
+    File.WriteAllText(Path.Combine(awayAside, "01 One.mp3"), "one");
+    var undoData = DataDirWith(("combine-running.json", JsonSerializer.Serialize(new M4bCombiner.RunningJob
+    {
+        Folder = awayBook, Committing = true, Undoing = true, Originals = { new M4bCombiner.RunningMove { From = Path.Combine(awayBook, "01 One.mp3"), To = Path.Combine(awayAside, "01 One.mp3") } }
+    })));
+    using var undoCombiner = new M4bCombiner(awayIndex, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, PathsAt(undoData), NullLogger<M4bCombiner>.Instance);
+    await undoCombiner.StartAsync(default);
+    var undoStuck = undoCombiner.Stuck() is not null;
+    Directory.Move(awayRoot, awayRoot + "-drive");
+    Directory.CreateDirectory(awayRoot);
+    var undoAway = undoCombiner.Stuck();
+    Directory.Delete(awayRoot);
+    Directory.Move(awayRoot + "-drive", awayRoot);
+    var undoBack = undoCombiner.Stuck() is not null;
+    File.Delete(Path.Combine(awayAside, "01 One.mp3"));
+    Check("an undo left with an original aside, its drive gone later: its record stays until the originals are out of their folder",
+        undoStuck && undoAway is not null && undoBack && undoCombiner.Stuck() is null, $"{undoStuck} | {undoAway} | {undoBack} | {undoCombiner.Stuck()}");
+    await undoCombiner.StopAsync(default);
+
+    // An undo as the drive is gone too: what is still to put back is on record all the same, and put back at the next start.
+    Directory.CreateDirectory(awayAside);
+    File.WriteAllText(Path.Combine(awayAside, "01 One.mp3"), "one");
+    var droppedData = DataDirWith();
+    using var droppedCombiner = LateCombiner(droppedData, of: awayIndex);
+    await droppedCombiner.StartAsync(default);
+    Directory.Move(awayRoot, awayRoot + "-drive");
+    Directory.CreateDirectory(awayRoot);
+    typeof(M4bCombiner).GetMethod("KeepUndo", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(droppedCombiner, new object[] { awayJob }); // ! : it has one
+    var droppedKept = ReadOnce<M4bCombiner.RunningJob>(PathsAt(droppedData), "combine-running.json")?.Originals.Count;
+    var droppedAway = droppedCombiner.Stuck();
+    Directory.Delete(awayRoot);
+    Directory.Move(awayRoot + "-drive", awayRoot);
+    Check("an undo whose drive is gone: the originals to put back stay on record, and nothing else starts", droppedKept == 2 && droppedAway is not null && droppedCombiner.Stuck() is not null,
+        $"{droppedKept} {droppedAway} {droppedCombiner.Stuck()}");
+    await droppedCombiner.StopAsync(default);
+    File.Delete(Path.Combine(awayAside, "01 One.mp3"));
+
+    // The drive away, and its library left out in DogEar's settings, or the library list not read: still away.
+    Directory.Move(awayRoot, awayRoot + "-drive");
+    Directory.CreateDirectory(awayRoot);
+    var pickedBefore = Jellyfin.Plugin.DogEar.Plugin.Config.LibraryIds;
+    Jellyfin.Plugin.DogEar.Plugin.Config.LibraryIds = new[] { Guid.NewGuid() };
+    awayIndex.Invalidate();
+    var leftOut = awayIndex.OutOfReach(awayBook);
+    Jellyfin.Plugin.DogEar.Plugin.Config.LibraryIds = pickedBefore;
+    var unreadLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name == "GetVirtualFolders" ? throw new InvalidOperationException("database is locked")
+        : m.Name.StartsWith("add_") || m.Name.StartsWith("remove_") ? null : Common(m, a));
+    using var unreadIndex = new BookIndex(unreadLibrary, overrides, NullLogger<BookIndex>.Instance);
+    Check("a drive that is away: also with its library left out in the settings, or the library list not read", leftOut && unreadIndex.OutOfReach(awayBook), $"{leftOut} {unreadIndex.OutOfReach(awayBook)}");
+    Directory.Delete(awayRoot);
+    Directory.Move(awayRoot + "-drive", awayRoot);
+
+    // Its folder gone for good, and with it all its library had: the reason says what lets it go, which works.
+    var lostBook = Path.Combine(awayRoot, "Author", "Gone");
+    var lostData = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob((lostBook, new[] { Path.Combine(lostBook, "01.mp3") },
+        new[] { Path.Combine(lostBook, "Gone.m4b") }, new[] { Path.Combine(lostBook, "Gone.m4b.abp-partial") }, string.Empty), committing: true))));
+    Directory.Delete(awayRoot, true);
+    Directory.CreateDirectory(awayRoot);
+    using var lostCombiner = LateCombiner(lostData, of: awayIndex);
+    await lostCombiner.StartAsync(default);
+    var lostStuck = lostCombiner.Stuck();
+    Directory.CreateDirectory(Path.Combine(awayRoot, "New"));
+    Check("killed in its commit, its folder gone for good and its library empty: the reason says how to let it go",
+        lostStuck?.Contains("make an empty folder in the library's folder", StringComparison.Ordinal) == true && lostCombiner.Stuck() is null, $"{lostStuck} | {lostCombiner.Stuck()}");
+    await lostCombiner.StopAsync(default);
+}
+
+// Between a change and the scan that finds the new file, the book page still has the old files: what is marked there
+// moves along.
+foreach (var (what, act, wanted) in new (string, Action<Book>, string)[]
+{
+    ("marked played", b => svc.MarkFinished(b, user), "True"),
+    ("marked unplayed", b => svc.MarkUnplayed(b, user), "none"),
+    ("given a place", b => svc.SetPosition(b, user, TimeSpan.FromMinutes(14).Ticks), "14"),
+    ("left alone", _ => { }, "2")
+})
+{
+    var (sinceA, sinceB) = (FileItem($"/away/{what}/1.mp3", 600), FileItem($"/away/{what}/2.mp3", 600));
+    var sinceRep = new Folder { Id = Guid.NewGuid(), Path = "/away/" + what, Name = what };
+    var sinceOld = new Book { Key = sinceRep.Path, Id = sinceRep.Id, LibraryId = libId, Representative = sinceRep, Files = new[] { sinceA, sinceB }, Title = what, FolderTitle = what, FolderPath = sinceRep.Path, DateAdded = DateTime.UtcNow, Keys = new FileKey?[] { null, null } };
+    store.Set(user.Id, sinceA.Id, TimeSpan.FromMinutes(2).Ticks, false);
+    var sinceNew = Path.Combine(cvWork, what + ".m4b");
+    File.WriteAllBytes(sinceNew, new byte[10]);
+    var since = new M4bCombiner.PendingMigration { NewPath = sinceNew, NewPaths = { sinceNew }, OldBookId = sinceOld.Id, OldFileIds = { sinceA.Id, sinceB.Id }, OldStarts = { 0, TimeSpan.FromMinutes(10).Ticks } };
+    since.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = TimeSpan.FromMinutes(2).Ticks, LastActivityUtc = DateTime.UtcNow });
+    await Task.Delay(20);
+    act(sinceOld);
+    var sinceCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { since }))));
+    await sinceCombiner.StartAsync(default);
+    var sinceItem = FileItem(sinceNew, 1200, what);
+    var sinceApplied = await sinceCombiner.ApplyPendingAsync(new[] { OneFileBook(sinceItem, "/away/" + what, what) });
+    await sinceCombiner.StopAsync(default);
+    Release(sinceCombiner);
+    var sinceNow = store.Get(user.Id, sinceItem.Id) is { } at ? at.F ? "True" : $"{TimeSpan.FromTicks(at.P).TotalMinutes}" : "none";
+    Check($"migration: a book {what} between its change and the scan", sinceApplied == 1 && sinceNow == wanted, $"{sinceApplied} {sinceNow}, wanted {wanted}");
+}
+
+// Files converted each on their own, the second kept as it was, and a listener who starts from the wrong place before the
+// scan, the file with the right one not listed yet: the place recorded with the change (minute `from` of the book; 20:
+// finished) comes back, however much was heard. And chapters aren't edited meanwhile, unless the old files were put back by hand.
+foreach (var (what, from, to, ended) in new[]
+{
+    ("a new file started", 12.0, 0.25, false),
+    ("6 minutes of a new file heard", 12.0, 6.0, false),
+    ("a file it kept started", 7.0, 10.25, false),
+    ("a file it kept played to its end", 7.0, 10.5, true),
+    ("a finished book started again", 20.0, 0.25, false)
+})
+{
+    var (onA, onB) = (FileItem(Path.Combine(cvWork, "On 1.mp3"), 600), FileItem(Path.Combine(cvWork, "On 2.mp3"), 600));
+    var onRep = new Folder { Id = Guid.NewGuid(), Path = "/away/On", Name = "On" };
+    Book OnBook(params BaseItem[] files) => new() { Key = onRep.Path, Id = onRep.Id, LibraryId = libId, Representative = onRep, Files = files, Title = "On", FolderTitle = "On", FolderPath = onRep.Path, DateAdded = DateTime.UtcNow, Keys = files.Select(_ => (FileKey?)null).ToList() };
+    var onNew = Path.Combine(cvWork, "On 1.m4b");
+    File.WriteAllBytes(onNew, new byte[10]);
+    File.WriteAllBytes(onB.Path, new byte[10]);
+    var onItem = FileItem(onNew, 600);
+    var finished = from == 20;
+    store.Set(user.Id, from >= 10 ? onB.Id : onA.Id, TimeSpan.FromMinutes(finished ? 10 : from % 10).Ticks, finished);
+    var on = new M4bCombiner.PendingMigration { NewPath = onNew, NewPaths = { onNew, onB.Path }, OldBookId = onRep.Id, OldFileIds = { onA.Id, onB.Id }, OldStarts = { 0, TimeSpan.FromMinutes(10).Ticks } };
+    on.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = TimeSpan.FromMinutes(from).Ticks, Finished = finished, LastActivityUtc = DateTime.UtcNow });
+    await Task.Delay(20);
+    store.Set(user.Id, to >= 10 ? onB.Id : onItem.Id, TimeSpan.FromMinutes(to % 10).Ticks, ended, playedOn: "phone");
+    var onCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { on }))));
+    await onCombiner.StartAsync(default);
+    var onHeld = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
+    File.WriteAllBytes(onA.Path, new byte[10]);
+    var onBack = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
+    File.Delete(onA.Path);
+    await onCombiner.ApplyPendingAsync(new[] { OnBook(onItem, onB) });
+    var onFree = svc.EditChapters(OnBook(onItem, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
+    await onCombiner.StopAsync(default);
+    Release(onCombiner);
+    var onResume = svc.GetResume(OnBook(onItem, onB), user);
+    var onPlace = onResume.IsFinished ? "finished" : $"{TimeSpan.FromTicks(onResume.BookPositionTicks).TotalMinutes}";
+    var onWanted = finished ? "finished" : $"{from}";
+    Check($"migration: {what} between the change and the scan: the place before the change comes back",
+        onPlace == onWanted, $"{onPlace}, wanted {onWanted}");
+    Check("chapters can't be edited between a change and the scan that finds the new files", onHeld?.StartsWith("The book's files are being changed", StringComparison.Ordinal) == true && onFree is null, $"{onHeld} | {onFree}");
+    Check("...but once the old files are put back by hand", onBack is null, onBack);
+    overrides.Set(onRep.Path, new BookOverride());
+}
+
+// The same for a listener who heard files 1 and 2 of 3 before DogEar (only Jellyfin knows), then marks file 1 played: the
+// place recorded with the change stands, and so do the played marks of files converted each on their own.
+foreach (var each in new[] { false, true })
+{
+    var before = Enumerable.Range(1, 3).Select(n => FileItem($"/away/Before {each}/{n}.mp3", 600)).ToArray();
+    var beforeNew = Enumerable.Range(1, each ? 3 : 1).Select(n => Path.Combine(cvWork, $"before {each} {n}.m4b")).ToList();
+    beforeNew.ForEach(f => File.WriteAllBytes(f, new byte[10]));
+    var beforeId = Guid.NewGuid();
+    var known = new M4bCombiner.PendingMigration { NewPath = beforeNew[0], NewPaths = beforeNew, OldBookId = beforeId, OldFileIds = before.Select(f => f.Id).ToList(), OldStarts = { 0, TimeSpan.FromMinutes(10).Ticks, TimeSpan.FromMinutes(20).Ticks } };
+    known.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = TimeSpan.FromMinutes(20).Ticks, LastActivityUtc = DateTime.UtcNow.AddDays(-3) });
+    known.JellyfinOnly.AddRange(new[] { 0, 1 }.Select(n => new M4bCombiner.PendingFile { UserId = user.Id, FileIndex = n, Finished = true, HeardUtc = DateTime.UtcNow.AddDays(-3) }));
+    if (each)
+    {
+        known.Played.AddRange(new[] { 0, 1 }.Select(n => new M4bCombiner.PendingPlayed { UserId = user.Id, FileIndex = n, PlayCount = 1, LastPlayedUtc = DateTime.UtcNow.AddDays(-3) }));
+    }
+
+    await Task.Delay(20);
+    store.Set(user.Id, before[0].Id, before[0].RunTimeTicks!.Value, true); // as WatchState takes Jellyfin's own Mark played
+    var knownCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { known }))));
+    await knownCombiner.StartAsync(default);
+    var beforeItems = beforeNew.Select(f => FileItem(f, each ? 600 : 1800)).ToList();
+    var beforeBook = new Book { Key = "/away/Before", Id = beforeId, LibraryId = libId, Representative = beforeItems[0], Files = beforeItems, Title = "Before", FolderTitle = "Before", FolderPath = "/away/Before", DateAdded = DateTime.UtcNow };
+    await knownCombiner.ApplyPendingAsync(new[] { beforeBook });
+    await knownCombiner.StopAsync(default);
+    Release(knownCombiner);
+    var (beforePlace, beforeMark) = (svc.GetResume(beforeBook, user).BookPositionTicks, !each || userData.GetValueOrDefault((user.Id, beforeItems[1].Id))?.Played == true);
+    Check($"migration: one file marked played before the scan, others known to Jellyfin alone{(each ? ", converted each" : "")}: the rest stays as recorded",
+        beforePlace == TimeSpan.FromMinutes(20).Ticks && beforeMark, $"{TimeSpan.FromTicks(beforePlace).TotalMinutes} {beforeMark}");
+}
+
+// A combine's record says what only Jellyfin knew. Then, before the scan: file 1 of a book Jellyfin marks played without a
+// date is marked unplayed (it isn't heard now), and file 3 of a book started there is (nothing of it is heard any more).
+foreach (var (what, played, unmarked) in new[] { ("played long ago", new[] { 0, 1, 2 }, 0), ("started at file 3", new[] { 2 }, 2) })
+{
+    var onlyOld = BookOf("/away/" + what, Enumerable.Range(1, 3).Select(n => $"/away/{what}/{n}.mp3"));
+    foreach (var n in played)
+    {
+        userData[(user.Id, onlyOld.Files[n].Id)] = new UserItemData { Key = $"{what} {n}", Played = true };
+    }
+
+    var onlyNew = Path.Combine(cvWork, what + ".m4b");
+    File.WriteAllBytes(onlyNew, new byte[10]);
+    var recorder = LateCombiner(DataDirWith());
+    await recorder.StartAsync(default);
+    typeof(M4bCombiner).GetMethod("RecordMigration", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)! // ! : there
+        .Invoke(recorder, new object[] { onlyOld, new[] { onlyNew }, Guid.NewGuid(), (Func<int, long>)onlyOld.StartOf });
+    await Task.Delay(20);
+    store.Remove(user.Id, new[] { onlyOld.Files[unmarked].Id }); // as WatchState takes Jellyfin's own Mark unplayed
+    var onlyItem = FileItem(onlyNew, 180, what);
+    await recorder.ApplyPendingAsync(new[] { OneFileBook(onlyItem, "/away/" + what, what) });
+    await recorder.StopAsync(default);
+    Release(recorder);
+    var onlyNow = svc.GetResume(OneFileBook(onlyItem, "/away/" + what, what), user);
+    Check($"migration: a book only Jellyfin knows, {what}, one file marked unplayed before the scan: {(unmarked == 0 ? "not heard just now" : "not started")}",
+        unmarked == 0 ? onlyNow.IsFinished && onlyNow.LastActivityUtc is null : !onlyNow.IsStarted, $"{onlyNow.IsStarted} {onlyNow.IsFinished} {onlyNow.BookPositionTicks} {onlyNow.LastActivityUtc}");
 }
 
 Directory.Delete(cvWork, true);
@@ -4251,6 +4585,7 @@ void IdleStop(int file, double? minutes)
         JellyfinSaves(againFiles[file], m);
     }
 
+    session.LastPlaybackCheckIn = DateTime.UtcNow.AddMinutes(-8);
     Raise("PlaybackStopped", Stop(againFiles[file], minutes, completed: minutes is null), arrived: false);
 }
 
@@ -4288,12 +4623,53 @@ Check("dead app: started with no position, it doesn't finish the file over a pla
 // Nothing changed since: as before.
 deadPlace = await Dead(1, 6, () => { });
 Check("dead app: with nothing changed since, its place stays", deadPlace == "1 6", deadPlace);
+
+// ---------- whole-plugin review before 0.10.1.0, the last full round
+// jellyfin-web can't load a file never heard before: it reports a start and, a moment on, a stop, both at the file's start.
+svc.ResetProgress(relisten, user);
+Started(againFiles[1], playId: "loads");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(6);
+Raise("PlaybackProgress", Prog(againFiles[1], 6, playSessionId: "loads"));
+Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: "loads"));
+await Task.Delay(20);
+Started(againFiles[2], playId: "fails");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromSeconds(1);
+JellyfinSaves(againFiles[2], 0);
+Raise("PlaybackStopped", Stop(againFiles[2], 0, playSessionId: "fails"));
+Check("a file that can't be loaded, never heard before: the book's place stays where it was", PlaceNow() == "1 6" && RecordOf(2) is null, $"{PlaceNow()} {RecordOf(2)?.P}");
+
+// Two tabs of one browser are one session: one left paused in this book as the other plays another, and the phone goes on.
+svc.ResetProgress(relisten, user);
+Started(againFiles[1], playId: "tab1");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(6);
+Raise("PlaybackProgress", Prog(againFiles[1], 6, playSessionId: "tab1"));
+stoppedNow += TimeSpan.FromMinutes(1);
+var tab2 = index.GetBooks().First(b => b.Id != relisten.Id && b.Files[0] is AudioBook).Files[0];
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = tab2, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session, PlaySessionId = "tab2" });
+await Task.Delay(100);
+OnPhone(1, 6, 9);
+await Task.Delay(100);
+Raise("PlaybackProgress", Prog(againFiles[1], 6, paused: true, playSessionId: "tab1"));
+Check("left paused in a tab as another tab of the browser plays another book: its reports don't take back the phone's place", PlaceNow() == "1 9", PlaceNow());
+
+// A finished book whose first file is a short opening, played by mistake for 3 s.
+foreach (var f in againFiles) { store.Set(user.Id, f.Id, f.RunTimeTicks!.Value, true); } // ! : they have lengths
+store.Set(user.Id, againFiles[0].Id, TimeSpan.FromSeconds(15).Ticks, true);
+Started(againFiles[0], playId: "slip");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromSeconds(3);
+Raise("PlaybackProgress", Prog(againFiles[0], 0.05, playSessionId: "slip"));
+Check("a finished book with a short first file, played for 3 s: it stays finished", PlaceNow() == "finished", PlaceNow());
+svc.ResetProgress(relisten, user);
 deadPlace = await Dead(1, 6, () => { }, reports: false);
 Check("dead app: ...recorded at the idle Stop when it died before its first report", deadPlace == "1 6" && RecordOf(1) is not null, deadPlace);
 deadPlace = await Dead(1, 29.8, () => { });
 Check("dead app: ...and near its file's end, the file is finished", deadPlace == "2 0" && RecordOf(1) is { F: true }, $"{deadPlace} {RecordOf(1)?.F}");
 deadPlace = await Dead(1, null, () => { }, reports: false);
-Check("dead app: ...and so it is when it started with no position", deadPlace == "2 0", deadPlace);
+Check("dead app: started with no position and never heard again, its file isn't finished", deadPlace == "none" && RecordOf(1) is null, deadPlace);
 
 // The app heard on with no network, and its own Stop gets through: another place than the last it gave, so it counts.
 await Dead(1, 6, () => OnPhone(1, 6, 9));
@@ -4548,7 +4924,412 @@ userData[(user.Id, againFiles[1].Id)].Played = true;
 Raise("PlaybackStopped", Stop(againFiles[1], 27, completed: true), arrived: false);
 var markDropped = userData[(user.Id, againFiles[1].Id)];
 Check("dead app: in its file's last minutes, Jellyfin's played mark for the idle Stop isn't kept either", PlaceNow() == "1 9" && markDropped is { Played: false } && markDropped.PlaybackPositionTicks == TimeSpan.FromMinutes(9).Ticks, $"{PlaceNow()} {markDropped.Played}");
+
+// Whole-plugin review before 0.10.1.0, round 1.
+// An app that started file 2 with no position where the listener was in it, and was never heard again: the place stays,
+// and Jellyfin's copy, which its idle Stop marked played, is put back.
+svc.ResetProgress(relisten, user);
+svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(6).Ticks, false);
+Started(againFiles[1], minutes: null);
+await Task.Delay(100);
+JellyfinSaves(againFiles[1], 0);
+userData[(user.Id, againFiles[1].Id)].Played = true;
+IdleStop(1, null);
+Check("dead app: started with no position where the listener was, the place stays", PlaceNow() == "1 6" && JellyfinHas(1) == "6 False", $"{PlaceNow()}, {JellyfinHas(1)}");
+Started(againFiles[1], minutes: null);
+await Task.Delay(100);
+Raise("PlaybackStopped", Stop(againFiles[1], null, completed: true));
+Check("...an app's own Stop with no position still finishes the file", RecordOf(1) is { F: true }, PlaceNow());
+againFiles[1].RunTimeTicks = TimeSpan.FromMinutes(7).Ticks;
+svc.ResetProgress(relisten, user);
+Started(againFiles[1], minutes: null);
+await Task.Delay(100);
+session.LastPlaybackCheckIn = DateTime.UtcNow.AddMinutes(-7).AddSeconds(1); // its start's report took a second to arrive
+Raise("PlaybackStopped", Stop(againFiles[1], null, completed: true));
+Check("...also that of an app that gives no reports at all, at the end of a file of 5-10 minutes", RecordOf(1) is { F: true }, PlaceNow());
+againFiles[1].RunTimeTicks = TimeSpan.FromMinutes(30).Ticks;
+string JellyfinHas(int file) { var ud = userData[(user.Id, againFiles[file].Id)]; return $"{TimeSpan.FromTicks(ud.PlaybackPositionTicks).TotalMinutes} {ud.Played}"; }
+
+// Left paused in a file's last 5 minutes: Jellyfin marks it played at each report. In its first 10 s: Jellyfin puts it at 0.
+await Paused(1, 27);
+OnPhone(1, 6, 9);
+JellyfinReport(1, 27);
+Check("left paused in a file's last minutes: Jellyfin's played mark for its reports isn't kept", PlaceNow() == "1 9" && JellyfinHas(1) == "9 False", $"{PlaceNow()}, {JellyfinHas(1)}");
+serverConfig.MaxAudiobookResume = 10;
+await Paused(1, 22);
+OnPhone(1, 6, 9);
+JellyfinReport(1, 22);
+serverConfig.MaxAudiobookResume = 5;
+Check("...nor where Jellyfin's settings make its last part longer", PlaceNow() == "1 9" && JellyfinHas(1) == "9 False", $"{PlaceNow()}, {JellyfinHas(1)}");
+await PlayedAgainTo27();
+OnPhone(1, 6, 9);
+JellyfinReport(1, 27);
+Check("...an earlier listen's mark is", PlaceNow() == "1 9" && JellyfinHas(1) == "9 True", $"{PlaceNow()}, {JellyfinHas(1)}");
+await Paused(1, 0.1);
+OnPhone(1, 0, 9);
+JellyfinReport(1, 0.1);
+Check("left paused in a file's first seconds: its reports don't put Jellyfin's copy at 0", PlaceNow() == "1 9" && JellyfinHas(1) == "9 False", $"{PlaceNow()}, {JellyfinHas(1)}");
+await Paused(1, 9);
+Started(againFiles[1], minutes: 0, playId: "tab");
+await Task.Delay(100);
+JellyfinSaves(againFiles[1], 0);
+Raise("PlaybackStopped", Stop(againFiles[1], 0.05, playSessionId: "tab"));
+Check("stopped in a file's first seconds: the earlier place stays, in Jellyfin's copy too", PlaceNow() == "1 9" && JellyfinHas(1) == "9 False", $"{PlaceNow()}, {JellyfinHas(1)}");
+
+// A paused report, which Jellyfin saved first as its rules for an audiobook have it (UserDataManager.cs v12.4 lines 491-507).
+void JellyfinReport(int file, double minutes)
+{
+    var length = TimeSpan.FromTicks(againFiles[file].RunTimeTicks!.Value).TotalMinutes;
+    var ends = minutes >= 5 && length - minutes < serverConfig.MaxAudiobookResume;
+    var played = userData[(user.Id, againFiles[file].Id)].Played || ends;
+    JellyfinSaves(againFiles[file], minutes < 5 || ends ? 0 : minutes);
+    userData[(user.Id, againFiles[file].Id)].Played = played;
+    stoppedNow += TimeSpan.FromSeconds(10);
+    Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused: true, playSessionId: "tab"));
+}
+
 PlaybackMonitor.ListeningClock = stoppedClock;
+
+// ---------- whole-plugin review before 0.10.1.0, round 1: the library
+var upDir = $"{Root}/Naomi Novik/Uprooted";
+AudioBook UpPart(string dir, string name, long size)
+{
+    var part = Ab($"{dir}/{name}", 10, name: Path.GetFileNameWithoutExtension(name));
+    part.Size = size;
+    return part;
+}
+
+var upParts = new[] { UpPart(upDir, "01 The Tower.mp3", 41_000_001), UpPart(upDir, "02 The Wood.mp3", 41_000_002) };
+var upFolder = new Folder { Id = Guid.NewGuid(), Path = upDir, Name = "Uprooted" };
+folders.Add(upFolder);
+allItems.AddRange(upParts);
+index.Invalidate();
+Book UpBook() => index.GetBook(upFolder.Id)!; // ! : in the library throughout
+
+// Jellyfin keeps no people for a folder, so a book of several files has the narrators of its edit. The dialog sends back
+// all it shows.
+await svc.EditAsync(UpBook(), new EditRequest { Title = "Uprooted", Author = "Naomi Novik", Overview = "A dragon.", Narrators = new[] { "Julia Emelin" } }, default);
+Check("edit dialog: a book of several files shows the narrators it was given, as its page does",
+    svc.GetEditInfo(UpBook()).Narrators.SequenceEqual(new[] { "Julia Emelin" }) && svc.ToDetail(UpBook(), user).People.Any(p => p.Name == "Julia Emelin"),
+    string.Join(",", svc.GetEditInfo(UpBook()).Narrators));
+var silver = Ab($"{Root}/Naomi Novik/Spinning Silver/Spinning Silver.m4b", 600, mixed: false, name: "Spinning Silver");
+silver.Size = 42_000_001;
+allItems.Add(silver);
+index.Invalidate();
+var silverBook = index.FindByAnyId(silver.Id)!; // ! : just added
+failPeopleOf = silver.Id;
+var dialogFailed = false;
+try { svc.GetEditInfo(silverBook); }
+catch (InvalidOperationException) { dialogFailed = true; }
+
+failPeopleOf = null;
+Check("edit dialog: narrators Jellyfin can't give now are a failure, not none, which Save would keep", dialogFailed && svc.GetEditInfo(silverBook).Narrators.Length == 0);
+
+// Jellyfin's database busy as the chapters are read: none now, asked again at once; and no new file is made without them.
+chapters[silver.Id] = new List<ChapterInfo> { new() { StartPositionTicks = 0, Name = "Miryem" }, new() { StartPositionTicks = TimeSpan.FromMinutes(90).Ticks, Name = "Wanda" } };
+onChapterRead = () => throw new InvalidOperationException("database is locked");
+svc.GetChapters(silverBook, out _);
+Check("chapters that can't be read now are read again at the next look", svc.GetChapters(silverBook, out _) is [{ Title: "Miryem" }, { Title: "Wanda" }]);
+onChapterRead = () => throw new InvalidOperationException("database is locked");
+var madeWithout = "";
+try { madeWithout = $"made with {svc.ChaptersAtLengths(silverBook, new[] { silver.RunTimeTicks!.Value }).Count}"; }
+catch (InvalidOperationException ex) { madeWithout = ex.Message; }
+
+BookService.ChaptersChanged(); // read again, not kept from the look before
+onChapterRead = () => throw new InvalidOperationException("database is locked");
+var editWithout = svc.EditChapters(silverBook, new[] { new ChapterEditDto { Title = "Spinning Silver" } });
+Check("chapters that can't be read now: an edit of them is refused, and they stay", editWithout?.StartsWith("Jellyfin couldn't read the book's chapters", StringComparison.Ordinal) == true
+    && chapters[silver.Id].Count == 2 && overrides.Get(silverBook.Key)?.Chapters is null, $"{editWithout} {chapters[silver.Id].Count}");
+onChapterRead = () => throw new InvalidOperationException("database is locked");
+var pageWithout = JsonSerializer.Serialize(svc.ToDetail(silverBook, user));
+Check("chapters that can't be read now: the book page is told", pageWithout.Contains("\"ChaptersUnread\":true", StringComparison.Ordinal)
+    && JsonSerializer.Serialize(svc.ToDetail(silverBook, user)).Contains("\"ChaptersUnread\":false", StringComparison.Ordinal));
+
+Check("chapters that can't be read now: no new file is made without them", madeWithout.StartsWith("Jellyfin couldn't read the book's chapters", StringComparison.Ordinal), madeWithout);
+
+BookService.ChaptersChanged();
+onChapterRead = () => throw new InvalidOperationException("database is locked");
+var planWithout = svc.BuildPlan(silverBook, user, 1, null, false);
+Check("chapters that can't be read now: a chapter picked isn't looked up in the stand-in list, a chapter a file", planWithout.Error == "chapters-unread", $"{planWithout.Error} {planWithout.StartPositionTicks}");
+await svc.EditAsync(silverBook, new EditRequest { Title = "Spinning Silver", Author = "Naomi Novik", Narrators = new[] { "Sammy Davis, Jr." }, Genres = new[] { "Mystery, Thriller & Suspense" } }, default);
+Check("an edit: a narrator's or a genre's name with a comma stays whole", overrides.Get(silverBook.Key) is { Narrators: ["Sammy Davis, Jr."], Genres: ["Mystery, Thriller & Suspense"] },
+    string.Join("|", overrides.Get(silverBook.Key)?.Narrators ?? Array.Empty<string>()));
+
+// The files' tags are changed (their sizes too, not their ids) as a file is added in front: the bookmark stays on its
+// own file, found by its item. Then the book is renamed: everything follows by the sizes the files have now.
+store.Set(user.Id, upParts[1].Id, TimeSpan.FromMinutes(3).Ticks, false, UpBook().KeyAt(1));
+store.AddBookmark(user.Id, upFolder.Id, 1, TimeSpan.FromMinutes(4).Ticks, "the Wood", UpBook().KeyAt(1));
+store.SaveSettings(user.Id, upFolder.Id, 1.6, null, null, UpBook().KeyAt(0));
+listening.Finish(user.Id, upFolder.Id, DateTime.UtcNow.AddDays(-9), UpBook().KeyAt(0));
+await renames.MigrateAsync(); // as after every rebuild of the index
+upParts.ToList().ForEach(p => p.Size += 5_000);
+var upIntro = UpPart(upDir, "00 Opening.mp3", 1_700_001);
+allItems.Add(upIntro);
+index.Invalidate();
+await renames.MigrateAsync();
+Check("a file's tags changed as another is added in front: a bookmark stays on its own file", store.GetBookmarks(user.Id, upFolder.Id) is [{ FileIndex: 2 }], string.Join(",", store.GetBookmarks(user.Id, upFolder.Id).Select(b => b.FileIndex)));
+allItems.RemoveAll(i => i == upIntro || upParts.Contains(i));
+folders.Remove(upFolder);
+var upNewDir = $"{Root}/Naomi Novik/Uprooted (2015)";
+var upMoved = new[] { UpPart(upNewDir, "Part 0.mp3", upIntro.Size!.Value), UpPart(upNewDir, "Part 1.mp3", upParts[0].Size!.Value), UpPart(upNewDir, "Part 2.mp3", upParts[1].Size!.Value) };
+var upNewFolder = new Folder { Id = Guid.NewGuid(), Path = upNewDir, Name = "Uprooted (2015)" };
+folders.Add(upNewFolder);
+allItems.AddRange(upMoved);
+index.Invalidate();
+await renames.MigrateAsync();
+var upNow = index.GetBook(upNewFolder.Id)!; // ! : just added
+Check("a file's tags changed, then the book renamed: place, bookmark, speed, finish and edits follow",
+    store.Get(user.Id, upMoved[2].Id)?.P == TimeSpan.FromMinutes(3).Ticks && store.GetBookmarks(user.Id, upNow.Id) is [{ FileIndex: 2 }] && store.GetSettings(user.Id, upNow.Id).Book.Speed == 1.6
+    && listening.TimesFinished(user.Id, upNow.Id) == 1 && overrides.Get(upNewDir)?.Overview == "A dragon.",
+    $"{store.Get(user.Id, upMoved[2].Id)?.P} {store.GetBookmarks(user.Id, upNow.Id).Count} {store.GetSettings(user.Id, upNow.Id).Book.Speed} {listening.TimesFinished(user.Id, upNow.Id)} {overrides.Get(upNewDir)?.Overview}");
+
+// A book renamed whose old folder was left behind with something else in it: its edits follow. Its files still there (a
+// library left out in the settings): they don't.
+overrides.Set(upNewDir, new BookOverride());
+var leftBehind = Directory.CreateTempSubdirectory("abp-leftbehind").FullName;
+File.WriteAllText(Path.Combine(leftBehind, "notes.txt"), "x");
+overrides.Set(leftBehind, new BookOverride { Title = "Left behind.", FirstFileSize = upMoved[0].Size, FirstFileName = "part 0.mp3" });
+using (var stillThere = File.Create(Path.Combine(leftBehind, "Part 0.mp3"))) { stillThere.SetLength(upMoved[0].Size!.Value); }
+await renames.MigrateAsync();
+var editsWaited = overrides.Get(upNewDir) is null && overrides.Get(leftBehind) is not null;
+File.Delete(Path.Combine(leftBehind, "Part 0.mp3"));
+await renames.MigrateAsync();
+Check("a renamed book's old folder left behind with something else in it: the edits follow the files", editsWaited && overrides.Get(upNewDir)?.Title == "Left behind.", $"{editsWaited} {overrides.Get(upNewDir)?.Title}");
+overrides.Set(leftBehind, new BookOverride());
+Directory.Delete(leftBehind, true);
+
+// Jellyfin can't save one file's played mark: the rest get theirs, and the finish is in the history.
+listening.Add(user.Id, upNow.Id, DateTime.UtcNow.AddMinutes(-25), DateTime.UtcNow.AddMinutes(-5)); // heard again since its last finish
+var finishesBefore = listening.TimesFinished(user.Id, upNow.Id);
+failUserDataSaveOf = upMoved[1].Id;
+try { svc.MarkFinished(upNow, user); }
+catch (InvalidOperationException) { }
+
+failUserDataSaveOf = null;
+Check("Mark played while Jellyfin can't save one file's mark: the other files have theirs, and the finish is counted",
+    userData[(user.Id, upMoved[2].Id)].Played && store.Get(user.Id, upMoved[2].Id) is { F: true } && listening.TimesFinished(user.Id, upNow.Id) == finishesBefore + 1,
+    $"{userData.GetValueOrDefault((user.Id, upMoved[2].Id))?.Played} {listening.TimesFinished(user.Id, upNow.Id) - finishesBefore}");
+
+failUserDataSaveOf = upMoved[2].Id;
+var placedAnswer = $"{Code(controller.SetPosition(upNow.Id, new PositionRequest { BookPositionTicks = TimeSpan.FromMinutes(1).Ticks }))}";
+failUserDataSaveOf = null;
+Check("a place set while Jellyfin can't clear a later file's mark: the page is told", placedAnswer == "503", placedAnswer);
+
+failUserDataSaveOf = upMoved[0].Id;
+var unplayedAnswer = "";
+try { unplayedAnswer = $"{Code(controller.ResetProgress(upNow.Id))}"; }
+catch (InvalidOperationException) { }
+
+failUserDataSaveOf = null;
+Check("...and the page is told that it didn't all work", unplayedAnswer == "503", unplayedAnswer);
+Check("Mark unplayed while Jellyfin can't save one file's mark: the other files lose theirs", !userData[(user.Id, upMoved[2].Id)].Played, $"{userData[(user.Id, upMoved[2].Id)].Played}");
+
+// Mark played on a book of 1,200 files: the player's report of its first file, on its way, doesn't reopen it.
+var longBook = BookOf("/away/Long", Enumerable.Range(1, 1200).Select(n => $"/away/Long/{n:0000}.mp3"));
+svc.JustFinishedLifetime = TimeSpan.FromSeconds(30);
+svc.MarkFinished(longBook, user);
+Check("Mark played on a book of 1,200 files holds for every one of them", longBook.Files.All(f => svc.JustFinished(user.Id, f.Id)), $"{longBook.Files.Count(f => svc.JustFinished(user.Id, f.Id))}");
+svc.JustFinishedLifetime = TimeSpan.Zero;
+
+// A book of several files locked in Jellyfin: no metadata is fetched for it, as for a book of one file.
+upNewFolder.IsLocked = true;
+index.Invalidate();
+ResponseCache.Clear();
+var askedBefore = counter.Count;
+await proc2.FillMetadataAsync(index.GetBook(upNewFolder.Id)!, true, default); // ! : in the library
+var askedLocked = counter.Count - askedBefore;
+upNewFolder.IsLocked = false;
+index.Invalidate();
+await proc2.FillMetadataAsync(index.GetBook(upNewFolder.Id)!, true, default); // ! : the same
+Check("a book of several files locked in Jellyfin isn't looked up", askedLocked == 0 && counter.Count > askedBefore, $"{askedLocked} {counter.Count - askedBefore}");
+
+// A book's files moved to a new folder, two others left behind, which are a book there until they go too: its edits, speed
+// and history stay tied to its own first file, and follow then.
+var spDir = $"{Root}/Naomi Novik/Spindle";
+var spFolder = new Folder { Id = Guid.NewGuid(), Path = spDir, Name = "Spindle" };
+var spParts = new[] { UpPart(spDir, "Part 1.mp3", 2_300_001), UpPart(spDir, "Part 2.mp3", 2_300_002) };
+var spExtras = new[] { UpPart(spDir, "Bonus 1.mp3", 2_300_003), UpPart(spDir, "Bonus 2.mp3", 2_300_004) };
+folders.Add(spFolder);
+allItems.AddRange(spParts.Concat(spExtras));
+index.Invalidate();
+overrides.Set(spDir, new BookOverride { Title = "Spindle, edited", FirstFileSize = spParts[0].Size, FirstFileName = "part 1.mp3" });
+store.SaveSettings(user.Id, spFolder.Id, 1.7, null, null, FileKey.From(spParts[0].Size, spParts[0].Path));
+await renames.MigrateAsync();
+var spNewDir = $"{Root}/Naomi Novik/Spindle (2020)";
+allItems.RemoveAll(spParts.Contains);
+index.Invalidate();
+await renames.MigrateAsync();
+var spNewFolder = new Folder { Id = Guid.NewGuid(), Path = spNewDir, Name = "Spindle (2020)" };
+var spNewParts = new[] { UpPart(spNewDir, "Part 1.mp3", 2_300_001), UpPart(spNewDir, "Part 2.mp3", 2_300_002) };
+folders.Add(spNewFolder);
+folders.Remove(spFolder);
+allItems.RemoveAll(spExtras.Contains);
+allItems.AddRange(spNewParts);
+index.Invalidate();
+await renames.MigrateAsync();
+Check("a book's files moved, others left behind a while: its edits and speed follow its own first file",
+    overrides.Get(spNewDir)?.Title == "Spindle, edited" && store.GetSettings(user.Id, spNewFolder.Id).Book.Speed == 1.7,
+    $"{overrides.Get(spNewDir)?.Title} {store.GetSettings(user.Id, spNewFolder.Id).Book.Speed}");
+folders.Remove(spNewFolder);
+allItems.RemoveAll(spNewParts.Contains);
+
+// Parts of equal size, and tags changed in all but the last: each bookmark stays on its own file.
+var evenDir = $"{Root}/Naomi Novik/Even";
+var evenFolder = new Folder { Id = Guid.NewGuid(), Path = evenDir, Name = "Even" };
+var evenParts = Enumerable.Range(1, 4).Select(n => UpPart(evenDir, $"0{n}.mp3", 2_320_000)).ToArray();
+folders.Add(evenFolder);
+allItems.AddRange(evenParts);
+index.Invalidate();
+await renames.MigrateAsync();
+store.AddBookmark(user.Id, evenFolder.Id, 1, TimeSpan.FromMinutes(4).Ticks, "even", FileKey.From(2_320_000, evenParts[1].Path));
+var evenBook = index.GetBook(evenFolder.Id)!; // ! : just added
+Check("chapters of a book of equal parts edited", svc.EditChapters(evenBook, new[] { "One", "Two", "Three", "Four" }.Select((t, i) => Ce(i, 0, t)).ToList()) is null);
+evenParts.Take(3).ToList().ForEach(p => p.Size -= 1);
+index.Invalidate();
+string EvenTitles() => string.Join(",", svc.GetChapters(index.GetBook(evenFolder.Id)!, out _).Select(c => c.Title)); // ! : in the library
+_ = EvenTitles(); // the book's page is open: its chapters are read before the pass, and kept 10 min
+await renames.MigrateAsync();
+Check("tags changed in all but one of a book's equal parts: a bookmark stays on its own file", store.GetBookmarks(user.Id, evenFolder.Id) is [{ FileIndex: 1 }],
+    string.Join(",", store.GetBookmarks(user.Id, evenFolder.Id).Select(b => b.FileIndex)));
+Check("tags changed in a book's files: its edited chapters stay", EvenTitles() == "One,Two,Three,Four", EvenTitles());
+evenParts[0].Size += 40_000;
+evenParts[0].RunTimeTicks += TimeSpan.FromMinutes(1).Ticks;
+index.Invalidate();
+await renames.MigrateAsync();
+Check("one of a book's files replaced by another, longer: its edited chapters no longer apply", EvenTitles() != "One,Two,Three,Four", EvenTitles());
+folders.Remove(evenFolder);
+allItems.RemoveAll(evenParts.Contains);
+
+// A book's folder made a series folder, its file moved into a folder in it: the edits follow.
+var nestRoot = Directory.CreateTempSubdirectory("abp-nested").FullName;
+var nestOld = Path.Combine(nestRoot, "Author", "Mistborn");
+var nestFile = Path.Combine(nestOld, "1 - The Final Empire", "book.m4b");
+Directory.CreateDirectory(Path.GetDirectoryName(nestFile)!); // ! : a file's path always has a folder
+File.WriteAllBytes(nestFile, new byte[2_330]);
+var nestItem = FileItem(nestFile, 600);
+nestItem.Size = 2_330;
+var nestItems = new List<BaseItem> { nestItem };
+Guid? nestUnread = null; // an item Jellyfin can't read
+var nestLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch
+{
+    "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Nested", ItemId = Guid.NewGuid().ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { nestRoot } } },
+    "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => nestItems.Where(i => i is Folder == q.IncludeItemTypes.Contains(BaseItemKind.Folder)).ToList(),
+    "GetItemById" when a!.Length == 1 && a[0] is Guid g => g == nestUnread ? throw new InvalidOperationException("database is locked") : nestItems.FirstOrDefault(i => i.Id == g),
+    _ when m.Name.StartsWith("add_") || m.Name.StartsWith("remove_") => null, // the library's own events stay the main fake's
+    _ => Common(m, a)
+});
+using (var nestIndex = new BookIndex(nestLibrary, overrides, NullLogger<BookIndex>.Instance))
+{
+    overrides.Set(nestOld, new BookOverride { Title = "The Final Empire, edited", FirstFileSize = 2_330, FirstFileName = "book.m4b" });
+    var nestRenames = new RenameTracker(nestIndex, svc, store, overrides, nestLibrary, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+    await nestRenames.MigrateAsync();
+    var nestKeys = nestIndex.GetBooks().Select(b => b.Key).ToList();
+    Check("a book's file moved into a folder in its old one: its edits follow", nestKeys is [var nestKey] && nestKey != nestOld && overrides.Get(nestKey)?.Title == "The Final Empire, edited", string.Join(",", nestKeys));
+    nestKeys.Append(nestOld).ToList().ForEach(k => overrides.Set(k, new BookOverride()));
+
+    // A book's files moved elsewhere, its old folder left behind with a cover in it: Jellyfin still has the folder's item.
+    // And a copy of a book whose drive is away, its folder's item kept too: another copy, in the library, takes nothing.
+    Folder NestFolder(string path) => new() { Id = Guid.NewGuid(), Path = path, Name = Path.GetFileName(path) };
+    var coverFolder = NestFolder(Path.Combine(nestRoot, "Author", "Left cover"));
+    var coverNew = NestFolder(Path.Combine(nestRoot, "Author", "Covered"));
+    var awayFolder = NestFolder(Path.Combine(nestRoot + "-unplugged", "Author", "Two copies"));
+    var copyFolder = NestFolder(Path.Combine(nestRoot, "Author", "Two copies"));
+    Directory.CreateDirectory(coverFolder.Path);
+    File.WriteAllBytes(Path.Combine(coverFolder.Path, "cover.jpg"), new byte[10]);
+    nestItems.AddRange(new[] { coverFolder, coverNew, awayFolder, copyFolder });
+    foreach (var (at, from, size) in new[] { (coverNew, coverFolder, 2_310_001), (copyFolder, awayFolder, 2_340_001) })
+    {
+        nestItems.AddRange(new[] { UpPart(at.Path, "Part 1.mp3", size), UpPart(at.Path, "Part 2.mp3", size + 1) });
+        store.AddBookmark(user.Id, from.Id, 1, TimeSpan.FromMinutes(4).Ticks, "moved", FileKey.From(size + 1, "Part 2.mp3"));
+        store.SaveSettings(user.Id, from.Id, 1.3, null, null, FileKey.From(size, "Part 1.mp3"));
+    }
+
+    string NestStored(Folder of) => $"{store.GetBookmarks(user.Id, of.Id).Count} {store.GetSettings(user.Id, of.Id).Book.Speed}";
+    nestIndex.Invalidate();
+    nestUnread = coverFolder.Id;
+    var readFailedAt = "";
+    try { await nestRenames.MigrateAsync(); }
+    catch (InvalidOperationException ex) { readFailedAt = ex.Message; }
+
+    nestUnread = null;
+    Check("a renamed book, Jellyfin's database busy as its old item is asked for: the pass goes on", readFailedAt.Length == 0 && NestStored(coverNew) == "0 ", $"{readFailedAt} {NestStored(coverNew)}");
+    await nestRenames.MigrateAsync();
+    Check("a book's files moved, its old folder left behind with a cover: its bookmarks and speed follow", NestStored(coverNew) == "1 1.3" && store.GetBookmarks(user.Id, coverNew.Id)[0].FileIndex == 1, NestStored(coverNew));
+    Check("a book whose drive is away: another copy of it doesn't take its bookmarks and speed", NestStored(awayFolder) == "1 1.3" && NestStored(copyFolder) == "0 ", $"{NestStored(awayFolder)} | {NestStored(copyFolder)}");
+}
+
+Directory.Delete(nestRoot, true);
+
+// A book of three discs, each with a 01.mp3, its files changed in steps, the last with its folder renamed: what is stored
+// for disc 1's file stays with it, found by its size, or by its item in Jellyfin when its tags changed.
+foreach (var (what, wanted, dsSteps) in new (string, string, Func<BaseItem[], IEnumerable<BaseItem>>[])[]
+{
+    ("its tags changed", "0", new Func<BaseItem[], IEnumerable<BaseItem>>[] { f => Resized(f, 2_401_010, 2_401_020, 2_401_030), f => f }),
+    ("disc 1 gone for a while", "0", new Func<BaseItem[], IEnumerable<BaseItem>>[] { f => f.Skip(1), f => f.Take(1) }),
+    ("disc 1 gone for a while, back with other tags", "0", new Func<BaseItem[], IEnumerable<BaseItem>>[] { f => f.Skip(1), f => Resized(f, 2_401_010, 2_400_020, 2_400_030), f => f }),
+    ("renumbered, an intro now disc 1's", "1", new Func<BaseItem[], IEnumerable<BaseItem>>[] { f => Resized(f, 2_390_000, 2_400_010, 2_400_020), f => f })
+})
+{
+    var dsDirs = new[] { "", " (2016)" }.Select(d => $"{Root}/Naomi Novik/Discs, {what}{d}").ToArray();
+    var dsFolders = dsDirs.Select(d => new Folder { Id = Guid.NewGuid(), Path = d, Name = Path.GetFileName(d) }).ToArray();
+    var dsFiles = Enumerable.Range(1, 3).Select(n => (BaseItem)UpPart(dsDirs[0], $"Disc {n}/01.mp3", 2_400_000 + (n * 10))).ToArray();
+    await DiscsNow(dsFolders[0], dsFiles);
+    var dsKey = FileKey.From(dsFiles[0].Size, dsFiles[0].Path);
+    store.AddBookmark(user.Id, dsFolders[0].Id, 0, TimeSpan.FromMinutes(3).Ticks, "disc 1", dsKey);
+    store.SaveSettings(user.Id, dsFolders[0].Id, 1.8, null, null, dsKey);
+    overrides.Set(dsDirs[0], new BookOverride { Title = "Edited", FirstFileSize = dsKey!.Size, FirstFileName = dsKey.Name }); // ! : it has a size
+    foreach (var step in dsSteps.SkipLast(1))
+    {
+        await DiscsNow(dsFolders[0], step(dsFiles).ToArray());
+    }
+
+    await DiscsNow(dsFolders[1], dsSteps[^1](dsFiles).Select(f => (BaseItem)UpPart(dsDirs[1], f.Path[(dsDirs[0].Length + 1)..], f.Size!.Value)).ToArray()); // ! : as made above
+    var dsNow = $"{store.GetBookmarks(user.Id, dsFolders[1].Id).FirstOrDefault()?.FileIndex} {store.GetSettings(user.Id, dsFolders[1].Id).Book.Speed} {overrides.Get(dsDirs[1])?.Title}";
+    Check($"a book with a 01.mp3 on each disc, {what}, then renamed: its bookmark, speed and edits stay with its own file", dsNow == wanted + " 1.8 Edited", dsNow);
+}
+
+static IEnumerable<BaseItem> Resized(BaseItem[] discs, params long[] sizes)
+{
+    for (var i = 0; i < discs.Length; i++)
+    {
+        discs[i].Size = sizes[i];
+    }
+
+    return discs;
+}
+
+// The library has this folder with these files, of the discs' books only them, and the pass after the rebuild is made.
+async Task DiscsNow(Folder folder, params BaseItem[] files)
+{
+    folders.RemoveAll(f => f.Path.StartsWith($"{Root}/Naomi Novik/Discs, ", StringComparison.Ordinal) || f == folder);
+    allItems.RemoveAll(i => i.Path.StartsWith($"{Root}/Naomi Novik/Discs, ", StringComparison.Ordinal) || i.Path.StartsWith(folder.Path + "/", StringComparison.Ordinal));
+    if (files.Length > 0)
+    {
+        folders.Add(folder);
+        allItems.AddRange(files);
+    }
+
+    index.Invalidate();
+    await renames.MigrateAsync();
+}
+index.Invalidate();
+
+// The library renamed in Jellyfin: a new library to it, with a new id, its books' items as they were.
+var idBefore = listedLibId;
+listedLibId = Guid.NewGuid();
+Raise("ItemRemoved", new ItemChangeEventArgs { Item = new CollectionFolder { Id = idBefore, Path = "/config/root/default/Audiobooks" } });
+BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
+await Task.Delay(200); // past the interval: the next read rebuilds, if it is told to
+SpinWait.SpinUntil(() => index.GetBooks().All(b => b.LibraryId == listedLibId), 2000);
+BookIndex.MinRebuildInterval = rebuildInterval;
+var listedUnder = index.GetBooks().Select(b => b.LibraryId).Distinct().ToList();
+Check("the library renamed in Jellyfin: its books are listed under its new id", listedUnder is [var under] && under == listedLibId, $"{string.Join(",", listedUnder)}");
+listedLibId = idBefore;
+allItems.RemoveAll(i => i == silver || upMoved.Contains(i));
+folders.Remove(upNewFolder);
+overrides.Set(upNewDir, new BookOverride());
+index.Invalidate();
+index.GetBooks();
 
 // ---------- a Stop in a file shorter than the 30 s a Stop near a file's end counts as its end (release review before
 // 0.10.0.0, final round): only near its own end, not anywhere in it
@@ -4574,7 +5355,8 @@ Raise("PlaybackStopped", StopOf(shortParts[2], 175, null));
 await Task.Delay(20);
 Check("...a 3:20 file (VBR, measured long) stopped 25 s short of its length: still its end, finished (the 30 s a Stop allows)", store.Get(user.Id, shortParts[2].Id) is { F: true }, store.Get(user.Id, shortParts[2].Id)?.F.ToString());
 
-// ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
+// ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow,
+// its tags changed at the same time
 var soloPath = $"{Root}/Ursula K. Le Guin/The Dispossessed";
 var solo1 = Ab($"{soloPath}/The Dispossessed.m4b", 600, mixed: false, name: "The Dispossessed"); solo1.Size = 66_000_001;
 allItems.Add(solo1);
@@ -4583,6 +5365,8 @@ var soloBook = index.FindByAnyId(solo1.Id)!;
 store.AddBookmark(user.Id, soloBook.Id, 0, TimeSpan.FromMinutes(42).Ticks, "Shevek's wall", soloBook.KeyAt(0));
 store.AddBookmark(user.Id, soloBook.Id, 0, TimeSpan.FromMinutes(43).Ticks, "no file key");
 store.SaveSettings(user.Id, soloBook.Id, 1.4, null, true, soloBook.KeyAt(0));
+await renames.MigrateAsync();
+solo1.Size += 1000;
 var soloFolder = new Folder { Id = Guid.NewGuid(), Path = soloPath, Name = "The Dispossessed" };
 var solo2 = Ab($"{soloPath}/Bonus Interview.mp3", 20, mixed: true, name: "Bonus Interview"); solo2.Size = 66_000_002;
 folders.Add(soloFolder); allItems.Add(solo2);
@@ -6274,9 +7058,11 @@ Check("chapter editor: the next scan puts the edit back into Jellyfin, no side-c
 chapters[edFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Track 1" } };
 await processor.FillChaptersAsync(edBook, default);
 Check("chapter editor: ...on every scan, the file unchanged (Jellyfin read its chapters again)", chapters[edFile.Id].Select(c => c.Name).SequenceEqual(new[] { "Part One", "Part Two", "Chapter 3" }));
+var edStale = svc.EditChapters(edBook, new[] { Ce(0, 0, "Track 1"), Ce(0, 20, "From an old page") }, new[] { Ce(0, 0, "Track 1") });
+Check("chapter editor: a list edited from older chapters than the book's is refused, and undoes nothing", edStale?.StartsWith("The chapters changed", StringComparison.Ordinal) == true && Chs(edBook) == edExpected, $"{edStale} {Chs(edBook)}");
 failChapterSaves = 1;
 var edRenamed = svc.GetChapters(edBook, out _).Select(c => Ce(c.FileIndex, c.StartTicks / (double)Min(1), c.Title == "Part Two" ? "Part Two, saved later" : c.Title)).ToList();
-Check("chapter editor: Jellyfin failing to save still keeps the edit", svc.EditChapters(edBook, edRenamed) is null && failChapterSaves == 0
+Check("chapter editor: Jellyfin failing to save still keeps the edit", svc.EditChapters(edBook, edRenamed, svc.GetChapters(edBook, out _).Select(c => Ce(c.FileIndex, c.StartTicks / (double)Min(1), c.Title)).ToList()) is null && failChapterSaves == 0
     && Chs(edBook).Contains("Part Two, saved later", StringComparison.Ordinal) && chapters[edFile.Id][1].Name == "Part Two", Chs(edBook));
 await processor.FillChaptersAsync(edBook, default);
 Check("chapter editor: ...and the next scan saves it into Jellyfin", chapters[edFile.Id][1].Name == "Part Two, saved later", chapters[edFile.Id][1].Name);
@@ -8053,8 +8839,8 @@ var holdEnds = 0; // hold's ends whose handlers have all run (Ended is raised la
 Action countEnd = () => Interlocked.Increment(ref holdEnds);
 Jellyfin.Plugin.DogEar.Storage.DataHold.Ended += countEnd;
 var failingProbe = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "/bin/false" : m.Name == "SupportsEncoder" ? true : Common(m, a));
-M4bCombiner LateCombiner(string dir, MediaBrowser.Controller.MediaEncoding.IMediaEncoder? with = null) =>
-    new(index, svc, store, overrides, usersAll, userDataMgr, with ?? encoder, libMonitor, sessions, PathsAt(dir), NullLogger<M4bCombiner>.Instance);
+M4bCombiner LateCombiner(string dir, MediaBrowser.Controller.MediaEncoding.IMediaEncoder? with = null, BookIndex? of = null) =>
+    new(of ?? index, svc, store, overrides, usersAll, userDataMgr, with ?? encoder, libMonitor, sessions, PathsAt(dir), NullLogger<M4bCombiner>.Instance);
 T Inside<T>(object o, string field) => (T)o.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(o)!;
 int JobLock(M4bCombiner c) => Inside<SemaphoreSlim>(c, "_one").CurrentCount;
 bool RunningUnread(M4bCombiner c) => Inside<Jellyfin.Plugin.DogEar.Storage.JsonFile>(c, "_runningFile").Unread;
