@@ -9939,6 +9939,22 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: ...a converted song picked over a film: the same', ended(after) && after.startedItems() === 'film0', after.left());
     });
     test('next-stop', async check => {
+        // Next, Previous or a queue entry while a first song is fetched, before the Stop or after it: with no queue yet
+        // (set as the song starts, playbackmanager.js v12.4 2369-2374) Jellyfin does nothing with it, and the Stop holds.
+        const presses = [pm => pm.nextTrack(), pm => pm.previousTrack(), pm => pm.setCurrentPlaylistItem('none')];
+        const runs = await Promise.all(presses.flatMap(press => [true, false].map(async before => {
+            const t = await firstStop('f=next-stop');
+            await t.pick();
+            if (before) { press(t.pm); }
+            await t.pm.stop();
+            if (!before) { press(t.pm); }
+            await t.fetched();
+            return t;
+        })));
+        check('next-stop: Next, Previous or a queue entry pressed while a first song is fetched, before or after the Stop: not started, counted once',
+            runs.every(t => !t.startedItems() && !t.plays() && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length), runs.map(t => t.detail()).join(' | '));
+    });
+    test('next-stop', async check => {
         // Something picked after the Stop is the user's: it plays. And a first play that fails without a word (its
         // PlaybackInfo refused) ends its move: a Stop after it holds nothing.
         const [picked, failed] = await Promise.all([firstStop('f=next-stop'), firstStop('f=next-stop')]);

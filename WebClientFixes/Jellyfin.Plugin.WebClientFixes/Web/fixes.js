@@ -6924,10 +6924,13 @@
     // Next, Previous, a queue entry or a pick while one of those players holds an item: a move, until its playbackstop.
     // first: a pick (playbackManager.play) with no player current is one too, until that play answers.
     function beginMove(pm, first) {
+        var player = currentPlayer(pm);
+        if (!first && !player && move && move.first) {
+            return; // Next, say, while a first item loads: no queue yet (playbackmanager.js v12.4 2369), so Jellyfin does nothing, and that item is still the one coming
+        }
         if (move) {
             endMove(move, true); // a pick after a Stop is the user's: that Stop no longer waits
         }
-        var player = currentPlayer(pm);
         // Not once a theme has played (a Stop naming none may be jellyfin-web's own), nor in a SyncPlay group (above).
         first = !!first && !player && !themes && !pm.syncPlayEnabled;
         if (first || (queuedPlayer(player) && holdsSource(player))) {
