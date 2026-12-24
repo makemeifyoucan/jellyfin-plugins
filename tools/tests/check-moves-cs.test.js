@@ -6,11 +6,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { onlyScratchGit } = require('../scratch-git');
 const { checks } = require('../checks');
 
 const TOOLS = path.join(__dirname, '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'check-moves-cs-test-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
+onlyScratchGit(scratch);
 
 if (spawnSync('python3', ['--version']).status !== 0) {
     console.log('check-moves-cs: 0 passed, 0 failed (skipped: needs python3)');
@@ -129,12 +131,9 @@ for (const f of ['check-moves.sh', 'check-moves-cs.py', 'check-moves.js']) {
     fs.chmodSync(path.join(repo, 'tools', f), 0o755);
 }
 fs.writeFileSync(path.join(src, 'Jellyfin.Plugin.P.csproj'), '<Project Sdk="Microsoft.NET.Sdk" />\n');
-// git, and the tool, find only the scratch repository (a hook's GIT_DIR or GIT_INDEX_FILE names another), and a
-// commit needs no signing.
-const env = { ...process.env, GIT_CEILING_DIRECTORIES: scratch };
-for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete env[k];
+// A commit needs no signing.
 const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false',
-    ...args], { cwd: repo, env, encoding: 'utf8' });
+    ...args], { cwd: repo, encoding: 'utf8' });
 // A one-line verbatim regex with doubled quotes, as in SCI's HealthRules.cs.
 const REGEX = '""""[^""]*""|\\d+';
 const rules = (regex, multi) => [
@@ -161,7 +160,7 @@ function commit(files) {
     return git('rev-parse', 'HEAD').stdout.trim();
 }
 const movesSh = (base, head) => spawnSync(path.join(repo, 'tools', 'check-moves.sh'), ['--plugin', 'P', base, head],
-    { cwd: repo, env, encoding: 'utf8' });
+    { cwd: repo, encoding: 'utf8' });
 
 run(async () => {
     git('init', '-q');
