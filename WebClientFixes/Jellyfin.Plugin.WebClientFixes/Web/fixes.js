@@ -7037,10 +7037,10 @@
     // The user's own Stop naming no player there (a remote's, another device's) can't be told from it, and is answered
     // the same: the item picked plays. When jellyfin-web's comes doesn't tell them apart: at once for a page with no
     // item, after two requests for an item's page, even once something is picked there, and not at all for a page with
-    // the same theme (themeMediaPlayer.js v12.4 lines 80-133). Only the first is answered, since jellyfin-web makes one
-    // (lines 54-60), so that a load that stalls can still be stopped: after it, a stop is taken as any (the user's
-    // second, or jellyfin-web's own after the user's). It ends a video's load as without the fix, its place lost. One
-    // naming the player (the now-playing bar's) is held as any.
+    // the same theme (themeMediaPlayer.js v12.4 lines 80-133). So while a film or a channel loads there, every Stop is
+    // answered, one naming the player (the now-playing bar's) too: none may reach the load, where the film's place would
+    // be lost (the maintainer's decision). The next Stop, once it plays, stops it; a load that stalls ends as something
+    // else is picked. In a song's gap or move, one naming the player is held as any.
     // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open (none
     // once a video or a channel loads: nextPlay).
     function themeStopAnswered(h, current) {
@@ -7491,14 +7491,10 @@
                 var run = function () {
                     return stop.apply(self, args);
                 };
-                var themesOwn = themeOwed && !player && (!h || (g ? themeItems[g.item] !== true : h.notTheme === true));
-                var current = (h || themesOwn) && currentPlayer(pm);
-                if (themesOwn) { // not the user's: jellyfin-web's own, of its theme
-                    if (!repairing('next-stop') || !themeStopAnswered(h, current)) {
-                        return run();
-                    }
-                    themeOwed = false; // it makes one
-                    return Promise.resolve();
+                var current = (h || themeOwed) && currentPlayer(pm);
+                // One that may be jellyfin-web's own, of its theme; with no gap or move, any of the current player.
+                if (themeOwed && (h ? !player && (g ? themeItems[g.item] !== true : h.notTheme === true) : !player || player === current)) {
+                    return repairing('next-stop') && themeStopAnswered(h, current) ? Promise.resolve() : run();
                 }
                 if (!h || !usersStop(player, current, h)) {
                     return run();

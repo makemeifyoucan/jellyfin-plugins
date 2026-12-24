@@ -10383,10 +10383,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // The same stop once the item picked loads in the video player, which played the theme video: passed on, it ends
         // that load, whose play answers all the same (seen live on 12.4 with no plugin: the film never played, was
         // reported playing at 0:00, and lost its saved place). A film and a channel (its stream opened on the server).
-        // off, watched: without the fix. again: a second one while the film loads. The user's own Stop naming no player
-        // can't be told from jellyfin-web's, which makes one: the first is answered, any other passed on.
-        const [film, live, off, watched, again] = await Promise.all(['f=&c=next-stop', 'f=&c=next-stop', 'f=', 'f=&c=&w=next-stop', 'f=&c=next-stop'].map(f => firstStop(f, { slow: true })));
-        for (const t of [film, live, off, watched, again]) {
+        // off, watched: without the fix. again, named: more Stops while the film loads, naming no player or the player (the
+        // user's: a remote's, the now-playing bar's). None reaches the load, so the film's place can't be lost.
+        const [film, live, off, watched, again, named] = await Promise.all(['f=&c=next-stop', 'f=&c=next-stop', 'f=', 'f=&c=&w=next-stop', 'f=&c=next-stop', 'f=&c=next-stop'].map(f => firstStop(f, { slow: true })));
+        for (const t of [film, live, off, watched, again, named]) {
             await t.pick(filmItem('themevideo'), THEME_PLAY); await t.fetched(); await t.arrive();
             await until(() => t.startedItems() === 'themevideo', 30000);
             await t.pick(filmItem('film1'));
@@ -10395,11 +10395,12 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await until(() => t.loading().length > 0, 30000);
             t.el = t.loading().pop();
             await t.pm.stop();
-            if (t === again) { t.between = t.el.isConnected; await t.pm.stop(); }
+            if (t === again) { await t.pm.stop(); }
+            if (t === named) { await t.pm.stop(t.video); }
             if (t.el) { t.media.metadata(t.el, 180); }
             await followed();
         }
-        await Promise.all([film, live].map(t => until(() => t.startedItems() === 'themevideo,film1', 3000)));
+        await Promise.all([film, live, again, named].map(t => until(() => t.startedItems() === 'themevideo,film1', 3000)));
         const alone = await firstStop('f=&c=next-stop', { slow: true }); // nothing picked over it: the stop is the theme's
         await alone.pick(filmItem('themevideo'), THEME_PLAY); await alone.fetched(); await alone.arrive();
         await until(() => alone.startedItems() === 'themevideo', 30000);
@@ -10410,7 +10411,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: ...a channel: the same', !!live.el && live.startedItems() === 'themevideo,film1' && live.el.isConnected && live.leftAlone(), live.detail());
         await film.pm.stop(); await followed();
         check('next-stop: ...and the next Stop, once the film plays, stops it', !film.plays() && !film.pm.getCurrentPlayer() && !appliedCount(film.w, 'next-stop'), film.detail());
-        check('next-stop: ...a second one while the film still loads: passed on, as without the fix (the load stopped, the film reported started)', again.between && !again.el.isConnected && !again.plays() && again.startedItems() === 'themevideo,film1' && !appliedCount(again.w, 'next-stop'), again.detail());
+        for (const [t, what] of [[again, 'a second one'], [named, 'one naming the player (the bar\'s)']]) {
+            check(`next-stop: ...${what} while the film still loads: the film plays all the same`, !!t.el && t.startedItems() === 'themevideo,film1' && t.el.isConnected && t.leftAlone(), t.detail());
+        }
         for (const [t, what] of [[off, 'off'], [watched, 'only watching for the bug']]) {
             check(`next-stop: ...${what}: the film reported started, its element out of the page (Jellyfin's bug)`, !!t.el && t.startedItems() === 'themevideo,film1' && !t.el.isConnected && !t.plays(), t.detail());
         }
