@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Model.Entities;
@@ -46,22 +47,37 @@ public sealed partial class BookIndex
     }
 
     /// <summary>
-    /// Orders the files of a book: natural filename order, or tag track numbers when names carry no numbers.
+    /// Orders the files of a book: natural filename order, or tag track numbers when no number tells the names apart
+    /// (none in them, or one in every name alike, as in a title: "Catch-22 - Chapter One").
     /// </summary>
     public static List<T> OrderFiles<T>(IEnumerable<T> files, Func<T, string> pathOf, Func<T, int?> disc, Func<T, int?> track)
     {
         var list = files.ToList();
-        var namesHaveDigits = list.Any(f => Path.GetFileNameWithoutExtension(pathOf(f)).Any(char.IsDigit));
+        var numbered = list.Any(f => Path.GetFileNameWithoutExtension(pathOf(f)).Any(char.IsDigit))
+            && list.Select(f => NumbersIn(pathOf(f))).Distinct(StringComparer.Ordinal).Skip(1).Any(); // disc folders' too
         var tracksUsable = list.All(f => track(f).HasValue)
             && list.Select(f => (disc(f) ?? 0, track(f))).Distinct().Count() == list.Count;
 
-        if (!namesHaveDigits && tracksUsable)
+        if (!numbered && tracksUsable)
         {
             return list.OrderBy(f => disc(f) ?? 0).ThenBy(f => track(f)).ToList();
         }
 
-        return list.OrderBy(pathOf, NaturalStringComparer.Instance).ToList();
+        return list.OrderBy(f => SortKey(pathOf(f)), NaturalStringComparer.Instance).ThenBy(pathOf, NaturalStringComparer.Instance).ToList();
     }
+
+    // The numbers in a path without its extension (an ".mp3" is no number), in order.
+    private static string NumbersIn(string path) => NotDigits().Replace(WithoutExtension(path), " ");
+
+    [GeneratedRegex(@"\D+")]
+    private static partial Regex NotDigits();
+
+    // A path to sort by: without its extension, and its folders apart by a character below any in a name, so that a name
+    // comes before the longer one it starts ("Dune.m4b" before "Dune 2.m4b", "CD/" before "CD 2/"): a space sorts before a
+    // dot and a slash.
+    private static string SortKey(string path) => WithoutExtension(path).Replace('\\', '\0').Replace('/', '\0');
+
+    private static string WithoutExtension(string path) => path[..^Path.GetExtension(path).Length];
 
     // An edited series number: none for an edit that emptied the folders' number (BookOverride.NoNumber).
     private static decimal? Edited(decimal? number) => number == BookOverride.NoNumber ? null : number;

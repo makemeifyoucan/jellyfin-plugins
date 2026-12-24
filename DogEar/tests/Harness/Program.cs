@@ -132,6 +132,23 @@ Eq("track order when no digits", "/b/Part One.mp3", ordered[0].P);
 var files2 = new (string P, int? D, int? T)[] { ("/b/02.mp3", null, 1), ("/b/01.mp3", null, 1) };
 Eq("name order when digits", "/b/01.mp3", BookIndex.OrderFiles(files2, x => x.P, x => x.D, x => x.T)[0].P);
 
+// The order of these names (dogear-bug-files-out-of-order), given in the order they are wanted in.
+void Order(string what, params (string P, int? D, int? T)[] want)
+{
+    var got = BookIndex.OrderFiles(want.OrderBy(x => x.P.Length % 3).ThenByDescending(x => x.P, StringComparer.Ordinal), x => x.P, x => x.D, x => x.T);
+    Eq(what, string.Join("|", want.Select(x => x.P)), string.Join("|", got.Select(x => x.P)));
+}
+
+Order("a first file with no number before the second", ("/b/Dune.m4b", null, null), ("/b/Dune 2.m4b", null, null), ("/b/Dune 3.m4b", null, null));
+Order("... in folders of discs", ("/b/CD/01.mp3", null, null), ("/b/CD/02.mp3", null, null), ("/b/CD 2/01.mp3", null, null));
+Order("... whatever the formats", ("/b/Dune.mp3", null, null), ("/b/Dune 2.m4b", null, null), ("/b/Dune 3.flac", null, null));
+Order("a number in the title alone: the tags' order", ("/b/Catch-22 - Chapter One.mp3", null, 1), ("/b/Catch-22 - Chapter Two.mp3", null, 2),
+    ("/b/Catch-22 - Chapter Three.mp3", null, 3), ("/b/Catch-22 - Chapter Four.mp3", null, 4));
+Order("... and no usable tags: the names' order", ("/b/Catch-22 - Four.mp3", null, 1), ("/b/Catch-22 - One.mp3", null, 1), ("/b/Catch-22 - Two.mp3", null, 1));
+Order("numbers that tell the files apart win over the tags'", ("/b/Catch-22 01.mp3", null, 2), ("/b/Catch-22 02.mp3", null, 1));
+Order("... one of them without a number too", ("/b/Dune.mp3", null, 2), ("/b/Dune 2.mp3", null, 1));
+Order("... and the same numbers in numbered discs", ("/b/Disc 1/01 End.mp3", null, 2), ("/b/Disc 2/01 Start.mp3", null, 1));
+
 var groups = BookIndex.GroupFiles(new[]
 {
     $"{R}/A/S/B1/01.mp3", $"{R}/A/S/B1/02.mp3", $"{R}/A/S/B2/book.m4b", $"{R}/A/Solo/solo.m4b", $"{R}/A/S/B1/Disc 2/03.mp3"
