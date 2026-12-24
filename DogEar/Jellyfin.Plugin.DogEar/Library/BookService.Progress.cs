@@ -178,15 +178,19 @@ public sealed partial class BookService
     /// here" on that one's last chapter puts it), so the book goes on there. With no file measured no place can be told,
     /// and nothing changes.
     /// </summary>
-    /// <returns>Whether the place was set.</returns>
-    public bool SetPosition(Book book, User user, long bookPositionTicks)
+    /// <returns>
+    /// Whether the place was set. All but: a later file's copy of Jellyfin's couldn't be cleared (its database busy), and
+    /// counts as heard (<see cref="ResetProgress"/>).
+    /// </returns>
+    public PlaceSet SetPosition(Book book, User user, long bookPositionTicks)
     {
         var total = book.DurationTicks;
         if (total <= 0)
         {
-            return false;
+            return PlaceSet.NoLength;
         }
 
+        var cleared = true;
         var wasFinished = GetResume(book, user).IsFinished;
         bookPositionTicks = Math.Clamp(bookPositionTicks, 0, total);
         if (AtSkippedCredits(book, bookPositionTicks))
@@ -218,7 +222,7 @@ public sealed partial class BookService
             {
                 _justFinished.TryTake((user.Id, f.Id));
                 _store.Remove(user.Id, new[] { f.Id });
-                ClearWatched(user, f);
+                cleared &= ClearWatched(user, f);
             }
 
             acc += rt;
@@ -233,7 +237,7 @@ public sealed partial class BookService
             _listening.UndoFinish(user.Id, book.Id, MarkUndoWindow);
         }
 
-        return true;
+        return cleared ? PlaceSet.Yes : PlaceSet.AllBut;
     }
 
     // Jellyfin's own played flag and position for a file, so its pages and other apps agree with the book.

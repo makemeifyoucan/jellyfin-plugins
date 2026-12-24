@@ -1368,6 +1368,39 @@ run(async () => {
             && t.player.paused() === false && t.rec.ended.length === 0, { pos: t.hub.position() });
         done(t, 'cut short, no retry');
     }
+    for (const how of ['a Play', 'a Play, then a Pause']) {
+        // The network drops as the book plays: no retry comes, and Play is pressed 8 s on. It counts once the retry is late,
+        // unless the listener paused again.
+        const { t, el } = await cutShortWithRetryHeld();
+        t.clock(8000);
+        t.pm.unpause();
+        if (how !== 'a Play') {
+            t.pm.pause();
+        }
+        await turns();
+        const asked = t.pm.changes.length;
+        t.clock(7000);
+        await turns();
+        const plays = how === 'a Play' ? 1 : 0;
+        check(`cut short, no retry comes, ${how} in its first 15 s: ${plays ? 'the stream is asked for again' : 'nothing more'} once they are over`, asked === 1 && t.pm.changes.length === 1 + plays
+            && el.ended === true && t.rec.ended.length === 0, { asked, changes: t.pm.changes.length });
+        done(t, 'cut short, ' + how);
+    }
+    {
+        // Resumed at 20:00 in direct play, then moved to the file's start as its stream breaks: the retry starts there, not
+        // where the stream had started.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A], startPositionTicks: 20 * MIN });
+        await turns();
+        t.media.advance(t.el(), 5);
+        t.pm.seek(0);
+        t.media.fail(t.el(), 2);
+        await turns();
+        check('a stream that fails at the file\'s very start: retried from there, not from where it had started', t.pm.errors.length === 1 && last(t.pm.changes).ticks <= TICKS / 1000,
+            t.pm.changes.map(c => c.ticks));
+        done(t, 'failed at the start');
+    }
     {
         // A short file (its opening, its credits): two minutes short is more than the whole of it, so a fifth counts.
         const A = book('a1', 1.5), B = book('b2', 20);
@@ -1406,7 +1439,7 @@ run(async () => {
         done(t, 'measured too long');
     }
     {
-        // A transcode really cut twice near a last file's end, its retry playing 8 s between: not the end.
+        // A transcode really cut twice near a last file's end, its retry playing 8 s between: not the end, retried again.
         const A = book('a1', 5);
         const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
         await t.pm.play({ items: [A] });
@@ -1419,7 +1452,9 @@ run(async () => {
         t.media.advance(el, 0.5);
         t.media.advance(el, 7.5);
         t.media.finish(el);
-        check('cut short twice, 8 s apart: the place kept, not the whole file', t.rec.ended.length === 1 && t.rec.ended[0].full === false && t.rec.ended[0].ticks === 208 * S, t.rec.ended);
+        await turns();
+        check('cut short twice, 8 s apart: no end of the file, retried from there', t.rec.ended.length === 0 && t.pm.errors.length === 2 && t.hub.position() === 208 * S
+            && t.player.paused() === false, { ended: t.rec.ended, errors: t.pm.errors, pos: t.hub.position() });
         done(t, 'cut short twice');
     }
     {
@@ -1440,6 +1475,24 @@ run(async () => {
         check('end (measured 70 s too long), the retry an empty stream: the next file plays', last(t.pm.streamInfos).item === B && t.player.paused() === false && t.hub.item() === B
             && reportsOf(t, 'stopped', 'a1').length >= 1);
         done(t, 'measured too long, an empty retry');
+    }
+    {
+        // Cut in a short file's second half, and the retry's stream breaks off before it plays: no empty stream, so not the
+        // file's end but jellyfin-web's to retry again.
+        const A = book('a1', 5), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 189.5);
+        let broke = 0;
+        t.media.playRejects = () => (broke++ ? null : 'NetworkError');
+        t.media.finish(el);
+        await turns();
+        check('cut short, the retry\'s stream broken off before it plays: no end of the file, retried again from there', broke === 2 && t.rec.ended.length === 0
+            && t.hub.item() === A && t.hub.position() === 190 * S && t.player.paused() === false, { broke, ended: t.rec.ended, pos: t.hub.position() });
+        done(t, 'cut short, a retry broken off');
     }
     {
         // Cut far from the end, and the retry fails: jellyfin-web's to retry again, no end of the file.

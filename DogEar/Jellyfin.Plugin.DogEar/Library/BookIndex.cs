@@ -218,11 +218,22 @@ public sealed partial class BookIndex : IDisposable
 
     /// <summary>
     /// Whether the library a folder is in is out of reach (a drive not mounted yet): its root isn't there, or is empty, as a
-    /// mount point is. False when no library holds the folder, or the libraries can't be read.
+    /// mount point is. False when no library holds the folder: any of Jellyfin's, one left out in the settings too. True
+    /// while the libraries can't be read, as it can't be told.
     /// </summary>
     public bool OutOfReach(string folder)
     {
-        var root = RootOf(folder);
+        string? root;
+        try
+        {
+            root = FindRoot(_libraryManager.GetVirtualFolders().SelectMany(v => v.Locations ?? Array.Empty<string>()).Select(l => l.TrimEnd(Path.DirectorySeparatorChar)).ToList(), folder);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the library list to see whether {Folder} is there", folder);
+            return true;
+        }
+
         try
         {
             return root is not null && (!Directory.Exists(root) || !Directory.EnumerateFileSystemEntries(root).Any());

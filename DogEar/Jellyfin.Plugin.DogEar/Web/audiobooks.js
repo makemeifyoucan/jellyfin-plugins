@@ -376,9 +376,10 @@
     }
 
     // The Pause a start takes along (playKeepingPause): one kept for the start on its way, or the book's own while no start is
-    // on its way (state.paused is then the old file's, and a start asked for since plays). held: see keepPause.
+    // on its way (state.paused is then the old file's, and a start asked for since plays). Not a stream that ran out or
+    // failed, which stands paused of itself (hub.brokeOff). held: see keepPause.
     function pauseKept() {
-        return state.planned.pause || (state.playing && state.paused && !planPending() && { held: !!audioEl() });
+        return state.planned.pause || (state.playing && state.paused && !planPending() && !hub.brokeOff() && { held: !!audioEl() });
     }
 
     // ------------------------------------------------------------------ book data
@@ -775,9 +776,10 @@
         if (id === state.itemId) {
             return true;
         }
-        var was = state.itemId, moved = queueMoved;
+        var was = state.itemId, moved = queueMoved, followed = !!was && playedOut === was;
         state.itemId = id;
         queueMoved = false;
+        playedOut = null;
         state.resolving = null; // another file's look-up still on its way is over: its answer goes nowhere
         if (fileIndexOf(id) < 0) {
             resolveNewFile(id, failed && failed.id === id && failed.detail, true);
@@ -790,6 +792,8 @@
         applySavedBoost();
         if (moved) {
             retargetSleep(); // as DogEar's own Next, Previous or pick does (goChapter)
+        } else if (!followed && fileIndexOf(was) >= 0) {
+            sleepJumped(); // played from Jellyfin's own page of the book
         }
         return true;
     }
@@ -1283,9 +1287,15 @@
         return { file: i, pos: t - fileStart(i) };
     }
 
-    // A place in the playing book, kept short of its end (a seek to the very end would end it).
+    // A place in the playing book, kept short of its end (a seek to the very end would end it), where that is known: a file
+    // Jellyfin hasn't measured counts for nothing in the book's length.
     function inBook(bookTicks) {
-        return Math.max(0, Math.min(bookTicks, state.detail.Book.DurationTicks - TICKS));
+        var d = state.detail;
+        return Math.max(0, d.Files.every(measured) ? Math.min(bookTicks, d.Book.DurationTicks - TICKS) : bookTicks);
+    }
+
+    function measured(f) {
+        return f.RuntimeTicks > 0;
     }
 
     // The last of a book's chapters or files (in book order) that starts by a book position.
@@ -1328,22 +1338,22 @@
     }
 
     // The details of the book shown from now on. With its chapters edited since, "End of chapter" goes on with the chapter
-    // that ends nearest the old one's end, of the one playing and those after it, unless it is due already (checkSleep). So
-    // does the timer that last paused the book (sleptAt).
+    // that ends nearest the old one's end, of the one playing and those after it, unless it is due already (checkSleep). That
+    // end is a place in its file: a file before it gone, or measured anew, moves it in the book.
     function showDetail(d) {
-        var due = sleep && detailIs(sleep.book) && chapterOver(sleep.chapter, TICKS / 2);
+        var was = state.detail, old = sleep && sleep.book === d.Book.Id && !chapterOver(sleep.chapter, TICKS / 2) && sleep.chapter;
+        var file = old && detailIs(sleep.book) && was.Files[old.FileIndex];
         state.detail = d;
-        [due ? null : sleep, sleptAt].forEach(function (timer) {
-            var list = chapters(), old = timer && timer.book === d.Book.Id && timer.chapter;
-            if (!old || !list.length || (list[old.Index] && chapterEnd(list[old.Index]) === chapterEnd(old))) {
-                return;
-            }
-            var off = function (c) {
-                return Math.abs(chapterEnd(c) - chapterEnd(old));
-            };
-            timer.chapter = list.slice(currentChapter().Index).reduce(function (best, c) {
-                return off(c) < off(best) ? c : best;
-            });
+        var list = chapters(), now = file ? fileIndexOf(normId(file.ItemId)) : -1;
+        if (!old || !list.length || (list[old.Index] && now === old.FileIndex && chapterEnd(list[old.Index]) === chapterEnd(old))) {
+            return;
+        }
+        var end = chapterEnd(old) + (now >= 0 ? d.Files[now].BookStartTicks - file.BookStartTicks : 0);
+        var off = function (c) {
+            return Math.abs(chapterEnd(c) - end);
+        };
+        sleep.chapter = list.slice(currentChapter().Index).reduce(function (best, c) {
+            return off(c) < off(best) ? c : best;
         });
     }
 
@@ -1364,9 +1374,12 @@
     // Jellyfin's own Next, Previous or pick in its queue (a headset's, the lock screen's) was passed on to jellyfin-web
     // (hookPlayer): the file that comes (look) wasn't reached by listening.
     var queueMoved = false;
+    // The file last played to its end, until another comes (look) or it plays again: that one was reached by listening.
+    var playedOut = null;
 
     function onFileEnded(info) {
         fileEnded = true;
+        playedOut = normId(info.itemId);
         queueMoved = false; // it went nowhere: what comes now follows this file's end
         var d = state.detail, i = fileIndexOf(normId(info.itemId)), f = d && d.Files[i];
         state.endedBook = null;
@@ -1384,6 +1397,9 @@
     onPlayer('playing', function () {
         state.endedBook = null; // playing again: the stop after that end has gone by, even one never heard
         fileEnded = false;
+        if (playedOut === playingId()) {
+            playedOut = null;
+        }
     });
 
     // A seek landed (hub.seeked): the element's own in direct play, a transcode's new stream from there. From the moment
@@ -2128,6 +2144,7 @@
             if (plan && plan.Error) {
                 toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.'
                     : plan.Error === 'chapters-changed' ? 'The book\'s chapters have changed. Please pick one again.'
+                    : plan.Error === 'chapters-unread' ? 'The chapters couldn\'t be read. Please try again.'
                         : 'Could not start playback: ' + plan.Error);
                 diag('play error', plan.Error);
                 sendDiagnostics('play error: ' + plan.Error);
@@ -2523,7 +2540,7 @@
         // still playing: a seek then is a new start, as one into another file is.
         var at = place(), start = fileStart(at.file);
         var f = state.detail.Files[at.file], credits = skippedCreditsStart(state.detail);
-        var inFile = !!f && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks;
+        var inFile = !!f && targetBookTicks >= start && (!measured(f) || targetBookTicks < start + f.RuntimeTicks);
         // A start of the book on its way to Jellyfin's player here, which holds another item meanwhile (a song after the
         // book's end): a seek is a new start too, not that item's.
         if (inFile && !planPlaced() && (audioEl() || !planPending() || !playingHere())) {
@@ -2683,7 +2700,7 @@
     }
 
     // While a start of DogEar's is on its way (look), the listener's last Pause or Play of the file playing meanwhile
-    // stands, from DogEar's button or Jellyfin's controls (the element's own, unless it ended), and a Pause holds on
+    // stands, from DogEar's button or Jellyfin's controls (the element's own, unless it ended or failed), and a Pause holds on
     // the streams that come meanwhile (the book's next file, the start's): each is paused as it plays. A Pause is kept
     // in its start's record (state.planned.pause), so one kept for an older start doesn't hold: a start asked for since
     // plays (pauseAsTapped), its stream read as it plays, unless it took the Pause along (playKeepingPause).
@@ -2692,7 +2709,7 @@
         if (kept && !kept.held) {
             kept.held = true;
             hub.player.pause();
-        } else if (a.paused !== state.paused && !a.ended) {
+        } else if (a.paused !== state.paused && !a.ended && !hub.brokeOff()) {
             keepPause(a.paused);
         }
     }
@@ -3023,10 +3040,7 @@
             }
         } else {
             clearSleep();
-            if (!bedtime) {
-                sleptAt = null;
-            }
-            sleep = timerFor(option);
+            sleep = timerFor(option, bedtime);
         }
         toast(option === 'off' ? 'Sleep timer off'
             : (bedtime ? 'Bedtime: p' : 'P') + (option === 'chapter' ? 'ausing at the end of this chapter' : 'ausing in ' + option + ' minutes'));
@@ -3040,14 +3054,15 @@
         tickSoon(); // its moments are woken for (its last minute, its fade, its end), and remotes watching hear of it
     }
 
-    // The chapter "End of chapter" set now ends with: the one playing, or the one after it when that one's end is upon us, or
-    // is where the timer has just paused the book (bedtime sets the timer again at Play, stepped back a little by smart
-    // rewind): it would pause again at every Play. After the last chapter there is none, and it never ends.
-    var sleptAt = null; // the timer that last paused the book, until one is picked
-
-    function sleepChapter() {
-        var c = currentChapter(), slept = sleptAt && detailIs(sleptAt.book) && chapterEnd(sleptAt.chapter) === chapterEnd(c);
-        return chapterOver(c, TICKS + (slept ? rewindSeconds(Infinity) * TICKS : 0)) ? chapters()[c.Index + 1] : c;
+    // The chapter "End of chapter" set now ends with: the first, from the one playing on, whose end isn't upon us. For
+    // bedtime's timer, set again at every Play, an end within the largest smart rewind is: the timer has often just paused
+    // the book there, and stepped back a little (by the server too, when the page was loaded again since) it would pause
+    // again at each Play. After the last chapter there is none, and it never ends.
+    function sleepChapter(bedtime) {
+        var near = TICKS * (1 + (bedtime ? rewindSeconds(Infinity) : 0));
+        return chapters().slice(currentChapter().Index).filter(function (c) {
+            return !chapterOver(c, near);
+        })[0];
     }
 
     // Whether the book is past a chapter, or within `near` of its end; for one of no known length (in a file Jellyfin
@@ -3058,13 +3073,13 @@
     }
 
     // The timer an option sets ("End of chapter": sleepChapter). Minutes set while the book is paused start paused.
-    function timerFor(option) {
+    function timerFor(option, bedtime) {
         var now = Date.now();
         if (option === 'off') {
             return null;
         }
         if (option === 'chapter') {
-            return { mode: 'chapter', book: state.detail.Book.Id, chapter: sleepChapter() };
+            return { mode: 'chapter', book: state.detail.Book.Id, chapter: sleepChapter(bedtime) };
         }
         var t = { mode: 'time', endAt: now + option * 60000 };
         return state.paused ? Object.assign(t, { left: option * 60000, pausedAt: now }) : t;
@@ -3193,9 +3208,15 @@
     }
 
     // After a jump (a seek landed, a start at another place): "End of chapter" passed by a jump (Next, a skip, Jellyfin's
-    // own slider), not by listening, ends with the chapter it landed in.
+    // own slider), not by listening, ends with the chapter it landed in. So does one set after the last chapter, at a jump
+    // back further than smart rewind's.
     function sleepJumped() {
-        if (sleep && sleep.mode === 'chapter' && chapterOver(sleep.chapter, TICKS / 2)) {
+        if (!sleep || sleep.mode !== 'chapter' || !currentChapter()) {
+            return;
+        }
+        if (!sleep.chapter) {
+            sleep.chapter = sleepChapter(true);
+        } else if (chapterOver(sleep.chapter, TICKS / 2)) {
             retargetSleep();
         }
     }
@@ -3219,6 +3240,9 @@
         // Paused past a break: over. "End of chapter" was the end of a chapter of the book it was set on.
         if ((sleep.mode === 'time' && sleep.pausedAt && Date.now() - sleep.pausedAt > SLEEP_BREAK_MS) || (sleep.mode === 'chapter' && sleep.book !== state.detail.Book.Id)) {
             clearSleep();
+            if (!state.paused) {
+                bedtimeSleep(); // the book playing on from another's end is a start too
+            }
             render();
             return;
         }
@@ -3241,7 +3265,6 @@
             due = !hub.seeking() && chapterOver(sleep.chapter, TICKS / 2);
         }
         if (due) {
-            sleptAt = sleep;
             clearSleep();
             hub.player.pause(); // the player's, not the element's: it holds for the file a move just before is bringing, too
             setPaused(true); // for the rest of this look: at skipped end credits it would end the book
@@ -5729,12 +5752,12 @@
         var to = chapterEnd(c), here = playingBook(b.Id) && !otherStart(), d = state.detail;
         var credits = here ? skippedCreditsStart(d) : -1;
         // A file Jellyfin hasn't measured counts for nothing in the book's length: with one from here on, its end isn't known.
-        var whole = here && to >= (credits >= 0 ? credits : d.Book.DurationTicks) - TICKS && d.Files.slice(c.FileIndex).every(function (f) { return f.RuntimeTicks > 0; });
+        var whole = here && to >= (credits >= 0 ? credits : d.Book.DurationTicks) - TICKS && d.Files.slice(c.FileIndex).every(measured);
         var asked = whole ? api.post('Books/' + b.Id + '/Finished') : api.post('Books/' + b.Id + '/Position', null, { BookPositionTicks: to });
         if (whole) {
             state.endHandledFor = d.Book.Id; // no next book at this Stop
             stop(); // its stop report, wherever it comes, doesn't reopen the book (BookService.JustFinished)
-        } else if (here) {
+        } else if (here && measured(d.Files[c.FileIndex])) {
             seekBook(to);
         }
         asked.then(function () {
@@ -5774,7 +5797,8 @@
         var mark = t.closest('[data-mark]');
         if (mark) {
             var c = d.Chapters[parseInt(mark.getAttribute('data-mark'), 10)];
-            if (chapterHeard(c, heardTo(d))) {
+            // Not up to a place only picked on the stopped player (seekBook), which the server doesn't have.
+            if (!(state.pickedBook && detailIs(d.Book.Id)) && chapterHeard(c, heardTo(d))) {
                 toast('Already listened to ' + c.Title); // its place is kept: the chapter's menu can still go back there
             } else {
                 markListened(d.Book, c);
@@ -6653,7 +6677,7 @@
             bookChanged(id);
             return Promise.resolve();
         }
-        return api.post('Books/' + id + '/Chapters', null, { Chapters: list }).then(function () {
+        return api.post('Books/' + id + '/Chapters', null, { Chapters: list, From: chapterEdits(d) }).then(function () {
             toast(done);
             d.edited = true;
             if (detailIs(id)) {
@@ -7826,6 +7850,17 @@
             '</form>';
     }
 
+    // A field's names: as they came while it is left as it was, each whole ("Mystery, Thriller & Suspense"), else split.
+    function typedNames(field, had, at) {
+        return field.value === field.defaultValue ? had || [] : field.value.split(at).map(function (x) { return x.trim(); }).filter(Boolean);
+    }
+
+    // A number as typed ("2,5" too), empty for none; anything else is refused, not saved as part of it or none.
+    function typedNumber(field, whole) {
+        var v = field.value.trim().replace(',', '.');
+        return !v ? null : (whole ? /^\d+$/ : /^\d+(\.\d+)?$/).test(v) ? Number(v) : NaN;
+    }
+
     function openEdit(book) {
         spinner(true);
         return api.get('Books/' + book.Id + '/Edit').then(function (e) {
@@ -7836,13 +7871,7 @@
             var picked = coverChoice(d, book);
             form.addEventListener('submit', function (ev) {
                 ev.preventDefault();
-                var list = function (v) { return v.split(',').map(function (x) { return x.trim(); }).filter(Boolean); };
-                // A number as typed ("2,5" too), empty for none; anything else is refused, not saved as part of it or none.
-                var number = function (name, whole) {
-                    var v = f(name).value.trim().replace(',', '.');
-                    return !v ? null : (whole ? /^\d+$/ : /^\d+(\.\d+)?$/).test(v) ? Number(v) : NaN;
-                };
-                var seriesIndex = number('SeriesIndex'), year = number('Year', true);
+                var seriesIndex = typedNumber(f('SeriesIndex')), year = typedNumber(f('Year'), true);
                 if (isNaN(seriesIndex) || isNaN(year)) {
                     toast(isNaN(seriesIndex) ? 'The book number must be a number, like 2 or 2.5' : 'The year must be a number, like 2019');
                     f(isNaN(seriesIndex) ? 'SeriesIndex' : 'Year').focus();
@@ -7855,8 +7884,8 @@
                     SeriesIndex: seriesIndex,
                     Year: year || null,
                     Publisher: f('Publisher').value.trim() || null,
-                    Narrators: list(f('Narrators').value),
-                    Genres: list(f('Genres').value),
+                    Narrators: typedNames(f('Narrators'), e.Narrators, /[,;&]/),
+                    Genres: typedNames(f('Genres'), e.Genres, ','),
                     Asin: f('Asin').value.trim() || null,
                     Overview: f('Overview').value
                 };

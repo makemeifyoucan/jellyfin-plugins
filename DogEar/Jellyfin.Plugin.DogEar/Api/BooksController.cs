@@ -283,9 +283,12 @@ public sealed class BooksController : DogEarControllerBase
             return error;
         }
 
-        return Books.SetPosition(book, user, request.BookPositionTicks)
-            ? NoContent()
-            : Conflict("Jellyfin hasn't read how long this book's files are yet: try again after a library scan.");
+        return Books.SetPosition(book, user, request.BookPositionTicks) switch
+        {
+            PlaceSet.NoLength => Conflict("Jellyfin hasn't read how long this book's files are yet: try again after a library scan."),
+            PlaceSet.AllBut => Unavailable("Jellyfin couldn't clear all of the book's later progress just now. Try again."),
+            _ => NoContent()
+        };
     }
 
     /// <summary>

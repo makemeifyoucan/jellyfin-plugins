@@ -94,32 +94,16 @@
     };
     // What DogEar (audiobooks.js) asks of the player, answered as for one with nothing loaded until jellyfin-web has
     // made it: the player then puts its own in (and sets hub.player).
-    hub.item = hub.element = hub.position = function () {
-        return null;
-    };
-    hub.fileLength = function () {
-        return 0;
-    };
-    hub.rate = function () {
-        return 1;
-    };
+    hub.item = hub.element = hub.position = function () { return null; };
+    hub.fileLength = function () { return 0; };
+    hub.rate = function () { return 1; };
     hub.seek = hub.setRate = hub.setGain = hub.watch = hub.letGo = noop;
-    hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = function () {
-        return false;
-    };
-    hub.contextState = function () {
-        return 'none';
-    };
-    hub.lastStop = hub.picks = hub.starts = function () {
-        return 0;
-    };
-    hub.picksSince = function () {
-        return [];
-    };
+    hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
+    hub.contextState = function () { return 'none'; };
+    hub.lastStop = hub.picks = hub.starts = function () { return 0; };
+    hub.picksSince = function () { return []; };
     hub.picked = noop;
-    hub.stoppedFor = function () {
-        return '';
-    };
+    hub.stoppedFor = function () { return ''; };
     hub.boostAvailable = boostAvailable;
 
     // jellyfin-web's Events.trigger runs for every event on the page. player.js wraps it once, for good, with a job per
@@ -187,7 +171,8 @@
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // where the file's last stream cut short ended, in ms (see ended)
-        var brokenOff = null;     // {ms, at, stream}: the last stream cut short or failed, where and when (awaitOrRetryStream)
+        var brokenOff = null;     // {at, stream, play}: the last stream cut short or failed, when, a Play since (awaitOrRetryStream)
+        var failing = false;      // while jellyfin-web is told of an error (fail)
         var rate = 1;
         var userVolume = 1;       // the listener's volume (0-1, on the element's scale)
         var gain = 1;             // DogEar's fade (the sleep timer), on top of it; never saved, never reported
@@ -386,11 +371,11 @@
             // Direct play knows the file's real length: a VBR file's can fall short of the one Jellyfin measured. So can a
             // transcode's: a retry that finds nothing more to play, in the file's second half, is at its end.
             var full = direct() && elementSeconds() ? el.currentTime >= el.duration - 1 : nearEnd(at);
-            if (!full && retryPlayed(at) >= 10000) { // cut short: an error, jellyfin-web's to answer with a new stream from here
+            if (!full && retryPlayed(at) >= 2000) { // cut short: an error, jellyfin-web's to answer with a new stream from here
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
                 cutShort = at;
                 broke();
-                fire('error', [{ type: 'NETWORK_ERROR' }]);
+                fail('NETWORK_ERROR');
                 return;
             }
             cutShort = null;
@@ -412,9 +397,10 @@
             return !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (retryPlayed(at) < 2000 ? 2 : 5));
         }
 
-        // A retry whose play() failed where the last stream was cut, at the file's end: an element refuses an empty stream.
-        function emptyRetry() {
-            return retryPlayed(fileMs()) < 2000 && nearEnd(cutShort);
+        // A retry whose play() failed where the last stream was cut, at the file's end: an element refuses an empty stream,
+        // as not supported (its name), which a stream that broke off isn't.
+        function emptyRetry(name) {
+            return name === 'notsupportederror' && retryPlayed(fileMs()) < 2000 && nearEnd(cutShort);
         }
 
         // The stream playing broke off (cut short, or failed), told to jellyfin-web next: noted, for a retry that never
@@ -423,9 +409,20 @@
         // first: one that played a minute first counts from none again.
         function broke() {
             var at = placeMs();
-            brokenOff = { ms: at, at: hub.clock(), stream: opts };
+            brokenOff = { at: hub.clock(), stream: opts };
             if (errorsLive && opts.url && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
                 opts.url = opts.url.replace(/([?&])Allow(Video|Audio)StreamCopy=false/gi, '$1');
+            }
+        }
+
+        // Told to jellyfin-web, which asks for a new stream from currentTime(), or, as 0 is no place to it, from where the
+        // last one started (playbackmanager.js 12.4 line 3513): the file's very start is 1 ms meanwhile.
+        function fail(type) {
+            failing = true;
+            try {
+                fire('error', [{ type: type }]);
+            } finally {
+                failing = false;
             }
         }
 
@@ -495,7 +492,7 @@
             }
             log('error', { code: code, msg: el.error && el.error.message });
             broke();
-            fire('error', [{ type: code === 2 ? 'NETWORK_ERROR' : code === 3 ? 'MEDIA_DECODE_ERROR' : 'MEDIA_NOT_SUPPORTED' }]);
+            fail(code === 2 ? 'NETWORK_ERROR' : code === 3 ? 'MEDIA_DECODE_ERROR' : 'MEDIA_NOT_SUPPORTED');
         }
 
         // ---- how a start went
@@ -798,7 +795,7 @@
             }
             if (held) {
                 failStart = null;
-                if (emptyRetry()) {
+                if (emptyRetry(name)) {
                     self.isChangingStream = false; // or jellyfin-web lets the stop go unheard
                     ended();
                     return new Promise(noop); // an answer would report on this file, over by now
@@ -862,7 +859,7 @@
                 return undefined;
             }
             var at = opts ? placeMs() : finalAt;
-            return at != null ? at - addedMs() : 0;
+            return at != null ? (failing ? Math.max(1, at) : at) - addedMs() : 0;
         };
 
         // What jellyfin-web adds to currentTime() (its getCurrentTicks): the transcodingOffsetTicks of the stream it
@@ -922,18 +919,24 @@
         // At a stream's end or failure, whether a new one is due: for a seek (waitsForSeek), a change of stream
         // (endAfterChange) or one that broke off (broke). Only the last can be left with nothing to end the wait: 15 s
         // after it broke off, or after the place picked since, Play reports the error again, which asks for the stream
-        // there again (placeMs).
+        // there again (placeMs). One pressed sooner does then, unless a Pause, a Stop or a new stream came meanwhile.
         function awaitOrRetryStream() {
             var seek = seekTo && !seekTo.element ? seekTo : null, cut = brokenOff && brokenOff.stream === opts ? brokenOff : null;
             if (!cut) {
                 return self.isChangingStream || (!!seek && (!!seekOnItsWay() || seek.held === opts));
             }
-            var asked = seek && seek.at >= cut.at ? seek : cut;
-            if (hub.clock() - asked.at >= SEEK_LANDS_MS) {
+            var asked = seek && seek.at >= cut.at ? seek : cut, wait = asked.at + SEEK_LANDS_MS - hub.clock();
+            if (wait <= 0) {
                 asked.at = cut.at = hub.clock();
-                asked.ms = Math.max(1, asked.ms); // 0 is no place to jellyfin-web's retry (playbackmanager.js 12.4 line 3513)
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
-                fire('error', [{ type: 'NETWORK_ERROR' }]);
+                fail('NETWORK_ERROR');
+            } else if (!cut.play) {
+                cut.play = setTimeout(function () {
+                    cut.play = 0;
+                    if (brokenOff === cut && hub.brokeOff()) {
+                        self.unpause();
+                    }
+                }, wait);
             }
             return true;
         }
@@ -2099,7 +2102,7 @@
                 return;
             }
             setTimeout(function () { // after every listener had the press (jellyfin-web's is on window, bubbling)
-                var plays = opts ? elementPlays() || (!startPaused && (el.ended || el.error))
+                var plays = opts ? elementPlays() || hub.brokeOff()
                     : changeUnderWay() && watchedPm._currentPlayer === self;
                 if (!e.defaultPrevented && (plays || (watchedPm && pauseIsMine(watchedPm)))) {
                     log('pause key');
@@ -2173,10 +2176,7 @@
             }
         });
         document.addEventListener('visibilitychange', function () {
-            if (document.hidden) {
-                return;
-            }
-            if (elementPlays()) {
+            if (!document.hidden && elementPlays()) {
                 wake('back in front');
             }
         });
@@ -2204,15 +2204,15 @@
         };
 
         // Whether a seek is on its way (DogEar hears of its landing: hub.seeked).
-        hub.seeking = function () {
-            return !!seekOnItsWay();
-        };
+        hub.seeking = function () { return !!seekOnItsWay(); };
 
         // The file's real length in ticks, where the element knows it (direct play), else 0.
         hub.fileLength = function () {
             return direct() ? Math.floor(elementSeconds() * TICKS) : 0;
         };
 
+        // Whether the stream playing ran out or failed, not paused by the listener: the element says paused all the same.
+        hub.brokeOff = function () { return !!opts && !startPaused && !!(el.ended || el.error); };
         hub.seek = seekFile;
 
         hub.rate = function () {

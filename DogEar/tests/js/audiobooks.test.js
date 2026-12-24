@@ -7573,6 +7573,8 @@ run(async () => {
         const renamed = saved()[0];
         check('chapter editor: rename sends the whole list, that title changed', renamed && renamed.length === 3 && renamed[1].Title === 'The Petrova Line'
             && renamed[0].Title === 'Chapter 1' && renamed[2].StartTicks === 20 * MIN && renamed.every(c => c.FileIndex === 0), JSON.stringify(renamed));
+        const from = calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Chapters').map(c => c.body.From)[0];
+        check('chapter editor: it sends the list it was edited from too (another device may have changed it since)', !!from && from.map(c => c.Title + ' ' + c.StartTicks / MIN).join() === 'Chapter 1 0,Chapter 2 10,Chapter 3 20', from);
         check('chapter editor: the book is loaded again', calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length >= 2);
         await menuOf(1);
         playTo(w, a, 13 * 60); // played on while the menu was open
@@ -15114,6 +15116,191 @@ run(async () => {
         await playToEnd(t.w, a, 290);
         await wait(2500);
         check('"End of chapter" and a file shorter than measured: paused as the next one starts', t.hub.element().paused && playingItem(t) === B2, { item: playingItem(t), paused: t.hub.element().paused });
+        t.w.close();
+    }
+    for (const [how, steps, at, end] of [['the page loaded again since, stepped back by the server', [[5, 30]], 20 * 60 - 20, 30 * 60],
+        ['a chapter shorter than the step back after it', [[5, 60]], 10 * 60 - 20, 20 * 60]]) {
+        // Bedtime's "End of chapter" paused the book at a chapter's end, and Play is pressed: with only the place to go by
+        const book = JSON.parse(JSON.stringify(single));
+        if (end === 20 * 60) {
+            book.Chapters.splice(1, 1, ...[[10 * MIN, MIN / 2], [10.5 * MIN, 9.5 * MIN]].map(([start, length]) => Object.assign({}, book.Chapters[1], { StartTicks: start, BookStartTicks: start, DurationTicks: length })));
+            book.Chapters.forEach((c, i) => { c.Index = i; });
+        }
+        const t = await setup('#/home', { 'Audiobooks/Books/book1': Object.assign(book, { Settings: { SleepTimer: 'chapter', BedtimeHour: new Date().getHours() } }),
+            __cfg: Object.assign({}, CFG16, { SmartRewindSteps: steps }) });
+        const a = await addAudio(t.w, A1, at);
+        await wait(1300);
+        await openQueue(t.w);
+        const stops = [];
+        for (const to of [at + 20.5, at + 50.5, end - 0.4]) {
+            playTo(t.w, a, to);
+            await wait(1300);
+            stops.push(a.paused);
+        }
+        check(`bedtime, "End of chapter", Play near the end of the last one heard (${how}): it plays on to the next one's end`, stops.join() === 'false,false,true', { stops, at: a.currentTime });
+        t.w.close();
+    }
+    {
+        // Bedtime with "End of chapter", and another book started as one plays: it gets its timer too
+        const settings = { Settings: { SleepTimer: 'chapter', BedtimeHour: new Date().getHours() } };
+        const t = await setup('#/home', { 'Audiobooks/Books/book1': Object.assign({}, single, settings), 'Audiobooks/Books/book2': Object.assign({}, multi, settings) });
+        await addAudio(t.w, A1, 12 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        const first = sleepLabelOf(t);
+        const a = await addAudio(t.w, B1, 60);
+        await wait(2500);
+        const second = sleepLabelOf(t), plays = !a.paused;
+        playTo(t.w, a, 5 * 60 - 0.4);
+        await wait(1300);
+        check('bedtime, "End of chapter": another book started as one plays pauses at its chapter\'s end too', first === 'End of ch.' && second === first && plays && a.paused && playingItem(t) === B1,
+            { first, second, plays, paused: a.paused, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // "End of chapter" set as the last chapter ends (there is none after it), and the book moved back
+        const t = await setup('#/home');
+        const a = await addAudio(t.w, A1, 30 * 60 - 0.6, { paused: true });
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, 'chapter');
+        await wait(300);
+        t.pm.seek(12 * MIN);
+        await wait(1300);
+        t.pm.unpause();
+        await wait(1300);
+        const plays = !a.paused;
+        playTo(t.w, a, 20 * 60 - 0.4);
+        await wait(1300);
+        check('"End of chapter" set as the last chapter ends, then the book moved back: it pauses at that chapter\'s end', plays && a.paused && a.currentTime < 20 * 60 + 5, { plays, paused: a.paused, at: a.currentTime });
+        t.w.close();
+    }
+    {
+        // "End of chapter", then a later file played from Jellyfin's own page of the book
+        const t = await setup('#/home');
+        await addAudio(t.w, B1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, 'chapter');
+        const a = await addAudio(t.w, B3, 0);
+        await wait(2500);
+        const plays = !a.paused;
+        playTo(t.w, a, 5 * 60 - 0.4);
+        await wait(1300);
+        check('"End of chapter", then a later file played from Jellyfin\'s own page: it plays, and pauses at its end', plays && a.paused && playingItem(t) === B3, { plays, paused: a.paused, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // "End of chapter", then an earlier file of the book deleted: the chapter playing starts 5 minutes sooner in the book
+        const halves = JSON.parse(JSON.stringify(multi));
+        halves.Chapters = halves.Files.flatMap((f, i) => [0, 1].map(j => Object.assign({}, halves.Chapters[i], { Index: 2 * i + j, Title: `Part ${i + 1}, ${j + 1}`,
+            StartTicks: j * 2.5 * MIN, BookStartTicks: (5 * i + 2.5 * j) * MIN, DurationTicks: 2.5 * MIN })));
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': halves });
+        const a = await addAudio(t.w, B2, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, 'chapter');
+        await wait(300);
+        t.routes['Audiobooks/Books/book2'] = Object.assign({}, halves, { Book: Object.assign({}, halves.Book, { DurationTicks: 10 * MIN, FileCount: 2 }),
+            Files: halves.Files.slice(1).map((f, i) => Object.assign({}, f, { Index: i, BookStartTicks: i * 5 * MIN })),
+            Chapters: halves.Chapters.slice(2).map((c, i) => Object.assign({}, c, { Index: i, FileIndex: c.FileIndex - 1, BookStartTicks: c.BookStartTicks - 5 * MIN })) });
+        t.doc.querySelector('.abp-player [data-act="bookmark"]').click(); // its details are loaded again
+        await wait(50);
+        await submitPrompt(t.doc, 'note', 300);
+        await wait(2500);
+        const shown = t.doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter-menu]').length, plays = !a.paused;
+        playTo(t.w, a, 2.5 * 60 - 0.4);
+        await wait(1300);
+        check('"End of chapter", then an earlier file of the book deleted: it pauses at the end of the same chapter', shown === 4 && plays && a.paused, { shown, plays, paused: a.paused, at: a.currentTime });
+        t.w.close();
+    }
+    {
+        // The network drops as the book plays, its retry still on its way: a chapter tapped in another file plays
+        const t = await setup('#/home', { __play: atChapter(multi) });
+        const a = await addAudio(t.w, B1, 60, { method: 'Transcode' });
+        await wait(1300);
+        await openQueue(t.w);
+        const release = gateNext(t.deps, B1);
+        t.media.finish(a, 90); // its stream ends 90 s in: the element says paused of itself
+        await wait(2500);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="2"]').click();
+        await wait(2500);
+        release();
+        await wait(1300);
+        check('a chapter in another file tapped as the stream has run out: it plays', playingItem(t) === B3 && !t.hub.element().paused, { item: playingItem(t), paused: t.hub.element().paused });
+        t.w.close();
+    }
+    {
+        // A one-file book Jellyfin hasn't measured: its length counts as none, but its places are places all the same
+        const book = JSON.parse(JSON.stringify(single));
+        book.Book.DurationTicks = book.Files[0].RuntimeTicks = 0;
+        book.Chapters = [Object.assign({}, book.Chapters[0], { DurationTicks: 0 })];
+        const t = await setup('#/home', { 'Audiobooks/Books/book1': book, __durations: () => 30 * 60 }); // as the browser reads it
+        const a = await addAudio(t.w, A1, 12 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        const plays = posted(t.calls, 'Audiobooks/Books/book1/Play').length;
+        t.doc.querySelector('.abp-player [data-act="fwd"]').click();
+        await wait(1300);
+        const moved = a.currentTime;
+        t.doc.querySelector('.abp-player [data-mark="0"]').click();
+        await wait(1300);
+        check('a book Jellyfin hasn\'t measured: a skip moves in it, not to its start', moved > 12 * 60 + 5 && moved < 13 * 60 + 5 && posted(t.calls, 'Audiobooks/Books/book1/Play').length === plays,
+            { moved, plays: posted(t.calls, 'Audiobooks/Books/book1/Play').length - plays });
+        check('...nor does a tick on its chapter, whose end isn\'t known', t.hub.element().currentTime >= moved, t.hub.element().currentTime);
+        t.w.close();
+    }
+    {
+        // A place picked on the stopped player: the server doesn't have it, so a chapter before it isn't listened to yet
+        const t = await setup('#/home');
+        await addAudio(t.w, A1, 5 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.pm.stop();
+        await wait(1500);
+        for (let i = 0; i < 30; i++) {
+            t.doc.querySelector('.abp-player [data-act="fwd"]').click();
+        }
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-mark="0"]').click();
+        await wait(500);
+        check('the tick of a chapter before a place only picked on the stopped player: listened up to there, saved', posted(t.calls, 'Audiobooks/Books/book1/Position').map(c => c.body.BookPositionTicks / MIN).join() === '10',
+            { posts: posted(t.calls, 'Audiobooks/Books/book1/Position').map(c => c.body), toasts: toastsOf(t) });
+        t.w.close();
+    }
+    {
+        // Edit metadata with names that hold a comma: each stays whole unless it is typed over
+        const names = { Genres: ['Mystery, Thriller & Suspense', 'Crime'], Narrators: ['Sammy Davis, Jr.'] };
+        const t = await setup('#/home', { 'Audiobooks/Books/book1/Edit': Object.assign({ ItemId: 'book1', Title: 'Project Hail Mary', FolderTitle: 'Project Hail Mary' }, names) });
+        const sent = [];
+        for (const typed of [null, 'Ray Porter; Julia Whelan']) {
+            await wait(900);
+            t.doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] [data-card-act="menu"]').click();
+            await wait(50);
+            await pick(t.doc, 'edit');
+            await wait(150);
+            const form = t.doc.querySelector('.abp-edit.formDialog form');
+            form.querySelector('[name="Title"]').value = 'Hail Mary';
+            if (typed) {
+                form.querySelector('[name="Narrators"]').value = typed;
+            }
+            form.dispatchEvent(new t.w.Event('submit', { cancelable: true }));
+            await wait(900);
+            sent.push(posted(t.calls, 'Audiobooks/Books/book1/Edit').pop().body);
+        }
+        check('edit: a genre\'s and a narrator\'s name with a comma are saved whole', sent[0].Genres.join('|') === names.Genres.join('|') && sent[0].Narrators.join('|') === 'Sammy Davis, Jr.', sent[0]);
+        check('...and narrators typed are split', sent[1].Narrators.join('|') === 'Ray Porter|Julia Whelan' && sent[1].Genres.length === 2, sent[1]);
+        t.w.close();
+    }
+    {
+        // A chapter picked while the server can't read the book's chapters
+        const t = await setup('#/home', { __play: (plan, q) => (q.chapterIndex ? Object.assign(plan, { ItemIds: [], Error: 'chapters-unread' }) : plan) });
+        await wait(900);
+        t.doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        t.doc.querySelector('.abp-book [data-chapter="2"]').click();
+        await wait(300);
+        check('a chapter picked while the chapters can\'t be read: told why', /The chapters couldn't be read\. Please try again\./.test(toastsOf(t)), toastsOf(t));
         t.w.close();
     }
     for (const plays of [true, false]) {

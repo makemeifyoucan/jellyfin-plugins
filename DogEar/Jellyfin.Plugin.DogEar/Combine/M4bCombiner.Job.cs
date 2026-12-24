@@ -43,6 +43,7 @@ public sealed partial class M4bCombiner
                 throw new InvalidOperationException(stuck);
             }
 
+            CheckUnchanged(book); // it may have waited its turn for hours
             Directory.CreateDirectory(work);
             status.State = "running";
             status.Message = "Reading the files";
@@ -52,10 +53,12 @@ public sealed partial class M4bCombiner
             var job = new RunningJob { Folder = folder, Work = work, Partials = outputs.Select(o => o.Partial).ToList(), Finals = outputs.Select(o => o.Final).ToList() };
             NoteJob(job);
             noted = true;
-            await EncodeAllAsync(book, outputs, format, work, status, ct).ConfigureAwait(false);
+            var complained = await EncodeAllAsync(book, outputs, format, work, status, ct).ConfigureAwait(false);
             status.State = "verifying";
             status.Message = outputs.Count > 1 ? "Checking the new files" : "Checking the new file";
-            await VerifyAsync(book, outputs, format, ct).ConfigureAwait(false);
+            await VerifyAsync(book, outputs, complained, format, ct).ConfigureAwait(false);
+            CheckUnchanged(book); // files can be added to it while hours of it are encoded
+            outputs.ForEach(o => ToDisk(o.Partial));
             Commit(book, folder, oneFile, outputs, startOf, job, ref keepRecord);
             ReportChanged(folder);
             status.State = "done";
@@ -81,6 +84,23 @@ public sealed partial class M4bCombiner
 
             _one.Release();
         }
+    }
+
+    // Everyone's places move to a book of exactly the files the job was given (ApplyPendingAsync): one with a file added,
+    // removed or renamed since would never be found, and they would be lost.
+    private void CheckUnchanged(Book book)
+    {
+        if (_index.GetBook(book.Id) is { } now && !now.Files.Select(f => f.Path).SequenceEqual(book.Files.Select(f => f.Path)))
+        {
+            throw new InvalidOperationException("The book's files have changed since this was started. Nothing was changed: start it again.");
+        }
+    }
+
+    // Written through to the disk: after a power cut just after the change, its new files are whole.
+    private static void ToDisk(string file)
+    {
+        using var handle = File.OpenHandle(file, FileMode.Open, FileAccess.ReadWrite);
+        RandomAccess.FlushToDisk(handle);
     }
 
     // The new files, from the book's files read with ffprobe, and where each old file starts in them (in book ticks);
@@ -113,8 +133,8 @@ public sealed partial class M4bCombiner
             probes = await MeasureAsync(book, probes, ToMeasure, rate, ChannelsOf(probes), ct).ConfigureAwait(false);
         }
 
-        // Each old file's length: Jellyfin's, but a measured file's own, as Jellyfin has the guess.
-        var lengths = probes.Select((p, i) => p.Measured ? TimeSpan.FromSeconds(p.DurationSeconds).Ticks : book.Files[i].RunTimeTicks ?? 0).ToList();
+        // Each old file's length: Jellyfin's, but a measured file's own, as Jellyfin has the guess, or none.
+        var lengths = probes.Select((p, i) => !p.Measured && book.Files[i].RunTimeTicks is > 0 and var known ? known : TimeSpan.FromSeconds(p.DurationSeconds).Ticks).ToList();
         var outputs = Plan(book, oneFile, format, probes, _books.ChaptersAtLengths(book, lengths), mixed ? rate : null);
         if (outputs.Count == 0)
         {
@@ -127,12 +147,13 @@ public sealed partial class M4bCombiner
     // One channel or two: the most any of the files has, no more than two.
     private static int ChannelsOf(IEnumerable<ProbeInfo> probes) => Math.Clamp(probes.Max(p => p.Channels), 1, 2);
 
-    // Each new file in turn, the job's percent following the whole book's length.
-    private async Task EncodeAllAsync(Book book, List<Output> outputs, AudioFormat format, string work, CombineStatusDto status, CancellationToken ct)
+    // Each new file in turn, the job's percent following the whole book's length. Returns whether ffmpeg complained of each.
+    private async Task<List<bool>> EncodeAllAsync(Book book, List<Output> outputs, AudioFormat format, string work, CombineStatusDto status, CancellationToken ct)
     {
         var cover = CoverPath(book);
         var total = outputs.Sum(o => o.Seconds);
         var before = 0.0;
+        var complained = new List<bool>();
         for (var n = 0; n < outputs.Count; n++)
         {
             var o = outputs[n];
@@ -140,29 +161,34 @@ public sealed partial class M4bCombiner
                 : outputs.Count > 1 ? $"Encoding file {n + 1} of {outputs.Count} to {format.Name} {o.Kbps} kbps"
                 : $"Encoding to {format.Name} {o.Kbps} kbps";
             var done = before;
-            await EncodeAsync(book, o, format, cover, work, seconds =>
+            complained.Add(await EncodeAsync(book, o, format, cover, work, seconds =>
             {
                 // Never back: jellyfin-ffmpeg 7's last time, for a file with a cover, is the cover's own (0.04 s).
                 if (total > 0)
                 {
                     status.Percent = Math.Clamp(Math.Round((done + seconds) / total * 100, 1), status.Percent, 99.9);
                 }
-            }, ct).ConfigureAwait(false);
+            }, ct).ConfigureAwait(false));
             before += o.Seconds;
         }
+
+        return complained;
     }
 
     // Each new file read back: its length and chapters as planned, or the job fails before anything moves. An MP4 file says it is
     // as long as planned though ffmpeg passed over a damaged part of a source, as the frames after it keep their times:
-    // there the sound itself is counted.
-    private async Task VerifyAsync(Book book, List<Output> outputs, AudioFormat format, CancellationToken ct)
+    // there the sound itself is counted. So does one whose sources are joined as they are, a part of one missing: there the
+    // sources' frames are counted, where they state how many.
+    private async Task VerifyAsync(Book book, List<Output> outputs, List<bool> complained, AudioFormat format, CancellationToken ct)
     {
         var checks = await EachAsync(outputs, (o, token) => FfTools.ProbeAsync(_encoder.ProbePath, o.Partial, token), ct).ConfigureAwait(false);
         for (var n = 0; n < outputs.Count; n++)
         {
             var (o, check) = (outputs[n], checks[n]);
-            // The lengths files state are each a little off, so more is let by for a long book, but not when all were measured.
-            var slack = o.Sources.All(p => p.Measured) ? MeasuredSlack : Math.Max(3, o.Seconds * 0.005);
+            // The lengths files state are each a little off, so more is let by for a long book, but not when all were measured,
+            // nor much when ffmpeg complained as it read them: it passes over a damaged part, and ends well.
+            var off = MeasuredSlack + (0.1 * o.Inputs.Count);
+            var slack = o.Sources.All(p => p.Measured) ? MeasuredSlack : complained[n] ? off : Math.Max(MeasuredSlack, o.Seconds * 0.005);
             if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > slack || check.ChapterCount != o.Chapters.Count)
             {
                 var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
@@ -171,13 +197,16 @@ public sealed partial class M4bCombiner
                     : $"The new file{which} doesn't match: {check.DurationSeconds:0}s and {check.ChapterCount} chapters, expected {o.Seconds:0}s and {o.Chapters.Count}.");
             }
 
-            if (format.Mp4 && !o.Copy)
+            if (format.Mp4)
             {
-                var sound = format.SecondsOf(check.Frames, check.SampleRate);
-                if (o.Seconds - sound > slack)
+                // Joined, a frame is as long as the sources': the most any has, as one cut by an edit list holds more than it plays.
+                var sound = !o.Copy ? format.SecondsOf(check.Frames, check.SampleRate)
+                    : o.Sources.All(p => p.Frames > 0) ? check.Frames * o.Sources.Max(p => p.DurationSeconds / p.Frames) : o.Seconds;
+                var missing = o.Seconds - sound;
+                if (missing > (o.Copy ? Math.Min(slack, off) : slack))
                 {
                     var from = string.Join(", ", o.Inputs.Take(3).Select(i => Path.GetFileName(book.Files[i].Path))) + (o.Inputs.Count > 3 ? "..." : string.Empty);
-                    throw new InvalidOperationException($"{o.Seconds - sound:0} s of sound are missing from the new file: ffmpeg couldn't read a part of {from}, which may be damaged. Nothing was changed.");
+                    throw new InvalidOperationException($"{missing:0} s of sound are missing from the new file: ffmpeg couldn't read a part of {from}, which may be damaged. Nothing was changed.");
                 }
             }
         }
@@ -419,7 +448,8 @@ public sealed partial class M4bCombiner
         return null;
     }
 
-    private async Task EncodeAsync(Book book, Output o, AudioFormat format, string? cover, string work, Action<double> progressSeconds, CancellationToken ct)
+    // Returns whether ffmpeg complained of what it read, beyond what ffprobe said as it opened the files.
+    private async Task<bool> EncodeAsync(Book book, Output o, AudioFormat format, string? cover, string work, Action<double> progressSeconds, CancellationToken ct)
     {
         var metaFile = Path.Combine(work, "metadata.txt");
         await File.WriteAllTextAsync(metaFile, FfTools.Metadata(o.Tags, o.Chapters), ct).ConfigureAwait(false);
@@ -477,6 +507,13 @@ public sealed partial class M4bCombiner
         }
 
         _logger.LogDebug("Wrote {File} for '{Title}'", o.Partial, book.Title);
+        var complaints = FfTools.Said(err).Except(o.Sources.SelectMany(p => p.Warnings)).ToList();
+        if (complaints.Count > 0)
+        {
+            _logger.LogWarning("DogEar: ffmpeg wrote {File} for '{Title}', but said: {Complaints}", o.Partial, book.Title, string.Join(" ", complaints.TakeLast(3)));
+        }
+
+        return complaints.Count > 0;
     }
 
     private static string LastLines(string text) =>
@@ -506,8 +543,7 @@ public sealed partial class M4bCombiner
         foreach (var f in files)
         {
             var dest = OriginalsTarget(folder, f);
-            Directory.CreateDirectory(Path.GetDirectoryName(dest)!); // ! : a file's path always has a folder
-            File.Move(f, dest, false);
+            MoveFile(f, dest);
             moved.Add((f, dest));
             if (Path.GetDirectoryName(f) is { } d && d != folder)
             {
@@ -529,6 +565,19 @@ public sealed partial class M4bCombiner
             {
             }
         }
+    }
+
+    // Into a folder made for it, unless the file is gone: with its drive, the folder would be made where the drive goes, and
+    // the drive then be taken for there.
+    private static void MoveFile(string from, string to)
+    {
+        if (!File.Exists(from))
+        {
+            throw new FileNotFoundException("The file is gone: " + from, from);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(to)!); // ! : a file's path always has a folder
+        File.Move(from, to, false);
     }
 
     // Where MoveOriginals puts an original: the same place under the originals folder.
@@ -588,8 +637,7 @@ public sealed partial class M4bCombiner
             var (from, to) = moved[i];
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(from)!); // ! : a file's path always has a folder
-                File.Move(to, from, false);
+                MoveFile(to, from);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

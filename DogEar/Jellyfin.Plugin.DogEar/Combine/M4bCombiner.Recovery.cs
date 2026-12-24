@@ -31,12 +31,14 @@ public sealed partial class M4bCombiner
     // is still refused (in memory), so it can't write its own record over the old one.
     private void KeepUndo(RunningJob job)
     {
+        // With the drive gone as well (what failed the change may be that), none can be seen aside: each not back counts.
+        var away = !Directory.Exists(job.Folder);
         var left = new RunningJob
         {
             Folder = job.Folder,
             Committing = true,
             Undoing = true,
-            Originals = job.Originals.Where(m => File.Exists(m.To)).ToList()
+            Originals = job.Originals.Where(m => File.Exists(m.To) || away).ToList()
         };
         lock (_stuckLock)
         {
@@ -184,6 +186,7 @@ public sealed partial class M4bCombiner
         _stopping.Cancel();
         _index.Rebuilt -= OnRebuilt;
         _books.FavoriteSaved -= OnFavoriteSaved;
+        _books.ChaptersHeld -= ChaptersHeld;
         Storage.DataHold.Waiting -= LateCleanUp;
     }
 

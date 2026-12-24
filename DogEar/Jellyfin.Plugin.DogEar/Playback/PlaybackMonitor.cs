@@ -75,11 +75,12 @@ public sealed partial class PlaybackMonitor : IHostedService
     // dogear-idle-stop-after-late-report-moves-place): LateReport and NoteStop keep both from being the place.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
-    // The place each device's play last gave, by user and session: its start's or its last report's; and when one was
-    // last recorded. A report or Stop that only repeats it isn't the place once the book was changed since: MovedOnSince,
-    // PlayedElsewhereSince. Kept while the server runs, as a book can be left paused for days (one entry a device; known
-    // limit: a restart forgets it). Under _lateStop.
-    private readonly Dictionary<(Guid User, string Session), LastPlace> _lastPlaces = new();
+    // The place each device's play of a file last gave, by user and session: its start's or its last report's; and when one
+    // was last recorded. A report or Stop that only repeats it isn't the place once the book was changed since:
+    // MovedOnSince, PlayedElsewhereSince. By file too: tabs of one browser are one session, and one can be left paused as
+    // another plays. Kept while the server runs, as a book can be left paused for days (known limit: a restart forgets
+    // it). Under _lateStop.
+    private readonly Dictionary<(Guid User, string Session, Guid Item), LastPlace> _lastPlaces = new();
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
@@ -202,7 +203,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
                 FinishPrevious(book, u, e.Session.Id, item.Id);
-                _lastPlaces[(u.Id, e.Session.Id)] = new LastPlace(item.Id, e.PlaybackPositionTicks, DateTime.UtcNow, _books.PlayedInJellyfin(u, item) ? DateTime.UtcNow : null);
+                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, _books.PlayedInJellyfin(u, item) ? DateTime.UtcNow : null);
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
@@ -282,10 +283,10 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
-        var last = session is null ? default : _lastPlaces.GetValueOrDefault((user.Id, session.Id));
-        if (session is not null && last.Item == itemId)
+        LastPlace? last = session is not null && _lastPlaces.TryGetValue((user.Id, session.Id, itemId), out var given) ? given : null;
+        if (session is not null && last is { } before)
         {
-            _lastPlaces[(user.Id, session.Id)] = last with { Ticks = pos }; // recorded below or not: the app's Stop can come there
+            _lastPlaces[(user.Id, session.Id, itemId)] = before with { Ticks = pos }; // recorded below or not: the app's Stop can come there
         }
 
         var existing = _store.Get(user.Id, itemId);
@@ -303,7 +304,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         // client playing a book folder starts from its first file) before the auto-resume seek or jump lands. If the
         // listener really restarted, the position passes 10 s soon and is recorded from then on.
         // Jellyfin has no such rule: its copy is at 0 by now (UserDataManager.cs v12.4 lines 496-500).
-        if (pos < StartedAtBeginningTicks && existing is not null && existing.P > MinimumWorthResumingTicks)
+        if (pos < StartedAtBeginningTicks && existing is not null && (existing.F || existing.P > MinimumWorthResumingTicks))
         {
             _books.PutBackJellyfinCopy(user, e.Item);
             return;
@@ -325,7 +326,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         SetProgress(user, e, ref book, pos, finished);
         if (session is not null)
         {
-            _lastPlaces[(user.Id, session.Id)] = new LastPlace(itemId, pos, DateTime.UtcNow, last.Item == itemId ? last.MarkedAtStart : null);
+            _lastPlaces[(user.Id, session.Id, itemId)] = new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart);
         }
     }
 
