@@ -377,9 +377,9 @@
 
     // The Pause a start takes along (playKeepingPause): one kept for the start on its way, or the book's own while no start is
     // on its way (state.paused is then the old file's, and a start asked for since plays). Not a stream that ran out or
-    // failed, which stands paused of itself (hub.brokeOff), nor one whose Play waits (waitingPlay). held: see keepPause.
+    // failed, which stands paused of itself (hub.brokeOff), nor one whose Play waits (waiting). held: see keepPause.
     function pauseKept() {
-        return !waitingPlay && (state.planned.pause || (state.playing && state.paused && !planPending() && !hub.brokeOff() && { held: !!audioEl() }));
+        return !waiting() && (state.planned.pause || (state.playing && state.paused && !planPending() && !hub.brokeOff() && { held: !!audioEl() }));
     }
 
     // ------------------------------------------------------------------ book data
@@ -2696,9 +2696,9 @@
             if (audioEl() || !switching()) {
                 return; // look follows the element
             }
-            var paused = !!player.paused();
-            if (paused !== state.paused) {
-                (planPending() ? keepPause : setPaused)(paused);
+            var paused = !!player.paused(), starting = planPending();
+            if (paused !== (starting ? !!state.planned.pause : state.paused)) { // a start can play over a book shown paused
+                (starting ? keepPause : setPaused)(paused);
                 render();
             }
         });
@@ -2745,7 +2745,18 @@
     // The Play waits for that answer, a second and a half at most; with none, it plays on here as before. An answer that
     // comes far later (a page the phone froze meanwhile) starts nothing: nobody waits for the sound any more.
     var LONG_PAUSE_MS = 30 * 1000, ELSEWHERE_WAIT_MS = 1500, ELSEWHERE_LATE_MS = 10 * 1000;
-    var waitingPlay = null; // the Play that waits: {book, file, leftAt, at, sent, starts}; null once a Pause took it back
+    var waitingPlay = null; // the Play that waits: {book, file, leftAt, at, sent, starts}; read through waiting
+
+    // The Play that waits, or null: a Pause took it back (pauseAsked), or anything else asked for since overtook it (a Stop,
+    // another item, a start of DogEar's, the book's end), or it is far too old. Not a place picked in the file.
+    function waiting() {
+        var p = waitingPlay;
+        if (p && (picksOver(p).since || planPending() || playingId() !== p.file || endHandled(state.detail)
+            || elapsed(p.at) > ELSEWHERE_LATE_MS)) {
+            waitingPlay = null;
+        }
+        return waitingPlay;
+    }
 
     // The player's Play, from any control, the book left at that time (hub.leftAt): whether it waits here. A second one
     // waits with the first, or for the start its answer led to, whose old file is still loaded. Not in a SyncPlay group,
@@ -2756,13 +2767,14 @@
             setPaused(true); // as the old file is, until the start's plays
             return true;
         }
-        if (waitingPlay && waitingPlay.leftAt === leftAt) {
+        var first = waiting();
+        if (first && first.leftAt === leftAt) {
             return true;
         }
         waitingPlay = null;
         var awayMs = Date.now() - leftAt, pm = localPlayer(), file = playingId();
         if (awayMs < LONG_PAUSE_MS || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
-            || planPending() || remoteDogEar()) {
+            || planPending() || endHandled(state.detail) || remoteDogEar()) {
             return false;
         }
         var play = { book: state.detail.Book.Id, file: file, leftAt: leftAt, at: Date.now() };
@@ -2804,17 +2816,12 @@
         xhr.send();
     }
 
-    // Its answer. Anything else asked for since (a Stop, another item, a start of DogEar's) has overtaken the Play;
-    // a place picked since is the listener's own: it goes on from there.
+    // Its answer. A place picked in the file since is the listener's own: the Play goes on from there.
     function elsewhereAnswered(play, moved) {
-        if (waitingPlay !== play) {
+        if (waiting() !== play) {
             return;
         }
         waitingPlay = null;
-        if (picksOver(play).since || planPending() || playingId() !== play.file
-            || elapsed(play.at) > ELSEWHERE_LATE_MS) {
-            return;
-        }
         if (!moved || hub.leftAt() !== play.leftAt) {
             hub.playOn();
             return;

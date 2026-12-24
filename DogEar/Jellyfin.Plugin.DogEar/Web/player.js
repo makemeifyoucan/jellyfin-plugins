@@ -437,8 +437,7 @@
             }, SEEK_LANDS_MS);
         }
 
-        // jellyfin-web reads currentTime() for the stop report in its 'stopped' handler, and again as it starts the next
-        // file (onPlaybackChanging): both get where it stopped (finalAt), where a seek on its way goes.
+        // jellyfin-web reads currentTime() at 'stopped' and as it starts the next file: finalAt, where a seek under way goes.
         function stopped(atMs) {
             var src = opts.url;
             finalAt = atMs != null ? atMs : placeMs();
@@ -942,13 +941,14 @@
         // Play. DogEar may take it (hub.playAsked), to ask first where the book is now: it calls playOn or starts it there.
         self.unpause = function () {
             betweenFiles(false);
+            pauseNext = false;
             if (!hub.leftAt() || !tellDogEar('playAsked', leftAt)) {
                 playOn();
             }
         };
 
         function playOn() {
-            pauseNext = startPaused = false;
+            startPaused = false;
             if (!el || !opts) {
                 return;
             }

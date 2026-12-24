@@ -3649,8 +3649,8 @@ run(async () => {
     {
         // Paused in the multi-file book's second file at 100 s; `away` ms later the page's requests are answered by
         // answer(xhr), 200 ms on (never, when it gives nothing: the request's own timeout). plan: the server's place.
-        const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS }, planIn = 0 } = {}) => {
-            const t = await setup('#/home', { __play: (p, q) => wait(planIn).then(() => (q.bookPositionTicks != null || q.chapterIndex != null ? byPlace(multi)(p, q) : Object.assign(p, plan))) });
+        const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS }, planIn = 0, pmDelay, credits } = {}) => {
+            const t = await setup('#/home', Object.assign({}, credits && SPLIT_ROUTES, credits && { 'Audiobooks/Books/book6': book6, __cfg: CFG16 }, pmDelay && { __pm: { delay: pmDelay } }, { __play: (p, q) => wait(planIn).then(() => (q.bookPositionTicks != null || q.chapterIndex != null ? byPlace(multi)(p, q) : Object.assign(p, plan))) }));
             const { w } = t, asked = [];
             let shift = 0;
             const now = w.Date.now.bind(w.Date);
@@ -3669,13 +3669,16 @@ run(async () => {
                     }, a ? 200 : xhr.timeout);
                 };
             };
-            const a = await addAudio(w, MULTI_IDS[1], 100, { method });
+            const file = (credits ? SPLIT_IDS : MULTI_IDS)[1], a = await addAudio(w, file, 100, { method });
             await wait(1300);
+            if (credits) {
+                await openQueue(w);
+            }
             t.pm.pause();
             await wait(1200);
             shift = away;
-            const at = () => playingItem(t) === MULTI_IDS[1] ? Math.round(t.hub.position() / TICKS) : playingItem(t);
-            return Object.assign(t, { a, asked, at, later: ms => { shift += ms; }, was: at(), plays: () => posted(t.calls, 'Audiobooks/Books/book2/Play').length,
+            const at = () => playingItem(t) === file ? Math.round(t.hub.position() / TICKS) : playingItem(t);
+            return Object.assign(t, { a, asked, at, later: ms => { shift += ms; }, was: at(), plays: () => posted(t.calls, `Audiobooks/Books/${credits ? 'book5' : 'book2'}/Play`).length,
                 toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
         };
         const YES = () => ({ Moved: true }), NO = () => ({ Moved: false });
@@ -3857,6 +3860,61 @@ run(async () => {
             t.pm.play({ items: [t.itemFor(MULTI_IDS[1])], startPositionTicks: 0 });
             await wait(2500);
             check('play after a long pause, then the same file from its start before the answer: from its start', !t.player.paused() && t.at() < 10 && t.plays() === 0, t.at());
+            t.w.close();
+        }
+        {
+            // The same once jellyfin-web has the start and is asking the server how to stream it: a move of its own.
+            const t = await paused(YES, { planIn: 300, pmDelay: 600 });
+            t.pm.unpause();
+            await wait(900);
+            const loading = t.plays() === 1 && !!t.hub.moving() && t.at() === t.was;
+            t.pm.pause();
+            await wait(100);
+            t.pm.unpause();
+            await wait(3000);
+            check('play after a long pause, Pause and Play again as jellyfin-web loads the newer place: plays there', loading && !t.player.paused() && t.at() >= 200, { loading, at: t.at() });
+            t.w.close();
+        }
+        {
+            // Next into the skipped end credits ends the book; the server takes its time to mark it finished.
+            const t = await paused(YES, { credits: true });
+            const ajax = t.w.ApiClient.ajax;
+            t.w.ApiClient.ajax = req => (/Finished/.test(req.url) ? wait(1000).then(() => ajax(req)) : ajax(req));
+            t.pm.unpause();
+            await wait(50);
+            t.doc.querySelector('.abp-player [data-act="next"]').click();
+            await wait(4000);
+            check('play after a long pause, then Next into the skipped end credits before the answer: the next book plays', !t.plays()
+                && posted(t.calls, 'Audiobooks/Books/book6/Play').length === 1, { plays: t.plays(), next: posted(t.calls, 'Audiobooks/Books/book6/Play').length });
+            t.w.close();
+        }
+        {
+            // A page frozen before the answer, and woken by another Play before the old answer is handled.
+            const t = await paused(NO);
+            t.pm.unpause();
+            await wait(50);
+            t.later(60 * 60000);
+            t.pm.unpause();
+            await wait(1000);
+            check('play after a long pause, a Play an hour later before the first one\'s answer: asks again and plays', t.asked.length === 2 && !t.player.paused(), t.asked.length);
+            t.w.close();
+        }
+        {
+            // A Pause between two files, after a chapter picked in another file: the next chapter picked comes paused, with
+            // the question still unanswered.
+            const t = await paused(() => null, { pmDelay: 400 });
+            const list = i => t.doc.querySelector(`.abp-player .abp-chapter-list [data-chapter="${i}"]`).click();
+            await openQueue(t.w);
+            t.pm.unpause();
+            await wait(50);
+            list(2);
+            await waitFor(() => !playingItem(t), 1300);
+            const between = !playingItem(t) && t.asked[0].status === undefined;
+            t.pm.pause(t.player);
+            await wait(50);
+            list(0);
+            await wait(4000);
+            check('play after a long pause, a chapter in another file, Pause between the files, another chapter: stays paused', between && playingItem(t) === MULTI_IDS[0] && t.player.paused(), { between, at: t.at(), paused: t.player.paused() });
             t.w.close();
         }
         {
