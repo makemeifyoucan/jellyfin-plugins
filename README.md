@@ -90,15 +90,18 @@ identifier>/]stripped/`.
 A compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,
 `build.sh`'s or a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one,
 a plain `dotnet build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no
-such switch). With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that
+such switch). The test projects compile without .NET's code analyzers, one of which took over 5 minutes on DogEar's
+largest suite. With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that
 folder, those of `Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a
 folder without `MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this
 way against a development build.
 
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
-with `--plugin` they leave it out. All the plugins come together only in the final check before a release (*Releasing*,
-step 2), so a release is seen working beside the others, and in `tools/dev-check.sh` on Jellyfin's next version (below).
+with `--plugin` they leave it out. The tests of the repository's own tools are then skipped when they already passed, in
+any worktree, with the files outside the plugins' folders, Node.js, .NET and the programs they use as they are. All the
+plugins come together only in the final check before a release (*Releasing*, step 2), so a release is seen working
+beside the others, and in `tools/dev-check.sh` on Jellyfin's next version (below).
 
 ### Checking the plugins in a real Jellyfin
 

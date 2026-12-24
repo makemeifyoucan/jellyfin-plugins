@@ -14,7 +14,9 @@
 #                                 must be new; another plugin's version changed since its release is only warned of
 #   ./build.sh --plugin NAME      only that plugin (its folder name; repeatable), as in day-to-day work: each plugin is
 #                                 built, tested and run alone, and only the final check before a release (--manifest)
-#                                 builds and tests them all together. Tests that load a sibling plugin skip it.
+#                                 builds and tests them all together. Tests that load a sibling plugin skip it, and
+#                                 the shared tools' own tests are skipped when they already passed with the shared
+#                                 files as they are (tools_passed_file)
 set -euo pipefail
 shopt -s nullglob
 CALLER=$PWD
@@ -91,9 +93,40 @@ stop_on_failures() {
     exit 1
 }
 
+# The empty file whose presence says the tools' own tests passed with what they depend on as it is now. It is in the git
+# folder every worktree shares, named by a hash of every file outside the plugins' folders (not the ignored ones) and of
+# what the tests find on the machine: the versions of the programs they run, the npm packages installed (npm's own list
+# of them: an offline build's may not be the lock file's), the app's script live-start.test.js runs, and the
+# Jellyfin.Controller packages jellyfin-references.test.js reads. Nothing outside git, when that folder can't be
+# written, without a HOME (the package cache is there), or with FAKE_JELLYFIN (three of them test the fake it names, not
+# the repository's): they run every time.
+tools_passed_file() {
+    local dir files=$LOGS/shared-files hash program
+    [ -n "${HOME:-}" ] && [ -z "${FAKE_JELLYFIN:-}" ] || return 0
+    dir=$(git rev-parse --git-common-dir 2>/dev/null)/tools-tests-passed || return 0
+    { mkdir -p "$dir" && [ -w "$dir" ]; } 2>/dev/null || return 0
+    # Without a worktree inside this checkout, which git lists as a folder.
+    git ls-files -z --cached --others --exclude-standard -- . "${ALL[@]/#/:(exclude)}" 2>/dev/null |
+        grep -zv '/$' > "$files" || return 0
+    # What isn't there (a file deleted but not committed, a program) is an error or no line, and part of the hash.
+    hash=$({
+        for program in node dotnet git flock python3 perl; do "$program" --version; done
+        ffmpeg -version
+        ffprobe -version
+        ls "${NUGET_PACKAGES:-$HOME/.nuget/packages}/jellyfin.controller"
+        sha256sum node_modules/.package-lock.json \
+            "${JELLYFIN_ANDROID:-../jellyfin/jellyfin-android}/app/src/main/assets/native/nativeshell.js"
+        xargs -0 sha256sum < "$files"
+    } 2>&1 | sha256sum)
+    rm "$files" # a failing suite's log is all that stays in LOGS
+    echo "$dir/${hash%% *}"
+}
+
 PROPS=(-c Release -nologo)
 [ -n "$REFDIR" ] && PROPS+=("-p:JellyfinRefDir=$REFDIR")
 
+ALL=(*/build.yaml)
+ALL=("${ALL[@]%/build.yaml}")
 PLUGINS=()
 if [ ${#ONLY[@]} -gt 0 ]; then
     for arg in "${PACKAGE_ARGS[@]}"; do
@@ -110,7 +143,7 @@ if [ ${#ONLY[@]} -gt 0 ]; then
     # Tests that load a sibling plugin's DLL when it is built (WebClientFixes, HomeLoadProbe) leave it out.
     PROPS+=(-p:DogEarDll=none -p:ProbeDll=none)
 else
-    for yaml in */build.yaml; do PLUGINS+=("${yaml%/build.yaml}"); done
+    PLUGINS=("${ALL[@]}")
 fi
 
 if [ "$TESTS" = 1 ]; then
@@ -120,10 +153,18 @@ if [ "$TESTS" = 1 ]; then
     # plugin's tests/organization.json doesn't allow fails, and so does a plugin without that file. Then that each script
     # is the same code served without its comments (tools/check-served.js: nothing but its opening comment spans lines).
     tools/npm-install.sh "$REFDIR"
-    for suite in tools/tests/*.test.js; do
-        run_suite "$suite" . node "$suite"
-    done
-    stop_on_failures
+    TOOLS_PASSED=$(tools_passed_file)
+    if [ ${#ONLY[@]} -gt 0 ] && [ -f "$TOOLS_PASSED" ]; then
+        echo "== tools/tests: skipped, they passed with the same shared files (a build of every plugin runs them)"
+    else
+        rm -f "$TOOLS_PASSED"
+        for suite in tools/tests/*.test.js; do
+            run_suite "$suite" . node "$suite"
+        done
+        stop_on_failures
+        # Not when one of the files changed while they ran.
+        if [ -n "$TOOLS_PASSED" ] && [ "$TOOLS_PASSED" = "$(tools_passed_file)" ]; then touch "$TOOLS_PASSED"; fi
+    fi
     for plugin in "${PLUGINS[@]}"; do
         echo "== organization: $plugin"
         node tools/check-organization.js "$plugin"

@@ -1,18 +1,24 @@
 // build.sh's test runs, on a copy of build.sh in a made-up repository: a plugin with stand-in suites, and stand-ins
 // for dotnet, tools/npm-install.sh, tools/check-organization.js, tools/check-served.js, tools/check-embedded.js and
 // tools/package.py, each of which logs its call. A failing suite shows its FAIL lines (or, with none, the end of its output) and names its kept
-// log; the suites after it still run; the build exits 1 before packaging. Run: node tools/tests/build.test.js
+// log; the suites after it still run; the build exits 1 before packaging. A one-plugin build skips the tools' own suites
+// when they already passed with the same shared files (in a git repository). Run: node tools/tests/build.test.js
 'use strict';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-// The copies run without the repository's lock (no git there), whatever the caller's environment names.
-delete process.env.JELLYFIN_PLUGINS_BUILD_LOCK;
+// The copies run without the repository's lock, git finds only the scratch repositories, and they may skip the tools'
+// suites (not with FAKE_JELLYFIN or without a HOME), whatever the caller's environment names (a git hook's GIT_DIR is
+// the real one).
+for (const k of ['JELLYFIN_PLUGINS_BUILD_LOCK', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
+    'FAKE_JELLYFIN']) delete process.env[k];
 
 const ROOT = path.join(__dirname, '..', '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'build-test-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
+process.env.GIT_CEILING_DIRECTORIES = scratch;
+process.env.HOME = scratch;
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -73,9 +79,9 @@ echo "dotnet $1 \${2:-}" >> "${path.join(scratch, 'calls.log')}"
 `, 0o755);
 const logs = path.join(scratch, 'tmp');
 fs.mkdirSync(logs);
-function build(dir, env) {
+function build(dir, env, args = ['--plugin', 'Fake']) {
     fs.rmSync(path.join(scratch, 'calls.log'), { force: true });
-    const r = spawnSync('bash', ['build.sh', '--plugin', 'Fake'], { cwd: dir, encoding: 'utf8',
+    const r = spawnSync('bash', ['build.sh', ...args], { cwd: dir, encoding: 'utf8',
         env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: logs, ...env } });
     const calls = fs.existsSync(path.join(scratch, 'calls.log'))
         ? fs.readFileSync(path.join(scratch, 'calls.log'), 'utf8').trim().split('\n') : [];
@@ -186,6 +192,87 @@ check('a failing tools suite: shown, the next tools suite runs, then the build s
     !r.calls.some((c) => c.startsWith('dotnet')) && !r.calls.includes('suite js-c') && !r.calls.includes('package'), r);
 check('a failing tools suite: the organization and served checks don\'t run either',
     !r.calls.includes('organization') && !r.calls.includes('served'), r.calls);
+
+// ---- a one-plugin build skips the tools' suites that passed with the same shared files ----
+
+const ran = (result) => result.calls.includes('suite tools-a');
+const shared = {
+    '.gitignore': fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8'), 'tools/some-tool.js': '// a tool\n', 'README.md': 'About\n',
+    // it fails with FAKE_TOOLS_FAIL set, as a test that fails now and then
+    'tools/tests/a.test.js': `if (process.env.FAKE_TOOLS_FAIL) process.exit(1);\n` + suite('tools-a', ['fine']),
+    'Fake/tests/js/b.test.js': suite('js-b', ['fine']),
+};
+let dir = repo(shared);
+check('outside git: the tools\' suites run every time', ran(build(dir)) && ran(build(dir)));
+dir = repo(shared);
+spawnSync('git', ['init', '-q'], { cwd: dir });
+check('a first one-plugin build: the tools\' suites run', ran(build(dir)));
+r = build(dir);
+check('the next: skipped, and it says so; the rest of the build is the same', r.status === 0 && !ran(r) &&
+    /tools\/tests: skipped/.test(r.out) && r.calls.includes('organization') && r.calls.includes('suite js-b') &&
+    r.calls[r.calls.length - 1] === 'package', r);
+write(path.join(dir, 'Fake', 'Jellyfin.Plugin.Fake', 'Plugin.cs'), '// changed\n');
+check('a plugin\'s file changed: still skipped', !ran(build(dir)));
+check('a build of every plugin: they run, whatever passed before', ran(build(dir, {}, [])));
+for (const [what, change] of [
+    ['a tool changed', () => write(path.join(dir, 'tools', 'some-tool.js'), '// changed\n')],
+    ['a new shared file', () => write(path.join(dir, 'tools', 'new-tool.js'), '')],
+    ['a shared file at the root changed', () => write(path.join(dir, 'README.md'), 'More\n')],
+    ['a shared file gone', () => fs.rmSync(path.join(dir, 'tools', 'new-tool.js'))],
+    ['another Node.js', () => write(path.join(bin, 'node'),
+        `#!/bin/bash\n[ "$1" = --version ] && echo v0.0.0 && exit\nexec "${process.execPath}" "$@"\n`, 0o755)],
+]) {
+    change();
+    check(`${what}: they run, once`, ran(build(dir)) && !ran(build(dir)));
+}
+fs.rmSync(path.join(bin, 'node'));
+// Behind a script that runs it, which stays as it was
+const version = path.join(scratch, 'python-version');
+write(version, 'Python 3.98');
+write(path.join(bin, 'python3'), `#!/bin/bash\n[ "$1" = --version ] && cat "${version}" && exit\nPATH="\${PATH#*:}" exec python3 "$@"\n`, 0o755);
+build(dir);
+write(version, 'Python 3.99');
+check('another Python in the same place: they run, once', ran(build(dir)) && !ran(build(dir)));
+fs.rmSync(path.join(bin, 'python3'));
+check('they fail with the same files, in a build of every plugin: they run again', build(dir, { FAKE_TOOLS_FAIL: '1' }, []).status === 1
+    && ran(build(dir)) && !ran(build(dir)));
+write(path.join(dir, 'README.md'), 'Changed\n');
+check('they fail after a change: never taken as passed', build(dir, { FAKE_TOOLS_FAIL: '1' }).status === 1 && ran(build(dir)));
+write(path.join(dir, 'README.md'), 'More\n');
+check('a change undone: skipped, as they passed with it', !ran(build(dir)));
+const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir });
+git('add', '.');
+git('commit', '-qm', 'all');
+const worktree = path.join(dir, 'worktrees', 'one');
+git('worktree', 'add', '-q', worktree);
+fs.symlinkSync(bin, path.join(worktree, 'node_modules'));
+check('another worktree with the same files, its node_modules a link: skipped', !ran(build(worktree)));
+check('a worktree inside the checkout: no change to it', !ran(build(dir)));
+write(path.join(dir, 'node_modules', '.package-lock.json'), '{}');
+check('other npm packages installed: they run, once', ran(build(dir)) && !ran(build(dir)));
+const android = path.join(scratch, 'android');
+write(path.join(android, 'app', 'src', 'main', 'assets', 'native', 'nativeshell.js'), '// the app\n');
+check('FAKE_JELLYFIN (the tests load the fake it names): they run every time, and it isn\'t taken as passed',
+    ran(build(dir, { FAKE_JELLYFIN: 'x.js' })) && ran(build(dir, { FAKE_JELLYFIN: 'x.js' })));
+const withApp = { JELLYFIN_ANDROID: android };
+check('jellyfin-android\'s nativeshell.js there: they run, once', ran(build(dir, withApp)) && !ran(build(dir, withApp)));
+const noHome = { HOME: undefined, NUGET_PACKAGES: undefined };
+check('no HOME (the package cache is looked for there): they run every time', ran(build(dir, noHome)) && ran(build(dir, noHome)));
+write(path.join(dir, 'README.md'), 'Changed again\n');
+write(path.join(dir, 'tools', 'tests', 'b.test.js'), `require('fs').writeFileSync('README.md', 'Edited meanwhile\\n');\n` + suite('tools-b', []));
+build(dir);
+write(path.join(dir, 'README.md'), 'Changed again\n');
+check('a shared file edited while they ran: not taken as passed, before the edit or after', ran(build(dir)));
+fs.rmSync(path.join(dir, 'tools', 'tests', 'b.test.js'));
+// A folder where the records go that can't be made or written (a file there, as root can write anywhere).
+const records = path.join(dir, '.git', 'tools-tests-passed');
+fs.rmSync(records, { recursive: true, force: true });
+write(records, '');
+r = build(dir);
+check('nowhere to keep the record: they run every time, and the build goes on', r.status === 0 && ran(r) && ran(build(dir)) && !r.err, r);
+fs.rmSync(records);
+fs.writeFileSync(path.join(dir, '.git', 'index'), 'broken');
+check('git can\'t list the files: they run every time', ran(build(dir)) && ran(build(dir)));
 
 // ---- a script that isn't the same code served stripped stops the build before it builds anything ----
 
