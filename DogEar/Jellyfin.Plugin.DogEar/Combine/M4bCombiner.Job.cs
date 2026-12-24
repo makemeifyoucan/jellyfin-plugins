@@ -87,10 +87,12 @@ public sealed partial class M4bCombiner
     }
 
     // Everyone's places move to a book of exactly the files the job was given (ApplyPendingAsync): one with a file added,
-    // removed or renamed since would never be found, and they would be lost.
+    // removed or renamed since would never be found, and they would be lost. Looked up by its files first: a second file gives
+    // a one-file book another id (its folder's).
     private void CheckUnchanged(Book book)
     {
-        if (_index.GetBook(book.Id) is { } now && !now.Files.Select(f => f.Path).SequenceEqual(book.Files.Select(f => f.Path)))
+        var listed = book.Files.Select(f => _index.FindByAnyId(f.Id)).FirstOrDefault(b => b is not null) ?? _index.GetBook(book.Id);
+        if (listed is not null && !listed.Files.Select(f => f.Path).SequenceEqual(book.Files.Select(f => f.Path)))
         {
             throw new InvalidOperationException("The book's files have changed since this was started. Nothing was changed: start it again.");
         }

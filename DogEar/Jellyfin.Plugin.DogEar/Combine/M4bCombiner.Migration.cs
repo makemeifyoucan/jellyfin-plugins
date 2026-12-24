@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -276,10 +277,13 @@ public sealed partial class M4bCombiner
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
-        // One who has listened on since the change, in a file it kept or a new one already listed, is where that left them.
+        // One who has listened on since the change, in a file it kept or a new one already listed, is where that left them:
+        // further than the place recorded. Not one who only started: with some files not listed yet, Play can start at the
+        // book's beginning.
         MoveEach(m.Positions, p =>
         {
-            if (_store.Get(p.UserId, book.Files.Select(f => f.Id).ToList()).Any(e => e?.T > m.CreatedUtc && e.T > p.LastActivityUtc))
+            if (!p.Finished && _store.Get(p.UserId, book.Files.Select(f => f.Id).ToList())
+                .Where((e, i) => e?.T > m.CreatedUtc && e.T > p.LastActivityUtc && book.StartOf(i) + e.P > p.BookPositionTicks).Any())
             {
                 _store.Remove(p.UserId, gone);
                 return;
@@ -369,13 +373,14 @@ public sealed partial class M4bCombiner
         long Length(int i) => (i + 1 < m.OldStarts.Count ? m.OldStarts[i + 1] : book.DurationTicks) - m.OldStarts[i];
     }
 
-    // Why a book's chapters can't be edited now: its files are being changed, or are changed and not listed yet. The new ones
-    // have the chapters as they were when the job started, and an edit made meanwhile would be of the old ones (FollowFiles).
+    // Why a book's chapters can't be edited now: its files are being changed, or are changed and not listed yet (the listed
+    // ones are gone; put back by hand, they are the book again). The new ones have the chapters as they were when the job
+    // started, and an edit made meanwhile would be of the old ones (FollowFiles).
     private string? ChaptersHeld(Book book)
     {
         lock (_pendingLock)
         {
-            return Busy(Status(book.Id)) || _pending.Any(m => m.OldFileIds.SequenceEqual(book.Files.Select(f => f.Id)))
+            return Busy(Status(book.Id)) || (_pending.Any(m => m.OldFileIds.SequenceEqual(book.Files.Select(f => f.Id))) && !book.Files.All(f => File.Exists(f.Path)))
                 ? "The book's files are being changed: edit its chapters once the new ones are here."
                 : null;
         }

@@ -3677,11 +3677,17 @@ Check("combine: a place after a file Jellyfin has no length for stays at the sam
 
 // A file added to the book since the job was started (here: the index has other files for it).
 var grownNow = index.GetBooks().First(b => b.Files.Count > 1);
-var grownBook = new Book { Key = nickedDir, Id = grownNow.Id, LibraryId = libId, Representative = nickedBook.Representative, Files = nickedBook.Files, Title = "Grown", FolderTitle = "Grown", FolderPath = nickedDir, DateAdded = DateTime.UtcNow, Keys = nickedBook.Keys };
-await combiner.StartAsync(grownBook, false, AudioFormat.Mp3, default);
-var grownStatus = await Done(grownBook.Id);
-Check("a book whose files have changed since its job was started isn't changed", grownStatus.State == "failed" && grownStatus.Message!.Contains("have changed since", StringComparison.Ordinal) && Directory.GetFiles(nickedDir).Length == 1,
-    $"{grownStatus.State} {grownStatus.Message}");
+// Of several files, and of one (its id its file's: with a second file the book has its folder's).
+var grownFile = FileItem(nickedBook.Files[0].Path, 10);
+grownFile.Id = grownNow.Files[0].Id;
+foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (grownFile.Id, new BaseItem[] { grownFile }) })
+{
+    var grownBook = new Book { Key = nickedDir, Id = grownId, LibraryId = libId, Representative = nickedBook.Representative, Files = grownFiles, Title = "Grown", FolderTitle = "Grown", FolderPath = nickedDir, DateAdded = DateTime.UtcNow, Keys = nickedBook.Keys };
+    var grownWhy = await combiner.StartAsync(grownBook, false, AudioFormat.Mp3, default);
+    var grownStatus = grownWhy is null ? await Done(grownBook.Id) : combiner.Status(grownBook.Id);
+    Check($"a book whose files have changed since its job was started isn't changed ({(grownId == grownFile.Id ? "one file" : "its folder")})", grownStatus.State == "failed" && grownStatus.Message!.Contains("have changed since", StringComparison.Ordinal) && Directory.GetFiles(nickedDir).Length == 1,
+        $"{grownWhy} {grownStatus.State} {grownStatus.Message}");
+}
 
 // The server stopped in a change's commit, and started before the drive with the books is there (its mount point is an
 // empty folder): the change is undone once the drive is there, not taken for one whose files are all gone.
@@ -3819,30 +3825,38 @@ foreach (var (what, act, wanted) in new (string, Action<Book>, string)[]
     Check($"migration: a book {what} between its change and the scan", sinceApplied == 1 && sinceNow == wanted, $"{sinceApplied} {sinceNow}, wanted {wanted}");
 }
 
-// Files converted each on their own, the second kept as it was: a listener goes on in it before the scan. And chapters aren't
-// edited meanwhile.
+// Files converted each on their own, the second kept as it was: a listener goes on in it before the scan, or starts the book
+// at its beginning, as Play does while only some of its files are listed. And chapters aren't edited meanwhile, unless the
+// old files were put back by hand.
+foreach (var goesOn in new[] { true, false })
 {
-    var (onA, onB) = (FileItem("/away/On/1.mp3", 600), FileItem(Path.Combine(cvWork, "On 2.mp3"), 600));
+    var (onA, onB) = (FileItem(Path.Combine(cvWork, "On 1.mp3"), 600), FileItem(Path.Combine(cvWork, "On 2.mp3"), 600));
     var onRep = new Folder { Id = Guid.NewGuid(), Path = "/away/On", Name = "On" };
     Book OnBook(params BaseItem[] files) => new() { Key = onRep.Path, Id = onRep.Id, LibraryId = libId, Representative = onRep, Files = files, Title = "On", FolderTitle = "On", FolderPath = onRep.Path, DateAdded = DateTime.UtcNow, Keys = files.Select(_ => (FileKey?)null).ToList() };
     var onNew = Path.Combine(cvWork, "On 1.m4b");
     File.WriteAllBytes(onNew, new byte[10]);
     File.WriteAllBytes(onB.Path, new byte[10]);
+    var onItem = FileItem(onNew, 600);
     store.Set(user.Id, onB.Id, TimeSpan.FromMinutes(2).Ticks, false);
     var on = new M4bCombiner.PendingMigration { NewPath = onNew, NewPaths = { onNew, onB.Path }, OldBookId = onRep.Id, OldFileIds = { onA.Id, onB.Id }, OldStarts = { 0, TimeSpan.FromMinutes(10).Ticks } };
     on.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = TimeSpan.FromMinutes(12).Ticks, LastActivityUtc = DateTime.UtcNow });
     await Task.Delay(20);
-    store.Set(user.Id, onB.Id, TimeSpan.FromMinutes(9).Ticks, false);
+    store.Set(user.Id, goesOn ? onB.Id : onItem.Id, goesOn ? TimeSpan.FromMinutes(9).Ticks : TimeSpan.FromSeconds(15).Ticks, false);
     var onCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { on }))));
     await onCombiner.StartAsync(default);
     var onHeld = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
-    var onItem = FileItem(onNew, 600);
+    File.WriteAllBytes(onA.Path, new byte[10]);
+    var onBack = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
+    File.Delete(onA.Path);
     await onCombiner.ApplyPendingAsync(new[] { OnBook(onItem, onB) });
     var onFree = svc.EditChapters(OnBook(onItem, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
     await onCombiner.StopAsync(default);
     Release(onCombiner);
-    Check("migration: what was heard since the change in a file it kept stands", store.Get(user.Id, onB.Id)?.P == TimeSpan.FromMinutes(9).Ticks, $"{TimeSpan.FromTicks(store.Get(user.Id, onB.Id)?.P ?? 0).TotalMinutes}");
+    var onPlace = svc.GetResume(OnBook(onItem, onB), user).BookPositionTicks;
+    Check(goesOn ? "migration: what was heard since the change in a file it kept stands" : "migration: the book started at its beginning since the change: the place before the change stands",
+        onPlace == TimeSpan.FromMinutes(goesOn ? 19 : 12).Ticks, $"{TimeSpan.FromTicks(onPlace).TotalMinutes}");
     Check("chapters can't be edited between a change and the scan that finds the new files", onHeld?.StartsWith("The book's files are being changed", StringComparison.Ordinal) == true && onFree is null, $"{onHeld} | {onFree}");
+    Check("...but once the old files are put back by hand", onBack is null, onBack);
     overrides.Set(onRep.Path, new BookOverride());
 }
 
@@ -5149,35 +5163,6 @@ Check("a book's files moved, others left behind a while: its edits and speed fol
 folders.Remove(spNewFolder);
 allItems.RemoveAll(spNewParts.Contains);
 
-// A book's files moved elsewhere, its old folder left behind with a cover in it: Jellyfin still has the folder's item.
-var coverDir = $"{Root}/Naomi Novik/Left cover";
-var coverFolder = new Folder { Id = Guid.NewGuid(), Path = coverDir, Name = "Left cover" };
-var coverParts = new[] { UpPart(coverDir, "Part 1.mp3", 2_310_001), UpPart(coverDir, "Part 2.mp3", 2_310_002) };
-folders.Add(coverFolder);
-allItems.AddRange(coverParts);
-index.Invalidate();
-await renames.MigrateAsync();
-store.AddBookmark(user.Id, coverFolder.Id, 1, TimeSpan.FromMinutes(4).Ticks, "moved", FileKey.From(coverParts[1].Size, coverParts[1].Path));
-store.SaveSettings(user.Id, coverFolder.Id, 1.3, null, null, FileKey.From(coverParts[0].Size, coverParts[0].Path));
-allItems.RemoveAll(coverParts.Contains);
-var coverNew = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Naomi Novik/Covered", Name = "Covered" };
-folders.Add(coverNew);
-allItems.AddRange(coverParts.Select(p => UpPart(coverNew.Path, Path.GetFileName(p.Path), p.Size!.Value))); // ! : UpPart sets it
-index.Invalidate();
-// Another book renamed at once, and the first one's read fails: only that one waits, for the next pass.
-failRead = coverFolder.Id;
-var readFailedAt = "";
-try { await renames.MigrateAsync(); }
-catch (InvalidOperationException ex) { readFailedAt = ex.Message; }
-
-failRead = null;
-Check("a renamed book, Jellyfin's database busy as its old item is asked for: the pass goes on", readFailedAt.Length == 0 && store.GetBookmarks(user.Id, coverNew.Id).Count == 0, readFailedAt);
-await renames.MigrateAsync();
-Check("a book's files moved, its old folder left behind with a cover: its bookmarks and speed follow",
-    store.GetBookmarks(user.Id, coverNew.Id) is [{ FileIndex: 1 }] && store.GetSettings(user.Id, coverNew.Id).Book.Speed == 1.3,
-    $"{store.GetBookmarks(user.Id, coverNew.Id).Count} {store.GetSettings(user.Id, coverNew.Id).Book.Speed}");
-folders.Remove(coverFolder);
-
 // Parts of equal size, and tags changed in all but the last: each bookmark stays on its own file.
 var evenDir = $"{Root}/Naomi Novik/Even";
 var evenFolder = new Folder { Id = Guid.NewGuid(), Path = evenDir, Name = "Even" };
@@ -5191,8 +5176,9 @@ var evenBook = index.GetBook(evenFolder.Id)!; // ! : just added
 Check("chapters of a book of equal parts edited", svc.EditChapters(evenBook, new[] { "One", "Two", "Three", "Four" }.Select((t, i) => Ce(i, 0, t)).ToList()) is null);
 evenParts.Take(3).ToList().ForEach(p => p.Size -= 1);
 index.Invalidate();
-await renames.MigrateAsync();
 string EvenTitles() => string.Join(",", svc.GetChapters(index.GetBook(evenFolder.Id)!, out _).Select(c => c.Title)); // ! : in the library
+_ = EvenTitles(); // the book's page is open: its chapters are read before the pass, and kept 10 min
+await renames.MigrateAsync();
 Check("tags changed in all but one of a book's equal parts: a bookmark stays on its own file", store.GetBookmarks(user.Id, evenFolder.Id) is [{ FileIndex: 1 }],
     string.Join(",", store.GetBookmarks(user.Id, evenFolder.Id).Select(b => b.FileIndex)));
 Check("tags changed in a book's files: its edited chapters stay", EvenTitles() == "One,Two,Three,Four", EvenTitles());
@@ -5212,20 +5198,54 @@ Directory.CreateDirectory(Path.GetDirectoryName(nestFile)!); // ! : a file's pat
 File.WriteAllBytes(nestFile, new byte[2_330]);
 var nestItem = FileItem(nestFile, 600);
 nestItem.Size = 2_330;
+var nestItems = new List<BaseItem> { nestItem };
+Guid? nestUnread = null; // an item Jellyfin can't read
 var nestLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
     "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Nested", ItemId = Guid.NewGuid().ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { nestRoot } } },
-    "GetItemList" => new List<BaseItem> { nestItem },
+    "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => nestItems.Where(i => i is Folder == q.IncludeItemTypes.Contains(BaseItemKind.Folder)).ToList(),
+    "GetItemById" when a!.Length == 1 && a[0] is Guid g => g == nestUnread ? throw new InvalidOperationException("database is locked") : nestItems.FirstOrDefault(i => i.Id == g),
     _ when m.Name.StartsWith("add_") || m.Name.StartsWith("remove_") => null, // the library's own events stay the main fake's
     _ => Common(m, a)
 });
 using (var nestIndex = new BookIndex(nestLibrary, overrides, NullLogger<BookIndex>.Instance))
 {
     overrides.Set(nestOld, new BookOverride { Title = "The Final Empire, edited", FirstFileSize = 2_330, FirstFileName = "book.m4b" });
-    await new RenameTracker(nestIndex, svc, store, overrides, nestLibrary, users, userDataMgr, NullLogger<RenameTracker>.Instance).MigrateAsync();
+    var nestRenames = new RenameTracker(nestIndex, svc, store, overrides, nestLibrary, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+    await nestRenames.MigrateAsync();
     var nestKeys = nestIndex.GetBooks().Select(b => b.Key).ToList();
     Check("a book's file moved into a folder in its old one: its edits follow", nestKeys is [var nestKey] && nestKey != nestOld && overrides.Get(nestKey)?.Title == "The Final Empire, edited", string.Join(",", nestKeys));
     nestKeys.Append(nestOld).ToList().ForEach(k => overrides.Set(k, new BookOverride()));
+
+    // A book's files moved elsewhere, its old folder left behind with a cover in it: Jellyfin still has the folder's item.
+    // And a copy of a book whose drive is away, its folder's item kept too: another copy, in the library, takes nothing.
+    Folder NestFolder(string path) => new() { Id = Guid.NewGuid(), Path = path, Name = Path.GetFileName(path) };
+    var coverFolder = NestFolder(Path.Combine(nestRoot, "Author", "Left cover"));
+    var coverNew = NestFolder(Path.Combine(nestRoot, "Author", "Covered"));
+    var awayFolder = NestFolder(Path.Combine(nestRoot + "-unplugged", "Author", "Two copies"));
+    var copyFolder = NestFolder(Path.Combine(nestRoot, "Author", "Two copies"));
+    Directory.CreateDirectory(coverFolder.Path);
+    File.WriteAllBytes(Path.Combine(coverFolder.Path, "cover.jpg"), new byte[10]);
+    nestItems.AddRange(new[] { coverFolder, coverNew, awayFolder, copyFolder });
+    foreach (var (at, from, size) in new[] { (coverNew, coverFolder, 2_310_001), (copyFolder, awayFolder, 2_340_001) })
+    {
+        nestItems.AddRange(new[] { UpPart(at.Path, "Part 1.mp3", size), UpPart(at.Path, "Part 2.mp3", size + 1) });
+        store.AddBookmark(user.Id, from.Id, 1, TimeSpan.FromMinutes(4).Ticks, "moved", FileKey.From(size + 1, "Part 2.mp3"));
+        store.SaveSettings(user.Id, from.Id, 1.3, null, null, FileKey.From(size, "Part 1.mp3"));
+    }
+
+    string NestStored(Folder of) => $"{store.GetBookmarks(user.Id, of.Id).Count} {store.GetSettings(user.Id, of.Id).Book.Speed}";
+    nestIndex.Invalidate();
+    nestUnread = coverFolder.Id;
+    var readFailedAt = "";
+    try { await nestRenames.MigrateAsync(); }
+    catch (InvalidOperationException ex) { readFailedAt = ex.Message; }
+
+    nestUnread = null;
+    Check("a renamed book, Jellyfin's database busy as its old item is asked for: the pass goes on", readFailedAt.Length == 0 && NestStored(coverNew) == "0 ", $"{readFailedAt} {NestStored(coverNew)}");
+    await nestRenames.MigrateAsync();
+    Check("a book's files moved, its old folder left behind with a cover: its bookmarks and speed follow", NestStored(coverNew) == "1 1.3" && store.GetBookmarks(user.Id, coverNew.Id)[0].FileIndex == 1, NestStored(coverNew));
+    Check("a book whose drive is away: another copy of it doesn't take its bookmarks and speed", NestStored(awayFolder) == "1 1.3" && NestStored(copyFolder) == "0 ", $"{NestStored(awayFolder)} | {NestStored(copyFolder)}");
 }
 
 Directory.Delete(nestRoot, true);

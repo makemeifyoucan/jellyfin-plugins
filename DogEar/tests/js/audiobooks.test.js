@@ -15269,6 +15269,40 @@ run(async () => {
         t.w.close();
     }
     {
+        // ... and not a chapter heard long before it
+        const t = await setup('#/home');
+        await addAudio(t.w, A1, 22 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.pm.stop();
+        await wait(1500);
+        t.doc.querySelector('.abp-player [data-act="fwd"]').click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-mark="0"]').click();
+        await wait(500);
+        check('the tick of a chapter heard before, a place picked further on the stopped player: the place stays', posted(t.calls, 'Audiobooks/Books/book1/Position').length === 0
+            && /Already listened/.test(toastsOf(t)), { posts: posted(t.calls, 'Audiobooks/Books/book1/Position').map(c => c.body), toasts: toastsOf(t) });
+        t.w.close();
+    }
+    for (const how of ['a pick in the queue', 'the tick of a chapter in the next file']) {
+        // A book playing a file Jellyfin hasn't measured, moved to a later file: not a place in the one playing
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': unmeasured() });
+        const a = await addAudio(t.w, B1, 2 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.pm.pause();
+        await wait(1300);
+        if (how === 'a pick in the queue') {
+            await pickInQueue(t, 1);
+        } else {
+            t.doc.querySelector('.abp-player [data-mark="1"]').click(); // Part 2: up to Part 3's start
+        }
+        await wait(1300);
+        const sent = posted(t.calls, 'Audiobooks/Books/book2/Play').map(c => c.query.bookPositionTicks / MIN);
+        check(`a file of no known length, then ${how}: the book starts there`, sent.join() === (how === 'a pick in the queue' ? '0' : '5'), { sent, at: a.currentTime, item: playingItem(t) });
+        t.w.close();
+    }
+    {
         // Edit metadata with names that hold a comma: each stays whole unless it is typed over
         const names = { Genres: ['Mystery, Thriller & Suspense', 'Crime'], Narrators: ['Sammy Davis, Jr.'] };
         const t = await setup('#/home', { 'Audiobooks/Books/book1/Edit': Object.assign({ ItemId: 'book1', Title: 'Project Hail Mary', FolderTitle: 'Project Hail Mary' }, names) });

@@ -144,11 +144,12 @@ public sealed class BookOverrides : IDisposable
     /// key stored: RenameTracker.RefreshKeys; null: it stays), and those of the files its chapters were set on
     /// (<paramref name="chapterFiles"/>, the same way).
     /// </summary>
-    public void RefreshKeys(Func<string, FileKey?, FileKey?> tiedFile, Func<string, IReadOnlyList<FileKey?>, List<FileKey?>?> chapterFiles)
+    /// <returns>Whether any book's edited chapters are its own again.</returns>
+    public bool RefreshKeys(Func<string, FileKey?, FileKey?> tiedFile, Func<string, IReadOnlyList<FileKey?>, List<FileKey?>?> chapterFiles)
     {
         lock (_lock)
         {
-            var changed = false;
+            var (changed, chaptersBack) = (false, false);
             foreach (var (path, o) in _items)
             {
                 var stored = o.FirstFile;
@@ -161,7 +162,7 @@ public sealed class BookOverrides : IDisposable
                 if (o.Chapters is { } chapters && chapterFiles(path, chapters.Files) is { } files && !files.SequenceEqual(chapters.Files))
                 {
                     chapters.Files = files;
-                    changed = true;
+                    changed = chaptersBack = true;
                 }
             }
 
@@ -169,6 +170,8 @@ public sealed class BookOverrides : IDisposable
             {
                 Save();
             }
+
+            return chaptersBack;
         }
     }
 

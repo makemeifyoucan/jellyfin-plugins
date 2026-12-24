@@ -195,9 +195,12 @@ public sealed class RenameTracker : IHostedService
 
         _store.RefreshKeys(id => files.TryGetValue(id, out var at) ? at.Book.KeyAt(at.Index) : null, TiedFile);
         _books.Listening.RefreshKeys(TiedFile);
-        _overrides.RefreshKeys(
+        if (_overrides.RefreshKeys(
             (path, stored) => byPath.GetValueOrDefault(path) is { } book ? TiedFile(book.Id, stored) : null,
-            (path, stored) => byPath.GetValueOrDefault(path) is { } book && SameSound(book, stored) ? book.FileKeys() : null);
+            (path, stored) => byPath.GetValueOrDefault(path) is { } book && SameSound(book, stored) ? book.FileKeys() : null))
+        {
+            BookService.ChaptersChanged(); // a list built since the files changed is without the edit
+        }
     }
 
     // Whether a book's files are those of the keys stored, though the tags of some have changed since the last pass: of
@@ -227,9 +230,10 @@ public sealed class RenameTracker : IHostedService
 
     // A book id that is no book any more: its item is gone (renamed or moved), it is now one file of another book (a
     // second audio file added to a one-file book's folder makes the folder the book), or it is a folder left behind with
-    // something else in it, its file (tied, found in the book `to` now) gone.
+    // something else in it, its file (tied, found in the book `to` now) gone. A folder that isn't there says nothing: its
+    // drive may be away, and `to` another copy; one deleted leaves Jellyfin with its next scan.
     private bool Moved(Guid bookId, Dictionary<Guid, (Book Book, int Index)> files, FileKey tied, Book to) =>
-        files.ContainsKey(bookId) || (TryGetItem(bookId, out var item) && (item is null || (item is Folder folder && !StillThere(folder.Path, tied, to))));
+        files.ContainsKey(bookId) || (TryGetItem(bookId, out var item) && (item is null || (item is Folder folder && Directory.Exists(folder.Path) && !StillThere(folder.Path, tied, to))));
 
     // Cheapest checks first: in-memory lookups, and the database only for an entry that has somewhere to go.
     private int MovePositions(Dictionary<Guid, (Book Book, int Index)> files, FilesByKey keyed)

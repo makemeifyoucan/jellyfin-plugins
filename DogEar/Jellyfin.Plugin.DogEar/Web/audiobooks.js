@@ -2514,11 +2514,12 @@
 
     // Seek to a place in a chapter (kept within it).
     function seekInChapter(c, intoTicks) {
-        return seekBook(c.BookStartTicks + Math.max(0, Math.min(c.DurationTicks, intoTicks)));
+        return seekBook(c.BookStartTicks + Math.max(0, Math.min(c.DurationTicks, intoTicks)), c.FileIndex);
     }
 
-    // Seek anywhere in the book; crosses files when needed.
-    function seekBook(targetBookTicks) {
+    // Seek anywhere in the book; crosses files when needed. file: the one it is in, where the place alone can't tell (one
+    // Jellyfin hasn't measured starts where the next one does).
+    function seekBook(targetBookTicks, file) {
         if (!state.detail) {
             return;
         }
@@ -2540,7 +2541,8 @@
         // still playing: a seek then is a new start, as one into another file is.
         var at = place(), start = fileStart(at.file);
         var f = state.detail.Files[at.file], credits = skippedCreditsStart(state.detail);
-        var inFile = !!f && targetBookTicks >= start && (!measured(f) || targetBookTicks < start + f.RuntimeTicks);
+        var inFile = !!f && (file != null ? file === at.file
+            : targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks);
         // A start of the book on its way to Jellyfin's player here, which holds another item meanwhile (a song after the
         // book's end): a seek is a new start too, not that item's.
         if (inFile && !planPlaced() && (audioEl() || !planPending() || !playingHere())) {
@@ -2627,7 +2629,8 @@
             remoteDo('skip', { n: seconds }, { pos: Math.max(0, bookPos() + seconds * TICKS) }); // from where it really is there
             return;
         }
-        seekBook(bookPos() + seconds * TICKS);
+        var at = place(), f = state.detail && state.detail.Files[at.file], to = bookPos() + seconds * TICKS;
+        seekBook(to, f && !measured(f) && to >= fileStart(at.file) ? at.file : null);
     }
 
     // ---- play and pause
@@ -5797,8 +5800,9 @@
         var mark = t.closest('[data-mark]');
         if (mark) {
             var c = d.Chapters[parseInt(mark.getAttribute('data-mark'), 10)];
-            // Not up to a place only picked on the stopped player (seekBook), which the server doesn't have.
-            if (!(state.pickedBook && detailIs(d.Book.Id)) && chapterHeard(c, heardTo(d))) {
+            // A place only picked on the stopped player (seekBook) isn't heard: the server has the one before it.
+            var heard = heardTo(d), before = detailIs(d.Book.Id) && d.heardTicks != null && state.pickedBook;
+            if (chapterHeard(c, before ? fileStart(before.file) + before.pos : heard)) {
                 toast('Already listened to ' + c.Title); // its place is kept: the chapter's menu can still go back there
             } else {
                 markListened(d.Book, c);
