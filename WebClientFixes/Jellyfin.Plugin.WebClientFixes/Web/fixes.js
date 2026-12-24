@@ -1102,6 +1102,26 @@
         return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
     }
 
+    // A player's hls.js, ended and off the player. Its destroy can throw (jellyfin-web guards the call,
+    // htmlMediaHelper.js v12.4 234-245).
+    function endHls(player, hls) {
+        if (player._hlsPlayer === hls) {
+            player._hlsPlayer = null;
+        }
+        attempt('a player\'s play', hls.destroy.bind(hls), []);
+    }
+
+    // A load playbackManager has no more, torn down with no 'stopped': the player's destroy, and before it the hls.js
+    // that the audio player's destroy leaves running (htmlAudioPlayer/plugin.js v12.4 270-273; its stop ends it,
+    // htmlMediaHelper.js 347). Under an emptied element that one meets an error, recovers from it
+    // (handleHlsJsMediaError, 79-110) and plays the song on, with no player for a Stop to reach (seen live on 12.4).
+    function tearDown(player) {
+        if (player._hlsPlayer) {
+            endHls(player, player._hlsPlayer);
+        }
+        player.destroy();
+    }
+
     // The tracks and bitrate playbackManager keeps on a player for its stream (getPlayerData returns the player
     // itself): what changeStream asks the server for at the next change, and what the menus and progress reports show.
     // setOnly: only those it holds (none for one left to the server, whose default plays).
@@ -6424,8 +6444,7 @@
     //    v12.4 211-213, after the stop's destroy took it off).
     // 2. Its hls.js, if that load made one that still feeds it (htmlVideoPlayer/plugin.js v12.4 567-582; the one
     //    noteHls put on it, else the player's): destroyed, and taken off the player if it is still there. Nobody
-    //    else ends it once the player has begun another play. Its destroy can throw (jellyfin-web guards the call,
-    //    htmlMediaHelper.js v12.4 234-245).
+    //    else ends it once the player has begun another play.
     // 3. Emptied (as the player's destroy empties an element it still has), which ends its loading: always after step
     //    2, whether the destroy threw or not; without it, only when the source is a file's. A blob: source whose
     //    hls.js wasn't found is left as step 1 made it: emptying it under a running hls.js makes errors.
@@ -6438,10 +6457,7 @@
         }
         var hls = video.__wcfHls || player._hlsPlayer, own = !!hls && hls.media === video;
         if (own) {
-            if (player._hlsPlayer === hls) {
-                player._hlsPlayer = null;
-            }
-            attempt('a player\'s play', hls.destroy.bind(hls), []);
+            endHls(player, hls);
         }
         if (own || String(video.currentSrc || '').indexOf('blob:') !== 0) {
             video.removeAttribute('src');
@@ -6521,7 +6537,7 @@
             }
             if (player.__wcfPlays === n && typeof player.destroy === 'function') {
                 try {
-                    player.destroy();
+                    tearDown(player);
                 } catch (e) {
                     hookFailed('a player\'s play', e); // Jellyfin has stopped: no error for it after that
                 }
@@ -7153,7 +7169,7 @@
             return result;
         }
         // Answered after a Stop in its gap (it came while this loaded): withheld; and unless the player has begun another
-        // play since, its media torn down if it plays (as Jellyfin's destroyPlayer: no 'stopped').
+        // play since, its media torn down if it plays (tearDown).
         var withheld = function () {
             if (!g.stopped) {
                 return false;
@@ -7168,7 +7184,7 @@
                 letGo(g, player, streamInfo);
                 finishStop(g, player);
                 if (player.__wcfLastPlay === mine && holdsSource(player)) {
-                    player.destroy();
+                    tearDown(player);
                 }
                 stepped(g, 'kept the next item, loading at a Stop, from playing');
             } catch (e) {

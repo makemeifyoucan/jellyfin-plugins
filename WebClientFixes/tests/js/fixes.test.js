@@ -8180,7 +8180,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
     const HTTP_TS = { DirectPlayProfiles: [], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'http', VideoCodec: 'h264', AudioCodec: 'aac' }] };
     async function streamChanges(fixes, opts = {}) {
         const t = await jellyfinPlayback(fixes, {
-            pm: { hold: ['changeInfo', 'stopEncoding'] }, profile: opts.http ? HTTP_TS : null, hls: opts.hls,
+            pm: { hold: ['changeInfo', 'stopEncoding'] }, profile: opts.http ? HTTP_TS : null, hls: opts.hls, tv: opts.tv, head: opts.song && opts.hls ? () => Promise.resolve('application/x-mpegurl') : undefined,
             before: win => {
                 if (opts.speed) { win.sessionStorage.setItem('playbackRateSpeed', opts.speed); }
                 if (opts.before) { opts.before(win); }
@@ -8672,7 +8672,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // stream to the player's play; plays(): every source still loading plays (with hls.js, its playlist parsed first);
     // fails(): refused instead. stop(): playbackManager.stop(player). next(): another item of the same kind picked;
     // elsewhere(): a song, for the audio player.
-    // opts.song: a song on the audio player (which fades out for a stop) instead of the film; opts.other: the film on
+    // opts.song: a song on the audio player (which fades out for a stop, but on a TV, opts.tv) instead of the film
+    // (with opts.hls, a converted song); opts.other: the film on
     // another plugin's player; opts.hls: a browser playing HLS through hls.js, a playlist's answer waiting for plays();
     // opts.unannounced: the film's first stream still loading; opts.speed: the user's; opts.parts(player): as
     // streamChanges'. opts.early: the stop comes as the player's play has just been handed the stream, before the element
@@ -8688,7 +8689,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const handed = [];
         let destroyed = 0, win = null, stops = 0, early = false, set = false;
         const t = await streamChanges(fixes, {
-            hls: opts.hls, speed: opts.speed, other: opts.other, song: opts.song, loading: opts.unannounced,
+            hls: opts.hls, tv: opts.tv, speed: opts.speed, other: opts.other, song: opts.song, loading: opts.unannounced,
             before: w => { win = w; },
             parts: player => {
                 const play = player.play, destroy = player.destroy;
@@ -8801,6 +8802,19 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await wait(20);
         const failed = t.w.__webClientFixes.failed;
         check('stream-stop: the player failing to be torn down after the stop: no error for Jellyfin, the failure listed', t.errors() === 0 && failed.includes('could not hook a player\'s play: no destroy'), t.errors() + ' ' + failed.join(' | '));
+    });
+    test('stream-stop', async check => {
+        // A converted song, stopped as its change's play has just been handed the stream, on a TV (no fade-out to wait
+        // for the load in): the load carries on, and its hls.js, made after the stop, plays the song in the audio
+        // player's one element, which stays in the page. Torn down with it.
+        const t = await streamStops(['stream-stop'], { song: true, hls: true, tv: true, early: true });
+        const had = t.hlsMade();
+        await t.change(); await t.info(); await t.encodings(); await t.stop();
+        await until(() => t.hlsMade() > had, 30000);
+        const loading = t.hlsLoading();
+        await t.plays(); await wait(20);
+        check('stream-stop: a converted song whose hls.js comes after the stop: ended with the load, nothing heard', t.stops() === 1 && loading === 1 && t.hlsLoading() === 0 && !t.player._hlsPlayer && !t.playing() && !t.answered(),
+            `${t.stops()} ${loading} ${t.hlsLoading()} ${!!t.player._hlsPlayer} ${t.playing()} ${t.answered()}`);
     });
     test('stream-stop', async check => {
         // The fix failing as it judges the user's 'stopped' (here the player's mark for a reload unreadable), Jellyfin
@@ -9840,10 +9854,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // A Stop while a first item loads, with no player current (jellyfinPlayback: 12.4's playbackManager, a fresh page).
     // firstStop(fixes, opts): opts.film plays a film, else a song; opts.slow holds the element's load, so that the
     // player's play is under way until arrive(). fetched(): the server's answer before the player's play (the gate
-    // playbackInfo, held from the start). startedItems(): the start reports' items.
+    // playbackInfo, held from the start). startedItems(): the start reports' items. opts.converted: the songs are
+    // converted ones, played through hls.js.
     const THEME_PLAY = { aspectRatio: 'cover', fullscreen: false, enableRemotePlayers: false }; // themeMediaPlayer.js playThemeMedia's options
     async function firstStop(fixes, opts = {}) {
-        const t = await jellyfinPlayback(fixes);
+        const t = await jellyfinPlayback(fixes, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {});
         t.pm.hold('playbackInfo');
         if (opts.slow) {
             t.media.defaultDuration = undefined;
@@ -9897,6 +9912,25 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const played = clean.startedItems() === 'song1' && clean.plays();
         await clean.pm.stop(); await clean.faded();
         check('next-stop: a first song with no Stop plays; a Stop once it plays is Jellyfin\'s: nothing counted or judged', played && !clean.plays() && !appliedCount(clean.w, 'next-stop') && !checksOf(clean), clean.detail());
+    });
+    test('next-stop', async check => {
+        // The same with a converted song, which hls.js plays: ended with the song, first or after a film. Left on the
+        // player, it takes the emptied element for an error and plays the song on, with no player for a Stop to reach
+        // (seen live on 12.4: still sounding 20 s after the Stop).
+        const [first, after] = await Promise.all([firstStop('f=next-stop', { slow: true, converted: true }), firstStop('f=next-stop', { slow: true, converted: true })]);
+        await afterSong(after, filmItem('film0'));
+        for (const t of [first, after]) {
+            const n = t.Hls.instances.length;
+            await t.pick(); await t.fetched();
+            await until(() => t.Hls.instances.length > n && t.loading().length > 0, 30000);
+            t.own = t.Hls.instances[n];
+            const el = t.loading().pop();
+            await t.pm.stop(); t.media.metadata(el, 180); await followed();
+            t.left = () => `hls.js destroyed ${t.own.destroyed} on the player ${!!t.audio._hlsPlayer} asked ${t.own.calls} ${t.detail()}`;
+        }
+        const ended = t => t.own.destroyed && !t.audio._hlsPlayer && !t.element() && !t.pm.getCurrentPlayer() && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length;
+        check('next-stop: a Stop while a first converted song loads: its hls.js ended with it, counted once', ended(first) && !first.startedItems(), first.left());
+        check('next-stop: ...a converted song picked over a film: the same', ended(after) && after.startedItems() === 'film0', after.left());
     });
     test('next-stop', async check => {
         // Something picked after the Stop is the user's: it plays. And a first play that fails without a word (its
