@@ -1,5 +1,5 @@
 // ---------------- Requests arriving at Jellyfin, for the auto-resume tests
-// Program.cs's tests meet the numbering of start and stop requests (dogear-autoresume-wait-rewrite) only here: each
+// Program.cs's tests meet the numbering of start and stop requests (dogear-bug-autoresume-wait-rewrite) only here: each
 // start or stop request a test stands for "arrives" through these helpers, in the order the requests came, before or
 // apart from its event. On a version without that numbering they do nothing, or what that version does, so the same
 // Program.cs runs on both (DogEar's CLAUDE.md, A test on the old code).

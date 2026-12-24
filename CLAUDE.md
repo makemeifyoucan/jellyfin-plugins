@@ -337,9 +337,12 @@ TODO notes in the repository.
 - At the start, read your plugin's open items and `All plugins`' open items. After a task, read again and list the next
   two or three, with their effort, for the user to pick. Read again before a release, to collect its `release` items
   and device steps.
-- An item: id with the plugin's prefix (`wcf-`, `dogear-`, `hlp-`, `sci-`, `all-`), `plugin`, `title`, `kind`
-  (`todo`, `idea`, `waiting`, `release`, `device`, `known`, `upstream`), `status` `open`, `added`, `updated`, `by`
-  (your branch), `effort` and `details` another conversation can work from.
+- An item: `id` (next line), `plugin`, `title`, `kind` (`todo`, `idea`, `waiting`, `release`, `device`, `known`,
+  `upstream`), `status` `open`, `added`, `updated`, `by` (your branch), `effort` and `details` another conversation can
+  work from.
+- Its `id` is the plugin's prefix (`wcf-`, `dogear-`, `hlp-`, `sci-`, `all-`), what the item is, then a few words
+  (`wcf-bug-back-scroll-top`). What it is: `bug`, `limit` (what a fix or a feature leaves, or a bug we live with),
+  `idea`, `device` (a device checklist) or `task` (tests, docs, tools, a release). The `id` stays when `kind` changes.
 - `effort` is the next piece of work: `S` up to half a day, `M` up to two days, `L` more. For an open idea, it is the
   research timebox: `S` an hour, `M` half a day, `L` a day.
 - `details` say what is open now, under about 2,000 characters. Rewrite them rather than adding dated notes.

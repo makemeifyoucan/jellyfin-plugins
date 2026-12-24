@@ -55,7 +55,7 @@ var collection = new CollectionFolder { Id = libId, Name = "Audiobooks", Path = 
 MemoryStream Png(params byte[] rest) => new(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.Concat(rest).ToArray());
 // What jellyfin-web's ApiClient sends for a File given as a request's data: its properties as text, under the image type
 // the page named (jellyfin-apiclient 1.11.0, src/apiClient.js:103-110). DogEar kept it as the cover
-// (dogear-cover-upload-broken).
+// (dogear-bug-cover-upload-broken).
 var fileAsText = "name=cover.png&lastModified=1765630000000&size=70&type=image%2Fpng"u8.ToArray();
 AudioBook Ab(string path, long minutes, bool mixed = true, string? name = null) => new AudioBook
 {
@@ -493,7 +493,7 @@ Check("auto-resume's seek isn't sent to a device that can't be reached", sentSta
 sentState.Clear();
 
 // The listener stops the book before the wait ends (seen live on 12.4: jellyfin-web then threw 'player cannot be null'
-// at the Seek, with nothing playing): the seek isn't sent (dogear-autoresume-seek-after-early-stop).
+// at the Seek, with nothing playing): the seek isn't sent (dogear-bug-autoresume-seek-after-early-stop).
 Raise("PlaybackStart", start);
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
 await Task.Delay(500);
@@ -530,8 +530,8 @@ Check("auto-resume's seek isn't sent once the book was stopped and played again 
 sentState.Clear();
 svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false);
 
-// What any design of the wait keeps (dogear-autoresume-wait-rewrite): each start or stop below arrives as it is raised
-// unless it says otherwise (Raise, Arrivals).
+// What any design of the wait keeps (dogear-bug-autoresume-wait-rewrite): each start or stop below arrives as it is
+// raised unless it says otherwise (Raise, Arrivals).
 PlaybackStartEventArgs StartOf(BaseItem item, double minutes = 0) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = session };
 PlaybackStopEventArgs StopOf(BaseItem item, double seconds, string? playSessionId) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(seconds).Ticks, Session = session, PlaySessionId = playSessionId };
 var song = new MediaBrowser.Controller.Entities.Audio.Audio { Id = Guid.NewGuid(), Name = "A song", Path = "/media/Music/A song.mp3", RunTimeTicks = TimeSpan.FromMinutes(3).Ticks };
@@ -623,7 +623,8 @@ rp = svc.GetResume(mist, user);
 Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks && store.Get(user.Id, ch[0].Id)!.F, $"{rp.FileIndex} {rp.PositionTicks}");
 
 // Stopped by the listener during the wait, within file 1's first seconds: the jump isn't sent, as it would start the
-// book again (dogear-autoresume-seek-after-early-stop). The stops a jump outlives come only once it is held or sent.
+// book again (dogear-bug-autoresume-seek-after-early-stop). The stops a jump outlives come only once it is held or
+// sent.
 sentPlay.Clear();
 svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
@@ -642,8 +643,8 @@ Sent(() => sentPlay.Count > 0);
 Check("folder play jumps when the earlier play's stop event comes after its start's", sentPlay.Count == 1 && sentPlay[0].StartIndex == 1, sentPlay.Count.ToString());
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
-// Folder plays (dogear-autoresume-wait-rewrite's pins): the jumps sent within the wait and well past it, each folder play
-// a new one (the last jump's plan marked file 1 as its own for 30 s).
+// Folder plays (dogear-bug-autoresume-wait-rewrite's pins): the jumps sent within the wait and well past it, each
+// folder play a new one (the last jump's plan marked file 1 as its own for 30 s).
 async Task<int> JumpsSent() { await Task.Delay(500); lock (sentLock) { return sentPlay.Count; } }
 void NewFolderPlay() { sentPlay.Clear(); svc.ConsumeIntent(user.Id, ch[0].Id); }
 // A song stopped before the folder starts doesn't hold back its jump.
@@ -680,7 +681,7 @@ sentPlay.Clear();
 
 // Paused during the wait (seen live on 12.4): the jump is a new play, which jellyfin-web plays, so it would undo the
 // Pause. It waits while the session's latest report says file 1 is paused, and goes when file 1 plays again; any other
-// stop drops it (dogear-autoresume-replan-drops-pause). Jellyfin keeps the session's state from its reports
+// stop drops it (dogear-bug-autoresume-replan-drops-pause). Jellyfin keeps the session's state from its reports
 // (SessionManager.UpdateNowPlayingItem): Raise keeps its now-playing item, the paused state is set here by hand.
 // A new folder play of file 1, paused during the wait and played again: tells whether no jump came while paused.
 async Task<bool> PausedDuringWait()
@@ -843,7 +844,8 @@ svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
 // The same with file 1 transcoded: its Stop waits for the transcode to end (1.5 s or more, seen live 20 Dec), so file
-// 2's start, which takes the jump out, comes first; that late Stop isn't the place either (dogear-finish-previous-late-stop).
+// 2's start, which takes the jump out, comes first; that late Stop isn't the place either
+// (dogear-bug-finish-previous-late-stop).
 var heldLate = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60, paused: true));
 Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60));
@@ -863,8 +865,8 @@ Check("a jump that landed: a Stop of file 1 started again after it is the place"
     store.Get(user.Id, ch[0].Id) is { F: false } placeBack && placeBack.P == TimeSpan.FromMinutes(5.1).Ticks && svc.GetResume(mist, user).FileIndex == 0,
     $"{store.Get(user.Id, ch[0].Id)?.F} {store.Get(user.Id, ch[0].Id)?.P} {svc.GetResume(mist, user).FileIndex}");
 
-// What the wait's rewrite changes (dogear-autoresume-wait-rewrite): a waiting seek or jump goes only if no start, and no
-// stop of its own file, from that device reached Jellyfin after its own start, counted as the requests arrived
+// What the wait's rewrite changes (dogear-bug-autoresume-wait-rewrite): a waiting seek or jump goes only if no start,
+// and no stop of its own file, from that device reached Jellyfin after its own start, counted as the requests arrived
 // (Arrivals), whatever order their events come in and whatever the session's now-playing item says. Each fails on the
 // wait that read the latest start event and the now-playing item.
 ResetLateStop();
@@ -1196,7 +1198,7 @@ Check("folder play paused during the wait: Play's report isn't written as the pl
 
 // File 1 never heard with DogEar, the place set in file 2 alone: Jellyfin dates file 1 "last played" as it starts
 // (SessionManager.cs 12.4 lines 844-855), before the event DogEar resumes from. That date is the start itself, not a
-// place: the folder play still jumps to file 2 (dogear-folder-jump-no-file1-record).
+// place: the folder play still jumps to file 2 (dogear-bug-folder-jump-no-file1-record).
 store.Remove(user.Id, new[] { ch[0].Id });
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(3).Ticks, false);
 var file1Data = userData.TryGetValue((user.Id, ch[0].Id), out var keptFile1Data) ? keptFile1Data : null;
@@ -1388,9 +1390,10 @@ Check("an emptied year stays empty", edited.Year is null && mistFolder.Productio
 var overrides2 = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
 Check("overrides persisted", overrides2.Get(mist.Key)?.Series == "");
 overrides2.Dispose();
-// An edit whose write fails (dogear-edit-save-ignored; here the write's temporary file has a folder at its name, as a full
-// disk or a read-only folder would fail it): it stays in effect, the store says it isn't saved, and the next write that
-// works saves it, the next change's or the last try at shutdown. It used to be answered as saved and lost at a restart.
+// An edit whose write fails (dogear-bug-edit-save-ignored; here the write's temporary file has a folder at its name, as
+// a full disk or a read-only folder would fail it): it stays in effect, the store says it isn't saved, and the next
+// write that works saves it, the next change's or the last try at shutdown. It used to be answered as saved and lost at
+// a restart.
 var unsavedDir = Directory.CreateTempSubdirectory("abp-unsaved").FullName;
 var unsavedPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? unsavedDir : Common(m, a));
 var unsavedBlock = Path.Combine(unsavedDir, "Audiobooks", "overrides.json.tmp");
@@ -1446,9 +1449,9 @@ overrides.Rekey("/x/rekey-from", "/x/rekey-to");
 Check("overrides: moved onto a path with its own edits, both are kept", overrides.Get("/x/rekey-to")?.Title == "Own" && overrides.Get("/x/rekey-from")?.Title == "Moved");
 overrides.Rekey("/x/rekey-from", "/x/rekey-free");
 Check("overrides: moved onto a free path", overrides.Get("/x/rekey-free")?.Title == "Moved" && overrides.Get("/x/rekey-from") is null);
-// Update reads, changes and saves in one hold of the store's lock (dogear-record-writes-lock): a change started while
-// another is held inside its own waits for it and starts from what it saved, so neither is lost. With Get, then Set,
-// the second would read before the first saves and put the record back without the first's change.
+// Update reads, changes and saves in one hold of the store's lock (dogear-bug-record-writes-lock): a change started
+// while another is held inside its own waits for it and starts from what it saved, so neither is lost. With Get, then
+// Set, the second would read before the first saves and put the record back without the first's change.
 overrides.Set("/x/update", new BookOverride { Title = "Start" }); // so each change below is given a copy, never null
 using (var inside = new ManualResetEventSlim())
 using (var go = new ManualResetEventSlim())
@@ -1506,7 +1509,7 @@ Check("a cover from an address past the plugin's 16 MB cap on answers is refused
 // .NET's own handler tries the host's addresses in DNS order, and waits on a broken IPv6 route until its timeout.
 Check("a cover from an address is downloaded with Jellyfin's own client, which follows its network settings",
     coverAsked >= 0 && imageHosts.Clients[coverAsked] == MediaBrowser.Common.Net.NamedClient.Default, coverAsked >= 0 ? imageHosts.Clients[coverAsked] : "not asked");
-// dogear-sources-ipv6: the sources' lookups too, with the plugin's timeout, its own User-Agent and JSON alone.
+// dogear-bug-sources-ipv6: the sources' lookups too, with the plugin's timeout, its own User-Agent and JSON alone.
 var lookupAsked = imageHosts.Requested.Count;
 imageHosts.Hanging = "api.audnex.us";
 var lookupFailed = false; // Audnexus hangs and Audible answers an image: neither could be asked
@@ -2081,11 +2084,11 @@ var libMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportF
 var usersAll = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a));
 var combiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
 Check("combine: refuses single files", M4bCombiner.CannotCombine(index.GetBooks().First(b => b.Files.Count == 1)) is not null && M4bCombiner.CannotCombine(combBook) is null);
-// Books in mixed formats (dogear-combine-mixed-formats): ffmpeg's concat demuxer decodes every file with the first one's
-// decoder and header, so an mp3 after an AAC file was lost, AAC files of two profiles, rates or channel counts garbled,
-// FLAC files of two bit depths refused by the decoder, and Vorbis files of two qualities (their codebooks are in the
-// header) played as near silence at their full length. Each file is decoded on its own instead: every one is there, in
-// its place, as loud as it was, and its chapter starts where it does.
+// Books in mixed formats (dogear-idea-combine-mixed-formats): ffmpeg's concat demuxer decodes every file with the first
+// one's decoder and header, so an mp3 after an AAC file was lost, AAC files of two profiles, rates or channel counts
+// garbled, FLAC files of two bit depths refused by the decoder, and Vorbis files of two qualities (their codebooks are
+// in the header) played as near silence at their full length. Each file is decoded on its own instead: every one is
+// there, in its place, as loud as it was, and its chapter starts where it does.
 var aac = new[] { "-c:a", "aac" };
 var mp3Tone = new[] { "-c:a", "libmp3lame", "-b:a", "64k" };
 var mp3Stereo = mp3Tone.Concat(new[] { "-af", "pan=stereo|c0=c0|c1=c0" }).ToArray();
@@ -2111,7 +2114,7 @@ foreach (var (kind, format, expect, files) in new (string, AudioFormat, string, 
     ("an mp3 then a 96 kHz FLAC, not all of it made 96 kHz", AudioFormat.Aac, "aac 48000 1", new[] { (".mp3", mp3Tone), (".flac", new[] { "-c:a", "flac", "-ar", "96000" }) }),
     ("Opus, AAC and mp3 into MP3", AudioFormat.Mp3, "mp3 48000 1", new[] { (".opus", opus24), (".m4a", aac), (".mp3", mp3Tone) }),
     ("an mp3 of a variable bit rate that doesn't say its length, then an AAC file", AudioFormat.Aac, "aac 44100 1", new[] { (".mp3", mp3NoLength), (".m4a", aac) }),
-    // Read as one list, with "-ac 2": it made the mono one 3 dB quieter (dogear-combine-mp3-mono-quieter).
+    // Read as one list, with "-ac 2": it made the mono one 3 dB quieter (dogear-bug-combine-mp3-mono-quieter).
     ("a mono mp3 then a stereo one, into MP3", AudioFormat.Mp3, "mp3 44100 2", new[] { (".mp3", mp3Tone), (".mp3", mp3Stereo) }),
     ("a stereo mp3 then a mono one, into AAC", AudioFormat.Aac, "aac 44100 2", new[] { (".mp3", mp3Stereo), (".mp3", mp3Tone) }),
 })
@@ -2185,8 +2188,9 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
     await CheckMarksMoved($"mixed, a file whose length ffprobe guesses {kind}", guessBook, guessStatus, guessOut);
 }
 
-// A book in one format whose files state no length (dogear-combine-mp3-guessed-length): the guess failed the new file's
-// check, or put the second file's sound and chapter minutes late. Its files are still copied where the format is theirs.
+// A book in one format whose files state no length (dogear-bug-combine-mp3-guessed-length): the guess failed the new
+// file's check, or put the second file's sound and chapter minutes late. Its files are still copied where the format is
+// theirs.
 foreach (var (ext, encode, format, copy) in new[]
 {
     (".mp3", mp3NoLength, AudioFormat.Mp3, true),
@@ -2252,8 +2256,9 @@ foreach (var oneFile in new[] { false, true })
         $"{shortBook.Files[0].RunTimeTicks} {shortRefused} {shortStatus.State} {shortStatus.Message} {string.Join(" ", shortStarts)}");
 }
 
-// File names near Linux's 255 bytes, three a character here (dogear-convert-long-file-name): the partial file's ending didn't
-// fit. The new files keep the names, as the book's order goes by them; only one that needs a longer name is refused.
+// File names near Linux's 255 bytes, three a character here (dogear-bug-convert-long-file-name): the partial file's
+// ending didn't fit. The new files keep the names, as the book's order goes by them; only one that needs a longer name
+// is refused.
 var longName = string.Concat(Enumerable.Repeat("\u7b2c", 81));
 var longNames = new[] { 1, 2, 10 }.Select(n => $"{longName} {n}").ToArray();
 var (longMade, longSaid) = await ConvertedNames("Long names", ".mp3", longNames);
@@ -2742,7 +2747,7 @@ Check("combine: originals counted", oc == 3 && ob > 0);
 var newItem = new AudioBook { Id = Guid.NewGuid(), Path = outFile, Name = "Combine Me", RunTimeTicks = TimeSpan.FromSeconds(12).Ticks };
 var newBook = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow, Keys = new FileKey?[] { new FileKey(1, "combine me.m4b") } };
 // Bookmarks added on the book page between the change and Jellyfin's rescan (it still lists the old files): one by the
-// listener whose bookmarks were recorded, one by a listener who had none (dogear-convert-window-bookmarks).
+// listener whose bookmarks were recorded, one by a listener who had none (dogear-bug-convert-window-bookmarks).
 store.AddBookmark(user.Id, combBook.Id, 1, TimeSpan.FromSeconds(1).Ticks, "in the window");
 var windowListener = Guid.NewGuid();
 store.AddBookmark(windowListener, combBook.Id, 0, TimeSpan.FromSeconds(2).Ticks, "another listener");
@@ -2767,7 +2772,7 @@ Check("combine: bookmarks added between the change and the rescan are kept, at t
     string.Join(",", movedBm.Select(b => $"{b.Note}:{b.FileIndex}:{b.PositionTicks}")) + " | " + string.Join(",", store.GetBookmarks(windowListener, newItem.Id).Select(b => b.Note)));
 var singleNew = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow };
 // Right after the change Jellyfin still lists the old files until it scans the folder again (seen live on 12.4): the
-// originals stay, and the page is told why (dogear-page-server-reasons).
+// originals stay, and the page is told why (dogear-bug-page-server-reasons).
 var notCaughtUp = combiner.CannotDeleteOriginals(combBook);
 Check("combine: delete originals refused, with its reason, while Jellyfin still lists the old files",
     notCaughtUp == "One of the book's files isn't where Jellyfin lists it: right after a change, try again once Jellyfin has scanned the book (about a minute)." && combiner.DeleteOriginals(combBook) == notCaughtUp && Directory.Exists(origDir), notCaughtUp);
@@ -2802,8 +2807,8 @@ Check("combine failure: nothing left to carry over", await combiner.ApplyPending
 Directory.Delete(work + "-fail", true);
 
 // ---------- combining: a listener who starts during the migration's record stops the change before any file moves
-// (dogear-convert-playing-check). Recording the migration reads every user's place, bookmarks and, for a convert, played
-// marks: Play pressed meanwhile would have the originals moved out from under the player.
+// (dogear-bug-convert-playing-check). Recording the migration reads every user's place, bookmarks and, for a convert,
+// played marks: Play pressed meanwhile would have the originals moved out from under the player.
 var lateDir = Path.Combine(work + "-late", "Author", "Late Listener");
 Directory.CreateDirectory(lateDir);
 var lateFiles = new[] { Path.Combine(lateDir, "01 One.mp3"), Path.Combine(lateDir, "02 Two.mp3") };
@@ -2848,7 +2853,7 @@ sessionList.Remove(lateListener);
 Directory.Delete(work + "-late", true);
 
 // ---------- combining: a migration record that can't be saved stops the change before any file moves
-// (dogear-edit-save-ignored, part 2): only in memory, a restart before it is applied would lose everyone's places.
+// (dogear-bug-edit-save-ignored, part 2): only in memory, a restart before it is applied would lose everyone's places.
 var unsavedWork = work + "-unsaved";
 var unsavedBookDir = Path.Combine(unsavedWork, "Author", "Unsaved Record");
 Directory.CreateDirectory(unsavedBookDir);
@@ -2895,10 +2900,10 @@ using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<
 
 Directory.Delete(unsavedWork, true);
 
-// ---------- a server killed during a change (dogear-convert-killed-leftovers): the next start cleans up after the job on
-// record. Cut off in its commit (one original moved aside, its new file placed, the other still a partial file that an
-// orphaned ffmpeg still writes): the book is put back as it was, the migration forgotten. A commit that finished is kept.
-// Cut off while encoding: its partial files and work folder go.
+// ---------- a server killed during a change (dogear-bug-convert-killed-leftovers): the next start cleans up after the
+// job on record. Cut off in its commit (one original moved aside, its new file placed, the other still a partial file
+// that an orphaned ffmpeg still writes): the book is put back as it was, the migration forgotten. A commit that
+// finished is kept. Cut off while encoding: its partial files and work folder go.
 var killedWork = work + "-killed";
 var killedPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? killedWork : Common(m, a));
 var killedData = new Jellyfin.Plugin.DogEar.Storage.JsonFile(killedPaths, "combine-running.json", NullLogger.Instance);
@@ -4022,7 +4027,7 @@ await Task.Delay(20);
 Raise("PlaybackStopped", Stop(againFiles[2], 30, completed: true));
 Check("listening again: the last part's end finishes the book again", svc.GetResume(relisten, user).IsFinished);
 // A client reporting a failed start (Failed: no position, not a completion; SessionManager.cs v12.4 lines 1176-1181) has no
-// place to record: the finished book stays finished (dogear-failed-stop-reopens-book).
+// place to record: the finished book stays finished (dogear-bug-failed-stop-reopens-book).
 await Task.Delay(20);
 Raise("PlaybackStopped", Stop(againFiles[1], null));
 rp = svc.GetResume(relisten, user);
@@ -4087,9 +4092,9 @@ Check("play: the last chapter plays", lastChapter is { Error: null } && (lastCha
 
 // The play before it on the same device was transcoded: its Stop is recorded 1.5 s or more late (PlaystateController.cs
 // 12.4 lines 251-258), after the new start. That Stop doesn't bring the old place back, in another file or in the one
-// that starts over; the new play's own Stop is its place (dogear-play-from-beginning-late-stop). Jellyfin saves a Stop's
-// or a report's position (past MinAudiobookResume, dated now) before it raises the event (SessionManager.cs 12.4 lines
-// 934, 981-984, 1187-1199): JellyfinSaves.
+// that starts over; the new play's own Stop is its place (dogear-bug-play-from-beginning-late-stop). Jellyfin saves a
+// Stop's or a report's position (past MinAudiobookResume, dated now) before it raises the event (SessionManager.cs 12.4
+// lines 934, 981-984, 1187-1199): JellyfinSaves.
 void JellyfinSaves(BaseItem file, double minutes)
 {
     userData[(user.Id, file.Id)] = new UserItemData { Key = file.Id.ToString("N"), PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
@@ -4184,7 +4189,7 @@ Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-straggler"));
 Check("start over: the play before's report after the new start: neither it nor its late Stop is the place",
     !afterStraggler && !svc.GetResume(relisten, user).IsStarted, $"{afterStraggler} {store.Get(user.Id, againFiles[1].Id)?.P}");
 
-// The same report of the play before in the file that starts over (dogear-start-over-late-report-of-play-before).
+// The same report of the play before in the file that starts over (dogear-bug-start-over-late-report-of-play-before).
 svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-same-file"));
 svc.AwaitStartOver(relisten, user, "dev1");
@@ -4347,11 +4352,11 @@ await Task.Delay(100);
 Check("start over: asked of a device not known: any device's start clears it", !svc.GetResume(relisten, user).IsStarted);
 Raise("PlaybackStopped", Stop(againFiles[0], 7));
 
-// ---------- a report, or Jellyfin's idle Stop, after the play stopped (dogear-idle-stop-after-late-report-moves-place,
-// seen live 21 Dec): a report sent before the Stop and handled after it restarts Jellyfin's automated reports
-// (SessionManager.cs 12.4 line 965), so 5-10 min later its idle check raises a second Stop at that report's place
-// (CheckForIdlePlayback, lines 639-662). Neither is the place: found, the place went back to the late report's, and the
-// idle Stop wrote it over the place reached on another device meanwhile.
+// ---------- a report, or Jellyfin's idle Stop, after the play stopped
+// (dogear-bug-idle-stop-after-late-report-moves-place, seen live 21 Dec): a report sent before the Stop and handled
+// after it restarts Jellyfin's automated reports (SessionManager.cs 12.4 line 965), so 5-10 min later its idle check
+// raises a second Stop at that report's place (CheckForIdlePlayback, lines 639-662). Neither is the place: found, the
+// place went back to the late report's, and the idle Stop wrote it over the place reached on another device meanwhile.
 long? PlaceOfFirst() => store.Get(user.Id, againFiles[0].Id)?.P;
 var stoppedClock = PlaybackMonitor.ListeningClock;
 var stoppedNow = DateTime.UtcNow;
@@ -4553,9 +4558,9 @@ PlaybackMonitor.ListeningClock = () => stoppedNow;
 Check("stopped play: a report handled at the same moment as its Stop doesn't write over the Stop's place",
     PlaceOfFirst() == TimeSpan.FromMinutes(2).Ticks, PlaceOfFirst()?.ToString());
 
-// ---------- an app closed, or cut off, without a Stop (dogear-idle-stop-dead-app-old-place, seen live 24 Dec): 5-10 min
-// later Jellyfin's idle check raises its Stop (SessionManager.cs 12.4 lines 639-662) at the last place it gave. The place
-// another device reached meanwhile stays.
+// ---------- an app closed, or cut off, without a Stop (dogear-bug-idle-stop-dead-app-old-place, seen live 24 Dec):
+// 5-10 min later Jellyfin's idle check raises its Stop (SessionManager.cs 12.4 lines 639-662) at the last place it
+// gave. The place another device reached meanwhile stays.
 void ForgetChange(int file) => Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, againFiles[file].Id));
 TrackedPosition? RecordOf(int file) => store.Get(user.Id, againFiles[file].Id);
 string PlaceNow() { var r = svc.GetResume(relisten, user); return !r.IsStarted ? "none" : r.IsFinished ? "finished" : $"{r.FileIndex} {TimeSpan.FromTicks(r.PositionTicks).TotalMinutes}"; }
@@ -4678,8 +4683,8 @@ await Dead(1, 6, () => OnPhone(1, 6, 9));
 Raise("PlaybackStopped", Stop(againFiles[1], 14, playSessionId: "dead"));
 Check("dead app: back after listening on with no network, its own Stop is the place", PlaceNow() == "1 14", PlaceNow());
 
-// ---------- a book left paused on one device (dogear-paused-player-takes-place-back, seen live 24 Dec): its player goes
-// on reporting the same place (jellyfin-web every 10 s), which isn't the place once another device played on.
+// ---------- a book left paused on one device (dogear-bug-paused-player-takes-place-back, seen live 24 Dec): its player
+// goes on reporting the same place (jellyfin-web every 10 s), which isn't the place once another device played on.
 async Task Paused(int file, double minutes)
 {
     svc.ResetProgress(relisten, user);
@@ -5475,7 +5480,8 @@ Raise("PlaybackStopped", Stop(parts[2], 28.5, completed: true));
 Check("last file: a complete stop in its last 2 minutes is the end", store.Get(user.Id, parts[2].Id) is { F: true } && svc.GetResume(spaceborn, user).IsFinished);
 
 // the next file's start handled before the complete stop of the file before it (a transcoded play's stop waits for its
-// transcode to end, 1.5 s or more; seen live 20 Dec): that file is finished all the same (dogear-finish-previous-late-stop)
+// transcode to end, 1.5 s or more; seen live 20 Dec): that file is finished all the same
+// (dogear-bug-finish-previous-late-stop)
 svc.ResetProgress(spaceborn, user);
 svc.RecordIntent(user.Id, svc.BuildPlan(spaceborn, user, 1, null, false));
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = parts[1], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
@@ -5532,7 +5538,7 @@ Check("the next file started on one device, the file before it on another: the f
     store.Get(user.Id, parts[0].Id) is { F: true }, $"{store.Get(user.Id, parts[0].Id)?.F} {store.Get(user.Id, parts[0].Id)?.P}");
 
 // The other way round: a complete stop on one device, then the same user starts the next file on another. The first
-// device's queue never moved on, so that file isn't finished (dogear-complete-stop-other-device-finishes).
+// device's queue never moved on, so that file isn't finished (dogear-bug-complete-stop-other-device-finishes).
 svc.ResetProgress(spaceborn, user);
 ResetLateStop();
 Raise("PlaybackStopped", Stop(parts[0], 28.5, completed: true));
@@ -5649,7 +5655,7 @@ Check("a book split across two folders: each bookmark goes with its file, none i
     $"{string.Join(",", store.GetBookmarks(user.Id, phlebas.Id).Select(b => b.Note))} | {string.Join(",", store.GetBookmarks(user.Id, games.Id).Select(b => b.Note))}");
 
 // ---------- a file added to a book's folder: the book keeps its id, and each bookmark stays on its own file
-// (dogear-bookmarks-shift-files-change). One without a file key (older data) stays by number.
+// (dogear-bug-bookmarks-shift-files-change). One without a file key (older data) stays by number.
 var trioPath = $"{Root}/Ursula K. Le Guin/The Lathe of Heaven";
 var trio = Enumerable.Range(1, 3).Select(n => { var f = Ab($"{trioPath}/0{n} Part {n}.mp3", 30, name: $"Part {n}"); f.Size = 66_000_000 + n; return f; }).ToList();
 var trioFolder = new Folder { Id = Guid.NewGuid(), Path = trioPath, Name = "The Lathe of Heaven" };
@@ -6120,7 +6126,7 @@ ResponseCache.Clear();
 await missAudible.GetAsync("B0UNKNOWN1", default);
 Check("not found: forgotten with the cache", audnexus.Calls("api.audnex.us") == 4);
 
-// ---------- a lookup that failed isn't one that found nothing (dogear-metadata-failed-lookup)
+// ---------- a lookup that failed isn't one that found nothing (dogear-bug-metadata-failed-lookup)
 // The identified book's record can't be asked (503) while a search answers another edition: the match stays the admin's.
 var (lookupMatchBefore, lookupOverviewBefore) = (againFolder.GetProviderId(ProviderKeys.Match), againFolder.Overview);
 againFolder.SetProviderId(ProviderKeys.Match, "OpenLibrary:OL42W");
@@ -7034,7 +7040,7 @@ index.Invalidate();
 Check("new in series: in the library, it isn't new any more", news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }));
 await news.CheckAsync(default);
 // Jellyfin counts an interval again from each start (12.4's IntervalTrigger.cs:51): on a server restarted every day, a day of
-// it never passes (dogear-series-task-interval).
+// it never passes (dogear-bug-series-task-interval).
 Check("daily tasks: at a time of day, so a restart every day doesn't put them off for good, and not at one a restart is likely set to",
     new[] { new NewInSeriesTask(news).GetDefaultTriggers(), new AudiobookScanTask(index, null!, null!, null!).GetDefaultTriggers() }
         .All(t => t.Single() is { Type: TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks: { } at } && TimeSpan.FromTicks(at) is { Hours: >= 17 and < 22, Minutes: not 0 and not 30 }));
@@ -7295,8 +7301,8 @@ Check("side-car: one that can't be read for a while keeps its chapters from Audi
 Check("side-car: one that can't be read doesn't keep a newly identified edition's chapters out", carOther == "Other 1,Other 2", carOther);
 
 // A chapter save landing while another is built on the record as it was (another admin's, or a convert's migration moving
-// the chapters to the new files: dogear-chapter-save-races): the later save is refused and writes nothing, so the one
-// that landed is kept, in the record and in Jellyfin. It used to be replaced by the later list whole.
+// the chapters to the new files: dogear-bug-chapter-save-races): the later save is refused and writes nothing, so the
+// one that landed is kept, in the record and in Jellyfin. It used to be replaced by the later list whole.
 // The book's edit taken away first, so this save reads Jellyfin's chapters (an edited file's aren't read): the other save
 // lands as they are read, after this one read the record.
 var raceKept = overrides.Get(edBook.Key)!; // the book has edits: the chapter saves above
@@ -7334,7 +7340,7 @@ edCopy.Chapters!.Marks![0] = new[] { new ChapterMark { Title = "Changed, not sav
 Check("chapter editor: the store hands out copies of the chapters too", overrides.Get(edBook.Key)!.Chapters!.Marks![0][0].Title == "Part One");
 // An edit of the description alone doesn't pin the author, the series or its number (the dialog sends them all): a later
 // rename of the author's or the series' folder shows, once the edit is carried over to the new path (as RenameTracker
-// does). A series cleared or changed by the edit, and a number changed, are still kept (dogear-edit-pins-layout).
+// does). A series cleared or changed by the edit, and a number changed, are still kept (dogear-bug-edit-pins-layout).
 var layoutFile = Ab($"{Root}/Pin Author/Pin Series/2 - Pin Book/Pin Book.m4b", 30, mixed: false, name: "Pin Book");
 allItems.Add(layoutFile);
 index.Invalidate();
@@ -7486,7 +7492,7 @@ Check("chapter editor: the endpoint saves a good one (a chapter deleted, one ren
     edits.SaveChapters(edBook.Id, new ChaptersEditRequest { Chapters = { Ce(0, 0, "Part One"), Ce(0, 150, "Finale") } }) is Microsoft.AspNetCore.Mvc.NoContentResult
     && Chs(edBook) == "0:0:Part One|0:150:Finale", Chs(edBook));
 // A save DogEar couldn't write to disk: the endpoint says so (500), so the page doesn't say Saved; once writes work again,
-// the next save answers as before (dogear-edit-save-ignored).
+// the next save answers as before (dogear-bug-edit-save-ignored).
 var edBlock = Path.Combine(tmp, "Audiobooks", "overrides.json.tmp");
 Directory.CreateDirectory(edBlock);
 var edUnsaved = edits.SaveChapters(edBook.Id, new ChaptersEditRequest { Chapters = { Ce(0, 0, "Part One"), Ce(0, 150, "Finale") } });
@@ -8147,8 +8153,9 @@ await monitor.StartAsync(default); // and gives them back
 Check("auto-resume: the device's name can't start log lines", resumeLines.Count == 1 && resumeLines[0].Contains("resumed 'Binti'") && !resumeLines[0].Contains('\n'), string.Join(" | ", resumeLines));
 sessionList.Remove(diagSession);
 
-// ---------- the low findings of the server reviews (dogear-server-review-low, -0-9-8-low, dogear-review-after-r2-low)
-// Next in your series: another copy of the number just finished isn't the next book. Found, it was offered.
+// ---------- the low findings of the server reviews (dogear-bug-server-review-low, -0-9-8-low,
+// dogear-bug-review-after-r2-low) Next in your series: another copy of the number just finished isn't the next book.
+// Found, it was offered.
 var copyFiles = new[] { ("1 - Empress", "Empress"), ("1 - Empress Unabridged", "Empress Unabridged"), ("2 - Tiger", "Tiger") }
     .Select((b, n) => { var x = Ab($"{Root}/Nghi Vo/Singing Hills/{b.Item1}/{b.Item2}.m4b", 100, mixed: false, name: b.Item2); x.Size = 93_000_001 + n; return x; }).ToArray();
 allItems.AddRange(copyFiles);
@@ -9227,7 +9234,8 @@ Check("settings: held at start: the defaults, held, and an edit, Mark played and
 BackToSharedPlugin(heldSettings);
 
 // Held at start, then read: the hold's end and the settings' change run Recently Added's pass once between them, not
-// once each (dogear-settings-read-double-rebuild): ConfigurationChanged is raised while the hold still holds that work.
+// once each (dogear-bug-settings-read-double-rebuild): ConfigurationChanged is raised while the hold still holds that
+// work.
 var onceDir = SettingsDir(17);
 var onceHold = HoldSettings(SettingsAt(onceDir));
 var oncePlugin = SettingsPlugin(onceDir);
@@ -9489,7 +9497,8 @@ Check("migration: an older record (no ids, no file starts) moves its recorded bo
     $"{noIdApplied} {string.Join(",", noIdMarks.Select(b => $"{b.Note}@{b.PositionTicks}#{b.Id}"))} {noIdOthers.Count} {store.GetSettings(noIdListener, noIdItem.Id).Book.Speed}");
 
 // ---------- a migration that fails part way (an edit whose chapter titles don't fit its files): logged, not thrown, and
-// kept on file; the next rebuild finishes it, and a place heard on since stays (dogear-server-review-low, finding 2).
+// kept on file; the next rebuild finishes it, and a place heard on since stays (dogear-bug-server-review-low, finding
+// 2).
 var halfwayDir = Directory.CreateTempSubdirectory("abp-partway").FullName;
 var halfwayFile = Path.Combine(halfwayDir, "Part Way.m4b");
 File.WriteAllBytes(halfwayFile, new byte[10]);
@@ -9834,7 +9843,8 @@ Check("visibility: a book whose check fails answers 503, and so does Locate; a l
 
 // A book hidden from the user (library access, parental rating): Locate names nothing of it from the index, neither for
 // the book nor for the series and author folders above it, where an edit's names would otherwise show
-// (dogear-locate-ignores-access). Seen first, while the book is visible: the edit's names are what the folders answer.
+// (dogear-bug-locate-ignores-access). Seen first, while the book is visible: the edit's names are what the folders
+// answer.
 var hiddenBook = new FailingVisibility { Id = Guid.NewGuid(), Path = $"{Root}/Hidden Author/Hidden Saga/Hidden Title/hidden.m4b", RunTimeTicks = TimeSpan.FromMinutes(20).Ticks, Name = "Hidden Title", Size = 88_000_007 };
 var hiddenSeries = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Hidden Author/Hidden Saga", Name = "Hidden Saga" };
 var hiddenAuthor = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Hidden Author", Name = "Hidden Author" };
@@ -9978,7 +9988,7 @@ Check("new books: one added while the library list can't be read is processed on
 
 // A playback report for a book within MinRebuildInterval of a first build that failed, the list readable again: once
 // ListReadAgainAfter has passed the book is found, not taken as "not a book" by the empty index
-// (dogear-playback-before-first-index). While the list still can't be read, it is a miss.
+// (dogear-bug-playback-before-first-index). While the list still can't be read, it is a miss.
 var firstIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
 var firstBook = index.GetBooks().First();
 failVirtualFolders = true;
@@ -10082,7 +10092,7 @@ Check("new books: a flush during which the list reads again processes, then or a
     partFirst + partSecond == 2, $"{partFirst} {partSecond}");
 
 // The library list fails with none read before: a library scan's events and repeated requests read it once in the
-// window, not once each (dogear-library-list-failure-cached); a read after the window, and one after an Invalidate,
+// window, not once each (dogear-bug-library-list-failure-cached); a read after the window, and one after an Invalidate,
 // read it again.
 BookIndex.ListReadAgainAfter = listReadAgainAfter;
 var failIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
