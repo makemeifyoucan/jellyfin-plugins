@@ -110,7 +110,13 @@ public sealed partial class M4bCombiner
         }
     }
 
-    private void OnRebuilt(object? sender, EventArgs e) => _ = ApplyPendingAsync(_index.GetBooks());
+    // A cleanup that waited for its drive first (StuckJob): the scan that finds the drive back rebuilds the index, and a
+    // change the cleanup undoes takes its migration with it.
+    private void OnRebuilt(object? sender, EventArgs e)
+    {
+        _ = Stuck();
+        _ = ApplyPendingAsync(_index.GetBooks());
+    }
 
     /// <summary>
     /// Moves progress and bookmarks to new files that are now in the library. Not while DogEar holds its work
@@ -231,6 +237,7 @@ public sealed partial class M4bCombiner
     {
         var kept = book.Files.Select(f => f.Id).ToHashSet();
         var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
+        TakeChangesSince(m, book, gone);
 
         // Played marks first (files converted each on their own: the old file i is m.Paths[i] now), so a place that the
         // new lengths put a moment before the end of a played file doesn't keep the mark off it, and a finished book's
@@ -284,6 +291,52 @@ public sealed partial class M4bCombiner
         _books.Listening.Flush();
 
         await MoveEditsAsync(m, book).ConfigureAwait(false);
+    }
+
+    // The book page lists the old files until the index holds the new ones (one to three minutes after the commit, live):
+    // Mark played or unplayed, or a place set there meanwhile, is on the old files, and replaces what was recorded of that
+    // listener. Once for a migration: moving the places takes them off the old files, by hand as the store sees it. A
+    // record from before the old files' starts were kept can't place them. A place set in a file the change left as it was
+    // alone doesn't count: it stays on that file. Known limit: the store doesn't know such a change after a restart in
+    // between, and the place recorded stands.
+    private void TakeChangesSince(PendingMigration m, Book book, IReadOnlyList<Guid> gone)
+    {
+        if (m.ChangesTaken || m.OldStarts.Count != m.OldFileIds.Count)
+        {
+            return;
+        }
+
+        foreach (var user in _users.GetUsers().Where(u => gone.Any(id => _store.ChangedByHandSince(u.Id, id, m.CreatedUtc))))
+        {
+            var places = _store.Get(user.Id, m.OldFileIds);
+            var now = ResumeCalculator.Calculate(places.Select((p, i) => new FileProgressInput
+            {
+                RuntimeTicks = (i + 1 < m.OldStarts.Count ? m.OldStarts[i + 1] : book.DurationTicks) - m.OldStarts[i],
+                TrackedPositionTicks = p?.P,
+                TrackedFinished = p?.F == true,
+                TrackedUpdatedUtc = p?.T
+            }).ToList());
+            lock (_pendingLock)
+            {
+                m.Positions.RemoveAll(p => p.UserId == user.Id);
+                m.Played.RemoveAll(p => p.UserId == user.Id);
+                if (now.IsStarted)
+                {
+                    m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = now.BookPositionTicks, Finished = now.IsFinished, LastActivityUtc = now.LastActivityUtc ?? DateTime.UtcNow });
+                }
+
+                if (m.EachOnItsOwn)
+                {
+                    m.Played.AddRange(places.Select((p, i) => (Place: p, Index: i)).Where(x => x.Place?.F == true)
+                        .Select(x => new PendingPlayed { UserId = user.Id, FileIndex = x.Index, PlayCount = 1, LastPlayedUtc = x.Place!.T })); // ! : F was read
+                }
+            }
+        }
+
+        lock (_pendingLock)
+        {
+            m.ChangesTaken = true;
+        }
     }
 
     // An admin's edits of the book, moved to its new files and put on them.
@@ -497,6 +550,9 @@ public sealed partial class M4bCombiner
         public List<PendingMigration> Replaced { get; set; } = new();
 
         public List<PendingBookmark> Bookmarks { get; set; } = new();
+
+        /// <summary>Gets or sets a value indicating whether the changes made by hand since the record were taken into it (TakeChangesSince).</summary>
+        public bool ChangesTaken { get; set; }
 
         /// <summary>Gets or sets a value indicating whether the bookmarks have moved, in a migration that isn't finished.</summary>
         public bool BookmarksMoved { get; set; }

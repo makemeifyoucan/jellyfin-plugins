@@ -14851,6 +14851,165 @@ run(async () => {
         t.w.close();
     }
 
+    // ================================================================ the review before 0.10.1.0
+    for (const [act, name] of [['stop', 'Stop'], ['back', 'a skip back']]) {
+        // The book has played to its end and stopped, the Finished request on its way: DogEar's own controls still count.
+        const t = await credBook(30 * 60 - 5, { SkipCredits: false });
+        await openQueue(t.w);
+        intercept(t, /\/Finished/, go => wait(3000).then(go));
+        await playToEnd(t.w, t.a, 30 * 60);
+        t.doc.querySelector('.abp-player [data-act="' + act + '"]').click();
+        await wait(6000);
+        check(`${name} in DogEar's player while the book is being marked finished: no next book`, finished(t.calls) === 1 && !nextStarted(t.calls), atEnd(t));
+        t.w.close();
+    }
+    for (const rewinds of [false, true]) {
+        // Bedtime with "End of chapter" as the last timer: Play, once it has paused the book, plays on to the next
+        // chapter's end, also when smart rewind steps back into the chapter that ended.
+        const t = await setup('#/home', { 'Audiobooks/Books/book1': Object.assign({}, single, { Settings: { SleepTimer: 'chapter', BedtimeHour: new Date().getHours() } }),
+            __cfg: Object.assign({}, CFG16, { SmartRewindSteps: [[5, 10]] }) });
+        const a = await addAudio(t.w, A1, 12 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        playTo(t.w, a, 20 * 60 - 0.4);
+        await wait(1300);
+        const slept = a.paused;
+        await wait(rewinds ? 8000 : 1500);
+        t.doc.querySelector('.abp-player .btnPlayPause').click();
+        await wait(1300);
+        const back = a.currentTime < 20 * 60 - 5;
+        playTo(t.w, a, 20 * 60 + 5);
+        await wait(1300);
+        check(`bedtime, "End of chapter" paused the book: Play plays on${rewinds ? ', stepped back a little' : ''}`, slept && back === rewinds && !a.paused && sleepLabelOf(t) === 'End of ch.',
+            { slept, back, paused: a.paused, at: a.currentTime, label: sleepLabelOf(t) });
+        playTo(t.w, a, 30 * 60 - 0.4);
+        await wait(1300);
+        check('...and pauses at the end of the next chapter', a.paused, a.currentTime);
+        t.w.close();
+    }
+    {
+        // ... and in the last chapter before skipped end credits, Play ends the book there, with no next book (a timer is set)
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, credits, { Settings: { SleepTimer: 'chapter', BedtimeHour: new Date().getHours() } }) }));
+        const a = await addAudio(t.w, CRED, 20 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        playTo(t.w, a, 28 * 60 - 0.4);
+        await wait(1500);
+        const slept = a.paused && !finished(t.calls);
+        t.pm.unpause();
+        await wait(1500);
+        check('bedtime, "End of chapter" paused the book at its skipped end credits: Play ends it', slept && finished(t.calls) === 1, Object.assign({ slept }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // Jellyfin's queue goes on to another book, whose look-up is refused once: the sleep timer goes on with it.
+        const t = await setup('#/home');
+        const a = await addAudio(t.w, A1, 29 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, '30');
+        let refused = 0;
+        interceptGet(t, /\/Resolve/, go => (refused++ ? go() : REFUSED()));
+        t.pm.queue({ items: [t.itemFor(B1)] });
+        await turns();
+        await playToEnd(t.w, a, 30 * 60);
+        await wait(8000);
+        check('another book from Jellyfin\'s queue, its look-up refused once: the sleep timer goes on', refused > 1 && playingItem(t) === B1 && /^29:/.test(sleepLabelOf(t)),
+            { refused, item: playingItem(t), label: sleepLabelOf(t) });
+        t.w.close();
+    }
+    for (const how of ['Next', 'a pick in the queue', 'Previous']) {
+        // "End of chapter" in a book of a file a chapter, moved by Jellyfin's own controls (a headset, the lock screen).
+        const t = await setup('#/home');
+        const back = how === 'Previous';
+        await addAudio(t.w, back ? B2 : B1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, 'chapter');
+        if (how === 'Next') {
+            t.pm.nextTrack();
+        } else if (back) {
+            t.pm.previousTrack();
+        } else {
+            await pickInQueue(t, 1);
+        }
+        await wait(2500);
+        const a = t.hub.element(), there = playingItem(t) === (back ? B1 : B2), plays = !a.paused;
+        playTo(t.w, a, 5 * 60 - 0.4);
+        await wait(1300);
+        check(`"End of chapter", then ${how}: the chapter gone to plays, and the book pauses at its end`, there && plays && a.paused && playingItem(t) === (back ? B1 : B2),
+            { there, plays, paused: a.paused, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // ... and a file shorter than measured, played to its end: the timer isn't moved on by the queue's next file
+        const t = await setup('#/home', { __durations: (url, id) => (id === B1 ? 290 : undefined) });
+        const a = await addAudio(t.w, B1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, 'chapter');
+        await playToEnd(t.w, a, 290);
+        await wait(2500);
+        check('"End of chapter" and a file shorter than measured: paused as the next one starts', t.hub.element().paused && playingItem(t) === B2, { item: playingItem(t), paused: t.hub.element().paused });
+        t.w.close();
+    }
+    for (const plays of [true, false]) {
+        // The tick of a chapter heard already says "Listened": pressing it takes no place back.
+        const t = await setup('#/home');
+        const a = plays ? await addAudio(t.w, A1, 25 * 60) : null;
+        await wait(1300);
+        if (plays) {
+            await openQueue(t.w);
+        } else {
+            t.doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardText-first').click();
+            await wait(300);
+        }
+        t.doc.querySelector((plays ? '.abp-player' : '.abp-book') + ' [data-mark="0"]').click();
+        await wait(500);
+        check(`the tick of a chapter already heard, the book ${plays ? 'playing' : 'stopped'}: the place stays`, posted(t.calls, 'Audiobooks/Books/book1/Position').length === 0
+            && (!a || Math.round(a.currentTime) === 25 * 60) && /Already listened/.test(toastsOf(t)), { at: a && a.currentTime, toasts: toastsOf(t) });
+        t.w.close();
+    }
+    {
+        // On a TV, the page closed by Back while a bookmark's Delete has the focus, and opened again by Forward: the
+        // Delete has it again, not the bookmark's row, which would play.
+        const detail = JSON.parse(JSON.stringify(single));
+        detail.Bookmarks = [1, 2].map(i => ({ Id: 'bm' + i, Name: 'Mark ' + i, BookPositionTicks: i * MIN, PositionTicks: i * MIN, FileIndex: 0 }));
+        const t = await setup('#/home', { __htmlClass: 'layout-tv', 'Audiobooks/Books/book1': detail });
+        await wait(900);
+        t.doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"]').click();
+        await wait(300);
+        const del = () => t.doc.querySelector('.abp-book [data-bm="bm2"] .abp-bm-del'), first = del();
+        first.focus();
+        t.w.history.back();
+        await wait(500);
+        const closed = !t.doc.querySelector('.abp-book');
+        t.w.history.forward();
+        await wait(1000);
+        check('TV: a book page opened again: a bookmark\'s Delete that had the focus has it again', closed && !!del() && del() !== first && t.doc.activeElement === del(), { closed, focus: t.doc.activeElement.outerHTML.slice(0, 120) });
+        t.w.close();
+    }
+    {
+        // A book Jellyfin hasn't measured: only the time played, and a slider that moves nothing.
+        const none = JSON.parse(JSON.stringify(single));
+        none.Book.DurationTicks = none.Files[0].RuntimeTicks = 0;
+        none.Chapters = [Object.assign({}, none.Chapters[0], { DurationTicks: 0 })];
+        const t = await setup('#/home', { 'Audiobooks/Books/book1': none });
+        t.media.durations = () => 3600; // the browser knows it once the file is loaded
+        const a = await addAudio(t.w, A1, 5 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        const q = sel => t.doc.querySelector('.abp-player ' + sel), range = q('.abp-range');
+        check('a book of no known length: no percentage or time left', q('.abp-book-left').textContent === '' && q('.abp-t-rem').textContent === '' && /^5:0\d$/.test(q('.abp-t-el').textContent),
+            [q('.abp-book-left').textContent, q('.abp-t-rem').textContent, q('.abp-t-el').textContent]);
+        range.value = 500;
+        range.dispatchEvent(new t.w.Event('input', { bubbles: true }));
+        range.dispatchEvent(new t.w.Event('change', { bubbles: true }));
+        await wait(500);
+        check('a book of no known length: its slider takes no drag, and moves nothing', range.disabled && a.currentTime >= 5 * 60, { disabled: range.disabled, at: a.currentTime });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

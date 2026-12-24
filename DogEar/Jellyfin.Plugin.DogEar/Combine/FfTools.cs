@@ -79,6 +79,15 @@ public static partial class FfTools
         return bytes;
     }
 
+    /// <summary>
+    /// How many frames of sound an MP4 file's index lists, read without reading the file through; 0 when it can't be read.
+    /// </summary>
+    public static async Task<long> FramesInIndexAsync(string ffprobe, string file, CancellationToken ct)
+    {
+        var (_, frames, _) = await RunAsync(ffprobe, new[] { "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", file }, null, ct).ConfigureAwait(false);
+        return long.TryParse(frames.Trim().Trim(','), NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
+    }
+
     /// <summary>What a tool's errors say, each once, without the part of ffmpeg it is from ("[aac @ 0x5581c2a0] ").</summary>
     public static IReadOnlyList<string> Said(string errors) =>
         errors.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(l => LineSource().Replace(l, string.Empty))
@@ -288,11 +297,17 @@ public static partial class FfTools
     /// <summary>
     /// A name that is safe as a file name on any of Jellyfin's platforms: at most 150 characters, and 200 bytes as UTF-8,
     /// as Linux takes 255 bytes a name (a title in Chinese has three a character), the job's suffix and extension included.
+    /// And one Jellyfin lists: it passes over files whose names begin with a dot, or are or end in ".sample" or ".minta"
+    /// (IgnorePatterns.cs v12.4), so the book would be gone.
     /// </summary>
     public static string SafeFileName(string name)
     {
         var bad = Path.GetInvalidFileNameChars().Concat(new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*' }).ToHashSet();
-        var clean = new string(name.Select(c => bad.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
-        return clean.Length == 0 ? "Audiobook" : Library.TextCut.Utf8(Library.TextCut.Chars(clean, 150), 200);
+        var clean = new string(name.Select(c => bad.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).TrimStart('.', ' ').TrimEnd().TrimEnd('.');
+        clean = clean.Length == 0 ? "Audiobook" : Library.TextCut.Utf8(Library.TextCut.Chars(clean, 150), 200);
+        return PassedOver().IsMatch(clean) ? clean + " audiobook" : clean;
     }
+
+    [GeneratedRegex(@"(^|\.)(sample|minta)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PassedOver();
 }

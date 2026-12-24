@@ -723,28 +723,8 @@
             return; // its look-up is on its way (resolveNewFile)
         }
 
-        // A failed look-up is tried again 5 s on, or at once with a newer answer for its book (loadDetail).
-        var failed = state.resolveFailed;
-        if (failed && (failed.id !== id || !notYet(failed.at + 5000) || failed.detail)) {
-            state.resolveFailed = null;
-            if (failed.id === id && state.itemId === id && !state.detail) {
-                state.itemId = null; // resolved again just below
-            }
-        }
-
-        if (id !== state.itemId) {
-            var was = state.itemId;
-            state.itemId = id;
-            state.resolving = null; // another file's look-up still on its way is over: its answer goes nowhere
-            if (fileIndexOf(id) < 0) {
-                resolveNewFile(id, failed && failed.id === id && failed.detail, true);
-                return;
-            }
-            if (fileIndexOf(was) < 0) {
-                endAgain(state.detail); // the book's file after another book's, with no stop between
-            }
-            applySavedRate();
-            applySavedBoost();
+        if (!fileFound(id)) {
+            return; // its book is being looked up
         }
 
         if (!state.detail) {
@@ -781,6 +761,39 @@
         render();
     }
 
+    // The file that plays, as look sees it: another one than before is found in its book, or its book is looked up
+    // (false: nothing more is known of it at this look).
+    function fileFound(id) {
+        // A failed look-up is tried again 5 s on, or at once with a newer answer for its book (loadDetail).
+        var failed = state.resolveFailed;
+        if (failed && (failed.id !== id || !notYet(failed.at + 5000) || failed.detail)) {
+            state.resolveFailed = null;
+            if (failed.id === id && state.itemId === id && !state.detail) {
+                state.itemId = null; // resolved again just below
+            }
+        }
+        if (id === state.itemId) {
+            return true;
+        }
+        var was = state.itemId, moved = queueMoved;
+        state.itemId = id;
+        queueMoved = false;
+        state.resolving = null; // another file's look-up still on its way is over: its answer goes nowhere
+        if (fileIndexOf(id) < 0) {
+            resolveNewFile(id, failed && failed.id === id && failed.detail, true);
+            return false;
+        }
+        if (fileIndexOf(was) < 0) {
+            endAgain(state.detail); // the book's file after another book's, with no stop between
+        }
+        applySavedRate();
+        applySavedBoost();
+        if (moved) {
+            retargetSleep(); // as DogEar's own Next, Previous or pick does (goChapter)
+        }
+        return true;
+    }
+
     // Whether the book is at rest, paused, at its skipped end credits, as look sees it, and since when (onStopped).
     function restSeen(paused) {
         var rest = state.creditsRest, book = state.detail.Book.Id;
@@ -814,6 +827,14 @@
     // Whether the next book still comes: not asked for yet (nextStands), or its start neither replaced nor overtaken.
     function nextComing(g) {
         return g.plan ? state.planned === g.plan && !overtakenBy(g.plan) : nextStands(g);
+    }
+
+    // The next book isn't wanted after all: something was done in the book that ended here, or it was stopped again.
+    function nextOff() {
+        if (state.goingOn && stoppedHere()) {
+            state.goingOn = null;
+            clearSleep(); // kept for that book (onStopped)
+        }
     }
 
     // The next book asked for at a book's end (bookEnded: state.goingOn), as look sees how that went: nothing until its start
@@ -875,7 +896,9 @@
                 if (state.planned === plan) {
                     state.detail = null;
                     plainSound();
-                    clearSleep(); // a book's timer, not this one's
+                    if (bookId !== null) {
+                        clearSleep(); // a book's timer, not this one's; kept while it isn't known (retryResolve)
+                    }
                 }
                 if (bookId === null) {
                     retryResolve(id);
@@ -1318,9 +1341,13 @@
     // that one ends nothing.
     // fileEnded: jellyfin-web goes on to its queue's next entry with a nextTrack of its own (hookPlayer), until then.
     var fileEnded = false;
+    // Jellyfin's own Next, Previous or pick in its queue (a headset's, the lock screen's) was passed on to jellyfin-web
+    // (hookPlayer): the file that comes (look) wasn't reached by listening.
+    var queueMoved = false;
 
     function onFileEnded(info) {
         fileEnded = true;
+        queueMoved = false; // it went nowhere: what comes now follows this file's end
         var d = state.detail, i = fileIndexOf(normId(info.itemId)), f = d && d.Files[i];
         state.endedBook = null;
         if (!f || !info.full) {
@@ -2465,6 +2492,7 @@
         }
         if (stoppedHere()) {
             var to = placeAt(targetBookTicks); // where Play starts it (playBook), in skipped end credits too
+            nextOff();
             state.pickedBook = state.pickedBook || { id: normId(state.detail.Book.Id), file: state.fileIndex, pos: state.pos };
             state.fileIndex = to.file;
             state.pos = to.pos;
@@ -2742,6 +2770,7 @@
             return;
         }
         var idle = stoppedHere() && !changing(); // read before dropPlan ends a start on its way
+        nextOff(); // no Stop is sent then for nextStands to see
         clearSleep();
         state.planned.watch = null; // the listener stopped it: no start-up retry
         dropPlan();
@@ -2974,6 +3003,7 @@
             }
         } else {
             clearSleep();
+            sleptAt = bedtime ? sleptAt : null;
             sleep = timerFor(option);
         }
         toast(option === 'off' ? 'Sleep timer off'
@@ -2988,7 +3018,18 @@
         tickSoon(); // its moments are woken for (its last minute, its fade, its end), and remotes watching hear of it
     }
 
-    // The timer an option sets: "End of chapter" ends with the chapter playing now; minutes set while the book is paused
+    // Where "End of chapter" set now ends, in the book: with the chapter playing, or with the one after it when that one's
+    // end is where the timer has just paused the book (bedtime sets the timer again at Play, stepped back a little by
+    // smart rewind), or is upon us: it would pause again at every Play. After the last chapter, never by listening.
+    var sleptAt = null; // {book, end}: where "End of chapter" last paused, until a timer is picked
+
+    function sleepEnd() {
+        var c = currentChapter(), end = chapterEnd(c), next = chapters()[c.Index + 1];
+        var over = bookPos() >= end - TICKS || (sleptAt && sleptAt.book === state.detail.Book.Id && sleptAt.end === end);
+        return !over ? end : next ? chapterEnd(next) : end + TICKS;
+    }
+
+    // The timer an option sets: "End of chapter" ends with the chapter playing now (sleepEnd); minutes set while the book is paused
     // start paused.
     function timerFor(option) {
         var now = Date.now();
@@ -2996,8 +3037,7 @@
             return null;
         }
         if (option === 'chapter') {
-            var c = currentChapter();
-            return { mode: 'chapter', book: state.detail.Book.Id, end: chapterEnd(c) };
+            return { mode: 'chapter', book: state.detail.Book.Id, end: sleepEnd() };
         }
         var t = { mode: 'time', endAt: now + option * 60000 };
         return state.paused ? Object.assign(t, { left: option * 60000, pausedAt: now }) : t;
@@ -3174,6 +3214,7 @@
             due = !hub.seeking() && bookPos() >= sleep.end - TICKS / 2;
         }
         if (due) {
+            sleptAt = sleep.mode === 'chapter' ? { book: sleep.book, end: sleep.end } : null;
             clearSleep();
             hub.player.pause(); // the player's, not the element's: it holds for the file a move just before is bringing, too
             setPaused(true); // for the rest of this look: at skipped end credits it would end the book
@@ -3279,10 +3320,10 @@
             pm[name] = function () {
                 prevPress = false;
                 var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
-                var pass = function () {
+                var pass = function (atEnd) {
                     // While the server answers a start of DogEar's, a Next or Previous doesn't overtake it: the start plays.
-                    var answering = planPending() && !state.planned.file;
-                    if (!answering) {
+                    if (!planPending() || state.planned.file) {
+                        queueMoved = !atEnd;
                         tellMove(pm, args[0], function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; }, next && normId(hub.stoppedFor()));
                     }
                     return orig.apply(pm, args);
@@ -3293,7 +3334,7 @@
                 // no start, the queue goes on.
                 if (next && fileEnded) {
                     fileEnded = false;
-                    return planPending() && state.planned.file ? undefined : pass();
+                    return planPending() && state.planned.file ? undefined : pass(true);
                 }
                 if (next && audioEl() && creditsUnheard()) {
                     return; // the book has ended, the next one on its way (bookEnded): not on into its credits' own file
@@ -3370,6 +3411,7 @@
             var args = arguments;
             var picked = function (q) { return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0]; };
             var pass = function () {
+                queueMoved = true;
                 tellMove(pm, player, picked);
                 return orig.apply(pm, args);
             };
@@ -4362,7 +4404,7 @@
     // For finding the same thing again after its markup was drawn again (the focus put back: keepRowPlace, refocus). A
     // name from a tag can hold a line break, which a selector takes only escaped.
     function keyOf(node) {
-        return ['data-book', 'data-series', 'data-chapter', 'data-bm', 'data-card-act', 'data-act', 'data-chapter-menu', 'data-mark', 'data-scroll', 'data-group', 'data-open-book'].map(function (a) {
+        return ['data-book', 'data-series', 'data-chapter', 'data-bm', 'data-bm-del', 'data-card-act', 'data-act', 'data-chapter-menu', 'data-mark', 'data-scroll', 'data-group', 'data-open-book'].map(function (a) {
             return node.hasAttribute(a) ? '[' + a + '="' + node.getAttribute(a).replace(/["\\\x00-\x1f]/g, function (c) { return '\\' + c.charCodeAt(0).toString(16) + ' '; }) + '"]' : '';
         }).join('');
     }
@@ -5624,7 +5666,7 @@
                 title: '<bdi>' + esc(bm.Note || 'Bookmark') + '</bdi>',
                 secondary: c ? esc(c.Title) + ' \u00b7 ' + fmt(bm.BookPositionTicks - c.BookStartTicks) : '',
                 aside: fmt(bm.BookPositionTicks),
-                buttons: '<button type="button" class="listItemButton paper-icon-button-light abp-bm-del" title="' + del + '">' + icon('delete') + '</button>'
+                buttons: '<button type="button" class="listItemButton paper-icon-button-light abp-bm-del" data-bm-del="' + esc(bm.Id) + '" title="' + del + '">' + icon('delete') + '</button>'
             });
         }).join('');
     }
@@ -5704,7 +5746,12 @@
     function chapterRowClick(d, t) {
         var mark = t.closest('[data-mark]');
         if (mark) {
-            markListened(d.Book, d.Chapters[parseInt(mark.getAttribute('data-mark'), 10)]);
+            var c = d.Chapters[parseInt(mark.getAttribute('data-mark'), 10)];
+            if (chapterHeard(c, heardTo(d))) {
+                toast('Already listened to ' + c.Title); // its place is kept: the chapter's menu can still go back there
+            } else {
+                markListened(d.Book, c);
+            }
             return true;
         }
         var menu = t.closest('[data-chapter-menu]');
@@ -7203,7 +7250,7 @@
             letGo();
             var c = dragged || currentChapter();
             dragged = null;
-            if (c) {
+            if (c && c.DurationTicks > 0) {
                 seekInChapter(c, Math.floor(c.DurationTicks * range.value / 1000));
             }
         });
@@ -7303,12 +7350,14 @@
                 }
                 setText(parts.elapsed, fmt(into));
             }
-            setText(parts.remaining, '-' + fmt((c.DurationTicks - into) / r));
+            // A file Jellyfin hasn't measured has no known length: only the time played, and nowhere for the slider to go.
+            parts.range.disabled = !(c.DurationTicks > 0);
+            setText(parts.remaining, parts.range.disabled ? '' : '-' + fmt((c.DurationTicks - into) / r));
         }
-        var total = d.Book.DurationTicks || 1;
-        var left = Math.round(100 * pos / total) + '% · ' + human((total - pos) / r) + ' left' + (Math.abs(r - 1) > 0.01 ? ' at ' + r + '×' : '');
+        var total = d.Book.DurationTicks;
+        var left = !(total > 0) ? '' : Math.round(100 * pos / total) + '% · ' + human((total - pos) / r) + ' left' + (Math.abs(r - 1) > 0.01 ? ' at ' + r + '×' : '');
         setText(parts.left, left);
-        renderBookBar(parts.bookBar, list.length > 1 ? Math.min(100, Math.round(1000 * pos / total) / 10) : null, left);
+        renderBookBar(parts.bookBar, list.length > 1 && total > 0 ? Math.min(100, Math.round(1000 * pos / total) / 10) : null, left);
         var playing = state.playing && !state.paused;
         var iconClass = 'material-icons ' + (playing ? 'pause_circle_filled' : 'play_circle_filled');
         if (parts.playIcon.className !== iconClass) {

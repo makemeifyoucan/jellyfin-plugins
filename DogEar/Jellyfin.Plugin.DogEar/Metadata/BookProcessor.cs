@@ -85,7 +85,7 @@ public sealed class BookProcessor
         var item = book.Representative;
         // A book locked in Jellyfin since is left alone, as Jellyfin's own refresh leaves it, and one whose library has had
         // DogEar switched off.
-        if (item is not Folder && (!_state.SearchFailed(book.Key) || item.IsLocked || !_metadata.FetchesFor(item)))
+        if (item.IsLocked || (item is not Folder && (!_state.SearchFailed(book.Key) || !_metadata.FetchesFor(item))))
         {
             return false;
         }
@@ -131,7 +131,7 @@ public sealed class BookProcessor
                 stillWanted: current =>
                 {
                     complete = Complete(current);
-                    lockedMeanwhile = current is not Folder && current.IsLocked;
+                    lockedMeanwhile = current.IsLocked;
                     return current.GetProviderId(ProviderKeys.Match) == lookedUp && (overwrite || !complete) && !lockedMeanwhile;
                 },
                 saved: (current, _) => complete = Complete(current),

@@ -55,7 +55,7 @@ public sealed partial class M4bCombiner
             await EncodeAllAsync(book, outputs, format, work, status, ct).ConfigureAwait(false);
             status.State = "verifying";
             status.Message = outputs.Count > 1 ? "Checking the new files" : "Checking the new file";
-            await VerifyAsync(outputs, ct).ConfigureAwait(false);
+            await VerifyAsync(book, outputs, format, ct).ConfigureAwait(false);
             Commit(book, folder, oneFile, outputs, startOf, job, ref keepRecord);
             ReportChanged(folder);
             status.State = "done";
@@ -152,8 +152,10 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // Each new file read back: its length and chapters as planned, or the job fails before anything moves.
-    private async Task VerifyAsync(List<Output> outputs, CancellationToken ct)
+    // Each new file read back: its length and chapters as planned, or the job fails before anything moves. An MP4 file says it is
+    // as long as planned though ffmpeg passed over a damaged part of a source, as the frames after it keep their times:
+    // there the sound itself is counted.
+    private async Task VerifyAsync(Book book, List<Output> outputs, AudioFormat format, CancellationToken ct)
     {
         var checks = await EachAsync(outputs, (o, token) => FfTools.ProbeAsync(_encoder.ProbePath, o.Partial, token), ct).ConfigureAwait(false);
         for (var n = 0; n < outputs.Count; n++)
@@ -167,6 +169,16 @@ public sealed partial class M4bCombiner
                 throw new InvalidOperationException(check is null
                     ? $"The new file{which} can't be read."
                     : $"The new file{which} doesn't match: {check.DurationSeconds:0}s and {check.ChapterCount} chapters, expected {o.Seconds:0}s and {o.Chapters.Count}.");
+            }
+
+            if (format.Mp4 && !o.Copy)
+            {
+                var sound = format.SecondsOf(await FfTools.FramesInIndexAsync(_encoder.ProbePath, o.Partial, ct).ConfigureAwait(false), check.SampleRate);
+                if (o.Seconds - sound > slack)
+                {
+                    var from = string.Join(", ", o.Inputs.Take(3).Select(i => Path.GetFileName(book.Files[i].Path))) + (o.Inputs.Count > 3 ? "..." : string.Empty);
+                    throw new InvalidOperationException($"{o.Seconds - sound:0} s of sound are missing from the new file: ffmpeg couldn't read a part of {from}, which may be damaged. Nothing was changed.");
+                }
             }
         }
     }

@@ -129,10 +129,12 @@ public sealed class RenameTracker : IHostedService
 
             // Only entries of a file or book that isn't in the index any more are copied out of the stores.
             var bookIds = books.Select(b => b.Id).ToHashSet();
+            var byId = books.GroupBy(b => b.Id).ToDictionary(g => g.Key, g => g.First());
+            RefreshKeys(byId, books, files);
             var moved = 0;
             moved += MovePositions(files, keyed);
             moved += MoveBookmarks(bookIds, files, keyed);
-            moved += RepointBookmarks(bookIds, files, keyed);
+            moved += RepointBookmarks(byId, files, keyed);
             moved += MoveByFirstFile(bookIds, files, keyed);
             moved += await MoveOverridesAsync(books, keyed, files).ConfigureAwait(false);
             MoveFavorites(books, bookIds, files, keyed); // not counted: nothing in the index changes
@@ -151,6 +153,21 @@ public sealed class RenameTracker : IHostedService
         {
             _gate.Release();
         }
+    }
+
+    // What is stored for a file or book of the index gets its file's key as it is now. Kept as it was when stored, it no
+    // longer matched a file whose tags were changed later (Jellyfin's item keeps its id, its size changes), and a rename
+    // after that left the place, bookmarks, speed, edits and cover behind.
+    private void RefreshKeys(Dictionary<Guid, Book> byId, IReadOnlyList<Book> books, Dictionary<Guid, (Book Book, int Index)> files)
+    {
+        _store.RefreshKeys(id => files.TryGetValue(id, out var at) ? at.Book.KeyAt(at.Index) : null, id => byId.GetValueOrDefault(id)?.KeyAt(0));
+        foreach (var (id, _) in _books.Listening.KnownBooks(byId.ContainsKey))
+        {
+            _books.Listening.MoveBook(id, id, byId[id].KeyAt(0));
+        }
+
+        var byPath = books.GroupBy(b => b.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().KeyAt(0), StringComparer.Ordinal);
+        _overrides.RefreshKeys(byPath.GetValueOrDefault);
     }
 
     private bool Gone(Guid itemId) => _library.GetItemById(itemId) is null;
@@ -243,11 +260,19 @@ public sealed class RenameTracker : IHostedService
     // A book still in the index whose folder's files changed (one added, removed or renamed so the order moved) keeps its
     // id, so MoveBookmarks leaves its bookmarks alone; but they are placed by their file's number (BookService.Details
     // ToDetail), so each after the change would open the wrong file. Each is put back on its own file, found by its key,
-    // when that file is still in the same book. One without a key (older data), or whose file is gone or can't be told
-    // apart, stays by number.
+    // or by its name if only its size changed (its tags), when that file is still in the same book. One without a key (older
+    // data), or whose file is gone or can't be told apart, stays by number.
     // Walked in place under the store's lock, with no copies: on every rebuild, and almost always nothing moves.
-    private int RepointBookmarks(HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed) =>
-        _store.RepointBookmarks(bookIds.Contains, (bookId, key) => Find(keyed, key) is Guid fileId && files[fileId] is var (book, index) && book.Id == bookId ? index : null);
+    private int RepointBookmarks(IReadOnlyDictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed) =>
+        _store.RepointBookmarks(books.ContainsKey, (bookId, key) =>
+        {
+            if (Find(keyed, key) is Guid fileId && files[fileId] is var (book, index) && book.Id == bookId)
+            {
+                return (index, book.KeyAt(index));
+            }
+
+            return books.TryGetValue(bookId, out var own) && own.Named(key.Name) is int at ? (at, own.KeyAt(at)) : null;
+        });
 
     // A book's speed and voice boost, and its listening history (time listened, finishes), follow its first file, like
     // its bookmarks: once the book's old id is gone, each moves to the book that file is in now.
@@ -320,13 +345,18 @@ public sealed class RenameTracker : IHostedService
         var bookKeys = books.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
         foreach (var (path, o) in _overrides.All(path => !bookKeys.Contains(path)))
         {
-            if (o.FirstFile is not { } first || Find(keyed, first) is not Guid fileId
-                || Directory.Exists(path) || File.Exists(path))
+            if (o.FirstFile is not { } first || Find(keyed, first) is not Guid fileId)
             {
                 continue;
             }
 
+            // On Windows a name that changed only its case is still there under the old one.
             var target = files[fileId].Book;
+            if (!string.Equals(path, target.Key, StringComparison.OrdinalIgnoreCase) && StillThere(path, first))
+            {
+                continue;
+            }
+
             if (_overrides.Get(target.Key) is not null)
             {
                 continue; // the new location already has its own edits
@@ -347,6 +377,23 @@ public sealed class RenameTracker : IHostedService
         }
 
         return moved;
+    }
+
+    // Whether the book an edit is of is still at its old path, though not in the index (its library left out in the
+    // settings): its first file is, not just a folder left behind with something else in it.
+    private static bool StillThere(string path, FileKey first)
+    {
+        try
+        {
+            return File.Exists(path)
+                || (Directory.Exists(path) && Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
+                    .Any(f => string.Equals(Path.GetFileName(f), first.Name, StringComparison.OrdinalIgnoreCase)
+                        && FileKey.From(new FileInfo(f).Length, f)?.SameFile(first) == true));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true; // can't tell: asked again after the next change in the library
+        }
     }
 
     // Not while DogEar holds its work (Storage.DataHold): the hold's end reads the index, whose rebuild runs it.

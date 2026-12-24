@@ -19,8 +19,8 @@ public sealed partial class BookService
     /// <summary>How soon after Mark played a Mark unplayed undoes it, finish and all (see <see cref="MarkUnplayed"/>).</summary>
     public static readonly TimeSpan MarkUndoWindow = TimeSpan.FromMinutes(10);
 
-    // Files marked finished moments ago, for a moment (see JustFinished).
-    private readonly Storage.ExpiringCache<(Guid User, Guid File), bool> _justFinished = new(TimeSpan.FromSeconds(30), 1000);
+    // Files marked finished moments ago, for a moment (see JustFinished): room for the longest books, of over 1,000 files.
+    private readonly Storage.ExpiringCache<(Guid User, Guid File), bool> _justFinished = new(TimeSpan.FromSeconds(30), 20_000);
 
     /// <summary>
     /// Records where the user is in one file of a book (playback, a stop, the queue moving on): a new listen of a finished
@@ -227,19 +227,28 @@ public sealed partial class BookService
         return true;
     }
 
-    // Jellyfin's own played flag and position for a file, so its pages and other apps agree with the book.
+    // Jellyfin's own played flag and position for a file, so its pages and other apps agree with the book. DogEar's record
+    // is what counts, so a file Jellyfin can't save (its database busy) is logged: thrown, it left the rest of the book's
+    // files as they were, and a finish out of the history.
     private void SaveWatched(User user, BaseItem file, bool played, long position, DateTime lastPlayed, UserDataSaveReason reason)
     {
-        var ud = LiveUserData(user, file, out var live);
-        if (ud is null)
+        try
         {
-            return;
-        }
+            var ud = LiveUserData(user, file, out var live);
+            if (ud is null)
+            {
+                return;
+            }
 
-        ud.Played = played;
-        ud.PlaybackPositionTicks = position;
-        ud.LastPlayedDate = lastPlayed;
-        _userData.SaveUserData(user, live, ud, reason, CancellationToken.None);
+            ud.Played = played;
+            ud.PlaybackPositionTicks = position;
+            ud.LastPlayedDate = lastPlayed;
+            _userData.SaveUserData(user, live, ud, reason, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't save Jellyfin's own place in {Path}", file.Path);
+        }
     }
 
     /// <summary>Whether Jellyfin has the file marked played for the user; false when that can't be read.</summary>

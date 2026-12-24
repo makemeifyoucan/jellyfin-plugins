@@ -69,6 +69,26 @@ public sealed class Book
     /// <summary>The path-independent keys of all its files, in order (null where unknown).</summary>
     public List<FileKey?> FileKeys() => Enumerable.Range(0, Files.Count).Select(KeyAt).ToList();
 
+    /// <summary>The number of the only file with this name (a <see cref="FileKey"/>'s), or null.</summary>
+    public int? Named(string name)
+    {
+        int? found = null;
+        for (var i = 0; i < Keys.Count; i++)
+        {
+            if (string.Equals(Keys[i]?.Name, name, StringComparison.Ordinal))
+            {
+                if (found is not null)
+                {
+                    return null;
+                }
+
+                found = i;
+            }
+        }
+
+        return found;
+    }
+
     /// <summary>Where the file at <paramref name="index"/> starts in the book, in ticks.</summary>
     public long StartOf(int index) => Files.Take(index).Sum(f => f.RunTimeTicks ?? 0);
 

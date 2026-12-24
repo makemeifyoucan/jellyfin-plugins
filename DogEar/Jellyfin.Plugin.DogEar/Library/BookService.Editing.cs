@@ -24,10 +24,14 @@ public sealed partial class BookService
     /// <summary>The shortest chapter an edit can make: a chapter it adds or moves is at least this far from its neighbours.</summary>
     public static readonly long MinChapterTicks = TimeSpan.FromSeconds(2).Ticks;
 
+    /// <summary>
+    /// What the edit dialog shows, and sends back whole at Save. So narrators Jellyfin can't give now (its database busy) are
+    /// a failure here, not none, which Save would keep; and a book of several files has only the edit's own, as Jellyfin
+    /// keeps no people for a folder (BaseItem.cs v12.4 line 814, LibraryManager.cs line 3738).
+    /// </summary>
     public EditInfoDto GetEditInfo(Book book)
     {
         var rep = book.Representative;
-        var people = TryPeople(rep) ?? Array.Empty<PersonInfo>();
         var o = _overrides.Get(book.Key);
         return new EditInfoDto
         {
@@ -41,7 +45,9 @@ public sealed partial class BookService
             Overview = rep.Overview,
             Genres = rep.Genres ?? Array.Empty<string>(),
             Publisher = rep.Studios?.FirstOrDefault(),
-            Narrators = people.Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).ToArray(),
+            Narrators = rep.SupportsPeople
+                ? _library.GetPeople(rep).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).ToArray()
+                : o?.Narrators ?? Array.Empty<string>(),
             Asin = rep.GetProviderId(Metadata.ProviderKeys.Audible),
             HasOverrides = o is not null
         };

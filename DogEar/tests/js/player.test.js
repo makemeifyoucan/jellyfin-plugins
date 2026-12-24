@@ -1422,6 +1422,75 @@ run(async () => {
         check('cut short twice, 8 s apart: the place kept, not the whole file', t.rec.ended.length === 1 && t.rec.ended[0].full === false && t.rec.ended[0].ticks === 208 * S, t.rec.ended);
         done(t, 'cut short twice');
     }
+    {
+        // Measured 70 s too long (5:00, really 3:50): the retry finds nothing at all (an empty stream, which the element
+        // refuses), and the file is over all the same.
+        const A = book('a1', 5), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 229.5);
+        t.media.playRejects = url => (idOf(url) === 'a1' ? 'NotSupportedError' : null);
+        t.media.finish(el);
+        await turns();
+        check('end (measured 70 s too long), the retry an empty stream: the whole file, no error', t.rec.ended.length === 1 && t.rec.ended[0].full === true && t.pm.errors.length === 1,
+            { ended: t.rec.ended, errors: t.pm.errors });
+        check('end (measured 70 s too long), the retry an empty stream: the next file plays', last(t.pm.streamInfos).item === B && t.player.paused() === false && t.hub.item() === B
+            && reportsOf(t, 'stopped', 'a1').length >= 1);
+        done(t, 'measured too long, an empty retry');
+    }
+    {
+        // Cut far from the end, and the retry fails: jellyfin-web's to retry again, no end of the file.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 1199.5);
+        t.media.playRejects = 'NotSupportedError';
+        t.media.finish(el);
+        await turns();
+        check('cut short, the retry fails: no end of the file', t.rec.ended.length === 0 && t.pm.errors.length === 3 && t.pm.errors[1].retried === true, { ended: t.rec.ended, errors: t.pm.errors });
+        done(t, 'cut short, a failed retry');
+    }
+    {
+        // Stopped after a cut and started again there: a new start, no retry of the old stream, so another cut is retried
+        // too rather than taken for the file's end.
+        const { t, el } = await cutShortWithRetryHeld();
+        await t.pm.stop();
+        await turns();
+        await t.pm.play({ items: [book('a1', 30)], startPositionTicks: 20 * MIN });
+        await turns();
+        const errors = t.pm.errors.length;
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 5.5);
+        t.media.finish(el);
+        check('cut short, stopped, started there again and cut again: retried, no end', t.rec.ended.length === 0 && t.pm.errors.length === errors + 1
+            && last(t.pm.errors).retried === true, { ended: t.rec.ended, errors: t.pm.errors });
+        await turns();
+        done(t, 'cut short, started again');
+    }
+    for (const how of ['Pause', 'the TV remote\'s Pause key']) {
+        // The old stream has run out (its element paused, as at any end), its replacement on its way: a Pause is kept.
+        const { t, g } = await cutShortWithRetryHeld();
+        if (how === 'Pause') {
+            t.pm.pause();
+        } else {
+            t.w.document.body.dispatchEvent(new t.w.KeyboardEvent('keydown', { keyCode: 19, code: '', bubbles: true, cancelable: true }));
+        }
+        await turns();
+        g.release();
+        await turns();
+        check('cut short, ' + how + ' before the retry\'s stream: it comes paused, at 20:00', t.pm.streamInfos.length === 2 && t.player.paused() === true && t.hub.position() === 20 * MIN,
+            { paused: t.player.paused(), pos: t.hub.position() });
+        t.pm.unpause();
+        await turns();
+        check('cut short, ' + how + ' before the retry\'s stream: Play plays it', t.player.paused() === false && t.pm.errors.length === 1);
+        done(t, 'cut short, ' + how);
+    }
     // ---------------------------------------------------------------- stop
     {
         // jellyfin-web's cancelPlayback destroys the player with no stop first (`playbackmanager.js` 12.4 lines 2419-2428):
@@ -1495,6 +1564,126 @@ run(async () => {
     }
 
     // ---------------------------------------------------------------- errors
+    // Chromium pauses an element whose stream fails: 'error', the play rejected, then 'pause' (seen live, 24 Dec). The
+    // element is made first (setMute), so that its first stream's error is met too.
+    function pausedByErrors(t) {
+        t.player.setMute(false);
+        t.el().addEventListener('error', () => Promise.resolve().then(() => t.el().pause()));
+    }
+    {
+        // The pause a failed stream brings isn't the listener's: jellyfin-web's retry plays.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        pausedByErrors(t);
+        t.media.playRejects = url => (isStatic(url) ? 'NotSupportedError' : null);
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        check('a first stream that fails, paused by the browser: the retry plays', last(t.pm.streamInfos).playMethod === 'Transcode'
+            && t.player.paused() === false && t.hub.position() === 10 * MIN, { method: last(t.pm.streamInfos).playMethod, paused: t.player.paused() });
+        t.media.advance(t.el(), 0.5);
+        t.media.advance(t.el(), 59.5);
+        t.media.fail(t.el(), 2);
+        await turns();
+        check('a stream that fails as it plays, paused by the browser: the retry plays', t.pm.streamInfos.length === 3 && t.player.paused() === false
+            && t.hub.position() === 11 * MIN && t.rec.rewindAsked.length === 0, { streams: t.pm.streamInfos.length, paused: t.player.paused() });
+        done(t, 'paused by an error');
+    }
+    {
+        // The listener's own Pause, as the retry is on its way or before the error: the retry comes paused.
+        const A = book('a1', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile });
+        pausedByErrors(t);
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        t.media.fail(t.el(), 2);
+        await turns();
+        t.pm.pause();
+        g.release();
+        await turns();
+        check('a stream that fails, then a Pause: the retry comes paused', t.pm.streamInfos.length === 2 && t.player.paused() === true && t.hub.position() === 10 * MIN,
+            { streams: t.pm.streamInfos.length, paused: t.player.paused() });
+        t.pm.unpause();
+        await turns();
+        check('a stream that fails, then a Pause: Play plays it', t.player.paused() === false);
+        done(t, 'an error, then a Pause');
+    }
+    for (const started of [true, false]) {
+        // The connection lost for good: jellyfin-web's retry gets no stream (its request fails, with no handler:
+        // playbackmanager.js 12.4 line 1757). play() on an element that failed loads nothing: Play asks again.
+        const A = book('a1', 30), g = gatedProfile(), name = started ? 'a stream lost' : 'a start lost';
+        const t = await setup({ items: { a1: A }, profile: g.profile });
+        pausedByErrors(t);
+        t.media.playRejects = started ? null : 'NotSupportedError';
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        if (started) {
+            t.media.advance(el, 60);
+            t.media.fail(el, 2);
+            await turns();
+        }
+        t.media.playRejects = null;
+        const at = started ? 11 * MIN : 10 * MIN, loads = t.media.loads.length;
+        t.clock(14000);
+        t.pm.unpause();
+        await turns();
+        check(name + ', no retry comes: Play in its first 15 s asks for no other', t.pm.changes.length === 1 && t.media.loads.length === loads, t.pm.changes.length);
+        t.clock(2000);
+        t.pm.unpause();
+        await turns();
+        g.release();
+        await turns();
+        check(name + ', no retry comes: then Play asks again, and it plays from there', t.pm.changes.length === 2 && !el.error && t.player.paused() === false && t.hub.position() === at
+            && t.rec.ended.length === 0, { changes: t.pm.changes.length, paused: t.player.paused(), pos: t.hub.position() });
+        done(t, name);
+    }
+    {
+        // A seek there asks for a new stream from its place: the failed element can't seek.
+        const A = book('a1', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile });
+        pausedByErrors(t);
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.media.advance(t.el(), 60);
+        t.media.fail(t.el(), 2);
+        await turns();
+        const asked = t.pm.changes.length;
+        t.pm.seek(5 * MIN);
+        await turns();
+        check('a stream lost: a seek asks for a new one', t.pm.changes.length === asked + 1 && last(t.pm.changes).ticks === 5 * MIN, t.pm.changes);
+        g.release();
+        await turns();
+        check('a stream lost: it plays from the place sought', t.player.paused() === false && t.hub.position() === 5 * MIN && !t.el().error, { pos: t.hub.position() });
+        done(t, 'a stream lost, a seek');
+    }
+    {
+        // jellyfin-web allows two retries a stream, counted in its URL (onPlaybackError, playbackmanager.js 12.4 lines
+        // 3496-3530): a long file whose stream breaks a third time, an hour on, plays on too.
+        for (const method of ['DirectPlay', 'Transcode']) {
+            const A = book('a1', 600);
+            const t = await setup({ items: { a1: A }, pm: method === 'Transcode' ? { answer: () => 'Transcode' } : {} });
+            pausedByErrors(t);
+            await t.pm.play({ items: [A] });
+            await turns();
+            for (let i = 1; i <= 4; i++) {
+                t.media.advance(t.el(), 0.5);
+                t.media.advance(t.el(), 3599.5);
+                t.media.fail(t.el(), 2);
+                await turns();
+            }
+            check('four breaks an hour apart (' + method + '): each is retried', t.pm.errors.length === 4 && t.pm.errors.every(e => e.retried) && t.player.paused() === false
+                && t.hub.position() === 240 * MIN, { errors: t.pm.errors, pos: t.hub.position() });
+            done(t, 'four breaks, ' + method);
+        }
+        const A = book('a1', 600);
+        const t = await setup({ items: { a1: A } });
+        t.media.playRejects = 'NotSupportedError';
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('a file that never plays: two retries, then its error', t.pm.errors.length === 3 && last(t.pm.errors).retried === false && t.hub.item() === null, t.pm.errors);
+        done(t, 'never plays');
+    }
+
     {
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A } });
@@ -2651,6 +2840,39 @@ run(async () => {
         await turns();
         check('app autoplay: a browser leaves it to the listener\'s Play', t.el().paused === true);
         done(t, 'app autoplay browser');
+    }
+
+    {
+        // Started by a button instead, and paused later: the tap that was awaited is forgotten.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, android: true });
+        t.media.playRejects = 'NotAllowedError';
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.media.playRejects = null;
+        t.pm.unpause();
+        await turns();
+        const played = !t.el().paused;
+        t.pm.pause();
+        await turns();
+        click(t.w);
+        await turns();
+        check('app autoplay: played by its button and paused, a tap doesn\'t start it again', played && t.el().paused === true && logged(t, 'started at a tap').length === 0,
+            { played, paused: t.el().paused });
+        done(t, 'app autoplay, paused later');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, android: true });
+        t.media.playRejects = 'NotAllowedError';
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.media.playRejects = null;
+        t.pm.pause();
+        click(t.w);
+        await turns();
+        check('app autoplay: paused while it waits, a tap doesn\'t start it', t.el().paused === true);
+        done(t, 'app autoplay, paused as it waits');
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a leftover player after a video
@@ -4210,9 +4432,8 @@ run(async () => {
     }
     {
         // Direct play fails mid-file (a network error) and jellyfin-web asks a transcode from there, which is slow; the
-        // listener taps back 30 s meanwhile, and the element seeks in what it has (the fake does, as the spec's fatal
-        // network error after the metadata leaves it seekable; Chromium 158 fires 'seeking' and never 'seeked'). The
-        // retry, coming after that landing, plays: the stream it replaces is still the one that failed.
+        // listener taps back 30 s meanwhile. The failed element can't take it (Chromium 158 fires 'seeking' and never
+        // 'seeked'): a stream from the place picked is asked for, plays, and isn't replaced by the older retry.
         const A = book('a1', 30), g = gatedProfile((item, options) => !!options && options.isRetry);
         const t = await setup({ items: { a1: A }, profile: g.profile });
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
@@ -4222,18 +4443,17 @@ run(async () => {
         await turns();
         t.media.fail(el, 2);
         await turns();
-        const asked = t.pm.errors.length === 1 && t.pm.errors[0].retried === true && t.player.seekable() === true;
+        const asked = t.pm.errors.length === 1 && t.pm.errors[0].retried === true && t.player.seekable() === false;
         t.hub.seek(t.hub.position() - 30 * S);
         await turns();
-        const landed = JSON.stringify(t.rec.seeked.map(x => x.to / S)) === '[630]';
+        const landed = JSON.stringify(t.rec.seeked.map(x => x.to / S)) === '[630]', picked = t.pm.streamInfos[1];
         g.release();
         await turns();
-        const retry = last(t.pm.streamInfos);
-        check('direct: a retry asked before the element\'s own seek landed: played', asked && landed && t.pm.streamInfos.length === 2
-            && retry.playMethod === 'Transcode' && retry.playerStartPositionTicks === 11 * MIN && el.getAttribute('src') === retry.url
-            && t.player.streamInfo === retry && logged(t, 'stream change of an earlier start or seek: not played').length === 0,
-        { asked, landed, played: el.getAttribute('src') === retry.url, logs: t.rec.logs.filter(l => /not played/.test(l.event)).map(l => l.event) });
-        done(t, 'retry before an own seek landed');
+        check('direct: a place picked while a failed stream\'s retry is on its way: played from there, the retry isn\'t', asked && landed
+            && picked.playerStartPositionTicks === 10.5 * MIN && t.player.streamInfo === picked && el.getAttribute('src').indexOf(picked.url) === 0
+            && logged(t, 'stream change of an earlier start or seek: not played').length === 1,
+        { asked, landed, src: el.getAttribute('src'), logs: t.rec.logs.filter(l => /not played/.test(l.event)).map(l => l.event) });
+        done(t, 'a seek before a retry');
     }
     {
         // Two starts of the same book in a row (a double tap on play: the items fetched twice), and a seek while the second

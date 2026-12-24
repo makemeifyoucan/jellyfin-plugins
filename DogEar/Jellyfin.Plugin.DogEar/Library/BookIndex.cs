@@ -222,6 +222,23 @@ public sealed partial class BookIndex : IDisposable
         Interlocked.Increment(ref _changes);
     }
 
+    /// <summary>
+    /// Whether the library a folder is in is out of reach (a drive not mounted yet): its root isn't there, or is empty, as a
+    /// mount point is. Null when no library holds the folder, or the libraries can't be read.
+    /// </summary>
+    public bool? OutOfReach(string folder)
+    {
+        var root = TryCurrentLibraries()?.Roots.Where(r => PathUtil.IsUnder(folder, r)).MaxBy(r => r.Length);
+        try
+        {
+            return root is null ? null : !Directory.Exists(root) || !Directory.EnumerateFileSystemEntries(root).Any();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
     public void Dispose()
     {
         _libraryManager.ItemAdded -= OnLibraryChanged;
@@ -245,9 +262,24 @@ public sealed partial class BookIndex : IDisposable
         }
     }
 
-    // Scans of other libraries raise thousands of these; only changes inside the audiobook folders matter.
+    // Scans of other libraries raise thousands of these; only changes inside the audiobook folders matter, and to the
+    // libraries themselves: one renamed is a new library to Jellyfin, with a new id (LibraryStructureController.cs v12.4
+    // lines 184-188), which its books, whose own items stay as they are, have to be listed under.
     private void OnLibraryChanged(object? sender, ItemChangeEventArgs e)
     {
+        if (e.Item is CollectionFolder)
+        {
+            lock (_listLock)
+            {
+                _invalidations++;
+                _listFailedTicks = 0;
+                _libraries = null;
+            }
+
+            Interlocked.Increment(ref _changes);
+            return;
+        }
+
         if ((e.Item is AudioBook || e.Item is Folder) && IsManagedPath(e.Item.Path))
         {
             Interlocked.Increment(ref _changes);

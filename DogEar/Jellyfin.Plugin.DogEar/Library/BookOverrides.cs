@@ -139,6 +139,31 @@ public sealed class BookOverrides : IDisposable
         Save();
     }
 
+    /// <summary>
+    /// Ties each edit to its book's first file as it is now (<paramref name="firstFile"/>, by the book's path; null: not in
+    /// the library, or not known).
+    /// </summary>
+    public void RefreshKeys(Func<string, FileKey?> firstFile)
+    {
+        lock (_lock)
+        {
+            var changed = false;
+            foreach (var (path, o) in _items)
+            {
+                if (firstFile(path) is { } now && now != o.FirstFile)
+                {
+                    o.TieTo(now, replace: true);
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                Save();
+            }
+        }
+    }
+
     /// <summary>Copies of the edits of the book paths <paramref name="include"/> picks.</summary>
     public List<KeyValuePair<string, BookOverride>> All(Func<string, bool>? include = null)
     {

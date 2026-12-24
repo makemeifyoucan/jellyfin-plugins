@@ -38,6 +38,11 @@ public sealed partial class PlaybackMonitor : IHostedService
     // end is the end too (VBR lengths can be off by a minute; Jellyfin's own rule is the last 5 minutes).
     private static readonly long LastFileEndTicks = TimeSpan.FromMinutes(2).Ticks;
 
+    // The last part of a file in which Jellyfin marks it played (MarkedByReport), and how long after an app was last heard
+    // its idle check stops it (IdleStopOfNoPlace).
+    private static readonly long JellyfinsEndTicks = TimeSpan.FromMinutes(5).Ticks;
+    private static readonly TimeSpan IdleAfter = TimeSpan.FromMinutes(5);
+
     // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow, by user
     // and session: only the next file's start on that device shows its queue moved on (see OnPlaybackStopped and
     // FinishPrevious; dogear-complete-stop-other-device-finishes).
@@ -270,7 +275,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         if (session is not null && LateReport((user.Id, session.Id, itemId), pos, e.PlaySessionId))
         {
-            _books.PutBackJellyfinCopy(user, e.Item);
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedByReport(e, user, pos, runtime));
             return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
         }
 
@@ -290,15 +295,17 @@ public sealed partial class PlaybackMonitor : IHostedService
         // Don't let the near-zero reports at the start of a file wipe a real position (or a finished file, which a
         // client playing a book folder starts from its first file) before the auto-resume seek or jump lands. If the
         // listener really restarted, the position passes 10 s soon and is recorded from then on.
+        // Jellyfin has no such rule: its copy is at 0 by now (UserDataManager.cs v12.4 lines 496-500).
         var existing = _store.Get(user.Id, itemId);
         if (pos < StartedAtBeginningTicks && existing is not null && existing.P > MinimumWorthResumingTicks)
         {
+            _books.PutBackJellyfinCopy(user, e.Item);
             return;
         }
 
         if (playedElsewhere)
         {
-            _books.PutBackJellyfinCopy(user, e.Item);
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedByReport(e, user, pos, runtime));
             return; // paused here all the while
         }
 
