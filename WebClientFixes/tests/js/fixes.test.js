@@ -9750,15 +9750,21 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // audio player hearing the Stop as a Jellyfin without the bug would); two episodes (the video player hears a Stop
         // even empty) tell nothing.
         const runs = await Promise.all([['f=&c=next-stop', 'audio'], ['f=&w=next-stop', 'audio'], ['f=&c=next-stop', 'audio', { fixedStop: true }], ['f=&c=next-stop', 'video'],
-            ['f=&c=next-stop', 'video']].map(([f, kind, o]) => nextStops(f, kind, o)));
-        const [asked, watched, clean, episodes, late] = runs;
+            ['f=&c=next-stop', 'video'], ['f=&c=next-stop', 'audio', { fixedStop: true }]].map(([f, kind, o]) => nextStops(f, kind, o)));
+        const [asked, watched, clean, episodes, late, live] = runs;
         for (const t of [asked, watched]) { await t.ends(); await t.user(); await t.stop(); await t.fetch(); }
         for (const t of [clean, episodes]) { await t.ends(); await t.stop(); await t.user(); }
         await late.ends(); await late.user(); await late.stop(); await late.fetch();
+        // The next item a Live TV channel, its stream open on the server: left to play after the Stop.
+        await live.ends(); await live.user(); await live.stop();
+        const play = live.audio.play;
+        live.audio.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); };
+        await live.fetch();
         await wait(10100);
         check('next-stop check: the bug, once, and repaired', checksOf(asked) === 'next-stop:bug' && asked.stopped() && asked.next.plays === 0, `${checks(asked.posts)} ${nextStopDetail(asked)}`);
         check('next-stop watch: the bug reported, and the fix back on (repaired)', checksOf(watched) === 'next-stop:bug' && watched.stopped() && modeOf(watched.w, 'next-stop') === 'fix', checksOf(watched));
         check('next-stop check: Jellyfin carrying out a Stop the player held nothing for (a song\'s end), nothing played after: a clean pass, nothing counted', clean.stopped() && checksOf(clean) === 'next-stop:clean' && !appliedCount(clean.w, 'next-stop'), `${checks(clean.posts)} ${nextStopDetail(clean)}`);
+        check('next-stop check: ...a Live TV channel next, left to play after it: no clean pass, nothing judged', live.audio.plays === 1 && !checks(live.posts).length, `${checks(live.posts)} ${nextStopDetail(live)}`);
         check('next-stop check: two episodes, the video player hearing the Stop even empty: no clean pass, nothing judged', episodes.stopped() && !checks(episodes.posts).length, `${checks(episodes.posts)} ${nextStopDetail(episodes)}`);
         check('next-stop check: Jellyfin carrying out the Stop, the next episode\'s play coming after: the bug, no clean pass', checksOf(late) === 'next-stop:bug' && late.stopped(), `${checks(late.posts)} ${nextStopDetail(late)}`);
     });

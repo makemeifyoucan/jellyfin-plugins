@@ -6745,7 +6745,7 @@
 
     // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
     function newGap(item, from) {
-        return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false };
+        return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false, played: false };
     }
 
     // A playbackManager.stop naming a player that isn't the current one is left to Jellyfin: every Stop the user presses
@@ -7005,7 +7005,7 @@
         if (stopsWithoutNext > g.heard) {
             if (g.empty && checking('next-stop')) {
                 setTimeout(function () {
-                    if (!g.bug) {
+                    if (!g.bug && !g.played) {
                         evidence('next-stop', 'clean', 'Jellyfin carried out a Stop pressed as the next item was starting, and nothing played after');
                     }
                 }, NEXT_CLEAN_AFTER);
@@ -7077,8 +7077,12 @@
     // A held item's play, coming after the Stop (g's): not started (its answer never comes), unless the fix only watches
     // or the play has a live stream open on the server.
     function heldPlay(g, play, player, streamInfo, bugDetail, done) {
-        if (liveStream(streamInfo) || !notedBug(g, bugDetail)) {
-            return play(); // a live stream's: left to Jellyfin (see liveStream), nothing judged
+        if (liveStream(streamInfo)) {
+            g.played = true; // left to Jellyfin (see liveStream), nothing judged: no clean pass either
+            return play();
+        }
+        if (!notedBug(g, bugDetail)) {
+            return play();
         }
         try {
             letGo(g, player, streamInfo);
