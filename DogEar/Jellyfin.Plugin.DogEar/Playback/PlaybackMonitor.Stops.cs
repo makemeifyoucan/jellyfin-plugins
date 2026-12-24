@@ -94,6 +94,11 @@ public sealed partial class PlaybackMonitor
 
                 CountListening(e, user, ref book, stoppedAt, paused: true, stopped: true);
             }
+            else if (IdleStopOfNoPlace(e))
+            {
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedNow(e, user));
+                continue;
+            }
 
             if (StopOfPlayBefore(e, user, ref book))
             {
@@ -123,15 +128,30 @@ public sealed partial class PlaybackMonitor
                 }
             }
 
+            var prior = _store.Get(user.Id, e.Item.Id);
             if (!finished && jumpPending)
             {
+                if (prior is not null)
+                {
+                    _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedNow(e, user)); // as at such a report (Reported)
+                }
+
                 continue; // file 1 stopped at its start while its jump is on its way or held (Jellyfin's idle Stop)
             }
 
-            var prior = _store.Get(user.Id, e.Item.Id);
             if (!finished && ticks < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > ticks)
             {
-                // Stopped almost immediately after a resume: keep the earlier position.
+                // Stopped almost immediately after a resume: keep the earlier position, in Jellyfin's copy too.
+                _books.PutBackJellyfinCopy(user, e.Item);
+                continue;
+            }
+
+            // Stopped at a file's beginning, where it started: nothing of it was heard. jellyfin-web reports a file it couldn't
+            // load as started and, a moment on, stopped there (playbackmanager.js v12.4 lines 2768-2779). One without a place
+            // yet gets none: the book stays where it was.
+            if (!finished && ticks < StartedAtBeginningTicks && prior is null && LastPlaceOf(e, user)?.Ticks == ticks)
+            {
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedNow(e, user));
                 continue;
             }
 
@@ -140,6 +160,10 @@ public sealed partial class PlaybackMonitor
 
         return true;
     }
+
+    // The place this device's play of the file last gave (_lastPlaces), or null.
+    private LastPlace? LastPlaceOf(PlaybackProgressEventArgs e, User user) =>
+        e.Session is { } session && _lastPlaces.TryGetValue((user.Id, session.Id, e.Item.Id), out var last) ? last : null;
 
     // Whether a Stop only repeats the place its play last gave, and the book was changed since: by another device's play, or
     // by hand (Mark played or unplayed, a place set). It is no place then, nor its file's end. Jellyfin's idle check raises
@@ -159,7 +183,7 @@ public sealed partial class PlaybackMonitor
     // 947).
     private bool RepeatsChanged(PlaybackProgressEventArgs e, User user, ref Book? book, bool byHand)
     {
-        if (e.Session is not { } session || !_lastPlaces.TryGetValue((user.Id, session.Id), out var last) || last.Item != e.Item.Id
+        if (e.Session is not { } session || LastPlaceOf(e, user) is not { } last
             || (e.PlaybackPositionTicks != last.Ticks && e.PlaybackPositionTicks != session.LastPlaybackCheckInPositionTicks))
         {
             return false;
@@ -169,12 +193,31 @@ public sealed partial class PlaybackMonitor
         return book is not null && _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), last.At, session.Id, byHand);
     }
 
-    // Whether Jellyfin's played mark on a file is this very Stop's, as it called the Stop a completion. Not when the file
-    // was marked as its play started, by an earlier listen, and hasn't been changed by hand since, as every way to take the
-    // mark off is.
-    private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion
-        && !(e.Session is { } session && _lastPlaces.TryGetValue((user.Id, session.Id), out var last) && last.Item == e.Item.Id
-            && last.MarkedAtStart is { } start && !_store.ChangedByHandSince(user.Id, e.Item.Id, start));
+    // Whether a Stop is Jellyfin's idle check's for a play that never gave a place: its app started the file with none and
+    // was gone before its first report. Jellyfin takes such a Stop for a completion (SessionManager.cs v12.4 lines
+    // 1193-1199), but nobody knows how far that play went. The check's own marks: no play session id, and more than 5
+    // minutes since the app was last heard (lines 647-662). An app that reports no place at all is heard only as it starts,
+    // and the check runs every 5 minutes (line 609): its own Stop at the end of a file of 5-10 minutes can come first. So a
+    // file that can have played through since then, near enough to its end, counts as finished. Known limit: not one
+    // played faster by such an app.
+    private static bool IdleStopOfNoPlace(PlaybackStopEventArgs e) => string.IsNullOrEmpty(e.PlaySessionId)
+        && e.Session is { } session && DateTime.UtcNow - session.LastPlaybackCheckIn is var unheard && unheard > IdleAfter
+        && !NearEnd(unheard.Ticks, e.Item.RunTimeTicks ?? 0);
+
+    private static bool NearEnd(long ticks, long runtime) => runtime > 0 && ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5);
+
+    // Whether Jellyfin's played mark on a file is this very Stop's, as it called the Stop a completion.
+    private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion && !MarkedBefore(e, user);
+
+    // Whether Jellyfin's played mark on a file is this very report's: it marks a file played at one in its last
+    // MaxAudiobookResume minutes (UserDataManager.cs v12.4 lines 501-506; 5 unless changed in its settings).
+    private bool MarkedByReport(PlaybackProgressEventArgs e, User user, long pos, long runtime) =>
+        (pos >= runtime || TimeSpan.FromTicks(runtime - pos).TotalMinutes < _serverConfig.Configuration.MaxAudiobookResume) && !MarkedBefore(e, user);
+
+    // Whether the file was marked played as its play started, by an earlier listen, and hasn't been changed by hand since,
+    // as every way to take the mark off is.
+    private bool MarkedBefore(PlaybackProgressEventArgs e, User user) =>
+        LastPlaceOf(e, user)?.MarkedAtStart is { } start && !_store.ChangedByHandSince(user.Id, e.Item.Id, start);
 
     // Whether a Stop is of the play before a "Play from beginning" in this session, handled after it (_startedOver).
     private bool StopOfPlayBefore(PlaybackStopEventArgs e, User user, ref Book? book)
@@ -208,7 +251,8 @@ public sealed partial class PlaybackMonitor
         // close to its end. Another file whose length Jellyfin measured too long (VBR) ends short of it; when the
         // book's next file starts right after, it counts as finished then (OnPlaybackStart).
         return e.PlaybackPositionTicks is null
-            || (runtime > 0 && (ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5) || (e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id))));
+            || NearEnd(ticks, runtime)
+            || (runtime > 0 && e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id));
     }
 
     // Whether a report is its stopped play's, sent before its Stop and handled after it: of the Stop's play session id
@@ -283,7 +327,7 @@ public sealed partial class PlaybackMonitor
 
     // MarkedAtStart: when this play started, if Jellyfin had the file marked played then (its start keeps the mark:
     // SessionManager.cs v12.4 lines 844-863).
-    private readonly record struct LastPlace(Guid Item, long? Ticks, DateTime At, DateTime? MarkedAtStart);
+    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart);
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
     private void NotePlayId((Guid User, string Session) key, string? id)

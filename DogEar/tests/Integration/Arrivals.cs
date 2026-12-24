@@ -39,7 +39,7 @@ static class Arrivals
 
     /// <summary>The monitor, as the server builds it.</summary>
     public static PlaybackMonitor Monitor(ISessionManager sessions, BookService books, ProgressStore store, ILogger<PlaybackMonitor> logger) =>
-        new(sessions, books, store, Shared, logger);
+        new(sessions, books, store, Shared, MediaBrowser.Controller.Entities.BaseItem.ConfigurationManager, logger);
 
     /// <summary>The numbering's own tests (TurnTests.cs).</summary>
     public static void UnitTests(Action<string, bool, string?> check) => TurnTests.Run(check).GetAwaiter().GetResult();

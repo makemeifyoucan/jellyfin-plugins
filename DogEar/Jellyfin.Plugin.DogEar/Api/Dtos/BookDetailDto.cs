@@ -24,6 +24,9 @@ public sealed class BookDetailDto
     /// <summary>Gets or sets a value indicating whether chapters came from embedded markers rather than one-per-file.</summary>
     public bool HasEmbeddedChapters { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether Jellyfin couldn't read the markers of some of the files just now: those have none here, and saved, the list would replace theirs.</summary>
+    public bool ChaptersUnread { get; set; }
+
     public Dictionary<string, string> ProviderIds { get; set; } = new();
 
     /// <summary>Gets or sets the next book of the series not yet finished, if any.</summary>

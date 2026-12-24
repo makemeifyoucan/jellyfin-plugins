@@ -8,12 +8,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-// The copies run without the repository's lock (no git there), whatever the caller's environment names.
-delete process.env.JELLYFIN_PLUGINS_BUILD_LOCK;
+const { onlyScratchGit } = require('../scratch-git');
 
 const TOOLS = path.join(__dirname, '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-builds-test-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
+onlyScratchGit(scratch);
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -141,14 +141,10 @@ echo "Jellyfin $JELLYFIN_VERSION at http://127.0.0.1:8096/web/ (admin / live-tes
 `, 0o755);
 write(path.join(root, 'tools', 'live-media.py'), '#!/bin/bash\nexit 0\n', 0o755);
 write(path.join(root, 'tools', 'live-pages.js'), '');
-// git finds no repository from the copy, whatever the caller's environment says.
-const gitless = { ...process.env, GIT_CEILING_DIRECTORIES: scratch };
-delete gitless.GIT_DIR;
-delete gitless.GIT_WORK_TREE;
 function devCheck(args, env) {
     fs.rmSync(given, { force: true });
     const r = spawnSync('bash', [path.join(root, 'tools', 'dev-check.sh'), ...args], { encoding: 'utf8', cwd: root,
-        env: { ...gitless, JELLYFIN_LIVE_PASSWORD: 'not-the-live-one', ...env } });
+        env: { ...process.env, JELLYFIN_LIVE_PASSWORD: 'not-the-live-one', ...env } });
     return { status: r.status, out: r.stdout + r.stderr, given: fs.existsSync(given) ? fs.readFileSync(given, 'utf8').trim() : '' };
 }
 
@@ -184,10 +180,10 @@ echo "/x/Directory.Build.targets(70,5): warning : JellyfinRefDir: /dlls has no J
 case $2 in *Bad*) echo "/x/Bad.cs(1,1): error CS0246: The type or namespace name 'Extensions' could not be found"; exit 1 ;; esac
 `, 0o755);
 for (const g of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'two plugins']]) {
-    spawnSync('git', g, { cwd: repo, env: gitless });
+    spawnSync('git', g, { cwd: repo });
 }
 r = spawnSync('bash', [path.join(repo, 'tools', 'dev-check.sh'), '13.0-rc2'], { encoding: 'utf8', cwd: repo,
-    env: { ...gitless, PATH: `${fakeDotnet}:${process.env.PATH}`, JELLYFIN_LIVE_PASSWORD: 'not-the-live-one' } });
+    env: { ...process.env, PATH: `${fakeDotnet}:${process.env.PATH}`, JELLYFIN_LIVE_PASSWORD: 'not-the-live-one' } });
 const compiled = r.stdout + r.stderr;
 const warned = (name) => new RegExp(`JellyfinRefDir: /dlls has no Jellyfin\\.Extensions\\.dll[^\\n]*${name}[^\\n]*\\n(?:  .*\\n)*(?:ok  |FAIL) ${name} compiles`).test(compiled);
 check('dev-check: a compile that passes shows the warning of a DLL the build lacks', warned('Good') && /ok {3}Good compiles against 13\.0-rc2/.test(compiled), compiled);

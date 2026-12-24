@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Storage;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using Microsoft.Extensions.Hosting;
@@ -37,6 +38,9 @@ public sealed partial class PlaybackMonitor : IHostedService
     // The book's last file has no next file to show it ended: a stop Jellyfin calls complete this close to its measured
     // end is the end too (VBR lengths can be off by a minute; Jellyfin's own rule is the last 5 minutes).
     private static readonly long LastFileEndTicks = TimeSpan.FromMinutes(2).Ticks;
+
+    // How long after an app was last heard Jellyfin's idle check stops it (IdleStopOfNoPlace).
+    private static readonly TimeSpan IdleAfter = TimeSpan.FromMinutes(5);
 
     // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow, by user
     // and session: only the next file's start on that device shows its queue moved on (see OnPlaybackStopped and
@@ -71,11 +75,12 @@ public sealed partial class PlaybackMonitor : IHostedService
     // dogear-idle-stop-after-late-report-moves-place): LateReport and NoteStop keep both from being the place.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
-    // The place each device's play last gave, by user and session: its start's or its last report's; and when one was
-    // last recorded. A report or Stop that only repeats it isn't the place once the book was changed since: MovedOnSince,
-    // PlayedElsewhereSince. Kept while the server runs, as a book can be left paused for days (one entry a device; known
-    // limit: a restart forgets it). Under _lateStop.
-    private readonly Dictionary<(Guid User, string Session), LastPlace> _lastPlaces = new();
+    // The place each device's play of a file last gave, by user and session: its start's or its last report's; and when one
+    // was last recorded. A report or Stop that only repeats it isn't the place once the book was changed since:
+    // MovedOnSince, PlayedElsewhereSince. By file too: tabs of one browser are one session, and one can be left paused as
+    // another plays. Kept while the server runs, as a book can be left paused for days (known limit: a restart forgets
+    // it): about 90 bytes a file played on a device. Under _lateStop.
+    private readonly Dictionary<(Guid User, string Session, Guid Item), LastPlace> _lastPlaces = new();
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
@@ -103,14 +108,16 @@ public sealed partial class PlaybackMonitor : IHostedService
     // An auto-resume's seek or jump waits for the player to load, and goes only while its start is still its device's
     // latest, with no stop of its file since, counted as the requests reached Jellyfin (DeviceTurns).
     private readonly DeviceTurns _turns;
+    private readonly IServerConfigurationManager _serverConfig;
     private readonly ILogger<PlaybackMonitor> _logger;
 
-    public PlaybackMonitor(ISessionManager sessions, BookService books, ProgressStore store, DeviceTurns turns, ILogger<PlaybackMonitor> logger)
+    public PlaybackMonitor(ISessionManager sessions, BookService books, ProgressStore store, DeviceTurns turns, IServerConfigurationManager serverConfig, ILogger<PlaybackMonitor> logger)
     {
         _sessions = sessions;
         _books = books;
         _store = store;
         _turns = turns;
+        _serverConfig = serverConfig;
         _logger = logger;
     }
 
@@ -196,7 +203,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
                 FinishPrevious(book, u, e.Session.Id, item.Id);
-                _lastPlaces[(u.Id, e.Session.Id)] = new LastPlace(item.Id, e.PlaybackPositionTicks, DateTime.UtcNow, _books.PlayedInJellyfin(u, item) ? DateTime.UtcNow : null);
+                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, _books.PlayedInJellyfin(u, item) ? DateTime.UtcNow : null);
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
@@ -270,35 +277,42 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         if (session is not null && LateReport((user.Id, session.Id, itemId), pos, e.PlaySessionId))
         {
-            _books.PutBackJellyfinCopy(user, e.Item);
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedByReport(e, user, pos, runtime));
             return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
         }
 
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
-        var last = session is null ? default : _lastPlaces.GetValueOrDefault((user.Id, session.Id));
-        if (session is not null && last.Item == itemId)
+        var last = LastPlaceOf(e, user);
+        if (session is not null && last is { } before)
         {
-            _lastPlaces[(user.Id, session.Id)] = last with { Ticks = pos }; // recorded below or not: the app's Stop can come there
+            _lastPlaces[(user.Id, session.Id, itemId)] = before with { Ticks = pos }; // recorded below or not: the app's Stop can come there
         }
 
+        var existing = _store.Get(user.Id, itemId);
         if (jumpPending)
         {
+            if (existing is not null) // with no record, what Jellyfin had is gone, and its date of the start doesn't count (GetResume)
+            {
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedByReport(e, user, pos, runtime));
+            }
+
             return;
         }
 
         // Don't let the near-zero reports at the start of a file wipe a real position (or a finished file, which a
         // client playing a book folder starts from its first file) before the auto-resume seek or jump lands. If the
         // listener really restarted, the position passes 10 s soon and is recorded from then on.
-        var existing = _store.Get(user.Id, itemId);
-        if (pos < StartedAtBeginningTicks && existing is not null && existing.P > MinimumWorthResumingTicks)
+        // Jellyfin has no such rule: its copy is at 0 by now (UserDataManager.cs v12.4 lines 496-500).
+        if (pos < StartedAtBeginningTicks && existing is not null && (existing.F || existing.P > MinimumWorthResumingTicks))
         {
+            _books.PutBackJellyfinCopy(user, e.Item);
             return;
         }
 
         if (playedElsewhere)
         {
-            _books.PutBackJellyfinCopy(user, e.Item);
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedByReport(e, user, pos, runtime));
             return; // paused here all the while
         }
 
@@ -312,7 +326,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         SetProgress(user, e, ref book, pos, finished);
         if (session is not null)
         {
-            _lastPlaces[(user.Id, session.Id)] = new LastPlace(itemId, pos, DateTime.UtcNow, last.Item == itemId ? last.MarkedAtStart : null);
+            _lastPlaces[(user.Id, session.Id, itemId)] = new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart);
         }
     }
 

@@ -139,6 +139,42 @@ public sealed class BookOverrides : IDisposable
         Save();
     }
 
+    /// <summary>
+    /// Brings the key of the file each edit is tied to up to date (<paramref name="tiedFile"/>, by the book's path and the
+    /// key stored: RenameTracker.RefreshKeys; null: it stays), and those of the files its chapters were set on
+    /// (<paramref name="chapterFiles"/>, the same way).
+    /// </summary>
+    /// <returns>Whether any book's edited chapters are its own again.</returns>
+    public bool RefreshKeys(Func<string, FileKey?, FileKey?> tiedFile, Func<string, IReadOnlyList<FileKey?>, List<FileKey?>?> chapterFiles)
+    {
+        lock (_lock)
+        {
+            var (changed, chaptersBack) = (false, false);
+            foreach (var (path, o) in _items)
+            {
+                var stored = o.FirstFile;
+                if (tiedFile(path, stored) is { } now && now != stored)
+                {
+                    o.TieTo(now, replace: true);
+                    changed = true;
+                }
+
+                if (o.Chapters is { } chapters && chapterFiles(path, chapters.Files) is { } files && !files.SequenceEqual(chapters.Files))
+                {
+                    chapters.Files = files;
+                    changed = chaptersBack = true;
+                }
+            }
+
+            if (changed)
+            {
+                Save();
+            }
+
+            return chaptersBack;
+        }
+    }
+
     /// <summary>Copies of the edits of the book paths <paramref name="include"/> picks.</summary>
     public List<KeyValuePair<string, BookOverride>> All(Func<string, bool>? include = null)
     {

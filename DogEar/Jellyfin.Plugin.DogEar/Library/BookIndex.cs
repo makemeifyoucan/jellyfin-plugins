@@ -211,15 +211,37 @@ public sealed partial class BookIndex : IDisposable
     /// </summary>
     public void Invalidate()
     {
-        lock (_listLock)
-        {
-            _invalidations++;
-            _listFailedTicks = 0;
-            _libraries = null;
-        }
-
+        ForgetLibraries();
         _forceRebuild = true;
         Interlocked.Increment(ref _changes);
+    }
+
+    /// <summary>
+    /// Whether the library a folder is in is out of reach (a drive not mounted yet): its root isn't there, or is empty, as a
+    /// mount point is. False when no library holds the folder: any of Jellyfin's, one left out in the settings too. True
+    /// while the libraries can't be read, as it can't be told.
+    /// </summary>
+    public bool OutOfReach(string folder)
+    {
+        string? root;
+        try
+        {
+            root = FindRoot(Libraries.RootsOf(_libraryManager.GetVirtualFolders().SelectMany(v => v.Locations ?? Array.Empty<string>())), folder);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the library list to see whether {Folder} is there", folder);
+            return true;
+        }
+
+        try
+        {
+            return root is not null && (!Directory.Exists(root) || !Directory.EnumerateFileSystemEntries(root).Any());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     public void Dispose()
@@ -245,9 +267,29 @@ public sealed partial class BookIndex : IDisposable
         }
     }
 
-    // Scans of other libraries raise thousands of these; only changes inside the audiobook folders matter.
+    // The library list is read again at its next use, and one being read now isn't kept.
+    private void ForgetLibraries()
+    {
+        lock (_listLock)
+        {
+            _invalidations++;
+            _listFailedTicks = 0;
+            _libraries = null;
+        }
+    }
+
+    // Scans of other libraries raise thousands of these; only changes inside the audiobook folders matter, and to the
+    // libraries themselves: one renamed is a new library to Jellyfin, with a new id (LibraryStructureController.cs v12.4
+    // lines 184-188), which its books, whose own items stay as they are, have to be listed under.
     private void OnLibraryChanged(object? sender, ItemChangeEventArgs e)
     {
+        if (e.Item is CollectionFolder)
+        {
+            ForgetLibraries();
+            Interlocked.Increment(ref _changes);
+            return;
+        }
+
         if ((e.Item is AudioBook || e.Item is Folder) && IsManagedPath(e.Item.Path))
         {
             Interlocked.Increment(ref _changes);
@@ -411,11 +453,7 @@ public sealed partial class BookIndex : IDisposable
         public Libraries(List<(Guid, string, string[])> list)
         {
             List = list;
-            Roots = list.SelectMany(l => l.Item3)
-                .Select(r => r.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-                .Where(r => r.Length > 0)
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
+            Roots = RootsOf(list.SelectMany(l => l.Item3));
         }
 
         public DateTime Read { get; } = DateTime.UtcNow;
@@ -423,6 +461,13 @@ public sealed partial class BookIndex : IDisposable
         public List<(Guid Id, string Name, string[] Locations)> List { get; }
 
         public string[] Roots { get; }
+
+        // Library folders without a separator at their end, each once.
+        public static string[] RootsOf(IEnumerable<string> locations) => locations
+            .Select(r => r.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            .Where(r => r.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
     }
 
     private sealed class Snapshot

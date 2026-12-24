@@ -31,12 +31,14 @@ public sealed partial class M4bCombiner
     // is still refused (in memory), so it can't write its own record over the old one.
     private void KeepUndo(RunningJob job)
     {
+        // With the drive gone as well (what failed the change may be that), none can be seen aside: each not back counts.
+        var away = !Directory.Exists(job.Folder);
         var left = new RunningJob
         {
             Folder = job.Folder,
             Committing = true,
             Undoing = true,
-            Originals = job.Originals.Where(m => File.Exists(m.To)).ToList()
+            Originals = job.Originals.Where(m => File.Exists(m.To) || away).ToList()
         };
         lock (_stuckLock)
         {
@@ -53,13 +55,16 @@ public sealed partial class M4bCombiner
     /// <summary>
     /// Why no change can start: an earlier one's undo left originals aside (KeepUndo), and its record must stay until a
     /// start puts them back. Null once every one of them is out of the originals folder (moved back by hand): the record
-    /// then goes.
+    /// then goes. Or one cut off with the server is still to clean up after, its drive not there (CleanUp): that is done
+    /// here once the drive is.
     /// </summary>
     /// <returns>The reason, or null.</returns>
     public string? Stuck() => StuckJob() is { } stuck ? StuckMessage(stuck) : null;
 
-    private static string StuckMessage(RunningJob stuck) =>
-        $"An earlier change couldn't put back all the original files of {stuck.Folder} (see the server log). Restart the server to try again, or move them back from {OriginalsFolder} by hand.";
+    // An empty library may be a drive that isn't mounted, or have lost its last book: only its admin knows.
+    private string StuckMessage(RunningJob stuck) => Unreachable(stuck)
+        ? $"DogEar still has the files of {stuck.Folder} to put right after a change that was cut off, and they can't be reached now: its library's folder is empty or missing. Until they can, no other book can be changed. If they are gone for good, make an empty folder in the library's folder, and DogEar lets them go."
+        : $"An earlier change couldn't put back all the original files of {stuck.Folder} (see the server log). Restart the server to try again, or move them back from {OriginalsFolder} by hand.";
 
     // Under the lock: two requests that find the originals back by hand delete the record once, before any job can start
     // and write its own (the job checks Stuck first).
@@ -67,7 +72,20 @@ public sealed partial class M4bCombiner
     {
         lock (_stuckLock)
         {
-            if (_stuck is { } stuck && stuck.Originals.All(m => !File.Exists(m.To)))
+            if (_stuck is not { } stuck || Unreachable(stuck))
+            {
+                return _stuck; // with its drive away, every original looks moved back
+            }
+
+            if (stuck.Waiting)
+            {
+                _stuck = null;
+                stuck.Waiting = false;
+                CleanUpKilledJob(stuck); // may keep it, for another reason
+                return _stuck;
+            }
+
+            if (stuck.Originals.All(m => !File.Exists(m.To)))
             {
                 _runningFile.Delete();
                 _stuck = null;
@@ -77,6 +95,9 @@ public sealed partial class M4bCombiner
             return _stuck;
         }
     }
+
+    // Whether a job's drive isn't mounted (yet): every file of it looks gone.
+    private bool Unreachable(RunningJob job) => !Directory.Exists(job.Folder) && _index.OutOfReach(job.Folder);
 
     /// <summary>Test hook: runs in StartAsync between the read of the running record and the check of the hold.</summary>
     internal static Action? BeforeCleanUpCheck { get; set; }
@@ -165,6 +186,7 @@ public sealed partial class M4bCombiner
         _stopping.Cancel();
         _index.Rebuilt -= OnRebuilt;
         _books.FavoriteSaved -= OnFavoriteSaved;
+        _books.ChaptersHeld -= ChaptersHeld;
         Storage.DataHold.Waiting -= LateCleanUp;
     }
 
@@ -196,9 +218,24 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // Returns false when the record must stay: an original that couldn't be put back is tried again at the next start.
+    // Returns false when the record must stay: an original that couldn't be put back is tried again at the next start, and a
+    // drive that isn't there is waited for (StuckJob).
     private bool CleanUp(RunningJob job)
     {
+        // Its files taken for gone, the record was deleted, and the originals it says how to put back were left for good,
+        // offered for deletion as if the change had finished.
+        if (Unreachable(job))
+        {
+            job.Waiting = true;
+            lock (_stuckLock)
+            {
+                _stuck = job;
+            }
+
+            _logger.LogWarning("DogEar: the server was stopped while it changed the files of {Folder}, which isn't there: it cleans up once the drive is", job.Folder);
+            return false;
+        }
+
         if (job.Undoing)
         {
             var back = RestoreOriginals(job.Folder, Aside(job));
@@ -320,6 +357,10 @@ public sealed partial class M4bCombiner
         /// are put back (KeepUndo).
         /// </summary>
         public bool Undoing { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether the cleanup waits for the drive the folder is on.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool Waiting { get; set; }
 
         /// <summary>Gets or sets where each original goes in the commit.</summary>
         public List<RunningMove> Originals { get; set; } = new();

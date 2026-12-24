@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { onlyScratchGit } = require('../scratch-git');
 
 const ROOT = path.join(__dirname, '..', '..');
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'build-lock-test-')));
@@ -29,8 +30,8 @@ const write = (file, text, mode) => {
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // The environment: git finds only the made-up repository, and no lock is named from outside.
-const env = { ...process.env, GIT_CEILING_DIRECTORIES: scratch };
-for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'JELLYFIN_PLUGINS_BUILD_LOCK']) delete env[k];
+onlyScratchGit(scratch);
+const env = { ...process.env };
 const bin = path.join(scratch, 'bin');
 const pgrepLog = path.join(scratch, 'pgrep.log');
 write(path.join(bin, 'pgrep'), `#!/bin/bash\necho pgrep >> "${pgrepLog}"\nexit 1\n`, 0o755);

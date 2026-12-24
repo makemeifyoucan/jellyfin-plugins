@@ -17,13 +17,15 @@ public abstract class FileBound
     [JsonIgnore]
     public Library.FileKey? Key => Library.FileKey.Of(S, N);
 
-    /// <summary>Ties the entry to this file; null keeps the file it had.</summary>
-    public void Follow(Library.FileKey? key)
+    /// <summary>Ties the entry to this file; null keeps the file it had. Whether that changed it.</summary>
+    public bool Follow(Library.FileKey? key)
     {
-        if (key is not null)
+        if (key is null || (key.Size == S && key.Name == N))
         {
-            S = key.Size;
-            N = key.Name;
+            return false;
         }
+
+        (S, N) = (key.Size, key.Name);
+        return true;
     }
 }
