@@ -6167,32 +6167,29 @@
             return;
         }
         onPlay(player, '__wcfPosition', positionPlay);
-        var now = readPosition(pm, player);
-        if (!now) {
-            return;
-        }
-        now.ticks = pm.getCurrentTicks(player) || 0; // as the change takes it: getPlayerState's may be loading-place's
-        var p = pendingFor(player, now.item);
+        // The position as the change takes it: getPlayerState's may be loading-place's.
+        var item = streamItem(player.streamInfo), ticks = pm.getCurrentTicks(player) || 0;
+        var p = pendingFor(player, item);
         if (!p) {
             // The current stream plays: Jellyfin's position is right. Kept for a change during the reload.
-            reloadPending = { player: player, item: now.item, ticks: now.ticks, reloading: false, since: Date.now(), expected: 1 };
+            reloadPending = { player: player, item: item, ticks: ticks, reloading: false, since: Date.now(), expected: 1 };
             return;
         }
         p.since = Date.now();
         p.expected++;
         if (!p.reloading) {
-            p.ticks = now.ticks; // a stream plays (none of the reloads has started yet, or an earlier one plays): right too
+            p.ticks = ticks; // a stream plays (none of the reloads has started yet, or an earlier one plays): right too
             return;
         }
         if (p.answerMs !== undefined) {
             return; // answered from the kept position already in this reload: Jellyfin reads that again
         }
-        if (Math.abs(now.ticks - p.ticks) <= 10 * 10000000) {
+        if (Math.abs(ticks - p.ticks) <= 10 * 10000000) {
             evidence('stream-position', 'clean', 'Jellyfin kept the position through a change during a reload');
             return;
         }
-        if (bug('stream-position', name + ' during a reload: Jellyfin read ' + clock(now.ticks) + ' instead of ' + clock(p.ticks)) && answerPosition(player, p, now.ticks)) {
-            applied('stream-position', name + ': kept ' + clock(p.ticks) + ' (Jellyfin read ' + clock(now.ticks) + ')');
+        if (bug('stream-position', name + ' during a reload: Jellyfin read ' + clock(ticks) + ' instead of ' + clock(p.ticks)) && answerPosition(player, p, ticks)) {
+            applied('stream-position', name + ': kept ' + clock(p.ticks) + ' (Jellyfin read ' + clock(ticks) + ')');
         }
     }
 
@@ -6349,12 +6346,13 @@
     // new stream loads, the report is at where it starts (playerStartPositionTicks: Jellyfin reads 0 for an HLS one, which
     // the server would keep as the resume point, and the old stream's time while the player hasn't given its element the
     // new one yet), or at the item's saved place where loading-place answers it. That play's answer is withheld from
-    // Jellyfin, and the player's own destroy tears it down if it plays after all. The video player's destroy can't when the stop came before its play
-    // gave the <video> its source: play() holds the element (htmlVideoPlayer/plugin.js v12.4 516), then waits
-    // (updateVideoUrl, 519: a request on iOS and macOS for a live HLS transcode; getIncludeCorsCredentials, 565 and
-    // 654) before the source goes in (577, 660). The stop's destroy takes the element out of the page and off the player
-    // (963-1006), play() carries on with it, and it plays outside the page, heard and out of anyone's reach. So the
-    // <video> the player had as the reload began is kept, and silenced if the ended load answers with it out of the page.
+    // Jellyfin, and the player's own destroy tears it down if it plays after all. The video player's destroy can't when
+    // the stop came before its play gave the <video> its source: play() holds the element (htmlVideoPlayer/plugin.js v12.4
+    // 516), then waits (updateVideoUrl, 519: a request on iOS and macOS for a live HLS transcode;
+    // getIncludeCorsCredentials, 565 and 654) before the source goes in (577, 660). The stop's destroy takes the element
+    // out of the page and off the player (963-1006), play() carries on with it, and it plays outside the page, heard and
+    // out of anyone's reach. So the <video> the player had as the reload began is kept, and silenced if the ended load
+    // answers with it out of the page.
     // Once Jellyfin has stopped a player (its playbackstop: a Stop, the item's end, or its own stop for something
     // picked for another player, onPlaybackChanging's), a reload reaching it before its next item's play is a change
     // left over (stopped during the stopActiveEncodings wait or the PlaybackInfo request: changeStream needs the stream

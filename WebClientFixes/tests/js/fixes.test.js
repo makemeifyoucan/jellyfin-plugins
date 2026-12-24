@@ -10630,8 +10630,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         if (opts.parts) { opts.parts(t); }
         await t.pick(item('first')); await t.fetched(); await t.arrive();
         await until(() => t.startedItems() === 'first', 30000);
-        await t.pick(item('second'), { startPositionTicks: start }); await t.fetched();
-        await until(() => t.loading().length > 0, 30000);
+        t.loads = async () => { await t.fetched(); await until(() => t.loading().length > 0, 30000); }; // the server's answer, then the file asked for
+        await t.pick(item('second'), { startPositionTicks: start }); await t.loads();
         t.el = t.loading().pop();
         t.stopped = () => t.pm.reports.filter(r => r.kind === 'stopped' && r.ItemId === 'second').map(r => r.PositionTicks).join();
         t.begin = async () => { t.media.metadata(t.el, 600); await until(() => t.startedItems() === 'first,second', 30000); await followed(); };
@@ -10715,11 +10715,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await again.begin(); await again.pm.stop(); await followed();
         const played = again.stopped(), item = again.pm.streamInfos[1].item;
         item.UserData = { PlaybackPositionTicks: 3600000000 };
-        await again.pick(filmItem('first')); await again.fetched();
-        await until(() => again.loading().length > 0, 30000);
+        await again.pick(filmItem('first')); await again.loads();
         await again.arrive(); await until(() => /first$/.test(again.startedItems()), 30000);
-        await again.pick(item, { startPositionTicks: 3600000000 }); await again.fetched();
-        await until(() => again.loading().length > 0, 30000);
+        await again.pick(item, { startPositionTicks: 3600000000 }); await again.loads();
         await again.pm.stop(); await followed();
         check('loading-place: an item resumed again from the page it was played from, stopped while it loads: at its new saved place', again.stopped() === `${played},3600000000` && appliedCount(again.w, 'loading-place') === 1, again.told());
         both.media.fail(both.el, 4); await followed();
@@ -10754,14 +10752,12 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // Queued first, resumed at 5:00 and played to its end (its place on the server cleared), then picked again from the
         // queue: Jellyfin opens the same item object, its UserData and place as they were at first. Stopped as it loads.
         const t = await loadingAt('f=&c=loading-place'), item = t.pm.streamInfos[1].item;
-        item.UserData = { PlaybackPositionTicks: FIVE_MINUTES };
-        const loads = async () => { await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.fetched(); await until(() => t.loading().length > 0, 30000); };
+        const asked = () => until(() => t.pm.held('playbackInfo') > 0, 30000), plays = async last => { t.media.metadata(t.loading().pop(), 600); await until(() => last.test(t.startedItems()), 30000); await followed(); };
         await t.begin(); await t.pm.stop(); await followed();
-        t.pm.play({ items: [item, filmItem('third')], startPositionTicks: FIVE_MINUTES }).catch(() => {});
-        await loads(); t.media.metadata(t.loading().pop(), 600); await until(() => /second$/.test(t.startedItems()), 30000); await followed();
-        t.media.finish(t.element()); await loads();
-        t.media.metadata(t.loading().pop(), 600); await until(() => /third$/.test(t.startedItems()), 30000); await followed();
-        t.pm.setCurrentPlaylistItem(item.PlaylistItemId); await loads();
+        item.UserData = { PlaybackPositionTicks: FIVE_MINUTES };
+        await t.pick(item, { items: [item, filmItem('third')], startPositionTicks: FIVE_MINUTES }); await t.loads(); await plays(/second$/);
+        t.media.finish(t.element()); await asked(); await t.loads(); await plays(/third$/);
+        t.pm.setCurrentPlaylistItem(item.PlaylistItemId); await asked(); await t.loads();
         await t.pm.stop(); await followed();
         check('loading-place: a film played to its end, picked again from the queue and stopped while it loads: not put back at its old place', /,0$/.test(t.stopped()) && untold(t), t.told());
     });
