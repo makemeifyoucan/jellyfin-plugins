@@ -746,9 +746,10 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     // their comments, with Brotli, to every browser and WebView over HTTPS (over plain HTTP browsers ask for gzip only).
     // Set when the scripts were first sent stripped, for 0.9.8.0 (11 KB and 48 KB then), with room for the planned work;
     // audiobooks.js's went from 56 KB to 60 KB on 2026-12-19 (the owner's decision, for the fixes of the bug-fixing
-    // plan's Wave 2 in both of its parts). Raise a budget only on purpose, and say why in the commit. The sizes go to stderr, which build.sh shows (of the rest it shows only
-    // the last line).
-    foreach (var (name, budgetKb) in new[] { ("player.js", 14), ("audiobooks.js", 60) })
+    // plan's Wave 2 in both of its parts), player.js's from 14 KB to 15 KB on 2026-12-24 (for starts that come late: it
+    // was at 13.8 KB). Raise a budget only on purpose, and say why in the commit. The sizes go to stderr, which build.sh
+    // shows (of the rest it shows only the last line).
+    foreach (var (name, budgetKb) in new[] { ("player.js", 15), ("audiobooks.js", 60) })
     {
         var (plain, brotli, gzip) = sent[name];
         Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(plain / 1024.0)} KB stripped, uncompressed); budget {budgetKb} KB");

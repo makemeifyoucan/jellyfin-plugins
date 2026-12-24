@@ -649,9 +649,9 @@
         };
 
         self.getDeviceProfile = function (item, options) {
-            if (!options && !opts && self.canPlayItem(item)) { // a start's: its file is on its way here (see beginMove)
+            if (!options && (!opts || failStart) && self.canPlayItem(item)) { // a start's: its file is on its way here
                 watchPlaybackManager();
-                (moveUnderWay() || beginMove()).until = Infinity;
+                noteComing(item);
             }
             if (options && opts) {
                 changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry });
@@ -728,6 +728,7 @@
             applyRate();
             applyVolume();
             var p = startsPaused(streamChange(streamInfo)) ? null : a.play();
+            filesAsked[idOf(streamInfo.item)] = 0;
             var failed = new Promise(function (resolve, reject) {
                 failStart = function (code) {
                     var e = new Error('media error ' + code);
@@ -883,7 +884,7 @@
 
         self.pause = function () {
             if (!betweenFiles(true) && el) {
-                pauseNext = moveUnderWay(); // see "a pause between two files"
+                pauseNext = !!(failStart && coming()) || moveUnderWay(); // see "a pause between two files"
                 tellDogEar('pauseAsked');
                 forgetTapStart();
                 if (opts && !startPaused) {
@@ -1506,7 +1507,7 @@
                 pauseNext = false;
                 var settled = m.settle = function () { // m.settle: see gaveWayFor
                     var i = playsUnderWay.indexOf(at);
-                    m.until = 0;
+                    m.settled = true;
                     if (i >= 0) {
                         playsUnderWay.splice(i, 1);
                     }
@@ -1547,8 +1548,8 @@
                     (firstOn[type] || noop)(pm, player);
                     // An older start's report, or error (which names no player, 12.4 line 3529, but follows the play()
                     // of the start it fails): Next pressed as the file loads. The move, its Pause and its change stay.
-                    if ((player === self || type === 'playbackerror') && move && startAskedAt < move.at) {
-                        if (changeAt < move.at) {
+                    if ((player === self || type === 'playbackerror') && (move ? startAskedAt < move.at : coming())) {
+                        if (!move || changeAt < move.at) {
                             changeAt = 0;
                         }
                         return;
@@ -1607,7 +1608,7 @@
         function noteStart(options, m) {
             var now = Date.now(), o = options || {}, first = (o.items || o.ids || [])[o.startIndex || 0];
             Object.keys(starts).forEach(function (id) {
-                starts[id] = starts[id].filter(function (s) { return now < s.until; });
+                starts[id] = starts[id].filter(function (s) { return !s.settled && now - s.at < PLAY_SETTLES; });
             });
             if (first) {
                 var id = bareId(first.Id || first);
@@ -1624,12 +1625,10 @@
         // Limit: with two plays of the book on their way at once, the newer is taken.
         function gaveWayFor(stream, asked) {
             var m = (starts[bareId(stream.item && stream.item.Id)] || []).filter(function (s) {
-                return s.at <= asked && asked < s.until;
+                return !s.settled && s.at <= asked && asked - s.at < PLAY_SETTLES;
             }).pop();
             if (m) {
                 m.settle();
-            } else if (move && !move.settle && move.at <= asked) {
-                move = null; // Next's, or the page's first start's
             }
             gaveWay = stream;
         }
@@ -1677,7 +1676,13 @@
 
         // What a report of playbackManager's does first (see watchPlaybackManager).
         var firstOn = {
-            playbackcancelled: cancelledAfterLetGo,
+            playbackcancelled: function (pm) {
+                if (!move || move.asked) {
+                    filesAsked[coming()] = 0;
+                }
+                (move || {}).asked = true; // not asked: the move itself, dropped (3617) or another player's
+                cancelledAfterLetGo(pm);
+            },
             playbackstart: giveWay
         };
 
@@ -1693,13 +1698,9 @@
         // the new item plays all the same. So it does after a Stop that went to the player before it (a song's).
         //
         // So a Stop (playbackManager.stop of the current player, whichever that is) ends the change of item
-        // (hub.changing) and the move under way (the latest, from its call until its item starts, fails or is
-        // cancelled: see beginMove). The move's play, reaching play() afterwards, isn't played, unless another move has
-        // begun since (the two plays can't be told apart: the newer wins). Nor, for 15 s, is a play of the item the
-        // ended change's stop named, newer move or not: each Stop's (endedFor). Neither is answered, nor is a play the
-        // Stop overtook as it loaded: jellyfin-web reports a start for every play() that settles, and tries a transcode
-        // after a rejection (lines 2770-2783). Left pending, it is forgotten: the stream set on this player is taken
-        // back and the loading spinner hidden.
+        // (hub.changing), the move under way and every file's way here (filesAsked): their play() isn't played when it
+        // comes, nor answered: jellyfin-web reports a start for every play() that settles, and tries a transcode after a
+        // rejection (lines 2770-2783). The stream set on this player is taken back and the loading spinner hidden.
         // A Stop that reaches this player holding nothing sends 'stopped' again, and jellyfin-web, with nothing to play
         // next, stops as for any Stop: the queue reset, 'playbackstop' with nothing next, this player dropped.
         // (jellyfin-web's own stops as it changes items come from onPlaybackChanging, not playbackManager.stop.) Only
@@ -1712,42 +1713,62 @@
         // item: 12.4 lines 3600-3606). A stop naming nothing leaves the change and its item as noted.
         var named = null;
         var stopEnded = []; // the changes Stops ended ({ item, at, old }): a play of such an item on its way isn't played
-        var move = null; // the latest move under way ({ at, until, stopped }): once a Stop came, its play isn't played
+        var move = null; // the latest move under way ({ at, stopped, asked: its file was, see filesAsked })
 
-        // A move begins (playbackManager.play is watched in "changes of item"; the page's first is seen only as it asks for
-        // this player's profile, `playbackmanager.js` 12.4 line 2683): a Stop before it no longer holds a play back, save
-        // that of the item it named. It is over 15 s on, as some end unseen, unless its file is on its way here (the
-        // profile asked: until Infinity): that one ends with a report (a start, a failure or a cancel, 2419-2437), however
-        // slow the server. Limit: a Stop or a Pause before the page's first start asks the profile, or over 15 s on, is
-        // lost.
+        // A move begins (playbackManager.play is watched in "changes of item"): a Stop before it no longer holds a play
+        // back, save that of the item it named.
         function beginMove() {
             pausedBetween(); // a Pause whose change or move is over goes now (see "a pause between two files")
-            move = { at: Date.now(), until: Date.now() + PLAY_SETTLES, stopped: false };
+            move = { at: Date.now(), stopped: false };
             return move;
         }
 
         function moveUnderWay() {
-            if (move && Date.now() >= move.until) {
+            if (move && Date.now() - move.at >= PLAY_SETTLES) {
                 move = null;
             }
             return move;
         }
 
-        // A Stop: whether it ended a change of item or a move under way.
+        // The files on their way here, by their item's id: when each start asked for this player's profile (Date.now's ms;
+        // 12.4 line 2683), as the item before is stopped; 0 once its play() came, however slow the server; negative once a
+        // Stop came, those at 0 too (a book may be asked for twice), or as it asks, for one the Stop overtook before: not
+        // played until a start asks again. One that failed (playbackcancelled) isn't named: taken to be the first asked.
+        // Limit: before the profile is asked, a Stop or a Pause is lost for the page's first start, or over 15 s on.
+        var filesAsked = {};
+
+        function idOf(item) {
+            return bareId(item && item.Id);
+        }
+
+        function noteComing(item) {
+            var id = idOf(item), m = moveUnderWay();
+            pauseNext = kept(); // a Pause taken in the move is the coming file's
+            delete filesAsked[id]; // the latest asked comes last
+            filesAsked[id] = (m && m.stopped) || endedFor(item) ? -Date.now() : Date.now();
+            (m || {}).asked = true;
+        }
+
+        // The id of the file on its way here that was asked first, undefined when none is.
+        function coming() {
+            return Object.keys(filesAsked).filter(function (id) { return filesAsked[id] > 0; })[0];
+        }
+
+        // A Stop: whether it ended a change of item, a move under way, or a file's way here.
         function endChange() {
-            var m = moveUnderWay();
+            var m = moveUnderWay(), loading = failStart && !streamChange(opts), first = coming();
+            var asked = filesAsked[idOf(named)]; // the file the change noted goes to
+            Object.keys(filesAsked).forEach(function (id) { filesAsked[id] = -Math.abs(filesAsked[id] || 1); });
             lastStop = Date.now();
             tellDogEar('stopAsked');
             picked(null);
             pauseNext = false;
-            if (!changeUnderWay() && !m) {
+            if (!changeUnderWay() && !m && !first && !loading) {
                 return false;
             }
-            if (m) {
-                m.stopped = true;
-                stoppedStream = opts; // its play() isn't a start, whatever move comes next (emptied)
-            }
-            if (changeAt) {
+            stoppedStream = m || loading ? opts : stoppedStream; // its play() isn't a start (emptied)
+            (m || {}).stopped = true;
+            if (changeAt && !(asked > 0 || -asked >= changeAt)) { // no profile asked for it yet
                 endedFor(); // forgets those over 15 s old
                 // one for a change: jellyfin-web names the item again as it goes on, and one play() comes for it,
                 // within 15 s of the latest Stop
@@ -1774,8 +1795,7 @@
         // loads"). Its play() is left unanswered whether the emptied element rejects it (one still loading) or resolves it
         // (Chromium, for one that had just become ready: dogear-stop-overtaken-play-resolved).
         function overtaken(streamInfo) {
-            var m = moveUnderWay();
-            return gaveWay === streamInfo || (!streamChange(streamInfo) && ((m && m.stopped) || endedFor(streamInfo.item)));
+            return gaveWay === streamInfo || (!streamChange(streamInfo) && filesAsked[idOf(streamInfo.item)] < 0);
         }
 
         // Whether a play() that settled was overtaken and its element emptied: one whose stream is still this player's
@@ -1785,36 +1805,25 @@
             return opts !== streamInfo && (streamInfo === stoppedStream || overtaken(streamInfo)); // giveWay empties opts too
         }
 
-        // Whether a change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES) named the item a play() brings:
-        // the item itself, or, until a play is asked of playbackManager after that Stop (old), one with its Id: play()
-        // may get a copy of the item named (getItemOfMediaSource, playbackmanager.js 12.4 lines 2988-3008, for alternate
-        // versions, which only another plugin's media source gives a book: Audio.cs 150-151). A book started again after
-        // the Stop has the same Ids: it, and its moves on to its next files, play. take: its play has come: forgotten.
-        function endedFor(item, take) {
-            var now = Date.now();
+        // Whether a change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES, or here) named the item a start
+        // asks for: the item itself, or, until a play is asked of playbackManager after that Stop (old), one with its Id.
+        // A book started again after the Stop has the same Ids: it, and its moves on to its next files, play.
+        function endedFor(item) {
+            var now = Date.now(), at = -1;
             stopEnded = stopEnded.filter(function (s) { return now - s.at < PLAY_SETTLES; });
-            for (var i = 0; i < stopEnded.length; i++) {
-                if (stopEnded[i].item === item || (item && !stopEnded[i].old && stopEnded[i].item.Id === item.Id)) {
-                    if (take) {
-                        stopEnded.splice(i, 1);
-                    }
-                    return true;
-                }
-            }
-            return false;
+            stopEnded.forEach(function (s, i) {
+                at = s.item === item || (item && !s.old && s.item.Id === item.Id) ? i : at;
+            });
+            return at >= 0 && stopEnded.splice(at, 1);
         }
 
         function unanswered(streamInfo) {
             var way = gaveWay === streamInfo; // see "a start elsewhere as a file loads": no Stop, nothing left behind
             if (way) {
                 gaveWay = null;
+                filesAsked[idOf(streamInfo.item)] = 0;
             } else {
                 log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
-                if (move && move.stopped) {
-                    move.until = Date.now() + PLAY_SETTLES; // its file came: 15 s more, for another play the Stop overtook
-                }
-                endedFor(streamInfo.item, true);
-                // By Id always: the play() may have brought a copy of the item named, and it has been refused already.
                 if (changeAt && streamInfo.item && streamInfo.item.Id === named.Id) {
                     changeAt = 0; // the change of item that named it is over with it (a stop of Jellyfin's after the Stop)
                 }
@@ -1864,16 +1873,17 @@
                 return;
             }
             pm.stop = function (player) {
-                var m = moveUnderWay(), cur = pm._currentPlayer, letGoStop = (!player || player === self) && letGoUnderWay(pm);
-                var none = !player || (player === self && !cur && !!m && pauseIsMine(pm)); // its file on its way, as for a Pause
+                var first = coming(), cur = pm._currentPlayer, letGoStop = (!player || player === self) && letGoUnderWay(pm);
+                var none = !player || (player === self && !cur && pauseIsMine(pm)); // its file on its way, as for a Pause
                 var bound = changePastStop() && !self.canPlayItem(named); // a play past its stop, another player's
-                stopAsked = none || player === cur || letGoStop ? endChange() : false;
-                var toSelf = letGoStop || ((none || player === cur) && (!cur || afterOther && leftBehind(pm)) && !!opts && !errorsLive && overtaken(opts));
+                var ends = none || player === cur || letGoStop;
+                stopAsked = ends && endChange();
+                var toSelf = letGoStop || (ends && (!cur || afterOther && leftBehind(pm)) && !!opts && !errorsLive && overtaken(opts));
                 try {
                     return stop.apply(this, toSelf ? [self] : none ? [] : arguments);
                 } finally {
                     stopAsked = false;
-                    if (!bound && (toSelf || (m && m.until === Infinity && m.stopped && !opts))) { // its play() refused when it comes
+                    if (!bound && (toSelf || (ends && first && !opts))) { // its play() refused when it comes
                         letGoOther(pm);
                     }
                 }
@@ -1950,8 +1960,7 @@
 
         // A pause (paused) or play between two files, kept and told; false when not between two files.
         function betweenFiles(paused) {
-            var m = moveUnderWay();
-            if (opts || !(paused ? changeUnderWay() || (m && m.until === Infinity && !m.stopped) : pausedBetween())) {
+            if (opts || !(paused ? changeUnderWay() || coming() : pausedBetween())) {
                 return false;
             }
             pauseNext = paused;
@@ -1964,7 +1973,7 @@
         // stopped was paused and a move is under way, not ended by a Stop.
         function pausedBetween() {
             var m = moveUnderWay();
-            heldOver = heldOver && !!m && !m.stopped;
+            heldOver = heldOver && !!(m ? !m.stopped : coming());
             return kept() || heldOver;
         }
 
@@ -1972,7 +1981,7 @@
         // a change or move is (see "changes of item").
         function kept() {
             var m = moveUnderWay();
-            return !!(pauseNext = pauseNext === true ? changeUnderWay() > 0 || !!m : pauseNext === m && m);
+            return !!(pauseNext = pauseNext === true ? !!(changeUnderWay() || m || coming()) : pauseNext === m && m);
         }
 
         // Whether a stream starts paused (play): a file's start takes the kept Pause; a stream change keeps the
@@ -2013,9 +2022,9 @@
         // Whether a call of Jellyfin's naming `player` (or none) is meant for this player's file on its way; with
         // afterPlay (a seek, a skip), only once the file's play() has come.
         function pauseIsMine(pm, player, afterPlay) {
-            var cur = pm._currentPlayer, m = moveUnderWay();
+            var cur = pm._currentPlayer;
             return (opts || !afterPlay) && (!player || player === cur) && (!cur || (!opts || afterOther) && leftBehind(pm))
-                && (opts ? !errorsLive : !!m && m.until === Infinity && !m.stopped);
+                && (opts ? !errorsLive : !!coming());
         }
 
         // ---- a failing 'playbackstop' listener (Now Playing on phones)
