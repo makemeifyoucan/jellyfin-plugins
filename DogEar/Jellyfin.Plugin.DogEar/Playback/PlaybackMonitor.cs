@@ -252,10 +252,11 @@ public sealed partial class PlaybackMonitor : IHostedService
     private void Reported(PlaybackProgressEventArgs e, User user, ref Book? book, long pos, long runtime, bool jumpPending)
     {
         var itemId = e.Item.Id;
-        if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
+        var session = e.Session;
+        if (!string.IsNullOrEmpty(e.PlaySessionId) && session is not null)
         {
             if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook
-                && _startedOver.TryGet((user.Id, playing.Id, playingBook.Id), out var startOver) && startOver.ReportOfPlayBefore(e.PlaySessionId))
+                && _startedOver.TryGet((user.Id, session.Id, playingBook.Id), out var startOver) && startOver.ReportOfPlayBefore(e.PlaySessionId))
             {
                 // The play before a "Play from beginning" here, reported before its Stop and handled after the start
                 // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
@@ -264,10 +265,10 @@ public sealed partial class PlaybackMonitor : IHostedService
                 return;
             }
 
-            NotePlayId((user.Id, playing.Id), e.PlaySessionId);
+            NotePlayId((user.Id, session.Id), e.PlaySessionId);
         }
 
-        if (e.Session is { } reporting && LateReport((user.Id, reporting.Id, itemId), pos, e.PlaySessionId))
+        if (session is not null && LateReport((user.Id, session.Id, itemId), pos, e.PlaySessionId))
         {
             _books.PutBackJellyfinCopy(user, e.Item, notLatest: true);
             return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
@@ -298,18 +299,18 @@ public sealed partial class PlaybackMonitor : IHostedService
         if (!finished && _books.JustFinished(user.Id, itemId))
         {
             _books.PutBackJellyfinCopy(user, e.Item);
-            if (e.Session is { } finishing && _lastPlaces.TryGetValue((user.Id, finishing.Id), out var last) && last.Item == itemId)
+            if (session is not null && _lastPlaces.TryGetValue((user.Id, session.Id), out var last) && last.Item == itemId)
             {
-                _lastPlaces[(user.Id, finishing.Id)] = last with { Ticks = pos }; // where the app's Stop comes, if it is closed now
+                _lastPlaces[(user.Id, session.Id)] = last with { Ticks = pos }; // where the app's Stop comes, if it is closed now
             }
 
             return; // a report from before the book was marked finished
         }
 
         SetProgress(user, e, ref book, pos, finished);
-        if (e.Session is { } reported)
+        if (session is not null)
         {
-            _lastPlaces[(user.Id, reported.Id)] = new LastPlace(itemId, pos, DateTime.UtcNow);
+            _lastPlaces[(user.Id, session.Id)] = new LastPlace(itemId, pos, DateTime.UtcNow);
         }
     }
 

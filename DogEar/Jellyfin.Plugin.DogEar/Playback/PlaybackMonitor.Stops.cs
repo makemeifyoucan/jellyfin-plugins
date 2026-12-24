@@ -100,7 +100,6 @@ public sealed partial class PlaybackMonitor
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
             }
 
-            var prior = _store.Get(user.Id, e.Item.Id);
             if (MovedOnSince(e, user, ref book))
             {
                 _books.PutBackJellyfinCopy(user, e.Item, notLatest: true, markedNow: e.PlayedToCompletion);
@@ -129,6 +128,7 @@ public sealed partial class PlaybackMonitor
                 continue; // file 1 stopped at its start while its jump is on its way or held (Jellyfin's idle Stop)
             }
 
+            var prior = _store.Get(user.Id, e.Item.Id);
             if (!finished && ticks < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > ticks)
             {
                 // Stopped almost immediately after a resume: keep the earlier position.

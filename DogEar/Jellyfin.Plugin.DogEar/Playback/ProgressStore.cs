@@ -95,7 +95,7 @@ public sealed class ProgressStore : IDisposable
             p.T = heardUtc ?? DateTime.UtcNow;
             p.Follow(key);
             u.Items[itemId] = p;
-            var change = _changes.GetValueOrDefault((userId, itemId)) with { Cleared = false };
+            var change = _changes.GetValueOrDefault((userId, itemId));
             _changes[(userId, itemId)] = playedOn is null ? change with { ByHandAt = p.T } : change with { PlayedOn = playedOn, PlayedAt = p.T };
             MarkDirty();
         }
@@ -120,7 +120,7 @@ public sealed class ProgressStore : IDisposable
     {
         lock (_lock)
         {
-            return _changes.TryGetValue((userId, itemId), out var c) && c.Cleared;
+            return _changes.ContainsKey((userId, itemId)) && !(_users.TryGetValue(userId, out var u) && u.Items.ContainsKey(itemId));
         }
     }
 
@@ -152,7 +152,7 @@ public sealed class ProgressStore : IDisposable
             var removed = false;
             foreach (var id in itemIds)
             {
-                _changes[(userId, id)] = _changes.GetValueOrDefault((userId, id)) with { ByHandAt = DateTime.UtcNow, Cleared = true };
+                _changes[(userId, id)] = _changes.GetValueOrDefault((userId, id)) with { ByHandAt = DateTime.UtcNow };
                 removed |= u?.Items.Remove(id) == true;
             }
 
@@ -297,10 +297,11 @@ public sealed class ProgressStore : IDisposable
             }
 
             u.Items.Remove(fromItem);
+            var changed = _changes.Remove((userId, fromItem), out var change);
             if (!u.Items.TryGetValue(toItem, out var existing) || existing.T < entry.T)
             {
                 u.Items[toItem] = entry;
-                if (_changes.Remove((userId, fromItem), out var change))
+                if (changed)
                 {
                     _changes[(userId, toItem)] = change;
                 }
@@ -465,5 +466,5 @@ public sealed class ProgressStore : IDisposable
     }
 
     // PlayedOn, PlayedAt: the last play that changed the place. Kept when it is changed by hand after.
-    private readonly record struct Change(string? PlayedOn, DateTime PlayedAt, DateTime ByHandAt, bool Cleared);
+    private readonly record struct Change(string? PlayedOn, DateTime PlayedAt, DateTime ByHandAt);
 }

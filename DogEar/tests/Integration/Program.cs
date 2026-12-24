@@ -4220,6 +4220,7 @@ Check("stopped play: a report handled at the same moment as its Stop doesn't wri
 // ---------- an app closed, or cut off, without a Stop (dogear-idle-stop-dead-app-old-place, seen live 24 Dec): 5-10 min
 // later Jellyfin's idle check raises its Stop (SessionManager.cs 12.4 lines 639-662) at the last place it gave. The place
 // another device reached meanwhile stays.
+void ForgetChange(int file) => Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, againFiles[file].Id));
 TrackedPosition? RecordOf(int file) => store.Get(user.Id, againFiles[file].Id);
 string PlaceNow() { var r = svc.GetResume(relisten, user); return !r.IsStarted ? "none" : r.IsFinished ? "finished" : $"{r.FileIndex} {TimeSpan.FromTicks(r.PositionTicks).TotalMinutes}"; }
 // This device plays to `minutes` in `file` and dies; `meanwhile`; then Jellyfin's idle Stop, which moved its own copy too.
@@ -4317,6 +4318,16 @@ void PausedReport(int file, double minutes, SessionInfo? on = null, string playI
     Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused: true, on: on, playSessionId: playId));
 }
 
+// Left paused at 6 min and marked played, with one more report, not recorded, at 6.1 just after.
+async Task ReportedAfterMarkPlayed()
+{
+    await Paused(1, 6);
+    svc.JustFinishedLifetime = TimeSpan.FromSeconds(30);
+    svc.MarkFinished(relisten, user);
+    PausedReport(1, 6.1);
+    svc.JustFinishedLifetime = TimeSpan.Zero;
+}
+
 await Paused(1, 6);
 OnPhone(1, 6, 9);
 PausedReport(1, 6);
@@ -4362,11 +4373,7 @@ Check("left paused: ...nor after Jellyfin's idle Stop came before that device we
 
 // Its last report wasn't recorded, and is where Jellyfin's idle Stop comes: one just after a Mark played, and a late one
 // (handled after its play's Stop) of a book marked unplayed since.
-await Paused(1, 6);
-svc.JustFinishedLifetime = TimeSpan.FromSeconds(30);
-svc.MarkFinished(relisten, user);
-PausedReport(1, 6.1);
-svc.JustFinishedLifetime = TimeSpan.Zero;
+await ReportedAfterMarkPlayed();
 IdleStop(1, 6.1);
 Check("dead app: a last report just after Mark played: the idle Stop leaves the book finished", PlaceNow() == "finished", PlaceNow());
 await Paused(1, 6);
@@ -4411,7 +4418,7 @@ foreach (var minutes in new double?[] { 6, null })
     Started(againFiles[1], minutes: minutes);
     await Task.Delay(100);
     OnPhone(2, 0, 9);
-    Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, againFiles[1].Id)); // it was never cleared
+    ForgetChange(1); // it was never cleared
     JellyfinSaves(againFiles[1], minutes ?? 0);
     var jellyfins = userData[(user.Id, againFiles[1].Id)];
     jellyfins.Played = true;
@@ -4485,16 +4492,12 @@ Started(againFiles[0], minutes: 12, playId: "tab");
 await Task.Delay(100);
 OnPhone(1, 0, 9);
 store.MovePosition(user.Id, againFiles[1].Id, againFiles[2].Id);
-Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, againFiles[1].Id)); // no file of a book has the old id
+ForgetChange(1); // no file of a book has the old id
 Raise("PlaybackStopped", Stop(againFiles[0], 12, playSessionId: "tab"));
 Check("left paused: closed after the file another device played was renamed, it doesn't take the place back", PlaceNow() == "2 9", PlaceNow());
 
 // Suspended just after a Mark played, its session gone, and closed later: its Stop comes on a new session with the same id.
-await Paused(1, 6);
-svc.JustFinishedLifetime = TimeSpan.FromSeconds(30);
-svc.MarkFinished(relisten, user);
-PausedReport(1, 6.1);
-svc.JustFinishedLifetime = TimeSpan.Zero;
+await ReportedAfterMarkPlayed();
 Raise("PlaybackStopped", Stop(againFiles[1], 6.1, on: awake, playSessionId: "tab"));
 Check("left paused: closed later at a last report just after Mark played, the book stays finished", PlaceNow() == "finished", PlaceNow());
 PlaybackMonitor.ListeningClock = stoppedClock;
