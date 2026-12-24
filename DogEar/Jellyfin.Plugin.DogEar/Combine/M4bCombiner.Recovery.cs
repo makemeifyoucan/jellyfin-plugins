@@ -69,19 +69,20 @@ public sealed partial class M4bCombiner
     {
         lock (_stuckLock)
         {
-            if (_stuck is { Waiting: true } waiting)
+            if (_stuck is not { } stuck || Unreachable(stuck))
             {
-                if (!_index.OutOfReach(waiting.Folder))
-                {
-                    _stuck = null;
-                    waiting.Waiting = false;
-                    CleanUpKilledJob(waiting); // may keep it, for another reason
-                }
+                return _stuck; // with its drive away, every original looks moved back
+            }
 
+            if (stuck.Waiting)
+            {
+                _stuck = null;
+                stuck.Waiting = false;
+                CleanUpKilledJob(stuck); // may keep it, for another reason
                 return _stuck;
             }
 
-            if (_stuck is { } stuck && stuck.Originals.All(m => !File.Exists(m.To)))
+            if (stuck.Originals.All(m => !File.Exists(m.To)))
             {
                 _runningFile.Delete();
                 _stuck = null;
@@ -91,6 +92,9 @@ public sealed partial class M4bCombiner
             return _stuck;
         }
     }
+
+    // Whether a job's drive isn't mounted (yet): every file of it looks gone.
+    private bool Unreachable(RunningJob job) => !Directory.Exists(job.Folder) && _index.OutOfReach(job.Folder);
 
     /// <summary>Test hook: runs in StartAsync between the read of the running record and the check of the hold.</summary>
     internal static Action? BeforeCleanUpCheck { get; set; }
@@ -214,9 +218,9 @@ public sealed partial class M4bCombiner
     // drive that isn't there is waited for (StuckJob).
     private bool CleanUp(RunningJob job)
     {
-        // Its drive not mounted (yet): every file of it looks gone, and taken for that, the record was deleted, and the
-        // originals it says how to put back were left for good, offered for deletion as if the change had finished.
-        if (!Directory.Exists(job.Folder) && _index.OutOfReach(job.Folder))
+        // Its files taken for gone, the record was deleted, and the originals it says how to put back were left for good,
+        // offered for deletion as if the change had finished.
+        if (Unreachable(job))
         {
             job.Waiting = true;
             lock (_stuckLock)

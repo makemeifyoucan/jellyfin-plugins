@@ -24,6 +24,7 @@ public sealed partial class BookService
     // play plan, credits). Kept per Book object: an index rebuild (any change in the library) makes new Book
     // objects, so stale entries simply stop being found. The credits pattern and a ten-minute limit also count.
     private static readonly TimeSpan ChapterCacheLifetime = TimeSpan.FromMinutes(10);
+    private const string ChaptersNotRead = "Jellyfin couldn't read the book's chapters just now, so nothing was changed. Try again.";
     private static int _chapterVersion;
     private readonly ConditionalWeakTable<Book, ChapterCacheEntry> _chapterCache = new();
 
@@ -34,8 +35,12 @@ public sealed partial class BookService
     /// Embedded chapter markers where present (m4b/m4a/mp3 CHAP), otherwise one chapter per file. The list is shared:
     /// don't change it.
     /// </summary>
-    public List<ChapterDto> GetChapters(Book book, out bool embedded)
+    public List<ChapterDto> GetChapters(Book book, out bool embedded) => GetChapters(book, out embedded, out _);
+
+    /// <summary>The same; <paramref name="unread"/> when Jellyfin couldn't read the markers of some of its files just now (its database busy), so they have none here.</summary>
+    public List<ChapterDto> GetChapters(Book book, out bool embedded, out bool unread)
     {
+        unread = false;
         var pattern = Plugin.Config.CreditsPattern ?? string.Empty;
         var version = Volatile.Read(ref _chapterVersion);
         if (_chapterCache.TryGetValue(book, out var hit) && hit.Pattern == pattern && hit.Version == version && DateTime.UtcNow - hit.Built < ChapterCacheLifetime)
@@ -44,8 +49,9 @@ public sealed partial class BookService
             return hit.Chapters;
         }
 
-        var list = BuildChapters(book, out embedded, out var unread);
-        if (unread is null)
+        var list = BuildChapters(book, out embedded, out var failure);
+        unread = failure is not null;
+        if (!unread)
         {
             _chapterCache.AddOrUpdate(book, new ChapterCacheEntry(pattern, version, DateTime.UtcNow, list, embedded));
         }
@@ -60,7 +66,7 @@ public sealed partial class BookService
     public List<ChapterDto> ChaptersAtLengths(Book book, IReadOnlyList<long> lengths)
     {
         var list = BuildChapters(book, out _, out var unread, lengths);
-        return unread is null ? list : throw new InvalidOperationException("Jellyfin couldn't read the book's chapters just now, so nothing was changed. Try again.", unread);
+        return unread is null ? list : throw new InvalidOperationException(ChaptersNotRead, unread);
     }
 
     // unread: why some of its files' markers couldn't be read; those files then have none.

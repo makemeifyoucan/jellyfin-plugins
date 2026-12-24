@@ -5324,6 +5324,34 @@ run(async () => {
             done(t, `paused, then ${how}, then ${press}()`);
         }
     }
+    for (const how of ['cut short, then paused by the listener', 'failed']) {
+        // The stream had run out or failed, its replacement on its way: only the listener's Pause leaves the player paused
+        // between the two files, not the element's own at its end, nor Chromium's at its failure.
+        const A1 = book('a1', 30), A2 = book('a2', 30), g = gatedProfile((item, options) => !!options || item.Id === 'a2'), cut = how !== 'failed';
+        const t = await setup({ items: { a1: A1, a2: A2 }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A1, A2] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 1199.5);
+        if (cut) {
+            t.media.finish(el);
+            await turns();
+            t.pm.pause();
+        } else {
+            t.media.fail(el, 2);
+            el.pause(); // as Chromium does
+        }
+        await turns();
+        const before = el.paused;
+        t.pm.nextTrack();
+        await turns();
+        check(`a stream ${how}, then Next: ${cut ? '' : 'not '}paused between the two files`, before && t.hub.item() === null && t.hub.changing() > 0 && t.player.paused() === cut,
+            { before, item: t.hub.item() && t.hub.item().Id, changing: t.hub.changing(), paused: t.player.paused() });
+        g.release();
+        await turns();
+        done(t, `${how}, then Next`);
+    }
     {
         // The bar's button twice there: a Play, then a Pause, which is kept for the next file.
         const { t, el, g, A2, told, between, plays } = await moveBetweenFiles(movesOn[0][1]);

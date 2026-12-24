@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Storage;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using Microsoft.Extensions.Hosting;
@@ -38,9 +39,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     // end is the end too (VBR lengths can be off by a minute; Jellyfin's own rule is the last 5 minutes).
     private static readonly long LastFileEndTicks = TimeSpan.FromMinutes(2).Ticks;
 
-    // The last part of a file in which Jellyfin marks it played (MarkedByReport), and how long after an app was last heard
-    // its idle check stops it (IdleStopOfNoPlace).
-    private static readonly long JellyfinsEndTicks = TimeSpan.FromMinutes(5).Ticks;
+    // How long after an app was last heard Jellyfin's idle check stops it (IdleStopOfNoPlace).
     private static readonly TimeSpan IdleAfter = TimeSpan.FromMinutes(5);
 
     // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow, by user
@@ -108,14 +107,16 @@ public sealed partial class PlaybackMonitor : IHostedService
     // An auto-resume's seek or jump waits for the player to load, and goes only while its start is still its device's
     // latest, with no stop of its file since, counted as the requests reached Jellyfin (DeviceTurns).
     private readonly DeviceTurns _turns;
+    private readonly IServerConfigurationManager _serverConfig;
     private readonly ILogger<PlaybackMonitor> _logger;
 
-    public PlaybackMonitor(ISessionManager sessions, BookService books, ProgressStore store, DeviceTurns turns, ILogger<PlaybackMonitor> logger)
+    public PlaybackMonitor(ISessionManager sessions, BookService books, ProgressStore store, DeviceTurns turns, IServerConfigurationManager serverConfig, ILogger<PlaybackMonitor> logger)
     {
         _sessions = sessions;
         _books = books;
         _store = store;
         _turns = turns;
+        _serverConfig = serverConfig;
         _logger = logger;
     }
 
@@ -287,8 +288,14 @@ public sealed partial class PlaybackMonitor : IHostedService
             _lastPlaces[(user.Id, session.Id)] = last with { Ticks = pos }; // recorded below or not: the app's Stop can come there
         }
 
+        var existing = _store.Get(user.Id, itemId);
         if (jumpPending)
         {
+            if (existing is not null) // with no record, what Jellyfin had is gone, and its date of the start doesn't count (GetResume)
+            {
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedByReport(e, user, pos, runtime));
+            }
+
             return;
         }
 
@@ -296,7 +303,6 @@ public sealed partial class PlaybackMonitor : IHostedService
         // client playing a book folder starts from its first file) before the auto-resume seek or jump lands. If the
         // listener really restarted, the position passes 10 s soon and is recorded from then on.
         // Jellyfin has no such rule: its copy is at 0 by now (UserDataManager.cs v12.4 lines 496-500).
-        var existing = _store.Get(user.Id, itemId);
         if (pos < StartedAtBeginningTicks && existing is not null && existing.P > MinimumWorthResumingTicks)
         {
             _books.PutBackJellyfinCopy(user, e.Item);

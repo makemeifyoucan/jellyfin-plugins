@@ -6619,11 +6619,11 @@
     }
 
     // Details whose chapters were changed since (edited: their refresh failed, or is on its way) are the old list: saved,
-    // it would undo that change.
+    // it would undo that change. So would ones Jellyfin couldn't read (ChaptersUnread) lose the files' own.
     function saveChapters(d, list, done) {
         var id = d.Book.Id;
-        if (d.edited) {
-            toast('The chapters have changed. Please try again.');
+        if (d.edited || d.ChaptersUnread) {
+            toast(d.edited ? 'The chapters have changed. Please try again.' : 'The chapters couldn\'t be read. Please try again.');
             bookChanged(id);
             return Promise.resolve();
         }

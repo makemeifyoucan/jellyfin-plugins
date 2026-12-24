@@ -739,6 +739,23 @@ await Task.Delay(500);
 Check("folder play paused during the wait: no jump at Play after a move within file 1", heldTillSeek && sentPlay.Count == 0, $"{heldTillSeek} {sentPlay.Count}");
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true); // file 1 played from 5:00 was the place
 
+// File 1 part heard too, longer ago: its near-zero reports and Jellyfin's idle Stop, while the jump is held, don't leave
+// Jellyfin's copy of its place at 0, where Jellyfin saved them (UserDataManager.cs v12.4 lines 496-500).
+svc.SetFileProgress(mist, user, ch[0].Id, TimeSpan.FromMinutes(3).Ticks, false);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(11).Ticks, false);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+var heldPart = await PausedDuringWait();
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = "file1", LastPlayedDate = DateTime.UtcNow };
+Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
+var copyReport = userData[(user.Id, ch[0].Id)].PlaybackPositionTicks;
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = "file1", LastPlayedDate = DateTime.UtcNow };
+Raise("PlaybackStopped", Stop(ch[0], 0.01), arrived: false);
+var copyStop = userData[(user.Id, ch[0].Id)].PlaybackPositionTicks;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: file 1's own place stays in Jellyfin's copy, at a report and at its idle Stop",
+    heldPart && JumpedTo(1) && copyReport == TimeSpan.FromMinutes(3).Ticks && copyStop == TimeSpan.FromMinutes(3).Ticks, $"{heldPart} {sentPlay.Count} {copyReport} {copyStop}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+
 // A client that sends no reports while paused (an app in the background) gets a Stop from Jellyfin's idle check
 // after 5 minutes, at its last position (SessionManager.CheckForIdlePlayback, 12.4 lines 639-662), with no start to
 // follow: Play then sends a report again. The jump still goes; a start of anything drops it.
@@ -3660,6 +3677,28 @@ using (var awayIndex = new BookIndex(awayLibrary, overrides, NullLogger<BookInde
         awayStuck?.Contains("can't be reached", StringComparison.Ordinal) == true && awayOnFile == awayBook && awayAfter is null && awayFiles == "01 One.mp3,02 Two.mp3"
         && ReadOnce<M4bCombiner.RunningJob>(PathsAt(awayData), "combine-running.json") is null, $"{awayStuck} | {awayOnFile} | {awayAfter} | {awayFiles}");
     await awayCombiner.StopAsync(default);
+
+    // An undo that couldn't put every original back (something else is in one's place), its drive gone later: its record
+    // stays, as the originals are out of their folder only because the drive is.
+    Directory.CreateDirectory(awayAside);
+    File.WriteAllText(Path.Combine(awayAside, "01 One.mp3"), "one");
+    var undoData = DataDirWith(("combine-running.json", JsonSerializer.Serialize(new M4bCombiner.RunningJob
+    {
+        Folder = awayBook, Committing = true, Undoing = true, Originals = { new M4bCombiner.RunningMove { From = Path.Combine(awayBook, "01 One.mp3"), To = Path.Combine(awayAside, "01 One.mp3") } }
+    })));
+    using var undoCombiner = new M4bCombiner(awayIndex, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, PathsAt(undoData), NullLogger<M4bCombiner>.Instance);
+    await undoCombiner.StartAsync(default);
+    var undoStuck = undoCombiner.Stuck() is not null;
+    Directory.Move(awayRoot, awayRoot + "-drive");
+    Directory.CreateDirectory(awayRoot);
+    var undoAway = undoCombiner.Stuck();
+    Directory.Delete(awayRoot);
+    Directory.Move(awayRoot + "-drive", awayRoot);
+    var undoBack = undoCombiner.Stuck() is not null;
+    File.Delete(Path.Combine(awayAside, "01 One.mp3"));
+    Check("an undo left with an original aside, its drive gone later: its record stays until the originals are out of their folder",
+        undoStuck && undoAway is not null && undoBack && undoCombiner.Stuck() is null, $"{undoStuck} | {undoAway} | {undoBack} | {undoCombiner.Stuck()}");
+    await undoCombiner.StopAsync(default);
 }
 
 // Between a change and the scan that finds the new file, the book page still has the old files: what is marked there
@@ -4671,6 +4710,12 @@ await Paused(1, 27);
 OnPhone(1, 6, 9);
 JellyfinReport(1, 27);
 Check("left paused in a file's last minutes: Jellyfin's played mark for its reports isn't kept", PlaceNow() == "1 9" && JellyfinHas(1) == "9 False", $"{PlaceNow()}, {JellyfinHas(1)}");
+serverConfig.MaxAudiobookResume = 10;
+await Paused(1, 22);
+OnPhone(1, 6, 9);
+JellyfinReport(1, 22);
+serverConfig.MaxAudiobookResume = 5;
+Check("...nor where Jellyfin's settings make its last part longer", PlaceNow() == "1 9" && JellyfinHas(1) == "9 False", $"{PlaceNow()}, {JellyfinHas(1)}");
 await PlayedAgainTo27();
 OnPhone(1, 6, 9);
 JellyfinReport(1, 27);
@@ -4690,7 +4735,7 @@ Check("stopped in a file's first seconds: the earlier place stays, in Jellyfin's
 void JellyfinReport(int file, double minutes)
 {
     var length = TimeSpan.FromTicks(againFiles[file].RunTimeTicks!.Value).TotalMinutes;
-    var ends = minutes >= 5 && length - minutes < 5;
+    var ends = minutes >= 5 && length - minutes < serverConfig.MaxAudiobookResume;
     var played = userData[(user.Id, againFiles[file].Id)].Played || ends;
     JellyfinSaves(againFiles[file], minutes < 5 || ends ? 0 : minutes);
     userData[(user.Id, againFiles[file].Id)].Played = played;
@@ -4744,6 +4789,16 @@ onChapterRead = () => throw new InvalidOperationException("database is locked");
 var madeWithout = "";
 try { madeWithout = $"made with {svc.ChaptersAtLengths(silverBook, new[] { silver.RunTimeTicks!.Value }).Count}"; }
 catch (InvalidOperationException ex) { madeWithout = ex.Message; }
+
+BookService.ChaptersChanged(); // read again, not kept from the look before
+onChapterRead = () => throw new InvalidOperationException("database is locked");
+var editWithout = svc.EditChapters(silverBook, new[] { new ChapterEditDto { Title = "Spinning Silver" } });
+Check("chapters that can't be read now: an edit of them is refused, and they stay", editWithout?.StartsWith("Jellyfin couldn't read the book's chapters", StringComparison.Ordinal) == true
+    && chapters[silver.Id].Count == 2 && overrides.Get(silverBook.Key)?.Chapters is null, $"{editWithout} {chapters[silver.Id].Count}");
+onChapterRead = () => throw new InvalidOperationException("database is locked");
+var pageWithout = JsonSerializer.Serialize(svc.ToDetail(silverBook, user));
+Check("chapters that can't be read now: the book page is told", pageWithout.Contains("\"ChaptersUnread\":true", StringComparison.Ordinal)
+    && JsonSerializer.Serialize(svc.ToDetail(silverBook, user)).Contains("\"ChaptersUnread\":false", StringComparison.Ordinal));
 
 Check("chapters that can't be read now: no new file is made without them", madeWithout.StartsWith("Jellyfin couldn't read the book's chapters", StringComparison.Ordinal), madeWithout);
 
@@ -4800,6 +4855,13 @@ failUserDataSaveOf = null;
 Check("Mark played while Jellyfin can't save one file's mark: the other files have theirs, and the finish is counted",
     userData[(user.Id, upMoved[2].Id)].Played && store.Get(user.Id, upMoved[2].Id) is { F: true } && listening.TimesFinished(user.Id, upNow.Id) == finishesBefore + 1,
     $"{userData.GetValueOrDefault((user.Id, upMoved[2].Id))?.Played} {listening.TimesFinished(user.Id, upNow.Id) - finishesBefore}");
+
+failUserDataSaveOf = upMoved[0].Id;
+try { svc.MarkUnplayed(upNow, user); }
+catch (InvalidOperationException) { }
+
+failUserDataSaveOf = null;
+Check("Mark unplayed while Jellyfin can't save one file's mark: the other files lose theirs", !userData[(user.Id, upMoved[2].Id)].Played, $"{userData[(user.Id, upMoved[2].Id)].Played}");
 
 // Mark played on a book of 1,200 files: the player's report of its first file, on its way, doesn't reopen it.
 var longBook = BookOf("/away/Long", Enumerable.Range(1, 1200).Select(n => $"/away/Long/{n:0000}.mp3"));

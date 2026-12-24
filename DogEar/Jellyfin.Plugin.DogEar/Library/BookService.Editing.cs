@@ -248,7 +248,12 @@ public sealed partial class BookService
 
         var record = _overrides.Get(book.Key); // first: a change to the record from here on is seen at the save
         var read = (Chapters: System.Text.Json.JsonSerializer.Serialize(record?.Chapters), record?.FirstFile); // before the edit changes them
-        var current = GetChapters(book, out var embedded);
+        var current = GetChapters(book, out var embedded, out var unread);
+        if (unread)
+        {
+            return ChaptersNotRead; // the files' own markers would be taken for none, and replaced
+        }
+
         var edit = record?.ChaptersFor(book) ?? new ChapterEdit { Files = book.FileKeys() };
 
         var save = new List<(BaseItem File, IReadOnlyList<ChapterMark> Marks)>();

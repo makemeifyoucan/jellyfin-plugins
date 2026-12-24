@@ -134,8 +134,9 @@ public sealed partial class BookService
             offset += f.RunTimeTicks ?? 0;
         }
 
-        detail.Chapters = GetChapters(book, out var embedded);
+        detail.Chapters = GetChapters(book, out var embedded, out var unread);
         detail.HasEmbeddedChapters = embedded;
+        detail.ChaptersUnread = unread;
         detail.NextBook = FindNextInSeries(book, user, libraries);
 
         detail.Book.Progress = ToProgressDto(rp, FindChapterIndex(detail.Chapters, rp.FileIndex, rp.PositionTicks));

@@ -22,6 +22,7 @@ using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Chapters;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Events;
@@ -699,6 +700,7 @@ static class TwoCopies
         services.AddSingleton(Fake<IUserManager>.Create(server.Answer));
         services.AddSingleton(Fake<ISessionManager>.Create(server.Answer));
         services.AddSingleton(Fake<IUserDataManager>.Create(server.Answer));
+        services.AddSingleton(Fake<IServerConfigurationManager>.Create(server.Answer));
         services.AddSingleton(Fake<IChapterManager>.Create(server.Answer));
         services.AddSingleton(Fake<IImageProcessor>.Create(server.Answer));
         services.AddSingleton(Fake<IProviderManager>.Create(server.Answer));

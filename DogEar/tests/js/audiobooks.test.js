@@ -10336,7 +10336,7 @@ run(async () => {
     // chapter save, a cover, the edit dialog's fields, Identify's apply and Delete original files said only the page's
     // own words; and a refused chapter save loads the book again (the list edited may be an old one)
     {
-        const { w, calls, doc } = await setup('#/home');
+        const { w, calls, doc, routes } = await setup('#/home');
         const answers = {}; // a path's end -> the refusal for its next request
         const ajax = w.ApiClient.ajax;
         w.ApiClient.ajax = req => {
@@ -10367,6 +10367,19 @@ run(async () => {
         await rename('One');
         check('reasons: a refused chapter save shows the server\'s reason', lastToast() === stale, lastToast());
         check('reasons: ... and loads the book again', loads() > before, loads() - before);
+        // Loaded while Jellyfin couldn't read the files' chapters: the list shown isn't the book's, and isn't saved over it.
+        routes['Audiobooks/Books/book1'] = Object.assign({}, single, { ChaptersUnread: true });
+        answers['/Chapters'] = refusal(400, stale);
+        await rename('One');
+        await wait(500);
+        const saves = () => calls.filter(c => c.type === 'POST' && /\/Chapters$/.test(c.path)).length;
+        const saved = saves();
+        routes['Audiobooks/Books/book1'] = single;
+        before = loads();
+        await rename('Unread');
+        check('chapters that couldn\'t be read: an edit isn\'t saved over the book\'s own, and the book is loaded again', saves() === saved && loads() > before
+            && lastToast() === 'The chapters couldn\'t be read. Please try again.', { saves: saves() - saved, loads: loads() - before, toast: lastToast() });
+        await wait(500);
         // The same as a JSON string (a server that formats text so), and answers that aren't a sentence for the
         // listener: a validation error's JSON, a proxy's page, Jellyfin's text for any failed request, no body.
         answers['/Chapters'] = refusal(400, JSON.stringify('Each file keeps at least one chapter.'));

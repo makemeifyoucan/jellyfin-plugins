@@ -450,7 +450,7 @@
             finalAt = atMs != null ? atMs : placeMs();
             stopping = true;
             pausedAt = 0;
-            heldOver = el.paused && !el.ended; // see "a pause between two files" (at its end a file pauses itself)
+            heldOver = startPaused || (el.paused && !el.ended && !el.error); // see "a pause between two files"
             el.pause();
             clearElement();
             try {
