@@ -98,8 +98,8 @@ way against a development build.
 
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
-with `--plugin` they leave it out. The tests of the repository's own tools then run only when a file outside the
-plugins' folders, Node.js, .NET or a program they use has changed since they last passed in this checkout. All the
+with `--plugin` they leave it out. The tests of the repository's own tools are then skipped when they already passed, in
+any worktree, with the files outside the plugins' folders, Node.js, .NET and the programs they use as they are. All the
 plugins come together only in the final check before a release (*Releasing*, step 2), so a release is seen working
 beside the others, and in `tools/dev-check.sh` on Jellyfin's next version (below).
 

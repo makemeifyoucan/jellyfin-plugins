@@ -121,19 +121,15 @@ for (const name of given.slice(0, -1)) fs.writeFileSync(path.join(short, name + 
 const dotnet = (args) => new Promise((resolve) => execFile('dotnet', args, { cwd: scratch, maxBuffer: 1 << 24 },
     (error, stdout, stderr) => resolve({ status: error ? error.code || 1 : 0, stdout, stderr })));
 async function items(csproj, props, target = []) {
-    const r = await dotnet(['msbuild', csproj, '-nologo', '-getItem:PackageReference', '-getItem:Reference', '-getItem:FrameworkReference', ...target, ...props]);
+    const r = await dotnet(['msbuild', csproj, '-nologo', '-getItem:PackageReference', '-getItem:Reference', '-getItem:FrameworkReference', '-getProperty:RunAnalyzers', ...target, ...props]);
     try {
-        const parsed = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))).Items;
+        const { Items: parsed, Properties: { RunAnalyzers: analyzers } } = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
         return { packages: (parsed.PackageReference || []).map((p) => p.Identity), references: parsed.Reference || [],
-            frameworks: (parsed.FrameworkReference || []).map((p) => p.Identity) };
+            frameworks: (parsed.FrameworkReference || []).map((p) => p.Identity), analyzers };
     } catch {
         return { error: r.stdout + r.stderr, packages: [], references: [], frameworks: [] };
     }
 }
-// Whether the compile runs without analyzers: what the SDK works out from RunAnalyzers just before it (nothing when it
-// runs them).
-const skipsAnalyzers = async (csproj) =>
-    (await dotnet(['msbuild', csproj, '-nologo', '-t:_ComputeSkipAnalyzers', '-getProperty:_SkipAnalyzers'])).stdout.trim();
 const dir = ['-p:JellyfinRefDir=' + refdir];
 const hints = (refs) => refs.every((r) => path.normalize(r.HintPath) === path.join(refdir, r.Identity + '.dll'));
 // A folder without Jellyfin's DLLs (a typo, or a path relative to somewhere else) stops before restore, naming it.
@@ -141,7 +137,7 @@ const wrong = path.join(scratch, 'not-jellyfin');
 
 (async () => {
     const [inPlugin, inTests, inOlder, inOther, defPlugin, defTests, restore, restoreShort, inShort, inShortTests, checkShort,
-        checkBlocky, defBlocky, pluginSkips, testsSkip] = await Promise.all([
+        checkBlocky, defBlocky] = await Promise.all([
         items(plugin, dir), items(tests, dir), items(older, dir), items(other, dir), items(plugin, []), items(tests, []),
         dotnet(['restore', wrongProject, '-nologo', '-p:JellyfinRefDir=' + wrong]),
         dotnet(['restore', shortProject, '-nologo', '-p:JellyfinRefDir=' + short]),
@@ -149,8 +145,7 @@ const wrong = path.join(scratch, 'not-jellyfin');
         items(tests, ['-p:JellyfinRefDir=' + short], ['-t:_JellyfinRefDirCheck']),
         dotnet(['msbuild', shortProject, '-nologo', '-t:_JellyfinRefDirCheck', '-p:JellyfinRefDir=' + short]),
         dotnet(['msbuild', blocky, '-nologo', '-t:_JellyfinRefDirCheck', ...dir]),
-        dotnet(['msbuild', blocky, '-nologo', '-t:_JellyfinRefDirCheck']),
-        skipsAnalyzers(plugin), skipsAnalyzers(tests)]);
+        dotnet(['msbuild', blocky, '-nologo', '-t:_JellyfinRefDirCheck'])]);
     for (const [name, r, copied] of [
         ['a new plugin, --refdir: the DLLs, from the folder, not copied beside it', inPlugin, 'false'],
         ['a test project, --refdir: the DLLs, copied beside its build (it runs Jellyfin\'s code)', inTests, 'true']]) {
@@ -188,8 +183,8 @@ const wrong = path.join(scratch, 'not-jellyfin');
         check(`--refdir without one of Jellyfin's DLLs, ${name}: the others, without it`, same(r.references.map((x) => x.Identity),
             given.filter((g) => g !== lacking)) && r.references.every((x) => x.Private === copied), r);
     }
-    check('a plugin compiles with .NET\'s code analyzers', pluginSkips === '', pluginSkips);
-    check('a test project compiles without them', testsSkip === 'true', testsSkip);
+    check('a plugin compiles with .NET\'s code analyzers', defPlugin.analyzers === '', defPlugin);
+    check('a test project compiles without them', defTests.analyzers === 'false', defTests);
 
     console.log(`jellyfin-references: ${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);

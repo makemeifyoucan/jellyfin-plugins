@@ -2,7 +2,7 @@
 // for dotnet, tools/npm-install.sh, tools/check-organization.js, tools/check-served.js, tools/check-embedded.js and
 // tools/package.py, each of which logs its call. A failing suite shows its FAIL lines (or, with none, the end of its output) and names its kept
 // log; the suites after it still run; the build exits 1 before packaging. A one-plugin build skips the tools' own suites
-// while no shared file has changed since they last passed (in a git repository). Run: node tools/tests/build.test.js
+// when they already passed with the same shared files (in a git repository). Run: node tools/tests/build.test.js
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -192,8 +192,9 @@ check('a failing tools suite: the organization and served checks don\'t run eith
 
 const ran = (result) => result.calls.includes('suite tools-a');
 const shared = {
-    '.gitignore': 'obj/\n', 'tools/some-tool.js': '// a tool\n', 'README.md': 'About\n',
-    'tools/tests/a.test.js': suite('tools-a', ['fine']),
+    'tools/some-tool.js': '// a tool\n', 'README.md': 'About\n',
+    // it fails with FAKE_TOOLS_FAIL set, as a test that fails now and then
+    'tools/tests/a.test.js': `if (process.env.FAKE_TOOLS_FAIL) process.exit(1);\n` + suite('tools-a', ['fine']),
     'Fake/tests/js/b.test.js': suite('js-b', ['fine']),
 };
 let dir = repo(shared);
@@ -220,11 +221,17 @@ for (const [what, change] of [
     check(`${what}: they run, once`, ran(build(dir)) && !ran(build(dir)));
 }
 fs.rmSync(path.join(bin, 'node'));
-const fine = fs.readFileSync(path.join(dir, 'tools', 'tests', 'a.test.js'), 'utf8');
-write(path.join(dir, 'tools', 'tests', 'a.test.js'), suite('tools-a', ['FAIL tools check']));
-check('they fail: never taken as passed', build(dir).status === 1 && build(dir).status === 1);
-write(path.join(dir, 'tools', 'tests', 'a.test.js'), fine);
-check('put back as they were when they last passed: they run again after a failure', ran(build(dir)) && !ran(build(dir)));
+check('they fail with the same files, in a build of every plugin: they run again', build(dir, { FAKE_TOOLS_FAIL: '1' }, []).status === 1
+    && ran(build(dir)) && !ran(build(dir)));
+write(path.join(dir, 'README.md'), 'Changed\n');
+check('they fail after a change: never taken as passed', build(dir, { FAKE_TOOLS_FAIL: '1' }).status === 1 && ran(build(dir)));
+write(path.join(dir, 'README.md'), 'More\n');
+check('a change undone: skipped, as they passed with it', !ran(build(dir)));
+const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir });
+git('add', '.');
+git('commit', '-qm', 'all');
+git('worktree', 'add', '-q', path.join(scratch, 'worktree'));
+check('another worktree with the same files: skipped', !ran(build(path.join(scratch, 'worktree'))));
 
 // ---- a script that isn't the same code served stripped stops the build before it builds anything ----
 
