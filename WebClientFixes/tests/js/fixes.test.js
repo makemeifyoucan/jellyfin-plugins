@@ -10097,6 +10097,13 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await followed();
         check('next-stop: a film picked while a theme video plays, the bar\'s Stop while its file loads: left to Jellyfin, nothing counted or judged', !!el && !appliedCount(film.w, 'next-stop') && !checksOf(film) && !film.w.__webClientFixes.failed.length, film.detail());
     });
+    // The calls of a player's stop from here on.
+    const countStops = player => {
+        let n = 0;
+        const stop = player.stop;
+        player.stop = function () { n++; return stop.apply(this, arguments); };
+        return () => n;
+    };
     test('next-stop', async check => {
         // Something picked while a theme plays. bar: the now-playing bar's Stop, naming the player, is the user's. two:
         // a theme picked while one plays (the next page's theme): a stop naming no player is for both.
@@ -10137,16 +10144,14 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await under.pm.stop();
         if (el) { under.media.metadata(el, 180); }
         await until(() => under.startedItems() === 'theme1,song1', 3000);
-        check('next-stop: ...while the item picked loads in the theme\'s player: the item plays, nothing counted or judged', !!el && under.startedItems() === 'theme1,song1' && !el.paused && !appliedCount(under.w, 'next-stop') && !checksOf(under), under.detail());
+        check('next-stop: ...while the item picked loads in the theme\'s player: the item plays, nothing counted or judged', !!el && under.startedItems() === 'theme1,song1' && under.leftAlone(), under.detail());
         const theme = fade.element();
-        let stops = 0;
-        const stop = fade.audio.stop;
-        fade.audio.stop = function () { stops++; return stop.apply(this, arguments); };
+        const stops = countStops(fade.audio);
         await fade.pick(filmItem('film1')); fade.pm.release('playbackInfo'); // a film: the audio player fades out only for another player's item
         await until(() => theme.volume < 1, 3000); // fading out, 0.7 s in all
         fade.fading = theme.volume < 1 && !theme.paused;
         await fade.pm.stop();
-        const reached = stops; // onPlaybackChanging's alone
+        const reached = stops(); // onPlaybackChanging's alone
         await until(() => fade.loading().length > 0, 3000);
         if (fade.loading().length) { fade.media.metadata(fade.loading().pop(), 180); }
         await until(() => fade.startedItems() === 'theme1,film1', 3000);
@@ -10156,14 +10161,12 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // ...and outside the fade it is passed on to Jellyfin's stop, like any stop that isn't the user's, so that the
         // stop wrappers beneath (another plugin's) get it.
         const t = await nextStops('f=&c=next-stop', 'audio', { themed: true }); // song1, playing, is a theme
-        let stops = 0;
-        const stop = t.audio.stop;
-        t.audio.stop = function () { stops++; return stop.apply(this, arguments); };
+        const stops = countStops(t.audio);
         await t.pick(songItem('song3'));
-        const before = stops; // onPlaybackChanging's
+        const before = stops(); // onPlaybackChanging's
         await t.stop(); await t.fetch(); await t.probe(); await t.load();
         check('next-stop: a stop naming no player after a pick over a theme, the player holding nothing: passed on to Jellyfin\'s stop, the item picked plays, nothing counted or judged',
-            before === 1 && stops === 2 && t.startedItems() === 'song1,song3' && !appliedCount(t.w, 'next-stop') && !checks(t.posts).length, `${before} ${stops} ${nextStopDetail(t)}`);
+            before === 1 && stops() === 2 && t.startedItems() === 'song1,song3' && !appliedCount(t.w, 'next-stop') && !checks(t.posts).length, `${before} ${stops()} ${nextStopDetail(t)}`);
     });
     test('next-stop', async check => {
         // A theme ending into an item queued behind it (Add to queue, Play next): a Stop naming no player in that gap is

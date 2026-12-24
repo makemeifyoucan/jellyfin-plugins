@@ -6766,7 +6766,8 @@
     // left to that plugin.
 
     // Whether a playbackManager.stop in gap or move g is the user's Stop (see above): no player named, the current one,
-    // or, with none current, the one g began from.
+    // or, with none current, the one g began from. One naming none after a pick over a theme isn't asked here: the stop
+    // hook has it first (themeStopAnswered).
     function usersStop(player, current, g) {
         return !player || player === (current || g.from);
     }
@@ -6875,8 +6876,9 @@
     //   reported started with nothing playing, or stopped).
     // The user's own Stop naming no player there (a remote's, the media session's) can't be told from it, and is lost
     // as without the fix; one naming the player (the now-playing bar's) is held as any.
-    function themesStop(h, current) {
-        return h.underWay === true || (!!current && !listening(current, 'stopped'));
+    // Whether such a stop, in gap or move h, is answered with nothing done; else it is passed on.
+    function themeStopAnswered(h, current) {
+        return h.underWay || (!!current && !listening(current, 'stopped'));
     }
 
     // stop: playbackManager's stop under next-stop's step (the fixes hooked before it, then Jellyfin's).
@@ -6905,7 +6907,7 @@
             gap.other = other;
             var was = info.state && info.state.NowPlayingItem;
             gap.afterTheme = !!was && themeItems[was.Id] === true; // what stopped is jellyfin-web's theme media
-            gap.overTheme = !!m && m.overTheme === true; // the gap of that pick
+            gap.overTheme = !!(m && m.overTheme); // the gap of that pick
         }
         wrapNextPlays(pm);
         if (m && m.stopped) {
@@ -7277,7 +7279,7 @@
             themes = themes || theme; // before the move: a theme's own play is no first item to hold
             beginMove(pm, true);
             if (move && !theme) {
-                move.overTheme = !!move.from && themeItems[streamItem(move.from.streamInfo)] === true; // see themesStop
+                move.overTheme = !!move.from && themeItems[streamItem(move.from.streamInfo)] === true; // see themeStopAnswered
             }
             if (theme) {
                 options.items.forEach(function (i) {
@@ -7320,7 +7322,7 @@
                 };
                 var current = h && currentPlayer(pm);
                 if (h && h.overTheme && !player) {
-                    return themesStop(h, current) ? Promise.resolve() : run();
+                    return themeStopAnswered(h, current) ? Promise.resolve() : run(); // not the user's: jellyfin-web's own, of its theme
                 }
                 if (!h || !usersStop(player, current, h)) {
                     return run();
