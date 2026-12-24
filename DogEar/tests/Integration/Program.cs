@@ -662,11 +662,10 @@ async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, 
 {
     NewFolderPlay();
     var (before, now) = (StartOf(from), StartOf(ch[0]));
-    Arrivals.ArriveInQueue(session, user, before, queue);
-    Raise("PlaybackStart", before, arrived: false);
+    Raise("PlaybackStart", before);
     if (stopped)
     {
-        Arrivals.ArriveStop(session, user, from.Id); // as jellyfin-web moves on, or as the listener stops
+        Arrivals.ArriveStopInQueue(session, user, from.Id, queue);
     }
 
     if (opened)
@@ -704,8 +703,7 @@ Raise("PlaybackProgress", Prog(ch[0], 0.5));
 rp = svc.GetResume(mist, user);
 Check("moved to file 1 and listened on: the place is file 1's", rp.FileIndex == 0 && rp.PositionTicks == TimeSpan.FromMinutes(0.5).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
 store.Remove(user.Id, new[] { ch[0].Id, ch[1].Id }); // both written anew, file 2 last: the same place again keeps its old time
-svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
-svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+ResetPlaces();
 // Stopped and played again from 0:00, the two start events raised the other way round: one jump.
 NewFolderPlay();
 var (firstPlay, replay) = (StartOf(ch[0]), StartOf(ch[0]));

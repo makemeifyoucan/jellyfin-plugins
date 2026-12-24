@@ -52,8 +52,6 @@ public sealed partial class PlaybackMonitor
         }
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
         {
-            // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
-            var plan = _books.PlanAt(book, rp);
             var jump = new PendingJump(user.Id, item.Id) { Turn = turn };
             if (!_turns.IfLive(turn, item.Id, () => _jumps.Set(session.Id, jump)))
             {
@@ -68,6 +66,8 @@ public sealed partial class PlaybackMonitor
                 return;
             }
 
+            // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
+            var plan = _books.PlanAt(book, rp);
             _ = JumpAsync(session, jump, plan, book.Title, released ? TimeSpan.Zero : ReplanDelay);
         }
     }
@@ -248,8 +248,9 @@ public sealed partial class PlaybackMonitor
     private static string? DeviceOf(SessionInfo session) => Api.LogText.Clean(session.DeviceName, 100);
 
     // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
-    // paused (-1: not paused), whether it is held, when it was sent (ticks, 0: not yet), and its start's number (null: put
-    // in with none, by the tests: older than any start). Changed in place, so the entry in _jumps stays the same object.
+    // paused (-1: not paused), whether it is held, when it was sent (ticks, 0: not yet, or never: a move to file 1), and
+    // its start's number (null: put in with none, by the tests: older than any start). Changed in place, so the entry in
+    // _jumps stays the same object.
     private sealed class PendingJump(Guid userId, Guid itemId)
     {
         private long _pausedAt = -1;

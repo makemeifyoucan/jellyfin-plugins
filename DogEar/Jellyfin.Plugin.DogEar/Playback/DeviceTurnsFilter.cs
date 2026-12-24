@@ -134,17 +134,17 @@ public sealed class DeviceTurnsFilter : IStartupFilter
                     _turns.RecordStart(key, number);
                     _turns.Known(number, key);
                     var play = await BodyAsync(context.Request).ConfigureAwait(false);
-                    context.Items[ItemsKey] = new Turn(key, number, _turns.Played(key, number, play));
+                    context.Items[ItemsKey] = new Turn(key, number, _turns.MovedFrom(key, number, play));
+                }
+                else if (route == Route.StopWithBody)
+                {
+                    _turns.Known(number, key);
+                    var play = await BodyAsync(context.Request).ConfigureAwait(false);
+                    _turns.RecordStop(key, number, play?.Item, play?.Entry);
                 }
                 else
                 {
-                    if (route == Route.StopWithBody)
-                    {
-                        _turns.Known(number, key);
-                    }
-
-                    var item = route == Route.StopWithBody ? (await BodyAsync(context.Request).ConfigureAwait(false))?.Item : pathItem;
-                    _turns.RecordStop(key, number, item);
+                    _turns.RecordStop(key, number, pathItem);
                 }
             }
         }

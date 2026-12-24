@@ -17,7 +17,7 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// item, which a late report sets again (SessionManager.cs 12.4 line 430) and a transcoded play's Stop clears only once
 /// its transcode has ended (PlaystateController.cs 12.4 lines 251-258, TranscodingJob.cs line 315, TranscodeManager.cs
 /// lines 240-275: 1.5 s or more after it came). It also tells whether a start is a move within the queue its device was
-/// playing from (Played).
+/// playing from (MovedFrom).
 /// </summary>
 /// <remarks>
 /// A device is Jellyfin's session key: client, device id and user (SessionManager.cs 12.4 GetSessionKey, lines 478-482),
@@ -36,9 +36,13 @@ public sealed class DeviceTurns
     // Each device's latest stop of an item, by "key|item".
     private readonly ExpiringCache<string, long> _stops = new(TimeSpan.FromHours(12), 1000, StringComparer.OrdinalIgnoreCase);
 
-    // Each device's latest start, the queue's entry it played, and when a stop of that item came since (none, or the app
-    // opened after it: null), for the next start's MovedFrom (Played). Kept for days, as a book can be left paused.
-    private readonly ExpiringCache<string, (long Number, QueueItem? Entry, DateTime? StoppedAt)> _played = new(TimeSpan.FromDays(7), 1000, StringComparer.OrdinalIgnoreCase);
+    // The queue's entry each device's latest stop ended, for the next start's MovedFrom; none when its app was opened since.
+    // Kept as long as that start can still be a move within the queue: jellyfin-web sends the stop as it moves, then the
+    // start once the new item plays (playbackmanager.js v12.4 lines 3617-3652), on a slow connection some seconds later.
+    // The entry's name alone doesn't tell a move from a new play: a row of a Jellyfin playlist has the same one at each
+    // play (PlaylistsController.cs v12.4 line 559), and each page of a browser names its entries from the same first number
+    // (playqueuemanager.js v12.4 line 3). So a playlist played again within that time counts as a move (a limit).
+    private readonly ExpiringCache<string, (long Number, QueueItem? Entry)> _ended = new(TimeSpan.FromSeconds(15), 1000, StringComparer.OrdinalIgnoreCase);
 
     // The numbers whose lookup hasn't ended, and the sender of those whose sender is known (a stop whose body is read).
     private readonly SortedSet<long> _unknown = new();
@@ -55,12 +59,12 @@ public sealed class DeviceTurns
     /// <summary>Gets or sets how long a waiting check waits for lookups still running before it gives up.</summary>
     public static TimeSpan LookupLimit { get; set; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>
-    /// Gets or sets how long after the stop of the item before it a start can still be a move within the queue:
-    /// jellyfin-web sends that stop as it moves, then the start once the new item plays (playbackmanager.js v12.4 lines
-    /// 3617-3652), on a slow connection some seconds later.
-    /// </summary>
-    public static TimeSpan MoveLimit { get; set; } = TimeSpan.FromSeconds(15);
+    /// <summary>Gets or sets how long after a stop a start can still be a move within the queue (_ended).</summary>
+    public TimeSpan MoveLimit
+    {
+        get => _ended.Lifetime;
+        set => _ended.Lifetime = value;
+    }
 
     /// <summary>The key Jellyfin gives the device's session.</summary>
     public static string KeyOf(string? client, string? deviceId, Guid userId) =>
@@ -84,7 +88,6 @@ public sealed class DeviceTurns
         {
             var turn = new Turn(key, ++_sequence);
             KeepLarger(_latest, key, turn.Number);
-            Played(key, turn.Number, null);
             return turn;
         }
     }
@@ -99,54 +102,38 @@ public sealed class DeviceTurns
     }
 
     /// <summary>
-    /// Records what a numbered start plays (null: not known), and tells the item it moved from: the one its device's start
-    /// before it played, when that play's entry is in this one's queue and its stop came just before. Null for any other
-    /// start. The entry's name alone doesn't tell: a row of a Jellyfin playlist has the same one at each play
-    /// (PlaylistsController.cs v12.4 line 559), and each page of a browser names its entries from the same first number
-    /// (playqueuemanager.js v12.4 line 3).
+    /// The item a numbered start moved from: the one its device stopped just before it, when that play's entry is in this
+    /// one's queue. Null for any other start, and for a client that doesn't tell its queue.
     /// </summary>
-    public Guid? Played(string key, long number, QueuedPlay? play)
+    public Guid? MovedFrom(string key, long number, QueuedPlay? play)
     {
         lock (_lock)
         {
-            var known = _played.TryGet(key, out var last);
-            if (known && last.Number > number)
-            {
-                return null; // overtaken by a newer start: nothing is resumed for it
-            }
-
-            _played.Set(key, (number, play?.Entry, null));
-            return known && last.Entry is { } before && DateTime.UtcNow - last.StoppedAt < MoveLimit
-                && play?.NowPlayingQueue?.Contains(before) == true ? before.Id : null;
+            return _ended.TryGet(key, out var ended) && ended.Number < number && ended.Entry is { } entry
+                && play?.NowPlayingQueue?.Contains(entry) == true ? entry.Id : null;
         }
     }
 
-    /// <summary>
-    /// The app on that device was opened (its page loaded): a play stopped before that isn't moved on from. One still
-    /// under way is another page's, and can be.
-    /// </summary>
+    /// <summary>The app on that device was opened (its page loaded): no start after it moves on from a play stopped before it.</summary>
     public void Opened(string key)
     {
         lock (_lock)
         {
-            if (_played.TryGet(key, out var last) && last.StoppedAt is not null)
-            {
-                _played.Set(key, last with { StoppedAt = null });
-            }
+            _ended.Set(key, (++_sequence, null));
         }
     }
 
-    /// <summary>Records a numbered stop whose sender is known: of that item, or with none (it can't be read) of every item, as a start is.</summary>
-    public void RecordStop(string key, long number, Guid? item)
+    /// <summary>Records a numbered stop whose sender is known: of that item, or with none (it can't be read) of every item, as a start is; and its entry in the queue, when the client names it.</summary>
+    public void RecordStop(string key, long number, Guid? item, QueueItem? entry = null)
     {
         lock (_lock)
         {
             if (item is { } stopped)
             {
                 KeepLarger(_stops, StopKey(key, stopped), number);
-                if (_played.TryGet(key, out var last) && last.Number < number && last.Entry?.Id == stopped)
+                if (!_ended.TryGet(key, out var had) || had.Number < number)
                 {
-                    _played.Set(key, last with { StoppedAt = DateTime.UtcNow });
+                    _ended.Set(key, (number, entry));
                 }
             }
             else

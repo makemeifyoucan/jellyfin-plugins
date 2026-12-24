@@ -217,15 +217,22 @@ static class TurnTests
         // whole after. `book` and `song`: the numbers the book's and the song's entries are named by.
         string StartBody(Guid item, int entry, int book, int song) =>
             $"{{\"PositionTicks\":0,\"PlaylistItemId\":\"p{entry}\",\"itemId\":\"{item:N}\",\"NowPlayingQueue\":[{{\"Id\":\"{Book:N}\",\"PlaylistItemId\":\"p{book}\"}},{{\"Id\":\"{Song:N}\",\"PlaylistItemId\":\"p{song}\"}}]}}";
-        async Task<Guid?> Moved(string second, string? opened = null, string client = Client, Guid? stopped = null, bool openedFirst = false)
+        async Task<Guid?> Moved(string second, string client = Client, string? openedBefore = null, string? openedAfter = null, TimeSpan? limit = null, string? stop = null)
         {
             var played = new DeviceTurns();
+            played.MoveLimit = limit ?? played.MoveLimit;
             var moving = new Pipe(played, Auth);
-            await moving.Send("POST", "/Sessions/Playing", StartBody(Song, 1, 0, 1));
-            var open = () => { if (opened is not null) { played.Opened(DeviceTurns.KeyOf(opened, Device, Listener.Id)); } };
-            if (openedFirst) { open(); }
-            await moving.Send("POST", "/Sessions/Playing/Stopped", $"{{\"ItemId\":\"{stopped ?? Song}\"}}");
-            if (!openedFirst) { open(); }
+            if (openedBefore is not null)
+            {
+                played.Opened(DeviceTurns.KeyOf(openedBefore, Device, Listener.Id));
+            }
+
+            await moving.Send("POST", "/Sessions/Playing/Stopped", stop ?? StartBody(Song, 1, 0, 1)); // a stop says the same of its queue
+            if (openedAfter is not null)
+            {
+                played.Opened(DeviceTurns.KeyOf(openedAfter, Device, Listener.Id));
+            }
+
             answer = _ => Task.FromResult(Signed(client: client));
             var from = TurnIn(await moving.Send("POST", "/Sessions/Playing", second))?.MovedFrom;
             answer = _ => Task.FromResult(Signed());
@@ -236,35 +243,30 @@ static class TurnTests
         var moved = new[]
         {
             await Moved(back),
-            await Moved(back, opened: "Jellyfin Android"),
-            await Moved(back, opened: Client, openedFirst: true), // another tab's opening
+            await Moved(back, openedAfter: "Jellyfin Android"),
+            await Moved(back, openedBefore: Client), // another tab, opened while this one plays
             await Moved(back.Replace("}]}", "},null]}")),
         };
         var notMoved = new[]
         {
             await Moved(StartBody(Book, 2, 2, 3)), // a new queue
-            await Moved(back, opened: Client),
+            await Moved(back, openedAfter: Client),
             await Moved(back, client: "Jellyfin Android"),
-            await Moved(back, stopped: Guid.NewGuid()),
+            await Moved(back, limit: TimeSpan.Zero), // the same names as before, as a Jellyfin playlist's rows have at each play
+            await Moved(back, stop: $"{{\"ItemId\":\"{Song}\"}}"), // a client that doesn't name the entry
             await Moved($"{{\"ItemId\":\"{Book}\"}}"),
             await Moved("{\"ItemId\":\"nope\"}"),
             await Moved("not json"),
             await Moved(string.Empty),
         };
-        check("turns: a start whose queue holds the entry its device played before is a move from that item; not in a new queue, from another app, once its app was opened again, or with a body that can't be read",
+        check("turns: a start whose queue holds the entry its device stopped just before is a move from that item; not in a new queue, from another app, once its app was opened again, long after the stop, or with a body that doesn't say or can't be read",
             moved.All(m => m == Song) && notMoved.All(m => m is null), string.Join(" | ", moved) + " / " + string.Join(" | ", notMoved));
-        // The same names as before, as a Jellyfin playlist's rows have at each play, well after the Stop: a new play.
-        var moveLimit = DeviceTurns.MoveLimit;
-        DeviceTurns.MoveLimit = TimeSpan.Zero;
-        var longAfter = await Moved(back);
-        DeviceTurns.MoveLimit = moveLimit;
-        check("turns: a start well after the stop of the entry before isn't a move from it, though its queue holds the same name", longAfter is null && moveLimit == TimeSpan.FromSeconds(15), $"{longAfter} {moveLimit}");
         turns = new DeviceTurns();
-        turns.Played(Key, 2, Arrivals.InQueue(Song, 0, Book, Song));
-        bool StoppedThen(DeviceTurns on, long number) { on.RecordStop(Key, number, Song); return true; }
-        var overtaken = turns.Played(Key, 1, Arrivals.InQueue(Book, 0, Book, Song));
-        check("turns: a start whose body is read after a newer start's isn't a move, and leaves the newer one's entry",
-            overtaken is null && StoppedThen(turns, 3) && turns.Played(Key, 4, Arrivals.InQueue(Book, 0, Book, Song)) == Song, null);
+        var (songStops, bookStarts) = (Arrivals.InQueue(Song, 0, Book, Song), Arrivals.InQueue(Book, 0, Book, Song));
+        turns.RecordStop(Key, 2, Song, songStops.Entry);
+        turns.RecordStop(Key, 1, Book, bookStarts.Entry);
+        check("turns: by arrival, whatever order the bodies are read in: a start before the stop isn't a move, one after it is, from the latest stop; within 15 s",
+            turns.MovedFrom(Key, 1, bookStarts) is null && turns.MovedFrom(Key, 3, bookStarts) == Song && turns.MoveLimit == TimeSpan.FromSeconds(15), null);
 
         // A stop's item, from each route's path and from the body, which the last step still reads whole.
         var stopBody = $"{{\"itemId\":\"{Book:N}\",\"PositionTicks\":10000000}}";

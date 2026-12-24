@@ -24,14 +24,22 @@ static class Arrivals
         var number = Shared.Arrived();
         Shared.RecordStart(key, number);
         Shared.Ended(number);
-        Shared.Tie(start, new Turn(key, number, Shared.Played(key, number, play)));
+        Shared.Tie(start, new Turn(key, number, Shared.MovedFrom(key, number, play)));
     }
 
     /// <summary>A start request that tells its queue, as jellyfin-web does: its entries named from <paramref name="first"/> on.</summary>
     public static void ArriveInQueue(SessionInfo session, User user, PlaybackStartEventArgs start, IEnumerable<BaseItem> queue, int first = 0) =>
         Arrive(session, user, start, InQueue(start.Item!.Id, first, queue.Select(i => i.Id).ToArray()));
 
-    /// <summary>What a start of that item says of such a queue.</summary>
+    /// <summary>The stop request of that item, playing in such a queue: as jellyfin-web moves on, or as the listener stops.</summary>
+    public static void ArriveStopInQueue(SessionInfo session, User user, Guid item, IEnumerable<BaseItem> queue)
+    {
+        var number = Shared.Arrived();
+        Shared.RecordStop(KeyOf(session, user), number, item, InQueue(item, 0, queue.Select(i => i.Id).ToArray()).Entry);
+        Shared.Ended(number);
+    }
+
+    /// <summary>What a start or a stop of that item says of such a queue.</summary>
     public static QueuedPlay InQueue(Guid item, int first, params Guid[] queue)
     {
         var entries = queue.Select((id, i) => new QueueItem { Id = id, PlaylistItemId = "playlistItem" + (first + i) }).ToArray();
