@@ -15,6 +15,7 @@
 //     player given; a refused play destroys the current player
 //   The media element and the server (all-fake-jellyfin-differences):
 //     an empty src loads nothing; a play that always fails ends in 'playbackerror'; an audio HLS transcode's address
+//   The media element (all-bug-fake-failed-play-reads-playing): a play whose source fails
 //   Found in review, most of them about Jellyfin's own audio player beside it:
 //     paused once stopped, ended or destroyed; a destroyed one reports no end; a play with another device's player
 //     current; onPlaybackChanging reads the state first; currentMediaSource and playMethod; isPlaying; before its first
@@ -407,6 +408,39 @@ async function hlsTranscodeUrl() {
     const si = t.pm.streamInfos[0] || {};
     check(name + 'the server\'s address, /audio/<id>/master.m3u8', /^http:\/\/srv\/audio\/b1\/master\.m3u8\?/.test(si.url || '')
         && si.mimeType === 'application/x-mpegURL' && si.playMethod === 'Transcode', { url: si.url, mimeType: si.mimeType });
+}
+
+// ---- a play whose source fails
+
+// What the fake's header says of it, seen in Chromium 159 and Firefox 153: a <video> in the page given an address that
+// answers 404 and play() called at once; the same in Chromium for an <audio>, a refused connection and a file that isn't
+// media, with autoplay or without. (Both browsers send 'loadstart' after 'play' and 'waiting': the fake's load starts at once.)
+async function aPlayWhoseSourceFails() {
+    const run = async (how, pauses = true) => {
+        const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
+        const media = installFakeMedia(dom.window), el = dom.window.document.createElement('video'), log = [];
+        const note = text => log.push(text + (el.paused ? ' (paused)' : ''));
+        media.pausesFailedPlay = pauses;
+        media.fails = url => (/bad/.test(url) ? 4 : 0);
+        media.defaultDuration = 600;
+        dom.window.document.body.appendChild(el);
+        media.onevent = (e, type) => note(type);
+        el.addEventListener('error', () => Promise.resolve().then(() => note('a microtask of its listener')));
+        how(el, () => el.play().then(() => note('played'), e => note('rejected ' + e.name)));
+        await turns();
+        return log.join(', ');
+    };
+    const pinned = (name, got, expected) => check('a play whose source fails: ' + name, got === expected, got);
+    const plain = (el, play) => { el.src = 'http://srv/bad'; play(); };
+    const paused = 'loadstart, play, waiting, error (paused), a microtask of its listener (paused), rejected NotSupportedError (paused), timeupdate (paused), pause (paused)';
+    pinned("Chromium has paused it at its 'error', then 'timeupdate' and 'pause'", await run(plain), paused);
+    pinned('Firefox leaves it not paused', await run(plain, false), 'loadstart, play, waiting, error, a microtask of its listener, rejected NotSupportedError');
+    pinned('nothing played: paused before and after, no event more', await run(el => { el.src = 'http://srv/bad'; }), 'loadstart (paused), error (paused), a microtask of its listener (paused)');
+    pinned("a pause() from an 'error' listener changes nothing", await run((el, play) => { plain(el, play); el.addEventListener('error', () => el.pause()); }), paused);
+    pinned("a new source from an 'error' listener, played: only the first play is rejected", await run((el, play) => {
+        plain(el, play);
+        el.addEventListener('error', () => { el.src = 'http://srv/good'; play(); });
+    }), 'loadstart, play, waiting, error, a microtask of its listener, rejected NotSupportedError, emptied, loadstart, play, waiting, durationchange, loadedmetadata, loadeddata, canplay, playing, played, canplaythrough');
 }
 
 // ---- Jellyfin's player is paused once stopped, ended or destroyed
@@ -970,7 +1004,7 @@ async function playbackMovesToTheRemotePlayer() {
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
-    failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
+    failingPlayGivesUp, hlsTranscodeUrl, aPlayWhoseSourceFails, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
     leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, stopWithNothingNextDestroys,
     skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, theItemsWait, playbackMovesToTheRemotePlayer];
