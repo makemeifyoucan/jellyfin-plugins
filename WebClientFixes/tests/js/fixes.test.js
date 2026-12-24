@@ -10197,8 +10197,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // arrive(): both. ends(player): its item ends, as far as playbackManager's playbackstop; the next item waits for
     // user(). changes(player): a quality change while the item plays, as far as the reload handed to the player.
     // opts.refused: the browser refuses every play (NotAllowedError, which Jellyfin takes for a success, the element
-    // left paused). opts.syncPlay: in a SyncPlay group. opts.wrapped: 'before' or 'after', another plugin's wrappers of
-    // the three commands (marked __otherPause), put on before the script finds playbackManager or after.
+    // left paused). opts.firefox: an element whose play fails isn't paused by it. opts.syncPlay: in a SyncPlay group.
+    // opts.wrapped: 'before' or 'after', another plugin's wrappers of the three commands (marked __otherPause), put on
+    // before the script finds playbackManager or after.
     // For the checks: pm.starts, each start as playbackManager announced it (the item, and paused or playing); on each
     // player, quiet (its element paused, or none), pauses (calls of its pause) and asked (the script's own calls of its
     // paused);
@@ -10240,6 +10241,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         elementOf = player => (player === t.video ? t.doc.querySelector('video') : player._mediaElement);
         t.media.defaultDuration = undefined;
         if (opts.refused) { t.media.playRejects = 'NotAllowedError'; }
+        if (opts.firefox) { t.media.pausesFailedPlay = false; }
         if (opts.syncPlay) { pm.syncPlayEnabled = true; }
         if (opts.wrapped === 'after') { EARLY_COMMANDS.forEach(name => other(pm, name)); }
         pm.starts = starts;
@@ -10423,14 +10425,15 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
     test('early-pause', async check => {
         // Rule 5: a video's first play that fails pauses nothing and is reported as Jellyfin does; its retry is the
-        // start. Until then the fix takes Play/Pause for Play (with or without a Pause pressed before, noPause).
-        // Known (wcf-early-pause-failed-play-button): the fix does so because the button would show Play. 12.4
-        // announces the failed play as playing and its player isn't paused, so the button shows Pause (shows, below):
-        // the press pauses the failed element, and the retry plays all the same.
+        // start. Until then the fix takes Play/Pause for Play (with or without a Pause pressed before, noPause): the
+        // failed element is paused, and Jellyfin's state says so (shows, below), as seen live in Chromium. The press
+        // asks the failed element to play, which it can't, and the retry plays.
+        // Known (wcf-early-pause-failed-play-firefox): Firefox leaves the failed element not paused (opts.firefox), so
+        // the state says playing and the press is a Pause: it pauses the failed element, and the retry plays all the same.
         // A paused video whose quality is changed has its item in hand while it reloads: Next then, and the button (it
         // shows Pause) counts as Pause.
-        const failing = async (fixes, press, noPause) => {
-            const r = await earlyPauses(fixes);
+        const failing = async (fixes, press, { noPause, firefox } = {}) => {
+            const r = await earlyPauses(fixes, { firefox });
             r.pm.play({ items: [r.film(1)] });
             if (!noPause) { r.pm.pause(); }
             await r.fetch();
@@ -10444,10 +10447,13 @@ async function jellyfinPlayback(fixes, opts = {}) {
             return r;
         };
         const press = r => r.pm.playPause(r.video);
-        const [kept, toggled, off, alone] = await Promise.all([failing(['early-pause'], () => {}), failing(['early-pause'], press), failing('f=', () => {}), failing(['early-pause'], press, true)]);
-        check('early-pause: a video\'s first play failing: nothing paused then; the retry comes paused, counted once', kept.atFail === 'film1 playing 0 0' && kept.video.quiet && kept.count() === 1, kept.atFail + ' ' + kept.count());
-        check('early-pause: ...Play/Pause before the retry (taken for Play; the button shows Pause, and Jellyfin pauses the failed element): the retry plays', [toggled, alone].every(r => r.shows === 'Pause' && r.pressed === 1 && !r.video.quiet && r.count() === 0),
-            [toggled, alone].map(r => `${r.shows} ${r.pressed} ${r.video.quiet} ${r.count()}`).join(' | '));
+        const [kept, off, toggled, alone, inFirefox, aloneInFirefox] = await Promise.all([failing(['early-pause'], () => {}), failing('f=', () => {}),
+            failing(['early-pause'], press), failing(['early-pause'], press, { noPause: true }),
+            failing(['early-pause'], press, { firefox: true }), failing(['early-pause'], press, { noPause: true, firefox: true })]);
+        check('early-pause: a video\'s first play failing: nothing paused then; the retry comes paused, counted once', kept.atFail === 'film1 paused 0 0' && kept.video.quiet && kept.count() === 1, kept.atFail + ' ' + kept.count());
+        const says = runs => runs.map(r => `${r.shows} ${r.pressed} ${r.video.quiet} ${r.count()}`).join(' | ');
+        check('early-pause: ...Play/Pause before the retry (Jellyfin\'s state says paused, the press is Play): the retry plays', [toggled, alone].every(r => r.shows === 'Play' && r.pressed === 0 && !r.video.quiet && r.count() === 0), says([toggled, alone]));
+        check('early-pause: ...the same in Firefox (the state says playing, and Jellyfin pauses the failed element): the retry plays', [inFirefox, aloneInFirefox].every(r => r.shows === 'Pause' && r.pressed === 1 && !r.video.quiet && r.count() === 0), says([inFirefox, aloneInFirefox]));
         check('early-pause: ...off: the retry plays', !off.video.quiet && off.video.pauses === 0);
         const reloading = await earlyPauses(['early-pause']);
         await reloading.playing([reloading.film(1), reloading.film(2)]);

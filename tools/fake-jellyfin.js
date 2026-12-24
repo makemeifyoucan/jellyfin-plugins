@@ -33,8 +33,10 @@
  *   media.playRejects (a name, or a function of the URL) makes it reject: 'NotAllowedError' at once with nothing else
  *   happening; 'NotSupportedError' as an unplayable source does, with 'play', then the element's 'error' (code 4), then
  *   the rejection. media.fails (by URL) makes a load fail with that error code.
- *   A play whose source fails leaves the element paused, as Chromium does (seen in Playwright's): paused as the play is
- *   rejected, then 'timeupdate' and 'pause'. media.pausesFailedPlay = false: Firefox (153) and the HTML spec, where it
+ *   A play whose source fails leaves the element paused, as Chromium does (159): paused at its 'error', then the
+ *   rejection, 'timeupdate' and 'pause'. Chromium pauses it in an 'error' listener of its own, there from when the
+ *   element is first put in the page. Not modelled: an 'error' listener added before that still finds it not paused, and
+ *   an element never in the page isn't paused. media.pausesFailedPlay = false: Firefox (153) and the HTML spec, where it
  *   stays not paused (Firefox rejects the play before the 'error', here still after it).
  * - pause() fires 'timeupdate' and 'pause' (queued); volume/muted fire 'volumechange', the rates 'ratechange' (queued).
  * - Events are queued as tasks (setTimeout 0, in order); a test lets them run with a few setTimeout(0) turns.
@@ -526,20 +528,17 @@ function installFakeMedia(window) {
         }
         s.networkState = NO_SOURCE;
         // The plays under way fail with this source, whatever an 'error' listener does: a play() it calls for a new
-        // source is that load's.
-        const { gen, pending } = s;
+        // source is that load's, which drops the 'timeupdate' and 'pause' queued here.
+        const pending = s.pending;
         s.pending = [];
-        fire(el, 'error');
-        const pauses = media.pausesFailedPlay && s.gen === gen && s.readyState === 0 && !s.paused;
-        if (pauses) {
+        if (media.pausesFailedPlay && s.readyState === 0 && !s.paused) {
             s.paused = true;
-        }
-        const error = domError('NotSupportedError', 'Failed to load because no supported source was found.');
-        pending.forEach(p => p.reject(error));
-        if (pauses) {
             queueFire(el, 'timeupdate');
             queueFire(el, 'pause');
         }
+        fire(el, 'error');
+        const error = domError('NotSupportedError', 'Failed to load because no supported source was found.');
+        pending.forEach(p => p.reject(error));
     }
 
     function seekableList(el) {

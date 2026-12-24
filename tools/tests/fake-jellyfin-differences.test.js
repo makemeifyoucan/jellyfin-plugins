@@ -412,10 +412,10 @@ async function hlsTranscodeUrl() {
 
 // ---- a play whose source fails
 
-// The browser's part, seen in Chromium (Playwright's) and Firefox 153, a <video> given an address that answers 404 and
+// The browser's part, seen in Chromium 159 and Firefox 153, a <video> in the page given an address that answers 404 and
 // play() called at once; the same in Chromium for an <audio>, a refused connection and a file that isn't media, with
-// autoplay or without. Chromium pauses the element between 'error' and the rejection, and says so after it; Firefox
-// leaves it not paused, as the HTML spec does. A source set by an 'error' listener is a load of its own: the failed
+// autoplay or without. Chromium has paused the element when an 'error' listener added after it was put in the page runs,
+// and says so after the rejection; Firefox leaves it not paused, as the HTML spec does. A source set by an 'error' listener is a load of its own: the failed
 // play's rejection doesn't touch a play() called for it. (Both browsers send 'loadstart' after 'play' and 'waiting': the
 // fake's load starts at once, as its header says.)
 async function aPlayWhoseSourceFails() {
@@ -434,8 +434,8 @@ async function aPlayWhoseSourceFails() {
     const played = (el, log, name = 'rejected') => el.play().then(() => log.push('played'), e => log.push(`${name} ${e.name}${el.paused ? ' (paused)' : ''}`));
     const pinned = (name, got, expected) => check('a play whose source fails: ' + name, JSON.stringify(got) === JSON.stringify(expected), got);
     const plain = (el, log) => { el.src = 'http://srv/bad'; played(el, log); };
-    pinned("Chromium pauses it before the rejection, then 'timeupdate' and 'pause'", await run(plain),
-        ['loadstart, play, waiting, error, rejected NotSupportedError (paused), timeupdate (paused), pause (paused)', true]);
+    pinned("Chromium has paused it at its 'error', then 'timeupdate' and 'pause'", await run(plain),
+        ['loadstart, play, waiting, error (paused), rejected NotSupportedError (paused), timeupdate (paused), pause (paused)', true]);
     pinned('Firefox leaves it not paused', await run(plain, true), ['loadstart, play, waiting, error, rejected NotSupportedError', false]);
     pinned('nothing played: paused before and after, no event more', await run(el => { el.src = 'http://srv/bad'; }), ['loadstart (paused), error (paused)', true]);
     pinned("a pause() from an 'error' listener", await run((el, log) => { plain(el, log); el.addEventListener('error', () => el.pause()); }),
