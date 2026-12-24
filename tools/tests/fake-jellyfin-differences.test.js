@@ -425,21 +425,22 @@ async function aPlayWhoseSourceFails() {
         media.defaultDuration = 600;
         dom.window.document.body.appendChild(el);
         media.onevent = (e, type) => note(type);
+        el.addEventListener('error', () => Promise.resolve().then(() => note('a microtask of its listener')));
         how(el, () => el.play().then(() => note('played'), e => note('rejected ' + e.name)));
         await turns();
         return log.join(', ');
     };
     const pinned = (name, got, expected) => check('a play whose source fails: ' + name, got === expected, got);
     const plain = (el, play) => { el.src = 'http://srv/bad'; play(); };
-    const paused = 'loadstart, play, waiting, error (paused), rejected NotSupportedError (paused), timeupdate (paused), pause (paused)';
+    const paused = 'loadstart, play, waiting, error (paused), a microtask of its listener (paused), rejected NotSupportedError (paused), timeupdate (paused), pause (paused)';
     pinned("Chromium has paused it at its 'error', then 'timeupdate' and 'pause'", await run(plain), paused);
-    pinned('Firefox leaves it not paused', await run(plain, false), 'loadstart, play, waiting, error, rejected NotSupportedError');
-    pinned('nothing played: paused before and after, no event more', await run(el => { el.src = 'http://srv/bad'; }), 'loadstart (paused), error (paused)');
+    pinned('Firefox leaves it not paused', await run(plain, false), 'loadstart, play, waiting, error, a microtask of its listener, rejected NotSupportedError');
+    pinned('nothing played: paused before and after, no event more', await run(el => { el.src = 'http://srv/bad'; }), 'loadstart (paused), error (paused), a microtask of its listener (paused)');
     pinned("a pause() from an 'error' listener changes nothing", await run((el, play) => { plain(el, play); el.addEventListener('error', () => el.pause()); }), paused);
     pinned("a new source from an 'error' listener, played: only the first play is rejected", await run((el, play) => {
         plain(el, play);
         el.addEventListener('error', () => { el.src = 'http://srv/good'; play(); });
-    }), 'loadstart, play, waiting, error, rejected NotSupportedError, emptied, loadstart, play, waiting, durationchange, loadedmetadata, loadeddata, canplay, playing, played, canplaythrough');
+    }), 'loadstart, play, waiting, error, a microtask of its listener, rejected NotSupportedError, emptied, loadstart, play, waiting, durationchange, loadedmetadata, loadeddata, canplay, playing, played, canplaythrough');
 }
 
 // ---- Jellyfin's player is paused once stopped, ended or destroyed

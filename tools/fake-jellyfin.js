@@ -412,11 +412,13 @@ function installFakeMedia(window) {
         }, 0);
     }
     const queueFire = (el, type) => queue(el, () => fire(el, type));
-    function settle(s, error) {
+    // The plays under way, no longer the element's: what is returned settles them.
+    function takePlays(s) {
         const pending = s.pending;
         s.pending = [];
-        pending.forEach(p => (error ? p.reject(error) : p.resolve()));
+        return error => pending.forEach(p => (error ? p.reject(error) : p.resolve()));
     }
+    const settle = (s, error) => takePlays(s)(error);
 
     function load(el) {
         const s = st(el);
@@ -522,15 +524,18 @@ function installFakeMedia(window) {
     function failSource(el, code) {
         const s = st(el);
         s.error = { code, message: 'fake media error ' + code, MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
-        if (code === 4) {
-            s.networkState = NO_SOURCE;
-            // Before the 'error', whose listener's play() for a new source is another load's; the rejection is heard after it.
-            settle(s, domError('NotSupportedError', 'Failed to load because no supported source was found.'));
-            if (media.pausesFailedPlay && s.readyState === 0) {
-                pause(el);
-            }
+        if (code !== 4) {
+            fire(el, 'error');
+            return;
+        }
+        s.networkState = NO_SOURCE;
+        // Taken before the 'error', whose listener may play() a new source, and rejected after it.
+        const settlePlays = takePlays(s);
+        if (media.pausesFailedPlay && s.readyState === 0) {
+            pause(el);
         }
         fire(el, 'error');
+        settlePlays(domError('NotSupportedError', 'Failed to load because no supported source was found.'));
     }
 
     function pause(el) {
