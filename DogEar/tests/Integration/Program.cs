@@ -3384,6 +3384,7 @@ await Make(mxFiles[1], "sine=frequency=400:duration=6", "-ac", "2", "-c:a", "aac
 await Make(mxFiles[2], "sine=frequency=500:duration=6", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "96k");
 var mxThreeSize = new FileInfo(mxFiles[2]).Length;
 var mxItems = mxFiles.Select(f => FileItem(f, 6)).ToList();
+(mxItems[1].ParentIndexNumber, mxItems[1].IndexNumber) = (2, 1); // as Jellyfin read its tags; the first has none
 var mxRep = new Folder { Id = Guid.NewGuid(), Path = mxDir, Name = "Mixed Parts" };
 var mxBook = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxItems, Title = "Mixed Parts", FolderTitle = "Mixed Parts", Author = "Author", FolderPath = mxDir, DateAdded = DateTime.UtcNow, Keys = mxFiles.Select(f => FileKey.From(new FileInfo(f).Length, f)).ToList() };
 store.Set(user.Id, mxItems[1].Id, TimeSpan.FromSeconds(2).Ticks, false);
@@ -3407,8 +3408,10 @@ Check("convert each: the file already MP3 is left alone", File.Exists(mxFiles[2]
 Check("convert each: the originals kept, folders and all", File.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder, "01 One.m4a")) && File.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder, "Disc 2", "02 Two.m4a"))
     && !File.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder, "Disc 2", "03 Three.mp3")));
 var mxProbe = await ProbeAll(mxNewFiles[1]);
+var mxTracks = Tag(await ProbeAll(mxNewFiles[0]), "track") + " " + Tag(mxProbe, "track") + " " + Tag(mxProbe, "disc");
+Check("convert each, one left as it is: each keeps its own track and disc, which can be what orders the book; or its place, with none", mxTracks == "1/3 1 2", mxTracks);
 Check("convert each: each file tagged as a part of the book", Audio(mxProbe).StartsWith("mp3 44100 2", StringComparison.Ordinal) && Tag(mxProbe, "title") == "02 Two" && Tag(mxProbe, "album") == "Mixed Parts"
-    && Tag(mxProbe, "track") == "2/3" && Chapters(mxProbe) == "02 Two" && Math.Abs(Seconds(mxProbe) - 6) < 0.3, $"{Audio(mxProbe)} {Tag(mxProbe, "title")} {Tag(mxProbe, "track")} {Chapters(mxProbe)} {Seconds(mxProbe)}");
+    && Chapters(mxProbe) == "02 Two" && Math.Abs(Seconds(mxProbe) - 6) < 0.3, $"{Audio(mxProbe)} {Tag(mxProbe, "title")} {Tag(mxProbe, "track")} {Chapters(mxProbe)} {Seconds(mxProbe)}");
 Keep(mxNewFiles[0]);
 var mxNewItems = new List<AudioBook> { FileItem(mxNewFiles[0], 6), FileItem(mxNewFiles[1], 6), mxItems[2] };
 var mxNew = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxNewItems, Title = "Mixed Parts", FolderTitle = "Mixed Parts", Author = "Author", FolderPath = mxDir, DateAdded = DateTime.UtcNow, Keys = mxNewItems.Select(i => FileKey.From(new FileInfo(i.Path).Length, i.Path)).ToList() };
@@ -3482,6 +3485,18 @@ var ffEach = FfEdit(ffOld);
 M4bCombiner.FollowFiles(ffEach, ffMove, ffBook);
 Check("follow files: converted each, by the new number", ffEach.ChaptersFor(ffBook) is { } ffC && ffC.Marks!.Keys.Single() == 0 && ffC.Marks[0][1].Title == "B2"
     && ffC.Titles![1] == "A" && ffEach.FirstFile == Fk(5, "b.mp3"));
+var ffOther = FfEdit(Fk(5, "b.mp3"), Fk(3, "a.m4a")); // set when the files were ordered b, a
+M4bCombiner.FollowFiles(ffOther, ffMove, ffBook);
+Check("follow files: an edit set in another order of the files", ffOther.ChaptersFor(ffBook) is { } ffO && ffO.Marks!.Keys.Single() == 1 && ffO.Titles![0] == "A");
+string FfNow(FileKey?[] was, params FileKey?[] now) => FfEdit(was).Chapters!.For(now) is { } e ? $"{e.Marks!.Keys.Single()} {e.Titles!.Keys.Single()}" : "none"; // ! : set just now
+var ffEqual = new FileKey?[] { Fk(5, "dune 2.mp3"), Fk(5, "dune.mp3") };
+var ffSame = string.Join("|", FfNow(ffEqual, Fk(5, "dune.mp3"), Fk(5, "dune 2.mp3")), FfNow([.. ffEqual, Fk(7, "dune 0.mp3")], Fk(7, "dune 0.mp3"), Fk(5, "dune.mp3"), Fk(5, "dune 2.mp3")),
+    FfNow(ffEqual, Fk(5, "one.mp3"), Fk(5, "two.mp3")), FfNow([.. ffEqual, Fk(7, "dune 0.mp3")], Fk(7, "one.mp3"), Fk(5, "two.mp3"), Fk(5, "three.mp3")),
+    FfNow([null, Fk(5, "b.mp3")], Fk(5, "b.mp3"), null));
+Check("a book's files in another order, two of them of equal size: told by name; renamed, by the order; both changed, or one of no known size, no edit", ffSame == "0 1|1 2|1 0|none|none", ffSame);
+var ffReordered = FfEdit(Fk(9, "a.mp3"), Fk(5, "b.mp3")).ChaptersFor(ffBook);
+Check("a book's files in another order (dogear-bug-files-out-of-order): the edit follows them", ffReordered?.Marks!.Keys.Single() == 0 && ffReordered.Titles![1] == "A"
+    && FfEdit(Fk(9, "a.mp3"), Fk(4, "b.mp3")).ChaptersFor(ffBook) is null && FfEdit(Fk(5, "a.mp3"), Fk(5, "b.mp3")).ChaptersFor(ffBook) is null);
 var ffOne = new Book { Key = "/ff", Id = Guid.NewGuid(), LibraryId = libId, Representative = mxRep, Title = "F", DateAdded = DateTime.UtcNow,
     Files = new[] { FileItem("/ff/F.m4b", 12) }, Keys = new FileKey?[] { Fk(14, "f.m4b") } };
 var ffCombined = FfEdit(ffOld);
@@ -3853,6 +3868,7 @@ foreach (var (what, from, to, ended) in new[]
     var onCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { on }))));
     await onCombiner.StartAsync(default);
     var onHeld = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
+    var onHeldOther = svc.EditChapters(OnBook(onB, onA), new[] { Ce(0, 0, "Two"), Ce(1, 0, "One") }); // its files in another order now
     File.WriteAllBytes(onA.Path, new byte[10]);
     var onBack = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
     File.Delete(onA.Path);
@@ -3865,7 +3881,7 @@ foreach (var (what, from, to, ended) in new[]
     var onWanted = finished ? "finished" : $"{from}";
     Check($"migration: {what} between the change and the scan: the place before the change comes back",
         onPlace == onWanted, $"{onPlace}, wanted {onWanted}");
-    Check("chapters can't be edited between a change and the scan that finds the new files", onHeld?.StartsWith("The book's files are being changed", StringComparison.Ordinal) == true && onFree is null, $"{onHeld} | {onFree}");
+    Check("chapters can't be edited between a change and the scan that finds the new files", onHeld?.StartsWith("The book's files are being changed", StringComparison.Ordinal) == true && onHeldOther == onHeld && onFree is null, $"{onHeld} | {onHeldOther} | {onFree}");
     Check("...but once the old files are put back by hand", onBack is null, onBack);
     overrides.Set(onRep.Path, new BookOverride());
 }
@@ -5233,6 +5249,14 @@ await renames.MigrateAsync();
 Check("tags changed in all but one of a book's equal parts: a bookmark stays on its own file", store.GetBookmarks(user.Id, evenFolder.Id) is [{ FileIndex: 1 }],
     string.Join(",", store.GetBookmarks(user.Id, evenFolder.Id).Select(b => b.FileIndex)));
 Check("tags changed in a book's files: its edited chapters stay", EvenTitles() == "One,Two,Three,Four", EvenTitles());
+evenParts[1].Size -= 2;
+evenParts[2].Size -= 3; // each its own size
+index.Invalidate();
+await renames.MigrateAsync();
+(evenParts[2].Size, evenParts[3].Size) = (evenParts[3].Size, evenParts[2].Size); // the tags of two exchanged
+index.Invalidate();
+await renames.MigrateAsync();
+Check("... and when two files have each other's size now", EvenTitles() == "One,Two,Three,Four", EvenTitles());
 evenParts[0].Size += 40_000;
 evenParts[0].RunTimeTicks += TimeSpan.FromMinutes(1).Ticks;
 index.Invalidate();
@@ -5240,6 +5264,24 @@ await renames.MigrateAsync();
 Check("one of a book's files replaced by another, longer: its edited chapters no longer apply", EvenTitles() != "One,Two,Three,Four", EvenTitles());
 folders.Remove(evenFolder);
 allItems.RemoveAll(evenParts.Contains);
+
+// A book in its tags' order, its track numbers corrected: an edit follows its files.
+var catchDir = $"{Root}/Joseph Heller/Catch-22";
+var catchFolder = new Folder { Id = Guid.NewGuid(), Path = catchDir, Name = "Catch-22" };
+var catchParts = new[] { "A", "B", "C" }.Select((n, i) => { var p = UpPart(catchDir, $"Catch-22 - {n}.mp3", 2_330_000); p.IndexNumber = i + 1; return p; }).ToArray();
+folders.Add(catchFolder);
+allItems.AddRange(catchParts);
+index.Invalidate();
+await renames.MigrateAsync();
+Check("chapters of a book in its tags' order edited", svc.EditChapters(index.GetBook(catchFolder.Id)!, new[] { "One", "Two", "Three" }.Select((t, i) => Ce(i, 0, t)).ToList()) is null); // ! : just added
+(catchParts[1].IndexNumber, catchParts[2].IndexNumber) = (3, 2);
+catchParts.ToList().ForEach(p => p.Size += 1);
+index.Invalidate();
+await renames.MigrateAsync();
+var catchTitles = string.Join(",", svc.GetChapters(index.GetBook(catchFolder.Id)!, out _).Select(c => c.Title));
+Check("... its track numbers corrected, two files change places: each keeps its edited chapters", catchTitles == "One,Three,Two", catchTitles);
+folders.Remove(catchFolder);
+allItems.RemoveAll(catchParts.Contains);
 
 // A book's folder made a series folder, its file moved into a folder in it: the edits follow.
 var nestRoot = Directory.CreateTempSubdirectory("abp-nested").FullName;
@@ -7546,6 +7588,13 @@ Check("chapter editor: refused: files as chapters can only be renamed", svc.Edit
 Check("chapter editor: files as chapters renamed, an emptied title back to the file's",
     svc.EditChapters(mbBook, new[] { Ce(0, 0, "The Radch"), Ce(1, 0, " ") }) is null && Chs(mbBook) == "0:0:The Radch|1:0:Part 2"
     && !chapters.ContainsKey(mbFiles[0].Id), Chs(mbBook));
+var mbEdit = overrides.Get(mbBook.Key)!; // ! : saved above
+mbEdit.Chapters = new ChapterEdit { Files = mbBook.FileKeys().AsEnumerable().Reverse().ToList(), Titles = new() { [1] = "The Radch" } };
+overrides.Set(mbBook.Key, mbEdit); // as saved when another version of DogEar ordered the files the other way
+index.Invalidate();
+await renames.MigrateAsync();
+Check("chapter editor: the files in another order: the edit follows, and is stored so", Chs(index.FindByAnyId(mbFiles[0].Id)!) == "0:0:The Radch|1:0:Part 2"
+    && overrides.Get(mbBook.Key)!.Chapters is { } mbNow && mbNow.Files.SequenceEqual(mbBook.FileKeys()) && mbNow.Titles!.Keys.Single() == 0);
 var mbMore = Ab($"{mbFolder.Path}/Part 3.mp3", 60); mbMore.Size = 78_000_003;
 allItems.Add(mbMore);
 index.Invalidate();
