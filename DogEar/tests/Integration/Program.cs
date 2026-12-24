@@ -4994,48 +4994,57 @@ Check("a book's files moved, others left behind a while: its edits and speed fol
 folders.Remove(spNewFolder);
 allItems.RemoveAll(spNewParts.Contains);
 
-// A book of three discs, each with a 01.mp3. Its tags changed, then its folder renamed: all of it follows. Disc 1 gone for
-// a while, or moved with the others left behind: what is stored for its file isn't taken for the next disc's 01.mp3.
-foreach (var (what, retag, away, wanted) in new[] { ("its tags changed, then renamed", true, false, "0 1.8 Edited"), ("disc 1 gone for a while", false, true, "0 1.8 Edited") })
+// A book of three discs, each with a 01.mp3, its files changed in steps, the last with its folder renamed: what is stored
+// for disc 1's file stays with it, found by its size, or by its item in Jellyfin when its tags changed.
+foreach (var (what, wanted, dsSteps) in new (string, string, Func<BaseItem[], IEnumerable<BaseItem>>[])[]
 {
-    var dsDirs = new[] { "", " (2016)" }.Select(d => $"{Root}/Naomi Novik/Discs {what}{d}").ToArray();
+    ("its tags changed", "0", new Func<BaseItem[], IEnumerable<BaseItem>>[] { f => Resized(f, 2_401_010, 2_401_020, 2_401_030), f => f }),
+    ("disc 1 gone for a while", "0", new Func<BaseItem[], IEnumerable<BaseItem>>[] { f => f.Skip(1), f => f.Take(1) }),
+    ("disc 1 gone for a while, back with other tags", "0", new Func<BaseItem[], IEnumerable<BaseItem>>[] { f => f.Skip(1), f => Resized(f, 2_401_010, 2_400_020, 2_400_030), f => f }),
+    ("renumbered, an intro now disc 1's", "1", new Func<BaseItem[], IEnumerable<BaseItem>>[] { f => Resized(f, 2_390_000, 2_400_010, 2_400_020), f => f })
+})
+{
+    var dsDirs = new[] { "", " (2016)" }.Select(d => $"{Root}/Naomi Novik/Discs, {what}{d}").ToArray();
     var dsFolders = dsDirs.Select(d => new Folder { Id = Guid.NewGuid(), Path = d, Name = Path.GetFileName(d) }).ToArray();
-    BaseItem[] Discs(string dir, long more) => Enumerable.Range(1, 3).Select(n => (BaseItem)UpPart(dir, $"Disc {n}/01.mp3", 2_400_000 + (n * 10) + more)).ToArray();
-    var dsFiles = Discs(dsDirs[0], 0);
-    folders.Add(dsFolders[0]);
-    allItems.AddRange(dsFiles);
-    index.Invalidate();
-    await renames.MigrateAsync();
+    var dsFiles = Enumerable.Range(1, 3).Select(n => (BaseItem)UpPart(dsDirs[0], $"Disc {n}/01.mp3", 2_400_000 + (n * 10))).ToArray();
+    await DiscsNow(dsFolders[0], dsFiles);
     var dsKey = FileKey.From(dsFiles[0].Size, dsFiles[0].Path);
     store.AddBookmark(user.Id, dsFolders[0].Id, 0, TimeSpan.FromMinutes(3).Ticks, "disc 1", dsKey);
     store.SaveSettings(user.Id, dsFolders[0].Id, 1.8, null, null, dsKey);
     overrides.Set(dsDirs[0], new BookOverride { Title = "Edited", FirstFileSize = dsKey!.Size, FirstFileName = dsKey.Name }); // ! : it has a size
-    if (retag)
+    foreach (var step in dsSteps.SkipLast(1))
     {
-        foreach (var f in dsFiles)
-        {
-            f.Size += 1000;
-        }
+        await DiscsNow(dsFolders[0], step(dsFiles).ToArray());
     }
 
-    if (away)
-    {
-        allItems.Remove(dsFiles[0]);
-    }
-
-    index.Invalidate();
-    await renames.MigrateAsync();
-    folders.Remove(dsFolders[0]);
-    allItems.RemoveAll(dsFiles.Contains);
-    var dsMoved = Discs(dsDirs[1], retag ? 1000 : 0);
-    folders.Add(dsFolders[1]);
-    allItems.AddRange(away ? dsMoved.Take(1) : dsMoved);
-    index.Invalidate();
-    await renames.MigrateAsync();
+    await DiscsNow(dsFolders[1], dsSteps[^1](dsFiles).Select(f => (BaseItem)UpPart(dsDirs[1], f.Path[(dsDirs[0].Length + 1)..], f.Size!.Value)).ToArray()); // ! : as made above
     var dsNow = $"{store.GetBookmarks(user.Id, dsFolders[1].Id).FirstOrDefault()?.FileIndex} {store.GetSettings(user.Id, dsFolders[1].Id).Book.Speed} {overrides.Get(dsDirs[1])?.Title}";
-    Check($"a book with a 01.mp3 on each disc, {what}: its bookmark, speed and edits stay with its own file", dsNow == wanted, dsNow);
-    folders.Remove(dsFolders[1]);
-    allItems.RemoveAll(dsMoved.Contains);
+    Check($"a book with a 01.mp3 on each disc, {what}, then renamed: its bookmark, speed and edits stay with its own file", dsNow == wanted + " 1.8 Edited", dsNow);
+}
+
+static IEnumerable<BaseItem> Resized(BaseItem[] discs, params long[] sizes)
+{
+    for (var i = 0; i < discs.Length; i++)
+    {
+        discs[i].Size = sizes[i];
+    }
+
+    return discs;
+}
+
+// The library has this folder with these files, of the discs' books only them, and the pass after the rebuild is made.
+async Task DiscsNow(Folder folder, params BaseItem[] files)
+{
+    folders.RemoveAll(f => f.Path.StartsWith($"{Root}/Naomi Novik/Discs, ", StringComparison.Ordinal) || f == folder);
+    allItems.RemoveAll(i => i.Path.StartsWith($"{Root}/Naomi Novik/Discs, ", StringComparison.Ordinal) || i.Path.StartsWith(folder.Path + "/", StringComparison.Ordinal));
+    if (files.Length > 0)
+    {
+        folders.Add(folder);
+        allItems.AddRange(files);
+    }
+
+    index.Invalidate();
+    await renames.MigrateAsync();
 }
 index.Invalidate();
 
@@ -5080,7 +5089,8 @@ Raise("PlaybackStopped", StopOf(shortParts[2], 175, null));
 await Task.Delay(20);
 Check("...a 3:20 file (VBR, measured long) stopped 25 s short of its length: still its end, finished (the 30 s a Stop allows)", store.Get(user.Id, shortParts[2].Id) is { F: true }, store.Get(user.Id, shortParts[2].Id)?.F.ToString());
 
-// ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
+// ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow,
+// its tags changed at the same time
 var soloPath = $"{Root}/Ursula K. Le Guin/The Dispossessed";
 var solo1 = Ab($"{soloPath}/The Dispossessed.m4b", 600, mixed: false, name: "The Dispossessed"); solo1.Size = 66_000_001;
 allItems.Add(solo1);
@@ -5089,6 +5099,8 @@ var soloBook = index.FindByAnyId(solo1.Id)!;
 store.AddBookmark(user.Id, soloBook.Id, 0, TimeSpan.FromMinutes(42).Ticks, "Shevek's wall", soloBook.KeyAt(0));
 store.AddBookmark(user.Id, soloBook.Id, 0, TimeSpan.FromMinutes(43).Ticks, "no file key");
 store.SaveSettings(user.Id, soloBook.Id, 1.4, null, true, soloBook.KeyAt(0));
+await renames.MigrateAsync();
+solo1.Size += 1000;
 var soloFolder = new Folder { Id = Guid.NewGuid(), Path = soloPath, Name = "The Dispossessed" };
 var solo2 = Ab($"{soloPath}/Bonus Interview.mp3", 20, mixed: true, name: "Bonus Interview"); solo2.Size = 66_000_002;
 folders.Add(soloFolder); allItems.Add(solo2);

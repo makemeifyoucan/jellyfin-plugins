@@ -1216,7 +1216,7 @@
                     break;
                 }
             }
-            if (sleep && sleep.mode === 'chapter' && sleep.chapter) {
+            if (sleep && sleep.chapter) {
                 marks.push(chapterEnd(sleep.chapter) - TICKS / 2);
             }
             var m = endMoments(d);
@@ -1330,11 +1330,14 @@
     // The details of the book shown from now on. With its chapters edited since, "End of chapter" goes on with the chapter
     // that ends nearest the old one's end, of the one playing and those after it, unless it is due already (checkSleep).
     function showDetail(d) {
-        var held = sleep && sleep.mode === 'chapter' && detailIs(sleep.book) && !chapterOver(sleep.chapter, TICKS / 2) && sleep.chapter;
+        var held = sleep && detailIs(sleep.book) && !chapterOver(sleep.chapter, TICKS / 2) && sleep.chapter;
         state.detail = d;
         if (held && detailIs(sleep.book) && chapters().length) {
+            var off = function (c) {
+                return Math.abs(chapterEnd(c) - chapterEnd(held));
+            };
             sleep.chapter = chapters().slice(currentChapter().Index).reduce(function (best, c) {
-                return Math.abs(chapterEnd(c) - chapterEnd(held)) < Math.abs(chapterEnd(best) - chapterEnd(held)) ? c : best;
+                return off(c) < off(best) ? c : best;
             });
         }
     }
@@ -3038,8 +3041,8 @@
     var sleptAt = null; // the timer that last paused the book, until one is picked
 
     function sleepChapter() {
-        var c = currentChapter(), slept = sleptAt && sleptAt.book === state.detail.Book.Id && sleptAt.chapter.Index === c.Index;
-        return chapterOver(c, TICKS + (slept ? rewindSeconds(Infinity) * TICKS : 0)) ? chapters()[c.Index + 1] || null : c;
+        var c = currentChapter(), slept = sleptAt && detailIs(sleptAt.book) && chapterEnd(sleptAt.chapter) === chapterEnd(c);
+        return chapterOver(c, TICKS + (slept ? rewindSeconds(Infinity) * TICKS : 0)) ? chapters()[c.Index + 1] : c;
     }
 
     // Whether the book is past a chapter, or within `near` of its end; for one of no known length (in a file Jellyfin

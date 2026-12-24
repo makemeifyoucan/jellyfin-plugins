@@ -176,6 +176,15 @@ const multi = {
     Bookmarks: [], HasEmbeddedChapters: false, ProviderIds: {}
 };
 
+// `multi`, its first file one Jellyfin hasn't measured: of no length, the others placed as if it had none.
+const unmeasured = () => {
+    const b = JSON.parse(JSON.stringify(multi));
+    b.Files[0].RuntimeTicks = b.Chapters[0].DurationTicks = 0;
+    [1, 2].forEach(i => { b.Files[i].BookStartTicks = b.Chapters[i].BookStartTicks = (i - 1) * 5 * MIN; });
+    b.Book.DurationTicks = 10 * MIN;
+    return b;
+};
+
 const CFG16 = { SkipCredits: true, AutoPlayNextInSeries: true, AutoPlayCountdownSeconds: 10, SmartRewind: true, EnableVoiceBoost: true };
 const CRED = 'cccc5555cccc5555cccc5555cccc5555';
 const credits = {
@@ -14121,9 +14130,7 @@ run(async () => {
     }
     {
         // A file before the last chapter with no length yet doesn't matter to where the book ends.
-        const t = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, multi, { Book: Object.assign({}, multi.Book, { DurationTicks: 10 * MIN }),
-            Files: multi.Files.map((f, i) => Object.assign({}, f, i ? { BookStartTicks: (i - 1) * 5 * MIN } : { RuntimeTicks: 0 })),
-            Chapters: multi.Chapters.map((c, i) => Object.assign({}, c, i ? { BookStartTicks: (i - 1) * 5 * MIN } : { DurationTicks: 0 })) }) });
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': unmeasured() });
         await addAudio(t.w, B1, 60);
         await wait(1300);
         await openQueue(t.w);
@@ -14901,6 +14908,32 @@ run(async () => {
         t.w.close();
     }
     {
+        // ... also with the chapter before removed while the book is paused there
+        const routes = Object.assign(withSettings({ SleepTimer: 'chapter', BedtimeHour: new Date().getHours() }), { __cfg: Object.assign({}, CFG16, { SmartRewindSteps: [[5, 10]] }) });
+        const edited = routes['Audiobooks/Books/book1'];
+        const t = await setup('#/home', routes);
+        const a = await addAudio(t.w, A1, 12 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        playTo(t.w, a, 20 * 60 - 0.4);
+        await wait(1300);
+        const slept = a.paused;
+        edited.Chapters = [Object.assign({}, single.Chapters[0], { DurationTicks: 20 * MIN }), Object.assign({}, single.Chapters[2], { Index: 1 })];
+        t.doc.querySelector('.abp-player [data-act="bookmark"]').click(); // its details are loaded again
+        await wait(50);
+        await submitPrompt(t.doc, 'note', 300);
+        await wait(8000);
+        const shown = t.doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter-menu]').length;
+        t.doc.querySelector('.abp-player .btnPlayPause').click();
+        await wait(1300);
+        const back = a.currentTime < 20 * 60 - 5;
+        playTo(t.w, a, 20 * 60 + 5);
+        await wait(1300);
+        check('bedtime, "End of chapter" paused the book, a chapter before removed meanwhile: Play plays on', slept && shown === 2 && back && !a.paused,
+            { slept, shown, back, paused: a.paused, at: a.currentTime });
+        t.w.close();
+    }
+    {
         // ... but gone back to the start of that chapter first (asleep before its end), it pauses at its end again
         const t = await setup('#/home', withSettings({ SleepTimer: 'chapter', BedtimeHour: new Date().getHours() }));
         const a = await addAudio(t.w, A1, 12 * 60);
@@ -14956,7 +14989,7 @@ run(async () => {
         await submitPrompt(t.doc, 'New', 300);
         await wait(2500);
         const plays = !a.paused, shown = t.doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter-menu]').length;
-        const end = at.includes(19 * MIN) ? 19 * 60 : 20 * 60;
+        const end = at[at.length - 1] / MIN * 60; // where the last chapter starts
         playTo(t.w, a, end - 0.4);
         await wait(1300);
         check(`"End of chapter", then a chapter ${how}: the book pauses at its end`, plays && shown === at.length && a.paused && a.currentTime < end + 5, { plays, shown, paused: a.paused, at: a.currentTime });
@@ -14964,13 +14997,10 @@ run(async () => {
     }
     {
         // "End of chapter" in a file Jellyfin hasn't measured, with chapters inside it: paused at its own chapter's end
-        const part = JSON.parse(JSON.stringify(multi));
-        part.Files[0].RuntimeTicks = 0;
-        [1, 2].forEach(i => { part.Files[i].BookStartTicks = part.Chapters[i].BookStartTicks = (i - 1) * 5 * MIN; });
+        const part = unmeasured();
         part.Chapters[0].DurationTicks = 2 * MIN;
         part.Chapters.splice(1, 0, Object.assign({}, part.Chapters[0], { Title: 'Inside', StartTicks: 2 * MIN, BookStartTicks: 2 * MIN, DurationTicks: 0 }));
         part.Chapters.forEach((c, i) => { c.Index = i; });
-        part.Book.DurationTicks = 10 * MIN;
         const t = await setup('#/home', { 'Audiobooks/Books/book2': part, __durations: () => 5 * 60 }); // as the browser reads it
         const a = await addAudio(t.w, B1, 60);
         await wait(1300);
@@ -14985,11 +15015,7 @@ run(async () => {
     }
     {
         // "End of chapter" in a file Jellyfin hasn't measured, a chapter of its own: paused as the next file starts
-        const none = JSON.parse(JSON.stringify(multi));
-        none.Files[0].RuntimeTicks = none.Chapters[0].DurationTicks = 0;
-        [1, 2].forEach(i => { none.Files[i].BookStartTicks = none.Chapters[i].BookStartTicks = (i - 1) * 5 * MIN; });
-        none.Book.DurationTicks = 10 * MIN;
-        const t = await setup('#/home', { 'Audiobooks/Books/book2': none });
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': unmeasured() });
         const a = await addAudio(t.w, B1, 60);
         await wait(1300);
         await openQueue(t.w);

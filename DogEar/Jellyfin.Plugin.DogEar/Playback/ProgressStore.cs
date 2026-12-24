@@ -416,17 +416,16 @@ public sealed class ProgressStore : IDisposable
     }
 
     /// <summary>
-    /// Puts the keyed bookmarks of the books <paramref name="include"/> picks on the file number <paramref name="fileOf"/>
-    /// gives for their book and key (null: they stay), with that file's key as it is now, in place under the lock, and says
-    /// how many moved.
+    /// Puts the keyed bookmarks on the file number <paramref name="fileOf"/> gives for their book and key (null: they
+    /// stay), with that file's key as it is now, in place under the lock, and says how many moved.
     /// </summary>
-    public int RepointBookmarks(Func<Guid, bool> include, Func<Guid, Library.FileKey, (int Index, Library.FileKey? Key)?> fileOf)
+    public int RepointBookmarks(Func<Guid, Library.FileKey, (int Index, Library.FileKey? Key)?> fileOf)
     {
         lock (_lock)
         {
             var moved = 0;
             var rekeyed = false;
-            foreach (var (book, list) in _users.Values.SelectMany(u => u.Bookmarks).Where(b => include(b.Key)))
+            foreach (var (book, list) in _users.Values.SelectMany(u => u.Bookmarks))
             {
                 foreach (var b in list)
                 {

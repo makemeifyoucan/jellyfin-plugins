@@ -35,9 +35,10 @@ public sealed class RenameTracker : IHostedService
     // book's id with it. Only in memory, so a book renamed before the first pass after a start isn't in it. Under _gate.
     private readonly Dictionary<Guid, FileKey> _firstFiles = new();
 
-    // Every file's key at the last pass, by its item: one whose tags changed since keeps its item, and has another size.
-    // Only in memory, so tags changed while the server was off aren't told. Under _gate.
-    private Dictionary<Guid, FileKey> _lastKeys = new();
+    // Every file's key at the last whole pass, by its item: one whose tags changed since keeps its item, and has another
+    // size. One that isn't in the index now stays: its disc may be back later. Only in memory, so tags changed while the
+    // server was off aren't told. Under _gate.
+    private readonly Dictionary<Guid, FileKey> _lastKeys = new();
 
     public RenameTracker(
         BookIndex index,
@@ -108,7 +109,7 @@ public sealed class RenameTracker : IHostedService
         {
             var books = _index.GetBooks();
             var files = new Dictionary<Guid, (Book Book, int Index)>();
-            var keyed = new Dictionary<long, List<(Guid Id, FileKey Key)>>();
+            var keyed = new FilesByKey(files, _lastKeys);
             var byId = new Dictionary<Guid, Book>();
             var byPath = new Dictionary<string, Book>(StringComparer.Ordinal);
             foreach (var b in books)
@@ -120,27 +121,20 @@ public sealed class RenameTracker : IHostedService
                     files[b.Files[i].Id] = (b, i);
                     if (b.KeyAt(i) is { } k)
                     {
-                        if (!keyed.TryGetValue(k.Size, out var bucket))
-                        {
-                            keyed[k.Size] = bucket = new List<(Guid, FileKey)>(1);
-                        }
-
-                        bucket.Add((b.Files[i].Id, k));
+                        keyed.Add(b.Files[i].Id, k);
                     }
                 }
             }
 
-            if (keyed.Count == 0)
+            if (keyed.IsEmpty)
             {
                 return 0;
             }
 
-            // Where a file of a book is in it now, by a key stored earlier: the file whose tags changed since the last pass,
-            // or the one of that size (Find). Null: it isn't in the book (its files may be moving, others left behind).
-            var retagged = Retagged(files);
+            // Where a file of a book is in it now, by a key stored earlier. Null: it isn't in the book (its files may be
+            // moving, others left behind).
             (int Index, FileKey? Key)? Now(Guid bookId, FileKey key) =>
-                (retagged.TryGetValue((bookId, key), out var fileId) || (Find(keyed, key) is Guid found && (fileId = found) != default))
-                    && files[fileId] is var (book, index) && book.Id == bookId ? (index, book.KeyAt(index)) : null;
+                keyed.Find(key, bookId) is Guid id && files[id] is var (book, index) ? (index, book.KeyAt(index)) : null;
 
             // Only entries of a file or book that isn't in the index any more are copied out of the stores.
             RefreshKeys(byId, byPath, files, Now);
@@ -148,17 +142,15 @@ public sealed class RenameTracker : IHostedService
             moved += MovePositions(files, keyed);
             moved += MoveBookmarks(byId, files, keyed);
 
-            // A book still in the index whose folder's files changed (one added, removed or renamed so the order moved)
-            // keeps its id, so MoveBookmarks leaves its bookmarks alone; but they are placed by their file's number
-            // (BookService.Details ToDetail), so each after the change would open the wrong file. Each is put back on its
-            // own file, when that is still in the same book. One without a key (older data), or whose file is gone or can't
-            // be told apart, stays by number. Walked in place under the store's lock, with no copies: on every rebuild, and
-            // almost always nothing moves.
-            moved += _store.RepointBookmarks(byId.ContainsKey, Now);
+            // A book still in the index keeps its id, so MoveBookmarks leaves its bookmarks alone; but they are placed by
+            // their file's number (BookService.Details ToDetail), wrong once its files changed: each goes back on its own
+            // file. One without a key (older data), or whose file is gone or can't be told apart, stays by number.
+            moved += _store.RepointBookmarks(Now);
 
             moved += MoveByFirstFile(byId, files, keyed);
             moved += await MoveOverridesAsync(byPath, keyed, files).ConfigureAwait(false);
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
+            keyed.Remember(_lastKeys); // last: a pass that fails is made again, and tells the same changes
 
             if (moved > 0)
             {
@@ -183,31 +175,15 @@ public sealed class RenameTracker : IHostedService
     // isn't in the book any more stays (now: MigrateAsync).
     private void RefreshKeys(Dictionary<Guid, Book> byId, Dictionary<string, Book> byPath, Dictionary<Guid, (Book Book, int Index)> files, Func<Guid, FileKey, (int Index, FileKey? Key)?> now)
     {
-        FileKey? TiedFile(Guid id, FileKey? stored) => stored is null ? byId.GetValueOrDefault(id)?.KeyAt(0) : now(id, stored)?.Key;
+        FileKey? TiedFile(Guid id, FileKey? stored)
+        {
+            var first = byId.GetValueOrDefault(id)?.KeyAt(0);
+            return stored is null || stored == first ? first : now(id, stored)?.Key; // the first file's as a rule: no search
+        }
+
         _store.RefreshKeys(id => files.TryGetValue(id, out var at) ? at.Book.KeyAt(at.Index) : null, TiedFile);
         _books.Listening.RefreshKeys(TiedFile);
         _overrides.RefreshKeys((path, stored) => byPath.GetValueOrDefault(path) is { } book ? TiedFile(book.Id, stored) : null);
-    }
-
-    // The files whose key changed since the last pass, by their book and the key they had.
-    private Dictionary<(Guid Book, FileKey Was), Guid> Retagged(Dictionary<Guid, (Book Book, int Index)> files)
-    {
-        var retagged = new Dictionary<(Guid Book, FileKey Was), Guid>();
-        var keys = new Dictionary<Guid, FileKey>(files.Count);
-        foreach (var (id, (book, index)) in files)
-        {
-            if (book.KeyAt(index) is { } key)
-            {
-                keys[id] = key;
-                if (_lastKeys.TryGetValue(id, out var was) && was != key)
-                {
-                    retagged.TryAdd((book.Id, was), id);
-                }
-            }
-        }
-
-        _lastKeys = keys;
-        return retagged;
     }
 
     private bool Gone(Guid itemId) => _library.GetItemById(itemId) is null;
@@ -216,17 +192,13 @@ public sealed class RenameTracker : IHostedService
     // (a second audio file added to a one-file book's folder makes the folder the book).
     private bool Moved(Guid bookId, Dictionary<Guid, (Book Book, int Index)> files) => files.ContainsKey(bookId) || Gone(bookId);
 
-    // Every match shares the wanted size, so only that size's files need comparing.
-    private static Guid? Find(Dictionary<long, List<(Guid Id, FileKey Key)>> keyed, FileKey wanted) =>
-        keyed.TryGetValue(wanted.Size, out var bucket) ? Match(bucket, wanted) : null;
-
     // Cheapest checks first: in-memory lookups, and the database only for an entry that has somewhere to go.
-    private int MovePositions(Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    private int MovePositions(Dictionary<Guid, (Book Book, int Index)> files, FilesByKey keyed)
     {
         var moved = 0;
         foreach (var (userId, itemId, pos) in _store.AllPositions(id => !files.ContainsKey(id)))
         {
-            if (pos.Key is not { } key || Find(keyed, key) is not Guid target
+            if (pos.Key is not { } key || keyed.Find(key) is not Guid target
                 || !Gone(itemId) || !_store.MovePosition(userId, itemId, target))
             {
                 continue;
@@ -245,7 +217,7 @@ public sealed class RenameTracker : IHostedService
     /// </summary>
     private void PushToJellyfin(Guid userId, BaseItem file, TrackedPosition pos) => WatchSync.Push(_users, _userData, _books.LiveItem, _logger, userId, file, pos);
 
-    private int MoveBookmarks(Dictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    private int MoveBookmarks(Dictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, FilesByKey keyed)
     {
         var moved = 0;
         foreach (var (userId, bookId, list) in _store.AllBookmarks(id => !books.ContainsKey(id)))
@@ -255,7 +227,7 @@ public sealed class RenameTracker : IHostedService
             var unmatched = new List<Bookmark>();
             foreach (var bm in list)
             {
-                if (bm.Key is not { } key || Find(keyed, key) is not Guid fileId)
+                if (bm.Key is not { } key || keyed.Find(key) is not Guid fileId)
                 {
                     unmatched.Add(bm);
                     continue;
@@ -299,7 +271,7 @@ public sealed class RenameTracker : IHostedService
 
     // A book's speed and voice boost, and its listening history (time listened, finishes), follow its first file, like
     // its bookmarks: once the book's old id is gone, each moves to the book that file is in now.
-    private int MoveByFirstFile(Dictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    private int MoveByFirstFile(Dictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, FilesByKey keyed)
     {
         Func<Guid, bool> gone = id => !books.ContainsKey(id);
         var entries = _store.AllSettings(gone)
@@ -313,7 +285,7 @@ public sealed class RenameTracker : IHostedService
         var moved = 0;
         foreach (var (bookId, firstFile, move) in entries)
         {
-            if (firstFile is not { } key || Find(keyed, key) is not Guid fileId || !Moved(bookId, files))
+            if (firstFile is not { } key || keyed.Find(key) is not Guid fileId || !Moved(bookId, files))
             {
                 continue;
             }
@@ -326,7 +298,7 @@ public sealed class RenameTracker : IHostedService
 
     // Whose favourite a book is follows its first file too, once for each old id (one taken off the new book stays off). It
     // is asked of Jellyfin, whose failure (its database busy) leaves the rest of the pass as it is.
-    private void MoveFavorites(Dictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    private void MoveFavorites(Dictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, FilesByKey keyed)
     {
         foreach (var b in books.Values)
         {
@@ -341,7 +313,7 @@ public sealed class RenameTracker : IHostedService
             var users = _users.GetUsers().ToList();
             foreach (var (from, first) in _firstFiles.Where(f => !books.ContainsKey(f.Key)).ToList())
             {
-                if (Find(keyed, first) is not Guid fileId || !Moved(from, files))
+                if (keyed.Find(first) is not Guid fileId || !Moved(from, files))
                 {
                     continue;
                 }
@@ -362,12 +334,12 @@ public sealed class RenameTracker : IHostedService
         }
     }
 
-    private async Task<int> MoveOverridesAsync(Dictionary<string, Book> books, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed, Dictionary<Guid, (Book Book, int Index)> files)
+    private async Task<int> MoveOverridesAsync(Dictionary<string, Book> books, FilesByKey keyed, Dictionary<Guid, (Book Book, int Index)> files)
     {
         var moved = 0;
         foreach (var (path, o) in _overrides.All(path => !books.ContainsKey(path)))
         {
-            if (o.FirstFile is not { } first || Find(keyed, first) is not Guid fileId)
+            if (o.FirstFile is not { } first || keyed.Find(first) is not Guid fileId)
             {
                 continue;
             }
@@ -436,6 +408,51 @@ public sealed class RenameTracker : IHostedService
                 _logger.LogError(ex, "DogEar: rename tracking failed");
             }
         });
+    }
+
+    // The files of the index by their key as it is now, and by the one they had when their tags changed since the last pass
+    // (lastKeys, by item). Every match shares the wanted size, so only that size's files need comparing.
+    private sealed class FilesByKey(Dictionary<Guid, (Book Book, int Index)> files, IReadOnlyDictionary<Guid, FileKey> lastKeys)
+    {
+        private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _now = new();
+        private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _before = new();
+
+        public bool IsEmpty => _now.Count == 0;
+
+        public void Add(Guid id, FileKey key)
+        {
+            AddTo(_now, id, key);
+            if (lastKeys.TryGetValue(id, out var last) && last != key)
+            {
+                AddTo(_before, id, last);
+            }
+        }
+
+        // The file a key stored earlier is of, in one book or in any. As it is now first: files renumbered in place
+        // (01.mp3 is now the intro, 02.mp3 what 01.mp3 was) each have another file's item.
+        public Guid? Find(FileKey wanted, Guid? inBook = null) => FindIn(_now, wanted, inBook) ?? FindIn(_before, wanted, inBook);
+
+        public void Remember(Dictionary<Guid, FileKey> keys)
+        {
+            foreach (var (id, key) in _now.Values.SelectMany(f => f))
+            {
+                keys[id] = key;
+            }
+        }
+
+        private static void AddTo(Dictionary<long, List<(Guid Id, FileKey Key)>> bySize, Guid id, FileKey key)
+        {
+            if (!bySize.TryGetValue(key.Size, out var bucket))
+            {
+                bySize[key.Size] = bucket = new List<(Guid, FileKey)>(1);
+            }
+
+            bucket.Add((id, key));
+        }
+
+        private Guid? FindIn(Dictionary<long, List<(Guid Id, FileKey Key)>> bySize, FileKey wanted, Guid? inBook) =>
+            !bySize.TryGetValue(wanted.Size, out var bucket) ? null
+                : Match(inBook is { } book ? bucket.Where(f => files[f.Id].Book.Id == book).ToList() : bucket, wanted);
     }
 
     // Where a moved book's bookmarks go: one book, the bookmarks for it, and its old file numbers -> new.
