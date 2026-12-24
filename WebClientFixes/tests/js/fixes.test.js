@@ -9547,33 +9547,18 @@ async function jellyfinPlayback(fixes, opts = {}) {
         failing.media.playRejects = 'NotSupportedError';
         await failing.settle(); await wait(500);
         check('next-twice: a song whose play fails gets no Next carried out into Jellyfin\'s handling of the failure', failing.reached() === 1 && !appliedCount(failing.w, 'next-twice') && failing.loads().indexOf('song3') < 0 && quiet(failing), failing.detail());
-        // A key held down: jellyfin-web calls nextTrack at every repeated keydown (keyboardNavigation.js v12.4 248-249).
-        const held = await nextTwices('f=next-twice');
-        await held.playing(held.songs(5));
-        held.doc.addEventListener('keydown', () => held.pm.nextTrack());
-        const key = repeat => held.doc.dispatchEvent(new held.w.KeyboardEvent('keydown', { key: 'MediaTrackNext', repeat }));
-        key(false); await wait(20);
-        for (let i = 0; i < 6; i++) { key(true); await wait(20); }
-        await held.settle();
-        check('next-twice: a Next key held down owes nothing: its repeats are left to Jellyfin', held.reached() === 7 && !appliedCount(held.w, 'next-twice') && held.place() === 1 && quiet(held), held.detail());
-        // Round 2: OK or Enter held on the focused Next button clicks it at each repeat, the click coming after its
-        // keydown (seen in Chromium: project files wcf/next-twice/build/held-key.js).
-        const button = await nextTwices('f=next-twice');
-        await button.playing(button.songs(5));
-        const enter = (type, repeat) => button.doc.dispatchEvent(new button.w.KeyboardEvent(type, { key: 'Enter', repeat }));
-        enter('keydown', false); button.next(); await wait(20);
-        for (let i = 0; i < 6; i++) { enter('keydown', true); button.next(); await wait(20); }
-        enter('keyup');
-        await button.settle();
-        check('next-twice: OK held on the Next button owes nothing: the clicks of its repeats are left to Jellyfin', button.reached() === 7 && !appliedCount(button.w, 'next-twice') && button.place() === 1 && quiet(button), button.detail());
-        button.next(); await wait(20); button.next(); await button.settle();
-        check('next-twice: once the key is up, two Nexts are two again', button.place() === 3 && appliedCount(button.w, 'next-twice') === 1, button.detail());
-        const pressed = await nextTwices('f=next-twice');
-        await pressed.playing(pressed.songs(5));
-        pressed.doc.addEventListener('keydown', () => pressed.pm.nextTrack());
-        for (let i = 0; i < 2; i++) { pressed.doc.dispatchEvent(new pressed.w.KeyboardEvent('keydown', { key: 'MediaTrackNext' })); await wait(20); }
-        await pressed.settle();
-        check('next-twice: the key pressed twice is two Nexts', pressed.place() === 2 && appliedCount(pressed.w, 'next-twice') === 1, pressed.detail());
+        // Rounds 1 to 3: a key held down. jellyfin-web calls nextTrack at every repeated keydown of a Next key
+        // (keyboardNavigation.js v12.4 248-249), and the browser clicks a focused Next button at each repeat of Enter
+        // (seen in Chromium: project files wcf/next-twice/build/held-key.js). Whatever the calls come from, two are
+        // owed at most, so playback goes on by two songs at most after the release; and no key changes what the fix does.
+        const many = await nextsAtOnce('f=next-twice', 7, { items: t => t.songs(8) });
+        check('next-twice: seven Nexts while a song loads owe two at most: three songs on, the rest not passed on', many.place() === 3 && many.reached() === 3 && appliedCount(many.w, 'next-twice') === 2 && quiet(many), many.detail());
+        const keys = await nextTwices('f=next-twice');
+        await keys.playing(keys.songs(8));
+        keys.doc.dispatchEvent(new keys.w.KeyboardEvent('keydown', { key: 'Control', repeat: true })); // a key held, its release never seen
+        keys.next(); await wait(20); keys.next(); await wait(20); keys.next();
+        await keys.settle();
+        check('next-twice: a key held down elsewhere changes nothing: three Nexts end three songs on', keys.place() === 3 && appliedCount(keys.w, 'next-twice') === 2 && quiet(keys), keys.detail());
         // Beside early-pause: a Next kept back is an ask to play for it too, as it is without next-twice.
         const order = await nextTwices('f=early-pause,next-twice');
         await order.playing(order.songs(5));
