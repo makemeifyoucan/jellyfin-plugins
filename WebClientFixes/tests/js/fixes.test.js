@@ -10297,10 +10297,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await until(() => t.startedItems() === item.Id, 30000);
         t.pm.hold('playbackInfo');
     };
+    // Whether a film was stopped as it loaded over the theme video before it: nothing plays, nothing more started.
+    const stoppedFilm = (t, before) => t.startedItems() === before && !t.plays() && !t.pm.getCurrentPlayer() && appliedCount(t.w, 'next-stop') === 1;
     test('next-stop', async check => {
         // Next within a theme's own items: jellyfin-web's stop holds the next theme, as a user's Stop. And a film
-        // picked while a theme video plays (in the video player, without the video page): left to Jellyfin once its
-        // player's play is under way, as after an item in another player.
+        // picked while a theme video plays, stopped by the bar as its file loads: withheld, as after another film.
         const [next, film] = await Promise.all([firstStop('f=next-stop', { slow: true }), firstStop('f=&c=next-stop', { slow: true })]);
         await next.pick(songItem('theme1'), Object.assign({ items: [songItem('theme1'), songItem('theme2')] }, THEME_PLAY)); await next.fetched(); await next.arrive();
         await until(() => next.startedItems() === 'theme1', 30000);
@@ -10317,7 +10318,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await film.pm.stop(film.pm.getCurrentPlayer());
         if (el) { film.media.metadata(el, 180); }
         await followed();
-        check('next-stop: a film picked while a theme video plays, the bar\'s Stop while its file loads: left to Jellyfin, nothing counted or judged', !!el && !appliedCount(film.w, 'next-stop') && !checksOf(film) && !film.w.__webClientFixes.failed.length, film.detail());
+        check('next-stop: a film picked while a theme video plays, the bar\'s Stop while its file loads: the film not reported playing, counted once', !!el && stoppedFilm(film, 'themevideo') && checksOf(film) === 'next-stop:bug' && !film.w.__webClientFixes.failed.length, film.detail());
     });
     // The calls of a player's stop from here on.
     const countStops = player => {
@@ -10389,9 +10390,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // The same stop once the item picked loads in the video player, which played the theme video: passed on, it ends
         // that load, whose play answers all the same (seen live on 12.4 with no plugin: the film never played, was
         // reported playing at 0:00, and lost its saved place). A film and a channel (its stream opened on the server).
-        // off, watched: without the fix. again, named: more Stops while the film loads, naming no player or the player (the
-        // user's: a remote's, the now-playing bar's). None reaches the load, so the film's place can't be lost.
-        // group: a SyncPlay group's Stop names the player too, comes once, and is passed on.
+        // off, watched: without the fix. again, named: one more Stop while the film loads, naming no player or the player
+        // (the user's: a remote's, the now-playing bar's): carried out as any. group: a SyncPlay group's, naming it.
         const [film, live, off, watched, again, named, group] = await Promise.all(['f=&c=next-stop', 'f=&c=next-stop', 'f=', 'f=&c=&w=next-stop', 'f=&c=next-stop', 'f=&c=next-stop', 'f=&c=next-stop'].map(f => firstStop(f, { slow: true })));
         for (const t of [film, live, off, watched, again, named, group]) {
             await t.pick(filmItem('themevideo'), THEME_PLAY); await t.fetched(); await t.arrive();
@@ -10408,7 +10408,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             if (t.el) { t.media.metadata(t.el, 180); }
             await followed();
         }
-        await Promise.all([film, live, again, named].map(t => until(() => t.startedItems() === 'themevideo,film1', 3000)));
+        await Promise.all([film, live].map(t => until(() => t.startedItems() === 'themevideo,film1', 3000)));
         const alone = await firstStop('f=&c=next-stop', { slow: true }); // nothing picked over it: the stop is the theme's
         await alone.pick(filmItem('themevideo'), THEME_PLAY); await alone.fetched(); await alone.arrive();
         await until(() => alone.startedItems() === 'themevideo', 30000);
@@ -10419,13 +10419,28 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: ...a channel: the same', !!live.el && live.startedItems() === 'themevideo,film1' && live.el.isConnected && live.leftAlone(), live.detail());
         await film.pm.stop(); await followed();
         check('next-stop: ...and the next Stop, once the film plays, stops it', !film.plays() && !film.pm.getCurrentPlayer() && !appliedCount(film.w, 'next-stop'), film.detail());
-        for (const [t, what] of [[again, 'a second one'], [named, 'one naming the player (the bar\'s)']]) {
-            check(`next-stop: ...${what} while the film still loads: the film plays all the same`, !!t.el && t.startedItems() === 'themevideo,film1' && t.el.isConnected && t.leftAlone(), t.detail());
+        for (const [t, what] of [[again, 'a second one'], [named, 'one naming the player (the bar\'s)'], [group, 'a SyncPlay group\'s']]) {
+            check(`next-stop: ...${what} while the film still loads: the user's, the film stopped, counted once`, !!t.el && !t.el.isConnected && stoppedFilm(t, 'themevideo'), t.detail());
         }
-        check('next-stop: ...a SyncPlay group\'s Stop: passed on, the film not playing', !!group.el && !group.el.isConnected && !group.plays() && !appliedCount(group.w, 'next-stop'), group.detail());
         for (const [t, what] of [[off, 'off'], [watched, 'only watching for the bug']]) {
             check(`next-stop: ...${what}: the film reported started, its element out of the page (Jellyfin's bug)`, !!t.el && t.startedItems() === 'themevideo,film1' && !t.el.isConnected && !t.plays(), t.detail());
         }
+    });
+    test('next-stop', async check => {
+        // A remote's Stop as a film loads over a theme video is taken for jellyfin-web's own (answered, the film loads on);
+        // then another film is picked and the page left, with jellyfin-web's own: that film plays too.
+        const t = await firstStop('f=&c=next-stop', { slow: true });
+        await t.pick(filmItem('themevideo'), THEME_PLAY); await t.fetched(); await t.arrive();
+        await until(() => t.startedItems() === 'themevideo', 30000);
+        await t.pick(filmItem('film1')); await t.fetched();
+        await until(() => t.loading().length > 0, 30000);
+        await t.pm.stop();
+        await t.pick(filmItem('film2')); await t.pm.stop(); await t.fetched();
+        await until(() => t.loading().length > 0, 30000);
+        const el = t.loading().pop();
+        if (el) { t.media.metadata(el, 180); }
+        await until(() => /film2$/.test(t.startedItems()), 3000);
+        check('next-stop: a stop naming no player after each of two picks over a theme: the second one plays, nothing counted or judged', !!el && /film2$/.test(t.startedItems()) && t.leftAlone(), t.detail());
     });
     test('next-stop', async check => {
         // ...and outside the fade it is passed on to Jellyfin's stop, like any stop that isn't the user's, so that the
