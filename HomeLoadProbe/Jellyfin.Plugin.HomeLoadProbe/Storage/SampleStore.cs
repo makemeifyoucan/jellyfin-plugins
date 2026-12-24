@@ -16,12 +16,10 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 /// </summary>
 public sealed class SampleStore : IDisposable
 {
-    private const string CouldNotSave = "Home Load Probe: could not save {Path}";
-
     private readonly object _lock = new();
     private readonly object _writeLock = new();
     private readonly ILogger<SampleStore> _logger;
-    private readonly List<JsonObject> _samples;
+    private readonly List<string> _samples; // each one's JSON
     private readonly Timer _timer;
     private bool _dirty;
     private long _version;
@@ -54,11 +52,17 @@ public sealed class SampleStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Keeps a sample. It is written out here, not as the store saves: one that can't be (half of a surrogate pair,
+    /// "\ud800", parses but isn't written) throws to its caller. On the save's timer that ended the whole server.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The sample can't be written as JSON.</exception>
     public void Add(JsonObject sample, int max)
     {
+        var json = sample.ToJsonString();
         lock (_lock)
         {
-            _samples.Add(sample);
+            _samples.Add(json);
             var extra = _samples.Count - Math.Max(1, max);
             if (extra > 0)
             {
@@ -77,7 +81,7 @@ public sealed class SampleStore : IDisposable
     {
         lock (_lock)
         {
-            return new JsonArray(_samples.Select(s => (JsonNode)s.DeepClone()).ToArray()).ToJsonString();
+            return "[" + string.Join(',', _samples) + "]";
         }
     }
 
@@ -94,7 +98,6 @@ public sealed class SampleStore : IDisposable
     }
 
     // The timer and Clear can both save: one write at a time, and an older snapshot never lands after a newer one.
-    // Nothing is thrown: on the timer's thread, that would end the whole server.
     public void Flush()
     {
         string json;
@@ -106,16 +109,7 @@ public sealed class SampleStore : IDisposable
                 return;
             }
 
-            try
-            {
-                json = ToJson();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, CouldNotSave, FilePath);
-                return; // still dirty: try again with the next save
-            }
-
+            json = ToJson();
             version = _version;
             _dirty = false;
         }
@@ -136,7 +130,7 @@ public sealed class SampleStore : IDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, CouldNotSave, FilePath);
+                _logger.LogWarning(ex, "Home Load Probe: could not save {Path}", FilePath);
                 lock (_lock)
                 {
                     _dirty = true; // try again with the next save
@@ -151,20 +145,23 @@ public sealed class SampleStore : IDisposable
         Flush();
     }
 
-    private List<JsonObject> Load()
+    private List<string> Load()
     {
         try
         {
-            if (File.Exists(FilePath) && JsonNode.Parse(File.ReadAllText(FilePath)) is JsonArray array)
+            // The file is one level deeper than its samples, each of which the parser took at up to 64 levels, its
+            // default: at that default here, one such sample made the whole file unreadable.
+            var deeper = new JsonDocumentOptions { MaxDepth = 128 };
+            if (File.Exists(FilePath) && JsonNode.Parse(File.ReadAllText(FilePath), documentOptions: deeper) is JsonArray array)
             {
-                return array.OfType<JsonObject>().Select(o => (JsonObject)o.DeepClone()).ToList();
+                return array.OfType<JsonObject>().Select(o => o.ToJsonString()).ToList();
             }
         }
-        catch (Exception ex) when (ex is JsonException or IOException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or IOException)
         {
             _logger.LogWarning(ex, "Home Load Probe: {Path} is unreadable; starting fresh", FilePath);
         }
 
-        return new List<JsonObject>();
+        return new List<string>();
     }
 }
