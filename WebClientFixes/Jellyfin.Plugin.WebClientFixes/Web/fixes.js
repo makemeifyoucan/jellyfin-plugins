@@ -6786,8 +6786,8 @@
     // one in that item's gap. Nothing played, so nothing is handed to Jellyfin (no player to let go, no queue set yet).
     //
     // Left to Jellyfin, the Stop lost as without the fix:
-    // - A video whose player's play is under way, first or after an item in another player (nextPlay). As it begins to
-    //   play, its player asks for the video page (htmlVideoPlayer's onPlaying: showVideoOsd, before its play answers), which, shown with no player, goes Home or
+    // - A video whose player's play is under way: first, after an item in another player, or after a theme video
+    //   (nextPlay). As it begins to play, its player asks for the video page (htmlVideoPlayer's onPlaying: showVideoOsd, before its play answers), which, shown with no player, goes Home or
     //   stays empty (playback/video/index.js v12.4 lines 581-586 and 1668-1714): withholding the play would leave the
     //   user there. A second Stop, once the video plays, stops it. A Stop before the video reaches its player is
     //   carried out.
@@ -6798,8 +6798,8 @@
     // - One in a SyncPlay group (playbackManager.syncPlayEnabled): the group waits for each member's start (syncPlay
     //   QueueCore.js v12.4 lines 169-197), which a withheld play never gives. No move either.
     // - A Live TV channel, first or not (liveStream).
-    // - A Stop naming no player in a move or gap begun while jellyfin-web's theme media played: its own stop of the
-    //   theme comes there when the user leaves the theme's page before the item picked starts (seen live on 12.4: the
+    // - A Stop naming no player after something that is no theme was picked while jellyfin-web's theme media played
+    //   (beginMove): its own stop of the theme comes there when the user leaves the theme's page before the item picked starts (seen live on 12.4: the
     //   film picked never played). One naming the player (the now-playing bar's) is still the user's. Such a stop is
     //   passed on only while it can do no harm (themesStop).
     // - Two items picked while neither has started. A player's play can't be matched to its pick (an album becomes
@@ -6877,25 +6877,25 @@
     //   short, and that stop would never end (stopInMove);
     // - in the gap, once Jellyfin's player holds a source again: the item picked, which the stop would reach.
     function themesStop(inGap, current, run) {
-        var harm = inGap ? jellyfinPlayer(current) && holdsSource(current) : !!current && !listening(current, 'stopped');
+        var harm = inGap ? jellyfinPlayer(current) && holdsSource(current) : current && !listening(current, 'stopped');
         return harm ? Promise.resolve() : run();
     }
 
     // Next, Previous, a queue entry or a pick while one of those players holds an item: a move, until its playbackstop.
-    // pick: a playbackManager.play, which with no player current is one too (first), until that play answers. theme: a pick of
-    // jellyfin-web's theme media. A pick of anything else while a theme plays marks the move theme (not Next or a
+    // pick: a playbackManager.play, which with no player current is one too (first), until that play answers. theme: a
+    // pick of jellyfin-web's theme media. A pick of anything else while a theme plays marks the move theme (not Next or a
     // queue entry, which stay within the theme's own items).
     function beginMove(pm, pick, theme) {
         if (move) {
             endMove(move, true); // a pick after a Stop is the user's: that Stop no longer waits
         }
         var player = currentPlayer(pm);
-        var first = !!pick && !player && !themes && !pm.syncPlayEnabled; // not once a theme has played (a Stop naming none may be jellyfin-web's own), nor in a SyncPlay group (above)
+        // First: not once a theme has played (a Stop naming none may be jellyfin-web's own), nor in a SyncPlay group.
+        var first = !!pick && !player && !themes && !pm.syncPlayEnabled;
         if (first || (queuedPlayer(player) && holdsSource(player))) {
             move = newGap(null, player);
             move.first = first;
-            // Something that is no theme picked while a theme plays (a theme picked: jellyfin-web's stop is then for
-            // both, as a user's).
+            // A theme picked while one plays gets no mark: jellyfin-web's stop is then for both, as a user's.
             move.theme = !!pick && !first && !theme && themeIds.indexOf(streamItem(player.streamInfo)) >= 0;
             wrapNextPlays(pm);
         }
