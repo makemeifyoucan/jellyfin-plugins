@@ -1,7 +1,8 @@
 // build.sh's test runs, on a copy of build.sh in a made-up repository: a plugin with stand-in suites, and stand-ins
 // for dotnet, tools/npm-install.sh, tools/check-organization.js, tools/check-served.js, tools/check-embedded.js and
 // tools/package.py, each of which logs its call. A failing suite shows its FAIL lines (or, with none, the end of its output) and names its kept
-// log; the suites after it still run; the build exits 1 before packaging. Run: node tools/tests/build.test.js
+// log; the suites after it still run; the build exits 1 before packaging. A one-plugin build skips the tools' own suites
+// while no shared file has changed since they last passed (in a git repository). Run: node tools/tests/build.test.js
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -73,9 +74,9 @@ echo "dotnet $1 \${2:-}" >> "${path.join(scratch, 'calls.log')}"
 `, 0o755);
 const logs = path.join(scratch, 'tmp');
 fs.mkdirSync(logs);
-function build(dir, env) {
+function build(dir, env, args = ['--plugin', 'Fake']) {
     fs.rmSync(path.join(scratch, 'calls.log'), { force: true });
-    const r = spawnSync('bash', ['build.sh', '--plugin', 'Fake'], { cwd: dir, encoding: 'utf8',
+    const r = spawnSync('bash', ['build.sh', ...args], { cwd: dir, encoding: 'utf8',
         env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: logs, ...env } });
     const calls = fs.existsSync(path.join(scratch, 'calls.log'))
         ? fs.readFileSync(path.join(scratch, 'calls.log'), 'utf8').trim().split('\n') : [];
@@ -186,6 +187,44 @@ check('a failing tools suite: shown, the next tools suite runs, then the build s
     !r.calls.some((c) => c.startsWith('dotnet')) && !r.calls.includes('suite js-c') && !r.calls.includes('package'), r);
 check('a failing tools suite: the organization and served checks don\'t run either',
     !r.calls.includes('organization') && !r.calls.includes('served'), r.calls);
+
+// ---- a one-plugin build skips the tools' suites that passed with the same shared files ----
+
+const ran = (result) => result.calls.includes('suite tools-a');
+const shared = {
+    '.gitignore': 'obj/\n', 'tools/some-tool.js': '// a tool\n', 'README.md': 'About\n',
+    'tools/tests/a.test.js': suite('tools-a', ['fine']),
+    'Fake/tests/js/b.test.js': suite('js-b', ['fine']),
+};
+let dir = repo(shared);
+check('outside git: the tools\' suites run every time', ran(build(dir)) && ran(build(dir)));
+dir = repo(shared);
+spawnSync('git', ['init', '-q'], { cwd: dir });
+check('a first one-plugin build: the tools\' suites run', ran(build(dir)));
+r = build(dir);
+check('the next: skipped, and it says so; the rest of the build is the same', r.status === 0 && !ran(r) &&
+    /tools\/tests: skipped/.test(r.out) && r.calls.includes('organization') && r.calls.includes('suite js-b') &&
+    r.calls[r.calls.length - 1] === 'package', r);
+write(path.join(dir, 'Fake', 'Jellyfin.Plugin.Fake', 'Plugin.cs'), '// changed\n');
+check('a plugin\'s file changed: still skipped', !ran(build(dir)));
+check('a build of every plugin: they run, whatever passed before', ran(build(dir, {}, [])));
+for (const [what, change] of [
+    ['a tool changed', () => write(path.join(dir, 'tools', 'some-tool.js'), '// changed\n')],
+    ['a new shared file', () => write(path.join(dir, 'tools', 'new-tool.js'), '')],
+    ['a shared file at the root changed', () => write(path.join(dir, 'README.md'), 'More\n')],
+    ['a shared file gone', () => fs.rmSync(path.join(dir, 'tools', 'new-tool.js'))],
+    ['another Node.js', () => write(path.join(bin, 'node'),
+        `#!/bin/bash\n[ "$1" = --version ] && echo v0.0.0 && exit\nexec "${process.execPath}" "$@"\n`, 0o755)],
+]) {
+    change();
+    check(`${what}: they run, once`, ran(build(dir)) && !ran(build(dir)));
+}
+fs.rmSync(path.join(bin, 'node'));
+const fine = fs.readFileSync(path.join(dir, 'tools', 'tests', 'a.test.js'), 'utf8');
+write(path.join(dir, 'tools', 'tests', 'a.test.js'), suite('tools-a', ['FAIL tools check']));
+check('they fail: never taken as passed', build(dir).status === 1 && build(dir).status === 1);
+write(path.join(dir, 'tools', 'tests', 'a.test.js'), fine);
+check('put back as they were when they last passed: they run again after a failure', ran(build(dir)) && !ran(build(dir)));
 
 // ---- a script that isn't the same code served stripped stops the build before it builds anything ----
 

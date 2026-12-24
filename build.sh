@@ -14,7 +14,9 @@
 #                                 must be new; another plugin's version changed since its release is only warned of
 #   ./build.sh --plugin NAME      only that plugin (its folder name; repeatable), as in day-to-day work: each plugin is
 #                                 built, tested and run alone, and only the final check before a release (--manifest)
-#                                 builds and tests them all together. Tests that load a sibling plugin skip it.
+#                                 builds and tests them all together. Tests that load a sibling plugin skip it, and
+#                                 the shared tools' own tests are skipped while no shared file has changed since they
+#                                 last passed here (shared_key)
 set -euo pipefail
 shopt -s nullglob
 CALLER=$PWD
@@ -91,6 +93,23 @@ stop_on_failures() {
     exit 1
 }
 
+# What the tools' own tests depend on, as one hash: every file of the repository outside the plugins' folders, ignored
+# ones left out, and what they find on the machine (Node.js, .NET, the programs a test is skipped without, and the
+# Jellyfin.Controller packages jellyfin-references.test.js reads). Empty outside git: nothing to tell a change by.
+shared_key() {
+    local plugin outside=()
+    git rev-parse --git-dir >/dev/null 2>&1 || return 0
+    for plugin in */build.yaml; do outside+=(":(exclude)${plugin%/build.yaml}"); done
+    {
+        node --version
+        dotnet --version
+        command -v python3 ffmpeg ffprobe flock
+        ls "${NUGET_PACKAGES:-$HOME/.nuget/packages}/jellyfin.controller"
+        # A file deleted but not committed is still listed: sha256sum's error, which names it, counts as its hash.
+        git ls-files -z --cached --others --exclude-standard -- . "${outside[@]}" | xargs -0 sha256sum
+    } 2>&1 | sha256sum || true
+}
+
 PROPS=(-c Release -nologo)
 [ -n "$REFDIR" ] && PROPS+=("-p:JellyfinRefDir=$REFDIR")
 
@@ -120,10 +139,21 @@ if [ "$TESTS" = 1 ]; then
     # plugin's tests/organization.json doesn't allow fails, and so does a plugin without that file. Then that each script
     # is the same code served without its comments (tools/check-served.js: nothing but its opening comment spans lines).
     tools/npm-install.sh "$REFDIR"
-    for suite in tools/tests/*.test.js; do
-        run_suite "$suite" . node "$suite"
-    done
-    stop_on_failures
+    TOOLS_PASSED=obj/tools-tests.passed # the shared_key they last passed with, in this checkout
+    KEY=$(shared_key)
+    if [ ${#ONLY[@]} -gt 0 ] && [ -n "$KEY" ] && [ "$KEY" = "$(cat "$TOOLS_PASSED" 2>/dev/null)" ]; then
+        echo "== tools/tests: skipped, they passed here with the same shared files (./build.sh for every plugin runs them)"
+    else
+        rm -f "$TOOLS_PASSED"
+        for suite in tools/tests/*.test.js; do
+            run_suite "$suite" . node "$suite"
+        done
+        stop_on_failures
+        if [ -n "$KEY" ]; then
+            mkdir -p obj
+            echo "$KEY" > "$TOOLS_PASSED"
+        fi
+    fi
     for plugin in "${PLUGINS[@]}"; do
         echo "== organization: $plugin"
         node tools/check-organization.js "$plugin"
