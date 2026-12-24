@@ -359,9 +359,9 @@ run(async () => {
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
         const had = fs.readdirSync(logs).length;
         const files = ['a', 'b'].map((n) => path.join(scratch, `${signal}-${n}`));
-        // The second goes on after a SIGTERM, as a .NET program with a web host does.
+        // After a SIGTERM the second goes on, as a .NET program with a web host does (which the build waits 2 s for).
         const suites = files.map((file, i) => [`Fake/tests/js/${i}.test.js`, timed('hangs', `
-            if (${i}) process.on('SIGTERM', () => {});
+            if (${i && signal === 'SIGTERM'}) process.on('SIGTERM', () => {});
             fs.writeFileSync(${JSON.stringify(file)}, String(process.pid));
             ${i ? 'setTimeout(() => {}, 20000);' : 'sleep(20000);'}`)]);
         const pids = () => files.filter((f) => fs.existsSync(f)).map((f) => Number(fs.readFileSync(f, 'utf8'))).filter(Boolean);
@@ -380,11 +380,10 @@ run(async () => {
     b = start({
         'Fake/tests/js/a.test.js': timed('hangs', 'sleep(20000);'),
         'Fake/tests/js/b.test.js': suite('fails', ['FAIL a check']) }, '2');
-    const failed = () => fs.readdirSync(logs).some((d) => fs.existsSync(path.join(logs, d, 'Fake_tests_js_b.test.js.log')) &&
-        fs.readFileSync(path.join(logs, d, 'Fake_tests_js_b.test.js.log'), 'utf8').includes('0 passed, 1 failed'));
-    await until(failed);
-    await new Promise((done) => setTimeout(done, 200));
+    await until(() => fs.readdirSync(logs).some((d) => { try { return fs.readFileSync(path.join(logs, d, 'Fake_tests_js_b.test.js.log.status'), 'utf8'); } catch { return false; } }));
     b.run.kill('SIGTERM');
     await until(b.ended);
-    check('stopped after a suite failed behind one that still ran: its FAIL line shown, its log kept', b.out.includes('FAIL a check') && failed(), b.out);
+    const log = keptLog(b.out, 'Fake_tests_js_b');
+    check('stopped after a suite failed behind one that still ran: its FAIL line shown, its log kept', b.out.includes('FAIL a check') &&
+        log && fs.existsSync(log), b.out);
 });

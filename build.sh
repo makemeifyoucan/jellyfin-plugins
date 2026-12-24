@@ -66,7 +66,8 @@ fi
 # lines when it printed no FAIL line (a compile error, a crash, an early stop), and keeps its log. Its stderr is shown
 # with its result.
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/build-tests.XXXXXX")
-SUITES=() PIDS=() FAILED=() NAMED=0 SHOWN=0 # of SUITES, how many names and how many results show_suites has shown
+SUITES=() PIDS=() # the group's suites whose results aren't shown yet, in their order, and their processes
+NAMED="" FAILED=() # the last name shown; the suites that failed
 trap 'stop_suites; [ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
 suite_log() { echo "$LOGS/${1//\//_}.log"; }
 start_suite() {  # start_suite NAME DIR COMMAND...: COMMAND runs in DIR, once fewer than JOBS suites run
@@ -81,28 +82,31 @@ start_suite() {  # start_suite NAME DIR COMMAND...: COMMAND runs in DIR, once fe
     # sets it from there (ffmpeg does) is stopped until it is in the foreground, which it never is.
     # Its status goes to a file: bash forgets that of a job that ended a while ago once another process gets its number.
     set -m
-    { status=0; (cd "$dir" && "$@") || status=$?; echo "$status" > "$log.status"; } </dev/null >"$log" 2>"$log.err" &
+    { set +e; (cd "$dir" && "$@"); echo $? > "$log.status"; } </dev/null >"$log" 2>"$log.err" &
     set +m
     PIDS+=($!)
     SUITES+=("$name")
     show_suites
 }
 show_suites() {
-    local name log
-    while [ "$SHOWN" -lt ${#SUITES[@]} ]; do
-        name=${SUITES[SHOWN]}
-        log=$(suite_log "$name")
-        if [ "$NAMED" = "$SHOWN" ]; then echo "== $name"; NAMED=$((SHOWN + 1)); fi
-        [ -s "$log.status" ] || return 0
-        show_result "$name" "$log" "$(cat "$log.status")"
-        rm "$log.status"
-        SHOWN=$((SHOWN + 1))
+    while [ ${#SUITES[@]} -gt 0 ]; do
+        show_name "${SUITES[0]}"
+        [ -s "$(suite_log "${SUITES[0]}").status" ] || return 0
+        show_result "${SUITES[0]}"
+        SUITES=("${SUITES[@]:1}") PIDS=("${PIDS[@]:1}")
     done
 }
-show_result() {  # show_result NAME LOG STATUS, of a suite that has ended
-    local name=$1 log=$2 status=$3 fails last
+show_name() {
+    [ "$NAMED" = "$1" ] || echo "== $1"
+    NAMED=$1
+}
+show_result() {  # show_result NAME, of a suite that has ended
+    local name=$1 log status fails last
+    log=$(suite_log "$name")
+    status=$(cat "$log.status")
+    show_name "$name"
     cat "$log.err" >&2
-    rm "$log.err"
+    rm "$log.err" "$log.status"
     # -a: a NUL byte in its output would make grep take the log for binary and print none of it.
     last=$(grep -av '^[[:space:]]*$' "$log" | tail -n 1 || true)
     if [ "$status" = 0 ]; then
@@ -130,12 +134,11 @@ show_result() {  # show_result NAME LOG STATUS, of a suite that has ended
 }
 finish_suites() {
     local log
-    while show_suites; [ "$SHOWN" -lt ${#SUITES[@]} ]; do
-        wait "${PIDS[SHOWN]}" || true
-        log=$(suite_log "${SUITES[SHOWN]}")
+    while show_suites; [ ${#SUITES[@]} -gt 0 ]; do
+        wait "${PIDS[0]}" || true
+        log=$(suite_log "${SUITES[0]}")
         [ -s "$log.status" ] || echo "none: something ended it" > "$log.status"
     done
-    SUITES=() PIDS=() NAMED=0 SHOWN=0
     [ ${#FAILED[@]} -eq 0 ] && return
     echo "${#FAILED[@]} suite(s) failed (logs in $LOGS):" >&2
     printf '  %s\n' "${FAILED[@]}" >&2
@@ -143,12 +146,11 @@ finish_suites() {
 }
 # A build that is stopped (Ctrl+C, a timeout) leaves no suite running, and shows the results of those that had ended.
 stop_suites() {
-    local i log running=() names=()
-    for ((i = SHOWN; i < ${#SUITES[@]}; i++)); do
-        log=$(suite_log "${SUITES[i]}")
-        if [ -s "$log.status" ]; then
-            [ "$i" -lt "$NAMED" ] || echo "== ${SUITES[i]}"
-            show_result "${SUITES[i]}" "$log" "$(cat "$log.status")"
+    set +e # it may come in the middle of a result, whose files are partly gone: the suites must still end
+    local i running=() names=()
+    for i in "${!SUITES[@]}"; do
+        if [ -s "$(suite_log "${SUITES[i]}").status" ]; then
+            show_result "${SUITES[i]}"
         else
             running+=("-${PIDS[i]}") names+=("${SUITES[i]}")
         fi
