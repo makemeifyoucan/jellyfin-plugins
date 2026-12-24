@@ -570,14 +570,24 @@ function jellyfinBar(w, pm, player) {
     slider.addEventListener('change', () => { slider.dragging = false; });
     slider.addEventListener('change', () => pm.seekPercent(parseFloat(slider.value), player));
     bar.querySelector('.previousTrackButton').addEventListener('click', e => {
-        if (e.detail > 1) { return; }
-        if (position >= 5) { pm.seekPercent(0, player); slider.value = 0; return; }
+        if (pm.isPlayingAudio ? pm.isPlayingAudio(player) : player.currentSrc()) { // the fake has it with a list of players only
+            if (e.detail > 1) { return; }
+            if (position >= 5) { pm.seekPercent(0, player); slider.value = 0; return; }
+        }
         pm.previousTrack(player);
     });
+    bar.querySelector('.previousTrackButton').addEventListener('dblclick', () => pm.previousTrack(player));
     doc.body.appendChild(bar);
     return {
         bar, slider, time,
         previous: () => bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 })),
+        // The browser's own events for a double click, a moment apart.
+        async doubleClick() {
+            for (const [type, detail] of [['click', 1], ['click', 2], ['dblclick', 2]]) {
+                bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent(type, { bubbles: true, detail }));
+                await wait(20);
+            }
+        },
         drag: v => { raw.set.call(slider, v); slider.dispatchEvent(new w.Event('input')); slider.dispatchEvent(new w.Event('change')); },
         touch(...values) {
             slider.touched = true;
@@ -10674,19 +10684,17 @@ run(async () => {
         // A book of three files with no chapters inside, each file's PlaybackInfo held back until all is pressed.
         const next = t => t.pm.nextTrack(), previous = t => t.pm.previousTrack(), stopIt = t => t.pm.stop(), pauseIt = t => t.pm.pause();
         const chapter = n => t => t.doc.querySelector(`.abp-player [data-chapter="${n}"]`).click();
-        // Jellyfin's bar as a double click on its Previous drives it, in a file's first 5 s (nowPlayingBar.js 12.4 lines 201, 207).
-        const doubleClick = t => {
-            const button = t.doc.createElement('button');
-            ['click', 'dblclick'].forEach(type => button.addEventListener(type, () => t.pm.previousTrack()));
-            t.doc.body.appendChild(button);
-            ['click', 'dblclick'].forEach(type => button.dispatchEvent(new t.w.MouseEvent(type, { bubbles: true })));
-        };
+        const doubleClick = t => t.bar.doubleClick();
         const slowAnswer = (plan, q) => wait(3500).then(() => placedPlay(plan, q));
-        for (const [what, from, presses, to, { paused = false, ours = false, after, answer = atChapter(multi), never, passed, gate = 'playbackInfo' } = {}] of [
+        for (const [what, from, presses, to, { paused = false, ours = false, after, answer = atChapter(multi), never, passed, late, gate = 'playbackInfo' } = {}] of [
             ['Next twice: two files on', 0, [next, next], 2],
             ['Next twice in a book started by DogEar: two files on', 0, [next, next], 2, { ours: true }],
             ['Previous twice: two files back', 2, [previous, previous], 0],
             ['a double click on Jellyfin\'s Previous: one file back', 2, [doubleClick], 1],
+            ['Next, then a double click on Jellyfin\'s Previous well into the file: back at the first', 0, [next, t => { t.bar.update(100, 300); return doubleClick(t); }], 0, { gate: 'precheck' }],
+            ['Next twice, the file over 30 s in coming: two files on', 0, [next, next, () => wait(33000)], 2],
+            ['Next twice just before the file ends: two files on', 0, [next, next, t => playToEnd(t.w, t.hub.element())], 2, { gate: 'precheck' }],
+            ['a file picked, then Next twice: the pick\'s start isn\'t the Next\'s', 0, [t => pickInQueue(t, 2), next, next], 2],
             ['Next, then Previous: back at the first', 0, [next, previous], 0],
             ['Next twice from the last file but one: the last, once', 1, [next, next], 2],
             ['Next twice, then a file picked in the queue: that one', 0, [next, next, t => pickInQueue(t, 1)], 1],
@@ -10696,11 +10704,14 @@ run(async () => {
             ['Next twice, then Stop: nothing', 0, [next, next, stopIt], null],
             ['Next at the last file goes nowhere: Previous still goes back', 2, [next, previous], 1],
             ['Next twice into the next book queued: its first file', 2, [next, next], single.Files[0].ItemId, { after: [single.Files[0].ItemId, SONG] }],
+            ['Next twice into the next book, its details in before its sound: its first file', 2, [next, next], single.Files[0].ItemId,
+                { after: [single.Files[0].ItemId, SONG], late: single.Files[0].ItemId }],
             ['Next to a song queued, then Previous: Jellyfin gets both', 2, [next, previous], null, { after: [SONG], gate: 'precheck', passed: 2 }]
         ]) {
             const counts = []; // of the moves that reach jellyfin-web
             const count = jf => counts.push(countCalls(jf, 'nextTrack'), countCalls(jf, 'previousTrack'));
-            const { w, hub, pm } = await setup('#/home', { __play: answer, __own: !!after, __made: count });
+            const { w, hub, pm } = await setup('#/home', { __play: answer, __own: !!after, __made: count,
+                __durations: late && ((url, id) => (id === late ? null : 300)) });
             if (after) {
                 await pm.play({ items: multiFiles.map(f => f.ItemId).concat(after).map(w.__t.itemFor), startIndex: from });
             } else {
@@ -10712,9 +10723,10 @@ run(async () => {
                 chapter(from)(w.__t);
                 await wait(1500);
             }
+            w.__t.bar = jellyfinBar(w, pm, hub.player);
             pm.hold(gate);
             for (const press of presses) {
-                press(w.__t);
+                await press(w.__t);
                 await wait(200);
             }
             pm.unhold(gate);
@@ -10722,6 +10734,10 @@ run(async () => {
                 pm.release(gate);
             }
             await wait(answer === slowAnswer ? 6000 : 3000);
+            if (late) {
+                w.__t.media.metadata(hub.element(), 1800);
+                await wait(1000);
+            }
             const moves = counts.reduce((n, c) => n + c(), 0);
             const item = hub.item() && hub.item().Id, el = hub.element(), want = typeof to === 'number' ? multiFiles[to].ItemId : to;
             check(`a slow connection, ${what}`, item === want && (to === null || !!el && el.paused === paused)
