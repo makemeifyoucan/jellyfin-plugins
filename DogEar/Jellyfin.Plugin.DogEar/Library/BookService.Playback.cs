@@ -131,19 +131,9 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// True when the plugin itself just started this item, so the auto-resume watcher should leave it alone. That is a new
-    /// listen: its reports count, though the file was marked finished moments ago (<see cref="JustFinished"/>).
+    /// True when the plugin itself just started this item, so the auto-resume watcher should leave it alone.
     /// </summary>
-    public bool ConsumeIntent(Guid userId, Guid itemId)
-    {
-        if (!_intents.TryTake((userId, itemId)))
-        {
-            return false;
-        }
-
-        _justFinished.TryTake((userId, itemId));
-        return true;
-    }
+    public bool ConsumeIntent(Guid userId, Guid itemId) => _intents.TryTake((userId, itemId));
 
     /// <summary>
     /// Whether the server can reach the session right now. Jellyfin drops commands for a session without an open

@@ -133,9 +133,9 @@ public sealed partial class BookService
     /// Whether the file was marked finished moments ago: Mark played, a place set after it (<see cref="SetPosition"/>), or
     /// the player ending the book (at its skipped end credits, or Start now in Up next) and then stopping it or starting
     /// the next book. Jellyfin's reports for the file that follow (its stop, a last progress report) carry the position
-    /// from before the finish, short of the end, and are not a new listen: they mustn't reopen the book, until the file
-    /// starts by DogEar's own Play (<see cref="ConsumeIntent"/>; a start any other way counts once the time is up: it can
-    /// be the queue of a device that was playing the book). Jellyfin saves them on the session's own copy of the file, read
+    /// from before the finish, short of the end, and are not a new listen: they mustn't reopen the book. The file started
+    /// again meanwhile counts once the time is up: a start doesn't tell the listener's own from the queue of a device that
+    /// was playing the book, nor its reports from the late Stop of the play before it. Jellyfin saves them on the session's own copy of the file, read
     /// before the finish, so its played mark is lost (UserDataManager.cs v12.4 lines 369-377, SessionManager.cs lines
     /// 973, 998, 1184, 1201) and is put back (<see cref="PutBackJellyfinCopy"/>). Not once the finish was taken back:
     /// Jellyfin's own Mark unplayed removes the finished record (WatchState).
