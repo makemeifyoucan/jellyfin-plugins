@@ -15250,38 +15250,26 @@ run(async () => {
         check('...nor does a tick on its chapter, whose end isn\'t known', t.hub.element().currentTime >= moved, t.hub.element().currentTime);
         t.w.close();
     }
-    {
-        // A place picked on the stopped player: the server doesn't have it, so a chapter before it isn't listened to yet
+    // A place picked on the stopped player: the server doesn't have it, so a chapter before it isn't listened to yet, and one
+    // heard long before it still is.
+    for (const [name, from, skips, saved] of [
+        ['the tick of a chapter before a place only picked on the stopped player: listened up to there, saved', 5, 30, '10'],
+        ['the tick of a chapter heard before, a place picked further on the stopped player: the place stays', 22, 1, '']
+    ]) {
         const t = await setup('#/home');
-        await addAudio(t.w, A1, 5 * 60);
+        await addAudio(t.w, A1, from * 60);
         await wait(1300);
         await openQueue(t.w);
         t.pm.stop();
         await wait(1500);
-        for (let i = 0; i < 30; i++) {
+        for (let i = 0; i < skips; i++) {
             t.doc.querySelector('.abp-player [data-act="fwd"]').click();
         }
         await wait(300);
         t.doc.querySelector('.abp-player [data-mark="0"]').click();
         await wait(500);
-        check('the tick of a chapter before a place only picked on the stopped player: listened up to there, saved', posted(t.calls, 'Audiobooks/Books/book1/Position').map(c => c.body.BookPositionTicks / MIN).join() === '10',
-            { posts: posted(t.calls, 'Audiobooks/Books/book1/Position').map(c => c.body), toasts: toastsOf(t) });
-        t.w.close();
-    }
-    {
-        // ... and not a chapter heard long before it
-        const t = await setup('#/home');
-        await addAudio(t.w, A1, 22 * 60);
-        await wait(1300);
-        await openQueue(t.w);
-        t.pm.stop();
-        await wait(1500);
-        t.doc.querySelector('.abp-player [data-act="fwd"]').click();
-        await wait(300);
-        t.doc.querySelector('.abp-player [data-mark="0"]').click();
-        await wait(500);
-        check('the tick of a chapter heard before, a place picked further on the stopped player: the place stays', posted(t.calls, 'Audiobooks/Books/book1/Position').length === 0
-            && /Already listened/.test(toastsOf(t)), { posts: posted(t.calls, 'Audiobooks/Books/book1/Position').map(c => c.body), toasts: toastsOf(t) });
+        const posts = posted(t.calls, 'Audiobooks/Books/book1/Position').map(c => c.body.BookPositionTicks / MIN);
+        check(name, posts.join() === saved && /Already listened/.test(toastsOf(t)) === !saved, { posts, toasts: toastsOf(t) });
         t.w.close();
     }
     for (const how of ['a pick in the queue', 'the tick of a chapter in the next file']) {

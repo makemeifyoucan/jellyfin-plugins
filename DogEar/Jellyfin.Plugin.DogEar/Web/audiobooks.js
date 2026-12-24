@@ -2629,8 +2629,10 @@
             remoteDo('skip', { n: seconds }, { pos: Math.max(0, bookPos() + seconds * TICKS) }); // from where it really is there
             return;
         }
-        var at = place(), f = state.detail && state.detail.Files[at.file], to = bookPos() + seconds * TICKS;
-        seekBook(to, f && !measured(f) && to >= fileStart(at.file) ? at.file : null);
+        var at = place(), start = fileStart(at.file), to = start + at.pos + seconds * TICKS;
+        var f = state.detail && state.detail.Files[at.file];
+        // In a file Jellyfin hasn't measured a skip stays in it, unless it goes back past its start.
+        seekBook(to, f && !measured(f) && to >= start ? at.file : null);
     }
 
     // ---- play and pause
@@ -5801,8 +5803,8 @@
         if (mark) {
             var c = d.Chapters[parseInt(mark.getAttribute('data-mark'), 10)];
             // A place only picked on the stopped player (seekBook) isn't heard: the server has the one before it.
-            var heard = heardTo(d), before = detailIs(d.Book.Id) && d.heardTicks != null && state.pickedBook;
-            if (chapterHeard(c, before ? fileStart(before.file) + before.pos : heard)) {
+            var before = state.pickedBook;
+            if (chapterHeard(c, heardTo(d, before && fileStart(before.file) + before.pos))) {
                 toast('Already listened to ' + c.Title); // its place is kept: the chapter's menu can still go back there
             } else {
                 markListened(d.Book, c);

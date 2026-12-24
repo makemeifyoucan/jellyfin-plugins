@@ -282,8 +282,9 @@ public sealed partial class M4bCombiner
         // book's beginning.
         MoveEach(m.Positions, p =>
         {
-            if (!p.Finished && _store.Get(p.UserId, book.Files.Select(f => f.Id).ToList())
-                .Where((e, i) => e?.T > m.CreatedUtc && e.T > p.LastActivityUtc && book.StartOf(i) + e.P > p.BookPositionTicks).Any())
+            var listenedOn = !p.Finished && _store.Get(p.UserId, book.Files.Select(f => f.Id).ToList())
+                .Where((e, i) => e?.T > m.CreatedUtc && e.T > p.LastActivityUtc && book.StartOf(i) + e.P > p.BookPositionTicks).Any();
+            if (listenedOn)
             {
                 _store.Remove(p.UserId, gone);
                 return;
@@ -378,12 +379,16 @@ public sealed partial class M4bCombiner
     // started, and an edit made meanwhile would be of the old ones (FollowFiles).
     private string? ChaptersHeld(Book book)
     {
+        bool busy, pending;
         lock (_pendingLock)
         {
-            return Busy(Status(book.Id)) || (_pending.Any(m => m.OldFileIds.SequenceEqual(book.Files.Select(f => f.Id))) && !book.Files.All(f => File.Exists(f.Path)))
-                ? "The book's files are being changed: edit its chapters once the new ones are here."
-                : null;
+            busy = Busy(Status(book.Id));
+            pending = _pending.Any(m => m.OldFileIds.SequenceEqual(book.Files.Select(f => f.Id)));
         }
+
+        return busy || (pending && book.Files.Any(f => !File.Exists(f.Path))) // the disk, which can be slow, asked outside the lock
+            ? "The book's files are being changed: edit its chapters once the new ones are here."
+            : null;
     }
 
     // An admin's edits of the book, moved to its new files and put on them.

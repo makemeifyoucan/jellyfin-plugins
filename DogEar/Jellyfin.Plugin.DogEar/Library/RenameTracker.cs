@@ -233,7 +233,9 @@ public sealed class RenameTracker : IHostedService
     // something else in it, its file (tied, found in the book `to` now) gone. A folder that isn't there says nothing: its
     // drive may be away, and `to` another copy; one deleted leaves Jellyfin with its next scan.
     private bool Moved(Guid bookId, Dictionary<Guid, (Book Book, int Index)> files, FileKey tied, Book to) =>
-        files.ContainsKey(bookId) || (TryGetItem(bookId, out var item) && (item is null || (item is Folder folder && Directory.Exists(folder.Path) && !StillThere(folder.Path, tied, to))));
+        files.ContainsKey(bookId)
+        || (TryGetItem(bookId, out var item)
+            && (item is null || (item is Folder folder && Directory.Exists(folder.Path) && !StillThere(folder.Path, tied, to))));
 
     // Cheapest checks first: in-memory lookups, and the database only for an entry that has somewhere to go.
     private int MovePositions(Dictionary<Guid, (Book Book, int Index)> files, FilesByKey keyed)
