@@ -8907,6 +8907,27 @@ async function jellyfinPlayback(fixes, opts = {}) {
             `${errors} ${out.paused} ${out.muted} ${out.autoplay} ${out.getAttribute('src')} ${own.destroyed} ${t.left()} ${t.playing()} ${t.w.__webClientFixes.failed}`);
     });
     test('stream-stop', async check => {
+        // The ended load's hls.js made after the stop, and the next item's put on the player in its place before the
+        // ended load answers (both waited on the first download of hls.js; seen live on 12.4): the first was handed to
+        // the player on the way, so it is found: destroyed, its element emptied, the next item's left the player's.
+        // Made by hand, as above.
+        const t = await streamStops(['stream-stop'], { early: true });
+        await t.change();
+        await t.info();
+        await t.encodings();
+        await t.stop();
+        await t.next();
+        const out = t.elements().filter(v => !v.isConnected)[0];
+        const old = { media: out, destroyed: 0, destroy() { this.destroyed++; this.media = null; } }, own = { media: t.doc.querySelector('video'), destroyed: 0, destroy() { this.destroyed++; } };
+        Object.defineProperty(out, 'currentSrc', { get: () => (out.getAttribute('src') ? 'blob:http://jellyfin/1' : '') });
+        t.player._hlsPlayer = old; // plugin.js v12.4 582, for the ended load
+        t.player._hlsPlayer = own; // and for the next item's
+        await t.plays();
+        check('stream-stop: the ended load\'s hls.js replaced on the player by the next item\'s: found all the same and destroyed once, its element emptied; the next item\'s hls.js left the player\'s, playing',
+            old.destroyed === 1 && !out.getAttribute('src') && out.paused && out.muted && t.player._hlsPlayer === own && !own.destroyed && t.left() === 0 && t.playing() && !t.w.__webClientFixes.failed.length,
+            `${old.destroyed} ${out.getAttribute('src')} ${out.paused} ${out.muted} ${t.player._hlsPlayer === own} ${own.destroyed} ${t.left()} ${t.playing()} ${t.w.__webClientFixes.failed}`);
+    });
+    test('stream-stop', async check => {
         // Another plugin's player that playbackManager drives the same way (a stream change with isChangingStream): Stop
         // during its change is left to Jellyfin as it is (12.4 sets it aside; that plugin handles it for itself): its play
         // isn't wrapped, nothing is carried out, kept from playing, counted or judged.
