@@ -66,7 +66,7 @@ fi
 # lines when it printed no FAIL line (a compile error, a crash, an early stop), and keeps its log. Its stderr is shown
 # with its result.
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/build-tests.XXXXXX")
-SUITES=() PIDS=() # the group's suites whose results aren't shown yet, in their order, and their processes
+SUITES=() # the group's suites whose results aren't shown yet, in their order
 NAMED="" FAILED=() # the last name shown; the suites that failed
 trap end_build EXIT
 suite_log() { echo "$LOGS/${1//\//_}.log"; }
@@ -78,14 +78,20 @@ start_suite() {  # start_suite NAME DIR COMMAND...: COMMAND runs in DIR, once fe
     local name=$1 dir=$2 log
     log=$(suite_log "$name")
     shift 2
-    # In a process group of its own (set -m), which end_build can end whole. Without the terminal: one that reads or
-    # sets it from there (ffmpeg does) is stopped until it is in the foreground, which it never is.
-    # Its status goes to a file: bash forgets that of a job that ended a while ago once another process gets its number.
-    set -m
-    { set +e; (cd "$dir" && "$@"); echo $? > "$log.status"; } </dev/null >"$log" 2>"$log.err" &
-    set +m
-    PIDS+=($!)
     SUITES+=("$name")
+    # In a process group of its own (set -m), which end_build can end whole, and which ends itself once the build is
+    # gone however it went. Without the terminal: a suite that reads or sets it from there (ffmpeg does) is stopped
+    # until it is in the foreground, which it never is. Its status goes to a file: bash forgets that of a job that
+    # ended a while ago once another process gets its number.
+    set -m
+    {
+        set +e
+        (while kill -0 $$ 2>/dev/null; do sleep 1; done; kill -KILL 0) &
+        (cd "$dir" && "$@")
+        echo $? > "$log.status"
+        kill $!
+    } </dev/null >"$log" 2>"$log.err" &
+    set +m
     show_suites
 }
 show_suites() {
@@ -94,7 +100,7 @@ show_suites() {
         NAMED=${SUITES[0]}
         [ -s "$(suite_log "${SUITES[0]}").status" ] || return 0
         show_result "${SUITES[0]}"
-        SUITES=("${SUITES[@]:1}") PIDS=("${PIDS[@]:1}")
+        SUITES=("${SUITES[@]:1}")
     done
 }
 show_result() {  # show_result NAME, of a suite that has ended and whose name is shown
@@ -129,11 +135,11 @@ show_result() {  # show_result NAME, of a suite that has ended and whose name is
     FAILED+=("$name")
 }
 finish_suites() {
-    local log
-    while show_suites; [ ${#SUITES[@]} -gt 0 ]; do
-        wait "${PIDS[0]}" || true
+    local running log
+    while running=$(jobs -pr); show_suites; [ ${#SUITES[@]} -gt 0 ]; do
+        if [ -n "$running" ]; then wait -n || true; continue; fi
         log=$(suite_log "${SUITES[0]}")
-        [ -s "$log.status" ] || echo "none: something ended it" > "$log.status"
+        echo "none: something ended it" > "$log.status"
     done
     [ ${#FAILED[@]} -eq 0 ] && return
     echo "${#FAILED[@]} suite(s) failed (logs in $LOGS):" >&2
@@ -145,10 +151,8 @@ finish_suites() {
 end_build() {
     trap '' INT TERM HUP PIPE
     set +e
-    local i running=()
-    for i in "${!SUITES[@]}"; do
-        [ -s "$(suite_log "${SUITES[i]}").status" ] || running+=("-${PIDS[i]}")
-    done
+    local i running
+    mapfile -t running < <(jobs -pr | sed 's/^/-/')
     if [ ${#running[@]} -gt 0 ]; then
         kill -TERM -- "${running[@]}" 2>/dev/null
         # A .NET program with a web host goes on after that.

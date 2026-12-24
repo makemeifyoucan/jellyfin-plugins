@@ -360,6 +360,7 @@ run(async () => {
         ['SIGINT', (build) => build.kill('SIGINT')], ['SIGHUP', (build) => build.kill('SIGHUP')],
         ['SIGTERM', (build) => build.kill('SIGTERM')],
         ['SIGTERM twice', (build) => { build.kill('SIGTERM'); setTimeout(() => build.kill('SIGTERM'), 300); }],
+        ['SIGKILL', (build) => build.kill('SIGKILL')],
         ['Ctrl+C with its output in a pipe, whose reader ends too', (build) => { build.stdout.destroy(); build.stderr.destroy(); build.kill('SIGINT'); }],
     ]) {
         const had = fs.readdirSync(logs);
@@ -382,7 +383,7 @@ run(async () => {
         check(`${what}: once the build has ended, so have its suites`, started && ended && !left.length, { started, ended, left });
         const log = kept().length === 1 && path.join(kept()[0], 'Fake_tests_js_2.test.js.log');
         check(`${what}: what a suite behind them printed is kept`, log && fs.readFileSync(log, 'utf8').includes('FAIL a check'), kept());
-        if (!what.includes('pipe')) {
+        if (!what.includes('pipe') && what !== 'SIGKILL') {
             check(`${what}: names the suites whose results it hadn't shown, and that folder`, b.out.includes(`in ${kept()[0]}:\n`) &&
                 /:\n {2}Fake\/tests\/js\/0\.test\.js\n {2}Fake\/tests\/js\/1\.test\.js\n {2}Fake\/tests\/js\/2\.test\.js\n$/.test(b.out), b.out);
         }
