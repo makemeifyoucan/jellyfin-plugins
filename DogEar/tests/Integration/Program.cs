@@ -3384,6 +3384,7 @@ await Make(mxFiles[1], "sine=frequency=400:duration=6", "-ac", "2", "-c:a", "aac
 await Make(mxFiles[2], "sine=frequency=500:duration=6", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "96k");
 var mxThreeSize = new FileInfo(mxFiles[2]).Length;
 var mxItems = mxFiles.Select(f => FileItem(f, 6)).ToList();
+(mxItems[1].ParentIndexNumber, mxItems[1].IndexNumber) = (2, 1); // as Jellyfin read its tags; the first has none
 var mxRep = new Folder { Id = Guid.NewGuid(), Path = mxDir, Name = "Mixed Parts" };
 var mxBook = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxItems, Title = "Mixed Parts", FolderTitle = "Mixed Parts", Author = "Author", FolderPath = mxDir, DateAdded = DateTime.UtcNow, Keys = mxFiles.Select(f => FileKey.From(new FileInfo(f).Length, f)).ToList() };
 store.Set(user.Id, mxItems[1].Id, TimeSpan.FromSeconds(2).Ticks, false);
@@ -3407,8 +3408,10 @@ Check("convert each: the file already MP3 is left alone", File.Exists(mxFiles[2]
 Check("convert each: the originals kept, folders and all", File.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder, "01 One.m4a")) && File.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder, "Disc 2", "02 Two.m4a"))
     && !File.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder, "Disc 2", "03 Three.mp3")));
 var mxProbe = await ProbeAll(mxNewFiles[1]);
+var mxTracks = Tag(await ProbeAll(mxNewFiles[0]), "track") + " " + Tag(mxProbe, "track") + " " + Tag(mxProbe, "disc");
+Check("convert each, one left as it is: each keeps its own track and disc, which can be what orders the book; or its place, with none", mxTracks == "1/3 1 2", mxTracks);
 Check("convert each: each file tagged as a part of the book", Audio(mxProbe).StartsWith("mp3 44100 2", StringComparison.Ordinal) && Tag(mxProbe, "title") == "02 Two" && Tag(mxProbe, "album") == "Mixed Parts"
-    && Tag(mxProbe, "track") == "2/3" && Chapters(mxProbe) == "02 Two" && Math.Abs(Seconds(mxProbe) - 6) < 0.3, $"{Audio(mxProbe)} {Tag(mxProbe, "title")} {Tag(mxProbe, "track")} {Chapters(mxProbe)} {Seconds(mxProbe)}");
+    && Chapters(mxProbe) == "02 Two" && Math.Abs(Seconds(mxProbe) - 6) < 0.3, $"{Audio(mxProbe)} {Tag(mxProbe, "title")} {Tag(mxProbe, "track")} {Chapters(mxProbe)} {Seconds(mxProbe)}");
 Keep(mxNewFiles[0]);
 var mxNewItems = new List<AudioBook> { FileItem(mxNewFiles[0], 6), FileItem(mxNewFiles[1], 6), mxItems[2] };
 var mxNew = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxNewItems, Title = "Mixed Parts", FolderTitle = "Mixed Parts", Author = "Author", FolderPath = mxDir, DateAdded = DateTime.UtcNow, Keys = mxNewItems.Select(i => FileKey.From(new FileInfo(i.Path).Length, i.Path)).ToList() };
@@ -5205,6 +5208,10 @@ await renames.MigrateAsync();
 Check("tags changed in all but one of a book's equal parts: a bookmark stays on its own file", store.GetBookmarks(user.Id, evenFolder.Id) is [{ FileIndex: 1 }],
     string.Join(",", store.GetBookmarks(user.Id, evenFolder.Id).Select(b => b.FileIndex)));
 Check("tags changed in a book's files: its edited chapters stay", EvenTitles() == "One,Two,Three,Four", EvenTitles());
+evenParts[1].Size -= 2;
+evenParts[2].Size -= 3; // each its own size
+index.Invalidate();
+await renames.MigrateAsync();
 (evenParts[2].Size, evenParts[3].Size) = (evenParts[3].Size, evenParts[2].Size); // the tags of two exchanged
 index.Invalidate();
 await renames.MigrateAsync();
@@ -5216,6 +5223,24 @@ await renames.MigrateAsync();
 Check("one of a book's files replaced by another, longer: its edited chapters no longer apply", EvenTitles() != "One,Two,Three,Four", EvenTitles());
 folders.Remove(evenFolder);
 allItems.RemoveAll(evenParts.Contains);
+
+// A book in its tags' order, its track numbers corrected: an edit follows its files.
+var catchDir = $"{Root}/Joseph Heller/Catch-22";
+var catchFolder = new Folder { Id = Guid.NewGuid(), Path = catchDir, Name = "Catch-22" };
+var catchParts = new[] { "A", "B", "C" }.Select((n, i) => { var p = UpPart(catchDir, $"Catch-22 - {n}.mp3", 2_330_000); p.IndexNumber = i + 1; return p; }).ToArray();
+folders.Add(catchFolder);
+allItems.AddRange(catchParts);
+index.Invalidate();
+await renames.MigrateAsync();
+Check("chapters of a book in its tags' order edited", svc.EditChapters(index.GetBook(catchFolder.Id)!, new[] { "One", "Two", "Three" }.Select((t, i) => Ce(i, 0, t)).ToList()) is null); // ! : just added
+(catchParts[1].IndexNumber, catchParts[2].IndexNumber) = (3, 2);
+catchParts.ToList().ForEach(p => p.Size += 1);
+index.Invalidate();
+await renames.MigrateAsync();
+var catchTitles = string.Join(",", svc.GetChapters(index.GetBook(catchFolder.Id)!, out _).Select(c => c.Title));
+Check("... its track numbers corrected, two files change places: each keeps its edited chapters", catchTitles == "One,Three,Two", catchTitles);
+folders.Remove(catchFolder);
+allItems.RemoveAll(catchParts.Contains);
 
 // A book's folder made a series folder, its file moved into a folder in it: the edits follow.
 var nestRoot = Directory.CreateTempSubdirectory("abp-nested").FullName;

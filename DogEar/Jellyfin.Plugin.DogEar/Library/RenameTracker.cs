@@ -199,17 +199,27 @@ public sealed class RenameTracker : IHostedService
             (path, stored) => byPath.GetValueOrDefault(path) is { } book ? TiedFile(book.Id, stored) : null,
             (path, chapters) => byPath.GetValueOrDefault(path) is not { } book ? null
                 : chapters.For(book.FileKeys()) // its files, in another order perhaps
-                    ?? (SameSound(book, chapters.Files) ? chapters.Moved(book.FileKeys(), Enumerable.Range(0, book.Files.Count).ToList()) : null)))
+                    ?? (PlacesNow(book, chapters.Files) is { } at ? chapters.Moved(book.FileKeys(), at) : null)))
         {
             BookService.ChaptersChanged(); // a list built since the files changed is without the edit
         }
     }
 
-    // Whether a book's files are those of the keys stored, though the tags of some have changed since the last pass: of
-    // the same length then as now. One replaced by another encode keeps its item too, not its length.
-    private bool SameSound(Book book, IReadOnlyList<FileKey?> stored) => stored.Count == book.Files.Count && book.Files.Select((f, i) =>
-        stored[i]?.Size == book.KeyAt(i)?.Size || (_lastKeys.TryGetValue(f.Id, out var last) && last.Key.Size == stored[i]?.Size
-            && last.Length is { } was && f.RunTimeTicks is { } now && Math.Abs(was - now) < TimeSpan.TicksPerSecond)).All(same => same);
+    // Where the files of the keys stored are in a book now, though the tags of some have changed since the last pass (new
+    // track numbers can order them anew): by the size and name of then, or, where names repeat, by the size of then in the
+    // same order. Null when they aren't its files: one replaced by another encode keeps its item, not its length.
+    private List<int>? PlacesNow(Book book, IReadOnlyList<FileKey?> stored)
+    {
+        var then = book.Files.Select((f, i) => _lastKeys.TryGetValue(f.Id, out var last) && last.Length is { } was && f.RunTimeTicks is { } now
+            && Math.Abs(was - now) < TimeSpan.TicksPerSecond ? last.Key : book.KeyAt(i)).ToList();
+        var at = stored.Select(k => k is null ? -1 : then.IndexOf(k)).ToList();
+        if (at.Count == then.Count && !at.Contains(-1) && at.Distinct().Count() == at.Count)
+        {
+            return at;
+        }
+
+        return stored.Select(k => k?.Size).SequenceEqual(then.Select(k => k?.Size)) ? Enumerable.Range(0, then.Count).ToList() : null;
+    }
 
     private bool Gone(Guid itemId) => TryGetItem(itemId, out var item) && item is null;
 
