@@ -5611,6 +5611,9 @@ foreach (var how in new[] { "listened up to here", "Mark played" })
     var movedOn = svc.GetResume(credBook, user);
     Check($"{how}, then another device plays on into an earlier file: the place stays", how == "Mark played" ? movedOn.IsFinished : movedOn.BookPositionTicks == upTo, $"{movedOn.IsFinished} {movedOn.FileIndex}");
     svc.RecordIntent(user.Id, new PlayPlanDto { ItemIds = credFiles.Select(f => f.Id).ToArray(), StartIndex = 1 });
+    Raise("PlaybackStopped", Stop(credFiles[1], 20)); // of the play this one replaces, before its own start
+    movedOn = svc.GetResume(credBook, user);
+    Check($"{how}, then Play in DogEar: the Stop of the play before it doesn't take the place", how == "Mark played" ? movedOn.IsFinished : movedOn.BookPositionTicks == upTo, $"{movedOn.IsFinished} {movedOn.FileIndex}");
     Raise("PlaybackStart", Prog(credFiles[1], 0));
     Raise("PlaybackProgress", Prog(credFiles[1], 0.5));
     Raise("PlaybackStopped", Stop(credFiles[1], 0.6));

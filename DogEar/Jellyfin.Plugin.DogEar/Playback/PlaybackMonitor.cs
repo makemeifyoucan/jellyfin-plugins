@@ -210,15 +210,9 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var user = e.Users[0];
-        var config = Plugin.Config;
-        if (!config.AutoResumeOn())
+        if (_books.ConsumeIntent(user.Id, item.Id) || !Plugin.Config.AutoResumeOn())
         {
-            return;
-        }
-
-        if (_books.ConsumeIntent(user.Id, item.Id))
-        {
-            return; // started by our own player at an exact point
+            return; // started by our own player at an exact point, or no auto-resume
         }
 
         if ((e.PlaybackPositionTicks ?? 0) > StartedAtBeginningTicks)

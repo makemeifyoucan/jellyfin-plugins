@@ -120,25 +120,30 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Notes that these files are about to start at a planned position, so auto-resume leaves them alone. From the one it
-    /// starts at on, a file marked finished moments ago is a new listen, whose reports count (<see cref="JustFinished"/>).
+    /// Notes that these files are about to start at a planned position, so auto-resume leaves them alone.
     /// </summary>
     public void RecordIntent(Guid userId, PlayPlanDto plan)
     {
-        for (var i = 0; i < plan.ItemIds.Length; i++)
+        foreach (var id in plan.ItemIds)
         {
-            _intents.Set((userId, plan.ItemIds[i]), true);
-            if (i >= plan.StartIndex)
-            {
-                _justFinished.TryTake((userId, plan.ItemIds[i]));
-            }
+            _intents.Set((userId, id), true);
         }
     }
 
     /// <summary>
-    /// True when the plugin itself just started this item, so the auto-resume watcher should leave it alone.
+    /// True when the plugin itself just started this item, so the auto-resume watcher should leave it alone. That is a new
+    /// listen: its reports count, though the file was marked finished moments ago (<see cref="JustFinished"/>).
     /// </summary>
-    public bool ConsumeIntent(Guid userId, Guid itemId) => _intents.TryTake((userId, itemId));
+    public bool ConsumeIntent(Guid userId, Guid itemId)
+    {
+        if (!_intents.TryTake((userId, itemId)))
+        {
+            return false;
+        }
+
+        _justFinished.TryTake((userId, itemId));
+        return true;
+    }
 
     /// <summary>
     /// Whether the server can reach the session right now. Jellyfin drops commands for a session without an open
