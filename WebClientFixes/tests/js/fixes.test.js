@@ -1047,13 +1047,13 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
         const player = 'player.play:5,player.getDeviceProfile:1';
-        const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:2,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:1';
+        const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
-            'Storage.setItem:1,Events.trigger:1,playbackManager.play:4,playbackManager.stop:2,playbackManager.playPause:1,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:2,playbackManager.previousTrack:2', pmStreams,
+            'Storage.setItem:1,Events.trigger:1,playbackManager.play:5,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
             'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
         const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:3,playbackManager.stop:2,playbackManager.playPause:1,playbackManager.seek:1,playbackManager.nextTrack:2,playbackManager.previousTrack:2'), chrome);
-        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:3,playbackManager.stop:2,playbackManager.playPause:1,playbackManager.seek:1,playbackManager.nextTrack:3,playbackManager.previousTrack:3'), desktop);
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:4,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:4,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
@@ -10712,6 +10712,181 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const [both, alone] = runs;
         check('early-pause: with next-stop on, a Pause then a Stop between two songs: stopped as with next-stop alone, nothing paused or failed', both.stopped() && alone.stopped() && both.pauseSent === 1 &&
             appliedCount(both.w, 'next-stop') === appliedCount(alone.w, 'next-stop') && !appliedCount(both.w, 'early-pause') && !both.w.__webClientFixes.failed.length, nextStopDetail(both) + ' ' + both.w.__webClientFixes.failed.join());
+    });
+
+    // ================================================================ next-twice (not reported)
+    // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) with a queue playing: songs(n) or films(n).
+    // An item on its way waits for the server's answer: answer() lets the oldest go, as far as its start; settle()
+    // answers every one, the ones that follow too. next(): the now-playing bar's Next (naming the current player).
+    // ends(): the song playing ends by itself, as far as Jellyfin's own nextTrack (user()). reached: the nextTrack
+    // calls that reached Jellyfin; loads(): the items handed to a player; place(): the queue's place, from 0.
+    // opts.other: Jellyfin's audio player is another plugin's; opts.syncPlay: in a SyncPlay group; opts.moves: a
+    // Jellyfin that moves the queue's place as Next is pressed.
+    async function nextTwices(fixes, opts = {}) {
+        const starts = [];
+        let reached = 0;
+        const t = await jellyfinPlayback(fixes, {
+            pm: { hold: ['playbackInfo', 'user'] },
+            players: opts.other ? p => [p.another('otherplayer'), p.video] : undefined,
+            made: pm => {
+                const nextTrack = pm.nextTrack;
+                pm.nextTrack = function () {
+                    reached++;
+                    const info = pm._playQueueManager.getNextItemInfo();
+                    const answer = nextTrack.apply(this, arguments);
+                    if (opts.moves && info) { pm._playQueueManager.setPlaylistState(info.item.PlaylistItemId); }
+                    return answer;
+                };
+            }
+        });
+        const pm = t.pm;
+        if (opts.syncPlay) { pm.syncPlayEnabled = true; }
+        t.w.Events.on(pm, 'playbackstart', (e, player, state) => starts.push(state.NowPlayingItem.Id));
+        const list = (make, n) => Array.from({ length: n }, (x, i) => make(i + 1));
+        const answer = async () => {
+            await until(() => pm.held('playbackInfo'), 30000);
+            const before = starts.length;
+            pm.release('playbackInfo');
+            await until(() => starts.length > before, 5000);
+            await turns();
+        };
+        const settle = async () => {
+            for (;;) {
+                await wait(50);
+                if (!pm.held('playbackInfo')) { return; }
+                await answer();
+            }
+        };
+        return Object.assign(t, {
+            starts, answer, settle,
+            songs: n => list(i => songItem('song' + i), n), films: n => list(i => filmItem('film' + i), n),
+            playing: async items => { pm.play({ items }); await answer(); },
+            next: () => pm.nextTrack(pm.getCurrentPlayer()),
+            ends: async () => { t.media.finish(t.audio._mediaElement); await until(() => pm.held('user'), 30000); pm.release('user'); await wait(50); },
+            reached: () => reached, loads: () => t.played().join(), place: () => pm.getCurrentPlaylistIndex(),
+            detail: () => 'starts ' + starts.join() + '; loads ' + t.played().join() + '; place ' + pm.getCurrentPlaylistIndex() + '; reached ' + reached + '; applied ' + appliedCount(t.w, 'next-twice') + '; checks ' + checksOf(t) + '; failed ' + t.w.__webClientFixes.failed.join()
+        });
+    }
+    // Next pressed n times while the first one's song loads, from song1 of five, then every load answered.
+    const nextsAtOnce = async (fixes, n, opts) => {
+        const t = await nextTwices(fixes, opts);
+        await t.playing(t.songs(5));
+        for (let i = 0; i < n; i++) { t.next(); await wait(20); }
+        await t.settle();
+        return t;
+    };
+    const quiet = t => !t.w.__webClientFixes.failed.length;
+
+    test('next-twice', async check => {
+        const off = await nextsAtOnce('', 2);
+        check('next-twice: off: two Nexts while the next song loads move on by one song only (the bug)', off.place() === 1 && off.reached() === 2 && off.starts.every(id => id === 'song1' || id === 'song2'), off.detail());
+        const two = await nextsAtOnce('f=next-twice', 2);
+        check('next-twice: two Nexts while the next song loads end two songs on, one load at a time', two.place() === 2 && two.loads() === 'song1,song2,song3' && two.starts.join() === 'song1,song2,song3' && two.reached() === 2 &&
+            appliedCount(two.w, 'next-twice') === 1 && quiet(two), two.detail());
+        check('next-twice: the song passed over is reported started and stopped, as a Next pressed by hand has it', two.startedItems() === 'song1,song2,song3' && two.stoppedItems() === 'song1,song2', two.startedItems() + ' / ' + two.stoppedItems());
+        const three = await nextsAtOnce('f=next-twice', 3);
+        check('next-twice: three Nexts end three songs on, what is owed going with each load', three.place() === 3 && three.loads() === 'song1,song2,song3,song4' && appliedCount(three.w, 'next-twice') === 2 && quiet(three), three.detail());
+        const one = await nextsAtOnce('f=next-twice', 1);
+        one.next(); await one.settle(); // and another, once the song has started
+        check('next-twice: a Next alone, and one after its song has started, go to Jellyfin untouched', one.place() === 2 && one.reached() === 2 && one.loads() === 'song1,song2,song3' && !appliedCount(one.w, 'next-twice') && quiet(one), one.detail());
+        const last = await nextTwices('f=next-twice');
+        await last.playing(last.songs(2));
+        last.next(); await wait(20); last.next(); await last.settle();
+        check('next-twice: at the queue\'s end the Next owed finds nothing next, and nothing more is owed', last.place() === 1 && last.loads() === 'song1,song2' && appliedCount(last.w, 'next-twice') === 1 && quiet(last), last.detail());
+    });
+
+    test('next-twice', async check => {
+        // Rule 4: each of these forgets the load and what is owed, so the Next after it reaches Jellyfin and nothing is
+        // given to Jellyfin later.
+        const forgets = {
+            'playbackManager.play': t => { t.pm.play({ items: [songItem('other')] }); },
+            'previousTrack': t => { t.pm.previousTrack(t.pm.getCurrentPlayer()); },
+            'setCurrentPlaylistItem': t => { t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[4].PlaylistItemId, t.pm.getCurrentPlayer()); },
+            'stop': t => { t.pm.stop(t.pm.getCurrentPlayer()); },
+            'playbackcancelled': t => { t.w.Events.trigger(t.pm, 'playbackcancelled'); },
+            'playbackerror': t => { t.w.Events.trigger(t.pm, 'playbackerror', ['x']); },
+            'a playbackstop naming no next item': t => { t.w.Events.trigger(t.pm, 'playbackstop', [{ player: t.audio, state: {}, nextItem: null }]); }
+        };
+        for (const [name, act] of Object.entries(forgets)) {
+            const t = await nextTwices('f=next-twice');
+            await t.playing(t.songs(5));
+            t.next(); await wait(20); t.next(); await wait(20);
+            const kept = t.reached() === 1;
+            act(t); await wait(20);
+            t.next(); await wait(20);
+            const passed = t.reached() === 2;
+            await t.settle();
+            check('next-twice: ' + name + ' forgets the load and the Next kept back', kept && passed && !appliedCount(t.w, 'next-twice') && quiet(t), t.detail());
+        }
+        const named = await nextTwices('f=next-twice');
+        await named.playing(named.songs(5));
+        named.next(); await wait(20); named.next();
+        named.w.Events.trigger(named.pm, 'playbackstop', [{ player: named.audio, state: {}, nextItem: songItem('song2') }]);
+        await named.settle();
+        check('next-twice: a playbackstop naming the next item (Jellyfin stopping the song for it) forgets nothing', named.place() === 2 && appliedCount(named.w, 'next-twice') === 1, named.detail());
+        const paused = await nextTwices('f=next-twice');
+        await paused.playing(paused.songs(5));
+        paused.next(); await wait(20); paused.next();
+        paused.audio.paused = () => true; // a Pause carried out as the song started
+        await paused.settle();
+        check('next-twice: a song that starts paused keeps its place: the Next kept back is dropped', paused.place() === 1 && paused.loads() === 'song1,song2' && !appliedCount(paused.w, 'next-twice') && quiet(paused), paused.detail());
+        const old = await nextTwices('f=next-twice');
+        await old.playing(old.songs(5));
+        old.next(); await wait(29000); old.next();
+        const keptAt29 = old.reached() === 1;
+        await wait(1500); old.next();
+        check('next-twice: a load 30 s old is over: a Next then goes to Jellyfin', keptAt29 && old.reached() === 2, old.detail());
+    });
+
+    test('next-twice', async check => {
+        // Left to Jellyfin: every Next reaches it, and nothing is given to it later.
+        const left = t => t.reached() === 2 && !appliedCount(t.w, 'next-twice') && quiet(t);
+        const ended = await nextTwices('f=next-twice');
+        await ended.playing(ended.songs(5));
+        await ended.ends(); // Jellyfin's own nextTrack, the stream marked ended
+        ended.next(); await ended.settle();
+        check('next-twice: Jellyfin\'s own move at a song\'s end, and a Next in that gap, are left alone', left(ended), ended.detail());
+        const films = await nextTwices('f=next-twice');
+        await films.playing(films.films(4));
+        films.next(); await wait(20); films.next(); await films.settle();
+        check('next-twice: videos are left alone', left(films), films.detail());
+        const film = await nextTwices('f=next-twice');
+        await film.playing([songItem('song1'), filmItem('film2'), songItem('song3')]);
+        film.next(); await wait(20); film.next(); await film.settle();
+        check('next-twice: a song with a video next is left alone', left(film), film.detail());
+        const group = await nextsAtOnce('f=next-twice', 2, { syncPlay: true });
+        check('next-twice: a SyncPlay group is left alone', left(group), group.detail());
+        const other = await nextsAtOnce('f=next-twice', 2, { other: true });
+        check('next-twice: another plugin\'s player is left alone', left(other), other.detail());
+        const repeat = await nextTwices('f=next-twice');
+        await repeat.playing(repeat.songs(5));
+        repeat.pm.setRepeatMode('RepeatOne');
+        repeat.next(); await wait(20); repeat.next(); await repeat.settle();
+        check('next-twice: Repeat One, the next entry being the one playing, is left alone', left(repeat), repeat.detail());
+    });
+
+    test('next-twice', async check => {
+        const checking = await nextsAtOnce('c=next-twice', 2);
+        check('next-twice: checking: the queue\'s next entry still the one loading is the bug, repaired', checksOf(checking) === 'next-twice:bug' && checking.place() === 2 && appliedCount(checking.w, 'next-twice') === 1, checking.detail());
+        const single = await nextsAtOnce('c=next-twice', 1);
+        check('next-twice: checking: a Next alone tells nothing', checksOf(single) === '' && single.place() === 1, single.detail());
+        const moved = await nextsAtOnce('c=next-twice', 2, { moves: true });
+        check('next-twice: checking: a Jellyfin that moves the queue\'s place at the press is a clean pass, both Nexts its own', checksOf(moved) === 'next-twice:clean' && moved.reached() === 2 && !appliedCount(moved.w, 'next-twice') && quiet(moved), moved.detail());
+        const fixedOn = await nextsAtOnce('f=next-twice', 2, { moves: true });
+        check('next-twice: on: that Jellyfin is left to itself, nothing told', checksOf(fixedOn) === '' && fixedOn.reached() === 2 && !appliedCount(fixedOn.w, 'next-twice'), fixedOn.detail());
+        const watching = await nextsAtOnce('w=next-twice', 1);
+        check('next-twice: watching: a Next alone is Jellyfin\'s, nothing told', checksOf(watching) === '' && watching.reached() === 1 && modeOf(watching.w, 'next-twice') === 'watch', watching.detail());
+        const back = await nextsAtOnce('w=next-twice', 2);
+        check('next-twice: watching: the bug showing brings the fix back on, and that Next is carried out', checksOf(back) === 'next-twice:bug' && modeOf(back.w, 'next-twice') === 'fix' && back.place() === 2 && appliedCount(back.w, 'next-twice') === 1, back.detail());
+        const watchMoved = await nextsAtOnce('w=next-twice', 2, { moves: true });
+        check('next-twice: watching: a Jellyfin that moves the place tells nothing and stays off', checksOf(watchMoved) === '' && modeOf(watchMoved.w, 'next-twice') === 'watch' && watchMoved.reached() === 2, watchMoved.detail());
+    });
+
+    test('next-twice', async check => {
+        // Beside the fixes that follow the same calls: a Next kept back reaches none of them until it is given to Jellyfin.
+        const all = await nextsAtOnce('f=next-stop,early-pause,stale-player,next-twice', 3);
+        check('next-twice: with next-stop, early-pause and stale-player on: three Nexts end three songs on, nothing else stepping in or failing', all.place() === 3 && all.loads() === 'song1,song2,song3,song4' &&
+            appliedCount(all.w, 'next-twice') === 2 && !appliedCount(all.w, 'next-stop') && !appliedCount(all.w, 'early-pause') && quiet(all), all.detail());
     });
 
     // ================================================================ playing-favorite (jellyfin #14981)

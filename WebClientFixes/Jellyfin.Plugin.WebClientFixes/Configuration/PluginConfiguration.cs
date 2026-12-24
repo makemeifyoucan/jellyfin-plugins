@@ -90,6 +90,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a Pause pressed after a song or video is picked, but before it starts, makes the item come paused, instead of being lost while the item plays (not reported).</summary>
     public bool FixEarlyPause { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a Next pressed while a pressed Next's song still loads is kept back and carried out once that song has started, instead of loading the same song a second time and moving on by one song only (not reported).</summary>
+    public bool FixNextTwice { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, in the Android app, a video the app's web view refused to start without a tap (SyncPlay, "Play on") starts at the next tap (jellyfin-android #2259).</summary>
     public bool FixAppAutoplay { get; set; } = true;
 
