@@ -7040,7 +7040,9 @@
     // the same theme (themeMediaPlayer.js v12.4 lines 80-133). So while a film or a channel loads there, every Stop is
     // answered, one naming the player (the now-playing bar's) too: none may reach the load, where the film's place would
     // be lost (the maintainer's decision). The next Stop, once it plays, stops it; a load that stalls ends as something
-    // else is picked. In a song's gap or move, one naming the player is held as any.
+    // else is picked. Not a SyncPlay group's, which names the player and comes once (syncPlay PlaybackCore.js v12.4,
+    // scheduleStop). As a song loads there, only the first naming none is answered, since jellyfin-web makes one
+    // (lines 54-60): a second is held as any. One naming the player in a gap or move always is.
     // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open (none
     // once a video or a channel loads: nextPlay).
     function themeStopAnswered(h, current) {
@@ -7493,8 +7495,12 @@
                 };
                 var current = (h || themeOwed) && currentPlayer(pm);
                 // One that may be jellyfin-web's own, of its theme; with no gap or move, any of the current player.
-                if (themeOwed && (h ? !player && (g ? themeItems[g.item] !== true : h.notTheme === true) : !player || player === current)) {
-                    return repairing('next-stop') && themeStopAnswered(h, current) ? Promise.resolve() : run();
+                if (themeOwed && (h ? !player && (g ? themeItems[g.item] !== true : h.notTheme === true) : !player || (player === current && !pm.syncPlayEnabled))) {
+                    if (!repairing('next-stop') || !themeStopAnswered(h, current)) {
+                        return run();
+                    }
+                    themeOwed = !(h && h.underWay); // it makes one: another as a song loads is the user's
+                    return Promise.resolve();
                 }
                 if (!h || !usersStop(player, current, h)) {
                     return run();

@@ -10349,8 +10349,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // held as the user's, whenever it comes. own: while the item is fetched. under: once it loads in the theme's
         // player. fade: while the theme fades out for a film (passed on, it would cut the fade short, and
         // onPlaybackChanging's stop would never end: answered with nothing done).
-        const [own, under, fade] = await Promise.all([firstStop('f=&c=next-stop'), firstStop('f=&c=next-stop', { slow: true }), firstStop('f=&c=next-stop', { slow: true })]);
-        for (const t of [own, under, fade]) {
+        const [own, under, twice, fade] = await Promise.all([firstStop('f=&c=next-stop')].concat([1, 2, 3].map(() => firstStop('f=&c=next-stop', { slow: true }))));
+        for (const t of [own, under, twice, fade]) {
             await t.pick(songItem('theme1'), THEME_PLAY); await t.fetched();
             if (t !== own) { await t.arrive(); }
             await until(() => t.startedItems() === 'theme1', 30000);
@@ -10367,6 +10367,12 @@ async function jellyfinPlayback(fixes, opts = {}) {
         if (el) { under.media.metadata(el, 180); }
         await until(() => under.startedItems() === 'theme1,song1', 3000);
         check('next-stop: ...while the item picked loads in the theme\'s player: the item plays, nothing counted or judged', !!el && under.startedItems() === 'theme1,song1' && under.leftAlone(), under.detail());
+        await twice.pick(); await twice.fetched();
+        await until(() => twice.loading().length > 0, 5000);
+        await twice.pm.stop(); await twice.pm.stop();
+        if (twice.loading().length) { twice.media.metadata(twice.loading().pop(), 180); }
+        await wait(20);
+        check('next-stop: ...a second one there: the user\'s, the song not started', twice.startedItems() === 'theme1' && !twice.plays() && appliedCount(twice.w, 'next-stop') === 1, twice.detail());
         const theme = fade.element();
         const stops = countStops(fade.audio);
         await fade.pick(filmItem('film1')); fade.pm.release('playbackInfo'); // a film: the audio player fades out only for another player's item
@@ -10385,8 +10391,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // reported playing at 0:00, and lost its saved place). A film and a channel (its stream opened on the server).
         // off, watched: without the fix. again, named: more Stops while the film loads, naming no player or the player (the
         // user's: a remote's, the now-playing bar's). None reaches the load, so the film's place can't be lost.
-        const [film, live, off, watched, again, named] = await Promise.all(['f=&c=next-stop', 'f=&c=next-stop', 'f=', 'f=&c=&w=next-stop', 'f=&c=next-stop', 'f=&c=next-stop'].map(f => firstStop(f, { slow: true })));
-        for (const t of [film, live, off, watched, again, named]) {
+        // group: a SyncPlay group's Stop names the player too, comes once, and is passed on.
+        const [film, live, off, watched, again, named, group] = await Promise.all(['f=&c=next-stop', 'f=&c=next-stop', 'f=', 'f=&c=&w=next-stop', 'f=&c=next-stop', 'f=&c=next-stop', 'f=&c=next-stop'].map(f => firstStop(f, { slow: true })));
+        for (const t of [film, live, off, watched, again, named, group]) {
             await t.pick(filmItem('themevideo'), THEME_PLAY); await t.fetched(); await t.arrive();
             await until(() => t.startedItems() === 'themevideo', 30000);
             await t.pick(filmItem('film1'));
@@ -10397,6 +10404,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await t.pm.stop();
             if (t === again) { await t.pm.stop(); }
             if (t === named) { await t.pm.stop(t.video); }
+            if (t === group) { t.pm.syncPlayEnabled = true; await t.pm.stop(t.video); }
             if (t.el) { t.media.metadata(t.el, 180); }
             await followed();
         }
@@ -10414,6 +10422,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         for (const [t, what] of [[again, 'a second one'], [named, 'one naming the player (the bar\'s)']]) {
             check(`next-stop: ...${what} while the film still loads: the film plays all the same`, !!t.el && t.startedItems() === 'themevideo,film1' && t.el.isConnected && t.leftAlone(), t.detail());
         }
+        check('next-stop: ...a SyncPlay group\'s Stop: passed on, the film not playing', !!group.el && !group.el.isConnected && !group.plays() && !appliedCount(group.w, 'next-stop'), group.detail());
         for (const [t, what] of [[off, 'off'], [watched, 'only watching for the bug']]) {
             check(`next-stop: ...${what}: the film reported started, its element out of the page (Jellyfin's bug)`, !!t.el && t.startedItems() === 'themevideo,film1' && !t.el.isConnected && !t.plays(), t.detail());
         }
