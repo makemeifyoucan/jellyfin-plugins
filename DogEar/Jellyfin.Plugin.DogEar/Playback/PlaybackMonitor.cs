@@ -269,7 +269,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         if (e.Session is { } reporting && LateReport((user.Id, reporting.Id, itemId), pos, e.PlaySessionId))
         {
-            _books.PutBackJellyfinCopy(user, e.Item);
+            _books.PutBackJellyfinCopy(user, e.Item, notLatest: true);
             return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
         }
 

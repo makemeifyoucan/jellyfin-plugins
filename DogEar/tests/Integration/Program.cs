@@ -4459,6 +4459,12 @@ foreach (var before in new[] { 0, 1 })
     Check($"a file started and stopped at one place is the place, though a late Stop of file {before + 1} came between", PlaceNow() == "1 7", PlaceNow());
 }
 
+// A late report after its play's Stop and a Mark unplayed: Jellyfin's copy, which it set again, isn't the place either.
+await Paused(1, 6);
+Raise("PlaybackStopped", Stop(againFiles[1], 7, playSessionId: "tab"));
+svc.MarkUnplayed(relisten, user);
+PausedReport(1, 6.5);
+Check("stopped play: a late report after a Mark unplayed leaves the book unplayed", PlaceNow() == "none", PlaceNow());
 PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- a Stop in a file shorter than the 30 s a Stop near a file's end counts as its end (release review before
