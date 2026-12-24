@@ -310,9 +310,8 @@
             return el;
         }
 
-        // The listener's Pause: a change of this stream comes paused, as jellyfin-web asks for a new one at a seek, smart
-        // rewind's included, and a retry (changeStream), and its play() would undo the Pause. No break for smart rewind
-        // before the start has played: nothing was heard, and the server has stepped its place back already.
+        // The listener's Pause: a new stream of the file (a seek's, a retry's: changeStream) comes paused too. No smart
+        // rewind before the start has played: nothing was heard, and the server has stepped its place back already.
         function notePaused() {
             leftAt = Date.now();
             rewinds = heard;
@@ -677,13 +676,10 @@
             return Promise.resolve(base).then(deviceProfile);
         };
 
-        // jellyfin-web's stream for this player (its getPlayerData is the player: `playbackmanager.js` 12.4 lines
-        // 2163-2179), and the one it held before it last set it: a refused change of stream gives that back. Between
-        // two files that is the ended file's stream, not the null this player holds: jellyfin-web keeps it when a next
-        // file follows (lines 3585-3589), and that file's start reads its item (currentItem(activePlayer).ServerId, line
-        // 3617), which would throw on none, and that file and every later play with it
-        // (dogear-stale-change-between-files).
-        // Every write counts, the player's own give-backs too: none may come between jellyfin-web's set and play().
+        // jellyfin-web's stream for this player (`playbackmanager.js` 12.4 lines 2163-2179), and the one it held before it
+        // last set it: a refused change of stream gives that back. Between two files that is the ended file's stream, not
+        // the null this player holds: that file's start reads its item (lines 3585-3589, 3617), which would throw on none,
+        // and every later play with it. Every write counts, the player's own give-backs too.
         var heldNow = null, heldBefore = null;
         Object.defineProperty(self, 'streamInfo', {
             configurable: true,

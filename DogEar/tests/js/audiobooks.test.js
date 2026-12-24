@@ -3917,6 +3917,65 @@ run(async () => {
             check('play after a long pause, a chapter in another file, Pause between the files, another chapter: stays paused', between && playingItem(t) === MULTI_IDS[0] && t.player.paused(), { between, at: t.at(), paused: t.player.paused() });
             t.w.close();
         }
+        for (const method of ['DirectPlay', 'Transcode']) {
+            for (const [name, seek] of [['DogEar\'s skip', t => t.doc.querySelector('.abp-player [data-act="back"]').click()], ['a seek on Jellyfin\'s bar', t => t.pm.seek(70 * TICKS)]]) {
+                const t = await paused(YES, { method, planIn: 1500 });
+                await openQueue(t.w);
+                t.pm.unpause();
+                await wait(400);
+                seek(t);
+                await wait(4000);
+                check(`play after a long pause, then ${name} while the newer place loads (${method}): plays from the place picked`, !t.player.paused() && t.at() >= 69 && t.at() < 76, t.at());
+                t.w.close();
+            }
+        }
+        {
+            const t = await paused(YES, { planIn: 1500 });
+            t.pm.unpause();
+            await wait(400);
+            t.pm.seek(70 * TICKS);
+            t.pm.pause();
+            await wait(4000);
+            check('play after a long pause, then a seek and a Pause while the newer place loads: paused at the place picked', t.player.paused() && t.at() === 70, t.at());
+            t.pm.unpause();
+            await wait(1500);
+            check('... and Play plays on from there', !t.player.paused() && t.at() >= 70 && t.at() < 74, t.at());
+            t.w.close();
+        }
+        {
+            // Jellyfin's Play between the two files: a Play already, DogEar's button says so.
+            const t = await paused(YES, { planIn: 300, pmDelay: 600, plan: { StartIndex: 2, StartPositionTicks: 30 * TICKS } });
+            await openQueue(t.w);
+            const button = () => t.doc.querySelector('.abp-player [data-act="play"]').title;
+            t.pm.unpause();
+            await waitFor(() => !playingItem(t), 3000);
+            const before = button();
+            t.player.unpause();
+            await wait(50);
+            check('play after a long pause, Jellyfin\'s Play between the files: DogEar\'s button shows Pause', !playingItem(t) && before === 'Play' && button() === 'Pause', { before, now: button() });
+            await wait(2000);
+            check('... and it plays', playingItem(t) === MULTI_IDS[2] && !t.player.paused(), t.at());
+            t.w.close();
+        }
+        {
+            // A browser that plays only within a tap refuses the Play that waited: the next one plays at once, with the
+            // whole pause's rewind (5 s, past 5 minutes), and one long after asks again.
+            const t = await paused(NO);
+            t.media.playRejects = () => 'NotAllowedError';
+            t.pm.unpause();
+            await wait(500);
+            const refused = t.player.paused();
+            t.later(6 * 60000);
+            t.pm.unpause();
+            await wait(500);
+            const again = t.asked.length;
+            t.media.playRejects = null;
+            t.pm.unpause();
+            await wait(100);
+            check('play after a long pause, refused by the browser: asked again minutes later, and the Play just after plays at once', refused && again === 2
+                && t.asked.length === 2 && !t.player.paused() && t.at() === t.was - 5, { refused, again, asked: t.asked.length, at: t.at(), was: t.was });
+            t.w.close();
+        }
         {
             // A page frozen while the answer was on its way.
             const t = await paused(YES);
