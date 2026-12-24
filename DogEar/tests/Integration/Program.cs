@@ -3706,7 +3706,7 @@ using (var awayIndex = new BookIndex(awayLibrary, overrides, NullLogger<BookInde
         new[] { Path.Combine(lostBook, "Gone.m4b") }, new[] { Path.Combine(lostBook, "Gone.m4b.abp-partial") }, string.Empty), committing: true))));
     Directory.Delete(awayRoot, true);
     Directory.CreateDirectory(awayRoot);
-    using var lostCombiner = new M4bCombiner(awayIndex, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, PathsAt(lostData), NullLogger<M4bCombiner>.Instance);
+    using var lostCombiner = LateCombiner(lostData, of: awayIndex);
     await lostCombiner.StartAsync(default);
     var lostStuck = lostCombiner.Stuck();
     Directory.CreateDirectory(Path.Combine(awayRoot, "New"));
@@ -3765,7 +3765,7 @@ foreach (var each in new[] { false, true })
     var knownCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { known }))));
     await knownCombiner.StartAsync(default);
     var beforeItems = beforeNew.Select(f => FileItem(f, each ? 600 : 1800)).ToList();
-    var beforeBook = new Book { Key = "/away/Before", Id = beforeId, LibraryId = libId, Representative = beforeItems[0], Files = beforeItems, Title = "Before", FolderTitle = "Before", FolderPath = "/away/Before", DateAdded = DateTime.UtcNow, Keys = beforeItems.Select(_ => (FileKey?)null).ToList() };
+    var beforeBook = new Book { Key = "/away/Before", Id = beforeId, LibraryId = libId, Representative = beforeItems[0], Files = beforeItems, Title = "Before", FolderTitle = "Before", FolderPath = "/away/Before", DateAdded = DateTime.UtcNow };
     await knownCombiner.ApplyPendingAsync(new[] { beforeBook });
     await knownCombiner.StopAsync(default);
     Release(knownCombiner);
@@ -4909,7 +4909,7 @@ Check("Mark played while Jellyfin can't save one file's mark: the other files ha
 
 failUserDataSaveOf = upMoved[0].Id;
 var unplayedAnswer = "";
-try { unplayedAnswer = $"{(controller.ResetProgress(upNow.Id) as Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)?.StatusCode}"; }
+try { unplayedAnswer = $"{Code(controller.ResetProgress(upNow.Id))}"; }
 catch (InvalidOperationException) { }
 
 failUserDataSaveOf = null;
@@ -8486,8 +8486,8 @@ var holdEnds = 0; // hold's ends whose handlers have all run (Ended is raised la
 Action countEnd = () => Interlocked.Increment(ref holdEnds);
 Jellyfin.Plugin.DogEar.Storage.DataHold.Ended += countEnd;
 var failingProbe = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "/bin/false" : m.Name == "SupportsEncoder" ? true : Common(m, a));
-M4bCombiner LateCombiner(string dir, MediaBrowser.Controller.MediaEncoding.IMediaEncoder? with = null) =>
-    new(index, svc, store, overrides, usersAll, userDataMgr, with ?? encoder, libMonitor, sessions, PathsAt(dir), NullLogger<M4bCombiner>.Instance);
+M4bCombiner LateCombiner(string dir, MediaBrowser.Controller.MediaEncoding.IMediaEncoder? with = null, BookIndex? of = null) =>
+    new(of ?? index, svc, store, overrides, usersAll, userDataMgr, with ?? encoder, libMonitor, sessions, PathsAt(dir), NullLogger<M4bCombiner>.Instance);
 T Inside<T>(object o, string field) => (T)o.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(o)!;
 int JobLock(M4bCombiner c) => Inside<SemaphoreSlim>(c, "_one").CurrentCount;
 bool RunningUnread(M4bCombiner c) => Inside<Jellyfin.Plugin.DogEar.Storage.JsonFile>(c, "_runningFile").Unread;

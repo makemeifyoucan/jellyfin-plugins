@@ -76,13 +76,13 @@ public sealed class Book
     /// </summary>
     public FileKey? TiedFile(FileKey? stored)
     {
-        if (stored is null)
+        if (stored is null || stored == KeyAt(0))
         {
-            return KeyAt(0);
+            return KeyAt(0); // the usual case, at every index rebuild
         }
 
         var sameSize = Keys.Where(k => k?.Size == stored.Size).Take(2).ToList();
-        return sameSize.Contains(stored) ? stored : sameSize.Count == 1 ? sameSize[0] : Named(stored.Name) is int i ? KeyAt(i) : stored;
+        return sameSize.Count == 1 ? sameSize[0] : Named(stored.Name) is int i ? KeyAt(i) : stored;
     }
 
     /// <summary>The number of the only file with this name (a <see cref="FileKey"/>'s), or null.</summary>

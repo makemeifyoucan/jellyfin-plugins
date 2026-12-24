@@ -295,10 +295,10 @@ public sealed partial class M4bCombiner
 
     // The book page lists the old files until the index holds the new ones (one to three minutes after the commit, live):
     // Mark played or unplayed, or a place set there meanwhile, is on the old files, and replaces what was recorded of that
-    // listener. Once for a migration: moving the places takes them off the old files, by hand as the store sees it. A
-    // record from before the old files' starts were kept can't place them. A place set in a file the change left as it was
-    // alone doesn't count: it stays on that file. Known limit: the store doesn't know such a change after a restart in
-    // between, and the place recorded stands.
+    // listener in those files. Once for a migration: moving the places takes them off the old files, by hand as the store
+    // sees it. A record from before the old files' starts were kept can't place them. A place set in a file the change left
+    // as it was alone doesn't count: it stays on that file. Known limit: the store doesn't know such a change after a
+    // restart in between, and the place recorded stands.
     private void TakeChangesSince(PendingMigration m, Book book, IReadOnlyList<Guid> gone)
     {
         if (m.ChangesTaken || m.OldStarts.Count != m.OldFileIds.Count)
@@ -325,8 +325,8 @@ public sealed partial class M4bCombiner
 
                 if (m.EachOnItsOwn)
                 {
-                    m.Played.AddRange(places.Select((p, i) => (Place: p, Index: i)).Where(x => changed[x.Index] && x.Place?.F == true)
-                        .Select(x => new PendingPlayed { UserId = user.Id, FileIndex = x.Index, PlayCount = 1, LastPlayedUtc = x.Place!.T })); // ! : F was read
+                    m.Played.AddRange(Enumerable.Range(0, changed.Count).Where(i => changed[i] && places[i]?.F == true)
+                        .Select(i => new PendingPlayed { UserId = user.Id, FileIndex = i, PlayCount = 1, LastPlayedUtc = places[i]!.T })); // ! : F was read
                 }
             }
         }

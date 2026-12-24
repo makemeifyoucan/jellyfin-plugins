@@ -150,7 +150,8 @@ public sealed class BookOverrides : IDisposable
             var changed = false;
             foreach (var (path, o) in _items)
             {
-                if (tiedFile(path, o.FirstFile) is { } now && now != o.FirstFile)
+                var stored = o.FirstFile;
+                if (tiedFile(path, stored) is { } now && now != stored)
                 {
                     o.TieTo(now, replace: true);
                     changed = true;
