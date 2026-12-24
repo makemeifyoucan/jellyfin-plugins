@@ -8,14 +8,17 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-// The copies run without the repository's lock, and git finds only the scratch repositories, whatever the caller's
-// environment names (a git hook's GIT_DIR is the real one).
-for (const k of ['JELLYFIN_PLUGINS_BUILD_LOCK', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete process.env[k];
+// The copies run without the repository's lock, git finds only the scratch repositories, and they may skip the tools'
+// suites (not with FAKE_JELLYFIN or without a HOME), whatever the caller's environment names (a git hook's GIT_DIR is
+// the real one).
+for (const k of ['JELLYFIN_PLUGINS_BUILD_LOCK', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
+    'FAKE_JELLYFIN']) delete process.env[k];
 
 const ROOT = path.join(__dirname, '..', '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'build-test-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
 process.env.GIT_CEILING_DIRECTORIES = scratch;
+process.env.HOME = scratch;
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
