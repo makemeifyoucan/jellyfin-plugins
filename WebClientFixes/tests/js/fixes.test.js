@@ -9912,6 +9912,36 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: a film picked while a theme video plays, the bar\'s Stop while its file loads: left to Jellyfin, nothing counted or judged', !!el && !appliedCount(film.w, 'next-stop') && !checksOf(film) && !film.w.__webClientFixes.failed.length, film.detail());
     });
     test('next-stop', async check => {
+        // jellyfin-web's stop of its theme while the item picked loads in the theme's player, in two more cases. video:
+        // a film after a theme video, left to Jellyfin for a Stop naming the player, but still the theme's gap. early:
+        // a song picked while the theme still loaded (no move begun at the pick): the gap is marked by what stopped.
+        const [video, early] = await Promise.all([firstStop('f=&c=next-stop', { slow: true }), firstStop('f=next-stop', { slow: true })]);
+        await video.pick(filmItem('themevideo'), THEME_PLAY); await video.fetched(); await video.arrive();
+        await until(() => video.startedItems() === 'themevideo');
+        await video.pick(filmItem('film1')); await video.fetched();
+        await early.pick(songItem('theme1'), THEME_PLAY);
+        early.pm.hold('precheck');
+        early.pm.play({ items: [early.item] }).catch(() => {});
+        await until(() => early.pm.held('precheck') > 0);
+        await early.fetched(); await early.arrive();
+        await until(() => early.startedItems() === 'theme1');
+        early.pm.release('precheck');
+        await until(() => early.pm.held('playbackInfo') > 0);
+        await early.fetched();
+        for (const t of [video, early]) {
+            await until(() => t.loading().length > 0, 5000);
+            const el = t.loading().pop();
+            await t.pm.stop();
+            if (el) { t.media.metadata(el, 180); }
+            await until(() => t.startedItems().split(',').length === 2, 3000);
+            t.el = el;
+        }
+        check('next-stop: jellyfin-web\'s stop while a film picked loads after a theme video: not passed on, the film plays, nothing counted or judged',
+            video.startedItems() === 'themevideo,film1' && !!video.el && !video.el.paused && !appliedCount(video.w, 'next-stop') && !checksOf(video), video.detail());
+        check('next-stop: ...while a song loads that was picked before the theme started: not passed on, the song plays, nothing counted',
+            early.startedItems() === 'theme1,song1' && !!early.el && !early.el.paused && !appliedCount(early.w, 'next-stop'), early.detail());
+    });
+    test('next-stop', async check => {
         // A film after a film, in the same player (as an episode after another): its page is up already, so a Stop while
         // its file loads is still carried out, its play's answer withheld.
         const t = await firstStop('f=next-stop', { slow: true });

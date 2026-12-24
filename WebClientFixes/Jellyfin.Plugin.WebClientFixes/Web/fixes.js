@@ -6671,7 +6671,7 @@
     var NEXT_HOLD = 30000;
     var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
     var themes = false; // whether jellyfin-web has played theme songs or videos on this page load
-    var themeIds = []; // the items of its latest theme play
+    var themeItems = {}; // by Id, the items of its theme plays
 
     // ------------------------------------------------------------------ next-stop: the gap, the move and the players
 
@@ -6830,7 +6830,10 @@
         if (!gap || gap.item !== next) {
             gap = newGap(next, info.player);
             gap.other = other;
-            gap.theme = !!(m && m.theme);
+            // What stopped is a theme and what comes is none, whether or not a move led here (a pick made while
+            // the theme still loaded begins none).
+            var was = info.state && info.state.NowPlayingItem;
+            gap.theme = !!was && themeItems[was.Id] === true && themeItems[next] !== true;
         }
         wrapNextPlays(pm);
         if (m && m.stopped) {
@@ -6896,7 +6899,7 @@
             move = newGap(null, player);
             move.first = first;
             // A theme picked while one plays gets no mark: jellyfin-web's stop is then for both, as a user's.
-            move.theme = !!pick && !first && !theme && themeIds.indexOf(streamItem(player.streamInfo)) >= 0;
+            move.theme = !!pick && !first && !theme && themeItems[streamItem(player.streamInfo)] === true;
             wrapNextPlays(pm);
         }
     }
@@ -7123,7 +7126,11 @@
             // Under way from here, and left to Jellyfin, a Stop lost as without the fix (above; liveStream). A video
             // after one in the same player (an episode after another) has its page up already: withheld, below. Not
             // after a theme video, which plays in that player without the page (themeMediaPlayer.js v12.4 41-45).
-            gap = null;
+            if (g.theme) {
+                g.left = true; // still the theme's gap: jellyfin-web's stop of its theme mustn't reach this item
+            } else {
+                gap = null;
+            }
             return play();
         }
         var result = play();
@@ -7180,8 +7187,10 @@
             themes = themes || theme; // before the move: a theme's own play is no first item to hold
             beginMove(pm, true, theme); // before the theme's items are noted: what plays now is the theme before it
             if (theme) {
-                themeIds = options.items.map(function (i) {
-                    return i && i.Id;
+                options.items.forEach(function (i) {
+                    if (i && i.Id) {
+                        themeItems[i.Id] = true;
+                    }
                 });
             }
             return move && move.first ? move : null;
@@ -7222,6 +7231,9 @@
                 }
                 if (h.theme && !player) {
                     return themesStop(!!g, current, run);
+                }
+                if (h.left) {
+                    return run();
                 }
                 var stopIn = g ? stopInGap : stopInMove;
                 if (player || current || h.other || h.first) {
