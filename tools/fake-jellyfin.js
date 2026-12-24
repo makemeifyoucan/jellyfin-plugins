@@ -1482,6 +1482,7 @@ function makePlaybackManager(window, player, options) {
                 source.DefaultSecondarySubtitleStreamIndex = -1;
             }
             const streamInfo = createStreamInfo(itemOfMediaSource(item, source), source, startPosition);
+            streamInfo.aspectRatio = playOptions.aspectRatio; // 2761
             streamInfo.fullscreen = playOptions.fullscreen;
             p.isChangingStream = false;
             if (listed) {
@@ -1921,7 +1922,7 @@ function makePlaybackManager(window, player, options) {
             if (listed && first.MediaType === 'Book') {
                 return playOther(items, o);
             }
-            first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method, mediaSourceId: o.mediaSourceId };
+            first.playOptions = { aspectRatio: o.aspectRatio, fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method, mediaSourceId: o.mediaSourceId };
             if (listed) { // truncatePlayOptions (661-670)
                 Object.assign(first.playOptions, { audioStreamIndex: o.audioStreamIndex, subtitleStreamIndex: o.subtitleStreamIndex });
             }

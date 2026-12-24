@@ -24,7 +24,7 @@
 //   Skips and speeds (all-fake-jellyfin-speed-skips): fastForward, rewind, seekRelative and setPlaybackRate reach the
 //   player named
 //   The play path (all-fake-jellyfin-book-path): a Book plays by its address; a picked version: the player is given a
-//   copy of the item
+//   copy of the item; a play's aspectRatio, carried to the player
 //   The items' wait (all-fake-jellyfin-items-gate-given-items): only where 12.4 asks the server before the start
 //   Another device made current (all-fake-jellyfin-remote-autoplay): what plays here goes on there
 //   the run
@@ -894,6 +894,31 @@ async function aPickedVersionIsACopy() {
     check(name + 'no version picked: the item itself', plays[2].item === b2 && plays[2].mediaSource.Id === 'b2' && !plays[2].mediaSource.hasAlternateVersions);
 }
 
+// ---- a play's aspectRatio, carried to the player
+
+// The one option jellyfin-web hands through to the player as given (truncatePlayOptions 663, 2761): a play's own streams
+// have it, its item's again when the queue comes back to it, and a change of stream's doesn't (1764 sets fullscreen alone).
+async function aspectRatioReachesThePlayer() {
+    const name = "a play's aspectRatio: ";
+    const t = setup();
+    const given = () => t.pm.streamInfos.map(i => i.item.Id + ' ' + i.aspectRatio).join();
+    let next = null;
+    t.Events.on(t.pm, 'playbackstop', (e, info) => { next = info.nextItem; });
+    await t.pm.play({ items: [book('b1'), book('b2')], aspectRatio: 'mine-1' });
+    await turns();
+    check(name + 'the stream of the item it starts with has it', given() === 'b1 mine-1', given());
+    t.pm.nextTrack();
+    await turns();
+    t.pm.previousTrack();
+    await turns();
+    check(name + 'the next item has none; back to the first, it has it again', given() === 'b1 mine-1,b2 undefined,b1 mine-1', given());
+    check(name + 'a stop that names the item names its playOptions', next && next.Id === 'b1' && next.playOptions.aspectRatio === 'mine-1', next);
+    t.player.seekable = () => false;
+    t.pm.seek(600000000);
+    await turns();
+    check(name + 'a change of stream has none', given() === 'b1 mine-1,b2 undefined,b1 mine-1,b1 undefined', given());
+}
+
 // ---- the items' wait: only where 12.4 asks the server before the start
 
 // play() (playbackmanager.js 2115-2160) fetches only a play's ids. Of items given, it asks for more only for some:
@@ -1007,7 +1032,8 @@ const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stop
     failingPlayGivesUp, hlsTranscodeUrl, aPlayWhoseSourceFails, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
     leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, stopWithNothingNextDestroys,
-    skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, theItemsWait, playbackMovesToTheRemotePlayer];
+    skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, aspectRatioReachesThePlayer,
+    theItemsWait, playbackMovesToTheRemotePlayer];
 
 run(async () => {
     for (const section of SECTIONS) {
