@@ -557,7 +557,7 @@ static class TwoCopies
         var storeType = In(copyD, typeof(ProgressStore));
         void Saved(object store, Guid user)
         {
-            storeType.GetMethod(nameof(ProgressStore.Set))!.Invoke(store, new object?[] { user, Guid.NewGuid(), 10L, false, null, null });
+            storeType.GetMethod(nameof(ProgressStore.Set))!.Invoke(store, new object?[] { user, Guid.NewGuid(), 10L, false, null, null, null });
             storeType.GetMethod(nameof(ProgressStore.Flush))!.Invoke(store, null);
         }
 

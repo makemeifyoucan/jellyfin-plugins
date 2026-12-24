@@ -25,9 +25,9 @@ public sealed partial class BookService
     /// <summary>
     /// Records where the user is in one file of a book (playback, a stop, the queue moving on): a new listen of a finished
     /// book when the file wasn't in progress (see <see cref="ListeningAgain"/>), and the book's finish when this file
-    /// turning finished finishes the book.
+    /// turning finished finishes the book. <paramref name="playedOn"/>: the session that played it.
     /// </summary>
-    public void SetFileProgress(Book? book, User user, Guid fileId, long ticks, bool finished)
+    public void SetFileProgress(Book? book, User user, Guid fileId, long ticks, bool finished, string? playedOn = null)
     {
         var key = book is not null ? book.KeyAt(book.IndexOf(fileId)) : _index.KeyOf(fileId);
         var prior = _store.Get(user.Id, fileId);
@@ -38,7 +38,7 @@ public sealed partial class BookService
 
         var turnedFinished = finished && prior is not { F: true } ? book : null;
         var wasFinished = turnedFinished is not null && GetResume(turnedFinished, user).IsFinished;
-        _store.Set(user.Id, fileId, ticks, finished, key);
+        _store.Set(user.Id, fileId, ticks, finished, key, playedOn: playedOn);
         if (turnedFinished is not null)
         {
             NoteFinished(turnedFinished, user, wasFinished);
@@ -249,12 +249,11 @@ public sealed partial class BookService
     /// (a sentinel of ResumeCalculator's) dating nothing. Saved as a progress: a toggle to unplayed would make WatchState
     /// drop a record set since. The record is read last, after Jellyfin's copy, so a Mark played or unplayed, or a place
     /// set, while that copy is read isn't written over. Known limit: one landing between the record's read and the save
-    /// (no I/O there) is, until the next save. Unless the place was cleared
-    /// (<paramref name="startedOver"/>), a copy with no record is left, as it may be the only place there is, and so is a
-    /// played mark Jellyfin keeps from an earlier listen while the file is heard again. With <paramref name="notLatest"/>
-    /// such a copy only loses its date, so that it isn't the book's latest place.
-    /// Known limit: also the one its idle Stop has just made in a book's last 5 minutes (UserDataManager.cs v12.4 lines
-    /// 503-508), though the listener has gone back since.
+    /// (no I/O there) is, until the next save. Unless the place was cleared (<paramref name="startedOver"/>), a copy with no
+    /// record is left, as it may be the only place there is. With <paramref name="notLatest"/>, a play's old place, it is
+    /// cleared when the record was, and otherwise loses its date, so that it isn't the book's latest place. A played mark
+    /// Jellyfin keeps from an earlier listen while the file is heard again is left too. Known limit: also the one its idle Stop has just made in a book's last 5 minutes
+    /// (UserDataManager.cs v12.4 lines 503-508), though the listener has gone back since.
     /// </summary>
     public void PutBackJellyfinCopy(User user, BaseItem file, bool startedOver = false, bool notLatest = false)
     {
@@ -267,16 +266,23 @@ public sealed partial class BookService
             }
 
             var record = _store.Get(user.Id, file.Id);
-            var noRecord = record is null && !startedOver;
-            if (noRecord && !notLatest)
+            startedOver |= notLatest && record is null && _store.Cleared(user.Id, file.Id);
+            if (record is not null || startedOver)
+            {
+                var finished = record?.F ?? false;
+                ud.Played = finished || (!startedOver && ud.Played);
+                ud.PlaybackPositionTicks = finished ? 0 : record?.P ?? 0;
+                ud.LastPlayedDate = ResumeCalculator.Known(record?.T);
+            }
+            else if (notLatest)
+            {
+                ud.LastPlayedDate = null;
+            }
+            else
             {
                 return;
             }
 
-            var finished = record?.F ?? false;
-            ud.Played = finished || (!startedOver && ud.Played);
-            ud.PlaybackPositionTicks = finished ? 0 : record?.P ?? (noRecord ? ud.PlaybackPositionTicks : 0);
-            ud.LastPlayedDate = ResumeCalculator.Known(record?.T);
             _userData.SaveUserData(user, live, ud, UserDataSaveReason.PlaybackProgress, CancellationToken.None);
         }
         catch (Exception ex)

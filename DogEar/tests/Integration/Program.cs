@@ -4177,13 +4177,12 @@ Check("stopped play: a client with no play session id, its late report and the i
     PlaceOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, PlaceOfFirst()?.ToString());
 
 // Review round 4: a play's reports keep it (_plays, 12 h from its last report), so a play over 12 h keeps the guard.
-DateTime KeptAt(string cache, object key)
+DateTime PlayKeptAt()
 {
-    var entry = ((System.Collections.IDictionary)Inside<object>(Inside<object>(monitor, cache), "_entries"))[key]!;
+    var entries = (System.Collections.IDictionary)Inside<object>(Inside<object>(monitor, "_plays"), "_entries");
+    var entry = entries[(user.Id, session.Id, againFiles[0].Id)]!;
     return (DateTime)entry.GetType().GetField("Item1")!.GetValue(entry)!;
 }
-
-DateTime PlayKeptAt() => KeptAt("_plays", (user.Id, session.Id, againFiles[0].Id));
 Started(againFiles[0], playId: "k");
 var keptAt = PlayKeptAt();
 await Task.Delay(50);
@@ -4311,21 +4310,17 @@ async Task Paused(int file, double minutes)
     PausedReport(file, minutes);
 }
 
-void PausedReport(int file, double minutes)
+void PausedReport(int file, double minutes, SessionInfo? on = null, string playId = "tab")
 {
     JellyfinSaves(againFiles[file], minutes); // as Jellyfin does before it raises the report
     stoppedNow += TimeSpan.FromSeconds(10);
-    Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused: true, playSessionId: "tab"));
+    Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused: true, on: on, playSessionId: playId));
 }
 
 await Paused(1, 6);
 OnPhone(1, 6, 9);
 PausedReport(1, 6);
-await Task.Delay(20);
-var secondReport = DateTime.UtcNow;
 PausedReport(1, 6);
-Check("left paused: each report keeps what it is told by, for a book left paused for days",
-    KeptAt("_lastPlaces", (user.Id, session.Id)) >= secondReport && KeptAt("_playedOn", (user.Id, againFiles[1].Id)) >= secondReport);
 Check("left paused: its reports don't take back the place another device reached", PlaceNow() == "1 9", PlaceNow());
 Check("left paused: ...and Jellyfin's own copy is put back to it", userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(9).Ticks, userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks.ToString());
 Raise("PlaybackProgress", Prog(againFiles[1], 6.2, playSessionId: "tab"));
@@ -4415,7 +4410,7 @@ await Task.Delay(100);
 OnPhone(2, 0, 9);
 JellyfinSaves(againFiles[1], 6);
 userData[(user.Id, againFiles[1].Id)].Played = true;
-((System.Collections.IDictionary)Inside<object>(Inside<object>(store, "_cleared"), "_entries")).Clear(); // nothing was ever cleared
+Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, againFiles[1].Id)); // it was never cleared
 Raise("PlaybackStopped", Stop(againFiles[1], 6), arrived: false);
 Check("dead app: a file only Jellyfin knows keeps its played mark there, and isn't the place", PlaceNow() == "2 9" && userData[(user.Id, againFiles[1].Id)].Played, $"{PlaceNow()} {userData[(user.Id, againFiles[1].Id)].Played}");
 
@@ -4430,50 +4425,40 @@ svc.ResetProgress(relisten, user);
 Started(againFiles[0], phone, "alive");
 await Task.Delay(100);
 stoppedNow += TimeSpan.FromMinutes(9);
-Raise("PlaybackProgress", Prog(againFiles[0], 9, paused: true, on: phone, playSessionId: "alive"));
+PausedReport(0, 9, phone, "alive");
 Started(againFiles[2], minutes: 4, playId: "tab");
 await Task.Delay(100);
-Raise("PlaybackProgress", Prog(againFiles[0], 9, paused: true, on: phone, playSessionId: "alive"));
+PausedReport(0, 9, phone, "alive");
 PausedReport(2, 4);
 Check("left paused: a place picked and left paused here counts over the other device's paused reports", PlaceNow() == "2 4", PlaceNow());
-Raise("PlaybackProgress", Prog(againFiles[0], 9, paused: true, on: phone, playSessionId: "alive"));
+PausedReport(0, 9, phone, "alive");
 Check("left paused: ...which don't take it back", PlaceNow() == "2 4", PlaceNow());
 
 // The device slept, and its session is a new one as it wakes: Jellyfin gives it the same id (SessionManager.cs line 549).
 await Paused(1, 6);
 OnPhone(1, 6, 9);
 var awake = new SessionInfo(sessions, NullLogger.Instance) { Id = session.Id, UserId = user.Id, DeviceId = session.DeviceId, DeviceName = session.DeviceName };
-Raise("PlaybackProgress", Prog(againFiles[1], 6, paused: true, on: awake, playSessionId: "tab"));
+PausedReport(1, 6, awake);
 Check("left paused: a device that slept doesn't take the place back as it wakes", PlaceNow() == "1 9", PlaceNow());
 
-// The same file started again at another place, the play before's late Stop recorded in between.
-svc.ResetProgress(relisten, user);
-Started(againFiles[1], playId: "t1");
-await Task.Delay(100);
-stoppedNow += TimeSpan.FromMinutes(5);
-Raise("PlaybackProgress", Prog(againFiles[1], 5, playSessionId: "t1"));
-Started(againFiles[1], minutes: 7, playId: "t2");
-await Task.Delay(100);
-stoppedNow += TimeSpan.FromSeconds(2);
-Raise("PlaybackStopped", Stop(againFiles[1], 5.1, playSessionId: "t1"), arrived: false);
-stoppedNow += TimeSpan.FromSeconds(5);
-Raise("PlaybackStopped", Stop(againFiles[1], 7, playSessionId: "t2"));
-Check("a file started again and stopped at one place is the place, though its earlier play's late Stop came between", PlaceNow() == "1 7", PlaceNow());
+// A device's own late Stop of a transcoded play isn't another's change: the next start's place, stopped there, is the
+// place, in the next file (a chapter picked, left paused) and in the same one.
+foreach (var before in new[] { 0, 1 })
+{
+    svc.ResetProgress(relisten, user);
+    Started(againFiles[before], playId: "t1");
+    await Task.Delay(100);
+    stoppedNow += TimeSpan.FromMinutes(5);
+    Raise("PlaybackProgress", Prog(againFiles[before], 5, playSessionId: "t1"));
+    Started(againFiles[1], minutes: 7, playId: "t2");
+    await Task.Delay(100);
+    stoppedNow += TimeSpan.FromSeconds(2);
+    Raise("PlaybackStopped", Stop(againFiles[before], 5.1, playSessionId: "t1"), arrived: false);
+    stoppedNow += TimeSpan.FromSeconds(20);
+    Raise("PlaybackStopped", Stop(againFiles[1], 7, playSessionId: "t2"));
+    Check($"a file started and stopped at one place is the place, though a late Stop of file {before + 1} came between", PlaceNow() == "1 7", PlaceNow());
+}
 
-// A device's own late Stop of a transcoded file isn't another's change: a chapter picked in the next file, left paused
-// and stopped there, is the place.
-svc.ResetProgress(relisten, user);
-Started(againFiles[0], minutes: 0, playId: "t1");
-await Task.Delay(100);
-stoppedNow += TimeSpan.FromMinutes(5);
-Raise("PlaybackProgress", Prog(againFiles[0], 5, playSessionId: "t1"));
-Started(againFiles[1], minutes: 7, playId: "t2");
-await Task.Delay(100);
-stoppedNow += TimeSpan.FromSeconds(2);
-Raise("PlaybackStopped", Stop(againFiles[0], 5.1, playSessionId: "t1"), arrived: false);
-stoppedNow += TimeSpan.FromSeconds(20);
-Raise("PlaybackStopped", Stop(againFiles[1], 7, playSessionId: "t2"));
-Check("a file started and stopped at one place is the place, though the file before's late Stop came between", PlaceNow() == "1 7", PlaceNow());
 PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- a Stop in a file shorter than the 30 s a Stop near a file's end counts as its end (release review before

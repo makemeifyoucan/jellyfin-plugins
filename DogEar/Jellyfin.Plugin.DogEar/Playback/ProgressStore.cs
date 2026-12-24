@@ -20,9 +20,9 @@ public sealed class ProgressStore : IDisposable
     private readonly Storage.BatchedSave _save;
     private readonly Dictionary<Guid, UserProgress> _users;
 
-    // When a file's place was cleared, for a week: with no record left, this tells a place cleared from one never recorded
-    // here, or lost as the data file was read again.
-    private readonly Storage.ExpiringCache<(Guid User, Guid Item), DateTime> _cleared = new(TimeSpan.FromDays(7), 5000);
+    // What last changed each place since the server started, by user and file, under _lock (a few dozen bytes a file). Not
+    // saved: it is compared only with what devices gave since then (PlaybackMonitor).
+    private readonly Dictionary<(Guid User, Guid Item), Change> _changes = new();
 
     public ProgressStore(IApplicationPaths paths, ILogger<ProgressStore> logger)
     {
@@ -72,9 +72,10 @@ public sealed class ProgressStore : IDisposable
 
     /// <summary>
     /// Records where the user is in a file, heard now, or at <paramref name="heardUtc"/>: a place moved to a new file
-    /// keeps when it was heard, so it doesn't become the latest activity.
+    /// keeps when it was heard, so it doesn't become the latest activity. <paramref name="playedOn"/>: the session whose
+    /// play gave it; null for one set by hand (see <see cref="ChangedSince"/>).
     /// </summary>
-    public void Set(Guid userId, Guid itemId, long positionTicks, bool finished, Library.FileKey? key = null, DateTime? heardUtc = null)
+    public void Set(Guid userId, Guid itemId, long positionTicks, bool finished, Library.FileKey? key = null, DateTime? heardUtc = null, string? playedOn = null)
     {
         lock (_lock)
         {
@@ -92,7 +93,32 @@ public sealed class ProgressStore : IDisposable
             p.T = heardUtc ?? DateTime.UtcNow;
             p.Follow(key);
             u.Items[itemId] = p;
+            var change = _changes.GetValueOrDefault((userId, itemId)) with { Cleared = false };
+            _changes[(userId, itemId)] = playedOn is null ? change with { ByHandAt = DateTime.UtcNow } : change with { PlayedOn = playedOn, PlayedAt = DateTime.UtcNow };
             MarkDirty();
+        }
+    }
+
+    /// <summary>
+    /// Whether the user's place in any of these files (a book's) was changed after <paramref name="at"/> by another
+    /// session's play than <paramref name="session"/>'s, or, with <paramref name="byHand"/>, by hand (Mark played or
+    /// unplayed, a place set).
+    /// </summary>
+    public bool ChangedSince(Guid userId, IEnumerable<Guid> itemIds, DateTime at, string session, bool byHand)
+    {
+        lock (_lock)
+        {
+            return itemIds.Any(id => _changes.TryGetValue((userId, id), out var c)
+                && ((c.PlayedOn != session && c.PlayedAt > at) || (byHand && c.ByHandAt > at)));
+        }
+    }
+
+    /// <summary>Whether a file with no place had it cleared, rather than never recorded here or lost with the data file.</summary>
+    public bool Cleared(Guid userId, Guid itemId)
+    {
+        lock (_lock)
+        {
+            return _changes.TryGetValue((userId, itemId), out var c) && c.Cleared;
         }
     }
 
@@ -116,32 +142,21 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    /// <summary>When the file's place was last cleared (<see cref="Remove"/>); null when it wasn't in the last week, or it has one.</summary>
-    public DateTime? ClearedAt(Guid userId, Guid itemId) =>
-        Get(userId, itemId) is null && _cleared.TryGet((userId, itemId), out var at) ? at : null;
-
     public void Remove(Guid userId, IEnumerable<Guid> itemIds)
     {
         lock (_lock)
         {
-            itemIds = itemIds.ToList();
+            _users.TryGetValue(userId, out var u);
+            var removed = false;
             foreach (var id in itemIds)
             {
-                _cleared.Set((userId, id), DateTime.UtcNow);
+                _changes[(userId, id)] = _changes.GetValueOrDefault((userId, id)) with { ByHandAt = DateTime.UtcNow, Cleared = true };
+                removed |= u?.Items.Remove(id) == true;
             }
 
-            if (_users.TryGetValue(userId, out var u))
+            if (removed)
             {
-                var removed = false;
-                foreach (var id in itemIds)
-                {
-                    removed |= u.Items.Remove(id);
-                }
-
-                if (removed)
-                {
-                    MarkDirty(); // resetting a book that was never started writes nothing
-                }
+                MarkDirty(); // resetting a book that was never started writes nothing
             }
         }
     }
@@ -442,4 +457,7 @@ public sealed class ProgressStore : IDisposable
 
         return u;
     }
+
+    // PlayedOn, PlayedAt: the last play that changed the place. Kept when it is changed by hand after.
+    private readonly record struct Change(string? PlayedOn, DateTime PlayedAt, DateTime ByHandAt, bool Cleared);
 }

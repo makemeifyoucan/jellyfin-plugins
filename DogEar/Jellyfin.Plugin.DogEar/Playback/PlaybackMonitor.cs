@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
@@ -26,10 +27,6 @@ public sealed partial class PlaybackMonitor : IHostedService
     // kill a transcode before that Stop (TranscodingJob.cs v12.4 line 315: 5 s for ffmpeg to quit; TranscodeManager.cs
     // lines 240, 249-275: 1.5 s, then up to 9 retries of 0.5 s to delete its files).
     private static readonly TimeSpan LateStopWindow = TimeSpan.FromSeconds(30);
-
-    // How long a device can sleep with a book left paused and still not take the place back as it wakes (_lastPlaces,
-    // _playedOn; each report it sends meanwhile starts it again). Known limit: a restart of the server forgets it.
-    private static readonly TimeSpan LeftPausedFor = TimeSpan.FromDays(7);
     private static readonly long SentCoverTicks = TimeSpan.FromSeconds(30).Ticks;
     private static readonly long StepBackTicks = TimeSpan.FromSeconds(5).Ticks;
     internal static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
@@ -74,13 +71,11 @@ public sealed partial class PlaybackMonitor : IHostedService
     // dogear-idle-stop-after-late-report-moves-place): LateReport and NoteStop keep both from being the place.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
-    // The place each device's play last gave, by user and session: its start's or its last report's; and when the book's
-    // place was last its own, so what is newer is someone else's change. A report or Stop that only repeats it isn't the
-    // place once the book was changed since: MovedOnSince, PlayedElsewhereSince.
-    private readonly ExpiringCache<(Guid User, string Session), LastPlace> _lastPlaces = new(LeftPausedFor, 1000);
-
-    // The device whose play last changed each book file's place, by user and file, and when (PlayedElsewhereSince).
-    private readonly ExpiringCache<(Guid User, Guid Item), PlayedOn> _playedOn = new(LeftPausedFor, 1000);
+    // The place each device's play last gave, by user and session: its start's or its last recorded report's, and when. A
+    // report or Stop that only repeats it isn't the place once the book was changed since: MovedOnSince,
+    // PlayedElsewhereSince. Kept while the server runs, as a book can be left paused for days (one entry a device; known
+    // limit: a restart forgets it). Under _lateStop.
+    private readonly Dictionary<(Guid User, string Session), LastPlace> _lastPlaces = new();
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
@@ -201,7 +196,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
                 FinishPrevious(book, u, e.Session.Id, item.Id);
-                _lastPlaces.Set((u.Id, e.Session.Id), new LastPlace(item.Id, e.PlaybackPositionTicks, DateTime.UtcNow));
+                _lastPlaces[(u.Id, e.Session.Id)] = new LastPlace(item.Id, e.PlaybackPositionTicks, DateTime.UtcNow);
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
@@ -295,7 +290,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         if (PlayedElsewhereSince(e, user, ref book))
         {
-            PutBackChanged(user, e.Item);
+            _books.PutBackJellyfinCopy(user, e.Item, notLatest: true);
             return; // paused here all the while
         }
 
@@ -306,11 +301,10 @@ public sealed partial class PlaybackMonitor : IHostedService
             return; // a report from before the book was marked finished
         }
 
-        SetProgress(user, itemId, ref book, pos, finished);
+        SetProgress(user, e, ref book, pos, finished);
         if (e.Session is { } reported)
         {
-            _lastPlaces.Set((user.Id, reported.Id), new LastPlace(itemId, pos, DateTime.UtcNow));
-            NotePlayedOn(user, itemId, reported.Id, existing, pos);
+            _lastPlaces[(user.Id, reported.Id)] = new LastPlace(itemId, pos, DateTime.UtcNow);
         }
     }
 
@@ -345,14 +339,14 @@ public sealed partial class PlaybackMonitor : IHostedService
         string.IsNullOrEmpty(e.PlaySessionId) ? e.Session?.Id ?? e.DeviceId ?? string.Empty : e.PlaySessionId;
 
     // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
-    private void SetProgress(User user, Guid itemId, ref Book? book, long ticks, bool finished)
+    private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished)
     {
         if (finished)
         {
-            book ??= _books.Index.FindByAnyId(itemId);
+            book ??= _books.Index.FindByAnyId(e.Item.Id);
         }
 
-        _books.SetFileProgress(book, user, itemId, ticks, finished);
+        _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.Id);
     }
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
