@@ -98,11 +98,12 @@ stop_on_failures() {
 # what the tests find on the machine: Node.js, .NET, the npm packages installed (npm's own list of them: an offline
 # build's may not be the lock file's), the programs and the app's script some tests are skipped without, and the
 # Jellyfin.Controller packages jellyfin-references.test.js reads. Nothing outside git, or when that folder can't be
-# written: they run every time.
+# written, or without a HOME, where the package cache is: they run every time.
 tools_passed_file() {
     local dir files=$LOGS/shared-files hash
     dir=$(git rev-parse --git-common-dir 2>/dev/null)/tools-tests-passed || return 0
     { mkdir -p "$dir" && [ -w "$dir" ]; } 2>/dev/null || return 0
+    [ -n "${HOME:-}" ] || return 0
     # Without a worktree inside this checkout, which git lists as a folder.
     git ls-files -z --cached --others --exclude-standard -- . "${ALL[@]/#/:(exclude)}" 2>/dev/null |
         grep -zv '/$' > "$files" || return 0

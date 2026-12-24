@@ -239,17 +239,13 @@ check('another worktree with the same files, its node_modules a link: skipped', 
 check('a worktree inside the checkout: no change to it', !ran(build(dir)));
 write(path.join(dir, 'node_modules', '.package-lock.json'), '{}');
 check('other npm packages installed: they run, once', ran(build(dir)) && !ran(build(dir)));
-const noHome = { HOME: undefined, NUGET_PACKAGES: undefined };
 const android = path.join(scratch, 'android');
 write(path.join(android, 'app', 'src', 'main', 'assets', 'native', 'nativeshell.js'), '// the app\n');
-for (const [what, env] of [
-    ['jellyfin-android\'s nativeshell.js there', { JELLYFIN_ANDROID: android }],
-    ['no HOME', noHome],
-]) {
-    check(`${what}: they run, once`, ran(build(dir, env)) && !ran(build(dir, env)));
-}
+const withApp = { JELLYFIN_ANDROID: android };
+check('jellyfin-android\'s nativeshell.js there: they run, once', ran(build(dir, withApp)) && !ran(build(dir, withApp)));
+const noHome = { HOME: undefined, NUGET_PACKAGES: undefined };
+check('no HOME (the package cache is looked for there): they run every time', ran(build(dir, noHome)) && ran(build(dir, noHome)));
 write(path.join(dir, 'README.md'), 'Changed again\n');
-check('no HOME, a shared file changed: they run', ran(build(dir, noHome)));
 write(path.join(dir, 'tools', 'tests', 'b.test.js'), `require('fs').writeFileSync('README.md', 'Edited meanwhile\\n');\n` + suite('tools-b', []));
 build(dir);
 write(path.join(dir, 'README.md'), 'Changed again\n');
