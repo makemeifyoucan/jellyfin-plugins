@@ -95,13 +95,14 @@ stop_on_failures() {
 
 # The empty file whose presence says the tools' own tests passed with what they depend on as it is now. It is in the git
 # folder every worktree shares, named by a hash of every file outside the plugins' folders (not the ignored ones) and of
-# what the tests find on the machine: .NET, the programs they run, the npm packages installed (npm's own list of them:
-# an offline build's may not be the lock file's), the app's script live-start.test.js runs, and the Jellyfin.Controller
-# packages jellyfin-references.test.js reads. Nothing outside git, or when that folder can't be written, or without a
-# HOME, where the package cache is: they run every time.
+# what the tests find on the machine: the versions of the programs they run, the npm packages installed (npm's own list
+# of them: an offline build's may not be the lock file's), the app's script live-start.test.js runs, and the
+# Jellyfin.Controller packages jellyfin-references.test.js reads. Nothing outside git, when that folder can't be
+# written, without a HOME (the package cache is there), or with FAKE_JELLYFIN (three of them test the fake it names, not
+# the repository's): they run every time.
 tools_passed_file() {
-    local dir files=$LOGS/shared-files hash
-    [ -n "${HOME:-}" ] || return 0
+    local dir files=$LOGS/shared-files hash program
+    [ -n "${HOME:-}" ] && [ -z "${FAKE_JELLYFIN:-}" ] || return 0
     dir=$(git rev-parse --git-common-dir 2>/dev/null)/tools-tests-passed || return 0
     { mkdir -p "$dir" && [ -w "$dir" ]; } 2>/dev/null || return 0
     # Without a worktree inside this checkout, which git lists as a folder.
@@ -109,9 +110,9 @@ tools_passed_file() {
         grep -zv '/$' > "$files" || return 0
     # What isn't there (a file deleted but not committed, a program) is an error or no line, and part of the hash.
     hash=$({
-        dotnet --version
-        # The program each name runs, with its size and date.
-        command -v node git flock python3 perl ffmpeg ffprobe | xargs -d '\n' stat -L -c '%n %s %Y'
+        for program in node dotnet git flock python3 perl; do "$program" --version; done
+        ffmpeg -version
+        ffprobe -version
         ls "${NUGET_PACKAGES:-$HOME/.nuget/packages}/jellyfin.controller"
         sha256sum node_modules/.package-lock.json \
             "${JELLYFIN_ANDROID:-../jellyfin/jellyfin-android}/app/src/main/assets/native/nativeshell.js"

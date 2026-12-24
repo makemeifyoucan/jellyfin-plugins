@@ -223,10 +223,12 @@ for (const [what, change] of [
     check(`${what}: they run, once`, ran(build(dir)) && !ran(build(dir)));
 }
 fs.rmSync(path.join(bin, 'node'));
-const python = (note) => write(path.join(bin, 'python3'), `#!/bin/bash\n# ${note}\nPATH="\${PATH#*:}" exec python3 "$@"\n`, 0o755);
-python('one');
+// Behind a script that runs it, which stays as it was
+const version = path.join(scratch, 'python-version');
+write(version, 'Python 3.98');
+write(path.join(bin, 'python3'), `#!/bin/bash\n[ "$1" = --version ] && cat "${version}" && exit\nPATH="\${PATH#*:}" exec python3 "$@"\n`, 0o755);
 build(dir);
-python('one, upgraded in place');
+write(version, 'Python 3.99');
 check('another Python in the same place: they run, once', ran(build(dir)) && !ran(build(dir)));
 fs.rmSync(path.join(bin, 'python3'));
 check('they fail with the same files, in a build of every plugin: they run again', build(dir, { FAKE_TOOLS_FAIL: '1' }, []).status === 1
@@ -247,6 +249,8 @@ write(path.join(dir, 'node_modules', '.package-lock.json'), '{}');
 check('other npm packages installed: they run, once', ran(build(dir)) && !ran(build(dir)));
 const android = path.join(scratch, 'android');
 write(path.join(android, 'app', 'src', 'main', 'assets', 'native', 'nativeshell.js'), '// the app\n');
+check('FAKE_JELLYFIN (the tests load the fake it names): they run every time, and it isn\'t taken as passed',
+    ran(build(dir, { FAKE_JELLYFIN: 'x.js' })) && ran(build(dir, { FAKE_JELLYFIN: 'x.js' })));
 const withApp = { JELLYFIN_ANDROID: android };
 check('jellyfin-android\'s nativeshell.js there: they run, once', ran(build(dir, withApp)) && !ran(build(dir, withApp)));
 const noHome = { HOME: undefined, NUGET_PACKAGES: undefined };
