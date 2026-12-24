@@ -50,6 +50,10 @@ static class TurnTests
             ("delete", $"/base/Users/{Listener.Id}/playingitems/{id}/", "Stop:id"),
             ("DELETE", "/PlayingItems/not-an-id", "Stop"),
             ("DELETE", $"/PlayingItems/{Guid.Empty}", "Stop"),
+            ("POST", "/Sessions/Capabilities", "Opened"),
+            ("POST", "/base/sessions/capabilities/FULL/", "Opened"),
+            ("GET", "/Sessions/Capabilities/Full", "None"),
+            ("POST", "/Capabilities/Full", "None"),
             ("POST", "/Sessions/Playing/Progress", "None"),
             ("POST", "/Sessions/Playing/Ping", "None"),
             ("POST", $"/PlayingItems/{id}/Progress", "None"),
@@ -212,6 +216,48 @@ static class TurnTests
         check("turns: numbers follow arrival, taken before the lookup, each in the set being looked up until its lookup ends",
             TurnIn(firstContext)?.Number == 1 && TurnIn(second.Result)?.Number == 2 && whileLooking == 2 && afterOne == 1 && Unknown(turns) == 0
             && turns.IfLive(new Turn(Key, 2), Book) && !turns.IfLive(new Turn(Key, 1), Book), $"{whileLooking} {afterOne} {Unknown(turns)}");
+
+        // A move within the queue: the start's body names its entry and the queue, as jellyfin-web sends them. The app
+        // opened between, a new queue, or a body that can't be read: not a move. The body is read whole after.
+        string StartBody(Guid item, int entry, params int[] queue) =>
+            $"{{\"PositionTicks\":0,\"PlaylistItemId\":\"p{entry}\",\"itemId\":\"{item:N}\",\"NowPlayingQueue\":[{string.Join(",", queue.Select((n, i) => $"{{\"Id\":\"{(i == 0 ? Book : Song):N}\",\"PlaylistItemId\":\"p{n}\"}}"))}]}}";
+        async Task<Guid?> Moved(string second, bool opened = false, string client = Client)
+        {
+            var moving = new Pipe(new DeviceTurns(), Auth);
+            await moving.Send("POST", "/Sessions/Playing", StartBody(Song, 1, 0, 1));
+            answer = _ => Task.FromResult(Signed(client: client));
+            if (opened)
+            {
+                await moving.Send("POST", "/Sessions/Capabilities/Full", "{}");
+                answer = _ => Task.FromResult(Signed());
+            }
+
+            var from = TurnIn(await moving.Send("POST", "/Sessions/Playing", second))?.MovedFrom;
+            answer = _ => Task.FromResult(Signed());
+            return moving.Bodies[^1] == second ? from : throw new InvalidOperationException("body not whole");
+        }
+
+        var back = StartBody(Book, 0, 0, 1);
+        var moves = new[]
+        {
+            await Moved(back),
+            await Moved(back, opened: true, client: "Jellyfin Android"), // another app opened on the device
+            await Moved(StartBody(Book, 2, 2, 3)),
+            await Moved(back, opened: true),
+            await Moved(back, client: "Jellyfin Android"),
+            await Moved(StartBody(Book, 0)),
+            await Moved($"{{\"ItemId\":\"{Book}\",\"NowPlayingQueue\":[null]}}"),
+            await Moved("{\"ItemId\":\"nope\"}"),
+            await Moved("not json"),
+            await Moved(string.Empty),
+        };
+        check("turns: a start whose queue holds the entry its device played before is a move from that item; not in a new queue, on another device, once the app was opened again, or with a body that can't be read",
+            moves[0] == Song && moves[1] == Song && moves.Skip(2).All(m => m is null), string.Join(" | ", moves));
+        turns = new DeviceTurns();
+        var (older, newer) = (QueuedPlay.OfBody(Encoding.UTF8.GetBytes(StartBody(Song, 1, 0, 1)))!, QueuedPlay.OfBody(Encoding.UTF8.GetBytes(back))!);
+        turns.Played(Key, 2, older);
+        check("turns: a start whose body is read after a newer start's isn't a move, and leaves the newer one's play",
+            turns.Played(Key, 1, newer) is null && turns.Played(Key, 3, newer) == Song, null);
 
         // A stop's item, from each route's path and from the body, which the last step still reads whole.
         var stopBody = $"{{\"itemId\":\"{Book:N}\",\"PositionTicks\":10000000}}";

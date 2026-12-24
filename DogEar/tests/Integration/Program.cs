@@ -655,6 +655,39 @@ Raise("PlaybackStart", StartOf(ch[0]));
 var afterSongJumps = await JumpsSent();
 Check("folder play: a song stopped before the book starts doesn't hold back its jump", afterSongJumps == 1, afterSongJumps.ToString());
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+// Previous, or file 1 picked in Jellyfin's queue, from another file of the book: file 1 plays, as the listener asked
+// (dogear-bug-native-app-previous-jumps-back). A new play of the folder still jumps: from the same page its queue's
+// entries have new names; from a page loaded again they have the same ones, but the app was opened since.
+var inBook = ch.Select(c => c.Id).ToArray();
+async Task<int> MovedTo1(QueuedPlay before, QueuedPlay now, bool opened = false)
+{
+    NewFolderPlay();
+    var (was, start) = (StartOf(before.ItemId == song.Id ? song : ch.First(c => c.Id == before.ItemId)), StartOf(ch[0]));
+    Arrivals.Arrive(session, user, was, before);
+    Raise("PlaybackStart", was, arrived: false);
+    if (opened)
+    {
+        Arrivals.Open(session, user);
+    }
+
+    Arrivals.Arrive(session, user, start, now);
+    Raise("PlaybackStart", start, arrived: false);
+    var jumps = await JumpsSent();
+    svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+    return jumps;
+}
+
+var previous = await MovedTo1(Arrivals.InQueue(inBook[1], 0, inBook), Arrivals.InQueue(inBook[0], 0, inBook));
+Check("Previous from file 2 to file 1 in the same queue: file 1 plays on, no jump back", previous == 0, previous.ToString());
+var newQueue = await MovedTo1(Arrivals.InQueue(inBook[1], 0, inBook), Arrivals.InQueue(inBook[0], 3, inBook));
+Check("folder play after file 2, in a new queue: jumps", newQueue == 1, newQueue.ToString());
+var reopened = await MovedTo1(Arrivals.InQueue(inBook[1], 0, inBook), Arrivals.InQueue(inBook[0], 0, inBook), opened: true);
+Check("folder play after file 2, the app opened again (its queue's names start over): jumps", reopened == 1, reopened.ToString());
+Guid[] songFirstQueue = [song.Id, .. inBook];
+var afterSongInQueue = await MovedTo1(Arrivals.InQueue(song.Id, 0, songFirstQueue), Arrivals.InQueue(inBook[0], 0, songFirstQueue));
+Check("the book's file 1 after a song in one queue: jumps", afterSongInQueue == 1, afterSongInQueue.ToString());
+var sameFile = await MovedTo1(Arrivals.InQueue(inBook[0], 0, inBook), Arrivals.InQueue(inBook[0], 0, inBook));
+Check("file 1 started again in the same queue: jumps once", sameFile == 1, sameFile.ToString());
 // Stopped and played again from 0:00, the two start events raised the other way round: one jump.
 NewFolderPlay();
 var (firstPlay, replay) = (StartOf(ch[0]), StartOf(ch[0]));

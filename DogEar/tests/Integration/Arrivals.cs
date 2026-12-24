@@ -8,6 +8,7 @@ using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Logging;
 
 static class Arrivals
@@ -15,14 +16,26 @@ static class Arrivals
     // One numbering for every monitor the tests build, as the server has one.
     public static readonly DeviceTurns Shared = new();
 
-    /// <summary>A start request reaching Jellyfin, its sender looked up at once: gives the start's args its number.</summary>
-    public static void Arrive(SessionInfo session, User user, PlaybackStartEventArgs start)
+    /// <summary>A start request reaching Jellyfin, its sender looked up at once: gives the start's args its number. With what it plays, if the client tells its queue.</summary>
+    public static void Arrive(SessionInfo session, User user, PlaybackStartEventArgs start, QueuedPlay? play = null)
     {
         var key = KeyOf(session, user);
         var number = Shared.Arrived();
         Shared.RecordStart(key, number);
         Shared.Ended(number);
-        Shared.Tie(start, new Turn(key, number));
+        Shared.Tie(start, new Turn(key, number, Shared.Played(key, number, play)));
+    }
+
+    /// <summary>What a start of that item says of its queue, as jellyfin-web names the entries: numbered on from <paramref name="first"/>.</summary>
+    public static QueuedPlay InQueue(Guid item, int first, params Guid[] queue) =>
+        new(item, "playlistItem" + (first + Array.IndexOf(queue, item)), queue.Select((id, i) => new QueueItem { Id = id, PlaylistItemId = "playlistItem" + (first + i) }).ToArray());
+
+    /// <summary>The app opened again on that device: its page loaded.</summary>
+    public static void Open(SessionInfo session, User user)
+    {
+        var number = Shared.Arrived();
+        Shared.Opened(KeyOf(session, user), number);
+        Shared.Ended(number);
     }
 
     /// <summary>A stop request of that item reaching Jellyfin (null: one whose item can't be read).</summary>

@@ -33,6 +33,10 @@ public sealed class DeviceTurns
     // Each device's latest stop of an item, by "key|item".
     private readonly ExpiringCache<string, long> _stops = new(TimeSpan.FromHours(12), 1000, StringComparer.OrdinalIgnoreCase);
 
+    // Each device's latest start and what it played, for the next one's MovedFrom (Played); with nothing to play once the
+    // app was opened again. Kept for days, as a book can be left paused.
+    private readonly ExpiringCache<string, (long Number, QueuedPlay? Play)> _played = new(TimeSpan.FromDays(7), 1000, StringComparer.OrdinalIgnoreCase);
+
     // The numbers whose lookup hasn't ended, and the sender of those whose sender is known (a stop whose body is read).
     private readonly SortedSet<long> _unknown = new();
     private readonly Dictionary<long, string> _senders = new();
@@ -70,6 +74,7 @@ public sealed class DeviceTurns
         {
             var turn = new Turn(key, ++_sequence);
             KeepLarger(_latest, key, turn.Number);
+            Played(key, turn.Number, null);
             return turn;
         }
     }
@@ -82,6 +87,31 @@ public sealed class DeviceTurns
             KeepLarger(_latest, key, number);
         }
     }
+
+    /// <summary>
+    /// Records what a numbered start plays (null: not known), and tells the item it moved from: the one its device's start
+    /// before it played, when that play's entry is in this one's queue. Null for any other start.
+    /// </summary>
+    public Guid? Played(string key, long number, QueuedPlay? play)
+    {
+        lock (_lock)
+        {
+            var known = _played.TryGet(key, out var last);
+            if (known && last.Number > number)
+            {
+                return null; // overtaken by a newer start: nothing is resumed for it
+            }
+
+            _played.Set(key, (number, play is null ? null : play with { NowPlayingQueue = null })); // its queue can be long
+            return known && last.Play is { } before && play?.Holds(before) == true ? before.ItemId : null;
+        }
+    }
+
+    /// <summary>
+    /// The app on that device was opened (its page loaded): its queue is a new one, though jellyfin-web names its entries
+    /// from the same first number again (playqueuemanager.js v12.4 line 3).
+    /// </summary>
+    public void Opened(string key, long number) => Played(key, number, null);
 
     /// <summary>Records a numbered stop whose sender is known: of that item, or with none (it can't be read) of every item, as a start is.</summary>
     public void RecordStop(string key, long number, Guid? item)
