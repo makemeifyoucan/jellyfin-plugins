@@ -251,11 +251,12 @@ public sealed partial class BookService
     /// set, while that copy is read isn't written over. Known limit: one landing between the record's read and the save
     /// (no I/O there) is, until the next save. Unless the place was cleared
     /// (<paramref name="startedOver"/>), a copy with no record is left, as it may be the only place there is, and so is a
-    /// played mark Jellyfin keeps from an earlier listen while the file is heard again.
+    /// played mark Jellyfin keeps from an earlier listen while the file is heard again. With <paramref name="notLatest"/>
+    /// such a copy only loses its date, so that it isn't the book's latest place.
     /// Known limit: also the one its idle Stop has just made in a book's last 5 minutes (UserDataManager.cs v12.4 lines
     /// 503-508), though the listener has gone back since.
     /// </summary>
-    public void PutBackJellyfinCopy(User user, BaseItem file, bool startedOver = false)
+    public void PutBackJellyfinCopy(User user, BaseItem file, bool startedOver = false, bool notLatest = false)
     {
         try
         {
@@ -266,14 +267,15 @@ public sealed partial class BookService
             }
 
             var record = _store.Get(user.Id, file.Id);
-            if (record is null && !startedOver)
+            var noRecord = record is null && !startedOver;
+            if (noRecord && !notLatest)
             {
                 return;
             }
 
             var finished = record?.F ?? false;
             ud.Played = finished || (!startedOver && ud.Played);
-            ud.PlaybackPositionTicks = finished ? 0 : record?.P ?? 0;
+            ud.PlaybackPositionTicks = finished ? 0 : record?.P ?? (noRecord ? ud.PlaybackPositionTicks : 0);
             ud.LastPlayedDate = ResumeCalculator.Known(record?.T);
             _userData.SaveUserData(user, live, ud, UserDataSaveReason.PlaybackProgress, CancellationToken.None);
         }

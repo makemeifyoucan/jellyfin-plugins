@@ -20,6 +20,10 @@ public sealed class ProgressStore : IDisposable
     private readonly Storage.BatchedSave _save;
     private readonly Dictionary<Guid, UserProgress> _users;
 
+    // When a file's place was cleared, for a week: with no record left, this tells a place cleared from one never recorded
+    // here, or lost as the data file was read again.
+    private readonly Storage.ExpiringCache<(Guid User, Guid Item), DateTime> _cleared = new(TimeSpan.FromDays(7), 5000);
+
     public ProgressStore(IApplicationPaths paths, ILogger<ProgressStore> logger)
     {
         var file = new Storage.JsonFile(paths, "progress.json", logger);
@@ -112,10 +116,20 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
+    /// <summary>When the file's place was last cleared (<see cref="Remove"/>); null when it wasn't in the last week, or it has one.</summary>
+    public DateTime? ClearedAt(Guid userId, Guid itemId) =>
+        Get(userId, itemId) is null && _cleared.TryGet((userId, itemId), out var at) ? at : null;
+
     public void Remove(Guid userId, IEnumerable<Guid> itemIds)
     {
         lock (_lock)
         {
+            itemIds = itemIds.ToList();
+            foreach (var id in itemIds)
+            {
+                _cleared.Set((userId, id), DateTime.UtcNow);
+            }
+
             if (_users.TryGetValue(userId, out var u))
             {
                 var removed = false;

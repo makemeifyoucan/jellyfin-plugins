@@ -88,7 +88,7 @@ public sealed partial class PlaybackMonitor
             {
                 if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, e.PlaySessionId))
                 {
-                    _books.PutBackJellyfinCopy(user, e.Item, startedOver: _store.Get(user.Id, e.Item.Id) is null);
+                    PutBackChanged(user, e.Item);
                     continue; // Jellyfin's idle Stop after a late report (_plays)
                 }
 
@@ -101,9 +101,9 @@ public sealed partial class PlaybackMonitor
             }
 
             var prior = _store.Get(user.Id, e.Item.Id);
-            if (MovedOnSince(e, user, prior, ref book))
+            if (MovedOnSince(e, user, ref book))
             {
-                _books.PutBackJellyfinCopy(user, e.Item, startedOver: prior is null);
+                PutBackChanged(user, e.Item);
                 continue;
             }
 
@@ -136,7 +136,7 @@ public sealed partial class PlaybackMonitor
             }
 
             SetProgress(user, e.Item.Id, ref book, finished ? runtime : ticks, finished);
-            NoteStopPlace(e, user);
+            NoteStopPlace(e, user, prior);
         }
 
         return true;
@@ -146,16 +146,16 @@ public sealed partial class PlaybackMonitor
     // by hand (Mark played or unplayed, a place set). It is no place then, nor its file's end. Jellyfin's idle check raises
     // one 5-10 min after an app died (SessionManager.cs v12.4 lines 639-662), and an app that sat paused sends one as it
     // closes. A play that went on unheard (no network, the file already loaded) stops at another place, and counts.
-    private bool MovedOnSince(PlaybackStopEventArgs e, User user, TrackedPosition? record, ref Book? book)
+    private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book)
     {
         if (!OnlyRepeats(e, user, out var last))
         {
             return false;
         }
 
-        if (record is null && last.Recorded)
+        if (_store.ClearedAt(user.Id, e.Item.Id) > last.At)
         {
-            return true; // cleared since
+            return true;
         }
 
         book ??= _books.Index.FindByAnyId(e.Item.Id);
@@ -187,27 +187,41 @@ public sealed partial class PlaybackMonitor
         return false;
     }
 
-    // Whether a report or Stop is at the very place its device's play last gave (_lastPlaces), or gives none as it did.
+    // Whether a report or Stop is at the very place its device's play last gave, or gives none as it did. The session keeps
+    // it too, as the app sent it (its idle Stop's place), until it ends; the report's event can hold a place Jellyfin's 1 s
+    // tick put there as it was handled (SessionManager.cs v12.4 lines 448, 661, 947).
     private bool OnlyRepeats(PlaybackProgressEventArgs e, User user, out LastPlace last)
     {
         last = default;
         return e.Session is { } session && _lastPlaces.TryGet((user.Id, session.Id), out last)
-            && last.Item == e.Item.Id && last.Ticks == e.PlaybackPositionTicks;
+            && last.Item == e.Item.Id && (e.PlaybackPositionTicks == last.Ticks || e.PlaybackPositionTicks == session.LastPlaybackCheckInPositionTicks);
     }
 
-    // Notes the device a recorded Stop came from.
-    private void NoteStopPlace(PlaybackStopEventArgs e, User user)
+    // Jellyfin's copy after a report or Stop that isn't the place, the book's having changed since.
+    private void PutBackChanged(User user, BaseItem item) =>
+        _books.PutBackJellyfinCopy(user, item, startedOver: _store.ClearedAt(user.Id, item.Id) is not null, notLatest: true);
+
+    // Notes the device a file's place was recorded from, when that changed it: a paused player's reports don't.
+    private void NotePlayedOn(User user, Guid itemId, string session, TrackedPosition? before, long ticks)
+    {
+        if (before?.P != ticks)
+        {
+            _playedOn.Set((user.Id, itemId), new PlayedOn(session, DateTime.UtcNow));
+        }
+    }
+
+    // Notes a recorded Stop, which is no one else's change to the book: also the late one of a transcoded file, recorded
+    // after its device's next start (PlaystateController.cs v12.4 lines 251-258).
+    private void NoteStopPlace(PlaybackStopEventArgs e, User user, TrackedPosition? before)
     {
         if (e.Session is not { } session)
         {
             return;
         }
 
-        _playedOn.Set((user.Id, e.Item.Id), new PlayedOn(session.Id, DateTime.UtcNow));
-        if (_lastPlaces.TryGet((user.Id, session.Id), out var last) && last.Item != e.Item.Id)
+        NotePlayedOn(user, e.Item.Id, session.Id, before, e.PlaybackPositionTicks ?? 0);
+        if (_lastPlaces.TryGet((user.Id, session.Id), out var last))
         {
-            // The late Stop of a transcoded file, recorded after its device started another (PlaystateController.cs v12.4
-            // lines 251-258): no one else's change.
             _lastPlaces.Set((user.Id, session.Id), last with { At = DateTime.UtcNow });
         }
     }
@@ -317,7 +331,7 @@ public sealed partial class PlaybackMonitor
 
     private readonly record struct Stop(long Ticks, DateTime At, string PlayId);
 
-    private readonly record struct LastPlace(Guid Item, long? Ticks, DateTime At, bool Recorded);
+    private readonly record struct LastPlace(Guid Item, long? Ticks, DateTime At);
 
     private readonly record struct PlayedOn(string Session, DateTime At);
 

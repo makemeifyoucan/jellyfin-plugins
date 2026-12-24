@@ -419,7 +419,22 @@ void Raise(string evt, object e, bool arrived = true)
         playing.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = item.Id };
     }
 
+    // The place its idle check stops at: a start's before its event, a report's after (lines 784, 961-965).
+    if (e is PlaybackStartEventArgs start)
+    {
+        CheckedIn(start.Session, start.PlaybackPositionTicks);
+    }
+
     events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
+    if (evt == "PlaybackProgress" && e is PlaybackProgressEventArgs { IsAutomated: false } report)
+    {
+        CheckedIn(report.Session, report.PlaybackPositionTicks);
+    }
+}
+void CheckedIn(SessionInfo? on, long? ticks)
+{
+    on?.StartAutomaticProgress(new MediaBrowser.Model.Session.PlaybackProgressInfo { PositionTicks = ticks });
+    on?.StopAutomaticProgress(); // its 1 s reports, which the tests don't want
 }
 PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false, string? playSessionId = null, SessionInfo? on = null) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = on ?? session, PlaySessionId = playSessionId };
 // The home rows the way the controller asks for them, from the user's books.
@@ -4365,6 +4380,85 @@ PausedReport(1, 6.5);
 svc.MarkUnplayed(relisten, user);
 IdleStop(1, 6.5);
 Check("dead app: a late report, then Mark unplayed: the idle Stop leaves the book unplayed", PlaceNow() == "none", PlaceNow());
+
+// Review round 1.
+// Jellyfin's own 1 s tick, landing as a report is handled, gives the report's event its place, not the app's; the idle
+// Stop comes at the app's (SessionManager.cs 12.4 lines 448, 661, 947).
+await Paused(1, 6);
+CheckedIn(session, TimeSpan.FromMinutes(5.9).Ticks);
+OnPhone(1, 6, 9);
+IdleStop(1, 5.9);
+Check("dead app: its last report's event held Jellyfin's tick, the idle Stop its own place: still not the place", PlaceNow() == "1 9", PlaceNow());
+
+// A start's event handled after its play's first report (a start is raised on the thread pool).
+await Paused(1, 6.1);
+Started(againFiles[1], minutes: 6, playId: "tab");
+CheckedIn(session, TimeSpan.FromMinutes(6.1).Ticks);
+await Task.Delay(100);
+OnPhone(1, 6, 9);
+IdleStop(1, 6.1);
+Check("dead app: its start handled after its first report: the idle Stop isn't the place", PlaceNow() == "1 9", PlaceNow());
+
+// The app started where the book was, and died before its first report.
+svc.ResetProgress(relisten, user);
+svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(6).Ticks, false);
+Started(againFiles[1], minutes: 6);
+await Task.Delay(100);
+svc.MarkUnplayed(relisten, user);
+IdleStop(1, 6);
+Check("dead app: died before its first report, then Mark unplayed: the book stays unplayed", PlaceNow() == "none", PlaceNow());
+
+// Heard before DogEar was installed: only Jellyfin has a mark, and keeps it.
+svc.ResetProgress(relisten, user);
+Started(againFiles[1], minutes: 6);
+await Task.Delay(100);
+OnPhone(2, 0, 9);
+JellyfinSaves(againFiles[1], 6);
+userData[(user.Id, againFiles[1].Id)].Played = true;
+((System.Collections.IDictionary)Inside<object>(Inside<object>(store, "_cleared"), "_entries")).Clear(); // nothing was ever cleared
+Raise("PlaybackStopped", Stop(againFiles[1], 6), arrived: false);
+Check("dead app: a file only Jellyfin knows keeps its played mark there, and isn't the place", PlaceNow() == "2 9" && userData[(user.Id, againFiles[1].Id)].Played, $"{PlaceNow()} {userData[(user.Id, againFiles[1].Id)].Played}");
+
+// Records lost as a data file that couldn't be read for a while is read again (Storage/BatchedSave) weren't cleared by anyone.
+await Paused(1, 6);
+Inside<Dictionary<Guid, UserProgress>>(store, "_users")[user.Id].Items.Clear();
+IdleStop(1, 6);
+Check("dead app: its record lost with the data file, not cleared: the idle Stop records the place again", RecordOf(1)?.P == TimeSpan.FromMinutes(6).Ticks, PlaceNow());
+
+// A place picked here while paused counts, though the device that played last sits paused and goes on reporting.
+svc.ResetProgress(relisten, user);
+Started(againFiles[0], phone, "alive");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(9);
+Raise("PlaybackProgress", Prog(againFiles[0], 9, paused: true, on: phone, playSessionId: "alive"));
+Started(againFiles[2], minutes: 4, playId: "tab");
+await Task.Delay(100);
+Raise("PlaybackProgress", Prog(againFiles[0], 9, paused: true, on: phone, playSessionId: "alive"));
+PausedReport(2, 4);
+Check("left paused: a place picked and left paused here counts over the other device's paused reports", PlaceNow() == "2 4", PlaceNow());
+Raise("PlaybackProgress", Prog(againFiles[0], 9, paused: true, on: phone, playSessionId: "alive"));
+Check("left paused: ...which don't take it back", PlaceNow() == "2 4", PlaceNow());
+
+// The device slept, and its session is a new one as it wakes: Jellyfin gives it the same id (SessionManager.cs line 549).
+await Paused(1, 6);
+OnPhone(1, 6, 9);
+var awake = new SessionInfo(sessions, NullLogger.Instance) { Id = session.Id, UserId = user.Id, DeviceId = session.DeviceId, DeviceName = session.DeviceName };
+Raise("PlaybackProgress", Prog(againFiles[1], 6, paused: true, on: awake, playSessionId: "tab"));
+Check("left paused: a device that slept doesn't take the place back as it wakes", PlaceNow() == "1 9", PlaceNow());
+
+// The same file started again at another place, the play before's late Stop recorded in between.
+svc.ResetProgress(relisten, user);
+Started(againFiles[1], playId: "t1");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(5);
+Raise("PlaybackProgress", Prog(againFiles[1], 5, playSessionId: "t1"));
+Started(againFiles[1], minutes: 7, playId: "t2");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromSeconds(2);
+Raise("PlaybackStopped", Stop(againFiles[1], 5.1, playSessionId: "t1"), arrived: false);
+stoppedNow += TimeSpan.FromSeconds(5);
+Raise("PlaybackStopped", Stop(againFiles[1], 7, playSessionId: "t2"));
+Check("a file started again and stopped at one place is the place, though its earlier play's late Stop came between", PlaceNow() == "1 7", PlaceNow());
 
 // A device's own late Stop of a transcoded file isn't another's change: a chapter picked in the next file, left paused
 // and stopped there, is the place.
