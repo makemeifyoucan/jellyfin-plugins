@@ -15,6 +15,7 @@
 //     player given; a refused play destroys the current player
 //   The media element and the server (all-fake-jellyfin-differences):
 //     an empty src loads nothing; a play that always fails ends in 'playbackerror'; an audio HLS transcode's address
+//   The media element (all-fake-failed-play-reads-playing): a play whose source fails
 //   Found in review, most of them about Jellyfin's own audio player beside it:
 //     paused once stopped, ended or destroyed; a destroyed one reports no end; a play with another device's player
 //     current; onPlaybackChanging reads the state first; currentMediaSource and playMethod; isPlaying; before its first
@@ -407,6 +408,42 @@ async function hlsTranscodeUrl() {
     const si = t.pm.streamInfos[0] || {};
     check(name + 'the server\'s address, /audio/<id>/master.m3u8', /^http:\/\/srv\/audio\/b1\/master\.m3u8\?/.test(si.url || '')
         && si.mimeType === 'application/x-mpegURL' && si.playMethod === 'Transcode', { url: si.url, mimeType: si.mimeType });
+}
+
+// ---- a play whose source fails
+
+// The browser's part, seen in Chromium (Playwright's) and Firefox 153, a <video> given an address that answers 404 and
+// play() called at once; the same in Chromium for an <audio>, a refused connection and a file that isn't media, with
+// autoplay or without. Chromium pauses the element between 'error' and the rejection, and says so after it; Firefox
+// leaves it not paused, as the HTML spec does. A source set by an 'error' listener is a load of its own: the failed
+// play's rejection doesn't touch a play() called for it. (Both browsers send 'loadstart' after 'play' and 'waiting': the
+// fake's load starts at once, as its header says.)
+async function aPlayWhoseSourceFails() {
+    const run = async (how, firefox) => {
+        const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
+        const media = installFakeMedia(dom.window), el = dom.window.document.createElement('video'), log = [];
+        if (firefox) { media.pausesFailedPlay = false; }
+        media.fails = url => (/bad/.test(url) ? 4 : 0);
+        media.defaultDuration = 600;
+        dom.window.document.body.appendChild(el);
+        media.onevent = (e, type) => log.push(type + (el.paused ? ' (paused)' : ''));
+        how(el, log);
+        await turns();
+        return [log.join(', '), el.paused];
+    };
+    const played = (el, log, name = 'rejected') => el.play().then(() => log.push('played'), e => log.push(`${name} ${e.name}${el.paused ? ' (paused)' : ''}`));
+    const pinned = (name, got, expected) => check('a play whose source fails: ' + name, JSON.stringify(got) === JSON.stringify(expected), got);
+    const plain = (el, log) => { el.src = 'http://srv/bad'; played(el, log); };
+    pinned("Chromium pauses it before the rejection, then 'timeupdate' and 'pause'", await run(plain),
+        ['loadstart, play, waiting, error, rejected NotSupportedError (paused), timeupdate (paused), pause (paused)', true]);
+    pinned('Firefox leaves it not paused', await run(plain, true), ['loadstart, play, waiting, error, rejected NotSupportedError', false]);
+    pinned('nothing played: paused before and after, no event more', await run(el => { el.src = 'http://srv/bad'; }), ['loadstart (paused), error (paused)', true]);
+    pinned("a pause() from an 'error' listener", await run((el, log) => { plain(el, log); el.addEventListener('error', () => el.pause()); }),
+        ['loadstart, play, waiting, error (paused), rejected NotSupportedError (paused), timeupdate (paused), pause (paused)', true]);
+    pinned("a new source from an 'error' listener, played: only the first play is rejected", await run((el, log) => {
+        plain(el, log);
+        el.addEventListener('error', () => { el.src = 'http://srv/good'; played(el, log, 'second rejected'); });
+    }), ['loadstart, play, waiting, error, rejected NotSupportedError, emptied, loadstart, play, waiting, durationchange, loadedmetadata, loadeddata, canplay, playing, played, canplaythrough', false]);
 }
 
 // ---- Jellyfin's player is paused once stopped, ended or destroyed
@@ -970,7 +1007,7 @@ async function playbackMovesToTheRemotePlayer() {
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
-    failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
+    failingPlayGivesUp, hlsTranscodeUrl, aPlayWhoseSourceFails, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
     leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, stopWithNothingNextDestroys,
     skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, theItemsWait, playbackMovesToTheRemotePlayer];

@@ -21,6 +21,11 @@
  * (A 63-88), and the parts only other browsers reach behave as there: no audio session type (A 173-175), no Safari gain
  * (A 148-151).
  *
+ * options.updateVideoUrl(streamInfo), the video player: what its play() waits on between having its element and giving it
+ * a source (V 519), a promise the test settles, so that a stop or the next item's play can land inside. In 12.4 it is a
+ * request on iOS and macOS for a live HLS transcode (V 475-496), which leaves streamInfo.url the playlist it fetched
+ * (V 491) and lets the play go on when it fails. Without the option the wait is a turn, as everywhere else.
+ *
  * options.hls (tools/fake-hls.js's makeHls(window)), both players: a browser with window.MediaSource that plays no HLS
  * itself (H 58-77: Firefox, Chrome before 141), where hls.js plays an HLS stream. The class is loaded a timer later, as
  * the page imports it (A 53-61, V 122-130). The video player gives hls.js a stream whose media source is HLS
@@ -604,13 +609,15 @@ function makeHtmlVideoPlayer(window, deps, options) {
 
     proto.currentSrc = () => currentSrc; // V 383-385
 
-    // V 502-521: no subtitles or aspect ratio; updateVideoUrl (V 519) resolves at once off iOS and macOS (V 475, V 498),
-    // a turn kept here
+    // V 502-521: no subtitles or aspect ratio. updateVideoUrl (V 519): options.updateVideoUrl, else a turn, as off iOS
+    // and macOS (V 475, V 498).
+    const updateVideoUrl = streamInfo => (options.updateVideoUrl
+        ? options.updateVideoUrl(streamInfo).then(() => {}, () => {}) : window.Promise.resolve());
     proto.play = function (playOptions) {
         started = false;
         currentTime = null;
         return createMediaElement(playOptions)
-            .then(elem => window.Promise.resolve().then(() => setCurrentSrc(elem, playOptions)));
+            .then(elem => updateVideoUrl(playOptions).then(() => setCurrentSrc(elem, playOptions)));
     };
 
     // V 593-666: hls.js (V 552-588) or the plain element path (V 651-665); no tracks or CORS credentials setting; flv.js
