@@ -78,7 +78,7 @@ const buildEnv = (env) => ({ ...process.env, PATH: bin + ':' + process.env.PATH,
 function build(dir, env, args = ['--plugin', 'Fake']) {
     fs.rmSync(path.join(scratch, 'calls.log'), { force: true });
     const r = spawnSync('bash', ['build.sh', ...args], { cwd: dir, encoding: 'utf8',
-        env: buildEnv(env) });
+        env: buildEnv(env), input: 'typed at the terminal' });
     const calls = fs.existsSync(path.join(scratch, 'calls.log'))
         ? fs.readFileSync(path.join(scratch, 'calls.log'), 'utf8').trim().split('\n') : [];
     return { status: r.status, out: r.stdout, err: r.stderr, calls, logs: fs.readdirSync(logs) };
@@ -325,24 +325,66 @@ for (const jobs of ['0', 'two', '']) {
     check(`--jobs "${jobs}": refused before anything runs, exit 2`, r.status === 2 && !r.calls.includes('organization'), r);
 }
 
+r = build(repo({ 'Fake/tests/js/a.test.js': timed('reads', "note('read ' + fs.readFileSync(0, 'utf8').length);") }));
+check('a suite has nothing to read: one in the background that reads the terminal, or sets it (ffmpeg), would be stopped',
+    r.calls.includes('read 0'), r.calls);
+r = build(repo({ 'Fake/tests/js/a.test.js': timed('once', "note('ran');") }), {}, ['--plugin', 'Fake', '--plugin', 'Fake/']);
+check('a plugin named twice: built and tested once', r.status === 0 && r.calls.filter((c) => c === 'ran').length === 1 &&
+    r.calls.filter((c) => c.startsWith('dotnet build')).length === 1, r);
+
 // ---- a build that is stopped ends the suites it runs ----
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const until = async (is) => { for (let i = 0; i < 100 && !is(); i++) await new Promise((done) => setTimeout(done, 50)); return is(); };
+// A build in the background: what it printed so far, and whether it has ended.
+function start(suites, jobs) {
+    const run = spawn('bash', ['build.sh', '--plugin', 'Fake', '--jobs', jobs],
+        { cwd: repo(suites), stdio: ['ignore', 'pipe', 'pipe'], env: buildEnv() });
+    const now = { out: '', run, ended: () => run.exitCode !== null || run.signalCode !== null };
+    for (const from of [run.stdout, run.stderr]) from.on('data', (text) => { now.out += text; });
+    return now;
+}
 run(async () => {
+    const go = path.join(scratch, 'go-on');
+    let b = start({
+        'Fake/tests/js/a.test.js': suite('quick', ['fine']),
+        'Fake/tests/js/b.test.js': timed('slow', `for (let i = 0; i < 100 && !fs.existsSync(${JSON.stringify(go)}); i++) sleep(100);`),
+        'Fake/tests/js/c.test.js': suite('last', []),
+    }, '1');
+    check('while a suite runs: the results before it are shown, and its name', await until(() => /quick: 1 passed[^]*b\.test\.js\n$/.test(b.out)), b.out);
+    fs.writeFileSync(go, '');
+    check('then its own, and the rest', await until(b.ended) && b.run.exitCode === 0 &&
+        /b\.test\.js\nslow: 1 passed[^]*c\.test\.js\nlast: 0 passed/.test(b.out), b.out);
+
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
         const had = fs.readdirSync(logs).length;
         const files = ['a', 'b'].map((n) => path.join(scratch, `${signal}-${n}`));
-        const suites = files.map((file, i) => [`Fake/tests/js/${i}.test.js`,
-            timed('hangs', `fs.writeFileSync(${JSON.stringify(file)}, String(process.pid)); sleep(20000);`)]);
+        // The second goes on after a SIGTERM, as a .NET program with a web host does.
+        const suites = files.map((file, i) => [`Fake/tests/js/${i}.test.js`, timed('hangs', `
+            if (${i}) process.on('SIGTERM', () => {});
+            fs.writeFileSync(${JSON.stringify(file)}, String(process.pid));
+            ${i ? 'setTimeout(() => {}, 20000);' : 'sleep(20000);'}`)]);
         const pids = () => files.filter((f) => fs.existsSync(f)).map((f) => Number(fs.readFileSync(f, 'utf8'))).filter(Boolean);
-        const stopped = spawn('bash', ['build.sh', '--plugin', 'Fake', '--jobs', '2'],
-            { cwd: repo(Object.fromEntries(suites)), stdio: 'ignore', env: buildEnv() });
+        b = start(Object.fromEntries(suites), '2');
         const started = await until(() => pids().length === 2);
-        stopped.kill(signal);
-        const ended = await until(() => stopped.exitCode || stopped.signalCode);
-        check(`${signal}: the build ends, its suites with it, no log left`, started && ended &&
-            await until(() => !pids().some(alive)) && fs.readdirSync(logs).length === had, { started, ended, alive: pids().map(alive) });
-        for (const pid of pids().filter(alive)) process.kill(pid);
+        b.run.kill(signal);
+        const ended = await until(b.ended);
+        await until(() => !pids().some(alive)); // killed, but still to be reaped
+        const left = pids().filter(alive);
+        check(`${signal}: once the build has ended, so have its suites, and no log is left`, started && ended && !left.length &&
+            fs.readdirSync(logs).length === had, { started, ended, left });
+        check(`${signal}: says which it ended`, /stopped[^\n]*:\n *Fake\/tests\/js\/0\.test\.js\n *Fake\/tests\/js\/1\.test\.js\n/.test(b.out), b.out);
+        for (const pid of left) process.kill(pid, 'SIGKILL');
     }
+
+    b = start({
+        'Fake/tests/js/a.test.js': timed('hangs', 'sleep(20000);'),
+        'Fake/tests/js/b.test.js': suite('fails', ['FAIL a check']) }, '2');
+    const failed = () => fs.readdirSync(logs).some((d) => fs.existsSync(path.join(logs, d, 'Fake_tests_js_b.test.js.log')) &&
+        fs.readFileSync(path.join(logs, d, 'Fake_tests_js_b.test.js.log'), 'utf8').includes('0 passed, 1 failed'));
+    await until(failed);
+    await new Promise((done) => setTimeout(done, 200));
+    b.run.kill('SIGTERM');
+    await until(b.ended);
+    check('stopped after a suite failed behind one that still ran: its FAIL line shown, its log kept', b.out.includes('FAIL a check') && failed(), b.out);
 });

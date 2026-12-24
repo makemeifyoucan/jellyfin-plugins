@@ -55,8 +55,9 @@ if [[ " ${PACKAGE_ARGS[*]} " == *" --release "* && " ${PACKAGE_ARGS[*]} " != *" 
 fi
 
 # The test suites run in groups (the tools', the plugins'), up to JOBS of a group at once: start_suite starts each, and
-# finish_suites shows their results in the order they were started, each once it and those before it have ended, and
-# stops the build after the group when one failed, so one run names every suite that fails.
+# finish_suites waits for them and stops the build after the group when one failed, so one run names every suite that
+# fails. show_suites shows the results in the order the suites were started: the name of the first one still to end, and
+# its result once it has.
 #
 # A suite's stdout goes to a log. It passes when it exits 0 and its last line with something on it is "N passed, 0
 # failed" (some print a "name: " first, or more after it: ", 1 skipped"): it shows that line and its log is deleted. Exit
@@ -65,26 +66,41 @@ fi
 # lines when it printed no FAIL line (a compile error, a crash, an early stop), and keeps its log. Its stderr is shown
 # with its result.
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/build-tests.XXXXXX")
-SUITES=() PIDS=() FAILED=()
-trap 'end_suites; [ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
+SUITES=() PIDS=() FAILED=() NAMED=0 SHOWN=0 # of SUITES, how many names and how many results show_suites has shown
+trap 'stop_suites; [ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
+suite_log() { echo "$LOGS/${1//\//_}.log"; }
 start_suite() {  # start_suite NAME DIR COMMAND...: COMMAND runs in DIR, once fewer than JOBS suites run
-    while [ "$(jobs -pr | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
-    local name=$1 dir=$2 log="$LOGS/${1//\//_}.log"
+    while [ "$(jobs -pr | wc -l)" -ge "$JOBS" ]; do
+        wait -n || true
+        show_suites
+    done
+    local name=$1 dir=$2 log
+    log=$(suite_log "$name")
     shift 2
-    # In a process group of its own (set -m), which end_suites can end whole.
+    # In a process group of its own (set -m), which stop_suites can end whole. Without the terminal: one that reads or
+    # sets it from there (ffmpeg does) is stopped until it is in the foreground, which it never is.
+    # Its status goes to a file: bash forgets that of a job that ended a while ago once another process gets its number.
     set -m
-    (cd "$dir" && exec "$@") >"$log" 2>"$log.err" &
+    { status=0; (cd "$dir" && "$@") || status=$?; echo "$status" > "$log.status"; } </dev/null >"$log" 2>"$log.err" &
     set +m
     PIDS+=($!)
     SUITES+=("$name")
+    show_suites
 }
-end_suites() {  # a build that is stopped (Ctrl+C, say) leaves no suite running
-    local pid
-    for pid in "${PIDS[@]}"; do kill -- "-$pid" 2>/dev/null || true; done
+show_suites() {
+    local name log
+    while [ "$SHOWN" -lt ${#SUITES[@]} ]; do
+        name=${SUITES[SHOWN]}
+        log=$(suite_log "$name")
+        if [ "$NAMED" = "$SHOWN" ]; then echo "== $name"; NAMED=$((SHOWN + 1)); fi
+        [ -s "$log.status" ] || return 0
+        show_result "$name" "$log" "$(cat "$log.status")"
+        rm "$log.status"
+        SHOWN=$((SHOWN + 1))
+    done
 }
-show_suite() {  # show_suite NAME STATUS: the result of a suite that has ended
-    local name=$1 status=$2 log="$LOGS/${1//\//_}.log" fails last
-    echo "== $name"
+show_result() {  # show_result NAME LOG STATUS, of a suite that has ended
+    local name=$1 log=$2 status=$3 fails last
     cat "$log.err" >&2
     rm "$log.err"
     # -a: a NUL byte in its output would make grep take the log for binary and print none of it.
@@ -113,17 +129,37 @@ show_suite() {  # show_suite NAME STATUS: the result of a suite that has ended
     FAILED+=("$name")
 }
 finish_suites() {
-    local i status
-    for i in "${!SUITES[@]}"; do
-        status=0
-        wait "${PIDS[i]}" || status=$?
-        show_suite "${SUITES[i]}" "$status"
+    local log
+    while show_suites; [ "$SHOWN" -lt ${#SUITES[@]} ]; do
+        wait "${PIDS[SHOWN]}" || true
+        log=$(suite_log "${SUITES[SHOWN]}")
+        [ -s "$log.status" ] || echo "none: something ended it" > "$log.status"
     done
-    SUITES=() PIDS=()
+    SUITES=() PIDS=() NAMED=0 SHOWN=0
     [ ${#FAILED[@]} -eq 0 ] && return
     echo "${#FAILED[@]} suite(s) failed (logs in $LOGS):" >&2
     printf '  %s\n' "${FAILED[@]}" >&2
     exit 1
+}
+# A build that is stopped (Ctrl+C, a timeout) leaves no suite running, and shows the results of those that had ended.
+stop_suites() {
+    local i log running=() names=()
+    for ((i = SHOWN; i < ${#SUITES[@]}; i++)); do
+        log=$(suite_log "${SUITES[i]}")
+        if [ -s "$log.status" ]; then
+            [ "$i" -lt "$NAMED" ] || echo "== ${SUITES[i]}"
+            show_result "${SUITES[i]}" "$log" "$(cat "$log.status")"
+        else
+            running+=("-${PIDS[i]}") names+=("${SUITES[i]}")
+        fi
+    done
+    [ ${#running[@]} -gt 0 ] || return 0
+    kill -TERM -- "${running[@]}" 2>/dev/null || true
+    # A .NET program with a web host goes on after that.
+    for ((i = 0; i < 20; i++)); do kill -0 -- "${running[@]}" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL -- "${running[@]}" 2>/dev/null || true
+    echo "The build was stopped while these suites ran:" >&2
+    printf '  %s\n' "${names[@]}" >&2
 }
 
 # The empty file whose presence says the tools' own tests passed with what they depend on as it is now. It is in the git
@@ -170,6 +206,7 @@ if [ ${#ONLY[@]} -gt 0 ]; then
     done
     for plugin in "${ONLY[@]}"; do
         [ -f "$plugin/build.yaml" ] || { echo "no plugin folder $plugin (one with a build.yaml)" >&2; exit 2; }
+        [[ " ${PLUGINS[*]} " != *" $plugin "* ]] || continue # named twice
         PLUGINS+=("$plugin")
         PACKAGE_ARGS+=(--plugin "$plugin")
     done
