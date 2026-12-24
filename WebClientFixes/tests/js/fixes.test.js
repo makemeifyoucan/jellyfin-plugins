@@ -1768,6 +1768,13 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await wait(300);
         };
         const filmRefused = filmAnswered();
+        // ...then a song tapped, answered at once
+        const refusedThenSong = async t => {
+            await filmRefused(t);
+            t.pm.unhold('playbackInfo');
+            t.tap(songItem('song2'));
+            await t.shows('htmlaudioplayer/song2');
+        };
         // A stop as the film loads naming nothing next. announced(by): announced here by the test, of another plugin's
         // player, or of the audio player by a stand-in Jellyfin (12.4 announces none for a Stop then: the audio player,
         // emptied already, does nothing, htmlAudioPlayer/plugin.js v12.4 240-267). jellyfinStop: that Stop, as 12.4
@@ -1790,16 +1797,18 @@ async function jellyfinPlayback(fixes, opts = {}) {
             () => changeRun(['stale-player'], Infinity, filmStopped(announced(t => t.other)), { noFade: true }),
             () => changeRun(['stale-player'], Infinity, filmStopped(jellyfinStop), { noFade: true }),
             () => changeRun(['stale-player'], Infinity, filmRefused, { refused: true }),
-            () => changeRun('f=&c=stale-player', Infinity, filmRefused, { refused: true })
+            () => changeRun('f=&c=stale-player', Infinity, filmRefused, { refused: true }),
+            () => changeRun(['stale-player'], Infinity, refusedThenSong, { refused: true }),
+            () => changeRun('f=&c=stale-player', Infinity, refusedThenSong, { refused: true })
         ]);
-        const [on, next, meanwhile, nextMeanwhile, web, checked, watched, other, songs, stopped, otherStop, ownStop, refusedOn, refusedChecked] = runs;
+        const [on, next, meanwhile, nextMeanwhile, web, checked, watched, other, songs, stopped, otherStop, ownStop, refusedOn, refusedChecked, songAfterOn, songAfterChecked] = runs;
         const log = r => JSON.stringify({ log: r.w.__webClientFixes.log, played: r.played(), app: r.exo.played, failed: r.failed(), current: r.current() });
         check('stale: the audio player stopped for a video in the app\'s player: let go at that stop, counted once the play settled, and the next song plays', on.afterStop === null && on.count() === 1 && /^stopped for another player \(Html Audio Player\)/.test(logDetail(on.w, 0)) && on.exo.played.join() === 'film' && on.current() === 'htmlaudioplayer/song2' && !on.failed(), log(on));
         const removed = r => r.changes.length === 1 && r.changes[0][0] === null && r.changes[0][2] === r.audio;
-        // After the cancelled change is announced, the audio player becoming current for the song is not: the fix set
-        // _currentPlayer itself, so playbackManager still holds that player's target and stays silent for it (item
-        // wcf-stale-player-cancelled-change-unannounced). Jellyfin alone announces both.
-        check('stale: ...through nextTrack, which Jellyfin cancels for the app\'s player: let go at the stop, the player change announced (the audio player\'s return for the next song isn\'t: an item), not counted, and a song tapped then plays', next.afterStop === null && removed(next) && !next.exo.played.length && next.current() === 'htmlaudioplayer/song2' && !next.count(), log(next) + ' ' + next.changes.length);
+        // ...and the audio player's return for the next song, which the now-playing bar and the notification bind to again
+        const removedAndBack = r => r.changes.length === 2 && removed({ changes: r.changes.slice(0, 1), audio: r.audio }) && r.changes[1][0] === r.audio && !r.changes[1][2];
+        const changed = r => JSON.stringify(r.changes.map(c => c.map(x => x && x.id)));
+        check('stale: ...through nextTrack, which Jellyfin cancels for the app\'s player: let go at the stop, the player change announced, not counted, and a song tapped then plays, the audio player\'s return announced', next.afterStop === null && removedAndBack(next) && !next.exo.played.length && next.current() === 'htmlaudioplayer/song2' && !next.count(), log(next) + ' ' + changed(next));
         check('stale: ...through nextTrack, a song tapped before the server answers for the film: the let go is counted as that play begins, with no play of the film\'s under way, and Jellyfin cancelling the film after it announces no player change', nextMeanwhile.afterStop === null && nextMeanwhile.beforeTap === 0 && nextMeanwhile.atTap === 1 && nextMeanwhile.count() === 1 && nextMeanwhile.failed() === 1 && !nextMeanwhile.changes.length && nextMeanwhile.current() === 'htmlaudioplayer/song2',
             log(nextMeanwhile) + ` ${nextMeanwhile.beforeTap} ${nextMeanwhile.atTap} ${nextMeanwhile.changes.length}`);
         check('stale: ...a song tapped before the film\'s play has settled: the let go is counted as that play begins, and the song plays', meanwhile.afterStop === null && meanwhile.atTap === 1 && meanwhile.count() === 1 && meanwhile.current() === 'htmlaudioplayer/song2', log(meanwhile) + ' ' + meanwhile.atTap);
@@ -1811,6 +1820,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('stale: ...another plugin\'s player stopping meanwhile: counted all the same', otherStop.afterStop === null && otherStop.count() === 1, log(otherStop));
         check('stale: the film refused by the server after the let go: the player change cancelPlayback would have announced is announced, not counted, as Jellyfin does when checking', removed(refusedOn) && !refusedOn.pm._currentPlayer && !refusedOn.count() && removed(refusedChecked),
             [refusedOn, refusedChecked].map(r => `${log(r)} ${r.changes.length}`).join(' / '));
+        check('stale: ...a song tapped after that plays, the audio player\'s return announced, as Jellyfin does when checking', [songAfterOn, songAfterChecked].every(r => removedAndBack(r) && r.current() === 'htmlaudioplayer/song2') && !songAfterOn.count(),
+            [songAfterOn, songAfterChecked].map(r => `${log(r)} ${changed(r)}`).join(' / '));
         check('stale: audio after audio (the same player plays it): not let go', songs.afterStop === songs.audio && songs.current() === 'htmlaudioplayer/song2' && !songs.count(), log(songs));
     });
 
