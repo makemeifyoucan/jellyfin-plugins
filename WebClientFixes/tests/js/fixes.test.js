@@ -9778,6 +9778,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.arrive = async () => { t.media.metadata(t.element(), 180); await wait(20); };
         t.plays = () => { const el = t.element(); return !!el && !el.paused; };
         t.leftAlone = () => t.plays() && !appliedCount(t.w, 'next-stop') && !checksOf(t); // left to play, nothing counted or judged
+        // Makes what the audio player is handed next a live stream's, as the server's PlaybackInfo does for a channel.
+        // Called after the pick: over the fix's wrapper, put there at the pick.
+        t.goLive = () => { const play = t.audio.play; t.audio.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); }; };
         t.detail = () => `started ${t.startedItems()} plays ${t.plays()} current ${!!t.pm.getCurrentPlayer()} counted ${appliedCount(t.w, 'next-stop')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
         return t;
     }
@@ -9854,8 +9857,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // report: left to play. And in a SyncPlay group, which waits for each member's start: left to play too.
         const [live, group] = await Promise.all([firstStop('f=&c=next-stop'), firstStop('f=&c=next-stop')]);
         await live.pick();
-        const play = live.audio.play; // over the fix's wrapper, put there at the pick
-        live.audio.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); };
+        live.goLive();
         await live.pm.stop(); await live.fetched();
         check('next-stop: a Stop while a first Live TV channel opens: left to play (its stream on the server is closed only by a stop report), nothing counted or judged',
             live.startedItems() === 'song1' && live.leftAlone(), live.detail());
@@ -9872,7 +9874,6 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.arrive();
         await until(() => t.startedItems() === 'song0');
         t.pm.hold('playbackInfo');
-        t.loading = () => Array.from(t.w.document.querySelectorAll('audio, video')).filter(e => e.getAttribute('src') && e.readyState === 0).pop() || null; // handed its file, nothing of it there yet
     };
     test('next-stop', async check => {
         // Not a first item (a song plays): a film picked, Stop once its player's play is under way. Left to Jellyfin as
@@ -9882,8 +9883,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         for (const t of [film, song]) {
             await afterSong(t);
             await t.pick(t === film ? filmItem('film1') : songItem('song1')); await t.fetched();
-            await until(() => !!t.loading(), 5000).catch(() => {}); // the song before fades out first (0.7 s)
-            const el = t.loading();
+            await until(() => t.loading().length > 0, 5000); // the song before fades out first (0.7 s)
+            const el = t.loading().pop();
             t.under = !!el;
             await t.pm.stop();
             if (el) { t.media.metadata(el, 180); }
@@ -9902,8 +9903,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await afterSong(t);
             await t.pick(songItem('song1'));
             if (t === live) {
-                const play = t.audio.play; // over the fix's wrapper
-                t.audio.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); };
+                t.goLive();
             }
             await t.pm.stop(); await t.fetched();
         }

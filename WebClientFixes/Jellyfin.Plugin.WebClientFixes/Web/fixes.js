@@ -6829,7 +6829,7 @@
         if (!gap || gap.item !== next) {
             gap = newGap(next, info.player);
             gap.other = other;
-            gap.theme = !!m && !!m.theme;
+            gap.theme = !!(m && m.theme);
         }
         wrapNextPlays(pm);
         if (m && m.stopped) {
@@ -7104,9 +7104,7 @@
             return play();
         }
         if (streamInfo.mediaType === 'Video' || liveStream(streamInfo)) {
-            // Under way from here, and left to Jellyfin (a Stop lost, as without the fix): a video asks for the video
-            // page as it begins to play, which a withheld play would leave empty (above; seen live on 12.4 for a film
-            // picked while a song played); a live stream is closed only by a stop report (liveStream).
+            // Under way from here, and left to Jellyfin, a Stop lost as without the fix (above; liveStream).
             gap = null;
             return play();
         }
