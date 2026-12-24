@@ -6740,9 +6740,10 @@
     // nothing more to do for it), the player's stream put back as it was (what plays there, or nothing) and, unless
     // something was picked since, Jellyfin's spinner hidden. One under way at the Stop has its answer withheld the same
     // way, and if its media plays after all, it is torn down as Jellyfin's destroyPlayer does (no 'stopped': Jellyfin has
-    // stopped), unless the player has begun another play since. The hold is of that one play: the item's next one, or,
-    // under way at the Stop, that one alone (another play of the same item is a later pick's: an album starting with
-    // it). It ends with that play, once the item is picked again, or after 30 s. Something picked after the Stop is the user's: no stop is handed to Jellyfin from then on.
+    // stopped), unless the player has begun another play since. A play under way doesn't end the hold (Next while the
+    // item loads asks for the same item again), until something is picked: a play of the item is then the pick's (an
+    // album starting with it). The hold ends with the play refused or withheld, once the item is picked again, or after
+    // 30 s. Something picked after the Stop is the user's: no stop is handed to Jellyfin from then on.
 
     // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
     function newGap(item, from) {
@@ -6884,7 +6885,6 @@
             var was = info.state && info.state.NowPlayingItem;
             gap.afterTheme = !!was && themeItems[was.Id] === true; // what stopped is jellyfin-web's theme media
         }
-        gap.underWay = false; // its item's play is still to come, another under way or not (Next asks for the same item again)
         wrapNextPlays(pm);
         if (m && m.stopped) {
             // The Stop pressed during the move, now one in its gap: Jellyfin's stop (for the first time, if the Stop
@@ -7119,9 +7119,9 @@
         return null;
     }
 
-    // Whether the held gap's item is still to reach a player.
+    // Whether a play of the held gap's item is the one the Stop was for: until something is picked, if one was under way.
     function awaited() {
-        return !!heldGap && !heldGap.underWay;
+        return !!heldGap && !(heldGap.underWay && heldGap.picked);
     }
 
     // The play of one of Jellyfin's players with a queue of its own, handed the new list (options.items, see above): the
@@ -7227,7 +7227,7 @@
         var picked = function (options) {
             gap = null; // something new: a Stop from here on is for it
             var held = heldGap;
-            if (awaited() && playsItem(options, held.item)) {
+            if (held && !held.underWay && playsItem(options, held.item)) {
                 heldGap = null; // picked again: played as asked
             } else if (held) {
                 held.picked = true;
