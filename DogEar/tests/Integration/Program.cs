@@ -3825,20 +3825,16 @@ foreach (var (what, act, wanted) in new (string, Action<Book>, string)[]
     Check($"migration: a book {what} between its change and the scan", sinceApplied == 1 && sinceNow == wanted, $"{sinceApplied} {sinceNow}, wanted {wanted}");
 }
 
-// Files converted each on their own, the second kept as it was, and what a listener does before the scan: from the place
-// recorded (minute `from` of the book; 20: finished), to its minute `to`, played or set by hand. One who only started a file at its
-// beginning, as Play does while only some are listed, gets the place recorded back. And chapters aren't edited meanwhile,
-// unless the old files were put back by hand.
-foreach (var (what, from, to, played, stands) in new[]
+// Files converted each on their own, the second kept as it was, and a listener who starts from the wrong place before the
+// scan, the file with the right one not listed yet: the place recorded with the change (minute `from` of the book; 20:
+// finished) comes back, however much was heard. And chapters aren't edited meanwhile, unless the old files were put back by hand.
+foreach (var (what, from, to, ended) in new[]
 {
-    ("listened on for a minute in a file it kept", 12.0, 13.0, true, true),
-    ("went back in a file it kept, and listened there", 18.0, 16.0, true, true),
-    ("listened to a new file from its beginning, 6 minutes", 12.0, 6.0, true, true),
-    ("only started a new file", 12.0, 0.25, true, false),
-    ("only started a file it kept", 7.0, 10.25, true, false),
-    ("set a place near the beginning by hand", 12.0, 0.25, false, true),
-    ("had finished the book, and listens again", 20.0, 16.0, true, true),
-    ("had finished the book, and only started it", 20.0, 0.25, true, false)
+    ("a new file started", 12.0, 0.25, false),
+    ("6 minutes of a new file heard", 12.0, 6.0, false),
+    ("a file it kept started", 7.0, 10.25, false),
+    ("a file it kept played to its end", 7.0, 10.5, true),
+    ("a finished book started again", 20.0, 0.25, false)
 })
 {
     var (onA, onB) = (FileItem(Path.Combine(cvWork, "On 1.mp3"), 600), FileItem(Path.Combine(cvWork, "On 2.mp3"), 600));
@@ -3853,7 +3849,7 @@ foreach (var (what, from, to, played, stands) in new[]
     var on = new M4bCombiner.PendingMigration { NewPath = onNew, NewPaths = { onNew, onB.Path }, OldBookId = onRep.Id, OldFileIds = { onA.Id, onB.Id }, OldStarts = { 0, TimeSpan.FromMinutes(10).Ticks } };
     on.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = TimeSpan.FromMinutes(from).Ticks, Finished = finished, LastActivityUtc = DateTime.UtcNow });
     await Task.Delay(20);
-    store.Set(user.Id, to >= 10 ? onB.Id : onItem.Id, TimeSpan.FromMinutes(to % 10).Ticks, false, playedOn: played ? "phone" : null);
+    store.Set(user.Id, to >= 10 ? onB.Id : onItem.Id, TimeSpan.FromMinutes(to % 10).Ticks, ended, playedOn: "phone");
     var onCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { on }))));
     await onCombiner.StartAsync(default);
     var onHeld = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
@@ -3866,8 +3862,8 @@ foreach (var (what, from, to, played, stands) in new[]
     Release(onCombiner);
     var onResume = svc.GetResume(OnBook(onItem, onB), user);
     var onPlace = onResume.IsFinished ? "finished" : $"{TimeSpan.FromTicks(onResume.BookPositionTicks).TotalMinutes}";
-    var onWanted = stands ? $"{to}" : finished ? "finished" : $"{from}";
-    Check($"migration: a listener who, since the change, {what}: {(stands ? "that place stands" : "the place before the change stands")}",
+    var onWanted = finished ? "finished" : $"{from}";
+    Check($"migration: {what} between the change and the scan: the place before the change comes back",
         onPlace == onWanted, $"{onPlace}, wanted {onWanted}");
     Check("chapters can't be edited between a change and the scan that finds the new files", onHeld?.StartsWith("The book's files are being changed", StringComparison.Ordinal) == true && onFree is null, $"{onHeld} | {onFree}");
     Check("...but once the old files are put back by hand", onBack is null, onBack);

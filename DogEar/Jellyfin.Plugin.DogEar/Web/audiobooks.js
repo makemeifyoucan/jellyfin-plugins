@@ -2514,13 +2514,13 @@
 
     // Seek to a place in a chapter (kept within it).
     function seekInChapter(c, intoTicks) {
-        return seekBook(c.BookStartTicks + Math.max(0, Math.min(c.DurationTicks, intoTicks)), c.FileIndex);
+        return seekBook(c.BookStartTicks + Math.max(0, Math.min(c.DurationTicks, intoTicks)));
     }
 
-    // Seek anywhere in the book; crosses files when needed. file (optional): the index of the file the place is in. It counts
-    // only while a file Jellyfin hasn't measured plays: that one has no known end, and the next starts at the same place in
-    // the book. A place from there on is taken for one in it, unless file names another.
-    function seekBook(targetBookTicks, file) {
+    // Seek anywhere in the book; crosses files when needed. A file Jellyfin hasn't measured has no known end: as the book's
+    // last (or only) one it holds every place from its start on; before another, those are the next one's, which starts at
+    // the same place, as the server has it (Book.Locate).
+    function seekBook(targetBookTicks) {
         if (!state.detail) {
             return;
         }
@@ -2542,8 +2542,8 @@
         // still playing: a seek then is a new start, as one into another file is.
         var at = place(), start = fileStart(at.file);
         var f = state.detail.Files[at.file], credits = skippedCreditsStart(state.detail);
-        var inFile = !!f && targetBookTicks >= start
-            && (measured(f) ? targetBookTicks < start + f.RuntimeTicks : file == null || file === at.file);
+        var endless = !!f && !measured(f) && at.file === state.detail.Files.length - 1;
+        var inFile = !!f && targetBookTicks >= start && (endless || targetBookTicks < start + f.RuntimeTicks);
         // A start of the book on its way to Jellyfin's player here, which holds another item meanwhile (a song after the
         // book's end): a seek is a new start too, not that item's.
         if (inFile && !planPlaced() && (audioEl() || !planPending() || !playingHere())) {
@@ -3478,7 +3478,7 @@
                 if (file < 0) {
                     return pass();
                 }
-                seekBook(fileStart(file), file);
+                seekBook(fileStart(file));
             });
         };
     }
@@ -5761,7 +5761,7 @@
             state.endHandledFor = d.Book.Id; // no next book at this Stop
             stop(); // its stop report, wherever it comes, doesn't reopen the book (BookService.JustFinished)
         } else if (here && measured(d.Files[c.FileIndex])) {
-            seekBook(to, (d.Chapters[c.Index + 1] || c).FileIndex);
+            seekBook(to);
         }
         asked.then(function () {
             toast('Listened up to ' + c.Title);

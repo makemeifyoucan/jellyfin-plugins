@@ -15269,24 +15269,17 @@ run(async () => {
         check('...nor does a tick on its chapter, whose end isn\'t known', t.hub.element().currentTime >= moved, t.hub.element().currentTime);
         t.w.close();
     }
-    for (const how of ['a remote\'s seek', 'the file itself picked in the queue, paused']) {
-        // In a file Jellyfin hasn't measured: a seek in it, not a start at a place the server can't find
-        const subs = [], book = JSON.parse(JSON.stringify(single)), remote = how === 'a remote\'s seek';
+    for (const [where, id, item, to, starts] of [['in the same file, the only one', 'book1', A1, 20, ''], ['into the next file', 'book2', B1, 5, '5']]) {
+        // Controlled from another device, a book playing a file Jellyfin hasn't measured
+        const subs = [], book = JSON.parse(JSON.stringify(single));
         book.Book.DurationTicks = book.Files[0].RuntimeTicks = book.Chapters[0].DurationTicks = 0;
         const t = await setup('#/home', { 'Audiobooks/Books/book1': book, 'Audiobooks/Books/book2': unmeasured(), __durations: () => 30 * 60, __api: castApi(subs, 'devB', 'sessB') });
-        const a = await addAudio(t.w, remote ? A1 : B1, 2 * 60);
+        const a = await addAudio(t.w, item, 2 * 60);
         await wait(1300);
-        await openQueue(t.w);
-        if (remote) {
-            castSend(subs, 'sessA', 'sessB', 'seek', { book: 'book1', n: 20 * MIN });
-        } else {
-            t.pm.pause();
-            await wait(500);
-            await pickInQueue(t, 0);
-        }
+        castSend(subs, 'sessA', 'sessB', 'seek', { book: id, n: to * MIN });
         await wait(1300);
-        const plays = posted(t.calls, `Audiobooks/Books/${remote ? 'book1' : 'book2'}/Play`).length;
-        check(`a file of no known length, then ${how}: a seek in it`, a.currentTime === (remote ? 20 * 60 : 0) && plays === 0, { at: a.currentTime, plays });
+        const sent = posted(t.calls, `Audiobooks/Books/${id}/Play`).map(c => c.query.bookPositionTicks / MIN);
+        check(`a file of no known length, a remote's seek ${where}: it goes there`, sent.join() === starts && (!!starts || a.currentTime === to * 60), { at: a.currentTime, sent });
         t.w.close();
     }
     // A place picked on the stopped player: the server doesn't have it, so a chapter before it isn't listened to yet, and one

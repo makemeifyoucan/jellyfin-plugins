@@ -249,12 +249,6 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // A place short of this in a file: its listener only started it. Between a change and the scan that finds its files, Play
-    // can start at the beginning of a file, as the one with the listener's place isn't listed yet. 5 minutes, as Jellyfin
-    // keeps no place in an audiobook before that either (its default MinAudiobookResume, `UserDataManager.cs` 12.4 line 496):
-    // its copy is blank then, and WatchSync.Push fills it with the place recorded.
-    private static readonly long OnlyStarted = TimeSpan.FromMinutes(5).Ticks;
-
     private async Task MoveToNewFilesAsync(PendingMigration m, Book book)
     {
         var kept = book.Files.Select(f => f.Id).ToHashSet();
@@ -283,26 +277,15 @@ public sealed partial class M4bCombiner
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
-        // One who has listened since the change (in a file it kept, or a new one already listed), or set a place by hand, keeps
-        // that newer place. One who only started a file (OnlyStarted) gets the place recorded back, unless they went on from it.
+        // Whatever was heard between the change and here, a minute or so before the scan has the new files: it can be a start
+        // from the wrong place, with the file that has the right one not listed yet, and nothing tells that from a listener
+        // who meant it. Known limit: that listening is undone, unless the player is still on it (its next report).
         MoveEach(m.Positions, p =>
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
-            var places = _store.Get(p.UserId, book.Files.Select(f => f.Id).ToList());
-            bool Stands(TrackedPosition? e, int i) => e?.T > m.CreatedUtc && e.T > p.LastActivityUtc
-                && (e.F
-                    || e.P >= OnlyStarted
-                    || (i == index && e.P >= pos)
-                    || _store.ChangedByHandSince(p.UserId, book.Files[i].Id, m.CreatedUtc));
-            if (places.Where(Stands).Any())
-            {
-                _store.Remove(p.UserId, gone);
-                return;
-            }
-
             var file = book.Files[index];
             var heard = ResumeCalculator.Known(p.LastActivityUtc);
-            var others = ResumeCalculator.Known(places.Where((_, i) => i != index).Max(e => e?.T));
+            var others = ResumeCalculator.Known(_store.Get(p.UserId, book.Files.Where(f => f.Id != file.Id).Select(f => f.Id).ToList()).Max(e => e?.T));
             var at = others is { } later && (heard is null || later >= heard) ? later.AddTicks(1) : heard ?? ResumeCalculator.PlayedWithoutDate;
             _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index), at);
             _store.Remove(p.UserId, gone);
@@ -333,7 +316,7 @@ public sealed partial class M4bCombiner
     // Mark played or unplayed, or a place set there meanwhile, is on the old files, and replaces what was recorded of that
     // listener in those files. Once for a migration: moving the places takes them off the old files, by hand as the store
     // sees it. A record from before the old files' starts were kept can't place them. A place set in a file the change left
-    // as it was alone doesn't count: it stays on that file. Known limit: the store doesn't know such a change after a
+    // as it was alone doesn't count (the place recorded comes back: MoveToNewFilesAsync). Known limit: the store doesn't know such a change after a
     // restart in between, and the place recorded stands.
     private void TakeChangesSince(PendingMigration m, Book book, IReadOnlyList<Guid> gone)
     {
