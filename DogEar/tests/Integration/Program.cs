@@ -4269,6 +4269,23 @@ deadPlace = await Dead(1, 6, () => svc.MarkFinished(relisten, user));
 svc.JustFinishedLifetime = justFinished;
 Check("dead app: a book marked played since stays finished", deadPlace == "finished", deadPlace);
 
+foreach (var elsewhere in new[] { true, false })
+{
+    svc.ResetProgress(relisten, user);
+    StartedAt(1, null);
+    await Task.Delay(100);
+    stoppedNow += TimeSpan.FromMinutes(1);
+    if (elsewhere)
+    {
+        OnPhone(1, 6, 9);
+    }
+
+    stoppedNow += TimeSpan.FromMinutes(8);
+    Raise("PlaybackStopped", Stop(againFiles[1], null, completed: true), arrived: false); // which Jellyfin calls a completion
+    Check(elsewhere ? "dead app: started with no position, it doesn't finish the file over a place reached elsewhere" : "...with nothing changed since, a Stop with no position finishes the file, as before",
+        PlaceNow() == (elsewhere ? "1 9" : "2 0"), PlaceNow());
+}
+
 // Nothing changed since: as before.
 deadPlace = await Dead(1, 6, () => { });
 Check("dead app: with nothing changed since, its place stays", deadPlace == "1 6", deadPlace);
@@ -4299,6 +4316,67 @@ OnPhone(1, 6, 9);
 stoppedNow += TimeSpan.FromMinutes(1);
 Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: "paused"));
 Check("...nor after Jellyfin's idle Stop came before that device went on", PlaceNow() == "1 9", PlaceNow());
+
+// ---------- a book left paused on one device (dogear-paused-player-takes-place-back, seen live 24 Dec): its player goes
+// on reporting the same place (jellyfin-web every 10 s), which isn't the place once another device played on.
+async Task Paused(int file, double minutes)
+{
+    svc.ResetProgress(relisten, user);
+    StartedAt(file, 0, playId: "tab");
+    await Task.Delay(100);
+    stoppedNow += TimeSpan.FromMinutes(minutes);
+    PausedReport(file, minutes);
+}
+
+void PausedReport(int file, double minutes)
+{
+    JellyfinSaves(againFiles[file], minutes); // as Jellyfin does before it raises the report
+    stoppedNow += TimeSpan.FromSeconds(10);
+    Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused: true, playSessionId: "tab"));
+}
+
+DateTime LeftSince(string cache, object key)
+{
+    var entry = ((System.Collections.IDictionary)Inside<object>(Inside<object>(monitor, cache), "_entries"))[key]!;
+    return (DateTime)entry.GetType().GetField("Item1")!.GetValue(entry)!;
+}
+
+await Paused(1, 6);
+OnPhone(1, 6, 9);
+PausedReport(1, 6);
+await Task.Delay(20);
+var secondReport = DateTime.UtcNow;
+PausedReport(1, 6);
+Check("left paused: each report keeps what it is told by, for a book left paused for days",
+    LeftSince("_lastPlaces", (user.Id, session.Id)) >= secondReport && LeftSince("_playedOn", (user.Id, againFiles[1].Id)) >= secondReport);
+Check("left paused: its reports don't take back the place another device reached", PlaceNow() == "1 9", PlaceNow());
+Check("left paused: ...and Jellyfin's own copy is put back to it", userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(9).Ticks, userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks.ToString());
+Raise("PlaybackProgress", Prog(againFiles[1], 6.2, playSessionId: "tab"));
+Check("left paused: played again there, its reports are the place", PlaceNow() == "1 6.2", PlaceNow());
+await Paused(1, 6);
+OnPhone(2, 0, 9);
+PausedReport(1, 6);
+Check("left paused: the same when the other device went on to another file", PlaceNow() == "2 9", PlaceNow());
+await Paused(1, 6);
+OnPhone(1, 6, 30);
+OnPhone(2, 0, 30);
+PausedReport(1, 6);
+Check("left paused: a book finished on another device stays finished", PlaceNow() == "finished", PlaceNow());
+await Paused(1, 6);
+OnPhone(1, 6, 9);
+svc.MarkUnplayed(relisten, user);
+PausedReport(1, 6);
+Check("left paused: another device's Mark unplayed, after it played on, stays", PlaceNow() == "none", PlaceNow());
+await Paused(1, 6);
+svc.JustFinishedLifetime = TimeSpan.FromMilliseconds(50);
+svc.MarkFinished(relisten, user);
+await Task.Delay(100);
+svc.JustFinishedLifetime = justFinished;
+PausedReport(1, 6);
+Check("left paused: a Mark played with no other device's play is still undone by its reports (the user's decision)", PlaceNow() == "1 6", PlaceNow());
+await Paused(1, 6);
+Raise("PlaybackProgress", Prog(againFiles[1], 12, paused: true, playSessionId: "tab"));
+Check("left paused: a place picked there while paused is the place", PlaceNow() == "1 12", PlaceNow());
 
 // A device's own late Stop of a transcoded file isn't another's change: a chapter picked in the next file, left paused
 // and stopped there, is the place.

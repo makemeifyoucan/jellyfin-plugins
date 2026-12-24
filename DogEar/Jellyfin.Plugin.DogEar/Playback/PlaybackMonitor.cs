@@ -26,6 +26,10 @@ public sealed partial class PlaybackMonitor : IHostedService
     // kill a transcode before that Stop (TranscodingJob.cs v12.4 line 315: 5 s for ffmpeg to quit; TranscodeManager.cs
     // lines 240, 249-275: 1.5 s, then up to 9 retries of 0.5 s to delete its files).
     private static readonly TimeSpan LateStopWindow = TimeSpan.FromSeconds(30);
+
+    // How long a device can sleep with a book left paused and still not take the place back as it wakes (_lastPlaces,
+    // _playedOn; each report it sends meanwhile starts it again). Known limit: a restart of the server forgets it.
+    private static readonly TimeSpan LeftPausedFor = TimeSpan.FromDays(7);
     private static readonly long SentCoverTicks = TimeSpan.FromSeconds(30).Ticks;
     private static readonly long StepBackTicks = TimeSpan.FromSeconds(5).Ticks;
     internal static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
@@ -74,7 +78,12 @@ public sealed partial class PlaybackMonitor : IHostedService
     // (Recorded). A Stop at that same place, such as the one Jellyfin's idle check raises 5-10 min after an app died
     // (SessionManager.cs v12.4 lines 639-662), says nothing new, so it isn't the place when the book's was changed since
     // (MovedOnSince; dogear-idle-stop-dead-app-old-place). Its own Stops leave it: a paused app's comes after an idle one.
-    private readonly ExpiringCache<(Guid User, string Session), LastPlace> _lastPlaces = new(TimeSpan.FromHours(12), 1000);
+    private readonly ExpiringCache<(Guid User, string Session), LastPlace> _lastPlaces = new(LeftPausedFor, 1000);
+
+    // The device whose play a book file's place was last recorded from, by user and file, and when: a book left paused on
+    // one device goes on reporting its place (jellyfin-web every 10 s: playbackmanager.js v12.4 lines 3343-3351), which
+    // isn't the place once another device played on (PlayedElsewhereSince; dogear-paused-player-takes-place-back).
+    private readonly ExpiringCache<(Guid User, Guid Item), PlayedOn> _playedOn = new(LeftPausedFor, 1000);
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
@@ -287,6 +296,12 @@ public sealed partial class PlaybackMonitor : IHostedService
             return;
         }
 
+        if (PlayedElsewhereSince(e, user, ref book))
+        {
+            _books.PutBackJellyfinCopy(user, e.Item, startedOver: existing is null);
+            return; // paused here all the while
+        }
+
         var finished = ResumeCalculator.AtEnd(pos, runtime);
         if (!finished && _books.JustFinished(user.Id, itemId))
         {
@@ -298,6 +313,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         if (e.Session is { } reported)
         {
             _lastPlaces.Set((user.Id, reported.Id), new LastPlace(itemId, pos, DateTime.UtcNow, true));
+            _playedOn.Set((user.Id, itemId), new PlayedOn(reported.Id, DateTime.UtcNow));
         }
     }
 
