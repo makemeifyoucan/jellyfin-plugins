@@ -6863,11 +6863,11 @@
 
     // Something picked while jellyfin-web's theme media plays (overTheme: the latest playbackManager.play that isn't a
     // theme's, made while the current player held a theme or while such a pick was still marked; until that play
-    // answers (started, or failed), something that isn't a theme's starts, or a theme is picked. Kept with the pick,
-    // not its move: the theme reaching its own end meanwhile opens a gap first): a stop naming no player in a gap or a
-    // move, until then, is never held as the user's.
+    // answers (started, or failed) or the next theme is picked. Kept with the pick, not its move: the theme reaching
+    // its own end meanwhile opens a gap first): a stop naming no player in a gap or a move, until then, is never held
+    // as the user's.
     // jellyfin-web stops its theme that way as the theme's page is left (themeMediaPlayer.js v12.4 lines 54-60, owed
-    // until something else starts: lines 135-141), and held, it kept the item picked from playing (seen live on 12.4:
+    // until something else starts: lines 135-141, which is when the pick's play answers), and held, it kept the item picked from playing (seen live on 12.4:
     // a film's Play clicked over its theme song, Home opened 0.1 to 2 s later, the film never played; with no plugin it
     // plays from the fade-out's end on). It is passed on to Jellyfin, which stops the theme if it still plays and
     // otherwise reaches a player holding nothing, except in two places, where it is answered with nothing done (whether
@@ -7364,9 +7364,6 @@
         });
         onPlaybackEvent(pm, 'playbackstart', function (e, player) {
             gap = null;
-            if (!player || themeItems[streamItem(player.streamInfo)] !== true) {
-                overTheme = null; // something that isn't a theme's has started: jellyfin-web owes its theme no stop (themeMediaPlayer.js v12.4 135-141)
-            }
             if (move) {
                 endMove(move);
             }
