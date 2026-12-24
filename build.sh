@@ -93,21 +93,29 @@ stop_on_failures() {
     exit 1
 }
 
-# The empty file whose presence says the tools' own tests passed with what they depend on as it is now: in the git
-# folder every worktree shares, named by a hash of every file outside the plugins' folders (ignored ones left out) and
-# of what they find on the machine (Node.js, .NET, the programs a test is skipped without, the Jellyfin.Controller
-# packages jellyfin-references.test.js reads). Nothing outside git, where they run every time.
+# The empty file whose presence says the tools' own tests passed with what they depend on as it is now. It is in the git
+# folder every worktree shares, named by a hash of every file outside the plugins' folders (not the ignored ones) and
+# of what the tests find on the machine: Node.js, .NET, the npm packages that aren't the lock file's (an offline
+# build), the programs and the app's script some tests are skipped without, and the Jellyfin.Controller packages
+# jellyfin-references.test.js reads. Nothing outside git, or when that folder can't be written: they run every time.
 tools_passed_file() {
-    local git
+    local git files=$LOGS/shared-files hash
     git=$(git rev-parse --git-common-dir 2>/dev/null) || return 0
-    {
+    { mkdir -p "$git/tools-tests-passed" && [ -w "$git/tools-tests-passed" ]; } 2>/dev/null || return 0
+    # Without a worktree inside this checkout, which git lists as a folder.
+    git ls-files -z --cached --others --exclude-standard -- . "${ALL[@]/#/:(exclude)}" 2>/dev/null |
+        grep -zv '/$' > "$files" || return 0
+    # What isn't there (a file deleted but not committed, a program) is an error or no line, and part of the hash.
+    hash=$({
         node --version
         dotnet --version
+        node tools/npm-current.js
         command -v python3 perl ffmpeg ffprobe flock
-        ls "${NUGET_PACKAGES:-$HOME/.nuget/packages}/jellyfin.controller"
-        # A file deleted but not committed is still listed: sha256sum's error, which names it, counts as its hash.
-        git ls-files -z --cached --others --exclude-standard -- . "${ALL[@]/#/:(exclude)}" | xargs -0 sha256sum
-    } 2>&1 | sha256sum | sed "s|^|$git/tools-tests-passed/|; s| .*||" || true
+        ls "${NUGET_PACKAGES:-${HOME:-}/.nuget/packages}/jellyfin.controller"
+        sha256sum "${JELLYFIN_ANDROID:-../jellyfin/jellyfin-android}/app/src/main/assets/native/nativeshell.js"
+        xargs -0 sha256sum < "$files"
+    } 2>&1 | sha256sum) || true
+    echo "$git/tools-tests-passed/${hash%% *}"
 }
 
 PROPS=(-c Release -nologo)
@@ -150,8 +158,8 @@ if [ "$TESTS" = 1 ]; then
             run_suite "$suite" . node "$suite"
         done
         stop_on_failures
-        # A git folder this user can't write: they run again next time.
-        [ -z "$TOOLS_PASSED" ] || { mkdir -p "${TOOLS_PASSED%/*}" && touch "$TOOLS_PASSED"; } || true
+        # Not when one of the files changed while they ran.
+        if [ -n "$TOOLS_PASSED" ] && [ "$TOOLS_PASSED" = "$(tools_passed_file)" ]; then touch "$TOOLS_PASSED"; fi
     fi
     for plugin in "${PLUGINS[@]}"; do
         echo "== organization: $plugin"

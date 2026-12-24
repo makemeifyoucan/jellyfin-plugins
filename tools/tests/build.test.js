@@ -8,12 +8,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-// The copies run without the repository's lock (no git there), whatever the caller's environment names.
-delete process.env.JELLYFIN_PLUGINS_BUILD_LOCK;
+// The copies run without the repository's lock, and git finds only the scratch repositories, whatever the caller's
+// environment names (a git hook's GIT_DIR is the real one).
+for (const k of ['JELLYFIN_PLUGINS_BUILD_LOCK', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete process.env[k];
 
 const ROOT = path.join(__dirname, '..', '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'build-test-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
+process.env.GIT_CEILING_DIRECTORIES = scratch;
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -46,6 +48,7 @@ function repo(suites) {
     write(path.join(dir, 'tools', 'build-lock.sh'), fs.readFileSync(path.join(ROOT, 'tools', 'build-lock.sh'), 'utf8'));
     write(path.join(dir, 'Fake', 'build.yaml'), 'name: Fake\n');
     write(path.join(dir, 'tools', 'npm-install.sh'), '#!/bin/bash\n', 0o755);
+    write(path.join(dir, 'tools', 'npm-current.js'), 'console.log(process.env.FAKE_NPM_DIFFERS || "");\n');
     write(path.join(dir, 'tools', 'check-organization.js'),
         `require('fs').appendFileSync(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'organization\\n');\n`);
     // The served check fails with FAKE_SERVED_FAIL set, as on a script with a string over lines.
@@ -192,7 +195,7 @@ check('a failing tools suite: the organization and served checks don\'t run eith
 
 const ran = (result) => result.calls.includes('suite tools-a');
 const shared = {
-    'tools/some-tool.js': '// a tool\n', 'README.md': 'About\n',
+    '.gitignore': fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8'), 'tools/some-tool.js': '// a tool\n', 'README.md': 'About\n',
     // it fails with FAKE_TOOLS_FAIL set, as a test that fails now and then
     'tools/tests/a.test.js': `if (process.env.FAKE_TOOLS_FAIL) process.exit(1);\n` + suite('tools-a', ['fine']),
     'Fake/tests/js/b.test.js': suite('js-b', ['fine']),
@@ -230,8 +233,37 @@ check('a change undone: skipped, as they passed with it', !ran(build(dir)));
 const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir });
 git('add', '.');
 git('commit', '-qm', 'all');
-git('worktree', 'add', '-q', path.join(scratch, 'worktree'));
-check('another worktree with the same files: skipped', !ran(build(path.join(scratch, 'worktree'))));
+const worktree = path.join(dir, 'worktrees', 'one');
+git('worktree', 'add', '-q', worktree);
+fs.symlinkSync(bin, path.join(worktree, 'node_modules'));
+check('another worktree with the same files, its node_modules a link: skipped', !ran(build(worktree)));
+check('a worktree inside the checkout: no change to it', !ran(build(dir)));
+const android = path.join(scratch, 'android');
+write(path.join(android, 'app', 'src', 'main', 'assets', 'native', 'nativeshell.js'), '// the app\n');
+for (const [what, env] of [
+    ['other npm packages than the lock file\'s (an offline build)', { FAKE_NPM_DIFFERS: 'jsdom 1, not 2' }],
+    ['jellyfin-android\'s nativeshell.js there', { JELLYFIN_ANDROID: android }],
+    ['no HOME', { HOME: undefined, NUGET_PACKAGES: undefined }],
+]) {
+    check(`${what}: they run, once`, ran(build(dir, env)) && !ran(build(dir, env)));
+}
+write(path.join(dir, 'README.md'), 'Changed again\n');
+check('no HOME, a shared file changed: they run', ran(build(dir, { HOME: undefined, NUGET_PACKAGES: undefined })));
+write(path.join(dir, 'tools', 'tests', 'b.test.js'), suite('tools-b', [])
+    .replace('const failed', `require('fs').writeFileSync('README.md', 'Edited meanwhile\\n');\nconst failed`));
+build(dir);
+write(path.join(dir, 'README.md'), 'Changed again\n');
+check('a shared file edited while they ran: not taken as passed, before the edit or after', ran(build(dir)));
+fs.rmSync(path.join(dir, 'tools', 'tests', 'b.test.js'));
+// A folder where the records go that can't be made or written (a file there, as root can write anywhere).
+const records = path.join(dir, '.git', 'tools-tests-passed');
+fs.rmSync(records, { recursive: true, force: true });
+write(records, '');
+r = build(dir);
+check('nowhere to keep the record: they run every time, and the build goes on', r.status === 0 && ran(r) && ran(build(dir)) && !r.err, r);
+fs.rmSync(records);
+fs.writeFileSync(path.join(dir, '.git', 'index'), 'broken');
+check('git can\'t list the files: they run every time', ran(build(dir)) && ran(build(dir)));
 
 // ---- a script that isn't the same code served stripped stops the build before it builds anything ----
 

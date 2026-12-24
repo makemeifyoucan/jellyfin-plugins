@@ -1,6 +1,7 @@
 bin/
 obj/
-node_modules/
+# No slash: a worktree's is a link to the main checkout's.
+node_modules
 artifacts/
 *.user
 .vs/
