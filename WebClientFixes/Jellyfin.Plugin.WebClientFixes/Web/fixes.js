@@ -6740,11 +6740,11 @@
     // nothing more to do for it), the player's stream put back as it was (what plays there, or nothing) and, unless
     // something was picked since, Jellyfin's spinner hidden. One under way at the Stop has its answer withheld the same
     // way, and if its media plays after all, it is torn down as Jellyfin's destroyPlayer does (no 'stopped': Jellyfin has
-    // stopped), unless the player has begun another play since. With one under way, a play of any entry the item has in
-    // the queue at the Stop is held too (queued: Next as the item loads asks for the queue's); another play of the item
-    // is a later pick's (an album starting with it), not of that queue. The hold ends with the play refused or withheld,
-    // once the item is picked again, or after 30 s. Something picked after the Stop is the user's: no stop is handed to
-    // Jellyfin from then on.
+    // stopped), unless the player has begun a play since that no Stop held. With one under way, a play of any entry the
+    // item has in the queue at the Stop is held too (queued: Next as the item loads asks for the queue's); another play
+    // of the item is a later pick's (an album starting with it), not of that queue. The hold ends with the play refused
+    // or withheld, once the item is picked again, or after 30 s. Something picked after the Stop is the user's: no stop
+    // is handed to Jellyfin from then on.
 
     // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
     function newGap(item, from) {
@@ -7161,8 +7161,8 @@
     }
 
     // The play of one of Jellyfin's own players (onPlay), wrapped once a gap opens: the held gap's next item isn't
-    // started; the open gap's, under way at a Stop, has its answer withheld. Each play begun is noted on its player: one
-    // begun later is another (one not started is none: the load before it is still the player's last).
+    // started; the open gap's, under way at a Stop, has its answer withheld. Each play begun is noted on its player, with
+    // its gap: the last one begun (one not started is none) says whether what the player loads is still wanted.
     function nextPlay(streamInfo, begin, player) {
         var mine = {}, play = function () {
             player.__wcfLastPlay = mine;
@@ -7198,12 +7198,14 @@
             return play();
         }
         g.underWay = true;
+        mine.gap = g;
         var result = play();
         if (!result || typeof result.then !== 'function') {
             return result;
         }
-        // Answered after a Stop in its gap (it came while this loaded): withheld; and unless the player has begun another
-        // play since, its media torn down if it plays (tearDown).
+        // Answered after a Stop in its gap (it came while this loaded): withheld, and its media torn down if it plays
+        // (tearDown), unless the player has begun a play since that no Stop held. One held doesn't count: this load, if
+        // it answers after that one's, has the player.
         var withheld = function () {
             if (!g.stopped) {
                 return false;
@@ -7217,7 +7219,8 @@
             try {
                 letGo(g, player, streamInfo);
                 finishStop(g, player);
-                if (player.__wcfLastPlay === mine && holdsSource(player)) {
+                var last = player.__wcfLastPlay;
+                if (last.gap && last.gap.stopped && holdsSource(player)) {
                     tearDown(player);
                 }
                 stepped(g, 'kept the next item, loading at a Stop, from playing');

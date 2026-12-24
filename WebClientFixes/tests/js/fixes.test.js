@@ -10028,6 +10028,33 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: ...a second Stop before the album\'s song reaches its player: nothing plays, the first load torn down', !twice.startedItems() && !twice.plays() && !twice.element(), twice.detail());
     });
     test('next-stop', async check => {
+        // A Stop holds every load under way, the one that answers last too: a song's HEAD request answered after the
+        // later play's (Next as it loaded asked for the song again), or after another song's, picked and stopped as well.
+        // Left alone, it plays with no player for a Stop to reach (seen live on 12.4). After a song the user picked and
+        // left to play, it is Jellyfin's: ending it would end that song.
+        const [again, other, left] = await Promise.all([1, 2, 3].map(() => nextStops('f=next-stop', 'audio')));
+        const sounding = t => t.elements().some(el => el.getAttribute('src') && !el.paused);
+        for (const t of [again, other, left]) {
+            await t.ends(); await t.user(); await t.fetch(); // its play under way
+            if (t === again) { await t.nextTrack(); await t.fetch(); }
+            await t.stop();
+            if (t !== again) { await t.pick(songItem('song3')); await t.fetch(); }
+            if (t === other) { await t.stop(); }
+            t.both = t.next.plays === 2;
+            await t.probe(true);
+            if (t.loading().length) { await t.load(); }
+            t.before = t.startedItems();
+            await t.probe();
+            t.late = sounding(t) || t.loading().length > 0;
+            if (t.loading().length) { await t.load(); }
+        }
+        const detail = t => `both ${t.both} before ${t.before} late ${t.late} sounding ${sounding(t)} ${nextStopDetail(t)}`;
+        const silent = t => t.both && t.late && !sounding(t) && !t.src(t.audio) && t.startedItems() === 'song1' && !t.pm.getCurrentPlayer() && !t.w.__webClientFixes.failed.length;
+        check('next-stop: Next while a song loads, then Stop, its first load answering last: ended too, nothing sounds', silent(again), detail(again));
+        check('next-stop: ...another song picked and stopped as it loads, the first song\'s load answering last: the same', silent(other), detail(other));
+        check('next-stop: ...that other song left to play: it isn\'t ended', left.both && left.before === 'song1,song3' && !!left.src(left.audio) && !!left.pm.getCurrentPlayer(), detail(left));
+    });
+    test('next-stop', async check => {
         // Something picked after the Stop is the user's: it plays. And a first play that fails without a word (its
         // PlaybackInfo refused) ends its move: a Stop after it holds nothing.
         const [picked, failed] = await Promise.all([firstStop('f=next-stop'), firstStop('f=next-stop')]);
