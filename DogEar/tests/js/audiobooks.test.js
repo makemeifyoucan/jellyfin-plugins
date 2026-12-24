@@ -10811,6 +10811,17 @@ run(async () => {
             t.w.close();
         }
     }
+    // book2's start, the server's word on how to stream it held; again: until DogEar has sent it a second time
+    const heldStart = async again => {
+        const t = await setup('#/home', { __own: true });
+        t.pm.hold('playbackInfo');
+        await wait(900);
+        await playFromLibrary(t.doc, 'book2');
+        if (again) {
+            await waitFor(() => t.pm.held('playbackInfo') === 2, 30000);
+        }
+        return t;
+    };
     const toldNotStarted = async t => {
         const said = () => /didn't start on this device/.test(t.doc.body.textContent);
         await waitFor(said, 60000);
@@ -10822,10 +10833,7 @@ run(async () => {
         // then, neither the first play nor the one sent again (seen live, main cebdf39). A play of the same file asked
         // from Jellyfin's pages since is the listener's own: it plays.
         for (const again of [false, true]) {
-            const t = await setup('#/home', { __own: true });
-            t.pm.hold('playbackInfo');
-            await wait(900);
-            await playFromLibrary(t.doc, 'book2');
+            const t = await heldStart();
             const told = await toldNotStarted(t), asked = t.pm.held('playbackInfo');
             if (again) {
                 t.pm.play({ items: [t.itemFor(B1)] }).catch(() => {});
@@ -10859,10 +10867,7 @@ run(async () => {
         // ... nor once something else was played since: a song, stopped again, or another book, which plays on as the two
         // answers come (review round 1: any other play let the start given up on play, over that book).
         for (const what of ['song', 'book']) {
-            const t = await setup('#/home', { __own: true });
-            t.pm.hold('playbackInfo');
-            await wait(900);
-            await playFromLibrary(t.doc, 'book2');
+            const t = await heldStart();
             const told = await toldNotStarted(t);
             t.pm.unhold('playbackInfo'); // what is asked from now on is answered
             if (what === 'song') {
@@ -10902,11 +10907,7 @@ run(async () => {
     {
         // A start sent again whose first play then comes: the second one's answer, later, doesn't start the book over
         // where the first one did (seen live, main 96f6f157: 10 s heard twice).
-        const t = await setup('#/home', { __own: true });
-        t.pm.hold('playbackInfo');
-        await wait(900);
-        await playFromLibrary(t.doc, 'book2');
-        await waitFor(() => t.pm.held('playbackInfo') === 2, 30000);
+        const t = await heldStart(true);
         const asked = t.pm.held('playbackInfo');
         t.pm.release('playbackInfo');
         await wait(1000);
@@ -10923,10 +10924,7 @@ run(async () => {
     {
         // ... and pressed again once DogEar has said so: that start plays on as the two given up on are answered (review
         // round 3: they started the book over)
-        const t = await setup('#/home', { __own: true });
-        t.pm.hold('playbackInfo');
-        await wait(900);
-        await playFromLibrary(t.doc, 'book2');
+        const t = await heldStart();
         const told = await toldNotStarted(t);
         t.pm.unhold('playbackInfo');
         t.doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
@@ -10944,11 +10942,7 @@ run(async () => {
     {
         // ... and with another book picked from Jellyfin's pages before the first of the two comes: the second doesn't start
         // over it either, and is no longer under way once refused (hub.changing); the book picked then plays (round 3)
-        const t = await setup('#/home', { __own: true });
-        t.pm.hold('playbackInfo');
-        await wait(900);
-        await playFromLibrary(t.doc, 'book2');
-        await waitFor(() => t.pm.held('playbackInfo') === 2, 30000);
+        const t = await heldStart(true);
         t.pm.play({ items: [t.itemFor(A1)] }).catch(() => {});
         await waitFor(() => t.pm.held('playbackInfo') === 3);
         const seen = [];
@@ -10963,19 +10957,15 @@ run(async () => {
     }
     {
         // ... and a start that came is never given up on: the queue brings its item again, its mark with it (round 3)
-        const t = await setup('#/home', { __own: true });
-        t.pm.hold('playbackInfo');
-        await wait(900);
-        await playFromLibrary(t.doc, 'book2');
-        await waitFor(() => t.pm.held('playbackInfo') === 2, 30000);
+        const t = await heldStart(true);
         t.pm.unhold('playbackInfo');
         t.pm.release('playbackInfo');
         await wait(1000);
         const first = playingItem(t), mark = t.pm.streamInfos[0].aspectRatio;
-        t.pm.setCurrentPlaylistItem(t.pm.playlist[1].PlaylistItemId);
+        await pickInQueue(t, 1);
         await wait(1000);
         const next = playingItem(t);
-        t.pm.setCurrentPlaylistItem(t.pm.playlist[0].PlaylistItemId);
+        await pickInQueue(t, 0);
         await wait(1000);
         check('a start sent again, the first come: its file picked again in Jellyfin\'s queue plays', first === B1 && next && next !== B1
             && playingItem(t) === B1 && !!mark && t.pm.streamInfos[t.pm.streamInfos.length - 1].aspectRatio === mark,
@@ -10984,11 +10974,7 @@ run(async () => {
     }
     {
         // ... and the listener's own play of the file, asked before the first of the two starts, isn't refused (round 2)
-        const t = await setup('#/home', { __own: true });
-        t.pm.hold('playbackInfo');
-        await wait(900);
-        await playFromLibrary(t.doc, 'book2');
-        await waitFor(() => t.pm.held('playbackInfo') === 2, 30000);
+        const t = await heldStart(true);
         t.pm.play({ items: [t.itemFor(B1)], startPositionTicks: 0 }).catch(() => {});
         await waitFor(() => t.pm.held('playbackInfo') === 3);
         const asked = t.pm.held('playbackInfo');

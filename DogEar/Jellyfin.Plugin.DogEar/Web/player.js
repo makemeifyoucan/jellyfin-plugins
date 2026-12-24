@@ -1623,13 +1623,14 @@
                 var id = bareId(first.Id || first);
                 starts[id] = (starts[id] || []).concat(m);
             }
-            return o.aspectRatio ? (marked[o.aspectRatio] = m) : m; // see "a start given up on"
+            if (o.aspectRatio) { marked[o.aspectRatio] = m; } // see "a start given up on"
+            return m;
         }
 
         // The stream gave way, and the play that asked for its item is over: it never settles, so it is no longer under
         // way (see "changes of item"), nor is its file if its move is the latest (see "a pause as a file comes").
-        // Taken to be the newest play of the item asked before the stream's play() came (asked), not settled; one asked
-        // after is still under way, an older one is over (a Stop, or replaced).
+        // Jellyfin's own plays have no mark to know them by: taken to be the newest of the item asked before the stream's
+        // play() came (asked), not settled; one asked after is still under way, an older one is over (a Stop, or replaced).
         // Limit: with two plays of the book on their way at once, the newer is taken.
         function gaveWayFor(stream, asked) {
             var m = (starts[bareId(stream.item && stream.item.Id)] || []).filter(function (s) {
@@ -1687,7 +1688,7 @@
         // the book over. DogEar marks each play it asks for in the one option jellyfin-web hands to the player as given,
         // aspectRatio (`playbackmanager.js` 12.4 lines 663 and 2761; only its video player reads it). The play() of one
         // DogEar gave up on is left unanswered, unless its stop has ended what played: refused, nothing would play.
-        var marked = {}; // the marked plays' moves: givenUp, or came (no longer given up on: the queue brings its item again)
+        var marked = {}; // the moves (givenUp) of the marked plays yet to come: once come, the queue may bring the item again
 
         function markedPlay(mark) {
             return marked[mark] || {};
@@ -1695,7 +1696,7 @@
 
         function lateStart(streamInfo) {
             var m = markedPlay(streamInfo.aspectRatio);
-            m.came = !m.givenUp;
+            delete marked[streamInfo.aspectRatio];
             if (m.givenUp) {
                 log('a start given up on came: not played', { item: streamInfo.item && streamInfo.item.Id });
                 m.settle();
@@ -1704,7 +1705,7 @@
         }
 
         hub.giveUp = function (marks) {
-            marks.map(markedPlay).forEach(function (m) { m.givenUp = !m.came; });
+            marks.map(markedPlay).forEach(function (m) { m.givenUp = true; });
         };
 
         // What a report of playbackManager's does first.
