@@ -10169,6 +10169,17 @@ async function jellyfinPlayback(fixes, opts = {}) {
             before === 1 && stops() === 2 && t.startedItems() === 'song1,song3' && !appliedCount(t.w, 'next-stop') && !checks(t.posts).length, `${before} ${stops()} ${nextStopDetail(t)}`);
     });
     test('next-stop', async check => {
+        // ...and when the theme reaches its own end between the pick and the pick's onPlaybackChanging (its playbackstop
+        // names what is queued behind the theme, and comes first): the pick is still one made over a theme.
+        const t = await nextStops('f=&c=next-stop', 'audio', { themed: true, precheck: true }); // song1, playing, is a theme; song2 behind it
+        await t.pick(songItem('song3'));
+        await t.ends(); await t.precheck();
+        await t.stop(); await t.fetch();
+        try { await t.probe(true); await t.load(); } catch (e) { /* held: no file asked for */ }
+        check('next-stop: a stop naming no player after a pick over a theme that ended meanwhile: the item picked plays, nothing counted or judged',
+            /(^|,)song3$/.test(t.startedItems()) && !appliedCount(t.w, 'next-stop') && !checks(t.posts).length, nextStopDetail(t));
+    });
+    test('next-stop', async check => {
         // A theme ending into an item queued behind it (Add to queue, Play next): a Stop naming no player in that gap is
         // carried out.
         const t = await nextStops('f=next-stop', 'audio', { themed: true }); // song1, playing, is a theme
