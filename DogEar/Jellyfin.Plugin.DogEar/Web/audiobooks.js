@@ -2517,9 +2517,9 @@
         return seekBook(c.BookStartTicks + Math.max(0, Math.min(c.DurationTicks, intoTicks)), c.FileIndex);
     }
 
-    // Seek anywhere in the book; crosses files when needed. The place alone says whether it is in the file playing, except
-    // from the start of one Jellyfin hasn't measured on, where the next one starts too: it is taken for one in the file
-    // playing, unless the caller names another (file).
+    // Seek anywhere in the book; crosses files when needed. file (optional): the index of the file the place is in. It counts
+    // only while a file Jellyfin hasn't measured plays: that one has no known end, and the next starts at the same place in
+    // the book. A place from there on is taken for one in it, unless file names another.
     function seekBook(targetBookTicks, file) {
         if (!state.detail) {
             return;

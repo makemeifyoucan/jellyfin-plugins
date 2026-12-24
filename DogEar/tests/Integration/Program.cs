@@ -3864,9 +3864,11 @@ foreach (var (what, from, to, played, stands) in new[]
     var onFree = svc.EditChapters(OnBook(onItem, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
     await onCombiner.StopAsync(default);
     Release(onCombiner);
-    var onPlace = svc.GetResume(OnBook(onItem, onB), user);
+    var onResume = svc.GetResume(OnBook(onItem, onB), user);
+    var onPlace = onResume.IsFinished ? "finished" : $"{TimeSpan.FromTicks(onResume.BookPositionTicks).TotalMinutes}";
+    var onWanted = stands ? $"{to}" : finished ? "finished" : $"{from}";
     Check($"migration: a listener who, since the change, {what}: {(stands ? "that place stands" : "the place before the change stands")}",
-        onPlace.IsFinished == (finished && !stands) && (onPlace.IsFinished || onPlace.BookPositionTicks == TimeSpan.FromMinutes(stands ? to : from).Ticks), $"{onPlace.IsFinished} {TimeSpan.FromTicks(onPlace.BookPositionTicks).TotalMinutes}");
+        onPlace == onWanted, $"{onPlace}, wanted {onWanted}");
     Check("chapters can't be edited between a change and the scan that finds the new files", onHeld?.StartsWith("The book's files are being changed", StringComparison.Ordinal) == true && onFree is null, $"{onHeld} | {onFree}");
     Check("...but once the old files are put back by hand", onBack is null, onBack);
     overrides.Set(onRep.Path, new BookOverride());

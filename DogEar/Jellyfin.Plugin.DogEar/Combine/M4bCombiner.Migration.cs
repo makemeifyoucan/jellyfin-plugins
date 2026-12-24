@@ -249,10 +249,10 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // Play between a change and the scan that finds its files can start at a file's beginning, the place not in the files
-    // listed: one who left it within this didn't mean to be there. As long as Jellyfin keeps no place in an audiobook
-    // either (its default MinAudiobookResume, 5 minutes: `UserDataManager.cs` 12.4 line 496), so its copy is blank there,
-    // and WatchSync.Push fills it with the place recorded.
+    // A place short of this in a file: its listener only started it. Between a change and the scan that finds its files, Play
+    // can start at the beginning of a file, as the one with the listener's place isn't listed yet. 5 minutes, as Jellyfin
+    // keeps no place in an audiobook before that either (its default MinAudiobookResume, `UserDataManager.cs` 12.4 line 496):
+    // its copy is blank then, and WatchSync.Push fills it with the place recorded.
     private static readonly long OnlyStarted = TimeSpan.FromMinutes(5).Ticks;
 
     private async Task MoveToNewFilesAsync(PendingMigration m, Book book)
@@ -283,16 +283,18 @@ public sealed partial class M4bCombiner
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
-        // One who has listened since the change, in a file it kept or a new one already listed, or set a place there by hand,
-        // is where that left them. Not one who only started a file (OnlyStarted), other than on from the place recorded.
+        // One who has listened since the change (in a file it kept, or a new one already listed), or set a place by hand, keeps
+        // that newer place. One who only started a file (OnlyStarted) gets the place recorded back, unless they went on from it.
         MoveEach(m.Positions, p =>
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
-            var listened = _store.Get(p.UserId, book.Files.Select(f => f.Id).ToList())
-                .Where((e, i) => e?.T > m.CreatedUtc && e.T > p.LastActivityUtc
-                    && (e.F || e.P >= OnlyStarted || (i == index && e.P >= pos) || _store.ChangedByHandSince(p.UserId, book.Files[i].Id, m.CreatedUtc)))
-                .Any();
-            if (listened)
+            var places = _store.Get(p.UserId, book.Files.Select(f => f.Id).ToList());
+            bool Stands(TrackedPosition? e, int i) => e?.T > m.CreatedUtc && e.T > p.LastActivityUtc
+                && (e.F
+                    || e.P >= OnlyStarted
+                    || (i == index && e.P >= pos)
+                    || _store.ChangedByHandSince(p.UserId, book.Files[i].Id, m.CreatedUtc));
+            if (places.Where(Stands).Any())
             {
                 _store.Remove(p.UserId, gone);
                 return;
@@ -300,7 +302,7 @@ public sealed partial class M4bCombiner
 
             var file = book.Files[index];
             var heard = ResumeCalculator.Known(p.LastActivityUtc);
-            var others = ResumeCalculator.Known(_store.Get(p.UserId, book.Files.Where(f => f.Id != file.Id).Select(f => f.Id).ToList()).Max(e => e?.T));
+            var others = ResumeCalculator.Known(places.Where((_, i) => i != index).Max(e => e?.T));
             var at = others is { } later && (heard is null || later >= heard) ? later.AddTicks(1) : heard ?? ResumeCalculator.PlayedWithoutDate;
             _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index), at);
             _store.Remove(p.UserId, gone);
