@@ -10669,6 +10669,40 @@ run(async () => {
         check('review 0.10 (UI 7): a book page drawn while covered, shown again: its overview\'s Show more is measured', covered && !!more && !more.classList.contains('hide'), { covered, more: more && more.className });
         w.close();
     }
+    // ---------------- Next and Previous while the last one's file comes (dogear-bug-next-twice-skips-one)
+    {
+        // A book of three files with no chapters inside, each file's PlaybackInfo held back until all is pressed.
+        const next = t => t.pm.nextTrack(), previous = t => t.pm.previousTrack(), stopIt = t => t.pm.stop(), pauseIt = t => t.pm.pause();
+        for (const [what, from, presses, to, paused] of [
+            ['Next twice: two files on', 0, [next, next], 2],
+            ['Previous twice: two files back', 2, [previous, previous], 0],
+            ['Next, then Previous: back at the first', 0, [next, previous], 0],
+            ['Next twice from the last file but one: the last, once', 1, [next, next], 2],
+            ['Next twice, then a file picked in the queue: that one', 0, [next, next, t => pickInQueue(t, 1)], 1],
+            ['Next twice, then Pause: the next file, paused', 0, [next, next, pauseIt], 1, true],
+            ['Next twice, then Stop: nothing', 0, [next, next, stopIt], null],
+            ['Next at the last file goes nowhere: Previous still goes back', 2, [next, previous], 1]
+        ]) {
+            const { w, hub, pm } = await setup('#/home', { __play: placedPlay });
+            await addAudio(w, multiFiles[from].ItemId, 2);
+            await wait(1300);
+            await openQueue(w);
+            pm.hold('playbackInfo');
+            for (const press of presses) {
+                press(w.__t);
+                await wait(200);
+            }
+            pm.unhold('playbackInfo');
+            while (pm.held('playbackInfo')) {
+                pm.release('playbackInfo');
+            }
+            await wait(3000);
+            const item = hub.item() && hub.item().Id, el = hub.element();
+            check(`a slow connection, ${what}`, item === (to === null ? null : multiFiles[to].ItemId) && (to === null || !!el && el.paused === !!paused),
+                { item: multiFiles.findIndex(f => f.ItemId === item), paused: el && el.paused });
+            w.close();
+        }
+    }
     // ---------------- the release review before 0.10.0.0 (final round, audiobooks.js)
     {
         // 5: a chapter picked in another file of the book playing, whose play never comes (pm.play's items held for

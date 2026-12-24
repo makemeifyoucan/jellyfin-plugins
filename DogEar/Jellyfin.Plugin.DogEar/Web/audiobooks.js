@@ -13,7 +13,8 @@
  *              reaching the player reliably [how long the player takes to respond] ·
  *              starting a book [what is queued with the book · watching the start until it plays] ·
  *              commands [seeks and skips · play and pause · chapters and stop] ·
- *              smart rewind · voice boost · speed · sleep timer · next, previous and seeks by chapter ·
+ *              smart rewind · voice boost · speed · sleep timer ·
+ *              next, previous and seeks by chapter [a Next or Previous while the last one's file comes · the hooks] ·
  *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
  *              the controlled device's reports and commands]
  *   UI         Jellyfin's parts · shared UI helpers · history: pages and dialogs · pages ·
@@ -1136,9 +1137,10 @@
     // as it goes on, naming its queue entry, which has no Id: read as nothing next here, a stop already handled.)
     function hookPlaybackEvents(pm) {
         onEvents(pm, ['playbackstart', 'playbackcancelled', 'playbackerror'], tickSoon);
-        onEvents(pm, ['playbackstart'], function () {
+        onEvents(pm, ['playbackstart'], function (e, player) {
             upNextQueue = null; // a play can replace Jellyfin's queue without a word to the player (see upNextFree)
             stopDropped();
+            passKeptMove(pm, player);
         });
         // Jellyfin's choice of device (its cast menu, autocast.js 12.4 at sign-in, the device controlled from here
         // gone): the device controlled from here follows at once, hidden page or not.
@@ -2489,6 +2491,9 @@
     // replaces (jellyfin-web stops it as it changes items, which interrupts it if it was still starting), nor a stream
     // change of the file still playing while this start waits for the server.
     function onStarted(info) {
+        if (move && info && info.outcome === 'started') {
+            move.plays = true; // see keepMove
+        }
         var w = state.planned.watch, id = info && normId(info.itemId);
         if (!w || id !== w.file || !(info.start > state.planned.starts) || Date.now() > w.until) {
             return;
@@ -3334,16 +3339,56 @@
         });
     }
 
-    // Jellyfin's playbackManager, hooked once: its playback events, and next and previous (the lock screen and the
-    // notification on Android, media keys and the now-playing bar everywhere) jumping chapters.
-    function hookPlayer() {
-        var pm = playbackManager();
-        if (!pm || pm.__abpHooked) {
+    // ---- a Next or Previous while the last one's file comes
+
+    // jellyfin-web's Next and Previous read where they go from the queue's place, which moves only once the file has
+    // started (`playbackmanager.js` 12.4 lines 3216, 3229 and 3241): pressed again before, on a slow connection, they
+    // loaded the same file again, one short. So while a press passed on has a file coming to DogEar's player, the next
+    // ones are kept (owed: Next 1, Previous -1, together; two at most, as a key held down sends many) and passed on, one
+    // at a time, each as the file before it has started. Dropped with anything else asked meanwhile (a Stop, a play, a
+    // pick in the queue), a Pause, or a file that doesn't start: jellyfin-web reports a start for a failed play too
+    // (2774-2777), so the player's word is asked for (plays, onStarted).
+    var move = null; // the press whose file is coming: { at, picks, owed, plays }
+
+    // A Next (step 1) or Previous (-1) to pass on; to: where it goes in a queue. Whether it is kept instead.
+    function keepMove(pm, player, step, to) {
+        if (!hub.player || (player || currentPlayer(pm)) !== hub.player || pm.syncPlayEnabled) {
+            return false;
+        }
+        if (move && move.picks === hub.picks() && Date.now() - move.at < 30000) {
+            move.owed = Math.max(-2, Math.min(2, move.owed + step));
+            return true;
+        }
+        var m = move = { at: Date.now(), picks: hub.picks(), owed: 0, plays: false };
+        queueOf(pm).then(function (q) {
+            m.picks = hub.picks(); // the press itself can count as one (tellMove)
+            if (move === m && !(q && to(q))) {
+                move = null; // it goes nowhere
+            }
+        });
+        return false;
+    }
+
+    // At each start jellyfin-web reports: the queue's place has moved.
+    function passKeptMove(pm, player) {
+        var m = move;
+        move = null;
+        if (!m || !m.owed || !m.plays || m.picks !== hub.picks() || player !== hub.player || player.paused()) {
             return;
         }
-        pm.__abpHooked = true;
-        hookPlaybackEvents(pm);
-        // Seeking to a percentage (the now-playing bar's slider) seeks in the chapter while the bar shows the chapter.
+        var step = m.owed > 0 ? 1 : -1;
+        Promise.resolve().then(function () { // once jellyfin-web is done with the start (onPlaybackStarted, 3398)
+            pm[step > 0 ? 'nextTrack' : 'previousTrack'](player);
+            if (move) {
+                move.owed = m.owed - step;
+            }
+        });
+    }
+
+    // ---- the hooks
+
+    // Seeking to a percentage (the now-playing bar's slider) seeks in the chapter while the bar shows the chapter.
+    function hookBarSeek(pm) {
         var seekPercent = pm.seekPercent;
         if (typeof seekPercent === 'function') {
             pm.seekPercent = function (percent, player) {
@@ -3358,6 +3403,18 @@
                 return seekPercent.apply(pm, arguments);
             };
         }
+    }
+
+    // Jellyfin's playbackManager, hooked once: its playback events, and next and previous (the lock screen and the
+    // notification on Android, media keys and the now-playing bar everywhere) jumping chapters.
+    function hookPlayer() {
+        var pm = playbackManager();
+        if (!pm || pm.__abpHooked) {
+            return;
+        }
+        pm.__abpHooked = true;
+        hookPlaybackEvents(pm);
+        hookBarSeek(pm);
         // Seeking to a time (the lock screen's seekto in a browser, the Android app's notification) seeks in the
         // chapter while they show the chapter.
         hookControlsSeek(pm);
@@ -3373,11 +3430,15 @@
             pm[name] = function () {
                 prevPress = false;
                 var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
+                var to = function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; };
                 var pass = function (atEnd) {
+                    if (!atEnd && keepMove(pm, args[0], next ? 1 : -1, to)) {
+                        return;
+                    }
                     // While the server answers a start of DogEar's, a Next or Previous doesn't overtake it: the start plays.
                     if (!planPending() || state.planned.file) {
                         queueMoved = !atEnd;
-                        tellMove(pm, args[0], function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; }, next && normId(hub.stoppedFor()));
+                        tellMove(pm, args[0], to, next && normId(hub.stoppedFor()));
                     }
                     return orig.apply(pm, args);
                 };
@@ -3404,9 +3465,9 @@
                         if (next && atSkippedCredits(skippedCreditsStart(state.detail))) {
                             return nextChapter(); // waiting at its skipped end credits: the book ends, whatever is queued
                         }
-                        var at = currentChapter().Index, to = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
-                        return inQueueOrder(pm, next, to).then(function (ours) {
-                            return !ours ? pass() : next ? nextChapter() : goChapter(to);
+                        var at = currentChapter().Index, goes = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
+                        return inQueueOrder(pm, next, goes).then(function (ours) {
+                            return !ours ? pass() : next ? nextChapter() : goChapter(goes);
                         });
                     }
                 }
@@ -3465,6 +3526,7 @@
             var picked = function (q) { return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0]; };
             var pass = function () {
                 queueMoved = true;
+                move = null;
                 tellMove(pm, player, picked);
                 return orig.apply(pm, args);
             };
