@@ -10180,6 +10180,26 @@ async function jellyfinPlayback(fixes, opts = {}) {
             /(^|,)song3$/.test(t.startedItems()) && !appliedCount(t.w, 'next-stop') && !checks(t.posts).length, nextStopDetail(t));
     });
     test('next-stop', async check => {
+        // A pick over a theme that fails without a playback event (nothing to play: playbackmanager.js v12.4 2337-2341)
+        // is over once its play has answered: a Stop naming no player between two theme songs later is held as before.
+        const t = await firstStop('f=next-stop');
+        t.pm.play(Object.assign({ items: [songItem('theme1'), songItem('theme2'), songItem('theme3')] }, THEME_PLAY)).catch(() => {});
+        await until(() => t.pm.held('playbackInfo') > 0, 30000);
+        await t.fetched();
+        await until(() => t.startedItems() === 'theme1', 30000);
+        t.pm.play({ items: [] }).catch(() => {}); await followed();
+        t.media.finish(t.element()); await followed();
+        await until(() => t.pm.held('playbackInfo') > 0, 30000);
+        await t.fetched();
+        await until(() => t.startedItems() === 'theme1,theme2', 30000);
+        t.media.finish(t.element()); await followed();
+        await t.pm.stop();
+        await wait(50);
+        while (t.pm.held('playbackInfo')) { await t.fetched(); }
+        await wait(50);
+        check('next-stop: a pick over a theme that failed without a word, then a Stop naming no player between two later theme songs: the next one not started', t.startedItems() === 'theme1,theme2' && appliedCount(t.w, 'next-stop') >= 1, t.detail());
+    });
+    test('next-stop', async check => {
         // A theme ending into an item queued behind it (Add to queue, Play next): a Stop naming no player in that gap is
         // carried out.
         const t = await nextStops('f=next-stop', 'audio', { themed: true }); // song1, playing, is a theme
