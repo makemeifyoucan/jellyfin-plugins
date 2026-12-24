@@ -15,7 +15,7 @@
 //     player given; a refused play destroys the current player
 //   The media element and the server (all-fake-jellyfin-differences):
 //     an empty src loads nothing; a play that always fails ends in 'playbackerror'; an audio HLS transcode's address
-//   The media element (all-fake-failed-play-reads-playing): a play whose source fails
+//   The media element (all-bug-fake-failed-play-reads-playing): a play whose source fails
 //   Found in review, most of them about Jellyfin's own audio player beside it:
 //     paused once stopped, ended or destroyed; a destroyed one reports no end; a play with another device's player
 //     current; onPlaybackChanging reads the state first; currentMediaSource and playMethod; isPlaying; before its first

@@ -10449,7 +10449,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // start. Until then the fix takes Play/Pause for Play (with or without a Pause pressed before, noPause): the
         // failed element is paused, and Jellyfin's state says so (shows, below), as seen live in Chromium. The press
         // asks the failed element to play, which it can't, and the retry plays.
-        // Known (wcf-early-pause-failed-play-firefox): Firefox leaves the failed element not paused (opts.firefox), so
+        // Known (wcf-limit-early-pause-failed-play-firefox): Firefox leaves the failed element not paused (opts.firefox), so
         // the state says playing and the press is a Pause: it pauses the failed element, and the retry plays all the same.
         // A paused video whose quality is changed has its item in hand while it reloads: Next then, and the button (it
         // shows Pause) counts as Pause.
