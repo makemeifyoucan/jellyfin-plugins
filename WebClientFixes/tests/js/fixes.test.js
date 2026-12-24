@@ -1343,18 +1343,23 @@ async function jellyfinPlayback(fixes, opts = {}) {
             }
         });
         const { pm, w } = t, ownPlay = pm.play;
-        // A play, until its start is reported. It reaches onPlaybackChanging with no timer after play(), as 12.4 does
-        // when its bitrate test answers from its cache (bitrateTest.ts v12.4 204-209): the fake's round trip there is
-        // held and answered within the turn, so that a leftover cleared later than play() itself is seen.
-        const start = async o => {
-            const before = t.starts();
+        // A play that reaches onPlaybackChanging with no timer after play(), as 12.4 does when its bitrate test answers
+        // from its cache (bitrateTest.ts v12.4 204-209): the fake's round trip there is held and answered within the
+        // turn, so that a leftover cleared, or looked at, later than play() itself is seen. A song must get there within
+        // the turn (the release throws if not); a film may ask the server first. Its answer: { playing }, the play's
+        // promise, once the round trip is answered.
+        const playNow = async o => {
             pm.hold('precheck');
-            pm.play(o).catch(() => {});
+            const playing = pm.play(o);
+            playing.catch(() => {});
             await turns();
             pm.unhold('precheck');
-            pm.release('precheck'); // it throws if the play hasn't got there within the turn
-            await t.started(before);
+            const first = o.items && o.items[0];
+            if ((first && first.MediaType === 'Audio') || pm.held('precheck')) { pm.release('precheck'); }
+            return { playing };
         };
+        // such a play, until its start is reported
+        const start = async o => { const before = t.starts(); await playNow(o); await t.started(before); };
         const song = id => start({ items: [songItem(id)] });
         const film = async id => {
             const before = t.exo.played.length;
@@ -1376,7 +1381,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await film('film1');
         }
         if (opts.found !== false && !opts.browser) { t.hand(); }
-        return Object.assign(t, { other, ownPlay, song, videoLeftover, watchStops, current, failed: () => pm.failedPlays.length, count: () => appliedCount(w, 'stale-player') });
+        return Object.assign(t, { other, ownPlay, playNow, song, videoLeftover, watchStops, current, failed: () => pm.failedPlays.length, count: () => appliedCount(w, 'stale-player') });
     }
     // Runs one after another, so that no run's timers come between another's. Each run's page is closed as it ends
     // (its timers stop), so that what a check reads later is what the run left.
@@ -1452,7 +1457,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         w.Events.on(pm, 'playbackstart', () => {});
         await wait(4600);
         check('stale: a browser (no Android app): its playbackManager is left as it is', w.__webClientFixes.found.playbackManager && pm.play.__wcfShuffle && t.current() === 'htmlaudioplayer/-' && !t.count(), t.current());
-        pm.play({ items: [songItem('a')] }).catch(() => {});
+        await t.playNow({ items: [songItem('a')] });
         await wait(20);
         check('stale: ...not even cleared before play', t.failed() === 1 && t.current() === 'htmlaudioplayer/-' && !!pm.play.__wcfShuffle, `${t.failed()} ${t.current()}`);
     });
@@ -1519,7 +1524,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const t = await staleApp(['stale-player'], { other: true }), { w, posts } = t;
         const left = t.current();
         await wait(300);
-        t.pm.play({ items: [songItem('a')] }).catch(() => {});
+        await t.playNow({ items: [songItem('a')] });
         await wait(20);
         check('stale: another plugin\'s player current with nothing loaded: not cleared before play (Jellyfin\'s play as it is)', left === 'otherplayer/-' && t.failed() === 1 && t.played().join() === 'song1' && t.current() === 'otherplayer/-' && !t.count(), `${left} ${t.failed()} ${t.played()}`);
         await wait(4300);
@@ -1550,7 +1555,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         });
         await t.song('song1');
         await wait(300);
-        t.pm.play(args).catch(() => {});
+        await t.playNow(args);
         await until(() => t.exo.played.length || /\/(film|song2)$/.test(t.current()), 30000); // the play has landed
         await wait(6700);
         return t;
@@ -1601,7 +1606,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // player's item, so that stop comes that much after the play. during(t): the test's steps, which wait for what they
     // name (shows(now): until current() is that) and for no fixed time. answered: the server's answers so far;
     // afterStop and changing: staleApp's watchStops; changes: each playerchange's [new player, target, previous
-    // player]; tap(item): playbackManager's play of it (settled: how many of those have settled).
+    // player]; tap(item): playbackManager's play of it, through staleApp's playNow (settled: how many of those have settled).
     const changeRun = async (query, slow, during, opts = {}) => {
         const t = await staleApp(query, Object.assign({ leftover: false }, opts));
         const { pm, w } = t;
@@ -1626,7 +1631,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             }
         })();
         t.settled = 0; // the taps' plays that have settled, either way
-        t.tap = item => { const settled = () => { t.settled++; }; pm.play({ items: [item] }).then(settled, settled); };
+        t.tap = item => { const settled = () => { t.settled++; }; t.playNow({ items: [item] }).then(({ playing }) => playing.then(settled, settled)); };
         t.since = () => t.played().slice(1).join(); // the items handed to a player after song1
         await wait(50);
         try {
@@ -1683,7 +1688,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await t.song('song1');
             await wait(50);
             t.pm.hold('playbackInfo');
-            t.pm.play({ items: [songItem('song2')] }).catch(() => {});
+            await t.playNow({ items: [songItem('song2')] });
             await wait(4000);
             return Object.assign(t, { timers, held: () => t.current() === 'htmlaudioplayer/-' && t.pm.held('playbackInfo') === 1 && pending(timers).length === timers.length && timers.every(timer => timer.ms > 15000 && timer.ms < 16000) });
         };
