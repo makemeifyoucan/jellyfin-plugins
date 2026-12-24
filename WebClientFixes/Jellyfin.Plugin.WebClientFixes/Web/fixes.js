@@ -6740,15 +6740,15 @@
     // nothing more to do for it), the player's stream put back as it was (what plays there, or nothing) and, unless
     // something was picked since, Jellyfin's spinner hidden. One under way at the Stop has its answer withheld the same
     // way, and if its media plays after all, it is torn down as Jellyfin's destroyPlayer does (no 'stopped': Jellyfin has
-    // stopped), unless the player has begun another play since. With one under way, the item's queue entry is held
-    // too (entry, its PlaylistItemId: Next while the item loads asks for the same entry again); another play of the item
-    // is a later pick's (an album starting with it), whose items have no entry of that queue. The hold ends with the play
-    // refused or withheld, once the item is picked again, or after 30 s. Something picked after the Stop is the user's:
-    // no stop is handed to Jellyfin from then on.
+    // stopped), unless the player has begun another play since. With one under way, a play of any entry the item has in
+    // the queue at the Stop is held too (queued: Next as the item loads asks for the queue's); another play of the item
+    // is a later pick's (an album starting with it), not of that queue. The hold ends with the play refused or withheld,
+    // once the item is picked again, or after 30 s. Something picked after the Stop is the user's: no stop is handed to
+    // Jellyfin from then on.
 
     // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
     function newGap(item, from) {
-        return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false, played: false, underWay: false, entry: null };
+        return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false, played: false, underWay: false, queued: [] };
     }
 
     // A playbackManager.stop naming a player that isn't the current one is left to Jellyfin: every Stop the user presses
@@ -6905,12 +6905,26 @@
         }
     }
 
+    // The entries (PlaylistItemId) item has in playbackManager's queue now; none if it can't be read.
+    function queuedEntries(item) {
+        try {
+            return foundPm._playQueueManager.getPlaylist().filter(function (i) {
+                return i.Id === item;
+            }).map(function (i) {
+                return i.PlaylistItemId;
+            });
+        } catch (e) {
+            return [];
+        }
+    }
+
     // A Stop in gap g, for player p: its next item held (its play refused, or withheld), and once Jellyfin's stop (run)
     // has settled, carried out if Jellyfin set it aside. run's answer.
     function stopInGap(g, p, run) {
         gap = null;
         heldGap = g; // its next item's play refused, or withheld as it answers
         g.stopped = true;
+        g.queued = queuedEntries(g.item);
         g.player = p;
         g.empty = !holdsSource(p); // where a buggy Jellyfin hears nothing (the audio player after an item's end)
         g.heard = stopsWithoutNext;
@@ -7120,10 +7134,10 @@
         return null;
     }
 
-    // Whether a play is the held gap's: its item's, and with one under way at the Stop, of the same queue entry.
+    // Whether a play is the held gap's: its item's, and with one under way at the Stop, of the queue then.
     function heldOne(streamInfo) {
         var g = heldGap;
-        return !!g && streamItem(streamInfo) === g.item && (!g.underWay || (!!g.entry && streamInfo.item.PlaylistItemId === g.entry));
+        return !!g && streamItem(streamInfo) === g.item && (!g.underWay || g.queued.indexOf(streamInfo.item.PlaylistItemId) >= 0);
     }
 
     // The play of one of Jellyfin's players with a queue of its own, handed the new list (options.items, see above): the
@@ -7184,7 +7198,6 @@
             return play();
         }
         g.underWay = true;
-        g.entry = streamInfo.item.PlaylistItemId || null; // none for a pick's, queued only as it starts
         var result = play();
         if (!result || typeof result.then !== 'function') {
             return result;

@@ -9494,7 +9494,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             ends: () => step(() => media.finish(playing)),
             user: () => step(() => pm.release('user')),
             fetch: () => step(() => pm.release('playbackInfo')),
-            probe: () => step(() => heads.shift()('audio/mpeg')),
+            probe: last => step(() => (last ? heads.pop() : heads.shift())('audio/mpeg')), // the first asked, or the last
             load: () => step(() => media.metadata(t.loading().pop(), 180)),
             stop: () => step(() => { t.stopAnswer = pm.stop(); }),
             precheck: () => step(() => pm.release('precheck')),
@@ -9959,10 +9959,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // the user's, and plays (its first song known only once the server has answered). For a first song, and for one
         // picked over a film. And with a second Stop, before the album's song reaches its player, the load the first
         // Stop held is still torn down as it arrives.
-        const album = async t => {
+        const album = async (t, song = 'song1') => {
             const n = t.pm.held('playbackInfo'), item = Object.assign(songItem('album1'), { IsFolder: true });
             t.pm.play({ items: [item] }).catch(() => {});
-            Object.assign(item, { Id: 'song1', IsFolder: false }); // the server's answer: the album's first song
+            Object.assign(item, { Id: song, IsFolder: false }); // the server's answer: the album's first song
+            await followed(() => { while (t.pm.held('precheck')) { t.pm.release('precheck'); } }); // nextStops holds the pre-play checks
             await until(() => t.pm.held('playbackInfo') > n, 30000);
         };
         const [first, after, twice] = await Promise.all([1, 2, 3].map(() => firstStop('f=next-stop', { slow: true })));
@@ -9997,6 +9998,31 @@ async function jellyfinPlayback(fixes, opts = {}) {
             if (t.loading().length) { await t.load(); }
         }
         check('next-stop: Next while the next song\'s play is under way, then Stop: that song\'s second play held too', agains.every(t => t.once && t.next.plays === 1 && t.stopped()), agains.map(nextStopDetail).join(' | '));
+        // The same second play under another entry of the queue than the first's: the next song picked on its album's page
+        // (no entry of the queue yet), then Next; and its second entry in the queue chosen as the first one's loads.
+        const [page, dup] = await Promise.all([1, 2].map(() => nextStops('f=next-stop', 'audio')));
+        dup.pm.queue({ items: [songItem('song2')] });
+        await dup.ends(); await dup.user();
+        await page.pick(songItem('song2')); await page.fade();
+        for (const t of [page, dup]) {
+            await t.fetch();
+            t.once = t.next.plays === 1;
+            await (t === page ? t.nextTrack() : t.step(() => t.pm.setCurrentPlaylistItem(t.pm.playlist[2].PlaylistItemId)));
+            t.asked = t.pm.held('playbackInfo') === 1;
+            await t.stop(); await t.fetch(); await t.probe();
+            if (t.next.plays > 1) { await t.probe(); }
+            while (t.loading().length) { await t.load(); }
+        }
+        check('next-stop: ...the song picked on its page, then Next, then Stop: the queue\'s own play of it held too', page.once && page.asked && page.next.plays === 1 && page.stopped(), `${page.once} ${page.asked} ${page.next.plays} ${nextStopDetail(page)}`);
+        // The album's queue is its own: its first song chosen again there plays, the load the Stop held still unanswered.
+        const again = await nextStops('f=next-stop', 'audio');
+        await again.ends(); await again.user(); await again.fetch(); await again.stop();
+        await album(again, 'song2'); await again.fetch(); await again.probe(true); await again.load();
+        again.once = again.startedItems();
+        await again.step(() => again.pm.setCurrentPlaylistItem(again.pm.playlist[0].PlaylistItemId));
+        await again.fade(); await again.fetch(); await again.probe(true); await again.load();
+        check('next-stop: an album played after a Stop in its first song\'s load, that song chosen again in the album\'s queue: it plays', again.once === 'song1,song2' && again.startedItems() === 'song1,song2,song2' && !again.w.__webClientFixes.failed.length, `${again.once} ${again.next.plays} ${nextStopDetail(again)}`);
+        check('next-stop: ...its second entry in the queue chosen, then Stop: the same', dup.once && dup.asked && dup.next.plays === 1 && dup.stopped(), `${dup.once} ${dup.asked} ${dup.next.plays} ${nextStopDetail(dup)}`);
         check('next-stop: an album played after a Stop in its first song\'s load: it plays', plays(first, 'song1'), first.detail());
         check('next-stop: ...that song picked over a film: the same', plays(after, 'film0,song1'), after.detail());
         check('next-stop: ...a second Stop before the album\'s song reaches its player: nothing plays, the first load torn down', !twice.startedItems() && !twice.plays() && !twice.element(), twice.detail());
