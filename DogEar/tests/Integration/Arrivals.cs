@@ -6,6 +6,7 @@
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Playback;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Session;
@@ -26,16 +27,15 @@ static class Arrivals
         Shared.Tie(start, new Turn(key, number, Shared.Played(key, number, play)));
     }
 
-    /// <summary>What a start of that item says of its queue, as jellyfin-web names the entries: numbered on from <paramref name="first"/>.</summary>
-    public static QueuedPlay InQueue(Guid item, int first, params Guid[] queue) =>
-        new(item, "playlistItem" + (first + Array.IndexOf(queue, item)), queue.Select((id, i) => new QueueItem { Id = id, PlaylistItemId = "playlistItem" + (first + i) }).ToArray());
+    /// <summary>A start request that tells its queue, as jellyfin-web does: its entries named from <paramref name="first"/> on.</summary>
+    public static void ArriveInQueue(SessionInfo session, User user, PlaybackStartEventArgs start, IEnumerable<BaseItem> queue, int first = 0) =>
+        Arrive(session, user, start, InQueue(start.Item!.Id, first, queue.Select(i => i.Id).ToArray()));
 
-    /// <summary>The app opened again on that device: its page loaded.</summary>
-    public static void Open(SessionInfo session, User user)
+    /// <summary>What a start of that item says of such a queue.</summary>
+    public static QueuedPlay InQueue(Guid item, int first, params Guid[] queue)
     {
-        var number = Shared.Arrived();
-        Shared.Opened(KeyOf(session, user), number);
-        Shared.Ended(number);
+        var entries = queue.Select((id, i) => new QueueItem { Id = id, PlaylistItemId = "playlistItem" + (first + i) }).ToArray();
+        return new(item, entries.First(e => e.Id == item).PlaylistItemId, entries);
     }
 
     /// <summary>A stop request of that item reaching Jellyfin (null: one whose item can't be read).</summary>

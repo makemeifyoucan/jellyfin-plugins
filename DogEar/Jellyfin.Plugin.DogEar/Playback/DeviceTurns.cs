@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Storage;
+using MediaBrowser.Model.Session;
 
 namespace Jellyfin.Plugin.DogEar.Playback;
 
@@ -14,7 +16,8 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// (MediaBrowser.Common/Events/EventHelper.cs 12.4 lines 46-62), so they come in either order; and not its now-playing
 /// item, which a late report sets again (SessionManager.cs 12.4 line 430) and a transcoded play's Stop clears only once
 /// its transcode has ended (PlaystateController.cs 12.4 lines 251-258, TranscodingJob.cs line 315, TranscodeManager.cs
-/// lines 240-275: 1.5 s or more after it came).
+/// lines 240-275: 1.5 s or more after it came). It also tells whether a start is a move within the queue its device was
+/// playing from (Played).
 /// </summary>
 /// <remarks>
 /// A device is Jellyfin's session key: client, device id and user (SessionManager.cs 12.4 GetSessionKey, lines 478-482),
@@ -33,9 +36,9 @@ public sealed class DeviceTurns
     // Each device's latest stop of an item, by "key|item".
     private readonly ExpiringCache<string, long> _stops = new(TimeSpan.FromHours(12), 1000, StringComparer.OrdinalIgnoreCase);
 
-    // Each device's latest start and what it played, for the next one's MovedFrom (Played); with nothing to play once the
+    // Each device's latest start and the queue's entry it played, for the next one's MovedFrom (Played); no entry once the
     // app was opened again. Kept for days, as a book can be left paused.
-    private readonly ExpiringCache<string, (long Number, QueuedPlay? Play)> _played = new(TimeSpan.FromDays(7), 1000, StringComparer.OrdinalIgnoreCase);
+    private readonly ExpiringCache<string, (long Number, QueueItem? Entry)> _played = new(TimeSpan.FromDays(7), 1000, StringComparer.OrdinalIgnoreCase);
 
     // The numbers whose lookup hasn't ended, and the sender of those whose sender is known (a stop whose body is read).
     private readonly SortedSet<long> _unknown = new();
@@ -102,8 +105,8 @@ public sealed class DeviceTurns
                 return null; // overtaken by a newer start: nothing is resumed for it
             }
 
-            _played.Set(key, (number, play is null ? null : play with { NowPlayingQueue = null })); // its queue can be long
-            return known && last.Play is { } before && play?.Holds(before) == true ? before.ItemId : null;
+            _played.Set(key, (number, play?.Entry));
+            return known && last.Entry is { } before && play?.NowPlayingQueue?.Contains(before) == true ? before.Id : null;
         }
     }
 
@@ -111,7 +114,13 @@ public sealed class DeviceTurns
     /// The app on that device was opened (its page loaded): its queue is a new one, though jellyfin-web names its entries
     /// from the same first number again (playqueuemanager.js v12.4 line 3).
     /// </summary>
-    public void Opened(string key, long number) => Played(key, number, null);
+    public void Opened(string key)
+    {
+        lock (_lock)
+        {
+            Played(key, ++_sequence, null);
+        }
+    }
 
     /// <summary>Records a numbered stop whose sender is known: of that item, or with none (it can't be read) of every item, as a start is.</summary>
     public void RecordStop(string key, long number, Guid? item)

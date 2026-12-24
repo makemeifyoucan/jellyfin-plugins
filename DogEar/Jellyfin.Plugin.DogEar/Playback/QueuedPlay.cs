@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
 using Jellyfin.Extensions.Json;
 using MediaBrowser.Model.Session;
@@ -8,17 +7,23 @@ using MediaBrowser.Model.Session;
 namespace Jellyfin.Plugin.DogEar.Playback;
 
 /// <summary>
-/// What a start's body says of its queue: the item it plays, that item's entry in the queue, and the queue.
-/// jellyfin-web sends all three with every start (playbackmanager.js v12.4 lines 79-129, 2224, 3390). It names a queue's
-/// entries once, as the queue is made (playqueuemanager.js v12.4 lines 3-9), so a move within the queue keeps their
-/// names, and a new play has new ones until the page is loaded again.
+/// What a start's or a stop's body says: the item it plays, that item's entry in the queue, and the queue. jellyfin-web
+/// sends all three (playbackmanager.js v12.4 lines 79-129, 2224, 3390). It names a queue's entries once, as the queue is
+/// made (playqueuemanager.js v12.4 lines 3-9), so a move within the queue keeps their names, and a new play has new ones
+/// until the page is loaded again.
 /// </summary>
 public sealed record QueuedPlay(Guid ItemId, string? PlaylistItemId, IReadOnlyList<QueueItem>? NowPlayingQueue)
 {
     // As Jellyfin reads the body: names in any case, ids with or without dashes.
     private static readonly JsonSerializerOptions Json = new(JsonDefaults.Options) { PropertyNameCaseInsensitive = true };
 
-    /// <summary>The queue in a start's body; null when it can't be read. Pure, for tests.</summary>
+    /// <summary>Gets the item; null for an empty id, which Jellyfin takes for no item (SessionManager.cs 12.4 line 1086), yet still clears the play.</summary>
+    public Guid? Item => ItemId == Guid.Empty ? null : ItemId;
+
+    /// <summary>Gets the item's own entry in the queue; null when the client names none.</summary>
+    public QueueItem? Entry => string.IsNullOrEmpty(PlaylistItemId) ? null : new QueueItem { Id = ItemId, PlaylistItemId = PlaylistItemId };
+
+    /// <summary>What the body says; null when it can't be read. Pure, for tests.</summary>
     public static QueuedPlay? OfBody(ReadOnlySpan<byte> json)
     {
         try
@@ -30,9 +35,4 @@ public sealed record QueuedPlay(Guid ItemId, string? PlaylistItemId, IReadOnlyLi
             return null;
         }
     }
-
-    /// <summary>Whether that play's entry is in this one's queue, naming the same item.</summary>
-    public bool Holds(QueuedPlay play) =>
-        !string.IsNullOrEmpty(play.PlaylistItemId) && NowPlayingQueue is { } queue
-        && queue.Any(q => q is not null && q.Id == play.ItemId && q.PlaylistItemId == play.PlaylistItemId);
 }

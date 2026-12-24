@@ -52,9 +52,9 @@ public sealed partial class PlaybackMonitor
         }
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
         {
-            // Previous, or file 1 picked in Jellyfin's queue, from another file of the book: file 1 is what the listener
+            // Previous, or file 1 picked in Jellyfin's queue, from a later file of the book: file 1 is what the listener
             // asked for (dogear-bug-native-app-previous-jumps-back). Told by the queue's own entries (DeviceTurns.Played).
-            if (turn.MovedFrom is { } from && from != item.Id && book.IndexOf(from) >= 0)
+            if (turn.MovedFrom is { } from && book.IndexOf(from) > 0)
             {
                 return;
             }
