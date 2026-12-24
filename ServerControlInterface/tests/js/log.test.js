@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { pageChecks, wait, until, loseFocus } = require('./pages');
+const { pageChecks, wait, until, nowUtc, loseFocus } = require('./pages');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/logPage.html'), 'utf8');
 // The page script, which styles its corner card's classes for the whole document, the dashboard's pages included.
@@ -30,7 +30,7 @@ function makeServer() {
     const log = [entry(0, 'Information', 'Jellyfin version: 12.4.0'), entry(100, 'Debug', 'quiet'), entry(200, 'Error', 'Error downloading image', { Detail: 'System.Net.Http.HttpRequestException: refused\n   at X()' }),
         entry(300, 'Warning', 'Slow start'), entry(400, 'Fatal', 'Database is locked')];
     return {
-        files: [{ Name: today, Size: 620000, ModifiedUtc: new Date().toISOString(), Kind: 'server' }, { Name: 'FFmpeg.Transcode-abc.log', Size: 2048, ModifiedUtc: new Date().toISOString(), Kind: 'ffmpeg' },
+        files: [{ Name: today, Size: 620000, ModifiedUtc: nowUtc(), Kind: 'server' }, { Name: 'FFmpeg.Transcode-abc.log', Size: 2048, ModifiedUtc: nowUtc(), Kind: 'ffmpeg' },
             { Name: yesterday, Size: 3 * 1048576, ModifiedUtc: new Date(Date.now() - 86400000).toISOString(), Kind: 'server' }],
         log, asked: [], fails: false, limit: 2,
         answer(url) {
@@ -221,7 +221,7 @@ run(async () => {
     for (const slow of [0, 100]) { // its answer slower than the next follow, too
         // Another file picked while following: following begins again in it, so what was in it before isn't marked as new.
         const server = makeServer();
-        server.files = ['a.log', 'b.log'].map(Name => ({ Name, Size: 5000, ModifiedUtc: new Date().toISOString(), Kind: 'server' })); // named one's own way
+        server.files = ['a.log', 'b.log'].map(Name => ({ Name, Size: 5000, ModifiedUtc: nowUtc(), Kind: 'server' })); // named one's own way
         const logs = { 'a.log': [entry(20, 'Information', 'In a')], 'b.log': [entry(1000, 'Error', 'In b'), entry(2000, 'Error', 'Also in b')] };
         const read = server.read;
         server.read = function (u) { this.log = logs[u.searchParams.get('file')] || this.log; return read.call(this, u); };
@@ -833,7 +833,7 @@ run(async () => {
         // part 1, newest first as the server lists them; a day with one file named as before.
         const server = makeServer();
         const day = today.slice(0, -4);
-        server.files = [{ Name: day + '_002.log', Size: 12 * 1024, ModifiedUtc: new Date().toISOString(), Kind: 'server' },
+        server.files = [{ Name: day + '_002.log', Size: 12 * 1024, ModifiedUtc: nowUtc(), Kind: 'server' },
             { Name: day + '_001.log', Size: 100000000, ModifiedUtc: new Date(Date.now() - 3600000).toISOString(), Kind: 'server' },
             { Name: today, Size: 100000000, ModifiedUtc: new Date(Date.now() - 7200000).toISOString(), Kind: 'server' },
             { Name: yesterday, Size: 2048, ModifiedUtc: new Date(Date.now() - 86400000).toISOString(), Kind: 'server' }];
@@ -954,7 +954,7 @@ run(async () => {
     {
         // An empty file (a new day's log before its first line): its size says so, as the summary does, not "1 KB".
         const server = makeServer();
-        server.files = [{ Name: today, Size: 0, ModifiedUtc: new Date().toISOString(), Kind: 'server' }];
+        server.files = [{ Name: today, Size: 0, ModifiedUtc: nowUtc(), Kind: 'server' }];
         server.log = [];
         const { doc, errors, close } = await open(server);
         const option = doc.querySelector('#sciFile option').textContent;
