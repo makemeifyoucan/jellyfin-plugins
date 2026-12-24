@@ -14939,7 +14939,7 @@ run(async () => {
             { slept, back, plays, paused: a.paused, at: a.currentTime });
         t.w.close();
     }
-    for (const how of ['added where the book plays', 'removed before it']) {
+    for (const [how, at] of [['added where the book plays', [0, 10 * MIN, 11 * MIN, 12 * MIN, 20 * MIN]], ['removed before it', [0, 20 * MIN]]]) {
         // "End of chapter", then an admin's edit of the book's chapters: it still ends where it did
         const edited = JSON.parse(JSON.stringify(single));
         const t = await setup('#/home', { 'Audiobooks/Books/book1': edited });
@@ -14948,9 +14948,7 @@ run(async () => {
         await openQueue(t.w);
         await setSleep(t.doc, 'chapter');
         await wait(300);
-        const at = how === 'removed before it' ? [0, 20 * MIN] : [0, 10 * MIN, 11 * MIN, 12 * MIN, 20 * MIN];
-        const chapter = edited.Chapters[0];
-        edited.Chapters = at.map((s, i) => Object.assign({}, chapter, { Index: i, Title: 'C' + i, StartTicks: s, BookStartTicks: s, DurationTicks: (at[i + 1] || 30 * MIN) - s }));
+        edited.Chapters = at.map((s, i) => Object.assign({}, single.Chapters[0], { Index: i, Title: 'C' + i, StartTicks: s, BookStartTicks: s, DurationTicks: (at[i + 1] || 30 * MIN) - s }));
         t.doc.querySelector('.abp-player [data-act="more"]').click();
         await wait(50);
         await pick(t.doc, 'chapter');

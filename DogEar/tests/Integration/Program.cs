@@ -3779,24 +3779,21 @@ foreach (var each in new[] { false, true })
 // date is marked unplayed (it isn't heard now), and file 3 of a book started there is (nothing of it is heard any more).
 foreach (var (what, played, unmarked) in new[] { ("played long ago", new[] { 0, 1, 2 }, 0), ("started at file 3", new[] { 2 }, 2) })
 {
-    var onlyFiles = Enumerable.Range(1, 3).Select(n => FileItem($"/away/{what}/{n}.mp3", 600)).ToArray();
-    var onlyRep = new Folder { Id = Guid.NewGuid(), Path = "/away/" + what, Name = what };
-    var onlyOld = new Book { Key = onlyRep.Path, Id = onlyRep.Id, LibraryId = libId, Representative = onlyRep, Files = onlyFiles, Title = what, FolderTitle = what, FolderPath = onlyRep.Path, DateAdded = DateTime.UtcNow, Keys = new FileKey?[] { null, null, null } };
+    var onlyOld = BookOf("/away/" + what, Enumerable.Range(1, 3).Select(n => $"/away/{what}/{n}.mp3"));
     foreach (var n in played)
     {
-        userData[(user.Id, onlyFiles[n].Id)] = new UserItemData { Key = $"{what} {n}", Played = true };
+        userData[(user.Id, onlyOld.Files[n].Id)] = new UserItemData { Key = $"{what} {n}", Played = true };
     }
 
     var onlyNew = Path.Combine(cvWork, what + ".m4b");
     File.WriteAllBytes(onlyNew, new byte[10]);
-    var onlyData = DataDirWith();
-    var recorder = LateCombiner(onlyData);
+    var recorder = LateCombiner(DataDirWith());
     await recorder.StartAsync(default);
     typeof(M4bCombiner).GetMethod("RecordMigration", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)! // ! : there
         .Invoke(recorder, new object[] { onlyOld, new[] { onlyNew }, Guid.NewGuid(), (Func<int, long>)onlyOld.StartOf });
     await Task.Delay(20);
-    svc.MarkUnplayed(new Book { Key = onlyRep.Path, Id = Guid.NewGuid(), LibraryId = libId, Representative = onlyRep, Files = new[] { onlyFiles[unmarked] }, Title = what, FolderTitle = what, FolderPath = onlyRep.Path, DateAdded = DateTime.UtcNow }, user);
-    var onlyItem = FileItem(onlyNew, 1800, what);
+    store.Remove(user.Id, new[] { onlyOld.Files[unmarked].Id }); // as WatchState takes Jellyfin's own Mark unplayed
+    var onlyItem = FileItem(onlyNew, 180, what);
     await recorder.ApplyPendingAsync(new[] { OneFileBook(onlyItem, "/away/" + what, what) });
     await recorder.StopAsync(default);
     Release(recorder);
@@ -4994,9 +4991,9 @@ Check("a book's files moved, others left behind a while: its edits and speed fol
     overrides.Get(spNewDir)?.Title == "Spindle, edited" && store.GetSettings(user.Id, spNewFolder.Id).Book.Speed == 1.7,
     $"{overrides.Get(spNewDir)?.Title} {store.GetSettings(user.Id, spNewFolder.Id).Book.Speed}");
 // A book with a 01.mp3 in each disc's folder, its tags changed since: its edits are tied to the first one as it is now.
-var discs = new[] { (1, 510L), (2, 620L) }.Select(d => (FileKey?)FileKey.From(d.Item2, $"/away/Discs/Disc {d.Item1}/01.mp3")).ToList();
-var discBook = new Book { Key = "/away/Discs", Id = Guid.NewGuid(), LibraryId = libId, Representative = spNewFolder, Files = spNewParts, Title = "Discs", FolderTitle = "Discs", FolderPath = "/away/Discs", DateAdded = DateTime.UtcNow, Keys = discs };
-Check("a book with a 01.mp3 on each disc, its tags changed: what is stored for it follows its first file", discBook.TiedFile(FileKey.From(500, "/away/Discs/Disc 1/01.mp3")) == discs[0]);
+var discs = new FileKey?[] { Fk(510, "01.mp3"), Fk(620, "01.mp3") };
+var discBook = new Book { Key = "/away/Discs", Id = Guid.NewGuid(), LibraryId = libId, Representative = spNewFolder, Files = spNewParts, Title = "Discs", DateAdded = DateTime.UtcNow, Keys = discs };
+Check("a book with a 01.mp3 on each disc, its tags changed: what is stored for it follows its first file", discBook.TiedFile(Fk(500, "01.mp3")) == discs[0]);
 folders.Remove(spNewFolder);
 allItems.RemoveAll(spNewParts.Contains);
 index.Invalidate();

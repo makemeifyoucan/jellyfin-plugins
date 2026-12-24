@@ -189,7 +189,9 @@ public sealed partial class PlaybackMonitor
     // played faster by such an app.
     private static bool IdleStopOfNoPlace(PlaybackStopEventArgs e) => string.IsNullOrEmpty(e.PlaySessionId)
         && e.Session is { } session && DateTime.UtcNow - session.LastPlaybackCheckIn is var unheard && unheard > IdleAfter
-        && unheard.Ticks < (e.Item.RunTimeTicks ?? long.MaxValue) - StopAtEndTicks;
+        && !NearEnd(unheard.Ticks, e.Item.RunTimeTicks ?? 0);
+
+    private static bool NearEnd(long ticks, long runtime) => runtime > 0 && ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5);
 
     // Whether Jellyfin's played mark on a file is this very Stop's, as it called the Stop a completion.
     private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion && !MarkedBefore(e, user);
@@ -237,7 +239,8 @@ public sealed partial class PlaybackMonitor
         // close to its end. Another file whose length Jellyfin measured too long (VBR) ends short of it; when the
         // book's next file starts right after, it counts as finished then (OnPlaybackStart).
         return e.PlaybackPositionTicks is null
-            || (runtime > 0 && (ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5) || (e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id))));
+            || NearEnd(ticks, runtime)
+            || (runtime > 0 && e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id));
     }
 
     // Whether a report is its stopped play's, sent before its Stop and handled after it: of the Stop's play session id

@@ -1216,8 +1216,9 @@
                     break;
                 }
             }
-            if (sleep && sleep.mode === 'chapter' && chapterNow(sleep.chapter)) {
-                marks.push(chapterEnd(chapterNow(sleep.chapter)) - TICKS / 2);
+            var ends = sleep && sleep.mode === 'chapter' && chapterNow(sleep.chapter);
+            if (ends) {
+                marks.push(chapterEnd(ends) - TICKS / 2);
             }
             var m = endMoments(d);
             marks.push(m.finish);
@@ -1314,7 +1315,7 @@
         var list = chapters(), at = place(), found = null;
         for (var i = 0; i < list.length; i++) {
             var c = list[i];
-            if (c.FileIndex < at.file || (c.FileIndex === at.file && c.StartTicks <= at.pos + 5000)) {
+            if (startsBy(c, at.file, at.pos + 5000)) {
                 found = c;
             } else {
                 break;
@@ -1323,8 +1324,22 @@
         return found || list[0] || null;
     }
 
+    function startsBy(c, file, ticks) {
+        return c.FileIndex < file || (c.FileIndex === file && c.StartTicks <= ticks);
+    }
+
     function chapterEnd(c) {
         return c.BookStartTicks + c.DurationTicks;
+    }
+
+    // A chapter held since (the sleep timer's) as the book has it now, its chapters edited meanwhile: the last one that
+    // starts before the old one's end, so that the timer still ends there.
+    function chapterNow(c) {
+        var list = c ? chapters() : [], i = list.length - 1;
+        while (i >= 0 && !startsBy(list[i], c.FileIndex, c.StartTicks) && list[i].BookStartTicks >= chapterEnd(c) - TICKS) {
+            i--;
+        }
+        return list[i];
     }
 
     // The chapter playing and how far into it.
@@ -3028,15 +3043,6 @@
     function sleepChapter() {
         var c = currentChapter(), slept = sleptAt && sleptAt.book === state.detail.Book.Id && chapterNow(sleptAt.chapter) === c;
         return chapterOver(c, TICKS + (slept ? rewindSeconds(Infinity) * TICKS : 0)) ? chapters()[c.Index + 1] : c;
-    }
-
-    // A chapter held by the timer as the book has it now, its chapters edited since: the last one that starts before the
-    // old one's end, so that the timer still ends there.
-    function chapterNow(c) {
-        return c && chapters().filter(function (x) {
-            return x.FileIndex < c.FileIndex || (x.FileIndex === c.FileIndex && x.StartTicks <= c.StartTicks)
-                || x.BookStartTicks < chapterEnd(c) - TICKS;
-        }).pop();
     }
 
     // Whether the book is past a chapter, or within `near` of its end; for one of no known length (in a file Jellyfin

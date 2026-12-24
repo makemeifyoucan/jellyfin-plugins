@@ -44,8 +44,6 @@ public sealed partial class M4bCombiner
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
         {
-            // When it was heard isn't known for a book Jellyfin marks played without a date: recorded as not known, not
-            // as now, which would make it the listener's latest activity once applied.
             var inputs = _books.FileInputs(book, user);
             var rp = ResumeCalculator.Calculate(inputs);
             for (var i = 0; i < inputs.Count; i++)
@@ -57,10 +55,7 @@ public sealed partial class M4bCombiner
                 }
             }
 
-            if (rp.IsStarted || rp.IsFinished)
-            {
-                m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = startOf(rp.FileIndex) + rp.PositionTicks, Finished = rp.IsFinished, LastActivityUtc = rp.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
-            }
+            RecordPlace(m, user.Id, rp, startOf);
 
             if (_books.IsFavoriteToRecord(user, book, ref indexOnly))
             {
@@ -98,6 +93,16 @@ public sealed partial class M4bCombiner
                 _pending.AddRange(replaced);
                 throw new InvalidOperationException("DogEar couldn't save everyone's places for the new files (see the server log), so nothing was changed.");
             }
+        }
+    }
+
+    // When it was heard isn't known for a book Jellyfin marks played without a date: recorded as not known, not as now,
+    // which would make it the listener's latest activity once applied.
+    private static void RecordPlace(PendingMigration m, Guid userId, ResumePoint place, Func<int, long> startOf)
+    {
+        if (place.IsStarted)
+        {
+            m.Positions.Add(new PendingPosition { UserId = userId, BookPositionTicks = startOf(place.FileIndex) + place.PositionTicks, Finished = place.IsFinished, LastActivityUtc = place.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
         }
     }
 
@@ -320,19 +325,26 @@ public sealed partial class M4bCombiner
         {
             var places = _store.Get(user.Id, m.OldFileIds);
             var changed = m.OldFileIds.Select(id => _store.ChangedByHandSince(user.Id, id, m.CreatedUtc)).ToList();
+            var jellyfins = m.JellyfinOnly.Where(f => f.UserId == user.Id).ToLookup(f => f.FileIndex);
             var now = ResumeCalculator.Calculate(places.Select((p, i) =>
             {
-                var recorded = p is null && !changed[i] ? m.JellyfinOnly.Find(f => f.UserId == user.Id && f.FileIndex == i) : null;
-                return new FileProgressInput { RuntimeTicks = Length(i), TrackedPositionTicks = p?.P ?? recorded?.PositionTicks, TrackedFinished = p?.F ?? recorded?.Finished ?? false, TrackedUpdatedUtc = p?.T ?? recorded?.HeardUtc };
+                var jf = changed[i] ? null : jellyfins[i].FirstOrDefault();
+                return new FileProgressInput
+                {
+                    RuntimeTicks = Length(i),
+                    TrackedPositionTicks = p?.P,
+                    TrackedFinished = p?.F == true,
+                    TrackedUpdatedUtc = p?.T,
+                    JellyfinPositionTicks = jf?.PositionTicks ?? 0,
+                    JellyfinPlayed = jf?.Finished == true,
+                    JellyfinLastPlayedUtc = jf?.HeardUtc
+                };
             }).ToList());
             lock (_pendingLock)
             {
                 m.Positions.RemoveAll(p => p.UserId == user.Id);
                 m.Played.RemoveAll(p => p.UserId == user.Id && changed.ElementAtOrDefault(p.FileIndex));
-                if (now.IsStarted)
-                {
-                    m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = now.BookPositionTicks, Finished = now.IsFinished, LastActivityUtc = now.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
-                }
+                RecordPlace(m, user.Id, now, i => m.OldStarts[i]);
 
                 if (m.EachOnItsOwn)
                 {
