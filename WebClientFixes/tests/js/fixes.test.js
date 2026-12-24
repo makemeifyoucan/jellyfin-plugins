@@ -9955,6 +9955,43 @@ async function jellyfinPlayback(fixes, opts = {}) {
             runs.every(t => !t.startedItems() && !t.plays() && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length), runs.map(t => t.detail()).join(' | '));
     });
     test('next-stop', async check => {
+        // A Stop while a song's file loads holds that load alone: an album played next that starts with the same song is
+        // the user's, and plays (its first song known only once the server has answered). For a first song, and for one
+        // picked over a film. And with a second Stop, before the album's song reaches its player, the load the first
+        // Stop held is still torn down as it arrives.
+        const album = async t => {
+            const n = t.pm.held('playbackInfo'), item = Object.assign(songItem('album1'), { IsFolder: true });
+            t.pm.play({ items: [item] }).catch(() => {});
+            Object.assign(item, { Id: 'song1', IsFolder: false }); // the server's answer: the album's first song
+            await until(() => t.pm.held('playbackInfo') > n, 30000);
+        };
+        const [first, after, twice] = await Promise.all([1, 2, 3].map(() => firstStop('f=next-stop', { slow: true })));
+        await afterSong(after, filmItem('film0'));
+        for (const t of [first, after, twice]) {
+            await t.pick(); await t.fetched();
+            await until(() => t.loading().length > 0, 30000);
+            const el = t.loading().pop();
+            await t.pm.stop();
+            await album(t);
+            if (t === twice) { await t.pm.stop(); }
+            await t.fetched();
+            t.media.metadata(el, 180); await followed();
+        }
+        const plays = (t, items) => t.startedItems() === items && t.plays() && !!t.pm.getCurrentPlayer() && !t.w.__webClientFixes.failed.length;
+        // Next while the next song's play waits for its HEAD request asks for that song again (the queue is still at the
+        // one before): a Stop then holds that second play, as it does the first.
+        const again = await nextStops('f=next-stop', 'audio');
+        await again.ends(); await again.user(); await again.fetch(); // its play under way
+        const once = again.next.plays === 1;
+        await again.nextTrack(); await again.stop(); await again.fetch(); await again.probe();
+        if (again.next.plays > 1) { await again.probe(); }
+        if (again.loading().length) { await again.load(); }
+        check('next-stop: Next while the next song\'s play is under way, then Stop: that song\'s second play held too', once && again.next.plays === 1 && again.stopped(), nextStopDetail(again));
+        check('next-stop: an album played after a Stop in its first song\'s load: it plays', plays(first, 'song1'), first.detail());
+        check('next-stop: ...that song picked over a film: the same', plays(after, 'film0,song1'), after.detail());
+        check('next-stop: ...a second Stop before the album\'s song reaches its player: nothing plays, the first load torn down', !twice.startedItems() && !twice.plays() && !twice.element(), twice.detail());
+    });
+    test('next-stop', async check => {
         // Something picked after the Stop is the user's: it plays. And a first play that fails without a word (its
         // PlaybackInfo refused) ends its move: a Stop after it holds nothing.
         const [picked, failed] = await Promise.all([firstStop('f=next-stop'), firstStop('f=next-stop')]);
