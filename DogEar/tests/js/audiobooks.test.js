@@ -10687,6 +10687,7 @@ run(async () => {
         const next = t => t.pm.nextTrack(), previous = t => t.pm.previousTrack(), stopIt = t => t.pm.stop(), pauseIt = t => t.pm.pause();
         const chapter = n => t => t.doc.querySelector(`.abp-player [data-chapter="${n}"]`).click();
         const doubleClick = t => t.bar.doubleClick();
+        const ends = t => playToEnd(t.w, t.hub.element());
         const slowAnswer = (plan, q) => wait(3500).then(() => placedPlay(plan, q));
         for (const [what, from, presses, to, { paused = false, ours = false, after, answer = atChapter(multi), never, passed, late, loading = [], then = [], gate = 'playbackInfo' } = {}] of [
             ['Next twice: two files on', 0, [next, next], 2],
@@ -10695,7 +10696,7 @@ run(async () => {
             ['a double click on Jellyfin\'s Previous: one file back', 2, [doubleClick], 1],
             ['Next, then a double click on Jellyfin\'s Previous well into the file: back at the first', 0, [next, t => { t.bar.update(100, 300); return doubleClick(t); }], 0, { gate: 'precheck' }],
             ['Next twice, the file over 30 s in coming: two files on', 0, [next, next, () => wait(33000)], 2],
-            ['Next twice just before the file ends: two files on', 0, [next, next, t => playToEnd(t.w, t.hub.element())], 2, { gate: 'precheck' }],
+            ['Next twice just before the file ends: the next file (a known limit: the second is lost)', 0, [next, next, t => playToEnd(t.w, t.hub.element())], 1, { gate: 'precheck' }],
             ['a file picked, then Next twice: the pick\'s start isn\'t the Next\'s', 0, [t => pickInQueue(t, 2), next, next], 2],
             ['Next, then Previous: back at the first', 0, [next, previous], 0],
             ['Next twice from the last file but one: the last, once', 1, [next, next], 2],
@@ -10711,6 +10712,13 @@ run(async () => {
             ['Next three times from the last file but one, another book queued: that book\'s start', 1, [next, next, next], single.Files[0].ItemId,
                 { after: [single.Files[0].ItemId, SONG], late: single.Files[0].ItemId }],
             ['Next, paused as its file loads, then played: the next Next works at once', 0, [next], 2, { late: multiFiles[1].ItemId, loading: [pauseIt], then: [t => t.pm.unpause(), next] }],
+            ['Next twice, paused as the file loads, then played, the queue going round by itself: no file skipped', 0, [next, next], 1, { late: multiFiles[1].ItemId, loading: [pauseIt],
+                then: [t => t.pm.setRepeatMode('RepeatAll'), t => t.pm.unpause(), ends, ends, ends, t => t.w.__t.media.metadata(t.hub.element(), 1800)] }],
+            ['Next, nothing coming for 20 s: a second Next asks again', 0, [next, () => wait(20000), next], 1, { passed: 2 }],
+            ['Next into the next book, nothing coming for 20 s, then Next twice: its start', 2, [next, () => wait(20000), next, next], single.Files[0].ItemId,
+                { after: [single.Files[0].ItemId, SONG], late: single.Files[0].ItemId }],
+            ['Next into the next book by mistake, then Previous: back, though it has chapters', 2, [next, previous], 2, { after: [single.Files[0].ItemId], late: single.Files[0].ItemId }],
+            ['Next twice, then into a SyncPlay group: the group isn\'t moved', 0, [next, next, t => { t.pm.syncPlayEnabled = true; }], 1],
             ['a file picked, then Next, which comes to nothing: a Previous works at once', 0, [t => pickInQueue(t, 2), next], 1, { then: [previous] }],
             ['Next to a song queued, then Previous: Jellyfin gets both', 2, [next, previous], null, { after: [SONG], gate: 'precheck', passed: 2 }]
         ]) {

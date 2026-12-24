@@ -3364,12 +3364,13 @@
     // pick, a start of DogEar's), a Pause, or a file that doesn't start. A press that leaves the book for the next one
     // queued goes no further on (min, max): its first file isn't skipped by presses meant for this book.
     var coming = null; // the press whose file is coming: { file, at, picks, planned, owed, min, max, moved, plays, clicked }
+    var passingKept = false; // the move being called is a kept one passed on
 
     // Whether a Next (step 1) or Previous (-1) is kept: only until a file starts (moved: jellyfin-web goes on from there
-    // itself), and not for ever, as none may come.
+    // itself), and for 15 s, as long as player.js takes a file to be coming (PLAY_SETTLES): after it, a press asks again.
     function keepMove(pm, player, step) {
         var m = coming;
-        if (!m || m.moved || !nothingAskedSince(m) || elapsed(m.at) >= 30000 || !forOurPlayer(pm, player)) {
+        if (!m || m.moved || !nothingAskedSince(m) || elapsed(m.at) >= 15000 || !forOurPlayer(pm, player)) {
             return false;
         }
         var click = clickOf(step);
@@ -3403,7 +3404,7 @@
             m.picks = hub.picks();
             if (entry && hub.player.canPlayItem(entry)) {
                 m.file = normId(entry.Id);
-                if (fileIndexOf(state.itemId) >= 0 && queuedAfter(entry)) {
+                if (q.list[q.at] && !queuedAfter(q.list[q.at]) && queuedAfter(entry)) {
                     m[step > 0 ? 'max' : 'min'] = 0;
                     m.owed = Math.max(m.min, Math.min(m.max, m.owed)); // those passed on with it (passKeptMove)
                 }
@@ -3413,25 +3414,29 @@
         });
     }
 
-    // At each start jellyfin-web reports: the queue's place has moved, so no more presses are kept. Those kept wait on for
-    // the press's own file when another's comes first (an older play's), or when the file didn't play: its play() failed,
-    // reported as started too (2774-2777), or gave way to a second load of it. The player's own word is asked for (plays,
-    // onStarted).
+    // At each start jellyfin-web reports: the queue's place has moved, so no more presses are kept. Those kept go on from
+    // the press's own file, once it plays: with another's start (an older play's) they wait on for it. Dropped when it
+    // didn't play: its play() failed, reported as started too (2774-2777; jellyfin-web may try the file again, and tells
+    // no start of that), or gave way to another. The player's own word is asked for (plays, onStarted).
     function passKeptMove(pm, player) {
         var m = coming;
         if (!m || player !== hub.player) {
             return;
         }
-        m.moved = true;
-        if (!m.plays || playingId() !== m.file) {
+        if (playingId() !== m.file) {
+            m.moved = true;
             return;
         }
         coming = null;
-        if (!m.owed || !nothingAskedSince(m) || player.paused()) {
+        if (!m.owed || !m.plays || !nothingAskedSince(m) || player.paused()) {
             return;
         }
         var step = m.owed > 0 ? 1 : -1;
         Promise.resolve().then(function () { // once jellyfin-web is done with the start (onPlaybackStarted, 3398)
+            if (!forOurPlayer(pm, player)) {
+                return; // in a SyncPlay group since: the move would be everyone's
+            }
+            passingKept = true; // to the queue's entry, as pressed: not a chapter of the file it goes on from
             pm[step > 0 ? 'nextTrack' : 'previousTrack'](player);
             if (coming) {
                 coming.owed = m.owed - step;
@@ -3494,11 +3499,17 @@
                         queueMoved = !atEnd;
                         tellMove(pm, args[0], to, next && normId(hub.stoppedFor()));
                     }
-                    if (!atEnd) {
+                    if (atEnd) {
+                        coming = null; // the file playing ended first: jellyfin-web's own move takes the press's place
+                    } else {
                         noteMove(pm, args[0], next ? 1 : -1, to);
                     }
                     return orig.apply(pm, args);
                 };
+                if (passingKept) {
+                    passingKept = false;
+                    return pass();
+                }
                 // jellyfin-web's own, at a file's end (onPlaybackStopped, `playbackmanager.js:3599` at 12.4), isn't the
                 // listener's Next: with a start of DogEar's on its way it went on a chapter from there, one too far. Once
                 // that start's play is sent nothing is played for it (it would replace the start's file); before, or with
