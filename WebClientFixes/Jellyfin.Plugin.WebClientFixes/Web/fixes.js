@@ -6882,7 +6882,6 @@
     var themes = false; // whether jellyfin-web has played theme songs or videos on this page load
     var themeItems = {}; // by Id, the items of its theme plays
     var themeOwed = false; // jellyfin-web may owe its theme a stop: from a theme's play until something else starts (themeStopAnswered)
-    var themePageLeft = false; // a page shown since the last pick, a stop still owed: it comes with that page
 
     // ------------------------------------------------------------------ next-stop: the gap, the move and the players
 
@@ -7035,11 +7034,14 @@
     //   v12.4 line 2768): passed on, the stop reaches that load, whose play answers all the same (seen live on 12.4 with
     //   no plugin: a song picked over a theme song, its file held, reported started with nothing playing, or stopped; a
     //   film over a theme video, the same, its saved place lost to the 0:00 it was reported at).
-    // The user's own Stop naming no player there (a remote's, the media session's) can't be told from it, and is lost
-    // as without the fix; one naming the player (the now-playing bar's) is held as any.
-    // Once a video or a channel loads, no gap or move is open (nextPlay), and the two are told apart: jellyfin-web's
-    // comes once, as the next page is shown (lines 119-133: themePageLeft). Any other is passed on, as without the fix.
-    // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open.
+    // The user's own Stop naming no player there (a remote's, another device's) can't be told from it, and is answered
+    // the same: the item picked plays, and the next Stop, once it does, stops it. Passed on, it would stop a film's load
+    // and lose its saved place as jellyfin-web's own does. When jellyfin-web's comes doesn't tell them apart: at once for
+    // a page with no item, after two requests for an item's page, even once something is picked there, and not at all
+    // for a page with the same theme (themeMediaPlayer.js v12.4 lines 80-133). One naming the player (the now-playing
+    // bar's) is held as any.
+    // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open (none
+    // once a video or a channel loads: nextPlay).
     function themeStopAnswered(h, current) {
         var loads = streamItem(current && current.streamInfo);
         return (!!loads && themeItems[loads] !== true) || (!!h && !!current && !listening(current, 'stopped'));
@@ -7431,7 +7433,6 @@
     function hookPicks(pm) {
         var picked = function (options) {
             gap = null; // something new: a Stop from here on is for it
-            themePageLeft = false;
             var held = heldGap;
             if (held) {
                 held.picked = true;
@@ -7489,16 +7490,10 @@
                 var run = function () {
                     return stop.apply(self, args);
                 };
-                var themesOwn = themeOwed && !player && (!h ? themePageLeft : g ? themeItems[g.item] !== true : h.notTheme === true);
+                var themesOwn = themeOwed && !player && (!h || (g ? themeItems[g.item] !== true : h.notTheme === true));
                 var current = (h || themesOwn) && currentPlayer(pm);
-                if (themesOwn) { // not the user's: jellyfin-web's own, of its theme
-                    if (!themeStopAnswered(h, current)) {
-                        return run();
-                    }
-                    if (!h) {
-                        themeOwed = false; // it has made it
-                    }
-                    return Promise.resolve();
+                if (themesOwn) {
+                    return themeStopAnswered(h, current) ? Promise.resolve() : run(); // not the user's: jellyfin-web's own, of its theme
                 }
                 if (!h || !usersStop(player, current, h)) {
                     return run();
@@ -7513,9 +7508,6 @@
             };
         });
         hookPicks(pm);
-        window.addEventListener('viewshow', function () { // before themeMediaPlayer's own, on the document
-            themePageLeft = themeOwed;
-        }, true);
         // Jellyfin's own nextTrack at an item's end (and setCurrentPlaylistItem, wrapping round the queue) comes in the
         // gap that end opened: part of it.
         ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
