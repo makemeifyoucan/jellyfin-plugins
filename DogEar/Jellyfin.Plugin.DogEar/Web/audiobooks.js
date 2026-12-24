@@ -46,7 +46,7 @@
         hub.item = hub.element = hub.position = function () { return null; };
         hub.fileLength = function () { return 0; };
         hub.rate = function () { return 1; };
-        hub.seek = hub.setRate = hub.setGain = hub.watch = hub.picked = function () {};
+        hub.seek = hub.setRate = hub.setGain = hub.watch = hub.picked = hub.giveUp = function () {};
         hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
         hub.contextState = function () { return 'none'; };
         hub.lastStop = hub.picks = hub.starts = function () { return 0; };
@@ -1025,39 +1025,11 @@
         }
     }
 
-    // A start the listener was told didn't come (startTimedOut), with nothing playing here then. jellyfin-web gives its
-    // question of how to stream the file no time limit (getPlaybackInfo, playbackmanager.js 12.4 line 2656), so on a slow
-    // link the book could still come, minutes later, by itself, the phone put away. It is stopped however late, and so is
-    // the start sent again: each lands on its own. Not with something playing: jellyfin-web stops that for the book as it
-    // lands, and a Stop then would leave silence.
-    function giveUp(p) {
-        var pm = localPlayer();
-        p.gaveUp = !!pm && !pm.isPlaying();
-    }
-
-    // player, item: what jellyfin-web says it started. With both starts landing at once, the first one's Stop empties the
-    // player under the second, whose start is told all the same: a Stop then finds nothing to stop and says nothing, and
-    // the book would stay on Jellyfin's bar. So its end is told here, as player.js tells it (stopBetween) for a Stop within
-    // 15 s of the move.
-    function stopGivenUp(player, item) {
-        var p = state.planned;
-        if (!p.gaveUp || !item || normId(item.Id) !== p.file || playedOther(p)) {
-            return;
-        }
-        diag('start after it was given up: stopped');
-        var emptied = player === hub.player && !hub.item();
-        askStop(); // jellyfin-web goes on to the book's next file after a 'stopped' with no Stop asked (12.4 line 4070)
-        if (emptied) {
-            (jellyfin('events') || window.Events).trigger(player, 'stopped', [{ src: null }]);
-        }
-    }
-
     // What was asked of playbackManager since the start's own play was about to be (planned.sent): how many naming the
     // start's file (ofFile), how many the listener surely asked for since (since), and whether the first naming the file is
-    // among those (own: 1 or 0); and how many were plays or moves in the queue, not Stops (plays). The first naming the
-    // file is the start's own play: as it is asked, or later in a SyncPlay group (its request runs jellyfin-web's play
-    // once the group's queue comes back: syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js line
-    // 233, at 12.4).
+    // among those (own: 1 or 0). The first naming it is the start's own play: as it is asked, or later in a SyncPlay group
+    // (its request runs jellyfin-web's play once the group's queue comes back: syncPlay/ui/players/NoActivePlayer.js lines
+    // 46 and 64, core/QueueCore.js line 233, at 12.4).
     function picksOver(p) {
         var picks = hub.picksSince(p.sent || 0); // none counted before the page's first start
         var ofFile = function (pick) {
@@ -1066,19 +1038,13 @@
         // Those the listener surely asked for since: not a play or move that came in a SyncPlay group (see picked in
         // player.js: it may be an earlier start's), a Stop always.
         var since = picks.filter(function (pick) { return !pick.ids || !pick.group; });
-        return { ofFile: picks.filter(ofFile).length, since: since.length, own: since.some(ofFile) ? 1 : 0,
-            plays: picks.filter(function (pick) { return !!pick.ids; }).length };
+        return { ofFile: picks.filter(ofFile).length, since: since.length, own: since.some(ofFile) ? 1 : 0 };
     }
 
     // Whether another play naming the start's file was asked since its own. A play of something else doesn't count: the
     // dropped start may still land after it.
     function playedSince(p) {
         return picksOver(p).ofFile > 1;
-    }
-
-    // Whether any other play or move in Jellyfin's queue was asked since the start's own play: what lands may be that one's.
-    function playedOther(p) {
-        return picksOver(p).plays > 1;
     }
 
     // Whether the listener asked for anything since the start (a Stop, a play, a pick in Jellyfin's queue, or, once the
@@ -1170,10 +1136,9 @@
     // as it goes on, naming its queue entry, which has no Id: read as nothing next here, a stop already handled.)
     function hookPlaybackEvents(pm) {
         onEvents(pm, ['playbackstart', 'playbackcancelled', 'playbackerror'], tickSoon);
-        onEvents(pm, ['playbackstart'], function (e, player) {
+        onEvents(pm, ['playbackstart'], function () {
             upNextQueue = null; // a play can replace Jellyfin's queue without a word to the player (see upNextFree)
             stopDropped();
-            stopGivenUp(player, pm.currentItem(player));
         });
         // Jellyfin's choice of device (its cast menu, autocast.js 12.4 at sign-in, the device controlled from here
         // gone): the device controlled from here follows at once, hidden page or not.
@@ -2513,7 +2478,7 @@
             return;
         }
         state.planned.watch = null;
-        giveUp(state.planned);
+        hub.giveUp(w.file); // it doesn't start by itself later
         tickSoon(); // settleNext
         toast('Playback didn\'t start on this device. Please try again.');
         sendDiagnostics('book did not start');
@@ -2538,6 +2503,9 @@
             sendDiagnostics('book started, sound path asleep');
         } else if (info.outcome === 'started' && !w.started) {
             w.started = true;
+            if (w.retry.tried) {
+                hub.giveUp(w.file); // the other of the two plays, landing later, would start the book over where this one did
+            }
             if (ms > SLOW_MS + 1000) {
                 sendDiagnostics('slow start: ' + Math.round(ms / 100) / 10 + ' s');
             }

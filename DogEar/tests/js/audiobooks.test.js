@@ -10835,8 +10835,8 @@ run(async () => {
             await wait(5000);
             check(again ? '...: the same file played from Jellyfin\'s pages since: it plays'
                 : 'a start said not to have come, the server\'s answer to it coming afterwards: the book doesn\'t play by itself',
-                asked === 2 && told && (again ? playingItem(t) === B1 : playingItem(t) === null && t.pm.getCurrentPlayer() === null),
-                { asked, told, item: playingItem(t), player: (t.pm.getCurrentPlayer() || {}).id });
+                asked === 2 && told && (again ? playingItem(t) === B1 : playingItem(t) === null && t.pm.getCurrentPlayer() === null && startsOf(t.pm, B1) === 0),
+                { asked, told, item: playingItem(t), player: (t.pm.getCurrentPlayer() || {}).id, starts: startsOf(t.pm, B1) });
             t.w.close();
         }
     }
@@ -10853,6 +10853,71 @@ run(async () => {
         await wait(5000);
         check('a start said not to have come while a song plays on, answered afterwards: the book plays', told && song === SONG && playingItem(t) === A1,
             { told, song, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // ... nor once something else was played since: a song, stopped again, or another book, which plays on as the two
+        // answers come (review round 1: any other play let the start given up on play, over that book).
+        for (const what of ['song', 'book']) {
+            const t = await setup('#/home', { __own: true });
+            t.pm.hold('playbackInfo');
+            await wait(900);
+            await playFromLibrary(t.doc, 'book2');
+            const told = await toldNotStarted(t);
+            t.pm.unhold('playbackInfo'); // what is asked from now on is answered
+            if (what === 'song') {
+                await t.pm.play({ items: [t.itemFor(SONG)] });
+                await wait(2000);
+                await t.pm.stop();
+            } else {
+                await playFromLibrary(t.doc, 'book1');
+            }
+            await wait(2000);
+            const late = t.pm.held('playbackInfo'), before = playingItem(t);
+            answer(t, 'playbackInfo');
+            await wait(5000);
+            check(`a start said not to have come, then ${what === 'song' ? 'a song played and stopped' : 'another book played'}, then its answers: ${what === 'song' ? 'nothing plays' : 'that book plays on'}`,
+                told && late === 2 && playingItem(t) === before && before === (what === 'song' ? null : A1) && (!before || !t.hub.element().paused)
+                && startsOf(t.pm, B1) === 0, { told, late, before, item: playingItem(t) });
+            t.w.close();
+        }
+    }
+    {
+        // ... nor when a song played on as that was said, and was stopped before the answer (review round 1)
+        const t = await setup('#/home', { __own: true });
+        await t.pm.play({ items: [t.itemFor(SONG)] });
+        await wait(1000);
+        t.pm.hold('items');
+        await playFromLibrary(t.doc, 'book1');
+        const told = await toldNotStarted(t);
+        await t.pm.stop();
+        await wait(2000);
+        const late = t.pm.held('items');
+        answer(t, 'items');
+        await wait(5000);
+        check('a start said not to have come while a song plays, the song stopped, then its answers: nothing plays',
+            told && late > 0 && playingItem(t) === null && startsOf(t.pm, A1) === 0, { told, late, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // A start sent again whose first play then comes: the second one's answer, later, doesn't start the book over
+        // where the first one did (seen live, main 96f6f157: 10 s heard twice).
+        const t = await setup('#/home', { __own: true });
+        t.pm.hold('playbackInfo');
+        await wait(900);
+        await playFromLibrary(t.doc, 'book2');
+        await waitFor(() => t.pm.held('playbackInfo') === 2, 30000);
+        const asked = t.pm.held('playbackInfo');
+        t.pm.release('playbackInfo');
+        await wait(1000);
+        t.hub.element().currentTime = 10; // 10 s on
+        await wait(300);
+        const at = t.hub.position() / TICKS;
+        answer(t, 'playbackInfo');
+        await wait(2000);
+        check('a start sent again, both plays answered, 10 s apart: the book plays on, started once',
+            asked === 2 && at === 10 && t.hub.position() / TICKS === 10 && !t.hub.element().paused && startsOf(t.pm, B1) === 1,
+            { asked, at, then: t.hub.position() / TICKS, starts: startsOf(t.pm, B1) });
         t.w.close();
     }
     {
