@@ -109,10 +109,9 @@ tools_passed_file() {
         grep -zv '/$' > "$files" || return 0
     # What isn't there (a file deleted but not committed, a program) is an error or no line, and part of the hash.
     hash=$({
-        node --version
         dotnet --version
         # The program each name runs, with its size and date.
-        command -v git flock python3 perl ffmpeg ffprobe | xargs -d '\n' stat -L -c '%n %s %Y'
+        command -v node git flock python3 perl ffmpeg ffprobe | xargs -d '\n' stat -L -c '%n %s %Y'
         ls "${NUGET_PACKAGES:-$HOME/.nuget/packages}/jellyfin.controller"
         sha256sum node_modules/.package-lock.json \
             "${JELLYFIN_ANDROID:-../jellyfin/jellyfin-android}/app/src/main/assets/native/nativeshell.js"
