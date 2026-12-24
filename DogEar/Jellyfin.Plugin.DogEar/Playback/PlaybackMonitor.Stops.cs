@@ -169,10 +169,12 @@ public sealed partial class PlaybackMonitor
         return book is not null && _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), last.At, session.Id, byHand);
     }
 
-    // Whether Jellyfin's played mark on a file is this very Stop's: it called the Stop a completion, and the file wasn't
-    // marked as its play started.
+    // Whether Jellyfin's played mark on a file is this very Stop's, as it called the Stop a completion. Not when the file
+    // was marked as its play started and has no record here: the mark is all there is of an earlier listen then. With a
+    // record, which says whether the file is finished, the mark goes: it may have been taken off since the start.
     private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion
-        && !(e.Session is { } session && _lastPlaces.TryGetValue((user.Id, session.Id), out var last) && last.Item == e.Item.Id && last.Played);
+        && !(e.Session is { } session && _lastPlaces.TryGetValue((user.Id, session.Id), out var last) && last.Item == e.Item.Id && last.Played
+            && _store.Get(user.Id, e.Item.Id) is null);
 
     // Whether a Stop is of the play before a "Play from beginning" in this session, handled after it (_startedOver).
     private bool StopOfPlayBefore(PlaybackStopEventArgs e, User user, ref Book? book)

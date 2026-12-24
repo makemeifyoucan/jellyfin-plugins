@@ -4429,6 +4429,21 @@ foreach (var (minutes, had) in new (double?, bool)[] { (6, true), (null, false),
         PlaceNow() == "2 9" && jellyfins.Played == had, $"{PlaceNow()} {jellyfins.Played}");
 }
 
+// An earlier listen's mark, taken off during the play as the place was set by hand on another device, doesn't come back.
+svc.ResetProgress(relisten, user);
+JellyfinSaves(againFiles[1], 0);
+userData[(user.Id, againFiles[1].Id)].Played = true;
+Started(againFiles[1], minutes: 0, playId: "tab");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(27);
+PausedReport(1, 27);
+svc.SetPosition(relisten, user, TimeSpan.FromMinutes(30 + 12).Ticks);
+JellyfinSaves(againFiles[1], 0);
+userData[(user.Id, againFiles[1].Id)].Played = true;
+Raise("PlaybackStopped", Stop(againFiles[1], 27, completed: true), arrived: false);
+Check("dead app: a played mark taken off by a place set since doesn't come back with the idle Stop",
+    PlaceNow() == "1 12" && !userData[(user.Id, againFiles[1].Id)].Played, $"{PlaceNow()} {userData[(user.Id, againFiles[1].Id)].Played}");
+
 // Records lost as a data file that couldn't be read for a while is read again (Storage/BatchedSave) weren't cleared by anyone.
 await Paused(1, 6);
 Inside<Dictionary<Guid, UserProgress>>(store, "_users")[user.Id].Items.Clear();
