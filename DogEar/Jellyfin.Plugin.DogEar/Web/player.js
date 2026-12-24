@@ -158,7 +158,7 @@
         var startMs = 0;          // where in the file a transcode starts (0 for direct play: the file itself)
         var absolute = null;      // whether a transcode's clock starts at the file's (true) or at 0; null: not known yet
         var pendingStartS = null; // direct play: the start position, until the element has gone there
-        var startSeek = false;    // the element is seeking to that start (its 'seeking' is queued): no seek of the listener's
+        var startSeek = false;    // its seek there (goToStart's, or the browser's for #t=) is to come: not the listener's
         var seekTo = null;        // {ms, from, at, element, n, late, held}: a seek on its way (see "where a seek lands")
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
@@ -323,7 +323,6 @@
             var s = Math.min(pendingStartS, el.duration);
             pendingStartS = null;
             if (Math.abs((el.currentTime || 0) - s) >= 0.5) {
-                startSeek = true;
                 el.currentTime = s;
             }
         }
@@ -709,7 +708,7 @@
             startMs = transcode ? startTicks / TICKS_PER_MS : 0;
             absolute = null;
             pendingStartS = !transcode && startTicks > 0 ? startTicks / TICKS : null;
-            startSeek = false;
+            startSeek = pendingStartS >= 0.5;
             finalAt = null;
             rewinds = streamChange(streamInfo) && startPaused && rewinds; // kept paused: its break goes on
             errorsLive = false;
@@ -1704,11 +1703,7 @@
                 (move || {}).asked = true; // a play that asked for no file here: another player's, its own cancel
                 cancelledAfterLetGo(pm);
             },
-            playbackstart: function (pm, player) {
-                var at = player === self ? fileOf(opts && opts.item).at : Infinity; // files asked for before are over
-                eachFile(function (f) { f.coming = f.coming && f.at > at; });
-                giveWay(pm, player);
-            }
+            playbackstart: giveWay // no file asked for before is over with it: nothing cancels those, and they come yet
         };
 
         // ---- a stop between two items
@@ -1749,13 +1744,15 @@
             return move;
         }
 
-        // The files asked for here, by their item's id: { at, coming, stopped, by }. A start asks for this player's profile
+        // The files asked for here, by their item's id: { coming, stopped, by }. A start asks for this player's profile
         // (12.4 line 2683) as the item before is stopped: its file is coming until its play() arrives, however slow the
         // server, or its start ends without: for a play as it settles (by: its move), for another start (Next, the page's
-        // first) at a 'playbackcancelled', for either as one asked for later starts. A Stop, before or since, has the file
-        // not played, however often it was asked for, until a start asks again. Limits: before the profile is asked, a
-        // Stop or a Pause is lost for the page's first start, or over 15 s on; and over 15 s on, a Pause is lost for a
-        // book asked for twice once the first play() has come, and for Next's file once another start fails.
+        // first) at a 'playbackcancelled'. A Stop, before or since, has the file not played, however often it was asked
+        // for, until a start asks again. Limits: before the profile is asked, a Stop or a Pause is lost for the page's
+        // first start, or over 15 s on; over 15 s on, a Pause is lost for a book asked for twice once the first play() has
+        // come, and for Next's file once another start fails; and a start that dies untold (two books picked within a
+        // song's fade, the page's first failing as a song starts) counts until a Stop: a Pause with nothing playing is
+        // then kept for the next book, which comes paused.
         var filesAsked = {};
 
         // The note of an item's file; for an item not asked for, one that isn't kept.
@@ -1766,7 +1763,7 @@
         function noteComing(item) {
             var m = moveUnderWay(), stopped = endedFor(item) || (m && m.stopped);
             pauseNext = kept(); // a Pause taken in the move is the coming file's
-            filesAsked[bareId(item.Id)] = { at: Date.now(), coming: true, stopped: stopped, by: m };
+            filesAsked[bareId(item.Id)] = { coming: true, stopped: stopped, by: m };
             (m || {}).asked = true;
         }
 

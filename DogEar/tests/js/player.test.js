@@ -1988,11 +1988,13 @@ run(async () => {
         check('rewind (paused as the first stream\'s retry loads): none, nothing heard yet', retried && el.paused === false && t.rec.rewindAsked.length === 0, { retried, asked: t.rec.rewindAsked });
         done(t, 'rewind paused in a retry');
     }
-    {
+    for (const honors of [false, true]) {
         // Paused, its stream fails and jellyfin-web sets another, a direct one this time: the element's own seek to the
-        // start is no seek of the listener's, so the break since the pause still counts.
+        // start (this player's, or the browser's for the URL's #t=) is no seek of the listener's, so the break since the
+        // pause still counts.
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A }, pm: { answer: () => (A.SupportsTranscoding === false ? 'DirectPlay' : 'Transcode') } });
+        t.media.honorFragment = honors;
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
         await turns();
         const el = t.el();
@@ -2007,7 +2009,7 @@ run(async () => {
         t.clock(60000);
         t.pm.unpause();
         await turns();
-        check('rewind (a new direct stream while paused): the break counts from the pause', t.pm.streamInfos.length === 2 && change.playMethod === 'DirectPlay'
+        check('rewind (a new direct stream while paused' + (honors ? ', a browser that takes #t=' : '') + '): the break counts from the pause', t.pm.streamInfos.length === 2 && change.playMethod === 'DirectPlay'
             && near(at, 10 * MIN + 0.5 * S) && JSON.stringify(t.rec.rewindAsked) === '[120000]' && near(t.hub.position(), at - 10 * S),
         { asked: t.rec.rewindAsked, method: change.playMethod, at: at / S, now: t.hub.position() / S });
         done(t, 'rewind direct stream while paused');
@@ -6976,8 +6978,8 @@ run(async () => {
         done(t, 'a group\'s book stopped, then its next');
     }
     {
-        // The page's first book on its way, a song picked, then the book's start fails: once the song has played, a Pause
-        // isn't the book's.
+        // The page's first book on its way, a song picked, then the book's start fails: nothing tells that apart from
+        // the song's own failure, so once the song has played a Pause is still taken for the book's, until a Stop (a limit).
         const B = book('b2', 20), fails = [];
         const t = await setup({ items: { b2: B }, profile: item => (item === B ? new Promise((yes, no) => fails.push(no)) : browserProfile()), own: true });
         t.pm.play({ items: [B] }).catch(() => {});
@@ -6997,12 +6999,16 @@ run(async () => {
         await turns();
         t.clock(20000);
         t.pm.pause();
-        check('the page\'s first book fails as a song starts, the song ends, then a Pause: nothing is paused', plays && t.player.paused() === false, { plays, paused: t.player.paused() });
+        const paused = t.player.paused();
+        await t.pm.stop();
+        t.pm.pause();
+        check('the page\'s first book fails as a song starts, the song ends, then a Pause (a limit): kept for the next book, but not after a Stop', plays && paused === true && t.player.paused() === false,
+            { plays, paused, afterStop: t.player.paused() });
         done(t, 'a first book fails as a song starts');
     }
     {
         // Two books picked within a song's fade: the first play hangs for good in Jellyfin's player (its second stop ends
-        // the fade under way). Once the second book has played, a Pause isn't the first one's.
+        // the fade under way). Once the second book has played, a Pause is still taken for the first one's, until a Stop (a limit: no event tells).
         const B = book('b2', 20), C = book('c3', 30);
         const t = await setup({ items: { w0: book('w0', 30), b2: B, c3: C }, own: true });
         await watched(t);
@@ -7019,8 +7025,11 @@ run(async () => {
         await turns();
         t.clock(60000);
         t.pm.pause();
-        check('two books picked within a song\'s fade, the second played to its end, then a Pause: nothing is paused', plays && t.hub.item() === null && t.player.paused() === false,
-            { plays, item: t.hub.item() && t.hub.item().Id, paused: t.player.paused() });
+        const paused = t.player.paused(), held = t.hub.item();
+        await t.pm.stop();
+        t.pm.pause();
+        check('two books picked within a song\'s fade, the second played to its end, then a Pause (a limit): kept for the next book, but not after a Stop',
+            plays && held === null && paused === true && t.player.paused() === false, { plays, item: held && held.Id, paused, afterStop: t.player.paused() });
         done(t, 'two books within a fade');
     }
     {
@@ -7060,6 +7069,49 @@ run(async () => {
         t.pm.pause();
         check('Next to a slow file, Next again, its start fails, then a Pause: nothing is paused', t.hub.item() === null && t.player.paused() === false, { paused: t.player.paused() });
         done(t, 'Next twice, the file fails');
+    }
+    for (const press of ['Pause', 'Stop']) {
+        // A book picked as another one's file loads, its own on its way for over 15 s: jellyfin-web reports the first
+        // one's start all the same, its play() aborted, which leaves the second one's way here be.
+        const A = book('a1', 30), C = book('c3', 30), g = gatedNext('c3');
+        const t = await setup({ items: { w0: book('w0', 30), a1: A, c3: C }, profile: g.profile, durationOf: heldFile('a1') });
+        await t.pm.play({ items: [book('w0', 30)] });
+        await turns();
+        t.pm.play({ items: [A] }).catch(() => {});
+        await turns();
+        t.pm.play({ items: [C] }).catch(() => {});
+        await turns();
+        t.clock(20000);
+        t.pm[press.toLowerCase()]();
+        g.release();
+        await turns();
+        check('a book picked as another loads, a ' + press + ' 20 s into its way here: it ' + (press === 'Pause' ? 'comes paused' : 'isn\'t played, and the player is let go'),
+            press === 'Pause' ? t.hub.item() === C && t.el().paused === true : t.hub.item() === null && notPlayed(t) === 1 && !t.pm.getCurrentPlayer(), { player: !!t.pm.getCurrentPlayer(), item: t.hub.item() && t.hub.item().Id, paused: t.el().paused });
+        done(t, 'a book picked as another loads, ' + press);
+    }
+    for (const second of ['a song', 'a quick book']) {
+        // A slow book, something else picked meanwhile that plays and ends first: the book still comes, so a Pause is its.
+        const B = book('b2', 20), C = book('c3', 30), g = gatedNext('b2');
+        const t = await setup({ items: { b2: B, c3: C }, profile: g.profile, own: true });
+        t.pm.play({ items: [B] }).catch(() => {});
+        await turns();
+        t.clock(1000);
+        await t.pm.play({ items: [second === 'a song' ? song('s1') : C] });
+        await turns();
+        const plays = second === 'a song' ? playsSong(t, 's1') : t.hub.item() === C;
+        if (second === 'a song') {
+            t.own.end();
+        } else {
+            t.media.finish(t.el());
+        }
+        await turns();
+        t.clock(20000);
+        t.pm.pause();
+        g.release();
+        await turns();
+        check('a slow book, ' + second + ' played to its end meanwhile, then a Pause: the book comes paused', plays && t.hub.item() === B && t.el().paused === true,
+            { plays, item: t.hub.item() && t.hub.item().Id, paused: t.el().paused });
+        done(t, 'a slow book, ' + second + ' meanwhile');
     }
     for (const from of ['a song', 'a book']) {
         // A book stopped while its file loads, Play pressed again (the same object) 3 s later: it plays.
