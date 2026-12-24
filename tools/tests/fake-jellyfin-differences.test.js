@@ -9,11 +9,11 @@
 //
 // Map of the sections, in order:
 //   shared helpers (turns, thrown, book and song items, the stand-in for DogEar's player, setup, beside)
-//   The current player (Plugin TODOs all-fake-jellyfin-current-player):
+//   The current player (Plugin TODOs all-bug-fake-jellyfin-current-player):
 //     currentItem answers for the player given; onPlaybackChanging reads the current player's item first; a stop with
 //     nothing next removes only the current player; Jellyfin's player pauses; pause, unpause and playPause reach the
 //     player given; a refused play destroys the current player
-//   The media element and the server (all-fake-jellyfin-differences):
+//   The media element and the server (all-bug-fake-jellyfin-differences):
 //     an empty src loads nothing; a play that always fails ends in 'playbackerror'; an audio HLS transcode's address
 //   The media element (all-bug-fake-failed-play-reads-playing): a play whose source fails
 //   Found in review, most of them about Jellyfin's own audio player beside it:
@@ -21,12 +21,12 @@
 //     current; onPlaybackChanging reads the state first; currentMediaSource and playMethod; isPlaying; before its first
 //     play; destroyed when playback leaves it; a stop after destroy is reported;
 //     destroyed by a stop with nothing next
-//   Skips and speeds (all-fake-jellyfin-speed-skips): fastForward, rewind, seekRelative and setPlaybackRate reach the
-//   player named
-//   The play path (all-fake-jellyfin-book-path): a Book plays by its address; a picked version: the player is given a
-//   copy of the item
-//   The items' wait (all-fake-jellyfin-items-gate-given-items): only where 12.4 asks the server before the start
-//   Another device made current (all-fake-jellyfin-remote-autoplay): what plays here goes on there
+//   Skips and speeds (all-bug-fake-jellyfin-speed-skips): fastForward, rewind, seekRelative and setPlaybackRate reach
+//   the player named
+//   The play path (all-bug-fake-jellyfin-book-path): a Book plays by its address; a picked version: the player is given
+//   a copy of the item; a play's aspectRatio, carried to the player
+//   The items' wait (all-bug-fake-jellyfin-items-gate-given-items): only where 12.4 asks the server before the start
+//   Another device made current (all-bug-fake-jellyfin-remote-autoplay): what plays here goes on there
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -703,11 +703,12 @@ async function stopWithNothingNextDestroys() {
 
 // ---- skips and speeds reach the player named
 
-// Plugin TODOs all-fake-jellyfin-speed-skips. fastForward and rewind (playbackmanager.js 3974-3995): the player given,
-// or the current one; its own fastForward or rewind with the skip's length when it has one (userSettings.js 400-419:
-// 30 s forward, 10 s back by default), else seekRelative(offset, player); given options.skips. seekRelative (1675-1683) reads the position of
-// the player given, or the current one, and seeks it. setPlaybackRate and getPlaybackRate (4120-4135): the player
-// given, or the current one when the argument is left out. Without a list and with one.
+// Plugin TODOs all-bug-fake-jellyfin-speed-skips. fastForward and rewind (playbackmanager.js 3974-3995): the player
+// given, or the current one; its own fastForward or rewind with the skip's length when it has one (userSettings.js
+// 400-419: 30 s forward, 10 s back by default), else seekRelative(offset, player); given options.skips. seekRelative
+// (1675-1683) reads the position of the player given, or the current one, and seeks it. setPlaybackRate and
+// getPlaybackRate (4120-4135): the player given, or the current one when the argument is left out. Without a list and
+// with one.
 async function skipsAndSpeeds() {
     const name = 'skips and speeds: ';
     const seeker = p => Object.assign(p, {
@@ -764,7 +765,7 @@ async function skipsAndSpeeds() {
 
 // ---- a Book plays by its address
 
-// Plugin TODOs all-fake-jellyfin-book-path, with a list of players. playAfterBitrateDetect (playbackmanager.js
+// Plugin TODOs all-bug-fake-jellyfin-book-path, with a list of players. playAfterBitrateDetect (playbackmanager.js
 // 2660-2675): an item of MediaType 'Book' reached through playInternal (a queue's next entry) goes to its player's
 // play() with createStreamInfoFromUrlItem's stream (161-170: its Url or Path, DirectPlay, the item itself), once the
 // active player has stopped, with no device profile and no PlaybackInfo; a rejection is answered by stop(player) and the
@@ -894,6 +895,31 @@ async function aPickedVersionIsACopy() {
     check(name + 'no version picked: the item itself', plays[2].item === b2 && plays[2].mediaSource.Id === 'b2' && !plays[2].mediaSource.hasAlternateVersions);
 }
 
+// ---- a play's aspectRatio, carried to the player
+
+// The one option jellyfin-web hands through to the player as given (truncatePlayOptions 663, 2761): a play's own streams
+// have it, its item's again when the queue comes back to it, and a change of stream's doesn't (1764 sets fullscreen alone).
+async function aspectRatioReachesThePlayer() {
+    const name = "a play's aspectRatio: ";
+    const t = setup();
+    const given = () => t.pm.streamInfos.map(i => i.item.Id + ' ' + i.aspectRatio).join();
+    let next = null;
+    t.Events.on(t.pm, 'playbackstop', (e, info) => { next = info.nextItem; });
+    await t.pm.play({ items: [book('b1'), book('b2')], aspectRatio: 'mine-1' });
+    await turns();
+    check(name + 'the stream of the item it starts with has it', given() === 'b1 mine-1', given());
+    t.pm.nextTrack();
+    await turns();
+    t.pm.previousTrack();
+    await turns();
+    check(name + 'the next item has none; back to the first, it has it again', given() === 'b1 mine-1,b2 undefined,b1 mine-1', given());
+    check(name + 'a stop that names the item names its playOptions', next && next.Id === 'b1' && next.playOptions.aspectRatio === 'mine-1', next);
+    t.player.seekable = () => false;
+    t.pm.seek(600000000);
+    await turns();
+    check(name + 'a change of stream has none', given() === 'b1 mine-1,b2 undefined,b1 mine-1,b1 undefined', given());
+}
+
 // ---- the items' wait: only where 12.4 asks the server before the start
 
 // play() (playbackmanager.js 2115-2160) fetches only a play's ids. Of items given, it asks for more only for some:
@@ -1007,7 +1033,8 @@ const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stop
     failingPlayGivesUp, hlsTranscodeUrl, aPlayWhoseSourceFails, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
     leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, stopWithNothingNextDestroys,
-    skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, theItemsWait, playbackMovesToTheRemotePlayer];
+    skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, aspectRatioReachesThePlayer,
+    theItemsWait, playbackMovesToTheRemotePlayer];
 
 run(async () => {
     for (const section of SECTIONS) {

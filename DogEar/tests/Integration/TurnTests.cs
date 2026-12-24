@@ -1,4 +1,4 @@
-// ---------------- The numbering of start and stop requests (dogear-autoresume-wait-rewrite)
+// ---------------- The numbering of start and stop requests (dogear-bug-autoresume-wait-rewrite)
 // DeviceTurnsFilter's route match, its numbering of requests through a fake IAuthorizationContext, StartTurnConsumer, and
 // DeviceTurns' own rules. Run through Arrivals.UnitTests; standing aside is checked in TwoCopies.cs alone.
 using System.Reflection;

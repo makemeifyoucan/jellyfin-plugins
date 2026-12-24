@@ -1127,7 +1127,8 @@ static class Services
         check("restart: Jellyfin stopping another way just after a restart now was taken: the restart doesn't follow, the shutdown stays one",
             took && laterRestarts() == 0, $"took: {took}, {laterRestarts()} restarts");
 
-        // ...and its history names nobody: the stop was Jellyfin's, not the one asked for here (sci-restart-skip-asked).
+        // ...and its history names nobody: the stop was Jellyfin's, not the one asked for here
+        // (sci-bug-restart-skip-asked).
         var skipped = taken.History.TakeStopping();
         check("restart: ...and the stop is written as Jellyfin's own, with no asker",
             skipped is { Kind: "shutdown", By: null, How: null }, $"{skipped?.Kind} by {skipped?.By} ({skipped?.How})");

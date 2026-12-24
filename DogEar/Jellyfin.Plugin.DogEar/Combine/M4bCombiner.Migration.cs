@@ -376,7 +376,7 @@ public sealed partial class M4bCombiner
         lock (_pendingLock)
         {
             busy = Busy(Status(book.Id));
-            pending = _pending.Any(m => m.OldFileIds.SequenceEqual(book.Files.Select(f => f.Id)));
+            pending = _pending.Any(m => m.OldFileIds.ToHashSet().SetEquals(book.Files.Select(f => f.Id)));
         }
 
         return busy || (pending && book.Files.Any(f => !File.Exists(f.Path))) // the disk, which can be slow, asked outside the lock
@@ -427,7 +427,7 @@ public sealed partial class M4bCombiner
     public static void FollowFiles(BookOverride o, PendingMigration m, Book book)
     {
         o.TieTo(book.KeyAt(0), replace: true);
-        if (o.Chapters is not { } c || !c.Fits(m.OldKeys))
+        if (o.Chapters?.For(m.OldKeys) is not { } c)
         {
             return; // no edit, or not one of the old files (set on the new ones already, or out of date)
         }
@@ -440,13 +440,7 @@ public sealed partial class M4bCombiner
 
         // Converted each on their own: the old file i is m.Paths[i] now.
         var files = book.Files.Select(f => f.Path).ToList();
-        var at = m.Paths.Select(p => files.IndexOf(p)).ToList();
-        o.Chapters = new ChapterEdit
-        {
-            Files = book.FileKeys(),
-            Marks = c.Marks?.ToDictionary(kv => at[kv.Key], kv => kv.Value),
-            Titles = c.Titles?.ToDictionary(kv => at[kv.Key], kv => kv.Value)
-        };
+        o.Chapters = c.Moved(book.FileKeys(), m.Paths.Select(p => files.IndexOf(p)).ToList());
     }
 
     // Called under _pendingLock. A write that fails is tried again at the next index rebuild (ApplyPendingAsync) and at

@@ -1,4 +1,4 @@
-// ---------------- The next item, cleared by a transcoded item's late Stop, put back (dogear-late-stop-copy)
+// ---------------- The next item, cleared by a transcoded item's late Stop, put back (dogear-bug-late-stop-copy)
 // LateStopRepair as the plugin registers it, over real SessionInfo objects that a stand-in for Jellyfin's SessionManager
 // changes the way 12.4 does. Standing aside is checked in TwoCopies.cs.
 using Jellyfin.Plugin.DogEar;

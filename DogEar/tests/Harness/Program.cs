@@ -103,7 +103,7 @@ var odyssey = BookPathParser.Parse(R, $"{R}/Arthur C. Clarke/Space Odyssey/Book 
 Check("a book number before a title that is a number: both kept", odyssey.Title == "2010" && odyssey.SeriesIndex == 2m, $"{odyssey.Title} {odyssey.SeriesIndex}");
 // .NET's \d takes any Unicode digit, but int.Parse and decimal.Parse with InvariantCulture take ASCII ones alone: a
 // folder named with full-width or Arabic-Indic digits threw, and the whole book index failed to build
-// (dogear-unicode-digits-break-index).
+// (dogear-bug-unicode-digits-break-index).
 T? Tried<T>(Func<T> parse) where T : class
 {
     try { return parse(); } catch (Exception ex) { Console.WriteLine($"  threw {ex.GetType().Name}"); return null; }
@@ -131,6 +131,34 @@ var ordered = BookIndex.OrderFiles(files, x => x.P, x => x.D, x => x.T);
 Eq("track order when no digits", "/b/Part One.mp3", ordered[0].P);
 var files2 = new (string P, int? D, int? T)[] { ("/b/02.mp3", null, 1), ("/b/01.mp3", null, 1) };
 Eq("name order when digits", "/b/01.mp3", BookIndex.OrderFiles(files2, x => x.P, x => x.D, x => x.T)[0].P);
+
+// The order of these names (dogear-bug-files-out-of-order), given in the order they are wanted in.
+void Order(string what, params (string P, int? D, int? T)[] want)
+{
+    var got = BookIndex.OrderFiles(want.OrderBy(x => x.P.Length % 3).ThenByDescending(x => x.P, StringComparer.Ordinal), x => x.P, x => x.D, x => x.T);
+    Eq(what, string.Join("|", want.Select(x => x.P)), string.Join("|", got.Select(x => x.P)));
+}
+
+Order("a first file with no number before the second", ("/b/Dune.m4b", null, null), ("/b/Dune 2.m4b", null, null), ("/b/Dune 3.m4b", null, null));
+Order("... in folders of discs", ("/b/CD/01.mp3", null, null), ("/b/CD/02.mp3", null, null), ("/b/CD 2/01.mp3", null, null));
+Order("... whatever the formats", ("/b/Dune.mp3", null, null), ("/b/Dune 2.m4b", null, null), ("/b/Dune 3.flac", null, null));
+Order("a number in the title alone: the tags' order", ("/b/Catch-22 - Chapter One.mp3", null, 1), ("/b/Catch-22 - Chapter Two.mp3", null, 2),
+    ("/b/Catch-22 - Chapter Three.mp3", null, 3), ("/b/Catch-22 - Chapter Four.mp3", null, 4));
+Order("... in numbered discs", ("/b/Disc 1/Catch-22 - Chapter One.mp3", 1, 1), ("/b/Disc 1/Catch-22 - Chapter Two.mp3", 1, 2), ("/b/Disc 1/Catch-22 - Chapter Three.mp3", 1, 3),
+    ("/b/Disc 2/Catch-22 - Chapter Four.mp3", 2, 1));
+Order("... with a number more in one of them", ("/b/Catch-22 - Chapter One.mp3", null, 1), ("/b/Catch-22 - Chapter Two.mp3", null, 2),
+    ("/b/Catch-22 - Interview 1970.mp3", null, 3));
+Order("... the first file named by the title alone", ("/b/1984.mp3", null, 1), ("/b/1984 - Part Two.mp3", null, 2), ("/b/1984 - Part Three.mp3", null, 3),
+    ("/b/1984 - Part Four.mp3", null, 4));
+Order("... and no usable tags: the names' order", ("/b/Catch-22 - Four.mp3", null, 1), ("/b/Catch-22 - One.mp3", null, 1), ("/b/Catch-22 - Two.mp3", null, 1));
+Order("numbers that tell the files apart win over the tags'", ("/b/Catch-22 01.mp3", null, 2), ("/b/Catch-22 02.mp3", null, 1));
+Order("... one of them without a number too", ("/b/Dune.mp3", null, 2), ("/b/Dune 2.mp3", null, 1));
+Order("... two of them without one: a numbered book's extras stay last", ("/b/CD 1/01.mp3", 1, 1), ("/b/CD 1/02.mp3", 1, 2), ("/b/CD 2/01.mp3", 2, 1),
+    ("/b/CD 2/02.mp3", 2, 2), ("/b/Epilogue.mp3", null, 1), ("/b/Interview.mp3", null, 2));
+Order("... two of them without one, first and last: the tags' order", ("/b/Opening.mp3", null, 1), ("/b/Chapter 1.mp3", null, 2), ("/b/Chapter 2.mp3", null, 3),
+    ("/b/Chapter 3.mp3", null, 4), ("/b/Closing.mp3", null, 5));
+Order("... no name with a number, a disc in some files only: the tags' order", ("/b/Zero.mp3", null, 1), ("/b/Alpha.mp3", 2, 1));
+Order("... and the same numbers in numbered discs", ("/b/Disc 1/01 End.mp3", null, 2), ("/b/Disc 2/01 Start.mp3", null, 1));
 
 var groups = BookIndex.GroupFiles(new[]
 {
@@ -325,7 +353,7 @@ Eq("log text: capped", "abc", Jellyfin.Plugin.DogEar.Api.LogText.Clean("abcdef",
 Check("log text: capped without splitting a character (half of one isn't text)", Jellyfin.Plugin.DogEar.Api.LogText.Clean("ab😀c", 3) == "ab" && Jellyfin.Plugin.DogEar.Api.LogText.Clean("ab😀c", 4) == "ab😀");
 Check("log text: null stays null", Jellyfin.Plugin.DogEar.Api.LogText.Clean(null, 3) is null);
 
-// ---------------- the low findings of the server reviews (dogear-server-review-low, -0-9-8-low)
+// ---------------- the low findings of the server reviews (dogear-bug-server-review-low, -0-9-8-low)
 // A one-file book named by a title in Chinese: Linux takes 255 bytes a name, and 150 characters came to 450.
 var longName = FfTools.SafeFileName(string.Concat(Enumerable.Repeat("三体", 100)));
 Check("safe file name: short enough in bytes too, whole characters", System.Text.Encoding.UTF8.GetByteCount(longName) is > 190 and <= 200 && longName.All(c => c is '三' or '体'), longName.Length.ToString());
@@ -519,7 +547,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var cfgReload = await Load("/jf/web/config.json", "gzip, br", cfgTag);
     Check("config.json: compressed, its own ETag, and a 304 on a reload", CodingOf(cfgFile.Resp) == "br" && cfgTag.StartsWith("W/\"dogear-", StringComparison.Ordinal) && cfgTag != etag && cfgReload.Resp.StatusCode == HttpStatusCode.NotModified, $"{CodingOf(cfgFile.Resp)} {cfgTag} {cfgReload.Resp.StatusCode}");
 
-    // all-index-range-head, as Home Load Probe, Web Client Fixes and Server Control Interface fixed theirs: a Range
+    // all-bug-index-range-head, as Home Load Probe, Web Client Fixes and Server Control Interface fixed theirs: a Range
     // request, or a precondition judged against the unedited file, must not get Jellyfin's file without DogEar.
     foreach (var (path, marker) in new[] { ("/jf/web/index.html", "../Audiobooks/Client/audiobooks.js"), ("/jf/web/config.json", "\"DogEarPlayer\"") })
     {
@@ -746,9 +774,10 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     // their comments, with Brotli, to every browser and WebView over HTTPS (over plain HTTP browsers ask for gzip only).
     // Set when the scripts were first sent stripped, for 0.9.8.0 (11 KB and 48 KB then), with room for the planned work;
     // audiobooks.js's went from 56 KB to 60 KB on 2026-12-19 (the owner's decision, for the fixes of the bug-fixing
-    // plan's Wave 2 in both of its parts). Raise a budget only on purpose, and say why in the commit. The sizes go to stderr, which build.sh shows (of the rest it shows only
-    // the last line).
-    foreach (var (name, budgetKb) in new[] { ("player.js", 14), ("audiobooks.js", 60) })
+    // plan's Wave 2 in both of its parts), player.js's from 14 KB to 15 KB on 2026-12-24 (for starts that come late: it
+    // was at 13.8 KB). Raise a budget only on purpose, and say why in the commit. The sizes go to stderr, which build.sh
+    // shows (of the rest it shows only the last line).
+    foreach (var (name, budgetKb) in new[] { ("player.js", 15), ("audiobooks.js", 60) })
     {
         var (plain, brotli, gzip) = sent[name];
         Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(plain / 1024.0)} KB stripped, uncompressed); budget {budgetKb} KB");

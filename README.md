@@ -182,8 +182,8 @@ another build's data, which Jellyfin migrates to its own version). `dev-check.sh
 checks on it set both, as above. `JELLYFIN_LIVE_DIR` is how the other live tools (`live-media.py`, a plugin's own)
 find that folder, and for `unstable` the build named (`unstable-<YYYYMMDDHH>`) keeps a weekly build that lands in
 between from starting another folder. A weekly scheduled check in the All plugins conversation watches for release
-candidates (Plugin TODOs, `all-jellyfin-next-watch`) and, at each one, runs `dev-check.sh` and hands each plugin its
-own checks on it, with that plugin alone.
+candidates (Plugin TODOs, `all-task-jellyfin-next-watch`) and, at each one, runs `dev-check.sh` and hands each plugin
+its own checks on it, with that plugin alone.
 
 ### jellyfin-web's own tests and build
 
