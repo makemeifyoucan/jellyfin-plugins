@@ -6870,29 +6870,33 @@
         });
     }
 
-    // A stop naming no player in a move or gap begun while a theme played (h; a gap: inGap), which may be jellyfin-web's
-    // own stop of that theme: Jellyfin's (run) only while the theme still plays untouched. Once onPlaybackChanging's stop
-    // of it is under way, a second stop would cut its fade-out short and that stop would never end (stopInMove); in the
-    // gap the theme has stopped, and the player may hold the item picked. There the theme needs no stop: answered.
+    // A stop naming no player in a move or gap marked theme (beginMove), which may be jellyfin-web's own stop of its
+    // theme: passed on (run) as any stop that isn't the user's, except in the two moments where it would do harm, where
+    // the theme needs no stop any more and it is answered instead:
+    // - in the move, once onPlaybackChanging's stop of the theme is under way: a second stop would cut its fade-out
+    //   short, and that stop would never end (stopInMove);
+    // - in the gap, once Jellyfin's player holds a source again: the item picked, which the stop would reach.
     function themesStop(inGap, current, run) {
-        return inGap || (current && !listening(current, 'stopped')) ? Promise.resolve() : run();
+        var harm = inGap ? jellyfinPlayer(current) && holdsSource(current) : !!current && !listening(current, 'stopped');
+        return harm ? Promise.resolve() : run();
     }
 
     // Next, Previous, a queue entry or a pick while one of those players holds an item: a move, until its playbackstop.
-    // first: a pick (playbackManager.play) with no player current is one too, until that play answers. theme: a pick of
-    // jellyfin-web's theme media.
-    function beginMove(pm, first, theme) {
+    // pick: a playbackManager.play, which with no player current is one too (first), until that play answers. theme: a pick of
+    // jellyfin-web's theme media. A pick of anything else while a theme plays marks the move theme (not Next or a
+    // queue entry, which stay within the theme's own items).
+    function beginMove(pm, pick, theme) {
         if (move) {
             endMove(move, true); // a pick after a Stop is the user's: that Stop no longer waits
         }
         var player = currentPlayer(pm);
-        first = !!first && !player && !themes && !pm.syncPlayEnabled; // not once a theme has played (a Stop naming none may be jellyfin-web's own), nor in a SyncPlay group (above)
+        var first = !!pick && !player && !themes && !pm.syncPlayEnabled; // not once a theme has played (a Stop naming none may be jellyfin-web's own), nor in a SyncPlay group (above)
         if (first || (queuedPlayer(player) && holdsSource(player))) {
             move = newGap(null, player);
             move.first = first;
-            // Begun while a theme plays, for an item that is none (theme: a theme picked; jellyfin-web's stop is then for
+            // Something that is no theme picked while a theme plays (a theme picked: jellyfin-web's stop is then for
             // both, as a user's).
-            move.theme = !first && !theme && themeIds.indexOf(streamItem(player.streamInfo)) >= 0;
+            move.theme = !!pick && !first && !theme && themeIds.indexOf(streamItem(player.streamInfo)) >= 0;
             wrapNextPlays(pm);
         }
     }
@@ -7115,9 +7119,10 @@
         if (!g || item !== g.item) {
             return play();
         }
-        if ((streamInfo.mediaType === 'Video' && player !== g.from) || liveStream(streamInfo)) {
+        if ((streamInfo.mediaType === 'Video' && (player !== g.from || g.theme)) || liveStream(streamInfo)) {
             // Under way from here, and left to Jellyfin, a Stop lost as without the fix (above; liveStream). A video
-            // after one in the same player (an episode after another) has its page up already: withheld, below.
+            // after one in the same player (an episode after another) has its page up already: withheld, below. Not
+            // after a theme video, which plays in that player without the page (themeMediaPlayer.js v12.4 41-45).
             gap = null;
             return play();
         }
