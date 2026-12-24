@@ -3911,11 +3911,11 @@ Raise("PlaybackStopped", Stop(againFiles[0], 0.1));
 // Jellyfin's copy put back from a finished record (its P is the file's length) or an undated one (ResumeCalculator's
 // sentinel dates): as WatchSync.Push writes a record, played at 0, and a time not known dates nothing, not year 1.
 store.Set(user.Id, againFiles[1].Id, againFiles[1].RunTimeTicks ?? 0, true, heardUtc: ResumeCalculator.PlayedWithoutDate);
-svc.PutBackJellyfinCopy(user, againFiles[1], startedOver: true);
+svc.PutBackJellyfinCopy(user, againFiles[1], dropMark: true);
 var finishedCopy = userData[(user.Id, againFiles[1].Id)];
 var finishedOk = finishedCopy is { Played: true, PlaybackPositionTicks: 0, LastPlayedDate: null };
 store.Set(user.Id, againFiles[1].Id, TimeSpan.FromMinutes(2).Ticks, false, heardUtc: ResumeCalculator.StartedWithoutDate);
-svc.PutBackJellyfinCopy(user, againFiles[1], startedOver: true);
+svc.PutBackJellyfinCopy(user, againFiles[1], dropMark: true);
 var undatedCopy = userData[(user.Id, againFiles[1].Id)];
 Check("start over: Jellyfin's copy put back from a finished or undated record is played at 0, and undated",
     finishedOk && undatedCopy is { Played: false, LastPlayedDate: null } && undatedCopy.PlaybackPositionTicks == TimeSpan.FromMinutes(2).Ticks,
@@ -3926,7 +3926,7 @@ store.Remove(user.Id, new[] { againFiles[1].Id });
 // it isn't written over the mark, so neither Jellyfin nor DogEar comes back to its place.
 store.Set(user.Id, againFiles[1].Id, TimeSpan.FromSeconds(40).Ticks, false, heardUtc: DateTime.UtcNow.AddMinutes(-1));
 onReadUserData = () => store.Remove(user.Id, new[] { againFiles[1].Id });
-svc.PutBackJellyfinCopy(user, againFiles[1], startedOver: true);
+svc.PutBackJellyfinCopy(user, againFiles[1], dropMark: true);
 onReadUserData = null;
 var afterMark = userData[(user.Id, againFiles[1].Id)];
 Check("start over: a Mark unplayed while Jellyfin's copy is put back isn't undone",
@@ -4500,6 +4500,24 @@ Check("left paused: closed after the file another device played was renamed, it 
 await ReportedAfterMarkPlayed();
 Raise("PlaybackStopped", Stop(againFiles[1], 6.1, on: awake, playSessionId: "tab"));
 Check("left paused: closed later at a last report just after Mark played, the book stays finished", PlaceNow() == "finished", PlaceNow());
+
+// Tidying round 2's fixes. The same, its last report not recorded for being at the file's first seconds.
+await Paused(1, 6);
+Started(againFiles[1], minutes: 0, playId: "tab");
+await Task.Delay(100);
+PausedReport(1, 0.1);
+svc.MarkUnplayed(relisten, user);
+Raise("PlaybackStopped", Stop(againFiles[1], 0.1, on: awake, playSessionId: "tab"));
+Check("left paused: closed later at a file's first seconds, after a Mark unplayed, the book stays unplayed", PlaceNow() == "none", PlaceNow());
+
+// Jellyfin marks a file played at a Stop in a book's last 5 minutes (UserDataManager.cs v12.4 lines 503-508).
+await Paused(1, 27);
+OnPhone(1, 6, 9);
+JellyfinSaves(againFiles[1], 0);
+userData[(user.Id, againFiles[1].Id)].Played = true;
+Raise("PlaybackStopped", Stop(againFiles[1], 27, completed: true), arrived: false);
+var markDropped = userData[(user.Id, againFiles[1].Id)];
+Check("dead app: in its file's last minutes, Jellyfin's played mark for the idle Stop isn't kept either", PlaceNow() == "1 9" && markDropped is { Played: false } && markDropped.PlaybackPositionTicks == TimeSpan.FromMinutes(9).Ticks, $"{PlaceNow()} {markDropped.Played}");
 PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- a Stop in a file shorter than the 30 s a Stop near a file's end counts as its end (release review before
@@ -4704,7 +4722,7 @@ Check("after a finish: Jellyfin's own played mark, which its save of a report or
 store.Remove(user.Id, new[] { ecFile.Id });
 JellyfinSaves(ecFile, 42);
 Raise("PlaybackStopped", Stop(ecFile, 42));
-Check("...but with the finish undone in Jellyfin, its place is left as it is", userData[(user.Id, ecFile.Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(42).Ticks,
+Check("...but with the finish undone in Jellyfin, its place is left as it is", store.Get(user.Id, ecFile.Id)?.P == TimeSpan.FromMinutes(42).Ticks && userData[(user.Id, ecFile.Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(42).Ticks,
     userData[(user.Id, ecFile.Id)].PlaybackPositionTicks.ToString());
 svc.MarkFinished(ecBook, user);
 Check("end credits skipped: ...off Continue Listening, finished once", !Home(50, true).ContinueListening.Any(b => b.Id == ecBook.Id) && listening.TimesFinished(user.Id, ecBook.Id) == 1);

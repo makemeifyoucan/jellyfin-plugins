@@ -88,7 +88,7 @@ public sealed partial class PlaybackMonitor
             {
                 if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, e.PlaySessionId))
                 {
-                    _books.PutBackJellyfinCopy(user, e.Item, notLatest: true);
+                    _books.PutBackJellyfinCopy(user, e.Item, dropMark: e.PlayedToCompletion);
                     continue; // Jellyfin's idle Stop after a late report (_plays)
                 }
 
@@ -102,7 +102,7 @@ public sealed partial class PlaybackMonitor
 
             if (MovedOnSince(e, user, ref book))
             {
-                _books.PutBackJellyfinCopy(user, e.Item, notLatest: true, markedNow: e.PlayedToCompletion);
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: e.PlayedToCompletion);
                 continue;
             }
 
@@ -181,7 +181,7 @@ public sealed partial class PlaybackMonitor
             // Known limit: if it was the play before's, its place is back where the plugin has no record of the file.
             if (startOver.Before is not null)
             {
-                _books.PutBackJellyfinCopy(user, e.Item, startedOver: true);
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: true);
             }
 
             return true;

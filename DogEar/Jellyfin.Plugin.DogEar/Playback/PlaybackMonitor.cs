@@ -261,7 +261,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 // The play before a "Play from beginning" here, reported before its Stop and handled after the start
                 // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
                 // 830, 961): its place was cleared (dogear-start-over-late-report-of-play-before).
-                _books.PutBackJellyfinCopy(user, e.Item, startedOver: true);
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: true);
                 return;
             }
 
@@ -270,11 +270,17 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         if (session is not null && LateReport((user.Id, session.Id, itemId), pos, e.PlaySessionId))
         {
-            _books.PutBackJellyfinCopy(user, e.Item, notLatest: true);
+            _books.PutBackJellyfinCopy(user, e.Item);
             return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
         }
 
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
+        var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
+        if (session is not null && _lastPlaces.TryGetValue((user.Id, session.Id), out var last) && last.Item == itemId)
+        {
+            _lastPlaces[(user.Id, session.Id)] = last with { Ticks = pos }; // recorded below or not: the app's Stop can come there
+        }
+
         if (jumpPending)
         {
             return;
@@ -289,9 +295,9 @@ public sealed partial class PlaybackMonitor : IHostedService
             return;
         }
 
-        if (PlayedElsewhereSince(e, user, ref book))
+        if (playedElsewhere)
         {
-            _books.PutBackJellyfinCopy(user, e.Item, notLatest: true);
+            _books.PutBackJellyfinCopy(user, e.Item);
             return; // paused here all the while
         }
 
@@ -299,11 +305,6 @@ public sealed partial class PlaybackMonitor : IHostedService
         if (!finished && _books.JustFinished(user.Id, itemId))
         {
             _books.PutBackJellyfinCopy(user, e.Item);
-            if (session is not null && _lastPlaces.TryGetValue((user.Id, session.Id), out var last) && last.Item == itemId)
-            {
-                _lastPlaces[(user.Id, session.Id)] = last with { Ticks = pos }; // where the app's Stop comes, if it is closed now
-            }
-
             return; // a report from before the book was marked finished
         }
 
