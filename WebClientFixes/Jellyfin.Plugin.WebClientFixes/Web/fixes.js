@@ -7553,6 +7553,83 @@
         withPlaybackManager(hookNextStops);
     };
 
+    // ================================================================== fix: loading-place: not reported
+    //
+    // Every web player: a film (or a song or book with a place) opened at a place, and stopped or left while its file
+    // still loads, goes back to the beginning on the server. playbackManager's stop report takes its position from
+    // getPlayerState, which reads the player's currentTime() (playbackmanager.js v12.4 2272, onPlaybackStopped's at 3528,
+    // onPlaybackChanging's at 3614): 0 until the media plays, since the players seek to the place only then
+    // (htmlMediaHelper.js 135, from htmlVideoPlayer/plugin.js 1113 and htmlAudioPlayer/plugin.js 350). The server keeps
+    // the 0. Seen live on 12.4 with no plugin: a film opened at 5:00 over another film or a theme video, then Stop, Home
+    // or Back while its file loaded.
+    // Here getPlayerState, for one of Jellyfin's own players whose stream (audio or video) was asked to start at a place
+    // (playerStartPositionTicks) and hasn't begun to play, answers that place where Jellyfin reads none. So the progress
+    // and start reports made meanwhile say it too. A stream has begun once its player has said 'playing' (it seeks to
+    // the place just before saying so), or once a position past 0 was read: a 0 from then on is the user's (a seek to
+    // the beginning), and is left. A conversion whose stream starts at the place itself (transcodingOffsetTicks) reads
+    // right already, and is left.
+    // Judged and counted at a stop alone (a playbackstop whose state is one read so): Jellyfin having read none is the
+    // bug, Jellyfin having read the place is a clean pass. Watching, the place is only told as lost, and kept from then on.
+    function loadingState(state, player) {
+        var stream = queuedPlayer(player) && player.streamInfo, play = state && state.PlayState;
+        var start = stream && !stream.__wcfBegun && !stream.transcodingOffsetTicks && stream.playerStartPositionTicks;
+        if (!(start > 0) || !play || (stream.mediaType !== 'Video' && stream.mediaType !== 'Audio')) {
+            return;
+        }
+        if (play.PositionTicks === start) {
+            state.__wcfPlace = 'clean';
+        } else if (play.PositionTicks > 0) {
+            stream.__wcfBegun = true;
+        } else { // 0, or NaN from a player already torn down
+            state.__wcfPlace = start;
+            if (repairing('loading-place')) {
+                play.PositionTicks = start;
+            }
+        }
+    }
+
+    function loadingStop(e, info) {
+        var state = info && info.state, place = state && state.__wcfPlace;
+        if (!place) {
+            return;
+        }
+        delete state.__wcfPlace; // Jellyfin can announce one stop twice (3598)
+        if (place === 'clean') {
+            evidence('loading-place', 'clean', 'Jellyfin kept the place of an item stopped while it loaded');
+            return;
+        }
+        var kept = repairing('loading-place');
+        bug('loading-place', 'an item stopped while it loaded: Jellyfin read 0:00 instead of ' + clock(place));
+        if (kept) {
+            applied('loading-place', 'kept ' + clock(place) + ' for an item stopped while it loaded');
+        }
+    }
+
+    function hookLoadingPlace(pm) {
+        chainMethod(pm, 'getPlayerState', function (method) {
+            return function (player) {
+                var state = method.apply(this, arguments);
+                try { // not attempt(): called at each timeupdate
+                    loadingState(state, player || currentPlayer(pm));
+                } catch (e) {
+                    hookFailed('playbackManager.getPlayerState', e); // the state as Jellyfin has it
+                }
+                return state;
+            };
+        });
+        onPlaybackEvent(pm, 'playbackstop', loadingStop);
+    }
+
+    FIXES['loading-place'] = function () {
+        withPlaybackManager(hookLoadingPlace);
+        onTrigger('playing', function (player, args, dispatch) {
+            if (player && player.streamInfo) {
+                player.streamInfo.__wcfBegun = true;
+            }
+            return dispatch();
+        });
+    };
+
     // ================================================================== fix: early-tracks: not reported
     //
     // Every web player: a stream change made while a new item's first stream loads (a seek in a transcode that can't

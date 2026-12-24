@@ -1049,11 +1049,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const player = 'player.play:6,player.getDeviceProfile:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
-            'Storage.setItem:1,Events.trigger:1,playbackManager.play:5,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
+            'Storage.setItem:1,Events.trigger:1,playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
             'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
         const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:4,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
-        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:4,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:4,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:4,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
@@ -10591,6 +10591,72 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.pm.stop(); await t.fetched(); // song3's, after a Stop of its own
         check('next-stop: a held item\'s late play doesn\'t end the first move of a pick since: a Stop while that pick loads holds it',
             stopped && t.startedItems() === 'song1' && !t.plays() && appliedCount(t.w, 'next-stop') === 2, 'stopped ' + stopped + ' ' + t.detail());
+    });
+
+    // ================================================================ loading-place (not reported)
+    // An item opened at 5:00 over another one that plays (Jellyfin's bug: over nothing, no player is current to report a
+    // stop), its file still loading (firstStop's slow). opts.song: two songs, else two films. opts.start: the place
+    // asked for. opts.parts(t): the players changed before anything plays. stopped(): the positions of the second item's
+    // stop reports.
+    const FIVE_MINUTES = 3000000000;
+    async function loadingAt(fixes, opts = {}) {
+        const t = await firstStop(fixes, { slow: true });
+        const item = opts.song ? songItem : filmItem;
+        if (opts.parts) { opts.parts(t); }
+        await t.pick(item('first')); await t.fetched(); await t.arrive();
+        await until(() => t.startedItems() === 'first', 30000);
+        await t.pick(item('second'), { startPositionTicks: 'start' in opts ? opts.start : FIVE_MINUTES }); await t.fetched();
+        await until(() => t.loading().length > 0, 30000);
+        t.el = t.loading().pop();
+        t.stopped = () => t.pm.reports.filter(r => r.kind === 'stopped' && r.ItemId === 'second').map(r => r.PositionTicks).join();
+        t.begin = async () => { t.media.metadata(t.el, 600); await until(() => t.startedItems() === 'first,second', 30000); await followed(); };
+        t.told = () => `stopped at ${t.stopped()} counted ${appliedCount(t.w, 'loading-place')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
+        return t;
+    }
+    const placeKept = (t, checked = '') => t.stopped() === String(FIVE_MINUTES) && appliedCount(t.w, 'loading-place') === 1 && checksOf(t) === checked && !t.w.__webClientFixes.failed.length;
+    test('loading-place', async check => {
+        const [on, off, checked, watched, song, named, picked, failed] = await Promise.all([loadingAt('f=loading-place'), loadingAt('f='), loadingAt('f=&c=loading-place'), loadingAt('f=&c=&w=loading-place'),
+            loadingAt('f=loading-place', { song: true }), loadingAt('f=loading-place'), loadingAt('f=loading-place'), loadingAt('f=loading-place')]);
+        for (const t of [on, off, checked, watched, song]) { await t.pm.stop(); await followed(); }
+        await named.pm.stop(named.pm.getCurrentPlayer()); await followed();
+        await picked.pick(filmItem('third')); await picked.fetched(); await followed();
+        for (let tries = 0; tries < 5 && !failed.stopped(); tries++) { // its retries, each asking the server for a conversion
+            const el = failed.loading().pop();
+            if (el) { failed.media.fail(el, 4); }
+            await followed();
+            if (failed.pm.held('playbackInfo')) { await failed.fetched(); }
+        }
+        check('loading-place: a film opened at 5:00, stopped while its file loads: reported stopped at 5:00, counted once', placeKept(on), on.told());
+        check('loading-place: ...off: reported stopped at 0:00 (Jellyfin\'s bug)', off.stopped() === '0' && !appliedCount(off.w, 'loading-place'), off.told());
+        check('loading-place: ...checking: the bug, and the place kept', placeKept(checked, 'loading-place:bug'), checked.told());
+        check('loading-place: ...watching: this one\'s place lost, the bug reported', watched.stopped() === '0' && !appliedCount(watched.w, 'loading-place') && checksOf(watched) === 'loading-place:bug', watched.told());
+        check('loading-place: ...a song: the place kept', placeKept(song), song.told());
+        check('loading-place: ...a Stop naming the player (the now-playing bar\'s): the same', placeKept(named), named.told());
+        check('loading-place: ...another film picked while it loads: the same', placeKept(picked), picked.told());
+        check('loading-place: ...its file, and Jellyfin\'s retries of it, failing to load: the same', placeKept(failed), failed.told());
+    });
+    test('loading-place', async check => {
+        // Left as Jellyfin reads it: an item that plays (gone back to its beginning, or at any place), one opened at its
+        // beginning, a conversion that starts at the place itself, another plugin's player.
+        const converted = t => { const play = t.video.play; t.video.play = function (o) { if (o.playerStartPositionTicks) { o.transcodingOffsetTicks = o.playerStartPositionTicks; } return play.apply(this, arguments); }; };
+        const [playing, back, start, offset, other, clean, moved] = await Promise.all([loadingAt('f=&c=loading-place'), loadingAt('f=&c=loading-place'), loadingAt('f=&c=loading-place', { start: 0 }),
+            loadingAt('f=&c=loading-place', { parts: converted }), loadingAt('f=&c=loading-place', { parts: t => { t.video.id = 'otherplayer'; } }), loadingAt('f=&c=loading-place'), loadingAt('f=&c=loading-place')]);
+        await playing.begin(); playing.media.advance(playing.el, 10);
+        await back.begin(); back.pm.seek(0); await followed();
+        const own = clean.video.currentTime; // a Jellyfin that answers the place by itself
+        clean.video.currentTime = function () { return arguments.length ? own.apply(this, arguments) : FIVE_MINUTES / 10000; };
+        moved.el.currentTime = 20; // a position read past 0, then 0 again, its player never having said 'playing'
+        moved.pm.getPlayerState(moved.video);
+        moved.el.currentTime = 0;
+        for (const t of [playing, back, start, offset, other, clean, moved]) { await t.pm.stop(); await followed(); }
+        const quiet = t => !appliedCount(t.w, 'loading-place') && !checksOf(t) && !t.w.__webClientFixes.failed.length;
+        check('loading-place: an item that plays: stopped where it is, nothing counted or judged', Number(playing.stopped()) > FIVE_MINUTES && quiet(playing), playing.told());
+        check('loading-place: ...gone back to its beginning: stopped at 0:00', back.stopped() === '0' && quiet(back), back.told());
+        check('loading-place: an item opened at its beginning, stopped while it loads: at 0:00, nothing counted or judged', start.stopped() === '0' && quiet(start), start.told());
+        check('loading-place: a conversion that starts at the place: read right by Jellyfin, nothing counted or judged', offset.stopped() === String(FIVE_MINUTES) && quiet(offset), offset.told());
+        check('loading-place: another plugin\'s player: left alone', other.stopped() === '0' && quiet(other), other.told());
+        check('loading-place: Jellyfin answering the place by itself: a clean pass', clean.stopped() === String(FIVE_MINUTES) && !appliedCount(clean.w, 'loading-place') && checksOf(clean) === 'loading-place:clean', clean.told());
+        check('loading-place: a position read past 0: a 0 after it is left', moved.stopped() === '0' && quiet(moved), moved.told());
     });
 
     // ================================================================ early-tracks (not reported)
