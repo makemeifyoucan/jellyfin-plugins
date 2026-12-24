@@ -162,7 +162,8 @@
         var seekTo = null;        // {ms, from, at, element, n, late, held}: a seek on its way (see "where a seek lands")
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
-        var pausedAt = 0;         // when the listener paused (smart rewind)
+        var pausedAt = 0;         // when the listener paused (smart rewind); 0 once a place was picked since
+        var leftAt = 0;           // when they last paused, or picked a place while paused (hub.leftAt)
         var heard = false;        // the file has played (kept from one of its streams to the next)
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
@@ -184,8 +185,7 @@
             events.trigger(self, name, args || []);
         }
 
-        // DogEar's hook hub[name], where audiobooks.js has set it, and its answer: a failure in it is thrown on its own
-        // (for the console), so the player goes on with what it was doing.
+        // DogEar's hook hub[name], where audiobooks.js set it, and its answer. A failure in it is thrown on its own.
         function tellDogEar(name, data) {
             if (typeof hub[name] === 'function') {
                 try {
@@ -314,7 +314,8 @@
         // rewind's included, and a retry (changeStream), and its play() would undo the Pause. No break for smart rewind
         // before the start has played: nothing was heard, and the server has stepped its place back already.
         function notePaused() {
-            pausedAt = heard ? Date.now() : 0;
+            leftAt = Date.now();
+            pausedAt = heard ? leftAt : 0;
             startPaused = true;
         }
 
@@ -337,7 +338,7 @@
         // element's play, so every way of resuming gets it; none after a seek asked while paused (seeking).
         function rewindAfterPause() {
             var away = pausedAt ? Date.now() - pausedAt : 0;
-            pausedAt = 0;
+            pausedAt = leftAt = 0;
             var secs = away && opts ? tellDogEar('rewindSeconds', away) : 0;
             if (secs > 0) {
                 log('rewind', { s: secs, awayS: Math.round(away / 1000) });
@@ -571,6 +572,7 @@
             var s = seekOnItsWay();
             seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: hub.clock(), element: !!own, n: ++seeksMade };
             pausedAt = 0; // here too: a new stream fires no 'seeking'
+            leftAt = leftAt && Date.now(); // for a paused book
         }
 
         // Where the player is, in ms (null when nothing plays): where a seek on its way for a new stream goes, otherwise
@@ -936,11 +938,11 @@
             return true;
         }
 
-        // Play. After a pause DogEar may take it (hub.playAsked, since when it is paused), to ask first whether the book
-        // went on on another device meanwhile: it then calls playOn, or starts the book there.
+        // Play. After a pause DogEar may take it (hub.playAsked), to ask first whether the book went on on another device
+        // since leftAt: it then calls playOn, or starts the book there.
         self.unpause = function () {
             betweenFiles(false);
-            if (!opts || !pausedAt || !tellDogEar('playAsked', pausedAt)) {
+            if (!hub.leftAt() || !tellDogEar('playAsked', leftAt)) {
                 playOn();
             }
         };
@@ -1986,6 +1988,7 @@
         // start's, or takes a kept one (Pause after Next).
         function startsPaused(change) {
             startPaused = change ? startPaused || kept() : kept();
+            leftAt = startPaused ? (change && leftAt) || Date.now() : 0;
             pauseNext = change && pauseNext;
             return startPaused;
         }
@@ -2210,7 +2213,7 @@
 
         // Whether the stream playing ran out or failed, not paused by the listener: the element says paused all the same.
         hub.brokeOff = function () { return !!opts && !startPaused && !!(el.ended || el.error); };
-        hub.pausedAt = function () { return opts ? pausedAt : 0; }; // since when it is paused; 0 with a place picked since
+        hub.leftAt = function () { return opts && el.paused ? leftAt : 0; };
         hub.playOn = playOn;
         hub.seek = seekFile;
 

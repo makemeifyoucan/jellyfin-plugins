@@ -21,7 +21,8 @@ public sealed class ProgressStore : IDisposable
     private readonly Dictionary<Guid, UserProgress> _users;
 
     // What last changed each place since the server started, by user and file, under _lock (a few dozen bytes a file). Not
-    // saved: it is compared only with what devices gave since then (PlaybackMonitor).
+    // saved: it is compared with what devices gave since then (PlaybackMonitor), and a device's Play after a pause goes by
+    // it (BookService.MovedElsewhere; a limit: after a restart that Play goes on from the device's own place).
     private readonly Dictionary<(Guid User, Guid Item), Change> _changes = new();
 
     public ProgressStore(IApplicationPaths paths, ILogger<ProgressStore> logger)
@@ -112,6 +113,16 @@ public sealed class ProgressStore : IDisposable
         {
             return itemIds.Any(id => _changes.TryGetValue((userId, id), out var c)
                 && ((c.PlayedOn != device && c.PlayedAt > at) || (byHand && c.ByHandAt > at)));
+        }
+    }
+
+    /// <summary>When a play on the device last changed the user's place in any of these files, as far as is known.</summary>
+    public DateTime LastPlayedOn(Guid userId, IEnumerable<Guid> itemIds, string? device)
+    {
+        lock (_lock)
+        {
+            return itemIds.Select(id => _changes.GetValueOrDefault((userId, id)))
+                .Where(c => c.PlayedOn == device).Select(c => c.PlayedAt).DefaultIfEmpty().Max();
         }
     }
 

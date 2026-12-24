@@ -295,11 +295,6 @@
         return book && book.ImageItemId ? itemImageUrl(book.ImageItemId, book.ImageTag, height || 300, height || 300) : null;
     }
 
-    // The Authorization header of a request that doesn't go through ApiClient.
-    function authHeader() {
-        return 'MediaBrowser Token="' + client().accessToken() + '"';
-    }
-
     function itemImageUrl(id, tag, height, width) {
         var q = { fillHeight: height, fillWidth: width, quality: 90 };
         if (tag) {
@@ -357,7 +352,7 @@
         // (jellyfin-apiclient 1.11.0, src/apiClient.js:103-110). An error status fails, as there.
         upload: function (path, file) {
             return request(function () {
-                return fetch(api.url(path), { method: 'POST', body: file, headers: { Authorization: authHeader() } })
+                return fetch(api.url(path), { method: 'POST', body: file, headers: { Authorization: 'MediaBrowser Token="' + client().accessToken() + '"' } })
                     .then(function (r) { if (!r.ok) throw r; });
             });
         }
@@ -382,9 +377,9 @@
 
     // The Pause a start takes along (playKeepingPause): one kept for the start on its way, or the book's own while no start is
     // on its way (state.paused is then the old file's, and a start asked for since plays). Not a stream that ran out or
-    // failed, which stands paused of itself (hub.brokeOff). held: see keepPause.
+    // failed, which stands paused of itself (hub.brokeOff), nor one whose Play waits (waitingPlay). held: see keepPause.
     function pauseKept() {
-        return state.planned.pause || (state.playing && state.paused && !planPending() && !hub.brokeOff() && { held: !!audioEl() });
+        return !waitingPlay && (state.planned.pause || (state.playing && state.paused && !planPending() && !hub.brokeOff() && { held: !!audioEl() }));
     }
 
     // ------------------------------------------------------------------ book data
@@ -563,7 +558,7 @@
             return cfg && state.detail && fileIndexOf(playingId()) >= 0 && !creditsUnheard() ? rewindSeconds(awayMs) : 0;
         };
         hub.playAsked = playAsked;
-        hub.pauseAsked = function () { askingElsewhere = null; };
+        hub.pauseAsked = pauseAsked;
         hub.rateChosen = onRateChosen;
         hub.ended = onFileEnded;
         hub.started = onStarted;
@@ -2747,35 +2742,57 @@
     // A book left paused here may have gone on on another device meanwhile: Play then goes on from there, not from the
     // old place still loaded here, which would also become the book's place (dogear-bug-paused-device-play-old-place). The
     // server says whether it did, by who moved it: a device that played on with no network is ahead of the server's place.
-    // The Play waits for that answer, a second and a half at most; with none, it plays on here as before.
-    var LONG_PAUSE_MS = 30 * 1000, ELSEWHERE_WAIT_MS = 1500;
-    var askingElsewhere = null; // the question a Play waits for: {file, pausedAt, sent, starts}; null once a Pause took it back
+    // The Play waits for that answer, a second and a half at most; with none, it plays on here as before. An answer that
+    // comes far later (a page the phone froze meanwhile) starts nothing: nobody waits for the sound any more.
+    var LONG_PAUSE_MS = 30 * 1000, ELSEWHERE_WAIT_MS = 1500, ELSEWHERE_LATE_MS = 10 * 1000;
+    var waitingPlay = null; // the Play that waits: {book, file, leftAt, at, sent, starts}; null once a Pause took it back
 
-    // The player's Play, paused since `at`, from any control: whether it waits here. A second one waits with the
-    // first. Not in a SyncPlay group, whose devices start together, nor while a start of DogEar's is on its way.
-    function playAsked(at) {
-        var awayMs = Date.now() - at, pm = localPlayer(), file = playingId();
+    // The player's Play, from any control, the book left at that time (hub.leftAt): whether it waits here. A second one
+    // waits with the first, or for the start its answer led to, whose old file is still loaded. Not in a SyncPlay group,
+    // whose devices start together, nor while another start of DogEar's is on its way.
+    function playAsked(leftAt) {
+        if (startElsewhere()) {
+            state.planned.pause = null;
+            setPaused(true); // as the old file is, until the start's plays
+            return true;
+        }
+        if (waitingPlay && waitingPlay.leftAt === leftAt) {
+            return true;
+        }
+        waitingPlay = null;
+        var awayMs = Date.now() - leftAt, pm = localPlayer(), file = playingId();
         if (awayMs < LONG_PAUSE_MS || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
             || planPending() || remoteDogEar()) {
             return false;
         }
-        var asked = askingElsewhere;
-        if (!asked || asked.pausedAt !== at) {
-            asked = { file: file, pausedAt: at };
-            hub.wake('play pressed'); // while the tap still counts, as playBook does
-            countPicks(asked);
-            askElsewhere(state.detail.Book.Id, awayMs, function (moved) { elsewhereAnswered(asked, moved); });
-            askingElsewhere = asked;
-        }
+        var play = { book: state.detail.Book.Id, file: file, leftAt: leftAt, at: Date.now() };
+        hub.wake('play pressed'); // while the tap still counts, as playBook does
+        countPicks(play);
+        askElsewhere(play.book, awayMs, function (moved) { elsewhereAnswered(play, moved); });
+        waitingPlay = play;
         return true;
     }
 
+    // A Pause takes that Play back, or holds for the start its answer led to.
+    function pauseAsked() {
+        waitingPlay = null;
+        if (startElsewhere()) {
+            keepPause(true);
+        }
+    }
+
+    function startElsewhere() {
+        return !!state.planned.elsewhere && planPending();
+    }
+
     // Whether the book went on elsewhere in the last awayMs: done(true) or done(false), once, no answer in time included.
-    // With the request's own timeout, not a timer of the page's, which a browser runs late on a locked phone.
+    // With the request's own timeout, not a timer of the page's, which a browser runs late on a locked phone. Signed as
+    // ApiClient's own requests are, device id included: the token alone can name another (the Android app's sign-in).
     function askElsewhere(bookId, awayMs, done) {
-        var xhr = new XMLHttpRequest();
+        var xhr = new XMLHttpRequest(), headers = {};
+        client().setRequestHeaders(headers);
         xhr.open('GET', api.url('Books/' + bookId + '/Elsewhere', { pausedMs: awayMs }));
-        xhr.setRequestHeader('Authorization', authHeader());
+        Object.keys(headers).forEach(function (name) { xhr.setRequestHeader(name, headers[name]); });
         xhr.timeout = ELSEWHERE_WAIT_MS;
         xhr.onloadend = function () {
             var moved = false;
@@ -2787,24 +2804,25 @@
         xhr.send();
     }
 
-    // Its answer. Anything asked of Jellyfin since (a Stop, another item) or a Pause has taken the Play back; a seek
-    // since is the listener's own place: the Play goes on from there.
-    function elsewhereAnswered(asked, moved) {
-        if (askingElsewhere !== asked) {
+    // Its answer. Anything else asked for since (a Stop, another item, a start or move under way) has overtaken the Play;
+    // a place picked since is the listener's own: it goes on from there.
+    function elsewhereAnswered(play, moved) {
+        if (waitingPlay !== play) {
             return;
         }
-        askingElsewhere = null;
-        var at = hub.pausedAt();
-        if (overtakenBy(asked) || planPending() || playingId() !== asked.file || (at && at !== asked.pausedAt)) {
+        waitingPlay = null;
+        if (picksOver(play).since || planPending() || hub.moving() || playingId() !== play.file
+            || elapsed(play.at) > ELSEWHERE_LATE_MS) {
             return;
         }
-        if (!moved || !at) {
+        if (!moved || hub.leftAt() !== play.leftAt) {
             hub.playOn();
             return;
         }
         diag('went on elsewhere');
         toast('This book went on elsewhere, so it continues from there. Here it was at ' + fmt(bookPos()) + '.');
-        playBook(state.detail.Book.Id);
+        playBook(play.book);
+        state.planned.elsewhere = true;
     }
 
     // ---- chapters and stop

@@ -320,6 +320,8 @@ async function setup(hash, overrides) {
         serverId: () => 'srv1',
         updateFavoriteStatus: (uid, id, fav) => { calls.push({ type: 'FAVORITE', path: id, fav }); return Promise.resolve({ IsFavorite: fav }); },
         accessToken: () => 'token',
+        // jellyfin-apiclient 1.11.0: how each of its requests is signed.
+        setRequestHeaders: h => { h.Authorization = 'MediaBrowser Client="Jellyfin Web", Device="Chrome", DeviceId="dev1", Version="12.4", Token="token"'; },
         getJSON: url => {
             const { path: p, query } = parse(url);
             calls.push({ type: 'GET', path: p, query });
@@ -3638,10 +3640,15 @@ run(async () => {
 
     // ---------------- Play after a long pause: goes on where another device got to (dogear-bug-paused-device-play-old-place)
     {
+        // The server's plan for a place asked for: that place (files of 5 min, a chapter each).
+        const atPlace = (p, q) => {
+            const to = q.chapterIndex != null ? Number(q.chapterIndex) * 5 * MIN : Number(q.bookPositionTicks);
+            return Object.assign(p, { StartIndex: Math.floor(to / (5 * MIN)), StartPositionTicks: to % (5 * MIN) });
+        };
         // Paused in the multi-file book's second file at 100 s; `away` ms later the page's requests are answered by
         // answer(xhr), 200 ms on (never, when it gives nothing: the request's own timeout). plan: the server's place.
-        const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS } } = {}) => {
-            const t = await setup('#/home', { __play: p => Object.assign(p, plan) });
+        const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS }, planIn = 0 } = {}) => {
+            const t = await setup('#/home', { __play: (p, q) => wait(planIn).then(() => (q.bookPositionTicks != null || q.chapterIndex != null ? atPlace(p, q) : Object.assign(p, plan))) });
             const { w } = t, asked = [];
             let shift = 0;
             const now = w.Date.now.bind(w.Date);
@@ -3678,7 +3685,7 @@ run(async () => {
             check(`play after a long pause (${method}): asked first, still paused`, t.asked.length === 1 && t.player.paused() && t.at() === t.was, t.at());
             const u = new URL(t.asked[0].url), ms = Number(u.searchParams.get('pausedMs'));
             check(`play after a long pause (${method}): asks about this book and this pause, signed in, for 1.5 s at most`, t.asked[0].method === 'GET'
-                && u.pathname === '/Audiobooks/Books/book2/Elsewhere' && ms > 60000 && ms < 63000 && /Token="token"/.test(t.asked[0].headers.Authorization)
+                && u.pathname === '/Audiobooks/Books/book2/Elsewhere' && ms > 60000 && ms < 63000 && /DeviceId="dev1".*Token="token"/.test(t.asked[0].headers.Authorization)
                 && t.asked[0].timeout === 1500, t.asked[0].url);
             await wait(2500);
             check(`play after a long pause (${method}): the book went on elsewhere: plays from there`, !t.player.paused() && t.at() >= 200 && t.at() < 205 && t.plays() === 1, t.at());
@@ -3764,6 +3771,116 @@ run(async () => {
             await wait(2500);
             check('play after a long pause, then another item before the answer: that one plays', playingItem(t) !== MULTI_IDS[1], t.at());
             check('... and the book isn\'t started', t.plays() === 0);
+            t.w.close();
+        }
+        // The answer came, and the start it led to waits for the server's plan: the old file is still loaded.
+        for (const [name, press] of [['DogEar\'s button', t => t.doc.querySelector('.abp-player [data-act="play"]').click()], ['Jellyfin\'s Play', t => t.pm.playPause()]]) {
+            const t = await paused(YES, { planIn: 1500 });
+            if (name[0] === 'D') {
+                await openQueue(t.w);
+                await wait(300);
+            }
+            t.pm.unpause();
+            await wait(400);
+            press(t);
+            await wait(300);
+            check(`play after a long pause, ${name} again while the newer place loads: the old place doesn't play`, t.plays() === 1 && t.player.paused() && t.at() === t.was, t.at());
+            await wait(3000);
+            check('... and the newer place does', !t.player.paused() && t.at() >= 200 && t.plays() === 1, t.at());
+            t.w.close();
+        }
+        {
+            const t = await paused(YES, { planIn: 1500 });
+            t.pm.unpause();
+            await wait(400);
+            t.pm.pause();
+            await wait(3500);
+            check('play after a long pause, then Pause while the newer place loads: comes paused there', t.player.paused() && t.at() === 200 && t.plays() === 1, t.at());
+            t.pm.unpause();
+            await wait(500);
+            check('... and Play plays it', !t.player.paused() && t.at() >= 200, t.at());
+            t.w.close();
+        }
+        {
+            const t = await paused(YES, { planIn: 1500 });
+            t.pm.unpause();
+            await wait(400);
+            t.pm.pause();
+            await wait(100);
+            t.pm.unpause();
+            await wait(3500);
+            check('play after a long pause, Pause and Play again while the newer place loads: plays there', !t.player.paused() && t.at() >= 200 && t.plays() === 1, t.at());
+            t.w.close();
+        }
+        for (const answer of [YES, NO]) {
+            const t = await paused(answer);
+            t.pm.unpause();
+            await wait(50);
+            t.pm.nextTrack();
+            await wait(3000);
+            check(`play after a long pause, then Next into the next file before the answer (${answer().Moved}): it plays`, playingItem(t) === MULTI_IDS[2] && !t.player.paused(), t.at());
+            t.w.close();
+        }
+        {
+            const t = await paused(YES);
+            await openQueue(t.w);
+            await wait(300);
+            t.pm.unpause();
+            await wait(50);
+            const back = t.doc.querySelector('.abp-player [data-act="prev"]');
+            back.click();
+            await wait(50);
+            back.click(); // the chapter's start, then the chapter before: the file before
+            await wait(3000);
+            check('play after a long pause, then DogEar\'s Previous into another file before the answer: it plays', !t.player.paused() && t.at() !== t.was, t.at());
+            t.w.close();
+        }
+        {
+            // A place picked while paused, then left: another device's play since is newer than that pick.
+            const t = await paused(YES, { away: 0 });
+            t.pm.seek(50 * TICKS);
+            await wait(100);
+            const now = t.w.Date.now;
+            t.w.Date.now = () => now() + 60000;
+            t.pm.unpause();
+            await wait(2500);
+            const ms = t.asked.length && Number(new URL(t.asked[0].url).searchParams.get('pausedMs'));
+            check('play long after a place picked while paused: asks since the pick, goes to the newer place', t.asked.length === 1 && ms >= 60000 && ms < 61000 && t.at() >= 200, { ms, at: t.at() });
+            t.w.close();
+        }
+        {
+            // The same file, played from Jellyfin's page of it, its start still on its way.
+            const t = await paused(YES);
+            t.pm.unpause();
+            await wait(50);
+            t.pm.play({ items: [t.itemFor(MULTI_IDS[1])], startPositionTicks: 0 });
+            await wait(2500);
+            check('play after a long pause, then the same file from its start before the answer: from its start', !t.player.paused() && t.at() < 10 && t.plays() === 0, t.at());
+            t.w.close();
+        }
+        {
+            // A page frozen while the answer was on its way.
+            const t = await paused(YES);
+            t.pm.unpause();
+            await wait(50);
+            const now = t.w.Date.now;
+            t.w.Date.now = () => now() + 60 * 60000;
+            await wait(2500);
+            check('play after a long pause, the answer an hour late: stays paused', t.player.paused() && t.plays() === 0 && t.at() === t.was, t.at());
+            t.w.close();
+        }
+        {
+            // Another file picked in Now Playing's queue, the book started by Jellyfin's own Play (no start of DogEar's).
+            const t = await paused(YES);
+            const release = gateNext(t.deps, MULTI_IDS[2]);
+            t.pm.unpause();
+            await wait(50);
+            t.pm.setCurrentPlaylistItem(t.pm.playlist[2].PlaylistItemId);
+            await wait(500);
+            check('play after a long pause, then a queue pick still loading at the answer: the book isn\'t started', t.plays() === 0);
+            release();
+            await wait(500);
+            check('... and the pick plays', playingItem(t) === MULTI_IDS[2], t.at());
             t.w.close();
         }
     }

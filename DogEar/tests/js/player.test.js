@@ -2016,15 +2016,15 @@ run(async () => {
         t.hub.pauseAsked = () => { pauses++; };
         t.pm.pause();
         await turns();
-        const since = t.hub.pausedAt();
+        const since = t.hub.leftAt();
         t.clock(60000);
         t.pm.unpause();
         await turns();
         check('a Play DogEar takes: stays paused, told since when', el.paused === true && t.player.paused() === true
-            && asked.length === 1 && asked[0] === since && since > 0 && t.hub.pausedAt() === since && pauses === 1, { asked, pauses });
+            && asked.length === 1 && asked[0] === since && since > 0 && t.hub.leftAt() === since && pauses === 1, { asked, pauses });
         t.hub.playOn();
         await turns();
-        check('a Play DogEar takes: given back, it plays, with smart rewind', el.paused === false && el.currentTime === 590 && t.hub.pausedAt() === 0, el.currentTime);
+        check('a Play DogEar takes: given back, it plays, with smart rewind', el.paused === false && el.currentTime === 590 && t.hub.leftAt() === 0, el.currentTime);
         t.pm.pause();
         await turns();
         take = false;
@@ -2033,12 +2033,14 @@ run(async () => {
         check('a Play DogEar doesn\'t take plays at once', el.paused === false && asked.length === 2, asked);
         t.pm.pause();
         await turns();
+        t.clock(5000);
         t.pm.seek(12 * MIN);
         await turns();
-        check('a place picked while paused: no pause to ask about', t.hub.pausedAt() === 0);
+        const picked = t.hub.leftAt();
+        t.clock(60000);
         t.pm.unpause();
         await turns();
-        check('a place picked while paused: Play isn\'t asked about', el.paused === false && asked.length === 2, asked);
+        check('a place picked while paused: asked since then', el.paused === false && asked.length === 3 && asked[2] === picked && picked > asked[1], asked);
         t.pm.pause();
         await turns();
         t.hub.playAsked = () => { throw new Error('playAsked broke'); };
@@ -2046,6 +2048,25 @@ run(async () => {
         await turns();
         check('a failing hub.playAsked: plays on', el.paused === false && t.errors.splice(0).length === 1);
         done(t, 'a Play DogEar takes');
+    }
+    {
+        // Paused before the start was heard: a pause to ask about all the same.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, durationOf: (url, id) => (id === 'a1' && isStatic(url) ? null : undefined) });
+        const asked = [];
+        t.hub.playAsked = at => { asked.push(at); return false; };
+        t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        t.player.pause();
+        await turns();
+        t.media.metadata(t.el(), 1800);
+        t.clock(60000);
+        t.player.unpause();
+        await turns();
+        check('paused before the start was heard: Play is asked about', asked.length === 1 && asked[0] > 0 && !t.el().paused, asked);
+        t.player.unpause();
+        check('a Play of a book already playing isn\'t asked about', asked.length === 1);
+        done(t, 'a Play DogEar takes, paused before the start');
     }
     {
         // A failure in DogEar's own answers stays out of the player: Play is still told, the speed still set.

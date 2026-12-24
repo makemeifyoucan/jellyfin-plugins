@@ -4760,6 +4760,8 @@ Check("left paused, then Play: another device went back: moved", await PlayAfter
 Check("left paused, then Play: nothing happened elsewhere: not moved", await PlayAfter(() => PausedReport(1, 6)) == false);
 Check("left paused, then Play: only its own reports, one late: not moved", await PlayAfter(() => Raise("PlaybackProgress", Prog(againFiles[1], 6.1, paused: true, playSessionId: "tab"))) == false);
 Check("left paused, then Play: a place set by hand: moved", await PlayAfter(() => svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks)) == true);
+Check("left paused, then Play: a place set by hand, undone by its own next report: not moved", await PlayAfter(() => { svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks); PausedReport(1, 6); }) == false, PlaceNow());
+Check("left paused, then Play: ...and by hand again after that report: moved", await PlayAfter(() => { svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks); PausedReport(1, 6); svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks); }) == true, PlaceNow());
 Check("left paused, then Play: finished elsewhere: not moved, nothing to go on from", await PlayAfter(() => { OnPhone(1, 6, 30); OnPhone(2, 0, 30); }) == false);
 Check("left paused, then Play: its place cleared elsewhere: not moved", await PlayAfter(() => svc.MarkUnplayed(relisten, user)) == false);
 sessionList.Remove(session); // its connection dropped as it slept (SessionManager.cs v12.4 CloseIfNeededAsync)
