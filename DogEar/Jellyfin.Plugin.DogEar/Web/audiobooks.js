@@ -1328,18 +1328,23 @@
     }
 
     // The details of the book shown from now on. With its chapters edited since, "End of chapter" goes on with the chapter
-    // that ends nearest the old one's end, of the one playing and those after it, unless it is due already (checkSleep).
+    // that ends nearest the old one's end, of the one playing and those after it, unless it is due already (checkSleep). So
+    // does the timer that last paused the book (sleptAt).
     function showDetail(d) {
-        var held = sleep && detailIs(sleep.book) && !chapterOver(sleep.chapter, TICKS / 2) && sleep.chapter;
+        var due = sleep && detailIs(sleep.book) && chapterOver(sleep.chapter, TICKS / 2);
         state.detail = d;
-        if (held && detailIs(sleep.book) && chapters().length) {
+        [due ? null : sleep, sleptAt].forEach(function (timer) {
+            var list = chapters(), old = timer && timer.book === d.Book.Id && timer.chapter;
+            if (!old || !list.length || (list[old.Index] && chapterEnd(list[old.Index]) === chapterEnd(old))) {
+                return;
+            }
             var off = function (c) {
-                return Math.abs(chapterEnd(c) - chapterEnd(held));
+                return Math.abs(chapterEnd(c) - chapterEnd(old));
             };
-            sleep.chapter = chapters().slice(currentChapter().Index).reduce(function (best, c) {
+            timer.chapter = list.slice(currentChapter().Index).reduce(function (best, c) {
                 return off(c) < off(best) ? c : best;
             });
-        }
+        });
     }
 
     // The chapter playing and how far into it.

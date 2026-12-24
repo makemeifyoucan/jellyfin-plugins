@@ -14907,8 +14907,8 @@ run(async () => {
         check('...and pauses at the end of the next chapter', a.paused, a.currentTime);
         t.w.close();
     }
-    {
-        // ... also with the chapter before removed while the book is paused there
+    for (const [how, end] of [['the chapter before removed', 20 * MIN], ['the next one moved half a second later', 20 * MIN + TICKS / 2]]) {
+        // ... also with its chapters edited while the book is paused there
         const routes = Object.assign(withSettings({ SleepTimer: 'chapter', BedtimeHour: new Date().getHours() }), { __cfg: Object.assign({}, CFG16, { SmartRewindSteps: [[5, 10]] }) });
         const edited = routes['Audiobooks/Books/book1'];
         const t = await setup('#/home', routes);
@@ -14918,7 +14918,8 @@ run(async () => {
         playTo(t.w, a, 20 * 60 - 0.4);
         await wait(1300);
         const slept = a.paused;
-        edited.Chapters = [Object.assign({}, single.Chapters[0], { DurationTicks: 20 * MIN }), Object.assign({}, single.Chapters[2], { Index: 1 })];
+        edited.Chapters = [0].concat(end === 20 * MIN ? [] : [10 * MIN], [end]).map((s, i, at) => Object.assign({}, single.Chapters[0],
+            { Index: i, Title: 'C' + i, StartTicks: s, BookStartTicks: s, DurationTicks: (at[i + 1] || 30 * MIN) - s }));
         t.doc.querySelector('.abp-player [data-act="bookmark"]').click(); // its details are loaded again
         await wait(50);
         await submitPrompt(t.doc, 'note', 300);
@@ -14929,7 +14930,7 @@ run(async () => {
         const back = a.currentTime < 20 * 60 - 5;
         playTo(t.w, a, 20 * 60 + 5);
         await wait(1300);
-        check('bedtime, "End of chapter" paused the book, a chapter before removed meanwhile: Play plays on', slept && shown === 2 && back && !a.paused,
+        check('bedtime, "End of chapter" paused the book, ' + how + ' meanwhile: Play plays on', slept && shown === edited.Chapters.length && back && !a.paused,
             { slept, shown, back, paused: a.paused, at: a.currentTime });
         t.w.close();
     }
@@ -15039,6 +15040,28 @@ run(async () => {
         t.pm.unpause();
         await wait(1500);
         check('bedtime, "End of chapter" paused the book at its skipped end credits: Play ends it', slept && finished(t.calls) === 1, Object.assign({ slept }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // "End of chapter", then a file added to the book since plays, its look-up refused once: the book's details that
+        // come after it have other chapters, and the book plays to the end of the one playing.
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, multi, { Files: [1, 2].map(i => Object.assign({}, multi.Files[i], { Index: i - 1, BookStartTicks: (i - 1) * 5 * MIN })),
+            Chapters: [1, 2].map(i => Object.assign({}, multi.Chapters[i], { Index: i - 1, FileIndex: i - 1, BookStartTicks: (i - 1) * 5 * MIN })) }) });
+        await addAudio(t.w, B2, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, 'chapter');
+        const part = (i, start, end) => Object.assign({}, multi.Chapters[0], { Index: i, StartTicks: start * MIN, BookStartTicks: start * MIN, DurationTicks: (end - start) * MIN });
+        t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Chapters: [part(0, 0, 1), part(1, 1, 2), part(2, 2, 5), ...[1, 2].map(i => Object.assign({}, multi.Chapters[i], { Index: i + 2 }))] });
+        let refused = 0;
+        interceptGet(t, /\/Resolve/, go => (refused++ ? go() : REFUSED()));
+        const a = await addAudio(t.w, B1, 3 * 60);
+        await wait(8000);
+        const plays = !a.paused && sleepLabelOf(t) === 'End of ch.';
+        playTo(t.w, a, 5 * 60 - 0.4);
+        await wait(1300);
+        check('"End of chapter", a file added since played and looked up again: paused at the end of its chapter', refused > 1 && plays && a.paused && playingItem(t) === B1,
+            { refused, plays, paused: a.paused, item: playingItem(t), label: sleepLabelOf(t) });
         t.w.close();
     }
     {
