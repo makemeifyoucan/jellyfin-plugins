@@ -897,7 +897,7 @@
                                             <div class="fieldDescription checkboxFieldDescription">After a song or video that the server converted while it played, the next one plays, but the dashboard and other devices show nothing playing for up to 10 seconds.</div>
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
-                                                <div>When a converted (transcoded) item stops, Jellyfin first ends the conversion, which takes 1.5 seconds, and only then records the stop. The next item has started by then, and the late stop clears it from the device's session until its next progress report. The fix has the server handle each device's starts and stops in the order they arrive, and end the conversion as the stop arrives. On the server, for every app. Items played without converting never had the problem. Not reported to Jellyfin.</div>
+                                                <div>When a converted (transcoded) item stops, Jellyfin first ends the conversion, which takes 1.5 seconds, and only then records the stop. The next item has started by then, and the late stop clears it from the device's session until its next progress report. The fix has the server put the next item back on the device's session when that happens. No request is held back and nothing is saved. On the server, for every app. Items played without converting never had the problem. Not reported to Jellyfin.</div>
                                             </details>
                                         </div>
                                     </td>
