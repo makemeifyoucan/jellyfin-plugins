@@ -3488,8 +3488,9 @@ Check("follow files: an edit set in another order of the files", ffOther.Chapter
 string FfNow(FileKey?[] was, params FileKey?[] now) => FfEdit(was).Chapters!.For(now) is { } e ? $"{e.Marks!.Keys.Single()} {e.Titles!.Keys.Single()}" : "none"; // ! : set just now
 var ffEqual = new FileKey?[] { Fk(5, "dune 2.mp3"), Fk(5, "dune.mp3") };
 var ffSame = string.Join("|", FfNow(ffEqual, Fk(5, "dune.mp3"), Fk(5, "dune 2.mp3")), FfNow([.. ffEqual, Fk(7, "dune 0.mp3")], Fk(7, "dune 0.mp3"), Fk(5, "dune.mp3"), Fk(5, "dune 2.mp3")),
-    FfNow(ffEqual, Fk(5, "one.mp3"), Fk(5, "two.mp3")), FfNow([.. ffEqual, Fk(7, "dune 0.mp3")], Fk(7, "one.mp3"), Fk(5, "two.mp3"), Fk(5, "three.mp3")));
-Check("a book's files in another order, two of them of equal size: told by name; renamed, by the order; both changed, no edit", ffSame == "0 1|1 2|1 0|none", ffSame);
+    FfNow(ffEqual, Fk(5, "one.mp3"), Fk(5, "two.mp3")), FfNow([.. ffEqual, Fk(7, "dune 0.mp3")], Fk(7, "one.mp3"), Fk(5, "two.mp3"), Fk(5, "three.mp3")),
+    FfNow([null, Fk(5, "b.mp3")], Fk(5, "b.mp3"), null));
+Check("a book's files in another order, two of them of equal size: told by name; renamed, by the order; both changed, or one of no known size, no edit", ffSame == "0 1|1 2|1 0|none|none", ffSame);
 var ffReordered = FfEdit(Fk(9, "a.mp3"), Fk(5, "b.mp3")).ChaptersFor(ffBook);
 Check("a book's files in another order (dogear-bug-files-out-of-order): the edit follows them", ffReordered?.Marks!.Keys.Single() == 0 && ffReordered.Titles![1] == "A"
     && FfEdit(Fk(9, "a.mp3"), Fk(4, "b.mp3")).ChaptersFor(ffBook) is null && FfEdit(Fk(5, "a.mp3"), Fk(5, "b.mp3")).ChaptersFor(ffBook) is null);
@@ -5204,6 +5205,10 @@ await renames.MigrateAsync();
 Check("tags changed in all but one of a book's equal parts: a bookmark stays on its own file", store.GetBookmarks(user.Id, evenFolder.Id) is [{ FileIndex: 1 }],
     string.Join(",", store.GetBookmarks(user.Id, evenFolder.Id).Select(b => b.FileIndex)));
 Check("tags changed in a book's files: its edited chapters stay", EvenTitles() == "One,Two,Three,Four", EvenTitles());
+(evenParts[2].Size, evenParts[3].Size) = (evenParts[3].Size, evenParts[2].Size); // the tags of two exchanged
+index.Invalidate();
+await renames.MigrateAsync();
+Check("... and when two files have each other's size now", EvenTitles() == "One,Two,Three,Four", EvenTitles());
 evenParts[0].Size += 40_000;
 evenParts[0].RunTimeTicks += TimeSpan.FromMinutes(1).Ticks;
 index.Invalidate();

@@ -48,14 +48,15 @@ public sealed partial class BookIndex
 
     /// <summary>
     /// Orders the files of a book: natural filename order, or tag track numbers when the numbers in the names don't tell
-    /// most files apart (none in them, or a title's: "Catch-22 - Chapter One", in numbered discs too). A few without a
-    /// number of their own (an epilogue, an interview) leave a numbered book in its names' order.
+    /// every file apart (none in them, or a title's: "Catch-22 - Chapter One", in numbered discs too). Of names with
+    /// numbers, tags that give only some files a disc aren't trusted: a numbered book's epilogue without one would be first.
     /// </summary>
     public static List<T> OrderFiles<T>(IEnumerable<T> files, Func<T, string> pathOf, Func<T, int?> disc, Func<T, int?> track)
     {
         var list = files.ToList();
         var numbered = list.Any(f => Path.GetFileNameWithoutExtension(pathOf(f)).Any(char.IsDigit))
-            && list.GroupBy(f => NumbersIn(pathOf(f)), StringComparer.Ordinal).Count(g => g.Count() == 1) * 2 > list.Count; // disc folders' too
+            && (list.Select(f => NumbersIn(pathOf(f))).Distinct(StringComparer.Ordinal).Count() == list.Count // disc folders' too
+                || list.Select(f => disc(f).HasValue).Distinct().Count() > 1);
         var tracksUsable = list.All(f => track(f).HasValue)
             && list.Select(f => (disc(f) ?? 0, track(f))).Distinct().Count() == list.Count;
 

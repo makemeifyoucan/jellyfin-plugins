@@ -68,7 +68,8 @@ public sealed class BookOverride
 
     /// <summary>
     /// The admin's chapters while they fit the book: its files are the ones they were set on, in any order (a new version
-    /// of DogEar can order a book's files better), by size and name, or by size (a renamed file still fits). A file added, removed or replaced since: they don't (markers kept by file number would land on another file).
+    /// of DogEar can order a book's files better), by size and name, or by size in the same order (a renamed file still
+    /// fits). A file added, removed or replaced since: they don't (markers kept by file number would land on another file).
     /// </summary>
     public ChapterEdit? ChaptersFor(Book book) => Chapters?.For(book.FileKeys());
 
@@ -99,24 +100,20 @@ public sealed class ChapterEdit
     public bool IsEmpty => Marks is not { Count: > 0 } && Titles is not { Count: > 0 };
 
     /// <summary>
-    /// These chapters on a book of these files; null when they aren't the files the chapters were set on. By size and name
-    /// first: files of equal size are common, and only their names tell which is where now. Renamed, by size, in the order
-    /// they had if that fits.
+    /// These chapters on a book of these files; null when they aren't the files the chapters were set on: by size and name
+    /// in any order (files of equal size are common, and their names tell which is where now), or by size in the same
+    /// order (renamed).
     /// </summary>
     public ChapterEdit? For(IReadOnlyList<FileKey?> keys)
     {
         var now = keys.ToList();
-        var sizes = now.Select(k => k?.Size).ToList();
-        return Matched(Files.Select(k => now.IndexOf(k)))
-            ?? (sizes.SequenceEqual(Files.Select(k => k?.Size)) ? Moved(now, Enumerable.Range(0, now.Count).ToList()) : null)
-            ?? Matched(Files.Select(k => sizes.IndexOf(k?.Size)));
-
-        // Each file its own place, or none.
-        ChapterEdit? Matched(IEnumerable<int> places)
+        var at = Files.Select(k => k is null ? -1 : now.IndexOf(k)).ToList();
+        if (at.Count == now.Count && !at.Contains(-1) && at.Distinct().Count() == at.Count)
         {
-            var at = places.ToList();
-            return at.Count == now.Count && !at.Contains(-1) && at.Distinct().Count() == at.Count ? Moved(now, at) : null;
+            return Moved(now, at);
         }
+
+        return Files.Select(k => k?.Size).SequenceEqual(now.Select(k => k?.Size)) ? Moved(now, Enumerable.Range(0, now.Count).ToList()) : null;
     }
 
     /// <summary>These chapters on the same files in another order, or made anew: the old file i is number at[i] now.</summary>
