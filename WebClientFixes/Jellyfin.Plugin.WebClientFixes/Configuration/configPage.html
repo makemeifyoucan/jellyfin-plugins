@@ -828,6 +828,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="next-twice">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixNextTwice"><span>Next pressed twice quickly skipping only one song</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Pressing Next twice in a row while music plays moves on by one song, not two, when the second press comes before the next song has started.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin works out the next song from its place in the queue, and moves that place only once the next song has started. A second Next before then asks for the same song again, which takes a moment longer on a slow connection, so the press is lost. The fix keeps a Next pressed while the song before it loads, and carries it out as soon as that song has started. The song passed over is stopped at once and isn't heard, but the server counts it as played, as when Next is pressed slowly. Stop, Previous or anything else picked drops the Next kept back, and so do a Pause that is carried out and a song that fails to play. A Next key held down is left as it is. Songs in Jellyfin's own players only; videos, a SyncPlay group and a Next pressed in the silence after a song ends by itself are left as they are. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="next-stop">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -866,21 +881,6 @@
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
                                                 <div>Jellyfin sends Pause to the player that is playing, and a new item's player counts as playing only once the item has started. Until then a Pause reaches nothing, or the item before, already stopped. That goes for the keyboard, a remote control, another device, the Android app's notification and unplugged headphones, and for the Play/Pause button while the next item loads. The fix remembers the Pause and pauses the item as it starts, so a moment of sound or picture can come first. Play, or anything else picked, drops it. Only Jellyfin's own web audio and video players are paused; a SyncPlay group is left alone. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
-                                            </details>
-                                        </div>
-                                    </td>
-                                    <td class="detailTableBodyCell wcfState"></td>
-                                    <td class="detailTableBodyCell wcfCount"></td>
-                                    <td class="detailTableBodyCell wcfLast"></td>
-                                </tr>
-                                <tr class="wcfFix" data-fix="next-twice">
-                                    <td class="detailTableBodyCell wcfSwitch">
-                                        <div class="checkboxContainer checkboxContainer-withDescription">
-                                            <label><input is="emby-checkbox" type="checkbox" id="FixNextTwice"><span>Next pressed twice quickly skipping only one song</span></label>
-                                            <div class="fieldDescription checkboxFieldDescription">Pressing Next twice in a row while music plays moves on by one song, not two, when the second press comes before the next song has started.</div>
-                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
-                                                <summary class="button-link focusable">Details</summary>
-                                                <div>Jellyfin works out the next song from its place in the queue, and moves that place only once the next song has started. A second Next before then asks for the same song again, which takes a moment longer on a slow connection, so the press is lost. The fix keeps a Next pressed while the song before it loads, and carries it out as soon as that song has started. The song passed over is stopped at once and isn't heard, but the server counts it as played, as when Next is pressed slowly. Stop, Previous or anything else picked drops the Next kept back, and so does a Pause that is carried out. Songs in Jellyfin's own players only; videos, a SyncPlay group and a Next pressed in the silence after a song ends by itself are left as they are. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
                                             </details>
                                         </div>
                                     </td>
