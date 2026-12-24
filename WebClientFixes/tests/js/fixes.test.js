@@ -10052,7 +10052,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // converted ones, played through hls.js.
     const THEME_PLAY = { aspectRatio: 'cover', fullscreen: false, enableRemotePlayers: false }; // themeMediaPlayer.js playThemeMedia's options
     async function firstStop(fixes, opts = {}) {
-        const t = await jellyfinPlayback(fixes, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {});
+        const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made }, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {}));
         t.pm.hold('playbackInfo');
         if (opts.slow) {
             t.media.defaultDuration = undefined;
@@ -10605,14 +10605,14 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
 
     // ================================================================ loading-place (not reported)
-    // An item opened at 5:00 over another one that plays (Jellyfin's bug: over nothing, no player is current to report a
+    // A 10-minute item opened at 5:00 over another one that plays (Jellyfin's bug: over nothing, no player is current to report a
     // stop), its file still loading (firstStop's slow). opts.song: two songs, else two films. opts.start: the place
-    // asked for. opts.parts(t): the players changed before anything plays. stopped(): the positions of the second item's
+    // asked for. opts.item: the second one's own properties. opts.made: as jellyfinPlayback's. opts.parts(t): the players changed before anything plays. stopped(): the positions of the second item's
     // stop reports.
     const FIVE_MINUTES = 3000000000;
     async function loadingAt(fixes, opts = {}) {
-        const t = await firstStop(fixes, { slow: true });
-        const item = opts.song ? songItem : filmItem;
+        const t = await firstStop(fixes, { slow: true, made: opts.made });
+        const item = id => Object.assign((opts.song ? songItem : filmItem)(id), { RunTimeTicks: 2 * FIVE_MINUTES }, id === 'second' ? opts.item : {});
         if (opts.parts) { opts.parts(t); }
         await t.pick(item('first')); await t.fetched(); await t.arrive();
         await until(() => t.startedItems() === 'first', 30000);
@@ -10648,28 +10648,55 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
     test('loading-place', async check => {
         // Left as Jellyfin reads it: an item that plays (gone back to its beginning, or at any place), one opened at its
-        // beginning, a conversion that starts at the place itself, another plugin's player.
+        // beginning, a conversion that starts at the place itself, another plugin's player, a player that may not say
+        // 'playing'. And a file whose first part is there, so that the browser is at the place by itself (#t=): as today,
+        // so no sign of a fixed Jellyfin.
         const converted = t => { const play = t.video.play; t.video.play = function (o) { if (o.playerStartPositionTicks) { o.transcodingOffsetTicks = o.playerStartPositionTicks; } return play.apply(this, arguments); }; };
-        const [playing, back, start, offset, other, clean, moved] = await Promise.all([loadingAt('f=&c=loading-place'), loadingAt('f=&c=loading-place'), loadingAt('f=&c=loading-place', { start: 0 }),
-            loadingAt('f=&c=loading-place', { parts: converted }), loadingAt('f=&c=loading-place', { parts: t => { t.video.id = 'otherplayer'; } }), loadingAt('f=&c=loading-place'), loadingAt('f=&c=loading-place')]);
+        const named = id => ({ parts: t => { t.video.id = id; } });
+        const answers = pm => { // a Jellyfin that answers the place by itself
+            const read = pm.getPlayerState;
+            pm.getPlayerState = function (player) { const state = read.apply(this, arguments); state.PlayState.PositionTicks = state.PlayState.PositionTicks || player.streamInfo.playerStartPositionTicks; return state; };
+        };
+        const [playing, back, start, offset, other, expo, there, clean] = await Promise.all([{}, {}, { start: 0 }, { parts: converted }, named('otherplayer'), named('expovideoplayer'), {}, { made: answers }].map(o => loadingAt('f=&c=loading-place', o)));
         await playing.begin(); playing.media.advance(playing.el, 10);
         await back.begin(); back.pm.seek(0); await followed();
-        const own = clean.video.currentTime; // a Jellyfin that answers the place by itself
-        clean.video.currentTime = function () { return arguments.length ? own.apply(this, arguments) : FIVE_MINUTES / 10000; };
-        moved.el.currentTime = 20; // a position read past 0, then 0 again, its player never having said 'playing'
-        moved.pm.getPlayerState(moved.video);
-        moved.el.currentTime = 0;
-        for (const t of [playing, back, start, offset, other, clean, moved]) { await t.pm.stop(); await followed(); }
+        there.media.honorFragment = true; there.media.metadata(there.el, 600, true); await followed();
+        for (const t of [playing, back, start, offset, other, expo, there, clean]) { await t.pm.stop(); await followed(); }
         const quiet = t => !appliedCount(t.w, 'loading-place') && !checksOf(t) && !t.w.__webClientFixes.failed.length;
         check('loading-place: an item that plays: stopped where it is, nothing counted or judged', Number(playing.stopped()) > FIVE_MINUTES && quiet(playing), playing.told());
         check('loading-place: ...gone back to its beginning: stopped at 0:00', back.stopped() === '0' && quiet(back), back.told());
         check('loading-place: an item opened at its beginning, stopped while it loads: at 0:00, nothing counted or judged', start.stopped() === '0' && quiet(start), start.told());
         check('loading-place: a conversion that starts at the place: read right by Jellyfin, nothing counted or judged', offset.stopped() === String(FIVE_MINUTES) && quiet(offset), offset.told());
         check('loading-place: another plugin\'s player: left alone', other.stopped() === '0' && quiet(other), other.told());
-        check('loading-place: Jellyfin answering the place by itself: a clean pass', clean.stopped() === String(FIVE_MINUTES) && !appliedCount(clean.w, 'loading-place') && checksOf(clean) === 'loading-place:clean', clean.told());
-        check('loading-place: a position read past 0: a 0 after it is left', moved.stopped() === '0' && quiet(moved), moved.told());
+        check('loading-place: ...a player that may not say it plays: left alone', expo.stopped() === '0' && quiet(expo), expo.told());
+        check('loading-place: the browser at the place by itself, the item not playing yet: at 5:00, no clean pass', there.stopped() === String(FIVE_MINUTES) && quiet(there), there.told());
+        check('loading-place: Jellyfin answering the place while the player is at 0: a clean pass', clean.stopped() === String(FIVE_MINUTES) && !appliedCount(clean.w, 'loading-place') && checksOf(clean) === 'loading-place:clean', clean.told());
     });
-
+    test('loading-place', async check => {
+        // A start the server wouldn't keep as a place (it would mark the item watched) isn't reported: a film's last
+        // tenth (a last chapter picked), an audiobook's last five minutes, a video under five minutes long.
+        const at = (start, item) => loadingAt('f=&c=loading-place', { start, item });
+        const [late, last, short, early, book] = await Promise.all([at(5500000000), at(3100000000, { Type: 'AudioBook' }), at(1000000000, { RunTimeTicks: 2900000000 }), at(5400000000), at(2900000000, { Type: 'AudioBook' })]);
+        for (const t of [late, last, short, early, book]) { await t.pm.stop(); await followed(); }
+        for (const [t, what] of [[late, 'in a film\'s last tenth'], [last, 'in an audiobook\'s last five minutes'], [short, 'in a video under five minutes']]) {
+            check(`loading-place: opened ${what}, stopped while it loads: at 0:00 as without the fix, nothing counted or judged`, t.stopped() === '0' && !appliedCount(t.w, 'loading-place') && !checksOf(t), t.told());
+        }
+        check('loading-place: ...just before a film\'s last tenth: kept', early.stopped() === '5400000000' && appliedCount(early.w, 'loading-place') === 1, early.told());
+        check('loading-place: ...before an audiobook\'s last five minutes: kept', book.stopped() === '2900000000' && appliedCount(book.w, 'loading-place') === 1, book.told());
+    });
+    test('loading-place', async check => {
+        // A change's new stream is the player's before its source goes in (updateVideoUrl on iOS and macOS, hls.js still
+        // to be fetched): what the old one says meanwhile, still playing, isn't the new one's.
+        const t = await streamStops(['loading-place'], { wait: true });
+        await t.change(); await t.info(); await t.encodings();
+        t.media.advance(t.elem, 1);
+        const during = t.pm.getPlayerState(t.player).PlayState.PositionTicks;
+        await t.go(0); await turns();
+        const loading = t.loading().length;
+        await t.elsewhere(); await followed();
+        const at = t.pm.reports.filter(r => r.kind === 'stopped').map(r => r.PositionTicks).join();
+        check('loading-place: something else picked while a change\'s new stream loads, the old one having played on after it was given: at 8:26', during === AT_826 + 10000000 && loading === 1 && at === String(AT_826) && appliedCount(t.w, 'loading-place') === 1, `during ${during} loading ${loading} at ${at}`);
+    });
     test('loading-place', async check => {
         // Beside the fixes that read or give a position while a reload loads: stream-position still sees that Jellyfin
         // reads 0 (and keeps 8:26 for a second change), and a Stop stream-stop carries out there is counted by it alone.

@@ -7547,33 +7547,43 @@
 
     // ================================================================== fix: loading-place: not reported
     //
-    // Every web player: a film (or a song or book with a place) opened at a place, and stopped or left while its file
-    // still loads, goes back to the beginning on the server. playbackManager's stop report takes its position from
-    // getPlayerState, which reads the player's currentTime() (playbackmanager.js v12.4 2272, onPlaybackStopped's at 3528,
-    // onPlaybackChanging's at 3614): 0 until the media plays, since the players seek to the place only then
-    // (htmlMediaHelper.js 135, from htmlVideoPlayer/plugin.js 1113 and htmlAudioPlayer/plugin.js 350). The server keeps
-    // the 0. Seen live on 12.4 with no plugin: a film opened at 5:00 over another film or a theme video, then Stop, Home
-    // or Back while its file loaded.
-    // Here getPlayerState, for one of Jellyfin's own players whose stream (audio or video) was asked to start at a place
-    // (playerStartPositionTicks) and hasn't begun to play, answers that place where Jellyfin reads none. So the progress
-    // and start reports made meanwhile say it too. A stream has begun once its player has said 'playing' (it seeks to
-    // the place just before saying so), or once a position past 0 was read: a 0 from then on is the user's (a seek to
-    // the beginning), and is left. A conversion whose stream starts at the place itself (transcodingOffsetTicks) reads
-    // right already, and is left.
-    // Judged and counted at a stop alone (a playbackstop whose state is one read so): Jellyfin having read none is the
-    // bug, Jellyfin having read the place is a clean pass. A Stop stream-stop carries out keeps the place itself, and is
-    // that fix's alone. Watching, the place is only told as lost, and kept from then on.
+    // Every web player: a film or an audiobook opened at a place, and stopped or left while its file still loads, goes
+    // back to the beginning on the server. playbackManager's stop report takes its position from getPlayerState, which
+    // reads the player's currentTime() (playbackmanager.js v12.4 2272; onPlaybackStopped's at 3528, onPlaybackChanging's
+    // at 3614). That is 0 until the file's first part is there: the browser goes to the place in the address (#t=,
+    // htmlVideoPlayer/plugin.js 602) only then, and where it can't, the player seeks as the item plays
+    // (htmlMediaHelper.js 135). The server keeps the 0. Seen live on 12.4 with no plugin: a film opened at 5:00 over
+    // another film or a theme video, then Stop, Home or Back while its file loaded.
+    // Here getPlayerState answers the place the stream was asked to start at (playerStartPositionTicks) where Jellyfin
+    // reads 0 and the stream hasn't begun: its player hasn't said 'playing' (after that, a 0 is the user's, gone back to
+    // the beginning). So the start and progress reports made meanwhile say it too. Left as Jellyfin reads it:
+    // - players that may not say 'playing' (LOADING_PLAYERS are those whose code does: jellyfin-web's and mpv's);
+    // - a conversion whose stream starts at the place itself (transcodingOffsetTicks), which reads right;
+    // - a start the server wouldn't keep as a place (keptAsPlace): it would mark the item watched.
+    // Judged and counted at a stop alone (a playbackstop whose state is one read so): Jellyfin having read 0 is the bug.
+    // A clean pass is Jellyfin having read the place with the player itself still at 0: one at the place may be the
+    // browser's doing, as today. A Stop stream-stop carries out keeps the place itself, and is that fix's alone.
+    // Watching, the place is only told as lost, and kept from then on.
+    var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
+
+    // Whether the server keeps ticks as item's place, by its default settings (UserDataManager.cs v12.4 UpdatePlayState):
+    // not in a film's last tenth, in an audiobook's last five minutes, or in anything else under five minutes long.
+    function keptAsPlace(item, ticks) {
+        var runtime = (item && item.RunTimeTicks) || 0, fiveMinutes = 3000000000;
+        return item && item.Type === 'AudioBook' ? runtime - ticks >= fiveMinutes : runtime >= fiveMinutes && ticks <= runtime * 0.9;
+    }
+
     function loadingState(state, player) {
-        var stream = queuedPlayer(player) && player.streamInfo, play = state && state.PlayState;
+        var stream = player && LOADING_PLAYERS.indexOf(player.id) >= 0 && player.streamInfo, play = state && state.PlayState;
         var start = stream && !stream.__wcfBegun && !stream.transcodingOffsetTicks && stream.playerStartPositionTicks;
-        if (!(start > 0) || !play || (stream.mediaType !== 'Video' && stream.mediaType !== 'Audio')) {
+        if (!(start > 0) || !play) {
             return;
         }
-        if (play.PositionTicks === start) {
-            state.__wcfPlace = 'clean';
-        } else if (play.PositionTicks > 0) {
-            stream.__wcfBegun = true;
-        } else { // 0, or NaN from a player already torn down
+        if (play.PositionTicks > 0) {
+            if (play.PositionTicks === start && !player.currentTime()) {
+                state.__wcfPlace = 'clean';
+            }
+        } else if (keptAsPlace(stream.item, start)) { // 0, or NaN from a player already torn down
             state.__wcfPlace = start;
             if (repairing('loading-place')) {
                 play.PositionTicks = start;
