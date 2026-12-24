@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
 using Book = Jellyfin.Plugin.DogEar.Library.Book;
 using User = Jellyfin.Database.Implementations.Entities.User;
 
@@ -15,8 +16,9 @@ public sealed partial class PlaybackMonitor
     // (short of the length Jellyfin measured for it). With no such stop yet, the start is kept for one that comes late
     // (_starts, NextStarted). A start of a file itself drops a start of its next file kept that way: back in it, its
     // complete stop is a place again.
-    private void FinishPrevious(Book book, User user, string sessionId, Guid startedId)
+    private void FinishPrevious(Book book, User user, SessionInfo session, Guid startedId)
     {
+        var sessionId = session.Id;
         var at = book.IndexOf(startedId);
         TakeNextStart(book, user, sessionId, at);
         if (at <= 0)
@@ -31,7 +33,7 @@ public sealed partial class PlaybackMonitor
             return;
         }
 
-        _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true, sessionId);
+        _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true, session.DeviceId);
     }
 
     // Whether the book's file after itemId started for the user in this session in the last LateStopWindow (_starts).
@@ -190,7 +192,7 @@ public sealed partial class PlaybackMonitor
         }
 
         book ??= _books.Index.FindByAnyId(e.Item.Id);
-        return book is not null && _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), last.At, session.Id, byHand);
+        return book is not null && _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), last.At, session.DeviceId, byHand);
     }
 
     // Whether a Stop is Jellyfin's idle check's for a play that never gave a place: its app started the file with none and

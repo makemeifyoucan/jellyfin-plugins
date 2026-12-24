@@ -202,7 +202,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
-                FinishPrevious(book, u, e.Session.Id, item.Id);
+                FinishPrevious(book, u, e.Session, item.Id);
                 _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, _books.PlayedInJellyfin(u, item) ? DateTime.UtcNow : null);
             }
 
@@ -368,7 +368,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             book ??= _books.Index.FindByAnyId(e.Item.Id);
         }
 
-        _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.Id);
+        _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.DeviceId);
     }
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);

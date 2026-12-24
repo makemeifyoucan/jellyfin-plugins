@@ -21,7 +21,8 @@ public sealed class ProgressStore : IDisposable
     private readonly Dictionary<Guid, UserProgress> _users;
 
     // What last changed each place since the server started, by user and file, under _lock (a few dozen bytes a file). Not
-    // saved: it is compared only with what devices gave since then (PlaybackMonitor).
+    // saved: it is compared with what devices gave since then (PlaybackMonitor), and a device's Play after a pause goes by
+    // it (BookService.MovedElsewhere; a limit: after a restart that Play goes on from the device's own place).
     private readonly Dictionary<(Guid User, Guid Item), Change> _changes = new();
 
     public ProgressStore(IApplicationPaths paths, ILogger<ProgressStore> logger)
@@ -74,7 +75,7 @@ public sealed class ProgressStore : IDisposable
 
     /// <summary>
     /// Records where the user is in a file, heard now, or at <paramref name="heardUtc"/>: a place moved to a new file
-    /// keeps when it was heard, so it doesn't become the latest activity. <paramref name="playedOn"/>: the session whose
+    /// keeps when it was heard, so it doesn't become the latest activity. <paramref name="playedOn"/>: the device whose
     /// play gave it; null for one set by hand (see <see cref="ChangedSince"/>).
     /// </summary>
     public void Set(Guid userId, Guid itemId, long positionTicks, bool finished, Library.FileKey? key = null, DateTime? heardUtc = null, string? playedOn = null)
@@ -103,15 +104,25 @@ public sealed class ProgressStore : IDisposable
 
     /// <summary>
     /// Whether the user's place in any of these files (a book's) was changed after <paramref name="at"/> by another
-    /// session's play than <paramref name="session"/>'s, or, with <paramref name="byHand"/>, by hand (Mark played or
+    /// device's play than <paramref name="device"/>'s, or, with <paramref name="byHand"/>, by hand (Mark played or
     /// unplayed, a place set).
     /// </summary>
-    public bool ChangedSince(Guid userId, IEnumerable<Guid> itemIds, DateTime at, string session, bool byHand)
+    public bool ChangedSince(Guid userId, IEnumerable<Guid> itemIds, DateTime at, string? device, bool byHand)
     {
         lock (_lock)
         {
             return itemIds.Any(id => _changes.TryGetValue((userId, id), out var c)
-                && ((c.PlayedOn != session && c.PlayedAt > at) || (byHand && c.ByHandAt > at)));
+                && ((c.PlayedOn != device && c.PlayedAt > at) || (byHand && c.ByHandAt > at)));
+        }
+    }
+
+    /// <summary>When a play on the device last changed the user's place in any of these files, as far as is known.</summary>
+    public DateTime LastPlayedOn(Guid userId, IEnumerable<Guid> itemIds, string? device)
+    {
+        lock (_lock)
+        {
+            return itemIds.Select(id => _changes.GetValueOrDefault((userId, id)))
+                .Where(c => c.PlayedOn == device).Select(c => c.PlayedAt).DefaultIfEmpty().Max();
         }
     }
 
@@ -512,6 +523,7 @@ public sealed class ProgressStore : IDisposable
         return u;
     }
 
-    // PlayedOn, PlayedAt: the last play that changed the place. Kept when it is changed by hand after.
+    // PlayedOn (a device's id: it outlives the device's session, which ends as its connection drops), PlayedAt: the last
+    // play that changed the place. Kept when it is changed by hand after.
     private readonly record struct Change(string? PlayedOn, DateTime PlayedAt, DateTime ByHandAt);
 }
