@@ -4655,6 +4655,13 @@ run(async () => {
 
     // ================================================================ 1.6.1: reaching the player reliably
     // Opens the library and presses a book's play button.
+    // The server answers at last: every round trip held at the gate, in order, and those to come.
+    const answer = (t, gate) => {
+        t.pm.unhold(gate);
+        while (t.pm.held(gate)) {
+            t.pm.release(gate);
+        }
+    };
     const playFromLibrary = async (doc, id) => {
         doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
         await wait(150);
@@ -11202,6 +11209,230 @@ run(async () => {
             t.w.close();
         }
     }
+    // book2's start, the server's word on how to stream it held; again: until DogEar has sent it a second time
+    const heldStart = async again => {
+        const t = await setup('#/home', { __own: true });
+        t.pm.hold('playbackInfo');
+        await wait(900);
+        await playFromLibrary(t.doc, 'book2');
+        if (again) {
+            await waitFor(() => t.pm.held('playbackInfo') === 2, 30000);
+        }
+        return t;
+    };
+    const toldNotStarted = async t => {
+        const said = () => /didn't start on this device/.test(t.doc.body.textContent);
+        await waitFor(said, 60000);
+        return said();
+    };
+    {
+        // dogear-bug-slow-start-plays-after-toast: a book started on a link so slow that the server's word on how to stream
+        // it comes only after DogEar has sent the start again and then said it didn't start: it doesn't play by itself
+        // then, neither the first play nor the one sent again (seen live, main cebdf39). A play of the same file asked
+        // from Jellyfin's pages since is the listener's own: it plays.
+        for (const again of [false, true]) {
+            const t = await heldStart();
+            const told = await toldNotStarted(t), asked = t.pm.held('playbackInfo');
+            if (again) {
+                t.pm.play({ items: [t.itemFor(B1)] }).catch(() => {});
+                await wait(500);
+            }
+            answer(t, 'playbackInfo');
+            await wait(5000);
+            check(again ? '...: the same file played from Jellyfin\'s pages since: it plays'
+                : 'a start said not to have come, the server\'s answer to it coming afterwards: the book doesn\'t play by itself',
+                asked === 2 && told && (again ? playingItem(t) === B1 : playingItem(t) === null && t.pm.getCurrentPlayer() === null && startsOf(t.pm, B1) === 0),
+                { asked, told, item: playingItem(t), player: (t.pm.getCurrentPlayer() || {}).id, starts: startsOf(t.pm, B1) });
+            t.w.close();
+        }
+    }
+    {
+        // ... with a song still playing as that is said (its item's details not answered yet, so nothing has been stopped
+        // for the book): the book plays as its answer comes, as before. Stopping it then would leave silence.
+        const t = await setup('#/home', { __own: true });
+        await t.pm.play({ items: [t.itemFor(SONG)] });
+        await wait(1000);
+        t.pm.hold('items');
+        await playFromLibrary(t.doc, 'book1');
+        const told = await toldNotStarted(t), song = (t.pm.currentItem(t.own.audio) || {}).Id;
+        answer(t, 'items');
+        await wait(5000);
+        check('a start said not to have come while a song plays on, answered afterwards: the book plays', told && song === SONG && playingItem(t) === A1,
+            { told, song, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // ... nor once something else was played since: a song, stopped again, or another book, which plays on as the two
+        // answers come (review round 1: any other play let the start given up on play, over that book).
+        for (const what of ['song', 'book']) {
+            const t = await heldStart();
+            const told = await toldNotStarted(t);
+            t.pm.unhold('playbackInfo'); // what is asked from now on is answered
+            if (what === 'song') {
+                await t.pm.play({ items: [t.itemFor(SONG)] });
+                await wait(2000);
+                await t.pm.stop();
+            } else {
+                await playFromLibrary(t.doc, 'book1');
+            }
+            await wait(2000);
+            const late = t.pm.held('playbackInfo'), before = playingItem(t);
+            answer(t, 'playbackInfo');
+            await wait(5000);
+            check(`a start said not to have come, then ${what === 'song' ? 'a song played and stopped' : 'another book played'}, then its answers: ${what === 'song' ? 'nothing plays' : 'that book plays on'}`,
+                told && late === 2 && playingItem(t) === before && before === (what === 'song' ? null : A1) && (!before || !t.hub.element().paused)
+                && startsOf(t.pm, B1) === 0, { told, late, before, item: playingItem(t) });
+            t.w.close();
+        }
+    }
+    {
+        // ... nor when a song played on as that was said, and was stopped before the answer (review round 1)
+        const t = await setup('#/home', { __own: true });
+        await t.pm.play({ items: [t.itemFor(SONG)] });
+        await wait(1000);
+        t.pm.hold('items');
+        await playFromLibrary(t.doc, 'book1');
+        const told = await toldNotStarted(t);
+        await t.pm.stop();
+        await wait(2000);
+        const late = t.pm.held('items');
+        answer(t, 'items');
+        await wait(5000);
+        check('a start said not to have come while a song plays, the song stopped, then its answers: nothing plays',
+            told && late > 0 && playingItem(t) === null && startsOf(t.pm, A1) === 0, { told, late, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // A start sent again whose first play then comes: the second one's answer, later, doesn't start the book over
+        // where the first one did (seen live, main 96f6f157: 10 s heard twice).
+        const t = await heldStart(true);
+        const asked = t.pm.held('playbackInfo');
+        t.pm.release('playbackInfo');
+        await wait(1000);
+        t.hub.element().currentTime = 10; // 10 s on
+        await wait(300);
+        const at = t.hub.position() / TICKS;
+        answer(t, 'playbackInfo');
+        await wait(2000);
+        check('a start sent again, both plays answered, 10 s apart: the book plays on, started once',
+            asked === 2 && at === 10 && t.hub.position() / TICKS === 10 && !t.hub.element().paused && startsOf(t.pm, B1) === 1,
+            { asked, at, then: t.hub.position() / TICKS, starts: startsOf(t.pm, B1) });
+        t.w.close();
+    }
+    {
+        // ... and pressed again once DogEar has said so: that start plays on as the two given up on are answered (review
+        // round 3: they started the book over)
+        const t = await heldStart();
+        const told = await toldNotStarted(t);
+        t.pm.unhold('playbackInfo');
+        t.doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(2000);
+        t.hub.element().currentTime = 10; // 10 s on
+        await wait(300);
+        const late = t.pm.held('playbackInfo');
+        answer(t, 'playbackInfo');
+        await wait(2000);
+        check('a start said not to have come, Play pressed again, then the answers to the two before: the book plays on',
+            told && late === 2 && playingItem(t) === B1 && !t.hub.element().paused && t.hub.position() / TICKS === 10 && startsOf(t.pm, B1) === 1,
+            { told, late, item: playingItem(t), at: t.hub.position() / TICKS, starts: startsOf(t.pm, B1) });
+        t.w.close();
+    }
+    {
+        // ... and pressed twice before DogEar says so: neither press's start plays by itself later (review round 4)
+        const t = await heldStart();
+        await wait(3000);
+        t.doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        const told = await toldNotStarted(t), late = t.pm.held('playbackInfo');
+        answer(t, 'playbackInfo');
+        await wait(5000);
+        check('Play pressed twice, then said not to have come: the book doesn\'t play by itself as the answers come', told && late === 3
+            && playingItem(t) === null && startsOf(t.pm, B1) === 0, { told, late, item: playingItem(t), starts: startsOf(t.pm, B1) });
+        t.w.close();
+    }
+    {
+        // ... and when the first of the two comes and its file can't be loaded, the second plays (round 5)
+        const t = await heldStart(true);
+        t.media.fails = () => 4;
+        t.pm.release('playbackInfo');
+        await wait(1000);
+        const failed = !t.hub.element() || t.hub.element().paused;
+        t.media.fails = {};
+        answer(t, 'playbackInfo');
+        await wait(3000);
+        check('a start sent again, the first come but its file not loaded: the second plays', failed && playingItem(t) === B1 && !t.hub.element().paused,
+            { failed, item: playingItem(t), starts: startsOf(t.pm, B1), marks: t.pm.streamInfos.map(i => i.aspectRatio) });
+        t.w.close();
+    }
+    {
+        // ... but a chapter picked while Play's own start is on its way plays, though Play's comes first (round 4)
+        const t = await setup('#/home', { __own: true, __play: atChapter(single) });
+        t.pm.hold('playbackInfo');
+        await wait(900);
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        t.doc.querySelector('.abp-browser [data-book="book1"] .cardImageContainer').click();
+        await wait(500);
+        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        await waitFor(() => t.pm.held('playbackInfo') === 1);
+        t.doc.querySelector('.abp-book [data-chapter="2"]').click();
+        await waitFor(() => t.pm.held('playbackInfo') === 2);
+        const at = [];
+        for (let i = 0; i < 2; i++) {
+            t.pm.release('playbackInfo');
+            await wait(1000);
+            at.push(playingItem(t) === A1 && !t.hub.element().paused ? Math.floor(t.hub.position() / TICKS) : null);
+        }
+        const chapter = Math.floor(single.Chapters[2].StartTicks / TICKS);
+        check('a chapter picked while Play\'s start is on its way, the answers in turn: the chapter plays', at[0] != null && at[0] < chapter && at[1] === chapter, { at, chapter });
+        t.w.close();
+    }
+    {
+        // ... and with another book picked from Jellyfin's pages before the first of the two comes: the second doesn't start
+        // over it either, and is no longer under way once refused (hub.changing); the book picked then plays (round 3)
+        const t = await heldStart(true);
+        t.pm.play({ items: [t.itemFor(A1)] }).catch(() => {});
+        await waitFor(() => t.pm.held('playbackInfo') === 3);
+        const seen = [];
+        for (let i = 0; i < 3; i++) {
+            t.pm.release('playbackInfo');
+            await wait(1000);
+            seen.push(playingItem(t) + ' ' + startsOf(t.pm, B1));
+        }
+        check('a start sent again, another book picked from Jellyfin\'s pages, the answers in turn: each once, that book last',
+            seen.join() === [B1 + ' 1', B1 + ' 1', A1 + ' 1'].join() && !t.hub.changing(), { seen, changing: t.hub.changing() });
+        t.w.close();
+    }
+    {
+        // ... and a start that came is never given up on: the queue brings its item again, its mark with it (round 3)
+        const t = await heldStart(true);
+        t.pm.unhold('playbackInfo');
+        t.pm.release('playbackInfo');
+        await wait(1000);
+        const first = playingItem(t), mark = t.pm.streamInfos[0].aspectRatio;
+        await pickInQueue(t, 1);
+        await wait(1000);
+        const next = playingItem(t);
+        await pickInQueue(t, 0);
+        await wait(1000);
+        check('a start sent again, the first come: its file picked again in Jellyfin\'s queue plays', first === B1 && next && next !== B1
+            && playingItem(t) === B1 && !!mark && t.pm.streamInfos[t.pm.streamInfos.length - 1].aspectRatio === mark,
+            { first, next, now: playingItem(t), marks: t.pm.streamInfos.map(i => i.aspectRatio) });
+        t.w.close();
+    }
+    {
+        // ... and the listener's own play of the file, asked before the first of the two starts, isn't refused (round 2)
+        const t = await heldStart(true);
+        t.pm.play({ items: [t.itemFor(B1)], startPositionTicks: 0 }).catch(() => {});
+        await waitFor(() => t.pm.held('playbackInfo') === 3);
+        const asked = t.pm.held('playbackInfo');
+        t.pm.release('playbackInfo');
+        await wait(1000);
+        answer(t, 'playbackInfo');
+        await wait(2000);
+        check('a start sent again, the file then played from Jellyfin\'s pages, the answers in turn: that play isn\'t refused',
+            asked === 3 && startsOf(t.pm, B1) >= 2 && playingItem(t) === B1 && !t.hub.element().paused, { asked, starts: startsOf(t.pm, B1), item: playingItem(t) });
+        t.w.close();
+    }
     {
         // dogear-back-past-screen-page-place: a page of DogEar's and Jellyfin's page under it come back where they were.
         // jsdom keeps no scroll: scrollTo sets it here, and pushed notes where it was as each entry was left (where the
@@ -14845,10 +15076,7 @@ run(async () => {
         const asked = nextStarted(t.calls);
         t.doc.querySelector('.abp-player [data-chapter="0"]').click();
         await wait(500);
-        t.pm.unhold('precheck');
-        while (t.pm.held('precheck')) {
-            t.pm.release('precheck'); // the next book's play, then the chapter's
-        }
+        answer(t, 'precheck'); // the next book's play, then the chapter's
         await wait(6000);
         const el = t.hub.element();
         check('a chapter picked once the next book\'s play is sent: it plays, and stays', asked === 1 && playingItem(t) === CRED && !!el && !el.paused, Object.assign({ asked }, atEnd(t)));
