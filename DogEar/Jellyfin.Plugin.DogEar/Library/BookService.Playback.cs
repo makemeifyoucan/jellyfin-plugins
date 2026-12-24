@@ -120,13 +120,18 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Notes that these files are about to start at a planned position, so auto-resume leaves them alone.
+    /// Notes that these files are about to start at a planned position, so auto-resume leaves them alone. From the one it
+    /// starts at on, a file marked finished moments ago is a new listen, whose reports count (<see cref="JustFinished"/>).
     /// </summary>
     public void RecordIntent(Guid userId, PlayPlanDto plan)
     {
-        foreach (var id in plan.ItemIds)
+        for (var i = 0; i < plan.ItemIds.Length; i++)
         {
-            _intents.Set((userId, id), true);
+            _intents.Set((userId, plan.ItemIds[i]), true);
+            if (i >= plan.StartIndex)
+            {
+                _justFinished.TryTake((userId, plan.ItemIds[i]));
+            }
         }
     }
 
