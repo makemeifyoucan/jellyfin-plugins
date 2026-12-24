@@ -10,12 +10,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-// The copies run without the repository's lock (no git there), whatever the caller's environment names.
-delete process.env.JELLYFIN_PLUGINS_BUILD_LOCK;
+const { onlyScratchGit } = require('../scratch-git');
 
 const TOOLS = path.join(__dirname, '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'live-plugins-test-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
+// No git there, so the copies run without a lock.
+onlyScratchGit(scratch);
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {

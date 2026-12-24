@@ -9,6 +9,7 @@
 //   Jellyfin package; in the default mode, nothing changes; a folder without Jellyfin's DLLs stops restore with an
 //   error naming it, and one without one of them compiles without it, with a warning naming it. The real plugins aren't
 //   evaluated, so no plugin's build depends on another's project.
+// - The same projects: .NET's code analyzers run in a plugin's compile, and not in a test project's.
 // Needs dotnet for the second part (skipped without it). Run: node tools/tests/jellyfin-references.test.js
 'use strict';
 const fs = require('fs');
@@ -120,11 +121,11 @@ for (const name of given.slice(0, -1)) fs.writeFileSync(path.join(short, name + 
 const dotnet = (args) => new Promise((resolve) => execFile('dotnet', args, { cwd: scratch, maxBuffer: 1 << 24 },
     (error, stdout, stderr) => resolve({ status: error ? error.code || 1 : 0, stdout, stderr })));
 async function items(csproj, props, target = []) {
-    const r = await dotnet(['msbuild', csproj, '-nologo', '-getItem:PackageReference', '-getItem:Reference', '-getItem:FrameworkReference', ...target, ...props]);
+    const r = await dotnet(['msbuild', csproj, '-nologo', '-getItem:PackageReference', '-getItem:Reference', '-getItem:FrameworkReference', '-getProperty:RunAnalyzers', ...target, ...props]);
     try {
-        const parsed = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))).Items;
+        const { Items: parsed, Properties: { RunAnalyzers: analyzers } } = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
         return { packages: (parsed.PackageReference || []).map((p) => p.Identity), references: parsed.Reference || [],
-            frameworks: (parsed.FrameworkReference || []).map((p) => p.Identity) };
+            frameworks: (parsed.FrameworkReference || []).map((p) => p.Identity), analyzers };
     } catch {
         return { error: r.stdout + r.stderr, packages: [], references: [], frameworks: [] };
     }
@@ -182,6 +183,8 @@ const wrong = path.join(scratch, 'not-jellyfin');
         check(`--refdir without one of Jellyfin's DLLs, ${name}: the others, without it`, same(r.references.map((x) => x.Identity),
             given.filter((g) => g !== lacking)) && r.references.every((x) => x.Private === copied), r);
     }
+    check('a plugin compiles with .NET\'s code analyzers', defPlugin.analyzers === '', defPlugin);
+    check('a test project compiles without them', defTests.analyzers === 'false', defTests);
 
     console.log(`jellyfin-references: ${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);

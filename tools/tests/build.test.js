@@ -1,23 +1,24 @@
 // build.sh's test runs, on a copy of build.sh in a made-up repository: a plugin with stand-in suites, and stand-ins
 // for dotnet, tools/npm-install.sh, tools/check-organization.js, tools/check-served.js, tools/check-embedded.js and
 // tools/package.py, each of which logs its call. A failing suite shows its FAIL lines (or, with none, the end of its output) and names its kept
-// log; the suites after it still run; the build exits 1 before packaging. Run: node tools/tests/build.test.js
+// log; the suites after it still run; the build exits 1 before packaging. A one-plugin build skips the tools' own suites
+// when they already passed with the same shared files (in a git repository). Several suites run at once. Run: node tools/tests/build.test.js
 'use strict';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
-// The copies run without the repository's lock (no git there), whatever the caller's environment names.
-delete process.env.JELLYFIN_PLUGINS_BUILD_LOCK;
+const { spawn, spawnSync } = require('child_process');
+const { onlyScratchGit } = require('../scratch-git');
+const { check, run } = require('../checks').checks();
 
 const ROOT = path.join(__dirname, '..', '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'build-test-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
+onlyScratchGit(scratch);
+// The copies may skip the tools' suites, whatever the caller's environment (not with FAKE_JELLYFIN or without a HOME).
+delete process.env.FAKE_JELLYFIN;
+process.env.HOME = scratch;
 
-let pass = 0, fail = 0;
-function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : JSON.stringify(detail)); }
-}
 const write = (file, text, mode) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text, { mode: mode || 0o644 });
@@ -73,10 +74,11 @@ echo "dotnet $1 \${2:-}" >> "${path.join(scratch, 'calls.log')}"
 `, 0o755);
 const logs = path.join(scratch, 'tmp');
 fs.mkdirSync(logs);
-function build(dir, env) {
+const buildEnv = (env) => ({ ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: logs, ...env });
+function build(dir, env, args = ['--plugin', 'Fake']) {
     fs.rmSync(path.join(scratch, 'calls.log'), { force: true });
-    const r = spawnSync('bash', ['build.sh', '--plugin', 'Fake'], { cwd: dir, encoding: 'utf8',
-        env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: logs, ...env } });
+    const r = spawnSync('bash', ['build.sh', ...args], { cwd: dir, encoding: 'utf8',
+        env: buildEnv(env), input: 'typed at the terminal' });
     const calls = fs.existsSync(path.join(scratch, 'calls.log'))
         ? fs.readFileSync(path.join(scratch, 'calls.log'), 'utf8').trim().split('\n') : [];
     return { status: r.status, out: r.stdout, err: r.stderr, calls, logs: fs.readdirSync(logs) };
@@ -187,6 +189,87 @@ check('a failing tools suite: shown, the next tools suite runs, then the build s
 check('a failing tools suite: the organization and served checks don\'t run either',
     !r.calls.includes('organization') && !r.calls.includes('served'), r.calls);
 
+// ---- a one-plugin build skips the tools' suites that passed with the same shared files ----
+
+const ran = (result) => result.calls.includes('suite tools-a');
+const shared = {
+    '.gitignore': fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8'), 'tools/some-tool.js': '// a tool\n', 'README.md': 'About\n',
+    // it fails with FAKE_TOOLS_FAIL set, as a test that fails now and then
+    'tools/tests/a.test.js': `if (process.env.FAKE_TOOLS_FAIL) process.exit(1);\n` + suite('tools-a', ['fine']),
+    'Fake/tests/js/b.test.js': suite('js-b', ['fine']),
+};
+let dir = repo(shared);
+check('outside git: the tools\' suites run every time', ran(build(dir)) && ran(build(dir)));
+dir = repo(shared);
+spawnSync('git', ['init', '-q'], { cwd: dir });
+check('a first one-plugin build: the tools\' suites run', ran(build(dir)));
+r = build(dir);
+check('the next: skipped, and it says so; the rest of the build is the same', r.status === 0 && !ran(r) &&
+    /tools\/tests: skipped/.test(r.out) && r.calls.includes('organization') && r.calls.includes('suite js-b') &&
+    r.calls[r.calls.length - 1] === 'package', r);
+write(path.join(dir, 'Fake', 'Jellyfin.Plugin.Fake', 'Plugin.cs'), '// changed\n');
+check('a plugin\'s file changed: still skipped', !ran(build(dir)));
+check('a build of every plugin: they run, whatever passed before', ran(build(dir, {}, [])));
+for (const [what, change] of [
+    ['a tool changed', () => write(path.join(dir, 'tools', 'some-tool.js'), '// changed\n')],
+    ['a new shared file', () => write(path.join(dir, 'tools', 'new-tool.js'), '')],
+    ['a shared file at the root changed', () => write(path.join(dir, 'README.md'), 'More\n')],
+    ['a shared file gone', () => fs.rmSync(path.join(dir, 'tools', 'new-tool.js'))],
+    ['another Node.js', () => write(path.join(bin, 'node'),
+        `#!/bin/bash\n[ "$1" = --version ] && echo v0.0.0 && exit\nexec "${process.execPath}" "$@"\n`, 0o755)],
+]) {
+    change();
+    check(`${what}: they run, once`, ran(build(dir)) && !ran(build(dir)));
+}
+fs.rmSync(path.join(bin, 'node'));
+// Behind a script that runs it, which stays as it was
+const version = path.join(scratch, 'python-version');
+write(version, 'Python 3.98');
+write(path.join(bin, 'python3'), `#!/bin/bash\n[ "$1" = --version ] && cat "${version}" && exit\nPATH="\${PATH#*:}" exec python3 "$@"\n`, 0o755);
+build(dir);
+write(version, 'Python 3.99');
+check('another Python in the same place: they run, once', ran(build(dir)) && !ran(build(dir)));
+fs.rmSync(path.join(bin, 'python3'));
+check('they fail with the same files, in a build of every plugin: they run again', build(dir, { FAKE_TOOLS_FAIL: '1' }, []).status === 1
+    && ran(build(dir)) && !ran(build(dir)));
+write(path.join(dir, 'README.md'), 'Changed\n');
+check('they fail after a change: never taken as passed', build(dir, { FAKE_TOOLS_FAIL: '1' }).status === 1 && ran(build(dir)));
+write(path.join(dir, 'README.md'), 'More\n');
+check('a change undone: skipped, as they passed with it', !ran(build(dir)));
+const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir });
+git('add', '.');
+git('commit', '-qm', 'all');
+const worktree = path.join(dir, 'worktrees', 'one');
+git('worktree', 'add', '-q', worktree);
+fs.symlinkSync(bin, path.join(worktree, 'node_modules'));
+check('another worktree with the same files, its node_modules a link: skipped', !ran(build(worktree)));
+check('a worktree inside the checkout: no change to it', !ran(build(dir)));
+write(path.join(dir, 'node_modules', '.package-lock.json'), '{}');
+check('other npm packages installed: they run, once', ran(build(dir)) && !ran(build(dir)));
+const android = path.join(scratch, 'android');
+write(path.join(android, 'app', 'src', 'main', 'assets', 'native', 'nativeshell.js'), '// the app\n');
+check('FAKE_JELLYFIN (the tests load the fake it names): they run every time, and it isn\'t taken as passed',
+    ran(build(dir, { FAKE_JELLYFIN: 'x.js' })) && ran(build(dir, { FAKE_JELLYFIN: 'x.js' })));
+const withApp = { JELLYFIN_ANDROID: android };
+check('jellyfin-android\'s nativeshell.js there: they run, once', ran(build(dir, withApp)) && !ran(build(dir, withApp)));
+const noHome = { HOME: undefined, NUGET_PACKAGES: undefined };
+check('no HOME (the package cache is looked for there): they run every time', ran(build(dir, noHome)) && ran(build(dir, noHome)));
+write(path.join(dir, 'README.md'), 'Changed again\n');
+write(path.join(dir, 'tools', 'tests', 'b.test.js'), `require('fs').writeFileSync('README.md', 'Edited meanwhile\\n');\n` + suite('tools-b', []));
+build(dir);
+write(path.join(dir, 'README.md'), 'Changed again\n');
+check('a shared file edited while they ran: not taken as passed, before the edit or after', ran(build(dir)));
+fs.rmSync(path.join(dir, 'tools', 'tests', 'b.test.js'));
+// A folder where the records go that can't be made or written (a file there, as root can write anywhere).
+const records = path.join(dir, '.git', 'tools-tests-passed');
+fs.rmSync(records, { recursive: true, force: true });
+write(records, '');
+r = build(dir);
+check('nowhere to keep the record: they run every time, and the build goes on', r.status === 0 && ran(r) && ran(build(dir)) && !r.err, r);
+fs.rmSync(records);
+fs.writeFileSync(path.join(dir, '.git', 'index'), 'broken');
+check('git can\'t list the files: they run every time', ran(build(dir)) && ran(build(dir)));
+
 // ---- a script that isn't the same code served stripped stops the build before it builds anything ----
 
 r = build(repo({ 'Fake/tests/js/a.test.js': suite('js-a', []) }), { FAKE_SERVED_FAIL: '1' });
@@ -208,5 +291,102 @@ r = build(repo({ 'Fake/tests/js/a.test.js': suite('js-a', []) }), { FAKE_BUILD_F
 check('a failing dotnet build: stops before the suites and packaging, no log left', r.status !== 0 &&
     !r.calls.includes('suite js-a') && !r.calls.includes('package') && fs.readdirSync(logs).length === before, r);
 
-console.log(`build: ${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// ---- suites run at once, up to --jobs of them, and show their results in their own order ----
+
+// A suite that runs `body` (with note(text): a line of calls.log), then passes.
+const timed = (name, body) => `const fs = require('fs');
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const note = (text) => fs.appendFileSync(${JSON.stringify(path.join(scratch, 'calls.log'))}, text + '\\n');
+${body}
+console.log('${name}: 1 passed, 0 failed');
+`;
+// The first waits for the second to start, at most 10 s: only a build that runs both at once shows it.
+const meet = path.join(scratch, 'second-started');
+r = build(repo({
+    'Fake/tests/js/a.test.js': timed('first', `
+        for (let i = 0; i < 100 && !fs.existsSync(${JSON.stringify(meet)}); i++) sleep(100);
+        console.error('first\\'s stderr');
+        if (!fs.existsSync(${JSON.stringify(meet)})) { console.log('FAIL alone'); process.exit(1); }
+        sleep(300);`),
+    'Fake/tests/js/b.test.js': timed('second', `fs.writeFileSync(${JSON.stringify(meet)}, ''); console.error('second\\'s stderr');`),
+}), {}, ['--plugin', 'Fake', '--jobs', '2']);
+check('two at once: both run together, and the first\'s result and stderr come first though it ends last', r.status === 0 &&
+    /first: 1 passed[^]*b\.test\.js\nsecond: 1 passed/.test(r.out) && /first's stderr\nsecond's stderr/.test(r.err), r);
+const counted = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((n) =>
+    [`Fake/tests/js/${n}.test.js`, timed(n, "note('+'); sleep(150); note('-');")]));
+const most = (calls) => { let now = 0, top = 0; for (const c of calls) { now += c === '+' ? 1 : c === '-' ? -1 : 0; top = Math.max(top, now); } return top; };
+for (const jobs of [1, 3]) {
+    r = build(repo(counted), {}, ['--plugin', 'Fake', '--jobs', String(jobs)]);
+    check(`--jobs ${jobs}: five suites, never more than ${jobs} at once`, r.status === 0 && most(r.calls) <= jobs
+        && r.calls.filter((c) => c === '-').length === 5, r.calls);
+}
+for (const jobs of ['0', 'two', '']) {
+    r = build(repo({}), {}, ['--jobs', jobs]);
+    check(`--jobs "${jobs}": refused before anything runs, exit 2`, r.status === 2 && !r.calls.includes('organization'), r);
+}
+
+r = build(repo({ 'Fake/tests/js/a.test.js': timed('reads', "note('read ' + fs.readFileSync(0, 'utf8').length);") }));
+check('a suite has nothing to read: one in the background that reads the terminal, or sets it (ffmpeg), would be stopped',
+    r.calls.includes('read 0'), r.calls);
+r = build(repo({ 'Fake/tests/js/a.test.js': timed('once', "note('ran');") }), {}, ['--plugin', 'Fake', '--plugin', 'Fake/']);
+check('a plugin named twice: built and tested once', r.status === 0 && r.calls.filter((c) => c === 'ran').length === 1 &&
+    r.calls.filter((c) => c.startsWith('dotnet build')).length === 1, r);
+
+// ---- a build that is stopped ends the suites it runs ----
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const until = async (is) => { for (let i = 0; i < 100 && !is(); i++) await new Promise((done) => setTimeout(done, 50)); return is(); };
+// A build in the background: what it printed so far, and whether it has ended.
+function start(suites, jobs) {
+    const run = spawn('bash', ['build.sh', '--plugin', 'Fake', '--jobs', jobs],
+        { cwd: repo(suites), stdio: ['ignore', 'pipe', 'pipe'], env: buildEnv() });
+    const now = { out: '', run, ended: () => run.exitCode !== null || run.signalCode !== null };
+    for (const from of [run.stdout, run.stderr]) from.on('data', (text) => { now.out += text; });
+    return now;
+}
+run(async () => {
+    const go = path.join(scratch, 'go-on');
+    let b = start({
+        'Fake/tests/js/a.test.js': suite('quick', ['fine']),
+        'Fake/tests/js/b.test.js': timed('slow', `for (let i = 0; i < 100 && !fs.existsSync(${JSON.stringify(go)}); i++) sleep(100);`),
+        'Fake/tests/js/c.test.js': suite('last', []),
+    }, '1');
+    check('while a suite runs: the results before it are shown, and its name', await until(() => /quick: 1 passed[^]*b\.test\.js\n$/.test(b.out)), b.out);
+    fs.writeFileSync(go, '');
+    check('then its own, and the rest', await until(b.ended) && b.run.exitCode === 0 &&
+        /b\.test\.js\nslow: 1 passed[^]*c\.test\.js\nlast: 0 passed/.test(b.out), b.out);
+
+    for (const [what, stop] of [
+        ['SIGINT', (build) => build.kill('SIGINT')], ['SIGHUP', (build) => build.kill('SIGHUP')],
+        ['SIGTERM', (build) => build.kill('SIGTERM')],
+        ['SIGTERM twice', (build) => { build.kill('SIGTERM'); setTimeout(() => build.kill('SIGTERM'), 300); }],
+        ['SIGKILL', (build) => build.kill('SIGKILL')],
+        ['Ctrl+C with its output in a pipe, whose reader ends too', (build) => { build.stdout.destroy(); build.stderr.destroy(); build.kill('SIGINT'); }],
+    ]) {
+        const had = fs.readdirSync(logs);
+        const files = ['a', 'b'].map((n) => path.join(scratch, `${what}-${n}`));
+        // After a SIGTERM the second goes on, as a .NET program with a web host does (which the build waits 2 s for).
+        const goesOn = !['SIGINT', 'SIGHUP'].includes(what);
+        const suites = files.map((file, i) => [`Fake/tests/js/${i}.test.js`, timed('hangs', `
+            if (${i && goesOn}) process.on('SIGTERM', () => {});
+            fs.writeFileSync(${JSON.stringify(file)}, String(process.pid));
+            ${i ? 'setTimeout(() => {}, 20000);' : 'sleep(20000);'}`)]);
+        const pids = () => files.filter((f) => fs.existsSync(f)).map((f) => Number(fs.readFileSync(f, 'utf8'))).filter(Boolean);
+        b = start({ ...Object.fromEntries(suites), 'Fake/tests/js/2.test.js': suite('fails', ['FAIL a check']) }, '3');
+        const kept = () => fs.readdirSync(logs).filter((d) => !had.includes(d)).map((d) => path.join(logs, d));
+        const failed = () => kept().some((d) => { try { return fs.readFileSync(path.join(d, 'Fake_tests_js_2.test.js.log.status'), 'utf8'); } catch { return false; } });
+        const started = await until(() => pids().length === 2 && failed());
+        stop(b.run);
+        const ended = await until(b.ended);
+        await until(() => !pids().some(alive)); // killed, but still to be reaped
+        const left = pids().filter(alive);
+        check(`${what}: once the build has ended, so have its suites`, started && ended && !left.length, { started, ended, left });
+        const log = kept().length === 1 && path.join(kept()[0], 'Fake_tests_js_2.test.js.log');
+        check(`${what}: what a suite behind them printed is kept`, log && fs.readFileSync(log, 'utf8').includes('FAIL a check'), kept());
+        if (!what.includes('pipe') && what !== 'SIGKILL') {
+            check(`${what}: names the suites whose results it hadn't shown, and that folder`, b.out.includes(`in ${kept()[0]}:\n`) &&
+                /:\n {2}Fake\/tests\/js\/0\.test\.js\n {2}Fake\/tests\/js\/1\.test\.js\n {2}Fake\/tests\/js\/2\.test\.js\n$/.test(b.out), b.out);
+        }
+        for (const pid of left) process.kill(pid, 'SIGKILL');
+    }
+});
