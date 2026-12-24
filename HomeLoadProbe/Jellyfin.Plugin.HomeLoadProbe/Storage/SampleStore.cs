@@ -16,6 +16,8 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 /// </summary>
 public sealed class SampleStore : IDisposable
 {
+    private const string CouldNotSave = "Home Load Probe: could not save {Path}";
+
     private readonly object _lock = new();
     private readonly object _writeLock = new();
     private readonly ILogger<SampleStore> _logger;
@@ -92,6 +94,7 @@ public sealed class SampleStore : IDisposable
     }
 
     // The timer and Clear can both save: one write at a time, and an older snapshot never lands after a newer one.
+    // Nothing is thrown: on the timer's thread, that would end the whole server.
     public void Flush()
     {
         string json;
@@ -103,7 +106,16 @@ public sealed class SampleStore : IDisposable
                 return;
             }
 
-            json = new JsonArray(_samples.Select(s => (JsonNode)s.DeepClone()).ToArray()).ToJsonString();
+            try
+            {
+                json = ToJson();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, CouldNotSave, FilePath);
+                return; // still dirty: try again with the next save
+            }
+
             version = _version;
             _dirty = false;
         }
@@ -124,7 +136,7 @@ public sealed class SampleStore : IDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Home Load Probe: could not save {Path}", FilePath);
+                _logger.LogWarning(ex, CouldNotSave, FilePath);
                 lock (_lock)
                 {
                     _dirty = true; // try again with the next save

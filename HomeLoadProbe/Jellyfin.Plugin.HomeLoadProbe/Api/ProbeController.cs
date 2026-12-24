@@ -26,6 +26,12 @@ public sealed class ProbeController : ControllerBase
     /// <summary>A report is a few kilobytes; anything far larger isn't one.</summary>
     public const int MaxReportBytes = 64 * 1024;
 
+    /// <summary>
+    /// A report nests 4 levels. The store keeps each one inside an array and reads it back at the next start with the
+    /// parser's own limit, 64: what is taken here has to fit there, or every measurement would be dropped with it.
+    /// </summary>
+    private static readonly JsonDocumentOptions ReportJson = new() { MaxDepth = 16, AllowDuplicateProperties = false };
+
     private readonly SampleStore _store;
 
     public ProbeController(SampleStore store)
@@ -65,25 +71,18 @@ public sealed class ProbeController : ControllerBase
         }
 
         JsonObject? sample;
-        try
+        using (var reader = new StreamReader(Request.Body))
         {
-            using var reader = new StreamReader(Request.Body);
             var text = await reader.ReadToEndAsync().ConfigureAwait(false);
             if (text.Length > MaxReportBytes)
             {
                 return StatusCode(StatusCodes.Status413PayloadTooLarge);
             }
 
-            sample = JsonNode.Parse(text) as JsonObject;
-        }
-        catch (JsonException)
-        {
-            sample = null;
+            sample = ParseReport(text);
         }
 
-        // The settings page reads the timings (t) and the plugin's requests (audiobooks.requests[].path): a report
-        // without that shape isn't one of the probe's, and would only break the page.
-        if (sample is null || !LooksLikeProbe(sample))
+        if (sample is null)
         {
             return BadRequest();
         }
@@ -98,7 +97,10 @@ public sealed class ProbeController : ControllerBase
         return NoContent();
     }
 
-    /// <summary>All kept measurements, oldest first, for the settings page.</summary>
+    /// <summary>
+    /// The settings page reads the timings (t) and the plugin's requests (audiobooks.requests[].path): a report without
+    /// that shape isn't one of the probe's, and would only break the page.
+    /// </summary>
     public static bool LooksLikeProbe(JsonObject sample)
     {
         if (sample["t"] is not JsonObject)
@@ -114,6 +116,7 @@ public sealed class ProbeController : ControllerBase
         return sample["audiobooks"] is null or JsonObject;
     }
 
+    /// <summary>All kept measurements, oldest first, for the settings page.</summary>
     [HttpGet("Samples")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public ContentResult GetSamples()
@@ -127,5 +130,26 @@ public sealed class ProbeController : ControllerBase
     {
         _store.Clear();
         return NoContent();
+    }
+
+    /// <summary>The report, or null when it isn't one of the probe's or couldn't be written back.</summary>
+    private static JsonObject? ParseReport(string text)
+    {
+        try
+        {
+            if (JsonNode.Parse(text, documentOptions: ReportJson) is not JsonObject sample || !LooksLikeProbe(sample))
+            {
+                return null;
+            }
+
+            // Half of a surrogate pair ("\ud800") parses, and throws only as it is read or written: here, not when the
+            // store saves.
+            _ = sample.ToJsonString();
+            return sample;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return null;
+        }
     }
 }
