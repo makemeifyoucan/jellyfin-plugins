@@ -33,6 +33,11 @@
  *   media.playRejects (a name, or a function of the URL) makes it reject: 'NotAllowedError' at once with nothing else
  *   happening; 'NotSupportedError' as an unplayable source does, with 'play', then the element's 'error' (code 4), then
  *   the rejection. media.fails (by URL) makes a load fail with that error code.
+ *   A play whose source fails leaves the element paused, as Chromium does (159): paused at its 'error', then the
+ *   rejection, 'timeupdate' and 'pause'. Chromium pauses it in an 'error' listener of its own, there from when the
+ *   element is first put in the page. Not modelled: an 'error' listener added before that still finds it not paused, and
+ *   an element never in the page isn't paused. media.pausesFailedPlay = false: Firefox (153) and the HTML spec, where it
+ *   stays not paused (Firefox rejects the play before the 'error', here still after it).
  * - pause() fires 'timeupdate' and 'pause' (queued); volume/muted fire 'volumechange', the rates 'ratechange' (queued).
  * - Events are queued as tasks (setTimeout 0, in order); a test lets them run with a few setTimeout(0) turns.
  * Helpers to make time pass (they fire their events at once): advance(el, s) plays s seconds on; finish(el[, at]) plays
@@ -374,7 +379,7 @@ function installFakeMedia(window) {
     const states = new WeakMap();
     const media = {
         durations: {}, defaultDuration: undefined, starts: {}, seekables: {}, fails: {}, playRejects: null,
-        honorFragment: false, log: [], loads: [], onevent: null
+        honorFragment: false, pausesFailedPlay: true, log: [], loads: [], onevent: null
     };
 
     function st(el) {
@@ -407,11 +412,13 @@ function installFakeMedia(window) {
         }, 0);
     }
     const queueFire = (el, type) => queue(el, () => fire(el, type));
-    function settle(s, error) {
+    // The plays under way, no longer the element's: what is returned settles them.
+    function takePlays(s) {
         const pending = s.pending;
         s.pending = [];
-        pending.forEach(p => (error ? p.reject(error) : p.resolve()));
+        return error => pending.forEach(p => (error ? p.reject(error) : p.resolve()));
     }
+    const settle = (s, error) => takePlays(s)(error);
 
     function load(el) {
         const s = st(el);
@@ -455,7 +462,7 @@ function installFakeMedia(window) {
         queueFire(el, 'loadstart');
         const failCode = lookup(media.fails, key(s));
         if (failCode) {
-            queue(el, () => failSource(el, failCode));
+            queue(el, () => queue(el, () => failSource(el, failCode))); // after the 'play' of a play() called at once
             return;
         }
         const d = lookup(media.durations, key(s));
@@ -517,12 +524,27 @@ function installFakeMedia(window) {
     function failSource(el, code) {
         const s = st(el);
         s.error = { code, message: 'fake media error ' + code, MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
-        if (code === 4) {
-            s.networkState = NO_SOURCE;
+        if (code !== 4) {
+            fire(el, 'error');
+            return;
+        }
+        s.networkState = NO_SOURCE;
+        // Taken before the 'error', whose listener may play() a new source, and rejected after it.
+        const settlePlays = takePlays(s);
+        if (media.pausesFailedPlay && s.readyState === 0) {
+            pause(el);
         }
         fire(el, 'error');
-        if (code === 4) {
-            settle(s, domError('NotSupportedError', 'Failed to load because no supported source was found.'));
+        settlePlays(domError('NotSupportedError', 'Failed to load because no supported source was found.'));
+    }
+
+    function pause(el) {
+        const s = st(el);
+        if (!s.paused) {
+            s.paused = true;
+            settle(s, domError('AbortError', 'The play() request was interrupted by a call to pause().'));
+            queueFire(el, 'timeupdate');
+            queueFire(el, 'pause');
         }
     }
 
@@ -658,15 +680,7 @@ function installFakeMedia(window) {
         return promise;
     };
 
-    proto.pause = function () {
-        const s = st(this);
-        if (!s.paused) {
-            s.paused = true;
-            settle(s, domError('AbortError', 'The play() request was interrupted by a call to pause().'));
-            queueFire(this, 'timeupdate');
-            queueFire(this, 'pause');
-        }
-    };
+    proto.pause = function () { pause(this); };
 
     media.state = st;
     media.metadata = (el, seconds, hold) => queue(el, () => gotMetadata(el, seconds, hold));
