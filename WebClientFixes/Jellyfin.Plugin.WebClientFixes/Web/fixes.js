@@ -6671,6 +6671,7 @@
     var NEXT_HOLD = 30000;
     var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
     var themes = false; // whether jellyfin-web has played theme songs or videos on this page load
+    var themeIds = []; // the items of its latest theme play
 
     // ------------------------------------------------------------------ next-stop: the gap, the move and the players
 
@@ -6785,7 +6786,7 @@
     // one in that item's gap. Nothing played, so nothing is handed to Jellyfin (no player to let go, no queue set yet).
     //
     // Left to Jellyfin, the Stop lost as without the fix:
-    // - A video whose player's play is under way. As it begins to play, its player asks for the video page
+    // - A video whose player's play is under way, first or not (nextPlay). As it begins to play, its player asks for the video page
     //   (htmlVideoPlayer's onPlaying: showVideoOsd, before its play answers), which, shown with no player, goes Home or
     //   stays empty (playback/video/index.js v12.4 lines 581-586 and 1668-1714): withholding the play would leave the
     //   user there. A second Stop, once the video plays, stops it. A Stop before the video reaches its player is
@@ -6796,7 +6797,10 @@
     //   the user's, and when it is owed can't be followed from outside. Such an item is no move.
     // - One in a SyncPlay group (playbackManager.syncPlayEnabled): the group waits for each member's start (syncPlay
     //   QueueCore.js v12.4 lines 169-197), which a withheld play never gives. No move either.
-    // - A first Live TV channel (liveStream).
+    // - A Live TV channel, first or not (liveStream).
+    // - A Stop naming no player in a move or gap begun while jellyfin-web's theme media played: its own stop of the
+    //   theme comes there when the user leaves the theme's page before the item picked starts (seen live on 12.4: the
+    //   film picked never played). One naming the player (the now-playing bar's) is still the user's.
     // - Two items picked while neither has started. A player's play can't be matched to its pick (an album becomes
     //   its songs, a film its intros), so the first move is the latest pick's, and a Stop holds one play, the next to
     //   reach a player: the other goes on as Jellyfin has it.
@@ -6825,6 +6829,7 @@
         if (!gap || gap.item !== next) {
             gap = newGap(next, info.player);
             gap.other = other;
+            gap.theme = !!m && !!m.theme;
         }
         wrapNextPlays(pm);
         if (m && m.stopped) {
@@ -6875,6 +6880,7 @@
         if (first || (queuedPlayer(player) && holdsSource(player))) {
             move = newGap(null, player);
             move.first = first;
+            move.theme = !first && themeIds.indexOf(streamItem(player.streamInfo)) >= 0; // begun while a theme plays
             wrapNextPlays(pm);
         }
     }
@@ -7016,10 +7022,11 @@
         }
     }
 
-    // A held item's play, coming after the Stop (g's): not started (its answer never comes), unless the fix only watches.
+    // A held item's play, coming after the Stop (g's): not started (its answer never comes), unless the fix only watches
+    // or the play has a live stream open on the server.
     function heldPlay(g, play, player, streamInfo, bugDetail, done) {
-        if (!notedBug(g, bugDetail)) {
-            return play();
+        if (liveStream(streamInfo) || !notedBug(g, bugDetail)) {
+            return play(); // a live stream's: left to Jellyfin (see liveStream), nothing judged
         }
         try {
             letGo(g, player, streamInfo);
@@ -7063,8 +7070,10 @@
 
     // Whether a stream is one the server opened for this play before the player's play (a Live TV channel:
     // playbackmanager.js v12.4 lines 3023-3027). The server closes it only at a stop report, its transcode's end or the
-    // session's (SessionManager.cs v12.4 lines 317 and 1153): a first play refused or withheld reports nothing, and
-    // would leave it open, its tuner held. So a first item with one is left to play, as Jellyfin has it.
+    // session's (SessionManager.cs v12.4 lines 317 and 1153): a play refused or withheld reports nothing, and leaves it
+    // open, its tuner held (seen live on 12.4: a channel picked while a song played, Stop before it started; the
+    // tuner's connection stayed open until the server stopped). So an item with one is left to play, as Jellyfin has
+    // it, the Stop before it lost: first or not, refused (heldPlay) or under way (nextPlay).
     function liveStream(streamInfo) {
         return !!(streamInfo && streamInfo.liveStreamId); // createStreamInfo: its media source's LiveStreamId (line 2858)
     }
@@ -7092,6 +7101,13 @@
         }
         var g = gap;
         if (!g || item !== g.item) {
+            return play();
+        }
+        if (streamInfo.mediaType === 'Video' || liveStream(streamInfo)) {
+            // Under way from here, and left to Jellyfin (a Stop lost, as without the fix): a video asks for the video
+            // page as it begins to play, which a withheld play would leave empty (above; seen live on 12.4 for a film
+            // picked while a song played); a live stream is closed only by a stop report (liveStream).
+            gap = null;
             return play();
         }
         var result = play();
@@ -7144,8 +7160,14 @@
             } else if (held) {
                 held.picked = true;
             }
-            themes = themes || themePlay(options);
-            beginMove(pm, true);
+            var theme = themePlay(options);
+            beginMove(pm, true); // before the theme's own items are noted: what plays now is the theme before it
+            if (theme) {
+                themes = true;
+                themeIds = options.items.map(function (i) {
+                    return i && i.Id;
+                });
+            }
             return move && move.first ? move : null;
         };
         chainMethod(pm, 'play', function (play) {
@@ -7179,8 +7201,8 @@
                     return stop.apply(self, args);
                 };
                 var current = h && currentPlayer(pm);
-                if (!h || !usersStop(player, current, h)) {
-                    return run();
+                if (!h || !usersStop(player, current, h) || (h.theme && !player)) {
+                    return run(); // not the user's, or one that may be jellyfin-web's own stop of its theme (above)
                 }
                 var stopIn = g ? stopInGap : stopInMove;
                 if (player || current || h.other || h.first) {
