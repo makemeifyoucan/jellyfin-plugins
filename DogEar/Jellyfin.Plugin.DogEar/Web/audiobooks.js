@@ -2137,8 +2137,8 @@
     // whether the start was sent, as playBook's does (bookEnded).
     function planAnswered(start, plan) {
         var planned = start.planned, opts = start.opts, pm = start.pm, overtaken = start.overtaken;
-        if (overtaken() || pickedSince(planned)) {
-            return false; // a newer start was asked for meanwhile, or a Stop, the book's end or a place picked overtook it
+        if (overtaken()) {
+            return false; // a newer start was asked for meanwhile, or a Stop or the book's end overtook it
         }
         if (!plan || plan.Error || !plan.ItemIds) {
             planned.at = 0; // nothing to wait for: where the player is counts again
@@ -2748,7 +2748,8 @@
     var LONG_PAUSE_MS = 30 * 1000, ELSEWHERE_WAIT_MS = 1500, ELSEWHERE_LATE_MS = 10 * 1000;
     var waitingPlay = null; // the Play that waits: {book, file, leftAt, at, sent, starts}; read through waiting
 
-    var stayed = { leftAt: 0, at: 0 }; // the last answer that it didn't go on elsewhere: since leftAt, as of then
+    // The last question answered with a Play here (none in time included): the book left at leftAt, answered at.
+    var answered = { leftAt: 0, at: 0 };
 
     // The Play that waits, or null: a Pause took it back (pauseAsked), or anything else asked for since overtook it (a Stop,
     // another item, a start of DogEar's, the book's end), or it is far too old. Not a place picked in the file.
@@ -2763,8 +2764,9 @@
 
     // The player's Play, from any control, the book left at that time (hub.leftAt): whether it waits here. A second one
     // waits with the first, or for the start its answer led to, whose old file is still loaded. Not in a SyncPlay group,
-    // whose devices start together, nor while another start of DogEar's is on its way, nor just after an answer: a browser
-    // that plays only within a tap refused the Play that waited for it, and plays this one.
+    // whose devices start together, nor while another start of DogEar's is on its way, nor just after a question: a
+    // browser that plays only within a tap refused the Play that waited, and plays this one (asked again with no answer
+    // from the server, it would never play).
     function playAsked(leftAt) {
         if (startElsewhere()) {
             state.planned.pause = null;
@@ -2777,7 +2779,8 @@
         }
         waitingPlay = null;
         var awayMs = Date.now() - leftAt, pm = localPlayer(), file = playingId();
-        if (awayMs < LONG_PAUSE_MS || (stayed.leftAt === leftAt && elapsed(stayed.at) < LONG_PAUSE_MS) || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
+        var justAnswered = answered.leftAt === leftAt && elapsed(answered.at) < LONG_PAUSE_MS;
+        if (awayMs < LONG_PAUSE_MS || justAnswered || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
             || planPending() || endHandled(state.detail) || remoteDogEar()) {
             return false;
         }
@@ -2797,23 +2800,8 @@
         }
     }
 
-    // Whether a place was picked in the file still loaded while the start its answer led to waited for the server's plan:
-    // the book then goes on from there (or stays, paused since), and that start is over.
-    function pickedSince(planned) {
-        if (!planned.elsewhere || hub.leftAt() === planned.elsewhere) {
-            return false;
-        }
-        var paused = planned.pause;
-        planned.over = true;
-        planned.pause = null;
-        if (!paused) {
-            hub.playOn();
-        }
-        tickSoon();
-        return true;
-    }
-
-    // Whether the start its answer led to is on its way (planned.elsewhere: hub.leftAt then, see planAnswered).
+    // Whether the start its answer led to is on its way. A place picked in the old file meanwhile doesn't stop it: a skip
+    // there is from the old place, which would become the book's.
     function startElsewhere() {
         return !!state.planned.elsewhere && planPending();
     }
@@ -2844,14 +2832,14 @@
         }
         waitingPlay = null;
         if (!moved || hub.leftAt() !== play.leftAt) {
-            stayed = { leftAt: play.leftAt, at: Date.now() };
+            answered = { leftAt: play.leftAt, at: Date.now() };
             hub.playOn();
             return;
         }
         diag('went on elsewhere');
         toast('This book went on elsewhere, so it continues from there. Here it was at ' + fmt(bookPos()) + '.');
         playBook(play.book);
-        state.planned.elsewhere = play.leftAt;
+        state.planned.elsewhere = true;
     }
 
     // ---- chapters and stop

@@ -3917,6 +3917,7 @@ run(async () => {
             check('play after a long pause, a chapter in another file, Pause between the files, another chapter: stays paused', between && playingItem(t) === MULTI_IDS[0] && t.player.paused(), { between, at: t.at(), paused: t.player.paused() });
             t.w.close();
         }
+        // A place picked in the old file meanwhile: the newer place still plays, and isn't lost to a skip from the old one.
         for (const method of ['DirectPlay', 'Transcode']) {
             for (const [name, seek] of [['DogEar\'s skip', t => t.doc.querySelector('.abp-player [data-act="back"]').click()], ['a seek on Jellyfin\'s bar', t => t.pm.seek(70 * TICKS)]]) {
                 const t = await paused(YES, { method, planIn: 1500 });
@@ -3925,7 +3926,7 @@ run(async () => {
                 await wait(400);
                 seek(t);
                 await wait(4000);
-                check(`play after a long pause, then ${name} while the newer place loads (${method}): plays from the place picked`, !t.player.paused() && t.at() >= 69 && t.at() < 76, t.at());
+                check(`play after a long pause, then ${name} while the newer place loads (${method}): the newer place plays`, !t.player.paused() && t.at() >= 200 && t.at() < 206, t.at());
                 t.w.close();
             }
         }
@@ -3936,10 +3937,46 @@ run(async () => {
             t.pm.seek(70 * TICKS);
             t.pm.pause();
             await wait(4000);
-            check('play after a long pause, then a seek and a Pause while the newer place loads: paused at the place picked', t.player.paused() && t.at() === 70, t.at());
+            check('play after a long pause, then a seek and a Pause while the newer place loads: comes paused there', t.player.paused() && t.at() === 200, t.at());
             t.pm.unpause();
             await wait(1500);
-            check('... and Play plays on from there', !t.player.paused() && t.at() >= 70 && t.at() < 74, t.at());
+            check('... and Play plays it', !t.player.paused() && t.at() >= 200 && t.at() < 204, t.at());
+            t.w.close();
+        }
+        for (const again of [false, true]) {
+            // The Play given back was refused; a minute later the book has gone on elsewhere.
+            let moved = false;
+            const t = await paused(() => ({ Moved: moved }), { planIn: 1500 });
+            t.media.playRejects = () => 'NotAllowedError';
+            t.pm.unpause();
+            await wait(500);
+            const refused = t.player.paused();
+            t.media.playRejects = null;
+            moved = true;
+            t.later(60000);
+            t.pm.unpause();
+            await wait(400);
+            t.pm.pause();
+            if (again) {
+                await wait(100);
+                t.pm.unpause();
+            }
+            await wait(4000);
+            check(`a Play refused, then one that finds a newer place, and Pause${again ? ' and Play' : ''} while it loads: ${again ? 'plays' : 'paused'} there`, refused
+                && t.player.paused() === !again && t.at() >= 200 && t.at() < 206, { refused, at: t.at(), paused: t.player.paused() });
+            t.w.close();
+        }
+        {
+            // No answer in time and the Play that waited refused: the next Play plays here at once, or it never would.
+            const t = await paused(() => null);
+            t.media.playRejects = () => 'NotAllowedError';
+            t.pm.unpause();
+            await wait(1900);
+            const refused = t.player.paused();
+            t.media.playRejects = null;
+            t.pm.unpause();
+            await wait(100);
+            check('play after a long pause, no answer in time and refused by the browser: the next Play plays at once', refused && t.asked.length === 1 && !t.player.paused(), { refused, asked: t.asked.length });
             t.w.close();
         }
         {
