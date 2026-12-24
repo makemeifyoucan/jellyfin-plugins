@@ -48,7 +48,6 @@ function repo(suites) {
     write(path.join(dir, 'tools', 'build-lock.sh'), fs.readFileSync(path.join(ROOT, 'tools', 'build-lock.sh'), 'utf8'));
     write(path.join(dir, 'Fake', 'build.yaml'), 'name: Fake\n');
     write(path.join(dir, 'tools', 'npm-install.sh'), '#!/bin/bash\n', 0o755);
-    write(path.join(dir, 'tools', 'npm-current.js'), 'console.log(process.env.FAKE_NPM_DIFFERS || "");\n');
     write(path.join(dir, 'tools', 'check-organization.js'),
         `require('fs').appendFileSync(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'organization\\n');\n`);
     // The served check fails with FAKE_SERVED_FAIL set, as on a script with a string over lines.
@@ -238,19 +237,20 @@ git('worktree', 'add', '-q', worktree);
 fs.symlinkSync(bin, path.join(worktree, 'node_modules'));
 check('another worktree with the same files, its node_modules a link: skipped', !ran(build(worktree)));
 check('a worktree inside the checkout: no change to it', !ran(build(dir)));
+write(path.join(dir, 'node_modules', '.package-lock.json'), '{}');
+check('other npm packages installed: they run, once', ran(build(dir)) && !ran(build(dir)));
+const noHome = { HOME: undefined, NUGET_PACKAGES: undefined };
 const android = path.join(scratch, 'android');
 write(path.join(android, 'app', 'src', 'main', 'assets', 'native', 'nativeshell.js'), '// the app\n');
 for (const [what, env] of [
-    ['other npm packages than the lock file\'s (an offline build)', { FAKE_NPM_DIFFERS: 'jsdom 1, not 2' }],
     ['jellyfin-android\'s nativeshell.js there', { JELLYFIN_ANDROID: android }],
-    ['no HOME', { HOME: undefined, NUGET_PACKAGES: undefined }],
+    ['no HOME', noHome],
 ]) {
     check(`${what}: they run, once`, ran(build(dir, env)) && !ran(build(dir, env)));
 }
 write(path.join(dir, 'README.md'), 'Changed again\n');
-check('no HOME, a shared file changed: they run', ran(build(dir, { HOME: undefined, NUGET_PACKAGES: undefined })));
-write(path.join(dir, 'tools', 'tests', 'b.test.js'), suite('tools-b', [])
-    .replace('const failed', `require('fs').writeFileSync('README.md', 'Edited meanwhile\\n');\nconst failed`));
+check('no HOME, a shared file changed: they run', ran(build(dir, noHome)));
+write(path.join(dir, 'tools', 'tests', 'b.test.js'), `require('fs').writeFileSync('README.md', 'Edited meanwhile\\n');\n` + suite('tools-b', []));
 build(dir);
 write(path.join(dir, 'README.md'), 'Changed again\n');
 check('a shared file edited while they ran: not taken as passed, before the edit or after', ran(build(dir)));

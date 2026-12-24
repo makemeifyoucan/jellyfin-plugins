@@ -94,14 +94,15 @@ stop_on_failures() {
 }
 
 # The empty file whose presence says the tools' own tests passed with what they depend on as it is now. It is in the git
-# folder every worktree shares, named by a hash of every file outside the plugins' folders (not the ignored ones) and
-# of what the tests find on the machine: Node.js, .NET, the npm packages that aren't the lock file's (an offline
-# build), the programs and the app's script some tests are skipped without, and the Jellyfin.Controller packages
-# jellyfin-references.test.js reads. Nothing outside git, or when that folder can't be written: they run every time.
+# folder every worktree shares, named by a hash of every file outside the plugins' folders (not the ignored ones) and of
+# what the tests find on the machine: Node.js, .NET, the npm packages installed (npm's own list of them: an offline
+# build's may not be the lock file's), the programs and the app's script some tests are skipped without, and the
+# Jellyfin.Controller packages jellyfin-references.test.js reads. Nothing outside git, or when that folder can't be
+# written: they run every time.
 tools_passed_file() {
-    local git files=$LOGS/shared-files hash
-    git=$(git rev-parse --git-common-dir 2>/dev/null) || return 0
-    { mkdir -p "$git/tools-tests-passed" && [ -w "$git/tools-tests-passed" ]; } 2>/dev/null || return 0
+    local dir files=$LOGS/shared-files hash
+    dir=$(git rev-parse --git-common-dir 2>/dev/null)/tools-tests-passed || return 0
+    { mkdir -p "$dir" && [ -w "$dir" ]; } 2>/dev/null || return 0
     # Without a worktree inside this checkout, which git lists as a folder.
     git ls-files -z --cached --others --exclude-standard -- . "${ALL[@]/#/:(exclude)}" 2>/dev/null |
         grep -zv '/$' > "$files" || return 0
@@ -109,13 +110,14 @@ tools_passed_file() {
     hash=$({
         node --version
         dotnet --version
-        node tools/npm-current.js
         command -v python3 perl ffmpeg ffprobe flock
         ls "${NUGET_PACKAGES:-${HOME:-}/.nuget/packages}/jellyfin.controller"
-        sha256sum "${JELLYFIN_ANDROID:-../jellyfin/jellyfin-android}/app/src/main/assets/native/nativeshell.js"
+        sha256sum node_modules/.package-lock.json \
+            "${JELLYFIN_ANDROID:-../jellyfin/jellyfin-android}/app/src/main/assets/native/nativeshell.js"
         xargs -0 sha256sum < "$files"
     } 2>&1 | sha256sum) || true
-    echo "$git/tools-tests-passed/${hash%% *}"
+    rm "$files" # a failing suite's log is all that stays in LOGS
+    echo "$dir/${hash%% *}"
 }
 
 PROPS=(-c Release -nologo)
