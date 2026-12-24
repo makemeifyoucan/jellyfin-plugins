@@ -3825,10 +3825,21 @@ foreach (var (what, act, wanted) in new (string, Action<Book>, string)[]
     Check($"migration: a book {what} between its change and the scan", sinceApplied == 1 && sinceNow == wanted, $"{sinceApplied} {sinceNow}, wanted {wanted}");
 }
 
-// Files converted each on their own, the second kept as it was: a listener goes on in it before the scan, or starts the book
-// at its beginning, as Play does while only some of its files are listed. And chapters aren't edited meanwhile, unless the
-// old files were put back by hand.
-foreach (var goesOn in new[] { true, false })
+// Files converted each on their own, the second kept as it was, and what a listener does before the scan: from the place
+// recorded (minute `from` of the book; 20: finished), to its minute `to`, played or set by hand. One who only started a file at its
+// beginning, as Play does while only some are listed, gets the place recorded back. And chapters aren't edited meanwhile,
+// unless the old files were put back by hand.
+foreach (var (what, from, to, played, stands) in new[]
+{
+    ("listened on for a minute in a file it kept", 12.0, 13.0, true, true),
+    ("went back in a file it kept, and listened there", 18.0, 16.0, true, true),
+    ("listened to a new file from its beginning, 6 minutes", 12.0, 6.0, true, true),
+    ("only started a new file", 12.0, 0.25, true, false),
+    ("only started a file it kept", 7.0, 10.25, true, false),
+    ("set a place near the beginning by hand", 12.0, 0.25, false, true),
+    ("had finished the book, and listens again", 20.0, 16.0, true, true),
+    ("had finished the book, and only started it", 20.0, 0.25, true, false)
+})
 {
     var (onA, onB) = (FileItem(Path.Combine(cvWork, "On 1.mp3"), 600), FileItem(Path.Combine(cvWork, "On 2.mp3"), 600));
     var onRep = new Folder { Id = Guid.NewGuid(), Path = "/away/On", Name = "On" };
@@ -3837,11 +3848,12 @@ foreach (var goesOn in new[] { true, false })
     File.WriteAllBytes(onNew, new byte[10]);
     File.WriteAllBytes(onB.Path, new byte[10]);
     var onItem = FileItem(onNew, 600);
-    store.Set(user.Id, onB.Id, TimeSpan.FromMinutes(2).Ticks, false);
+    var finished = from == 20;
+    store.Set(user.Id, from >= 10 ? onB.Id : onA.Id, TimeSpan.FromMinutes(finished ? 10 : from % 10).Ticks, finished);
     var on = new M4bCombiner.PendingMigration { NewPath = onNew, NewPaths = { onNew, onB.Path }, OldBookId = onRep.Id, OldFileIds = { onA.Id, onB.Id }, OldStarts = { 0, TimeSpan.FromMinutes(10).Ticks } };
-    on.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = TimeSpan.FromMinutes(12).Ticks, LastActivityUtc = DateTime.UtcNow });
+    on.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = TimeSpan.FromMinutes(from).Ticks, Finished = finished, LastActivityUtc = DateTime.UtcNow });
     await Task.Delay(20);
-    store.Set(user.Id, goesOn ? onB.Id : onItem.Id, goesOn ? TimeSpan.FromMinutes(9).Ticks : TimeSpan.FromSeconds(15).Ticks, false);
+    store.Set(user.Id, to >= 10 ? onB.Id : onItem.Id, TimeSpan.FromMinutes(to % 10).Ticks, false, playedOn: played ? "phone" : null);
     var onCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { on }))));
     await onCombiner.StartAsync(default);
     var onHeld = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
@@ -3852,9 +3864,9 @@ foreach (var goesOn in new[] { true, false })
     var onFree = svc.EditChapters(OnBook(onItem, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
     await onCombiner.StopAsync(default);
     Release(onCombiner);
-    var onPlace = svc.GetResume(OnBook(onItem, onB), user).BookPositionTicks;
-    Check(goesOn ? "migration: what was heard since the change in a file it kept stands" : "migration: the book started at its beginning since the change: the place before the change stands",
-        onPlace == TimeSpan.FromMinutes(goesOn ? 19 : 12).Ticks, $"{TimeSpan.FromTicks(onPlace).TotalMinutes}");
+    var onPlace = svc.GetResume(OnBook(onItem, onB), user);
+    Check($"migration: a listener who, since the change, {what}: {(stands ? "that place stands" : "the place before the change stands")}",
+        onPlace.IsFinished == (finished && !stands) && (onPlace.IsFinished || onPlace.BookPositionTicks == TimeSpan.FromMinutes(stands ? to : from).Ticks), $"{onPlace.IsFinished} {TimeSpan.FromTicks(onPlace.BookPositionTicks).TotalMinutes}");
     Check("chapters can't be edited between a change and the scan that finds the new files", onHeld?.StartsWith("The book's files are being changed", StringComparison.Ordinal) == true && onFree is null, $"{onHeld} | {onFree}");
     Check("...but once the old files are put back by hand", onBack is null, onBack);
     overrides.Set(onRep.Path, new BookOverride());

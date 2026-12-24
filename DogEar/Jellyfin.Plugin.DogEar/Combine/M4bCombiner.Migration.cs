@@ -249,6 +249,12 @@ public sealed partial class M4bCombiner
         }
     }
 
+    // Play between a change and the scan that finds its files can start at a file's beginning, the place not in the files
+    // listed: one who left it within this didn't mean to be there. As long as Jellyfin keeps no place in an audiobook
+    // either (its default MinAudiobookResume, 5 minutes: `UserDataManager.cs` 12.4 line 496), so its copy is blank there,
+    // and WatchSync.Push fills it with the place recorded.
+    private static readonly long OnlyStarted = TimeSpan.FromMinutes(5).Ticks;
+
     private async Task MoveToNewFilesAsync(PendingMigration m, Book book)
     {
         var kept = book.Files.Select(f => f.Id).ToHashSet();
@@ -277,20 +283,21 @@ public sealed partial class M4bCombiner
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
-        // One who has listened on since the change, in a file it kept or a new one already listed, is where that left them:
-        // further than the place recorded. Not one who only started: with some files not listed yet, Play can start at the
-        // book's beginning.
+        // One who has listened since the change, in a file it kept or a new one already listed, or set a place there by hand,
+        // is where that left them. Not one who only started a file (OnlyStarted), other than on from the place recorded.
         MoveEach(m.Positions, p =>
         {
-            var listenedOn = !p.Finished && _store.Get(p.UserId, book.Files.Select(f => f.Id).ToList())
-                .Where((e, i) => e?.T > m.CreatedUtc && e.T > p.LastActivityUtc && book.StartOf(i) + e.P > p.BookPositionTicks).Any();
-            if (listenedOn)
+            var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
+            var listened = _store.Get(p.UserId, book.Files.Select(f => f.Id).ToList())
+                .Where((e, i) => e?.T > m.CreatedUtc && e.T > p.LastActivityUtc
+                    && (e.F || e.P >= OnlyStarted || (i == index && e.P >= pos) || _store.ChangedByHandSince(p.UserId, book.Files[i].Id, m.CreatedUtc)))
+                .Any();
+            if (listened)
             {
                 _store.Remove(p.UserId, gone);
                 return;
             }
 
-            var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
             var file = book.Files[index];
             var heard = ResumeCalculator.Known(p.LastActivityUtc);
             var others = ResumeCalculator.Known(_store.Get(p.UserId, book.Files.Where(f => f.Id != file.Id).Select(f => f.Id).ToList()).Max(e => e?.T));

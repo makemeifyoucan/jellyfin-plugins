@@ -12226,6 +12226,25 @@ run(async () => {
         t.w.close();
     }
 
+    {
+        // The slider dragged to the end of a chapter that ends its file, the book paused: the next file, still paused
+        const t = await repeatStart({ play: placedPlay });
+        await addAudio(t.w, MULTI_IDS[0], 60);
+        await wait(1000);
+        await openQueue(t.w);
+        t.pm.pause();
+        await wait(500);
+        const range = t.doc.querySelector('.abp-player .abp-range');
+        range.value = 1000;
+        range.dispatchEvent(new t.w.Event('change', { bubbles: true }));
+        await waitFor(() => playingItem(t) === MULTI_IDS[1], 4000);
+        await wait(1500);
+        const a = t.hub.element();
+        check('a paused book, the slider dragged to the end of its file\'s last chapter: at the next file\'s start, still paused', playingItem(t) === MULTI_IDS[1] && !!a && a.paused,
+            { item: playingItem(t), paused: a && a.paused, t: a && a.currentTime });
+        t.w.close();
+    }
+
     // ---------------- fix 8: Jellyfin's own Pause between two files (dogear-pause-between-button): the lock screen's, a
     // headset's or Jellyfin's bar's (playbackManager.pause) while the book changes files reaches only the player, which
     // keeps it for the next file: DogEar shows it at once (the button, the sleep timer standing still), not when the
@@ -15248,6 +15267,26 @@ run(async () => {
         check('a book Jellyfin hasn\'t measured: a skip moves in it, not to its start', moved > 12 * 60 + 5 && moved < 13 * 60 + 5 && posted(t.calls, 'Audiobooks/Books/book1/Play').length === plays,
             { moved, plays: posted(t.calls, 'Audiobooks/Books/book1/Play').length - plays });
         check('...nor does a tick on its chapter, whose end isn\'t known', t.hub.element().currentTime >= moved, t.hub.element().currentTime);
+        t.w.close();
+    }
+    for (const how of ['a remote\'s seek', 'the file itself picked in the queue, paused']) {
+        // In a file Jellyfin hasn't measured: a seek in it, not a start at a place the server can't find
+        const subs = [], book = JSON.parse(JSON.stringify(single)), remote = how === 'a remote\'s seek';
+        book.Book.DurationTicks = book.Files[0].RuntimeTicks = book.Chapters[0].DurationTicks = 0;
+        const t = await setup('#/home', { 'Audiobooks/Books/book1': book, 'Audiobooks/Books/book2': unmeasured(), __durations: () => 30 * 60, __api: castApi(subs, 'devB', 'sessB') });
+        const a = await addAudio(t.w, remote ? A1 : B1, 2 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        if (remote) {
+            castSend(subs, 'sessA', 'sessB', 'seek', { book: 'book1', n: 20 * MIN });
+        } else {
+            t.pm.pause();
+            await wait(500);
+            await pickInQueue(t, 0);
+        }
+        await wait(1300);
+        const plays = posted(t.calls, `Audiobooks/Books/${remote ? 'book1' : 'book2'}/Play`).length;
+        check(`a file of no known length, then ${how}: a seek in it`, a.currentTime === (remote ? 20 * 60 : 0) && plays === 0, { at: a.currentTime, plays });
         t.w.close();
     }
     // A place picked on the stopped player: the server doesn't have it, so a chapter before it isn't listened to yet, and one
