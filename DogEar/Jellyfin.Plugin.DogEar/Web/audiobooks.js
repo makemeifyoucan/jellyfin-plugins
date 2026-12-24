@@ -606,6 +606,17 @@
         return !(player && player.isLocalPlayer === false);
     }
 
+    // Whether a command naming player, or none, is for DogEar's player here, outside a SyncPlay group.
+    function forOurPlayer(pm, player) {
+        return !pm.syncPlayEnabled && !!hub.player && (player || currentPlayer(pm)) === hub.player;
+    }
+
+    // Whether nothing was asked of playbackManager, nor a start of DogEar, since s ({ picks: hub.picks(), planned:
+    // state.planned } then).
+    function nothingAskedSince(s) {
+        return s.picks === hub.picks() && s.planned === state.planned;
+    }
+
     // Jellyfin's queue on this device, as a promise of {list, at: the index of the entry playing}, or of null without
     // one, or one that can't be read (another plugin's wrapper that throws, say: a start that reads it as it is sent
     // still plays). jellyfin-web keeps the queue of DogEar's player itself, and hands over a copy of it (getPlaylist),
@@ -826,7 +837,7 @@
     // Whether nothing was asked for since a book's end (goingOn), in DogEar or in Jellyfin, a Stop included: the next book
     // would undo it.
     function nextStands(g) {
-        return state.goingOn === g && hub.picks() === g.picks && state.planned === g.planned;
+        return state.goingOn === g && nothingAskedSince(g);
     }
 
     // Whether the next book still comes: not asked for yet (nextStands), or its start neither replaced nor overtaken.
@@ -3351,12 +3362,12 @@
     var coming = null; // the press whose file is coming: { at, starts, picks, planned, owed, plays }
 
     function moveStands(m) {
-        return !!m && m.picks === hub.picks() && m.planned === state.planned && Date.now() - m.at < 30000;
+        return nothingAskedSince(m) && Date.now() - m.at < 30000;
     }
 
     // Whether a Next (step 1) or Previous (-1) is kept.
     function keepMove(pm, player, step) {
-        if (!moveStands(coming) || pm.syncPlayEnabled || (player || currentPlayer(pm)) !== hub.player) {
+        if (!coming || !moveStands(coming) || !forOurPlayer(pm, player)) {
             return false;
         }
         // A double click on Jellyfin's Previous sends one for the first click and one for both (nowPlayingBar.js 201, 207).
@@ -3368,16 +3379,15 @@
 
     // A Next or Previous passed on, told (tellMove) first, as that can count as a pick; to: where it goes in a queue.
     function noteMove(pm, player, to) {
-        var m = null, p = player || currentPlayer(pm);
         coming = null;
-        if (!hub.player || p !== hub.player || pm.syncPlayEnabled) {
+        if (!forOurPlayer(pm, player)) {
             return;
         }
-        m = coming = { at: Date.now(), starts: hub.starts(), picks: hub.picks(), planned: state.planned, owed: 0, plays: false };
+        var m = coming = { at: Date.now(), starts: hub.starts(), picks: hub.picks(), planned: state.planned, owed: 0, plays: false };
         queueOf(pm).then(function (q) {
             var entry = q && to(q);
             m.picks = hub.picks();
-            if (coming === m && !(entry && p.canPlayItem(entry))) {
+            if (coming === m && !(entry && hub.player.canPlayItem(entry))) {
                 coming = null; // it goes nowhere, or to another player
             }
         });
@@ -3537,7 +3547,7 @@
             return;
         }
         var ours = function (player) {
-            return !pm.syncPlayEnabled && !!hub.player && (player || currentPlayer(pm)) === hub.player && pausedShown()
+            return forOurPlayer(pm, player) && pausedShown()
                 && (!!audioEl() || planPending()); // its file, or DogEar's start of another on its way (none held between)
         };
         pm.setCurrentPlaylistItem = function (playlistItemId, player) {

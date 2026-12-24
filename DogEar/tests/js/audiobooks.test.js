@@ -10698,11 +10698,8 @@ run(async () => {
             ['Next twice into the next book queued: its first file', 2, [next, next], single.Files[0].ItemId, { after: [single.Files[0].ItemId, SONG] }],
             ['Next to a song queued, then Previous: Jellyfin gets both', 2, [next, previous], null, { after: [SONG], gate: 'precheck', passed: 2 }]
         ]) {
-            let moves = 0; // that reach jellyfin-web
-            const count = jf => ['nextTrack', 'previousTrack'].forEach(name => {
-                const own = jf[name];
-                jf[name] = function () { moves++; return own.apply(this, arguments); };
-            });
+            const counts = []; // of the moves that reach jellyfin-web
+            const count = jf => counts.push(countCalls(jf, 'nextTrack'), countCalls(jf, 'previousTrack'));
             const { w, hub, pm } = await setup('#/home', { __play: answer, __own: !!after, __made: count });
             if (after) {
                 await pm.play({ items: multiFiles.map(f => f.ItemId).concat(after).map(w.__t.itemFor), startIndex: from });
@@ -10725,6 +10722,7 @@ run(async () => {
                 pm.release(gate);
             }
             await wait(answer === slowAnswer ? 6000 : 3000);
+            const moves = counts.reduce((n, c) => n + c(), 0);
             const item = hub.item() && hub.item().Id, el = hub.element(), want = typeof to === 'number' ? multiFiles[to].ItemId : to;
             check(`a slow connection, ${what}`, item === want && (to === null || !!el && el.paused === paused)
                 && (!passed || moves === passed) && !(never && startsOf(pm, multiFiles[never].ItemId)),
