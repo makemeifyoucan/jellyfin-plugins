@@ -1552,7 +1552,7 @@
                 if (info && info.nextItem) {
                     changeAt = Date.now();
                     named = info.nextItem.item || info.nextItem;
-                    markedPlay((named.playOptions || {}).aspectRatio).givenUp = false; // see "a start given up on"
+                    (marked[(named.playOptions || {}).aspectRatio] || {}).givenUp = false; // see "a start given up on"
                     letGoChange = stoppedForAnother(pm, info);
                 }
             });
@@ -1623,15 +1623,17 @@
                 var id = bareId(first.Id || first);
                 starts[id] = (starts[id] || []).concat(m);
             }
-            if (o.aspectRatio) { marked[o.aspectRatio] = m; } // see "a start given up on"
+            m.start = +(/^dogear-(\d+)/.exec(o.aspectRatio) || [])[1]; // see "a start given up on"
+            if (m.start) {
+                marked[o.aspectRatio] = m;
+            }
             return m;
         }
 
         // The stream gave way, and the play that asked for its item is over: it never settles, so it is no longer under
         // way (see "changes of item"), nor is its file if its move is the latest (see "a pause as a file comes").
-        // Jellyfin's own plays have no mark to know them by: taken to be the newest of the item asked before the stream's
-        // play() came (asked), not settled; one asked after is still under way, an older one is over (a Stop, or replaced).
-        // Limit: with two plays of the book on their way at once, the newer is taken.
+        // Jellyfin's own plays have no mark: taken to be the newest of the item asked before the stream's play() came
+        // (asked), not settled (a limit, with two on their way at once); an older one is over (a Stop, or replaced).
         function gaveWayFor(stream, asked) {
             var m = (starts[bareId(stream.item && stream.item.Id)] || []).filter(function (s) {
                 return !s.settled && s.at <= asked && asked - s.at < PLAY_SETTLES;
@@ -1683,32 +1685,30 @@
 
         // ---- a start given up on
 
-        // jellyfin-web waits for the server's PlaybackInfo with no time limit, and nothing cancels a play: a book DogEar had
-        // sent again, then said didn't start, would play by itself minutes later, and of the two plays the later would start
-        // the book over. DogEar marks each play it asks for in the one option jellyfin-web hands to the player as given,
-        // aspectRatio (`playbackmanager.js` 12.4 lines 663 and 2761; only its video player reads it). The play() of one
-        // DogEar gave up on is left unanswered, unless its stop has ended what played: refused, nothing would play.
-        var marked = {}; // the moves (givenUp) of the marked plays yet to come: once come, the queue may bring the item again
-
-        function markedPlay(mark) {
-            return marked[mark] || {};
-        }
+        // jellyfin-web waits for the server's PlaybackInfo with no time limit, and nothing cancels a play: a book DogEar said
+        // didn't start would play by itself minutes later, and an older play start it over. DogEar marks each play with its
+        // start's number, in the one option jellyfin-web hands to the player as given: aspectRatio (`playbackmanager.js`
+        // 12.4 lines 663 and 2761; only its video player reads it). Once a start's play() has come, or DogEar has said it
+        // didn't (hub.giveUp), any other play of that start or an earlier one is left unanswered. But not one whose stop
+        // has ended what played: refused, nothing would play.
+        var marked = {}; // by mark, the moves (start, givenUp) of DogEar's plays yet to come
 
         function lateStart(streamInfo) {
-            var m = markedPlay(streamInfo.aspectRatio);
-            delete marked[streamInfo.aspectRatio];
+            var m = marked[streamInfo.aspectRatio] || {};
+            delete marked[streamInfo.aspectRatio]; // the queue may bring its item again, mark and all
             if (m.givenUp) {
                 log('a start given up on came: not played', { item: streamInfo.item && streamInfo.item.Id });
                 m.settle();
+            } else {
+                hub.giveUp(m.start);
             }
             return !!m.givenUp;
         }
 
-        hub.giveUp = function (marks) {
-            marks.map(markedPlay).forEach(function (m) { m.givenUp = true; });
+        hub.giveUp = function (start) {
+            Object.keys(marked).map(function (mark) { return marked[mark]; }).forEach(function (m) { m.givenUp = m.givenUp || m.start <= start; });
         };
 
-        // What a report of playbackManager's does first.
         var firstOn = { playbackcancelled: cancelledAfterLetGo, playbackstart: giveWay };
 
         // ---- a stop between two items

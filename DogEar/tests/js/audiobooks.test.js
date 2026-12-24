@@ -10940,6 +10940,41 @@ run(async () => {
         t.w.close();
     }
     {
+        // ... and pressed twice before DogEar says so: neither press's start plays by itself later (review round 4)
+        const t = await heldStart();
+        await wait(3000);
+        t.doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        const told = await toldNotStarted(t), late = t.pm.held('playbackInfo');
+        answer(t, 'playbackInfo');
+        await wait(5000);
+        check('Play pressed twice, then said not to have come: the book doesn\'t play by itself as the answers come', told && late === 3
+            && playingItem(t) === null && startsOf(t.pm, B1) === 0, { told, late, item: playingItem(t), starts: startsOf(t.pm, B1) });
+        t.w.close();
+    }
+    {
+        // ... but a chapter picked while Play's own start is on its way plays, though Play's comes first (round 4)
+        const t = await setup('#/home', { __own: true, __play: (plan, q) => Object.assign(plan, q.chapterIndex ? { StartPositionTicks: single.Chapters[Number(q.chapterIndex)].StartTicks } : {}) });
+        t.pm.hold('playbackInfo');
+        await wait(900);
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        t.doc.querySelector('.abp-browser [data-book="book1"] .cardImageContainer').click();
+        await wait(500);
+        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        await waitFor(() => t.pm.held('playbackInfo') === 1);
+        t.doc.querySelector('.abp-book [data-chapter="2"]').click();
+        await waitFor(() => t.pm.held('playbackInfo') === 2);
+        const at = [];
+        for (let i = 0; i < 2; i++) {
+            t.pm.release('playbackInfo');
+            await wait(1000);
+            at.push(playingItem(t) === A1 && !t.hub.element().paused ? Math.floor(t.hub.position() / TICKS) : null);
+        }
+        const chapter = Math.floor(single.Chapters[2].StartTicks / TICKS);
+        check('a chapter picked while Play\'s start is on its way, the answers in turn: the chapter plays', at[0] != null && at[0] < chapter && at[1] === chapter, { at, chapter });
+        t.w.close();
+    }
+    {
         // ... and with another book picked from Jellyfin's pages before the first of the two comes: the second doesn't start
         // over it either, and is no longer under way once refused (hub.changing); the book picked then plays (round 3)
         const t = await heldStart(true);

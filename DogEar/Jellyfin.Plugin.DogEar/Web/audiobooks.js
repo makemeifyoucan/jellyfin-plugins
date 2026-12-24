@@ -2068,7 +2068,7 @@
             });
         }
         var before = planPending() ? state.planned : null;
-        var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null, auto: !!opts.auto, marks: [] }; // see planPending
+        var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null, auto: !!opts.auto }; // see planPending
         // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
         var chosen = here && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
         var there = chosen ? { file: chosen.FileIndex, pos: chosen.StartTicks }
@@ -2214,15 +2214,15 @@
         });
     }
 
-    var marksMade = 0; // see planned.marks
+    var startsSent = 0; // see planned.number
 
     // Jellyfin's own bugs that reach a book here (a leftover player after a video, a sleeping sound path, Now Playing's
     // stop on phones, a Stop between two files or while one loads) are worked around in player.js (see "Jellyfin's
     // bugs" there), which wraps some of playbackManager's functions too (its opening comment names them).
     // planned: the start's (state.planned). What it keeps of Jellyfin's queue (queuedWithBook) goes back once it plays:
     // planned.queueBack, set at once, a promise of whether it did (falsy with nothing kept), which the book's end at
-    // skipped end credits waits for meanwhile (creditsEnd). planned.marks: a mark for each of its plays, which jellyfin-web
-    // carries to the player as given (see "a start given up on" in player.js).
+    // skipped end credits waits for meanwhile (creditsEnd). planned.number: the start's, in the order asked, which its
+    // plays carry to the player (see "a start given up on" in player.js).
     function startLocally(pm, plan, planned) {
         var files = (plan.ItemIds || []).map(normId);
         var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
@@ -2230,9 +2230,9 @@
         var repeat = repeatOf(pm), setBefore = repeatSet;
         try {
             countPicks(planned);
-            var mark = 'dogear-' + (++marksMade);
-            planned.marks.push(mark);
-            var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0, aspectRatio: mark });
+            planned.number = planned.number || ++startsSent;
+            planned.plays = (planned.plays || 0) + 1;
+            var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0, aspectRatio: 'dogear-' + planned.number + '-' + planned.plays });
             var played = Promise.resolve(r).then(function () { return true; }, function (e) {
                 playFailed(e);
                 return false;
@@ -2483,7 +2483,7 @@
             return;
         }
         state.planned.watch = null;
-        hub.giveUp(state.planned.marks); // it doesn't start by itself later
+        hub.giveUp(state.planned.number); // it doesn't start by itself later
         tickSoon(); // settleNext
         toast('Playback didn\'t start on this device. Please try again.');
         sendDiagnostics('book did not start');
@@ -2508,7 +2508,6 @@
             sendDiagnostics('book started, sound path asleep');
         } else if (info.outcome === 'started' && !w.started) {
             w.started = true;
-            hub.giveUp(state.planned.marks); // sent twice, the other play, landing later, would start the book over
             if (ms > SLOW_MS + 1000) {
                 sendDiagnostics('slow start: ' + Math.round(ms / 100) / 10 + ' s');
             }
