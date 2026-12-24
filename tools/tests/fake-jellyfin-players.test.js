@@ -10,14 +10,16 @@
 //   shared helpers (turns, the page, the trace, a play)
 //   The audio player: stop(true) fades; no timeupdate or volumechange while it fades; a fade cut short; destroy()
 //   before any play; no fade on a TV
-//   Both players: a start position; (the audio player) a play the browser refuses; the element's errors
+//   Both players: a start position; (the audio player) a play the browser refuses; a play whose source fails; the
+//   element's errors
 //   The audio player: the page's own element; under the fake playbackManager
 //   The video player: stop(false) twice; stop(true) destroys; a fullscreen play and one that is not; the saved volume;
 //   what it supports; both players under the fake playbackManager
 //   Both players: what is their own. The audio player: normalization. The video player: an FLV
 //   A browser with MediaSource (options.hls): the audio player's HEAD request; one that a stop overtakes; HLS on both
 //   players; a stop before the playlist; hls.js's errors, and its recoveries; under the fake playbackManager
-//   The video player: its tracks
+//   The video player: its tracks; the wait before its element gets a source, with a stop and the next play inside it, on
+//   the plain path and through hls.js
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -221,6 +223,29 @@ async function aRefusedPlay() {
     const unsupported = await t2.player.play(streamInfo('s1')).then(() => 'resolved', e => 'rejected ' + (e && e.name));
     pinned('audio: a play the browser refuses: NotAllowedError swallowed, NotSupportedError passed on', [allowed, unsupported],
         ['resolved', 'rejected NotSupportedError']);
+}
+
+// ---- both players: a play whose source fails
+
+// The element's part is the browser's (fake-jellyfin-differences.test.js, 'a play whose source fails'): Chromium pauses
+// it, so the player says paused, and passes the element's 'pause' on, until playbackManager's retry; Firefox doesn't.
+async function aPlayWhoseSourceFails() {
+    for (const [kind, open, info] of [['audio', page, streamInfo], ['video', videoPage, videoInfo]]) {
+        const got = [];
+        for (const pauses of [true, false]) {
+            const t = open();
+            t.media.defaultDuration = undefined;
+            t.media.pausesFailedPlay = pauses;
+            const outcome = t.player.play(info('s1')).then(() => 'resolved', e => e.name);
+            await turns();
+            t.since();
+            t.media.fail(t.element(), 4);
+            await turns();
+            got.push([await outcome, t.player.paused(), t.since().filter(l => l.startsWith('player')).join()]);
+        }
+        pinned(kind + ': a play whose source fails: rejected, the player paused (in Firefox not)', got,
+            [['NotSupportedError', true, 'player timeupdate,player pause'], ['NotSupportedError', false, '']]);
+    }
 }
 
 // ---- both players: the element's errors
@@ -711,12 +736,94 @@ async function videoTracks() {
     pinned('video: subtitles set with nothing loaded: 12.4\'s TypeError', after, ['TypeError', 'TypeError']);
 }
 
+// ---- the video player: the wait before its element gets a source
+
+// V 516-521: play() has its element, then waits on updateVideoUrl (V 468-499), then gives the element its source. The
+// player holds nothing of the new play yet: a stop inside the wait finds an element without a source, and the play goes
+// on after it, on the element it had. waitingPage() is a page with the waits it holds, each { streamInfo, go, fail }.
+function waitingPage(options) {
+    const waits = [];
+    const t = videoPage(null, Object.assign({ updateVideoUrl: streamInfo => new Promise((go, fail) => { waits.push({ streamInfo, go, fail }); }) }, options));
+    return Object.assign(t, { waits });
+}
+
+async function theWaitBeforeTheSource() {
+    const t = waitingPage();
+    let played = false;
+    const info = videoInfo('v1');
+    t.player.play(info).then(() => { played = true; });
+    await turns();
+    const waiting = [t.waits.length, t.waits[0].streamInfo === info, played, !!t.element(), t.element().getAttribute('src'), t.player.currentSrc()];
+    info.url = 'http://srv/videos/v1/live.m3u8'; // as updateVideoUrl leaves the playlist it fetched (V 491)
+    t.waits[0].go();
+    await turns();
+    pinned('video: the wait before the source: the element is there without one, then plays the address the wait left', [waiting, played, t.element().getAttribute('src'), t.element().paused],
+        [[1, true, false, true, null, null], true, 'http://srv/videos/v1/live.m3u8', false]);
+    const failed = waitingPage();
+    failed.player.play(videoInfo('v1'));
+    await turns();
+    failed.waits[0].fail(new Error('503'));
+    await turns();
+    pinned('video: a wait that fails: it plays all the same (V 492-496)', [failed.element().getAttribute('src'), failed.element().paused], ['http://srv/Videos/v1/stream.mp4?Static=true', false]);
+}
+
+// ---- the video player: a stop, and the next play, inside that wait
+
+async function aStopInsideTheWait() {
+    const t = waitingPage();
+    t.player.play(videoInfo('v1'));
+    await turns();
+    const out = t.element();
+    await t.player.stop(true);
+    await turns();
+    const stopped = [t.since().filter(l => l.startsWith('player')), out.isConnected, t.player.currentSrc()];
+    t.waits[0].go();
+    await turns();
+    pinned('video: a stop(true) inside the wait: \'stopped\', then the play goes on out of the page', [stopped, out.getAttribute('src'), out.paused, t.element()],
+        [[['player stopped'], false, null], 'http://srv/Videos/v1/stream.mp4?Static=true', false, null]);
+    const { t: next, first, second } = await nextPlayInsideTheWait();
+    next.waits[0].go();
+    await turns();
+    pinned('video: the next play begun inside the wait: both elements play, the player\'s address the ended one\'s',
+        [second !== first, first.isConnected, first.paused, second.paused, second.getAttribute('src'), next.player.currentSrc()],
+        [true, false, false, false, 'http://srv/Videos/v2/stream.mp4?Static=true', 'http://srv/Videos/v1/stream.mp4?Static=true']);
+}
+
+// v1 stopped inside its wait, then v2 played and its own wait over: v1's (waits[0]) is still held.
+async function nextPlayInsideTheWait(options, more) {
+    const t = waitingPage(options);
+    t.player.play(videoInfo('v1', more));
+    await turns();
+    const first = t.element();
+    await t.player.stop(true);
+    t.player.play(videoInfo('v2', more));
+    await turns();
+    t.waits[1].go();
+    await turns();
+    return { t, first, second: t.element() };
+}
+
+// ---- the video player: the same through hls.js
+
+// V 605: the ended load, going on, destroys the hls.js the player holds, which is the next item's, and leaves its own
+// (V 582), which feeds the element out of the page.
+async function theWaitThroughHls() {
+    const { t, first, second } = await nextPlayInsideTheWait({ mse: true }, HLS);
+    const before = [t.Hls.instances.length, t.Hls.instances[0].media === second, second.paused];
+    t.waits[0].go();
+    await turns();
+    const [own, ended] = t.Hls.instances;
+    pinned('video, HLS: the next play begun inside the wait: the ended load destroys its hls.js, and leaves its own', [before, own.destroyed, t.player._hlsPlayer === ended, ended.media === first, first.isConnected],
+        [[1, true, false], true, true, true, false]);
+}
+
 // ---- the run
 
 const SECTIONS = [stopTrueFades, nothingPassedOnWhileFading, aFadeCutShort, destroyBeforeAnyPlay, noFadeOnATv, aStartPosition,
-    aRefusedPlay, theElementsErrors, thePagesOwnElement, underTheManager, videoStopFalseTwice, videoStopTrueDestroys,
+    aRefusedPlay, aPlayWhoseSourceFails, theElementsErrors, thePagesOwnElement, underTheManager, videoStopFalseTwice, videoStopTrueDestroys,
     videoFullscreenOrNot, videoSavedVolume, videoSupports, bothPlayersUnderTheManager, whatIsTheirOwn, normalization, videoFlv,
-    theHeadRequest, aStopDuringTheHead, hlsPlays, aStopBeforeThePlaylist, hlsErrors, hlsRecoveries, hlsUnderTheManager, videoTracks];
+    theHeadRequest, aStopDuringTheHead, hlsPlays, aStopBeforeThePlaylist, hlsErrors, hlsRecoveries, hlsUnderTheManager, videoTracks,
+    theWaitBeforeTheSource, aStopInsideTheWait, theWaitThroughHls];
 
 run(async () => {
     for (const section of SECTIONS) {
