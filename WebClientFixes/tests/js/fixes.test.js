@@ -10410,7 +10410,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: ...a channel: the same', !!live.el && live.startedItems() === 'themevideo,film1' && live.el.isConnected && live.leftAlone(), live.detail());
         await film.pm.stop(); await followed();
         check('next-stop: ...and the next Stop, once the film plays, stops it', !film.plays() && !film.pm.getCurrentPlayer() && !appliedCount(film.w, 'next-stop'), film.detail());
-        check('next-stop: ...a second one while the film still loads: passed on, the load stopped, as without the fix', again.between && !again.el.isConnected && !again.plays() && !appliedCount(again.w, 'next-stop'), again.detail());
+        check('next-stop: ...a second one while the film still loads: passed on, as without the fix (the load stopped, the film reported started)', again.between && !again.el.isConnected && !again.plays() && again.startedItems() === 'themevideo,film1' && !appliedCount(again.w, 'next-stop'), again.detail());
         for (const [t, what] of [[off, 'off'], [watched, 'only watching for the bug']]) {
             check(`next-stop: ...${what}: the film reported started, its element out of the page (Jellyfin's bug)`, !!t.el && t.startedItems() === 'themevideo,film1' && !t.el.isConnected && !t.plays(), t.detail());
         }
