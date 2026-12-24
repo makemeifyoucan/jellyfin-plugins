@@ -10688,7 +10688,7 @@ run(async () => {
         const chapter = n => t => t.doc.querySelector(`.abp-player [data-chapter="${n}"]`).click();
         const doubleClick = t => t.bar.doubleClick();
         const slowAnswer = (plan, q) => wait(3500).then(() => placedPlay(plan, q));
-        for (const [what, from, presses, to, { paused = false, ours = false, after, answer = atChapter(multi), never, passed, late, gate = 'playbackInfo' } = {}] of [
+        for (const [what, from, presses, to, { paused = false, ours = false, after, answer = atChapter(multi), never, passed, late, loading = [], then = [], gate = 'playbackInfo' } = {}] of [
             ['Next twice: two files on', 0, [next, next], 2],
             ['Next twice in a book started by DogEar: two files on', 0, [next, next], 2, { ours: true }],
             ['Previous twice: two files back', 2, [previous, previous], 0],
@@ -10707,13 +10707,17 @@ run(async () => {
             ['Next at the last file goes nowhere: Previous still goes back', 2, [next, previous], 1],
             ['Next twice into the next book queued: its first file', 2, [next, next], single.Files[0].ItemId, { after: [single.Files[0].ItemId, SONG] }],
             ['Next twice into the next book, its details in before its sound: its first file', 2, [next, next], single.Files[0].ItemId,
-                { after: [single.Files[0].ItemId, SONG], late: true }],
+                { after: [single.Files[0].ItemId, SONG], late: single.Files[0].ItemId }],
+            ['Next three times from the last file but one, another book queued: that book\'s start', 1, [next, next, next], single.Files[0].ItemId,
+                { after: [single.Files[0].ItemId, SONG], late: single.Files[0].ItemId }],
+            ['Next, paused as its file loads, then played: the next Next works at once', 0, [next], 2, { late: multiFiles[1].ItemId, loading: [pauseIt], then: [t => t.pm.unpause(), next] }],
+            ['a file picked, then Next, which comes to nothing: a Previous works at once', 0, [t => pickInQueue(t, 2), next], 1, { then: [previous] }],
             ['Next to a song queued, then Previous: Jellyfin gets both', 2, [next, previous], null, { after: [SONG], gate: 'precheck', passed: 2 }]
         ]) {
             const counts = []; // of the moves that reach jellyfin-web
             const count = jf => counts.push(countCalls(jf, 'nextTrack'), countCalls(jf, 'previousTrack'));
             const { w, hub, pm } = await setup('#/home', { __play: answer, __own: !!after, __made: count,
-                __durations: late && ((url, id) => (id === to ? null : 300)) });
+                __durations: late && ((url, id) => (id === late ? null : 300)) });
             if (after) {
                 await pm.play({ items: multiFiles.map(f => f.ItemId).concat(after).map(w.__t.itemFor), startIndex: from });
             } else {
@@ -10736,15 +10740,23 @@ run(async () => {
                 pm.release(gate);
             }
             await wait(answer === slowAnswer ? 6000 : 3000);
+            for (const press of loading) {
+                await press(w.__t);
+                await wait(200);
+            }
             if (late) {
                 w.__t.media.metadata(hub.element(), 1800);
                 await wait(1000);
             }
+            for (const press of then) {
+                await press(w.__t);
+                await wait(1500);
+            }
             const moves = counts.reduce((n, c) => n + c(), 0);
             const item = hub.item() && hub.item().Id, el = hub.element(), want = typeof to === 'number' ? multiFiles[to].ItemId : to;
-            check(`a slow connection, ${what}`, item === want && (to === null || !!el && el.paused === paused)
+            check(`a slow connection, ${what}`, item === want && (to === null || !!el && el.paused === paused && el.currentTime < 60)
                 && (!passed || moves === passed) && !(never && startsOf(pm, multiFiles[never].ItemId)),
-                { item: multiFiles.findIndex(f => f.ItemId === item), id: item, moves, paused: el && el.paused });
+                { item: multiFiles.findIndex(f => f.ItemId === item), id: item, moves, paused: el && el.paused, at: el && el.currentTime });
             w.close();
         }
     }

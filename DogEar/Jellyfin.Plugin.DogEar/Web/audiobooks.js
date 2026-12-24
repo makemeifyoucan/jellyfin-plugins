@@ -3363,13 +3363,13 @@
     // at a time, each as the file before it has started. Dropped with anything else asked meanwhile (a Stop, a play, a
     // pick, a start of DogEar's), a Pause, or a file that doesn't start. A press that leaves the book for the next one
     // queued goes no further on (min, max): its first file isn't skipped by presses meant for this book.
-    var coming = null; // the press whose file is coming: { file, at, picks, planned, owed, min, max, plays, clicked }
+    var coming = null; // the press whose file is coming: { file, at, picks, planned, owed, min, max, moved, plays, clicked }
 
-    // Whether a Next (step 1) or Previous (-1) is kept: not once the file plays (after a first try that failed), nor for
-    // ever, as it may never come.
+    // Whether a Next (step 1) or Previous (-1) is kept: only until a file starts (moved: jellyfin-web goes on from there
+    // itself), and not for ever, as none may come.
     function keepMove(pm, player, step) {
         var m = coming;
-        if (!m || !nothingAskedSince(m) || m.plays || elapsed(m.at) >= 30000 || !forOurPlayer(pm, player)) {
+        if (!m || m.moved || !nothingAskedSince(m) || elapsed(m.at) >= 30000 || !forOurPlayer(pm, player)) {
             return false;
         }
         var click = clickOf(step);
@@ -3396,7 +3396,7 @@
         }
         var m = coming = {
             file: null, at: Date.now(), picks: hub.picks(), planned: state.planned,
-            owed: 0, min: -2, max: 2, plays: false, clicked: clickOf(step) > 0
+            owed: 0, min: -2, max: 2, moved: false, plays: false, clicked: clickOf(step) > 0
         };
         queueOf(pm).then(function (q) {
             var entry = q && to(q);
@@ -3405,6 +3405,7 @@
                 m.file = normId(entry.Id);
                 if (fileIndexOf(state.itemId) >= 0 && queuedAfter(entry)) {
                     m[step > 0 ? 'max' : 'min'] = 0;
+                    m.owed = Math.max(m.min, Math.min(m.max, m.owed)); // those passed on with it (passKeptMove)
                 }
             } else if (coming === m) {
                 coming = null; // it goes nowhere, or to another player
@@ -3412,12 +3413,17 @@
         });
     }
 
-    // At each start jellyfin-web reports: the queue's place has moved. Another file's (an older play's) changes nothing.
-    // Nor does one whose play() failed, reported as started too (2774-2777), or gave way to a second load of the same
-    // file: the player's own word is asked for (plays, onStarted).
+    // At each start jellyfin-web reports: the queue's place has moved, so no more presses are kept. Those kept wait on for
+    // the press's own file when another's comes first (an older play's), or when the file didn't play: its play() failed,
+    // reported as started too (2774-2777), or gave way to a second load of it. The player's own word is asked for (plays,
+    // onStarted).
     function passKeptMove(pm, player) {
         var m = coming;
-        if (!m || !m.plays || player !== hub.player || playingId() !== m.file) {
+        if (!m || player !== hub.player) {
+            return;
+        }
+        m.moved = true;
+        if (!m.plays || playingId() !== m.file) {
             return;
         }
         coming = null;
