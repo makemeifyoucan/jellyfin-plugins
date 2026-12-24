@@ -4996,6 +4996,29 @@ var discBook = new Book { Key = "/away/Discs", Id = Guid.NewGuid(), LibraryId = 
 Check("a book with a 01.mp3 on each disc, its tags changed: what is stored for it follows its first file", discBook.TiedFile(Fk(500, "01.mp3")) == discs[0]);
 folders.Remove(spNewFolder);
 allItems.RemoveAll(spNewParts.Contains);
+
+// ... and its bookmarks, when the book's folder is renamed after that.
+var dsDirs = new[] { "Discs", "Discs (2016)" }.Select(d => $"{Root}/Naomi Novik/{d}").ToArray();
+var dsFolders = dsDirs.Select(d => new Folder { Id = Guid.NewGuid(), Path = d, Name = Path.GetFileName(d) }).ToArray();
+var dsFiles = new[] { UpPart(dsDirs[0], "Disc 1/01.mp3", 2_400_001), UpPart(dsDirs[0], "Disc 2/01.mp3", 2_400_002) };
+folders.Add(dsFolders[0]);
+allItems.AddRange(dsFiles);
+index.Invalidate();
+store.AddBookmark(user.Id, dsFolders[0].Id, 1, TimeSpan.FromMinutes(3).Ticks, "disc 2", FileKey.From(2_400_002, dsFiles[1].Path));
+dsFiles[0].Size += 10;
+dsFiles[1].Size += 20;
+index.Invalidate();
+await renames.MigrateAsync();
+folders.Remove(dsFolders[0]);
+allItems.RemoveAll(dsFiles.Contains);
+var dsMoved = new[] { UpPart(dsDirs[1], "Disc 1/01.mp3", 2_400_011), UpPart(dsDirs[1], "Disc 2/01.mp3", 2_400_022) };
+folders.Add(dsFolders[1]);
+allItems.AddRange(dsMoved);
+index.Invalidate();
+await renames.MigrateAsync();
+Check("...and its bookmarks follow the book renamed after that", store.GetBookmarks(user.Id, dsFolders[1].Id) is [{ FileIndex: 1 }], $"{store.GetBookmarks(user.Id, dsFolders[0].Id).Count} {store.GetBookmarks(user.Id, dsFolders[1].Id).Count}");
+folders.Remove(dsFolders[1]);
+allItems.RemoveAll(dsMoved.Contains);
 index.Invalidate();
 
 // The library renamed in Jellyfin: a new library to it, with a new id, its books' items as they were.

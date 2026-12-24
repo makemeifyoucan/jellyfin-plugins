@@ -86,9 +86,17 @@ public sealed class Book
         return sameSize.Count == 1 ? sameSize[0] : Keys.FirstOrDefault(k => k?.Name == stored.Name) ?? stored;
     }
 
-    /// <summary>The number of the only file with this name (a <see cref="FileKey"/>'s), or null.</summary>
-    public int? Named(string name)
+    /// <summary>
+    /// The number of the file with this name (a <see cref="FileKey"/>'s) that had the number <paramref name="was"/>: that
+    /// one still, as each disc's folder can have its own 01, or the only one with the name; null when neither.
+    /// </summary>
+    public int? Named(string name, int was)
     {
+        if (KeyAt(was)?.Name == name)
+        {
+            return was;
+        }
+
         int? found = null;
         for (var i = 0; i < Keys.Count; i++)
         {

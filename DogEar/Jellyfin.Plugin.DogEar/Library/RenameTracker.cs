@@ -262,14 +262,14 @@ public sealed class RenameTracker : IHostedService
     // data), or whose file is gone or can't be told apart, stays by number.
     // Walked in place under the store's lock, with no copies: on every rebuild, and almost always nothing moves.
     private int RepointBookmarks(Dictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed) =>
-        _store.RepointBookmarks(books.ContainsKey, (bookId, key) =>
+        _store.RepointBookmarks(books.ContainsKey, (bookId, key, was) =>
         {
             if (Find(keyed, key) is Guid fileId && files[fileId] is var (book, index) && book.Id == bookId)
             {
                 return (index, book.KeyAt(index));
             }
 
-            return books.TryGetValue(bookId, out var own) && own.Named(key.Name) is int at ? (at, own.KeyAt(at)) : null;
+            return books.TryGetValue(bookId, out var own) && own.Named(key.Name, was) is int at ? (at, own.KeyAt(at)) : null;
         });
 
     // A book's speed and voice boost, and its listening history (time listened, finishes), follow its first file, like
