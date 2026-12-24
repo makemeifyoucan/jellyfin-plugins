@@ -9980,8 +9980,14 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const plays = (t, items) => t.startedItems() === items && t.plays() && !!t.pm.getCurrentPlayer() && !t.w.__webClientFixes.failed.length;
         // Next while the next song's play waits for its HEAD request asks for that song again (the queue is still at the
         // one before): a Stop then holds that second play, as it does the first, whether it comes before or after
-        // onPlaybackChanging's playbackstop for it (past the pre-play checks).
-        const agains = await Promise.all([{}, { precheck: true }].map(o => nextStops('f=next-stop', 'audio', o)));
+        // onPlaybackChanging's playbackstop for it (past the pre-play checks). And with a film picked after the Stop, the
+        // film alone plays.
+        const agains = await Promise.all([{}, { precheck: true }].map(o => nextStops('f=next-stop', 'audio', o))), other = await nextStops('f=next-stop', 'audio');
+        await other.ends(); await other.user(); await other.fetch(); // its play under way
+        await other.nextTrack(); await other.stop(); await other.pick(filmItem('film9')); await other.fetch(); await other.fetch(); await other.probe();
+        if (other.next.plays > 1) { await other.probe(); }
+        while (other.loading().length) { await other.load(); }
+        check('next-stop: ...a film picked after that Stop: the film alone plays', other.startedItems() === 'song1,film9' && other.next.plays === 1, nextStopDetail(other));
         for (const t of agains) {
             const checked = async () => { if (t.pm.held('precheck')) { await t.precheck(); } };
             await t.ends(); await t.user(); await checked(); await t.fetch(); // its play under way

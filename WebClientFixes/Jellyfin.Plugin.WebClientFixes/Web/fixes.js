@@ -6740,14 +6740,15 @@
     // nothing more to do for it), the player's stream put back as it was (what plays there, or nothing) and, unless
     // something was picked since, Jellyfin's spinner hidden. One under way at the Stop has its answer withheld the same
     // way, and if its media plays after all, it is torn down as Jellyfin's destroyPlayer does (no 'stopped': Jellyfin has
-    // stopped), unless the player has begun another play since. A play under way doesn't end the hold (Next while the
-    // item loads asks for the same item again), until something is picked: a play of the item is then the pick's (an
-    // album starting with it). The hold ends with the play refused or withheld, once the item is picked again, or after
-    // 30 s. Something picked after the Stop is the user's: no stop is handed to Jellyfin from then on.
+    // stopped), unless the player has begun another play since. With one under way, the item's queue entry is held
+    // too (entry, its PlaylistItemId: Next while the item loads asks for the same entry again); another play of the item
+    // is a later pick's (an album starting with it), whose items have no entry of that queue. The hold ends with the play
+    // refused or withheld, once the item is picked again, or after 30 s. Something picked after the Stop is the user's:
+    // no stop is handed to Jellyfin from then on.
 
     // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
     function newGap(item, from) {
-        return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false, played: false, underWay: false };
+        return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false, played: false, underWay: false, entry: null };
     }
 
     // A playbackManager.stop naming a player that isn't the current one is left to Jellyfin: every Stop the user presses
@@ -7119,9 +7120,10 @@
         return null;
     }
 
-    // Whether a play of the held gap's item is the one the Stop was for: until something is picked, if one was under way.
-    function awaited() {
-        return !!heldGap && !(heldGap.underWay && heldGap.picked);
+    // Whether a play is the held gap's: its item's, and with one under way at the Stop, of the same queue entry.
+    function heldOne(streamInfo) {
+        var g = heldGap;
+        return !!g && streamItem(streamInfo) === g.item && (!g.underWay || (!!g.entry && streamInfo.item.PlaylistItemId === g.entry));
     }
 
     // The play of one of Jellyfin's players with a queue of its own, handed the new list (options.items, see above): the
@@ -7130,7 +7132,7 @@
         if (gap && playsItem(options, gap.item)) {
             gap = null;
         }
-        var after = playAfterStop(awaited() && playsItem(options, heldGap.item), play, player, options);
+        var after = playAfterStop(!!heldGap && !heldGap.underWay && playsItem(options, heldGap.item), play, player, options);
         return after ? after[0] : play();
     }
 
@@ -7160,7 +7162,7 @@
             move = null; // left to Jellyfin (see liveStream)
             return play();
         }
-        var after = playAfterStop(awaited() && item === heldGap.item, play, player, streamInfo);
+        var after = playAfterStop(heldOne(streamInfo), play, player, streamInfo);
         if (after) {
             return after[0];
         }
@@ -7182,6 +7184,7 @@
             return play();
         }
         g.underWay = true;
+        g.entry = streamInfo.item.PlaylistItemId || null; // none for a pick's, queued only as it starts
         var result = play();
         if (!result || typeof result.then !== 'function') {
             return result;
@@ -7227,10 +7230,11 @@
         var picked = function (options) {
             gap = null; // something new: a Stop from here on is for it
             var held = heldGap;
-            if (held && !held.underWay && playsItem(options, held.item)) {
-                heldGap = null; // picked again: played as asked
-            } else if (held) {
+            if (held) {
                 held.picked = true;
+                if (playsItem(options, held.item)) {
+                    heldGap = null; // picked again: played as asked
+                }
             }
             var theme = themePlay(options);
             themes = themes || theme; // before the move: a theme's own play is no first item to hold
