@@ -746,7 +746,7 @@ const backToSorted = async p => {
 // another, exo } (the first two by default; another(id, kind): another plugin's player, with the body of Jellyfin's
 // audio player or, kind 'video', its video player; exo: a stand-in for the Android app's ExoPlayer); opts.pm:
 // options for the fake playbackManager; opts.profile: the device's profile (DIRECT_PLAY by default);
-// opts.before(window): as setup's; opts.made(pm, { audio, video }): before the script meets playbackManager (a
+// opts.before(window), opts.hash: as setup's; opts.made(pm, { audio, video }): before the script meets playbackManager (a
 // Jellyfin that differs: its methods wrapped under the fix's). t.atPlay: a function to run, once, as playbackManager
 // next hands a player a stream (the stream set on the player, its element not yet touched). played(): the items
 // handed to a player so far. Every media element lasts 180 s, as a songItem.
@@ -755,7 +755,7 @@ const filmItem = id => ({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 
 const DIRECT_PLAY = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
 async function jellyfinPlayback(fixes, opts = {}) {
     let media = null;
-    const s = await setup(fixes, { audio: false, before: win => {
+    const s = await setup(fixes, { audio: false, hash: opts.hash, before: win => {
         media = installFakeMedia(win);
         media.defaultDuration = 180;
         if (opts.app) { win.NativeInterface = {}; }
@@ -3606,27 +3606,31 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // streamInfo.mediaType and throws. 0.15.0.0 and 0.16.0.0 asked it first, so the throw rejected the play: "There
         // was an error processing the request", and no next episode.
         const run = async query => {
-            const s = await npRun(query);
-            const pm = fakePm({ isPlayingVideo() { const streamInfo = null; return streamInfo.mediaType === 'Video'; } });
-            s.events.on(pm, 'playbackstart', () => {});
-            const player = {}, heard = [];
-            s.events.on(pm, 'playbackstop', (e, info) => heard.push('pm:' + info.nextMediaType));
-            nowPlaying(s.events, player, false);
-            s.events.on(player, 'playbackstop', () => heard.push('player'));
-            const played = await Promise.resolve()
-                .then(() => s.events.trigger(pm, 'playbackstop', [{ player, state: {}, nextItem: {}, nextMediaType: 'Video' }]))
-                .then(() => 'next episode', e => 'error dialog: ' + e.message);
-            // a stop that passes every other test of the situation: playbackManager is asked, and throws
-            let threw = null;
-            try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null, NowPlayingItem: { MediaType: 'Audio' } }]); } catch (e) { threw = e; }
+            const t = await jellyfinPlayback(query, { hash: '#/queue', before: win => { win.document.documentElement.classList.add('layout-mobile'); } });
+            const { w, pm } = t, player = {}, heard = [];
+            let moving = false, threw = null;
+            nowPlaying(w.Events, player, false);
+            w.Events.on(player, 'playbackstop', () => heard.push('player'));
+            w.Events.on(pm, 'playbackstop', (e, info) => {
+                heard.push('pm:' + info.nextMediaType);
+                if (moving || !throws(() => pm.isPlayingVideo())) { return; }
+                moving = true;
+                // a stop that passes every other test of the situation: playbackManager is asked, and throws
+                try { w.Events.trigger(player, 'playbackstop', [{ NextMediaType: null, NowPlayingItem: { MediaType: 'Audio' } }]); } catch (e2) { threw = e2; }
+            });
+            await pm.play({ items: [filmItem('ep1'), filmItem('ep2')], fullscreen: true });
+            await t.started(0);
+            t.media.finish(t.lastElement());
+            await t.started(1);
             await wait(30);
-            const fellBack = s.w.__webClientFixes.failed.some(t => /^could not hook the event /.test(t));
-            s.w.close();
-            return Object.assign(s, { played, heard, threw, fellBack });
+            const played = pm.messages.length ? 'error dialog: ' + pm.messages.join() : t.startedItems();
+            const fellBack = w.__webClientFixes.failed.some(text => /^could not hook the event /.test(text));
+            w.close();
+            return Object.assign(t, { moving, played, heard, threw, fellBack });
         };
         const [fix, chk] = [await run('f=nowplaying-stop'), await run('f=&c=nowplaying-stop')];
-        check('0.16.1 next episode: playbackManager\'s stop while it moves on (isPlayingVideo throwing) doesn\'t stop the play', fix.played === 'next episode' && chk.played === 'next episode', fix.played + ' / ' + chk.played);
-        check('0.16.1 next episode: every listener heard both stops, nothing thrown, the fix still running them (no fallback)', [fix, chk].every(r => r.heard.join() === 'pm:Video,player' && !r.threw && !r.fellBack), [fix, chk].map(r => r.heard.join() + ':' + r.threw + ':' + r.fellBack).join(' / '));
+        check('0.16.1 next episode: playbackManager\'s stop while it moves on (isPlayingVideo throwing) doesn\'t stop the play', [fix, chk].every(r => r.moving && r.played === 'ep1,ep2'), fix.played + ' / ' + chk.played);
+        check('0.16.1 next episode: every listener heard both stops, nothing thrown, the fix still running them (no fallback)', [fix, chk].every(r => r.heard.join() === 'pm:Video,pm:Video,player' && !r.threw && !r.fellBack), [fix, chk].map(r => r.heard.join() + ':' + r.threw + ':' + r.fellBack).join(' / '));
         check('0.16.1 next episode: isPlayingVideo throwing is not a clean pass (nothing told), nothing counted', checks(chk.posts).length === 0 && !appliedCount(fix.w, 'nowplaying-stop'), checksOf(chk));
     });
     test('nowplaying-stop', async check => {
@@ -5170,166 +5174,121 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
 
     // ================================================================ episode-end (jellyfin-desktop #634)
-    // jellyfin-web's playbackManager at an episode's end (playbackmanager.js onPlaybackStopped, on the player's
-    // "stopped"): it reports the stop and announces it on the player and on itself, naming the next item when one is
-    // queued (and _playNextAfterEnded); with none it destroys the player and drops it (removeCurrentPlayer), with one it
-    // keeps the player (getPlayer finds the same one) and calls nextTrack() through itself only with autoplay on, a
-    // moment later (getCurrentUser().then). stop(player), the video page's call, clears _playNextAfterEnded and calls
-    // player.stop(true, true). isPlayingVideo() goes by the player's currentSrc(). A play (playInternal) first stops the
-    // current player without its stop event (onPlaybackChanging) if it is still on an item. The players make the
-    // .videoPlayerContainer and body.hide-scroll as they play and remove them in destroy(): the desktop app's mpv player
-    // (mpvVideoPlayer.js) empties currentSrc() as it ends; opts.html: jellyfin-web's html player, whose source survives
-    // the end (#currentSrc) and whose stop does nothing more once destroyed. The video page (#videoOsdPage,
-    // video/index.js) goes back at a stop unless the next item is a video, and as it closes (viewbeforehide) stops the
-    // player if playbackManager.isPlayingVideo(); then the router shows the next page (viewhide). opts.fixed: a Jellyfin
-    // whose page stops the player if it is on an item at all; opts.fixedAtEnd: one that destroys an ended player at once
-    // when nothing plays next. opts.app false: a browser (no window.jmpInfo). opts.slow: plays take that many ms.
-    // opts.player: the player's parts changed (another plugin's, say).
-    const EPISODES = [1, 2, 3].map(n => ({ Id: 'ep' + n, Name: 'Episode ' + n, Type: 'Episode', MediaType: 'Video' }));
+    // An episode playing on the video page (#videoOsdPage) in Jellyfin Desktop, with jellyfin-web's playbackManager and
+    // players (jellyfinPlayback), "Play next episode automatically" off unless opts.autoplay. The player is a stand-in for
+    // the app's mpv player (mpvVideoPlayer.js): jellyfin-web's video player, but for its currentSrc(), empty once it has
+    // ended or stopped (just after its stop event).
+    // The page (12.4's apps/legacy/controllers/playback/video/index.js) goes back at a stop unless the next item is a
+    // video (554-563), and as it closes (viewbeforehide) stops the player if playbackManager.isPlayingVideo()
+    // (1591-1601); then the router shows the next page (viewhide). opts.fixed: a Jellyfin whose page stops the player if
+    // it is on an item at all; opts.fixedAtEnd: one that lets go of an ended player at once when nothing plays next.
+    // opts.html: jellyfin-web's own video player (mpv off in the app); opts.keepsSrc: an mpv player whose currentSrc()
+    // survives the end, as the html one's does; opts.other: another plugin's player, otherwise like mpv's.
+    // opts.app false: a browser (no window.jmpInfo). opts.start: the first episode played, of three.
+    const EPISODES = [1, 2, 3].map(n => Object.assign(filmItem('ep' + n), { Name: 'Episode ' + n, Type: 'Episode' }));
+    const mpvPlayer = (player, element, keepsSrc) => {
+        const { play, stop, currentSrc } = player;
+        let ended = false;
+        const end = () => { ended = !keepsSrc; };
+        return Object.assign(player, {
+            play(options) {
+                ended = false;
+                return play.call(player, options).then(() => { element().addEventListener('ended', end); });
+            },
+            stop(destroy) {
+                const stopped = stop.call(player, destroy);
+                end();
+                return stopped;
+            },
+            currentSrc: () => (ended ? null : currentSrc())
+        });
+    };
     const episodeSetup = async (query, opts = {}) => {
-        const s = await setup(query, { hash: '#/video', before: win => { if (opts.app !== false) { win.jmpInfo = { settings: {} }; } win.Events = jellyfinEvents(); } });
-        const { w, doc } = s, Ev = w.Events, html = !!opts.html;
-        const player = Object.assign({ name: html ? 'Html Video Player' : 'MPV Video Player', id: html ? 'htmlvideoplayer' : 'mpvvideoplayer', isLocalPlayer: true, src: null, element: false, destroys: 0 }, opts.player);
-        player.currentSrc = () => player.src;
-        player.play = item => {
-            if (!doc.querySelector('.videoPlayerContainer')) {
-                const dlg = doc.createElement('div');
-                dlg.className = 'videoPlayerContainer';
-                doc.body.insertBefore(dlg, doc.body.firstChild);
-            }
-            doc.body.classList.add('hide-scroll');
-            player.src = 'http://srv/Videos/' + item.Id + '/stream';
-            player.element = true;
-        };
-        player.ended = () => { // onEndedInternal (opts.keepsSrc: an mpv player that keeps currentSrc, as the html player does)
-            Ev.trigger(player, 'stopped', [{ src: player.src }]);
-            if (!html && !opts.keepsSrc) { player.src = null; }
-        };
-        player.stop = destroy => {
-            if (!html || player.element) { player.ended(); }
-            if (destroy) { player.destroy(); }
-            return Promise.resolve();
-        };
-        player.destroy = () => {
-            player.destroys++;
-            player.element = false;
-            const dlg = doc.querySelector('.videoPlayerContainer');
-            if (dlg) { dlg.remove(); }
-            doc.body.classList.remove('hide-scroll');
-        };
-        const pm = { _currentPlayer: null, _playNextAfterEnded: true, index: -1, streamInfo: null, autoplay: !!opts.autoplay, reports: [] };
-        pm.getCurrentPlayer = () => pm._currentPlayer;
-        pm.getPlayerState = () => ({});
-        pm.currentItem = p => (p === player && pm.streamInfo ? pm.streamInfo.item : null);
-        pm.isPlayingVideo = p => { p = p || pm._currentPlayer; return !!p && p.currentSrc() != null && pm.streamInfo.mediaType === 'Video'; };
-        pm.stop = p => {
-            p = p || pm._currentPlayer;
-            if (!p) { return Promise.resolve(); }
-            pm._playNextAfterEnded = false;
-            return p.stop(true, true);
-        };
-        const onStopped = function () {
-            const item = pm.streamInfo && pm.streamInfo.item;
-            const next = pm._playNextAfterEnded ? EPISODES[pm.index + 1] || null : null;
-            const state = { NowPlayingItem: item, NextMediaType: next ? next.MediaType : null };
-            if (item) { pm.reports.push(item.Id); }
-            if (!next) { pm.index = -1; }
-            Ev.trigger(player, 'playbackstop', [state]);
-            Ev.trigger(pm, 'playbackstop', [{ player, state, nextItem: next, nextMediaType: state.NextMediaType }]);
-            if (!next || (opts.fixedAtEnd && !pm.autoplay)) {
-                pm.streamInfo = null;
-                player.destroy();
-                if (pm._currentPlayer === player) {
-                    pm._currentPlayer = null;
-                    Ev.trigger(pm, 'playerchange', []);
-                }
-            } else {
-                Promise.resolve().then(() => { if (pm.autoplay) { pm.nextTrack(); } });
-            }
-        };
-        const startItem = async i => {
-            if (opts.slow) { await sleep(opts.slow); }
-            if (pm._currentPlayer === player && pm.currentItem(player)) {
-                Ev.off(player, 'stopped', onStopped);
-                await player.stop(false);
-                pm.streamInfo = null;
-            }
-            player.play(EPISODES[i]);
-            pm.streamInfo = { item: EPISODES[i], mediaType: 'Video' };
-            pm.index = i;
-            pm._currentPlayer = player;
-            pm._playNextAfterEnded = true;
-            Ev.off(player, 'stopped', onStopped);
-            Ev.on(player, 'stopped', onStopped);
-            Ev.trigger(player, 'playbackstart', [{}]);
-            Ev.trigger(pm, 'playbackstart', [player]);
-        };
-        pm.play = o => startItem((o && o.startIndex) || 0);
-        pm.nextTrack = () => (EPISODES[pm.index + 1] ? startItem(pm.index + 1) : undefined);
-        pm.previousTrack = () => (pm.index > 0 ? startItem(pm.index - 1) : undefined);
-        pm.getCurrentPlaylistIndex = () => pm.index;
-        pm._playQueueManager = { getNextItemInfo: () => (EPISODES[pm.index + 1] ? { item: EPISODES[pm.index + 1], index: pm.index + 1 } : null) };
-        s.original = { nextTrack: pm.nextTrack, previousTrack: pm.previousTrack };
-        Ev.on(pm, 'playerchange', () => {}); // a component of jellyfin-web's subscribing as the page shows
-        // The video page.
+        const original = {};
+        let player = null, destroys = 0;
+        const s = await jellyfinPlayback(query, {
+            pm: { nextEpisodeAutoPlay: !!opts.autoplay },
+            hash: '#/video',
+            before: win => { if (opts.app !== false) { win.jmpInfo = { settings: {} }; } },
+            players: ({ audio, video, another }) => {
+                player = opts.html ? video : mpvPlayer(another(opts.other ? 'otherplayer' : 'mpvvideoplayer', 'video'), () => s.lastElement(), opts.keepsSrc);
+                const destroy = player.destroy;
+                player.destroy = () => { destroys++; destroy.call(player); };
+                return [audio, player];
+            },
+            made: pm => { Object.assign(original, { nextTrack: pm.nextTrack, previousTrack: pm.previousTrack }); }
+        });
+        const { w, doc, pm } = s, Ev = w.Events;
         const view = doc.createElement('div');
         view.id = 'videoOsdPage';
         view.className = 'page libraryPage';
         doc.body.appendChild(view);
         const onViewHideStopPlayback = () => {
-            if (opts.fixed ? !!pm.currentItem(pm._currentPlayer) : typeof pm.isPlayingVideo === 'function' && pm.isPlayingVideo()) {
+            if (opts.fixed ? !!pm.currentItem(player) : typeof pm.isPlayingVideo === 'function' && pm.isPlayingVideo()) {
                 view.removeEventListener('viewbeforehide', onViewHideStopPlayback);
-                pm.stop(pm._currentPlayer);
+                pm.stop(player);
             }
         };
-        const onPageStop = (e, state) => {
-            if (state.NextMediaType !== 'Video') {
-                view.removeEventListener('viewbeforehide', onViewHideStopPlayback);
-                s.leave();
-            }
-        };
-        const onPageStart = () => {
-            view.removeEventListener('viewbeforehide', onViewHideStopPlayback);
-            if (pm.isPlayingVideo(player)) { view.addEventListener('viewbeforehide', onViewHideStopPlayback); }
-        };
-        Ev.on(player, 'playbackstop', onPageStop);
-        Ev.on(player, 'playbackstart', onPageStart);
-        view.addEventListener('viewbeforehide', () => { // releaseCurrentPlayer
-            Ev.off(player, 'playbackstop', onPageStop);
-            Ev.off(player, 'playbackstart', onPageStart);
-        });
-        s.backs = 0;
         // Leaving the page: the router's change of URL, then viewManager's events from the old view (from: another page).
-        s.leave = (from = view) => {
+        const leave = (from = view) => {
             if (from === view) {
                 if (view.classList.contains('hide')) { return; }
-                s.backs++;
                 w.history.pushState(null, '', '#/details?id=ep1');
             }
             viewEvent(from, 'viewbeforehide');
             viewEvent(from, 'viewhide');
             if (from === view) { view.classList.add('hide'); }
         };
-        s.pm = pm;
-        s.player = player;
-        s.end = () => player.ended();
-        s.leftovers = () => [doc.querySelector('.videoPlayerContainer') ? 'container' : '', doc.body.classList.contains('hide-scroll') ? 'hide-scroll' : '', pm._currentPlayer === player ? 'current' : ''].filter(Boolean).join();
-        s.count = () => appliedCount(w, 'episode-end');
-        // another page of viewManager's, in the document
-        s.otherPage = () => { const page = doc.createElement('div'); page.className = 'page'; doc.body.appendChild(page); return page; };
-        await pm.play({ startIndex: opts.start || 0 });
-        return s;
+        const onPageStop = (e, state) => {
+            if (state.NextMediaType !== 'Video') {
+                view.removeEventListener('viewbeforehide', onViewHideStopPlayback);
+                leave();
+            }
+        };
+        const onPageStart = () => { // enableStopOnBack (1603-1609)
+            view.removeEventListener('viewbeforehide', onViewHideStopPlayback);
+            if (pm.isPlayingVideo(player)) { view.addEventListener('viewbeforehide', onViewHideStopPlayback); }
+        };
+        Ev.on(player, 'playbackstop', onPageStop);
+        Ev.on(player, 'playbackstart', onPageStart);
+        view.addEventListener('viewbeforehide', () => { // releaseCurrentPlayer (609-624)
+            Ev.off(player, 'playbackstop', onPageStop);
+            Ev.off(player, 'playbackstart', onPageStart);
+        });
+        if (opts.fixedAtEnd) {
+            Ev.on(pm, 'playbackstop', () => {
+                w.Promise.resolve().then(() => {
+                    player.streamInfo = null;
+                    player.destroy();
+                    pm._currentPlayer = null;
+                    Ev.trigger(pm, 'playerchange', [null, null, player]);
+                });
+            });
+        }
+        await pm.play({ items: EPISODES, startIndex: opts.start || 0, fullscreen: true });
+        await s.started(0);
+        return Object.assign(s, {
+            player, original, leave,
+            left: () => view.classList.contains('hide'), // the video page closed
+            destroys: () => destroys,
+            end: () => s.media.finish(s.lastElement()),
+            leftovers: () => [doc.querySelector('.videoPlayerContainer') ? 'container' : '', doc.body.classList.contains('hide-scroll') ? 'hide-scroll' : '', pm._currentPlayer === player ? 'current' : ''].filter(Boolean).join(),
+            count: () => appliedCount(w, 'episode-end'),
+            playing: () => (pm.currentItem(player) || {}).Id,
+            // another page of viewManager's, in the document
+            otherPage: () => { const page = doc.createElement('div'); page.className = 'page'; doc.body.appendChild(page); return page; }
+        });
     };
     test('episode-end', async check => {
         const e = await episodeSetup(['episode-end']);
         check('episode-end: the episode plays in the desktop app\'s player', e.leftovers() === 'container,hide-scroll,current' && e.player.currentSrc() !== null);
         e.end();
         await wait(10);
-        check('episode-end: it ends with the next one queued, autoplay off: the video page stays, the player kept (as Jellyfin has it)', e.backs === 0 && e.leftovers() === 'container,hide-scroll,current' && e.player.currentSrc() === null && e.pm.currentItem(e.player).Id === 'ep1' && e.count() === 0, e.leftovers());
+        check('episode-end: it ends with the next one queued, autoplay off: the video page stays, the player kept (as Jellyfin has it)', !e.left() && e.leftovers() === 'container,hide-scroll,current' && e.player.currentSrc() === null && e.playing() === 'ep1' && e.count() === 0, e.leftovers());
         e.leave();
         await wait(10);
-        check('episode-end: Back: the player is stopped, destroyed and dropped, as in browsers', e.leftovers() === '' && e.player.destroys >= 1 && e.pm._currentPlayer === null, e.leftovers());
-        check('episode-end: ...through playbackManager.stop (its second stop report, as jellyfin-web\'s own stop sends in browsers)', e.pm.reports.join() === 'ep1,ep1' && e.pm._playNextAfterEnded === false, e.pm.reports.join());
+        check('episode-end: Back: the player is stopped, destroyed and dropped, as in browsers', e.leftovers() === '' && e.destroys() >= 1 && e.pm._currentPlayer === null, e.leftovers());
+        check('episode-end: ...through playbackManager.stop (its second stop report, as jellyfin-web\'s own stop sends in browsers)', e.stoppedItems() === 'ep1,ep1' && e.pm.stopCalls === 1, e.stoppedItems());
         check('episode-end: ...counted once', e.count() === 1 && logDetail(e.w, 0) === 'stopped the player an ended episode left behind after the video page closed', JSON.stringify(e.w.__webClientFixes.log));
         e.leave(e.otherPage());
         await wait(10);
@@ -5338,15 +5297,14 @@ async function jellyfinPlayback(fixes, opts = {}) {
     test('episode-end', async check => {
         // Another plugin's player in the desktop app, its video ending with the next one queued and still current as the
         // video page closes (its currentSrc emptied, as mpv's is): that plugin's to stop; nothing done or judged here.
-        const other = { id: 'otherplayer', name: 'Other Player' };
-        const runs = await Promise.all([episodeSetup(['episode-end'], { player: other }), episodeSetup('f=&c=episode-end', { player: other })]);
+        const runs = await Promise.all([episodeSetup(['episode-end'], { other: true }), episodeSetup('f=&c=episode-end', { other: true })]);
         for (const e of runs) {
             e.end();
             e.leave();
         }
         await wait(10);
         const [on, checked] = runs;
-        check('episode-end: another plugin\'s player left current after Back: not stopped, nothing counted', on.leftovers() === 'container,hide-scroll,current' && on.player.destroys === 0 && on.count() === 0, on.leftovers());
+        check('episode-end: another plugin\'s player left current after Back: not stopped, nothing counted', on.leftovers() === 'container,hide-scroll,current' && on.destroys() === 0 && on.count() === 0, on.leftovers());
         check('episode-end check: ...nor judged', !checks(checked.posts).length && checked.count() === 0 && checked.leftovers() === 'container,hide-scroll,current', checksOf(checked) + ' ' + checked.leftovers());
     });
     test('episode-end', async check => {
@@ -5354,43 +5312,51 @@ async function jellyfinPlayback(fixes, opts = {}) {
         e.end();
         e.leave();
         await wait(10);
-        check('episode-end: off: after Back the player stays current, its container and hide-scroll left (the bug)', e.leftovers() === 'container,hide-scroll,current' && e.player.destroys === 0 && e.pm.reports.join() === 'ep1', e.leftovers());
+        check('episode-end: off: after Back the player stays current, its container and hide-scroll left (the bug)', e.leftovers() === 'container,hide-scroll,current' && e.destroys() === 0 && e.stoppedItems() === 'ep1', e.leftovers());
         check('episode-end: off: playbackManager\'s nextTrack left alone', e.pm.nextTrack === e.original.nextTrack);
     });
     test('episode-end', async check => {
+        // (12.4 reports the ended episode's stop once more as the next one starts: playbackmanager.js 3639-3641)
         const e = await episodeSetup(['episode-end'], { autoplay: true });
         e.end();
-        await wait(10);
-        check('episode-end: autoplay on: the next episode plays on the same page', e.backs === 0 && e.pm.currentItem(e.player).Id === 'ep2' && e.player.currentSrc() !== null && e.pm.nextTrack !== e.original.nextTrack);
+        await e.started(1);
+        check('episode-end: autoplay on: the next episode plays on the same page', !e.left() && e.playing() === 'ep2' && e.player.currentSrc() !== null && e.pm.nextTrack !== e.original.nextTrack);
         e.leave();
         await wait(10);
-        check('episode-end: ...Back stops it the way Jellyfin does, the fix not stepping in', e.leftovers() === '' && e.count() === 0 && e.pm.reports.join() === 'ep1,ep2', e.leftovers() + ' ' + e.pm.reports.join());
+        check('episode-end: ...Back stops it the way Jellyfin does, the fix not stepping in', e.leftovers() === '' && e.count() === 0 && e.stoppedItems() === 'ep1,ep1,ep2', e.leftovers() + ' ' + e.stoppedItems());
     });
     test('episode-end', async check => {
         // The next episode asked for after the end, autoplay off: the up-next prompt's Start now and the page's Next button
         // call playbackManager.nextTrack(player); Previous, previousTrack.
+        // leaveDuring: the page closed with that play on its way (the ended episode still on the player), then the play let
+        // go on; whether it was still waiting once the page had closed.
+        const leaveDuring = async (t, name) => {
+            t.end();
+            t.pm.hold('precheck');
+            t.pm[name](t.player);
+            await until(() => t.pm.held('precheck') === 1, 30000);
+            t.leave();
+            await settle();
+            const waiting = t.pm.held('precheck') === 1;
+            t.pm.release('precheck');
+            await t.started(1);
+            return waiting;
+        };
         const e = await episodeSetup(['episode-end']);
         e.end();
-        await e.pm.nextTrack(e.player);
+        e.pm.nextTrack(e.player);
+        await e.started(1);
         e.leave();
         await wait(10);
-        check('episode-end: Next after the end: the next episode plays, and Back stops it as Jellyfin does', e.pm.reports.join() === 'ep1,ep2' && e.leftovers() === '' && e.count() === 0, e.pm.reports.join());
+        check('episode-end: Next after the end: the next episode plays, and Back stops it as Jellyfin does', e.stoppedItems() === 'ep1,ep1,ep2' && e.leftovers() === '' && e.count() === 0, e.stoppedItems());
         e.w.close();
-        const slow = await episodeSetup(['episode-end'], { slow: 30 });
-        slow.end();
-        const next = slow.pm.nextTrack(slow.player);
-        slow.leave();
-        await next;
-        await wait(10);
-        check('episode-end: Next, then Back before it has started: left alone, and the next episode plays', slow.count() === 0 && slow.player.destroys === 0 && slow.pm.currentItem(slow.player).Id === 'ep2' && slow.leftovers() === 'container,hide-scroll,current', slow.leftovers());
+        const slow = await episodeSetup(['episode-end']);
+        const nextWaiting = await leaveDuring(slow, 'nextTrack');
+        check('episode-end: Next, then Back before it has started: left alone, and the next episode plays', nextWaiting && slow.count() === 0 && slow.destroys() === 0 && slow.playing() === 'ep2' && slow.leftovers() === 'container,hide-scroll,current', slow.leftovers());
         slow.w.close();
-        const prev = await episodeSetup(['episode-end'], { slow: 30, start: 1 });
-        prev.end();
-        const back = prev.pm.previousTrack(prev.player);
-        prev.leave();
-        await back;
-        await wait(10);
-        check('episode-end: Previous, then Back before it has started: left alone too', prev.count() === 0 && prev.pm.currentItem(prev.player).Id === 'ep1' && prev.player.destroys === 0, String(prev.pm.index));
+        const prev = await episodeSetup(['episode-end'], { start: 1 });
+        const previousWaiting = await leaveDuring(prev, 'previousTrack');
+        check('episode-end: Previous, then Back before it has started: left alone too', previousWaiting && prev.count() === 0 && prev.playing() === 'ep1' && prev.destroys() === 0, prev.playing());
         prev.w.close();
         // Previous on the first episode plays nothing (playbackManager has none before it): Back still stops the player.
         const first = await episodeSetup(['episode-end']);
@@ -5417,7 +5383,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const e = await episodeSetup(['episode-end'], { start: 2 });
         e.end();
         await wait(10);
-        check('episode-end: the last episode ends: the page goes back and Jellyfin destroys the player itself, the fix not stepping in', e.backs === 1 && e.leftovers() === '' && e.count() === 0, e.leftovers());
+        check('episode-end: the last episode ends: the page goes back and Jellyfin destroys the player itself, the fix not stepping in', e.left() && e.leftovers() === '' && e.count() === 0, e.leftovers());
         e.w.close();
         const other = await episodeSetup(['episode-end']);
         other.end();
