@@ -6413,7 +6413,7 @@
                 whileSwapped(foundPm, 'getPlayerState', function (own) {
                     return function (p) {
                         var state = own.apply(this, arguments);
-                        if (p === player && state && state.PlayState) {
+                        if (p === player && state && state.PlayState && !(state.PlayState.PositionTicks > 0)) { // else read right, or loading-place's
                             state.PlayState.PositionTicks = start;
                         }
                         return state;
@@ -7557,7 +7557,8 @@
     // place before, so reporting it again changes nothing there (UserDataManager.cs v12.4 UpdatePlayState).
     // Left as Jellyfin reads it:
     // - an item that has played (the mark is on the item, which a change of its stream keeps: playbackmanager.js v12.4
-    //   1725): its saved place is out of date by then, and a 0 may be the user's, gone back to the beginning;
+    //   1725, and a new play of it takes off): its saved place is out of date by then, and a 0 may be the user's, gone
+    //   back to the beginning;
     // - one opened at its beginning, or with no saved place;
     // - one with several versions: the server books the stop on the version played, UserData may be another one's;
     // - players that may not say 'playing' (LOADING_PLAYERS are those whose code does, jellyfin-web's and mpv's), and a
@@ -7618,8 +7619,22 @@
         onPlaybackEvent(pm, 'playbackstop', loadingStop);
     }
 
+    // A play that isn't a reload: its item hasn't played, whatever became of an earlier play of the same object (a
+    // details page gone back to hands it over again: itemDetails/index.js v12.4 1974 and 2141, its UserData new).
+    function loadingPlay(streamInfo, play) {
+        if (streamInfo && streamInfo.item && !isReload(streamInfo)) {
+            streamInfo.item.__wcfItemPlayed = false;
+        }
+        return play();
+    }
+
     FIXES['loading-place'] = function () {
         withPlaybackManager(hookLoadingPlace);
+        onEachPlayer(function (player) {
+            if (player && LOADING_PLAYERS.indexOf(player.id) >= 0) {
+                onPlay(player, '__wcfLoadingPlace', loadingPlay);
+            }
+        });
         onTrigger('playing', function (player, args, dispatch) {
             var item = player && player.streamInfo && player.streamInfo.item;
             if (item) {

@@ -1046,7 +1046,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('wrapper guard: a function jellyfin-web calls often runs through one link at most (a table of handlers is one)', !crowded.length, crowded.join());
         const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
-        const player = 'player.play:6,player.getDeviceProfile:1';
+        const player = 'player.play:7,player.getDeviceProfile:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
             'Storage.setItem:1,Events.trigger:1,playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
@@ -10693,6 +10693,27 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('loading-place: gone back to the beginning of an item that never played: at its saved place', placeKept(refused, 'loading-place:bug'), refused.told());
         check('loading-place: an item with no saved place, opened at a chapter: at 0:00 as without the fix, nothing counted or judged', none.stopped() === '0' && untold(none), none.told());
         check('loading-place: an item with several versions: the same', versions.stopped() === '0' && untold(versions), versions.told());
+    });
+    test('loading-place', async check => {
+        // again: the same item object played, stopped at 6:00 and resumed (a details page gone back to), stopped as it
+        // loads over another film. Then with stream-stop, whose own Stop during a reload answers where that one starts: an
+        // item opened at a chapter, its file failing, and a Stop as Jellyfin's retry loads.
+        const [again, both] = await Promise.all([loadingAt('f=loading-place'), loadingAt('f=loading-place,stream-stop', { start: 5500000000 })]);
+        await again.begin(); await again.pm.stop(); await followed();
+        const played = again.stopped(), item = again.pm.streamInfos[1].item;
+        item.UserData = { PlaybackPositionTicks: 3600000000 };
+        await again.pick(filmItem('first')); await again.fetched();
+        await until(() => again.loading().length > 0, 30000);
+        await again.arrive(); await until(() => /first$/.test(again.startedItems()), 30000);
+        await again.pick(item, { startPositionTicks: 3600000000 }); await again.fetched();
+        await until(() => again.loading().length > 0, 30000);
+        await again.pm.stop(); await followed();
+        check('loading-place: an item resumed again from the page it was played from, stopped while it loads: at its new saved place', again.stopped() === `${played},3600000000` && appliedCount(again.w, 'loading-place') === 1, again.told());
+        both.media.fail(both.el, 4); await followed();
+        if (both.pm.held('playbackInfo')) { await both.fetched(); }
+        await until(() => both.loading().length > 0, 30000);
+        await both.pm.stop(both.video); await followed();
+        check('loading-place: with stream-stop, a Stop while the retry of an item opened at a chapter loads: at its saved place', both.stopped() === String(FIVE_MINUTES), both.told());
     });
     test('loading-place', async check => {
         // An item that has played: its saved place is out of date, so a change of its stream, left while the new one loads,
