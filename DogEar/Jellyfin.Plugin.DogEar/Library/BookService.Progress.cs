@@ -19,7 +19,8 @@ public sealed partial class BookService
     /// <summary>How soon after Mark played a Mark unplayed undoes it, finish and all (see <see cref="MarkUnplayed"/>).</summary>
     public static readonly TimeSpan MarkUndoWindow = TimeSpan.FromMinutes(10);
 
-    // Files marked finished moments ago, for a moment (see JustFinished): room for the longest books, of over 1,000 files.
+    // Files marked finished moments ago, for a moment (see JustFinished), and whether by hand (see StartedAgain): room for
+    // the longest books, of over 1,000 files.
     private readonly Storage.ExpiringCache<(Guid User, Guid File), bool> _justFinished = new(TimeSpan.FromSeconds(30), 20_000);
 
     /// <summary>
@@ -114,7 +115,7 @@ public sealed partial class BookService
         for (var i = 0; i < book.Files.Count; i++)
         {
             var f = book.Files[i];
-            _justFinished.Set((user.Id, f.Id), true);
+            _justFinished.Set((user.Id, f.Id), byHand);
             _store.Set(user.Id, f.Id, f.RunTimeTicks ?? 0, true, book.KeyAt(i));
             SaveWatched(user, f, true, 0, DateTime.UtcNow, UserDataSaveReason.TogglePlayed);
         }
@@ -132,14 +133,20 @@ public sealed partial class BookService
     /// <summary>
     /// Whether the file was marked finished moments ago: Mark played, a place set after it (<see cref="SetPosition"/>), or
     /// the player ending the book (at its skipped end credits, or Start now in Up next) and then stopping it or starting
-    /// the next book. Jellyfin's reports for the file
-    /// that follow (its stop, a last progress report) carry the position from before the finish, short of the end, and
-    /// are not a new listen: they mustn't reopen the book. Jellyfin saves them on the session's own copy of the file, read
+    /// the next book. Jellyfin's reports for the file that follow (its stop, a last progress report) carry the position
+    /// from before the finish, short of the end, and are not a new listen: they mustn't reopen the book, unless the
+    /// listener starts the file again (<see cref="StartedAgain"/>). Jellyfin saves them on the session's own copy of the file, read
     /// before the finish, so its played mark is lost (UserDataManager.cs v12.4 lines 369-377, SessionManager.cs lines
     /// 973, 998, 1184, 1201) and is put back (<see cref="PutBackJellyfinCopy"/>). Not once the finish was taken back:
     /// Jellyfin's own Mark unplayed removes the finished record (WatchState).
     /// </summary>
     public bool JustFinished(Guid userId, Guid fileId) => _justFinished.TryGet((userId, fileId), out _) && _store.Get(userId, fileId) is { F: true };
+
+    /// <summary>
+    /// The user starts a file: marked finished by hand moments ago, its reports count again at once. Not when the player
+    /// ended the book: it can go on into the book's last file (the end credits, skipped) as it does.
+    /// </summary>
+    public void StartedAgain(Guid userId, Guid fileId) => _justFinished.TryTake((userId, fileId), byHand => byHand);
 
     /// <summary>
     /// Mark unplayed: the book's progress cleared. Right after a Mark played (nothing heard since), that finish is taken

@@ -201,6 +201,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 }
 
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
+                _books.StartedAgain(u.Id, item.Id);
 
                 FinishPrevious(book, u, e.Session.Id, item.Id);
                 _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, _books.PlayedInJellyfin(u, item) ? DateTime.UtcNow : null);

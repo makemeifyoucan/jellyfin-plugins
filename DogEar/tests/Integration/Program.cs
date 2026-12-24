@@ -5595,6 +5595,24 @@ Raise("PlaybackStopped", Stop(credFiles[1], 5.2));
 rp = svc.GetResume(credBook, user);
 Check("listened up to here, then the Stop of an earlier file played elsewhere: the place stays", rp.FileIndex == 2 && rp.BookPositionTicks == upTo && store.Get(user.Id, credFiles[1].Id) is { F: true },
     $"{rp.FileIndex} {rp.BookPositionTicks / TimeSpan.TicksPerMinute}");
+foreach (var how in new[] { "listened up to here", "Mark played" })
+{
+    if (how == "Mark played")
+    {
+        svc.MarkFinished(credBook, user);
+    }
+    else
+    {
+        svc.SetPosition(credBook, user, upTo);
+    }
+
+    Raise("PlaybackStart", Prog(credFiles[1], 0));
+    Raise("PlaybackProgress", Prog(credFiles[1], 0.5));
+    Raise("PlaybackStopped", Stop(credFiles[1], 0.6));
+    rp = svc.GetResume(credBook, user);
+    Check($"{how}, then an earlier file started at once: its place counts", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(0.6).Ticks, $"{rp.IsFinished} {rp.FileIndex} {rp.PositionTicks / TimeSpan.TicksPerSecond}");
+}
+
 svc.JustFinishedLifetime = TimeSpan.FromMilliseconds(50);
 svc.SetPosition(credBook, user, upTo);
 await Task.Delay(120);
