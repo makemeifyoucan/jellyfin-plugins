@@ -7161,9 +7161,9 @@
                 held.picked = true;
             }
             var theme = themePlay(options);
-            beginMove(pm, true); // before the theme's own items are noted: what plays now is the theme before it
+            themes = themes || theme; // before the move: a theme's own play is no first item to hold
+            beginMove(pm, true); // before the theme's items are noted: what plays now is the theme before it
             if (theme) {
-                themes = true;
                 themeIds = options.items.map(function (i) {
                     return i && i.Id;
                 });

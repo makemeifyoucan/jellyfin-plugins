@@ -9837,6 +9837,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const t = await firstStop('f=&c=next-stop');
         await t.pick(songItem('theme1'), THEME_PLAY); await t.fetched();
         const themed = t.startedItems() === 'theme1';
+        const first = await firstStop('f=&c=next-stop');
+        await first.pick(songItem('theme1'), THEME_PLAY); await first.pm.stop(); await first.fetched();
+        check('next-stop: a stop naming no player while a first theme is fetched: the theme is no first item to hold, left to play, nothing judged', first.startedItems() === 'theme1' && first.leftAlone(), first.detail());
         await t.pm.stop(); await wait(1200); // the theme stopped by the user: jellyfin-web still owes its own stop
         await t.pick(); await t.pm.stop(); await t.fetched();
         check('next-stop: once a theme has played, a stop naming no player while a first song loads may be jellyfin-web\'s own: the song left to play, nothing judged',
