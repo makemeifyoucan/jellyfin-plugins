@@ -115,6 +115,15 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
+    /// <summary>Whether the user's place in a file was changed by hand after <paramref name="at"/>.</summary>
+    public bool ChangedByHandSince(Guid userId, Guid itemId, DateTime at)
+    {
+        lock (_lock)
+        {
+            return _changes.TryGetValue((userId, itemId), out var c) && c.ByHandAt > at;
+        }
+    }
+
     /// <summary>Whether a file with no place had it cleared, rather than never recorded here or lost with the data file.</summary>
     public bool Cleared(Guid userId, Guid itemId)
     {

@@ -196,7 +196,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
                 FinishPrevious(book, u, e.Session.Id, item.Id);
-                _lastPlaces[(u.Id, e.Session.Id)] = new LastPlace(item.Id, e.PlaybackPositionTicks, DateTime.UtcNow, _books.PlayedInJellyfin(u, item));
+                _lastPlaces[(u.Id, e.Session.Id)] = new LastPlace(item.Id, e.PlaybackPositionTicks, DateTime.UtcNow, _books.PlayedInJellyfin(u, item) ? DateTime.UtcNow : null);
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
@@ -312,7 +312,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         SetProgress(user, e, ref book, pos, finished);
         if (session is not null)
         {
-            _lastPlaces[(user.Id, session.Id)] = new LastPlace(itemId, pos, DateTime.UtcNow, last.Item == itemId && last.Played);
+            _lastPlaces[(user.Id, session.Id)] = new LastPlace(itemId, pos, DateTime.UtcNow, last.Item == itemId ? last.MarkedAtStart : null);
         }
     }
 

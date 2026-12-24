@@ -170,11 +170,11 @@ public sealed partial class PlaybackMonitor
     }
 
     // Whether Jellyfin's played mark on a file is this very Stop's, as it called the Stop a completion. Not when the file
-    // was marked as its play started and has no record here: the mark is all there is of an earlier listen then. With a
-    // record, which says whether the file is finished, the mark goes: it may have been taken off since the start.
+    // was marked as its play started, by an earlier listen, and hasn't been changed by hand since, as every way to take the
+    // mark off is.
     private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion
-        && !(e.Session is { } session && _lastPlaces.TryGetValue((user.Id, session.Id), out var last) && last.Item == e.Item.Id && last.Played
-            && _store.Get(user.Id, e.Item.Id) is null);
+        && !(e.Session is { } session && _lastPlaces.TryGetValue((user.Id, session.Id), out var last) && last.Item == e.Item.Id
+            && last.MarkedAtStart is { } start && !_store.ChangedByHandSince(user.Id, e.Item.Id, start));
 
     // Whether a Stop is of the play before a "Play from beginning" in this session, handled after it (_startedOver).
     private bool StopOfPlayBefore(PlaybackStopEventArgs e, User user, ref Book? book)
@@ -281,9 +281,9 @@ public sealed partial class PlaybackMonitor
 
     private readonly record struct Stop(long Ticks, DateTime At, string PlayId);
 
-    // Played: Jellyfin had the file marked played as this play started (its start keeps the mark: SessionManager.cs v12.4
-    // lines 844-863).
-    private readonly record struct LastPlace(Guid Item, long? Ticks, DateTime At, bool Played);
+    // MarkedAtStart: when this play started, if Jellyfin had the file marked played then (its start keeps the mark:
+    // SessionManager.cs v12.4 lines 844-863).
+    private readonly record struct LastPlace(Guid Item, long? Ticks, DateTime At, DateTime? MarkedAtStart);
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
     private void NotePlayId((Guid User, string Session) key, string? id)

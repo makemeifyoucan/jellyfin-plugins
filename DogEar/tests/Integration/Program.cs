@@ -4429,14 +4429,27 @@ foreach (var (minutes, had) in new (double?, bool)[] { (6, true), (null, false),
         PlaceNow() == "2 9" && jellyfins.Played == had, $"{PlaceNow()} {jellyfins.Played}");
 }
 
-// An earlier listen's mark, taken off during the play as the place was set by hand on another device, doesn't come back.
-svc.ResetProgress(relisten, user);
+// An earlier listen's mark, on a file heard again up to its last minutes: nobody took it off, so it stays.
+await PlayedAgainTo27();
+OnPhone(2, 0, 9);
 JellyfinSaves(againFiles[1], 0);
 userData[(user.Id, againFiles[1].Id)].Played = true;
-Started(againFiles[1], minutes: 0, playId: "tab");
-await Task.Delay(100);
-stoppedNow += TimeSpan.FromMinutes(27);
-PausedReport(1, 27);
+Raise("PlaybackStopped", Stop(againFiles[1], 27, completed: true), arrived: false);
+Check("dead app: an earlier listen's played mark stays on a file heard again up to its last minutes",
+    PlaceNow() == "2 9" && userData[(user.Id, againFiles[1].Id)].Played, $"{PlaceNow()} {userData[(user.Id, againFiles[1].Id)].Played}");
+async Task PlayedAgainTo27()
+{
+    svc.ResetProgress(relisten, user);
+    JellyfinSaves(againFiles[1], 0);
+    userData[(user.Id, againFiles[1].Id)].Played = true;
+    Started(againFiles[1], minutes: 0, playId: "tab");
+    await Task.Delay(100);
+    stoppedNow += TimeSpan.FromMinutes(27);
+    PausedReport(1, 27);
+}
+
+// An earlier listen's mark, taken off during the play as the place was set by hand on another device, doesn't come back.
+await PlayedAgainTo27();
 svc.SetPosition(relisten, user, TimeSpan.FromMinutes(30 + 12).Ticks);
 JellyfinSaves(againFiles[1], 0);
 userData[(user.Id, againFiles[1].Id)].Played = true;
