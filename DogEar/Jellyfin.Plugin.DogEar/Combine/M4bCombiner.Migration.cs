@@ -277,9 +277,10 @@ public sealed partial class M4bCombiner
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
-        // Whatever was heard between the change and here, a minute or so before the scan has the new files: it can be a start
-        // from the wrong place, with the file that has the right one not listed yet, and nothing tells that from a listener
-        // who meant it. Known limit: that listening is undone, unless the player is still on it (its next report).
+        // Whatever was heard or set in the book's files between the change and here is undone. That is a minute or so, until
+        // the scan has the new files, but longer (30 days at most: ApplyPendingAsync) when one stays unmeasured or a move
+        // fails. It can be a start from the wrong place, with the file that has the right one not listed yet, and nothing
+        // tells that from a listener who meant it. Known limit; a player still on the book sets its place again as it reports.
         MoveEach(m.Positions, p =>
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
@@ -316,8 +317,8 @@ public sealed partial class M4bCombiner
     // Mark played or unplayed, or a place set there meanwhile, is on the old files, and replaces what was recorded of that
     // listener in those files. Once for a migration: moving the places takes them off the old files, by hand as the store
     // sees it. A record from before the old files' starts were kept can't place them. A place set in a file the change left
-    // as it was alone doesn't count (the place recorded comes back: MoveToNewFilesAsync). Known limit: the store doesn't know such a change after a
-    // restart in between, and the place recorded stands.
+    // as it was alone doesn't count (the place recorded comes back: MoveToNewFilesAsync). Known limit: the store doesn't
+    // know such a change after a restart in between, and the place recorded stands.
     private void TakeChangesSince(PendingMigration m, Book book, IReadOnlyList<Guid> gone)
     {
         if (m.ChangesTaken || m.OldStarts.Count != m.OldFileIds.Count)
