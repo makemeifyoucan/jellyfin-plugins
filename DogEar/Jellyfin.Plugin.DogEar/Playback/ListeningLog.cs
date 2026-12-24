@@ -209,15 +209,15 @@ public sealed class ListeningLog : IDisposable
         }
     }
 
-    /// <summary>Ties each book's history to its first file as it is now (<paramref name="firstFile"/>, by the book's id; null: not known).</summary>
-    public void RefreshKeys(Func<Guid, Library.FileKey?> firstFile)
+    /// <summary>Brings the key of the file each book's history is tied to up to date (<paramref name="tiedFile"/>: as ProgressStore's).</summary>
+    public void RefreshKeys(Func<Guid, Library.FileKey?, Library.FileKey?> tiedFile)
     {
         lock (_lock)
         {
             var changed = false;
             foreach (var (id, book) in _data.Books)
             {
-                changed |= book.Follow(firstFile(id));
+                changed |= book.Follow(tiedFile(id, book.Key));
             }
 
             if (changed)

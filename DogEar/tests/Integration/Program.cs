@@ -3699,6 +3699,20 @@ using (var awayIndex = new BookIndex(awayLibrary, overrides, NullLogger<BookInde
     Check("an undo left with an original aside, its drive gone later: its record stays until the originals are out of their folder",
         undoStuck && undoAway is not null && undoBack && undoCombiner.Stuck() is null, $"{undoStuck} | {undoAway} | {undoBack} | {undoCombiner.Stuck()}");
     await undoCombiner.StopAsync(default);
+
+    // Its folder gone for good, and with it all its library had: the reason says what lets it go, which works.
+    var lostBook = Path.Combine(awayRoot, "Author", "Gone");
+    var lostData = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob((lostBook, new[] { Path.Combine(lostBook, "01.mp3") },
+        new[] { Path.Combine(lostBook, "Gone.m4b") }, new[] { Path.Combine(lostBook, "Gone.m4b.abp-partial") }, string.Empty), committing: true))));
+    Directory.Delete(awayRoot, true);
+    Directory.CreateDirectory(awayRoot);
+    using var lostCombiner = new M4bCombiner(awayIndex, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, PathsAt(lostData), NullLogger<M4bCombiner>.Instance);
+    await lostCombiner.StartAsync(default);
+    var lostStuck = lostCombiner.Stuck();
+    Directory.CreateDirectory(Path.Combine(awayRoot, "New"));
+    Check("killed in its commit, its folder gone for good and its library empty: the reason says how to let it go",
+        lostStuck?.Contains("make an empty folder in the library's folder", StringComparison.Ordinal) == true && lostCombiner.Stuck() is null, $"{lostStuck} | {lostCombiner.Stuck()}");
+    await lostCombiner.StopAsync(default);
 }
 
 // Between a change and the scan that finds the new file, the book page still has the old files: what is marked there
@@ -3729,6 +3743,35 @@ foreach (var (what, act, wanted) in new (string, Action<Book>, string)[]
     Release(sinceCombiner);
     var sinceNow = store.Get(user.Id, sinceItem.Id) is { } at ? at.F ? "True" : $"{TimeSpan.FromTicks(at.P).TotalMinutes}" : "none";
     Check($"migration: a book {what} between its change and the scan", sinceApplied == 1 && sinceNow == wanted, $"{sinceApplied} {sinceNow}, wanted {wanted}");
+}
+
+// The same for a listener who heard files 1 and 2 of 3 before DogEar (only Jellyfin knows), then marks file 1 played: the
+// place recorded with the change stands, and so do the played marks of files converted each on their own.
+foreach (var each in new[] { false, true })
+{
+    var before = Enumerable.Range(1, 3).Select(n => FileItem($"/away/Before {each}/{n}.mp3", 600)).ToArray();
+    var beforeNew = Enumerable.Range(1, each ? 3 : 1).Select(n => Path.Combine(cvWork, $"before {each} {n}.m4b")).ToList();
+    beforeNew.ForEach(f => File.WriteAllBytes(f, new byte[10]));
+    var beforeId = Guid.NewGuid();
+    var known = new M4bCombiner.PendingMigration { NewPath = beforeNew[0], NewPaths = beforeNew, OldBookId = beforeId, OldFileIds = before.Select(f => f.Id).ToList(), OldStarts = { 0, TimeSpan.FromMinutes(10).Ticks, TimeSpan.FromMinutes(20).Ticks } };
+    known.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = TimeSpan.FromMinutes(20).Ticks, LastActivityUtc = DateTime.UtcNow.AddDays(-3) });
+    if (each)
+    {
+        known.Played.AddRange(new[] { 0, 1 }.Select(n => new M4bCombiner.PendingPlayed { UserId = user.Id, FileIndex = n, PlayCount = 1, LastPlayedUtc = DateTime.UtcNow.AddDays(-3) }));
+    }
+
+    await Task.Delay(20);
+    store.Set(user.Id, before[0].Id, before[0].RunTimeTicks!.Value, true); // as WatchState takes Jellyfin's own Mark played
+    var knownCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { known }))));
+    await knownCombiner.StartAsync(default);
+    var beforeItems = beforeNew.Select(f => FileItem(f, each ? 600 : 1800)).ToList();
+    var beforeBook = new Book { Key = "/away/Before", Id = beforeId, LibraryId = libId, Representative = beforeItems[0], Files = beforeItems, Title = "Before", FolderTitle = "Before", FolderPath = "/away/Before", DateAdded = DateTime.UtcNow, Keys = beforeItems.Select(_ => (FileKey?)null).ToList() };
+    await knownCombiner.ApplyPendingAsync(new[] { beforeBook });
+    await knownCombiner.StopAsync(default);
+    Release(knownCombiner);
+    var (beforePlace, beforeMark) = (svc.GetResume(beforeBook, user).BookPositionTicks, !each || userData.GetValueOrDefault((user.Id, beforeItems[1].Id))?.Played == true);
+    Check($"migration: one file marked played before the scan, others known to Jellyfin alone{(each ? ", converted each" : "")}: the rest stays as recorded",
+        beforePlace == TimeSpan.FromMinutes(20).Ticks && beforeMark, $"{TimeSpan.FromTicks(beforePlace).TotalMinutes} {beforeMark}");
 }
 
 Directory.Delete(cvWork, true);
@@ -4703,6 +4746,14 @@ Started(againFiles[1], minutes: null);
 await Task.Delay(100);
 Raise("PlaybackStopped", Stop(againFiles[1], null, completed: true));
 Check("...an app's own Stop with no position still finishes the file", RecordOf(1) is { F: true }, PlaceNow());
+againFiles[1].RunTimeTicks = TimeSpan.FromMinutes(7).Ticks;
+svc.ResetProgress(relisten, user);
+Started(againFiles[1], minutes: null);
+await Task.Delay(100);
+session.LastPlaybackCheckIn = DateTime.UtcNow.AddMinutes(-7).AddSeconds(-5);
+Raise("PlaybackStopped", Stop(againFiles[1], null, completed: true));
+Check("...also that of an app that gives no reports at all, at the end of a file of 5-10 minutes", RecordOf(1) is { F: true }, PlaceNow());
+againFiles[1].RunTimeTicks = TimeSpan.FromMinutes(30).Ticks;
 string JellyfinHas(int file) { var ud = userData[(user.Id, againFiles[file].Id)]; return $"{TimeSpan.FromTicks(ud.PlaybackPositionTicks).TotalMinutes} {ud.Played}"; }
 
 // Left paused in a file's last 5 minutes: Jellyfin marks it played at each report. In its first 10 s: Jellyfin puts it at 0.
@@ -4857,10 +4908,12 @@ Check("Mark played while Jellyfin can't save one file's mark: the other files ha
     $"{userData.GetValueOrDefault((user.Id, upMoved[2].Id))?.Played} {listening.TimesFinished(user.Id, upNow.Id) - finishesBefore}");
 
 failUserDataSaveOf = upMoved[0].Id;
-try { svc.MarkUnplayed(upNow, user); }
+var unplayedAnswer = "";
+try { unplayedAnswer = $"{(controller.ResetProgress(upNow.Id) as Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)?.StatusCode}"; }
 catch (InvalidOperationException) { }
 
 failUserDataSaveOf = null;
+Check("...and the page is told that it didn't all work", unplayedAnswer == "503", unplayedAnswer);
 Check("Mark unplayed while Jellyfin can't save one file's mark: the other files lose theirs", !userData[(user.Id, upMoved[2].Id)].Played, $"{userData[(user.Id, upMoved[2].Id)].Played}");
 
 // Mark played on a book of 1,200 files: the player's report of its first file, on its way, doesn't reopen it.
@@ -4881,6 +4934,37 @@ upNewFolder.IsLocked = false;
 index.Invalidate();
 await proc2.FillMetadataAsync(index.GetBook(upNewFolder.Id)!, true, default); // ! : the same
 Check("a book of several files locked in Jellyfin isn't looked up", askedLocked == 0 && counter.Count > askedBefore, $"{askedLocked} {counter.Count - askedBefore}");
+
+// A book's files moved to a new folder, two others left behind, which are a book there until they go too: its edits, speed
+// and history stay tied to its own first file, and follow then.
+var spDir = $"{Root}/Naomi Novik/Spindle";
+var spFolder = new Folder { Id = Guid.NewGuid(), Path = spDir, Name = "Spindle" };
+var spParts = new[] { UpPart(spDir, "Part 1.mp3", 2_300_001), UpPart(spDir, "Part 2.mp3", 2_300_002) };
+var spExtras = new[] { UpPart(spDir, "Bonus 1.mp3", 2_300_003), UpPart(spDir, "Bonus 2.mp3", 2_300_004) };
+folders.Add(spFolder);
+allItems.AddRange(spParts.Concat(spExtras));
+index.Invalidate();
+overrides.Set(spDir, new BookOverride { Title = "Spindle, edited", FirstFileSize = spParts[0].Size, FirstFileName = "part 1.mp3" });
+store.SaveSettings(user.Id, spFolder.Id, 1.7, null, null, FileKey.From(spParts[0].Size, spParts[0].Path));
+await renames.MigrateAsync();
+var spNewDir = $"{Root}/Naomi Novik/Spindle (2020)";
+allItems.RemoveAll(spParts.Contains);
+index.Invalidate();
+await renames.MigrateAsync();
+var spNewFolder = new Folder { Id = Guid.NewGuid(), Path = spNewDir, Name = "Spindle (2020)" };
+var spNewParts = new[] { UpPart(spNewDir, "Part 1.mp3", 2_300_001), UpPart(spNewDir, "Part 2.mp3", 2_300_002) };
+folders.Add(spNewFolder);
+folders.Remove(spFolder);
+allItems.RemoveAll(spExtras.Contains);
+allItems.AddRange(spNewParts);
+index.Invalidate();
+await renames.MigrateAsync();
+Check("a book's files moved, others left behind a while: its edits and speed follow its own first file",
+    overrides.Get(spNewDir)?.Title == "Spindle, edited" && store.GetSettings(user.Id, spNewFolder.Id).Book.Speed == 1.7,
+    $"{overrides.Get(spNewDir)?.Title} {store.GetSettings(user.Id, spNewFolder.Id).Book.Speed}");
+folders.Remove(spNewFolder);
+allItems.RemoveAll(spNewParts.Contains);
+index.Invalidate();
 
 // The library renamed in Jellyfin: a new library to it, with a new id, its books' items as they were.
 var idBefore = listedLibId;

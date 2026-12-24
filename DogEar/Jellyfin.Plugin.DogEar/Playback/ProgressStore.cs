@@ -288,10 +288,11 @@ public sealed class ProgressStore : IDisposable
 
     /// <summary>
     /// Brings the keys of places and book settings up to date with their files as they are now: <paramref name="file"/>
-    /// gives a file's key, <paramref name="firstFile"/> that of a book's first file (null: not in the library, or not known).
+    /// gives a file's key, <paramref name="tiedFile"/> that of the file a book's settings are tied to, given the one stored
+    /// (Book.TiedFile; null: not in the library, or not known).
     /// A file's tags changed since its place was saved change its size, which a later rename is followed by.
     /// </summary>
-    public void RefreshKeys(Func<Guid, Library.FileKey?> file, Func<Guid, Library.FileKey?> firstFile)
+    public void RefreshKeys(Func<Guid, Library.FileKey?> file, Func<Guid, Library.FileKey?, Library.FileKey?> tiedFile)
     {
         lock (_lock)
         {
@@ -305,7 +306,7 @@ public sealed class ProgressStore : IDisposable
 
                 foreach (var (id, s) in u.Settings)
                 {
-                    changed |= s.Follow(firstFile(id));
+                    changed |= s.Follow(tiedFile(id, s.Key));
                 }
             }
 

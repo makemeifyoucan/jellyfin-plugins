@@ -144,20 +144,29 @@ public sealed partial class BookService
     /// Mark unplayed: the book's progress cleared. Right after a Mark played (nothing heard since), that finish is taken
     /// back too: it was a slip, not a listen.
     /// </summary>
-    public void MarkUnplayed(Book book, User user)
+    /// <returns>Whether all of it was cleared (<see cref="ResetProgress"/>).</returns>
+    public bool MarkUnplayed(Book book, User user)
     {
         _listening.UndoFinish(user.Id, book.Id, MarkUndoWindow);
-        ResetProgress(book, user);
+        return ResetProgress(book, user);
     }
 
-    public void ResetProgress(Book book, User user)
+    /// <summary>Clears the book's progress.</summary>
+    /// <returns>
+    /// Whether Jellyfin's copies were cleared too: one it couldn't save (its database busy) is the file's place again, now
+    /// that DogEar has none.
+    /// </returns>
+    public bool ResetProgress(Book book, User user)
     {
         _store.Remove(user.Id, book.Files.Select(f => f.Id));
+        var all = true;
         foreach (var f in book.Files)
         {
             _justFinished.TryTake((user.Id, f.Id)); // its reports count again at once
-            ClearWatched(user, f);
+            all &= ClearWatched(user, f);
         }
+
+        return all;
     }
 
     /// <summary>
@@ -237,11 +246,11 @@ public sealed partial class BookService
             return true;
         });
 
-    // Jellyfin's copy of a user's place in a file, changed (change returns whether there is anything to save). DogEar's
-    // record is what counts, so a copy that can't be read or saved (Jellyfin's database busy) is logged: thrown, it left
-    // the rest of the book's files as they were, the other listeners' share of a report undone and its request failed
-    // (SessionManager.cs v12.4 line 961).
-    private void SaveCopy(User user, BaseItem file, UserDataSaveReason reason, Func<UserItemData, bool> change)
+    // Jellyfin's copy of a user's place in a file, changed (change returns whether there is anything to save). One that
+    // can't be read or saved (Jellyfin's database busy) is logged, and false returned: thrown, it left the rest of the
+    // book's files as they were, the other listeners' share of a report undone and its request failed (SessionManager.cs
+    // v12.4 line 961). With a record of DogEar's, that is what counts.
+    private bool SaveCopy(User user, BaseItem file, UserDataSaveReason reason, Func<UserItemData, bool> change)
     {
         try
         {
@@ -249,10 +258,13 @@ public sealed partial class BookService
             {
                 _userData.SaveUserData(user, live, ud, reason, CancellationToken.None);
             }
+
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "DogEar couldn't save Jellyfin's own place in {Path}", file.Path);
+            return false;
         }
     }
 
@@ -297,7 +309,7 @@ public sealed partial class BookService
         });
 
     // Clears Jellyfin's played flag, position and last played date, when there is something to clear.
-    private void ClearWatched(User user, BaseItem file) =>
+    private bool ClearWatched(User user, BaseItem file) =>
         SaveCopy(user, file, UserDataSaveReason.TogglePlayed, ud =>
         {
             var had = ud.Played || ud.PlaybackPositionTicks > 0 || ud.LastPlayedDate.HasValue;

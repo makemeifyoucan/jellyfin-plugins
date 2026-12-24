@@ -59,8 +59,9 @@ public sealed partial class M4bCombiner
     /// <returns>The reason, or null.</returns>
     public string? Stuck() => StuckJob() is { } stuck ? StuckMessage(stuck) : null;
 
-    private static string StuckMessage(RunningJob stuck) => stuck.Waiting
-        ? $"The server was stopped while it changed the files of {stuck.Folder}, which can't be reached now. DogEar puts them right once it can; until then no other book can be changed."
+    // An empty library may be a drive that isn't mounted, or have lost its last book: only its admin knows.
+    private string StuckMessage(RunningJob stuck) => Unreachable(stuck)
+        ? $"DogEar still has the files of {stuck.Folder} to put right after a change that was cut off, and they can't be reached now: its library's folder is empty or missing. Until they can, no other book can be changed. If they are gone for good, make an empty folder in the library's folder, and DogEar lets them go."
         : $"An earlier change couldn't put back all the original files of {stuck.Folder} (see the server log). Restart the server to try again, or move them back from {OriginalsFolder} by hand.";
 
     // Under the lock: two requests that find the originals back by hand delete the record once, before any job can start

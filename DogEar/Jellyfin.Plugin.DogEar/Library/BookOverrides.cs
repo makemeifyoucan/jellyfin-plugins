@@ -140,17 +140,17 @@ public sealed class BookOverrides : IDisposable
     }
 
     /// <summary>
-    /// Ties each edit to its book's first file as it is now (<paramref name="firstFile"/>, by the book's path; null: not in
-    /// the library, or not known).
+    /// Brings the key of the file each edit is tied to up to date (<paramref name="tiedFile"/>, by the book's path and the
+    /// key stored: Book.TiedFile; null: not in the library, or not known).
     /// </summary>
-    public void RefreshKeys(Func<string, FileKey?> firstFile)
+    public void RefreshKeys(Func<string, FileKey?, FileKey?> tiedFile)
     {
         lock (_lock)
         {
             var changed = false;
             foreach (var (path, o) in _items)
             {
-                if (firstFile(path) is { } now && now != o.FirstFile)
+                if (tiedFile(path, o.FirstFile) is { } now && now != o.FirstFile)
                 {
                     o.TieTo(now, replace: true);
                     changed = true;

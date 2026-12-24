@@ -3021,14 +3021,20 @@
     }
 
     // Where "End of chapter" set now ends, in the book: with the chapter playing, or with the one after it when that one's
-    // end is where the timer has just paused the book (bedtime sets the timer again at Play, stepped back a little by
-    // smart rewind), or is upon us: it would pause again at every Play. After the last chapter, never by listening.
+    // end is upon us, or is where the timer has just paused the book (bedtime sets the timer again at Play, stepped back a
+    // little by smart rewind): it would pause again at every Play. 0: never (after the last chapter; see sleepStop).
     var sleptAt = null; // the timer that last paused the book, until one is picked
 
     function sleepEnd() {
-        var c = currentChapter(), end = chapterEnd(c), next = chapters()[c.Index + 1];
-        var over = bookPos() >= end - TICKS || (sleptAt && sleptAt.book === state.detail.Book.Id && sleptAt.end === end);
-        return !over ? end : next ? chapterEnd(next) : end + TICKS;
+        var c = currentChapter(), end = sleepStop(c), next = chapters()[c.Index + 1];
+        var slept = sleptAt && sleptAt.book === state.detail.Book.Id && sleptAt.end === end;
+        var over = bookPos() >= end - TICKS - (slept ? rewindSeconds(Infinity) * TICKS : 0);
+        return !over ? end : next ? sleepStop(next) : 0;
+    }
+
+    // The end of a chapter for the timer: 0 (never) for one of no known length, in a file Jellyfin hasn't measured.
+    function sleepStop(c) {
+        return c.DurationTicks > 0 ? chapterEnd(c) : 0;
     }
 
     // The timer an option sets ("End of chapter": sleepEnd). Minutes set while the book is paused start paused.
@@ -3162,7 +3168,7 @@
     function retargetSleep() {
         var c = sleep && sleep.mode === 'chapter' && currentChapter();
         if (c) {
-            sleep.end = chapterEnd(c);
+            sleep.end = sleepStop(c);
         }
     }
 
@@ -3212,7 +3218,7 @@
         } else if (sleep.mode === 'chapter') {
             // Past the end by listening. A seek on its way counts once it lands, where a jump past the end moves it
             // (onSeeked): until then the player is already where the seek goes.
-            due = !hub.seeking() && bookPos() >= sleep.end - TICKS / 2;
+            due = !!sleep.end && !hub.seeking() && bookPos() >= sleep.end - TICKS / 2;
         }
         if (due) {
             sleptAt = sleep;

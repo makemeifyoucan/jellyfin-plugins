@@ -313,8 +313,7 @@ public sealed class BooksController : DogEarControllerBase
             return error;
         }
 
-        Books.MarkUnplayed(book, user);
-        return NoContent();
+        return Books.MarkUnplayed(book, user) ? NoContent() : Unavailable("Jellyfin couldn't clear all of the book's progress just now. Try again.");
     }
 
     /// <summary>Saves the user's speed or voice boost for a book (and their default speed), for every device.</summary>

@@ -162,10 +162,10 @@ public sealed class RenameTracker : IHostedService
     // after that left the place, bookmarks, speed, edits and cover behind.
     private void RefreshKeys(Dictionary<Guid, Book> byId, Dictionary<string, Book> byPath, Dictionary<Guid, (Book Book, int Index)> files)
     {
-        FileKey? FirstFile(Guid id) => byId.GetValueOrDefault(id)?.KeyAt(0);
-        _store.RefreshKeys(id => files.TryGetValue(id, out var at) ? at.Book.KeyAt(at.Index) : null, FirstFile);
-        _books.Listening.RefreshKeys(FirstFile);
-        _overrides.RefreshKeys(path => byPath.GetValueOrDefault(path)?.KeyAt(0));
+        FileKey? TiedFile(Guid id, FileKey? stored) => byId.GetValueOrDefault(id)?.TiedFile(stored);
+        _store.RefreshKeys(id => files.TryGetValue(id, out var at) ? at.Book.KeyAt(at.Index) : null, TiedFile);
+        _books.Listening.RefreshKeys(TiedFile);
+        _overrides.RefreshKeys((path, stored) => byPath.GetValueOrDefault(path)?.TiedFile(stored));
     }
 
     private bool Gone(Guid itemId) => _library.GetItemById(itemId) is null;

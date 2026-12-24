@@ -105,7 +105,8 @@ public abstract class DogEarControllerBase : ControllerBase
     /// </summary>
     protected ActionResult LibrariesUnreadable() => Unavailable(LibrariesUnreadableException.Reason);
 
-    private ObjectResult Unavailable(string message) => StatusCode(StatusCodes.Status503ServiceUnavailable, new MessageDto { Message = message });
+    /// <summary>A 503 with its reason.</summary>
+    protected ObjectResult Unavailable(string message) => StatusCode(StatusCodes.Status503ServiceUnavailable, new MessageDto { Message = message });
 
     /// <summary>Runs a request, answering <see cref="LibrariesUnreadable"/> when Jellyfin can't say which libraries the user can open.</summary>
     protected ActionResult<T> Listed<T>(Func<ActionResult<T>> request)

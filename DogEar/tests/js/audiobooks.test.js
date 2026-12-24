@@ -14901,6 +14901,25 @@ run(async () => {
         t.w.close();
     }
     {
+        // ... but gone back to the start of that chapter first (asleep before its end), it pauses at its end again
+        const t = await setup('#/home', withSettings({ SleepTimer: 'chapter', BedtimeHour: new Date().getHours() }));
+        const a = await addAudio(t.w, A1, 12 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        playTo(t.w, a, 20 * 60 - 0.4);
+        await wait(1300);
+        const slept = a.paused;
+        t.pm.seek(10.5 * MIN);
+        await wait(1300);
+        t.doc.querySelector('.abp-player .btnPlayPause').click();
+        await wait(1300);
+        const plays = !a.paused && a.currentTime < 11 * 60;
+        playTo(t.w, a, 20 * 60 - 0.4);
+        await wait(1300);
+        check('bedtime, "End of chapter" paused the book, gone back to the start of that chapter: it pauses at its end again', slept && plays && a.paused, { slept, plays, paused: a.paused, at: a.currentTime });
+        t.w.close();
+    }
+    {
         // ... and in the last chapter before skipped end credits, Play ends the book there, with no next book (a timer is set)
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, credits, { Settings: { SleepTimer: 'chapter', BedtimeHour: new Date().getHours() } }) }));
         const a = await addAudio(t.w, CRED, 20 * 60);
@@ -15020,6 +15039,9 @@ run(async () => {
         range.dispatchEvent(new t.w.Event('change', { bubbles: true }));
         await wait(500);
         check('a book of no known length: its slider takes no drag, and moves nothing', range.disabled && a.currentTime >= 5 * 60, { disabled: range.disabled, at: a.currentTime });
+        await setSleep(t.doc, 'chapter');
+        await wait(2500);
+        check('a book of no known length: "End of chapter" doesn\'t pause it at once', !a.paused && sleepLabelOf(t) === 'End of ch.', { paused: a.paused, label: sleepLabelOf(t) });
         t.w.close();
     }
 

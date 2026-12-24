@@ -69,6 +69,22 @@ public sealed class Book
     /// <summary>The path-independent keys of all its files, in order (null where unknown).</summary>
     public List<FileKey?> FileKeys() => Enumerable.Range(0, Files.Count).Select(KeyAt).ToList();
 
+    /// <summary>
+    /// The file that what is stored for the book is tied to, as it is now: <paramref name="stored"/>, its first file when
+    /// that was saved, found by its size (renamed) or its name (its tags changed), or its first file now when none was
+    /// saved. One that isn't in the book any more stays as it was: its files may have been moved, others left behind.
+    /// </summary>
+    public FileKey? TiedFile(FileKey? stored)
+    {
+        if (stored is null)
+        {
+            return KeyAt(0);
+        }
+
+        var sameSize = Keys.Where(k => k?.Size == stored.Size).Take(2).ToList();
+        return sameSize.Contains(stored) ? stored : sameSize.Count == 1 ? sameSize[0] : Named(stored.Name) is int i ? KeyAt(i) : stored;
+    }
+
     /// <summary>The number of the only file with this name (a <see cref="FileKey"/>'s), or null.</summary>
     public int? Named(string name)
     {

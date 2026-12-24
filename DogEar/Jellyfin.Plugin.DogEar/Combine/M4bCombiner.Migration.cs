@@ -309,17 +309,15 @@ public sealed partial class M4bCombiner
         foreach (var user in _users.GetUsers().Where(u => gone.Any(id => _store.ChangedByHandSince(u.Id, id, m.CreatedUtc))))
         {
             var places = _store.Get(user.Id, m.OldFileIds);
-            var now = ResumeCalculator.Calculate(places.Select((p, i) => new FileProgressInput
-            {
-                RuntimeTicks = (i + 1 < m.OldStarts.Count ? m.OldStarts[i + 1] : book.DurationTicks) - m.OldStarts[i],
-                TrackedPositionTicks = p?.P,
-                TrackedFinished = p?.F == true,
-                TrackedUpdatedUtc = p?.T
-            }).ToList());
+            var changed = m.OldFileIds.Select(id => _store.ChangedByHandSince(user.Id, id, m.CreatedUtc)).ToList();
+            var recorded = m.Positions.Find(p => p.UserId == user.Id);
+            var now = ResumeCalculator.Calculate(places.Select((p, i) => p is null && !changed[i] && recorded is not null
+                ? AsRecorded(recorded, m.OldStarts[i], Length(i))
+                : new FileProgressInput { RuntimeTicks = Length(i), TrackedPositionTicks = p?.P, TrackedFinished = p?.F == true, TrackedUpdatedUtc = p?.T }).ToList());
             lock (_pendingLock)
             {
                 m.Positions.RemoveAll(p => p.UserId == user.Id);
-                m.Played.RemoveAll(p => p.UserId == user.Id);
+                m.Played.RemoveAll(p => p.UserId == user.Id && changed.ElementAtOrDefault(p.FileIndex));
                 if (now.IsStarted)
                 {
                     m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = now.BookPositionTicks, Finished = now.IsFinished, LastActivityUtc = now.LastActivityUtc ?? DateTime.UtcNow });
@@ -327,7 +325,7 @@ public sealed partial class M4bCombiner
 
                 if (m.EachOnItsOwn)
                 {
-                    m.Played.AddRange(places.Select((p, i) => (Place: p, Index: i)).Where(x => x.Place?.F == true)
+                    m.Played.AddRange(places.Select((p, i) => (Place: p, Index: i)).Where(x => changed[x.Index] && x.Place?.F == true)
                         .Select(x => new PendingPlayed { UserId = user.Id, FileIndex = x.Index, PlayCount = 1, LastPlayedUtc = x.Place!.T })); // ! : F was read
                 }
             }
@@ -336,6 +334,15 @@ public sealed partial class M4bCombiner
         lock (_pendingLock)
         {
             m.ChangesTaken = true;
+        }
+
+        long Length(int i) => (i + 1 < m.OldStarts.Count ? m.OldStarts[i + 1] : book.DurationTicks) - m.OldStarts[i];
+
+        // A file DogEar has nothing of, only Jellyfin (heard before DogEar): as the place recorded has it, before it or in it.
+        static FileProgressInput AsRecorded(PendingPosition place, long start, long length)
+        {
+            var (finished, at) = (place.Finished || place.BookPositionTicks >= start + length, place.BookPositionTicks - start);
+            return new FileProgressInput { RuntimeTicks = length, TrackedPositionTicks = Math.Max(0, at), TrackedFinished = finished, TrackedUpdatedUtc = finished || at > 0 ? place.LastActivityUtc : null };
         }
     }
 
