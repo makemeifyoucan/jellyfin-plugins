@@ -10064,6 +10064,15 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.arrive = async () => { t.media.metadata(t.element(), 180); await followed(); };
         t.faded = async () => { await until(() => !t.element(), 30000); await followed(); }; // a Stop's fade-out over: the element emptied
         t.plays = () => { const el = t.element(); return !!el && !el.paused; };
+        // The page left for one with no theme: jellyfin-web stops the theme it owes a stop to (themeMediaPlayer.js v12.4
+        // 119-133: listening on the document, capturing).
+        t.leavePage = () => {
+            const own = () => { t.pm.stop(); };
+            t.w.document.addEventListener('viewshow', own, true);
+            t.showPage();
+            t.w.document.removeEventListener('viewshow', own, true);
+        };
+        t.showPage = () => { t.w.document.body.dispatchEvent(new t.w.CustomEvent('viewshow', { bubbles: true, detail: {} })); };
         t.leftAlone = () => t.plays() && !appliedCount(t.w, 'next-stop') && !checksOf(t); // left to play, nothing counted or judged
         // Makes what the audio player (or player) is handed next a live stream's, as the server's PlaybackInfo does for a channel.
         // Called after the pick: over the fix's wrapper, put there at the pick.
@@ -10383,26 +10392,32 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // The same stop once the item picked loads in the video player, which played the theme video: passed on, it ends
         // that load, whose play answers all the same (seen live on 12.4 with no plugin: the film never played, was
         // reported playing at 0:00, and lost its saved place). A film and a channel (its stream opened on the server).
-        // off: without the fix.
-        const [film, live, off] = await Promise.all(['f=&c=next-stop', 'f=&c=next-stop', 'f='].map(f => firstStop(f, { slow: true })));
-        for (const t of [film, live, off]) {
+        // off: without the fix. The stop comes as the next page is shown (themeMediaPlayer.js v12.4 119-133); one with
+        // the theme's page still up is the user's (a remote's, the dashboard's: inputManager.js 181), and so is a second
+        // one after jellyfin-web's own: passed on, as without the fix (users, twice).
+        const [film, live, off, users, twice] = await Promise.all(['f=&c=next-stop', 'f=&c=next-stop', 'f=', 'f=&c=next-stop', 'f=&c=next-stop'].map(f => firstStop(f, { slow: true })));
+        for (const t of [film, live, off, users, twice]) {
             await t.pick(filmItem('themevideo'), THEME_PLAY); await t.fetched(); await t.arrive();
             await until(() => t.startedItems() === 'themevideo', 30000);
+            t.showPage(); // the film's page, before it is picked there: not one that leaves it
             await t.pick(filmItem('film1'));
             if (t === live) { t.goLive(t.video); }
             await t.fetched();
             await until(() => t.loading().length > 0, 30000);
             t.el = t.loading().pop();
-            await t.pm.stop();
+            if (t !== users) { t.leavePage(); }
+            if (t === users || t === twice) { t.pm.stop(); }
+            await followed();
             if (t.el) { t.media.metadata(t.el, 180); }
             await followed();
         }
         await Promise.all([film, live].map(t => until(() => t.startedItems() === 'themevideo,film1', 3000)));
+        check('next-stop: ...a Stop with the theme\'s page still up, or a second one: the user\'s, passed on to Jellyfin (the film not playing)', [users, twice].every(t => !!t.el && !t.el.isConnected && !t.plays() && !appliedCount(t.w, 'next-stop')), `${users.detail()} | ${twice.detail()}`);
         const alone = await firstStop('f=&c=next-stop', { slow: true }); // nothing picked over it: the stop is the theme's
         await alone.pick(filmItem('themevideo'), THEME_PLAY); await alone.fetched(); await alone.arrive();
         await until(() => alone.startedItems() === 'themevideo', 30000);
         const played = alone.plays();
-        await alone.pm.stop(); await followed();
+        alone.leavePage(); await followed();
         check('next-stop: a stop naming no player with nothing picked over the theme video: the theme stopped, nothing counted or judged', played && !alone.plays() && !alone.pm.getCurrentPlayer() && !appliedCount(alone.w, 'next-stop') && !checksOf(alone), alone.detail());
         check('next-stop: a stop naming no player while a film loads over a theme video (jellyfin-web\'s own, on leaving the theme\'s page): the film plays, nothing counted or judged', !!film.el && film.startedItems() === 'themevideo,film1' && film.el.isConnected && film.leftAlone(), film.detail());
         check('next-stop: ...a channel: the same', !!live.el && live.startedItems() === 'themevideo,film1' && live.el.isConnected && live.leftAlone(), live.detail());
