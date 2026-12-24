@@ -25,7 +25,7 @@ public sealed partial class BookService
     /// <summary>
     /// Records where the user is in one file of a book (playback, a stop, the queue moving on): a new listen of a finished
     /// book when the file wasn't in progress (see <see cref="ListeningAgain"/>), and the book's finish when this file
-    /// turning finished finishes the book. <paramref name="playedOn"/>: the session that played it.
+    /// turning finished finishes the book. <paramref name="playedOn"/>: the device that played it.
     /// </summary>
     public void SetFileProgress(Book? book, User user, Guid fileId, long ticks, bool finished, string? playedOn = null)
     {

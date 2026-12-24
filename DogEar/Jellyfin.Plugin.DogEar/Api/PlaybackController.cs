@@ -30,6 +30,20 @@ public sealed class PlaybackController : DogEarControllerBase
     }
 
     /// <summary>
+    /// Whether the book went on elsewhere while the calling device's player sat paused, for so many milliseconds: its Play
+    /// then goes on from there (<see cref="PlayAsync"/>).
+    /// </summary>
+    [HttpGet("Books/{id}/Elsewhere")]
+    public ActionResult<ElsewhereDto> Elsewhere([FromRoute] Guid id, [FromQuery] long pausedMs)
+    {
+        // The player's clock can be off by anything: from none to a year.
+        var paused = TimeSpan.FromMilliseconds(Math.Clamp(pausedMs, 0, 365L * 24 * 60 * 60 * 1000));
+        return TryResolve(id, out var user, out var book, out var error)
+            ? Ok(new ElsewhereDto { Moved = Books.MovedElsewhere(book, user, DeviceId, paused) })
+            : error;
+    }
+
+    /// <summary>
     /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart.
     /// </summary>
     [HttpPost("Books/{id}/Play")]
