@@ -10140,6 +10140,41 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... back to the player from a page opened over it, and a dialog whose opener has nothing to go back to
+    {
+        const row = ['a', 'b'].map(i => Object.assign({}, single.Book, { Id: 'row' + i, Title: 'Row ' + i }));
+        const { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv', 'Audiobooks/Home': { ContinueListening: row, RecentlyAdded: [], Sections: DEFAULT_SECTIONS } });
+        const on = () => doc.activeElement.outerHTML.slice(0, 120);
+        const back = async () => { w.history.back(); await wait(300); };
+        await wait(900);
+        // Home: the card its menu opened from goes, with its row, while the menu is open.
+        const card = doc.querySelector('.abp-shelf-cl [data-book="rowb"]');
+        card.focus();
+        card.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        await wait(100);
+        const menu = !!doc.querySelector('.abp-menu');
+        doc.querySelector('.abp-shelf-cl').remove();
+        await back();
+        check('page focus (TV): a menu on home whose row is gone: the page has the focus', menu && !doc.querySelector('.abp-menu.opened') && !!doc.activeElement.closest('.page') && !doc.activeElement.closest('.abp-dialog'), on());
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await openQueue(w);
+        const title = () => doc.querySelector('.abp-player [data-act="info"]');
+        title().focus();
+        title().click();
+        await wait(300);
+        const over = !!doc.querySelector('.abp-book:not(.hide)');
+        await back();
+        check('page focus (TV): back to the player: what opened the page over it has the focus', over && !!title() && doc.activeElement === title(), { over, on: on() });
+        // A menu opened with nothing in focus.
+        doc.activeElement.blur();
+        doc.querySelector('.abp-player [data-act="sleep"]').click();
+        await wait(100);
+        await back();
+        check('page focus (TV): a menu opened with nothing in focus, closed: the page has it', !!doc.activeElement.closest('.abp-player'), on());
+        w.close();
+    }
+
     // ---------------- TV layout: Jellyfin's favorites sections have a plain title, no link (favorites.js 12.4, 291-292):
     // the Audiobooks row still goes after Books (dogear-tv-remote-gaps)
     {
