@@ -70,7 +70,7 @@ check('strip: trims what .NET\'s Trim() does (a no-break space, U+0085), not U+F
     strip(`${nbsp}a;${nel}\n${bom}b;`) === `a;\n${bom}b;`, strip(`${nbsp}a;${nel}\n${bom}b;`));
 
 // The plugins' own cases (Web Client Fixes', Server Control Interface's and DogEar's suites), here before their copies of
-// the rule go (all-build-time-strip). Those their suites give a result for keep it...
+// the rule go (all-task-build-time-strip). Those their suites give a result for keep it...
 for (const [what, src, expected] of [
     ['a one-line opening block with code after it stays; a // line after it goes', '/* one line */ var a;\n// gone\nvar b;',
         '/* one line */ var a;\nvar b;'],

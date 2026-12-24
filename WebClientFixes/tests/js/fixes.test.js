@@ -1724,8 +1724,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const filmThenSong = thenSong(t => t.tap(filmItem('film')));
         // nextTrack (the queue, autoplay) going on to a video: 12.4 hands the app's player no items for a queued film it
         // hasn't played before in this page, so that play fails and playbackManager cancels it (item
-        // wcf-android-queued-film). The film is this run's own: one played before, here or in another run, would carry
-        // the options of that play.
+        // wcf-bug-android-queued-film). The film is this run's own: one played before, here or in another run, would
+        // carry the options of that play.
         const nextThenSong = async t => {
             t.pm.queue({ items: [filmItem('queued')] });
             t.w.setTimeout(() => t.pm.nextTrack(), 20);

@@ -103,7 +103,7 @@ var odyssey = BookPathParser.Parse(R, $"{R}/Arthur C. Clarke/Space Odyssey/Book 
 Check("a book number before a title that is a number: both kept", odyssey.Title == "2010" && odyssey.SeriesIndex == 2m, $"{odyssey.Title} {odyssey.SeriesIndex}");
 // .NET's \d takes any Unicode digit, but int.Parse and decimal.Parse with InvariantCulture take ASCII ones alone: a
 // folder named with full-width or Arabic-Indic digits threw, and the whole book index failed to build
-// (dogear-unicode-digits-break-index).
+// (dogear-bug-unicode-digits-break-index).
 T? Tried<T>(Func<T> parse) where T : class
 {
     try { return parse(); } catch (Exception ex) { Console.WriteLine($"  threw {ex.GetType().Name}"); return null; }
@@ -353,7 +353,7 @@ Eq("log text: capped", "abc", Jellyfin.Plugin.DogEar.Api.LogText.Clean("abcdef",
 Check("log text: capped without splitting a character (half of one isn't text)", Jellyfin.Plugin.DogEar.Api.LogText.Clean("ab😀c", 3) == "ab" && Jellyfin.Plugin.DogEar.Api.LogText.Clean("ab😀c", 4) == "ab😀");
 Check("log text: null stays null", Jellyfin.Plugin.DogEar.Api.LogText.Clean(null, 3) is null);
 
-// ---------------- the low findings of the server reviews (dogear-server-review-low, -0-9-8-low)
+// ---------------- the low findings of the server reviews (dogear-bug-server-review-low, -0-9-8-low)
 // A one-file book named by a title in Chinese: Linux takes 255 bytes a name, and 150 characters came to 450.
 var longName = FfTools.SafeFileName(string.Concat(Enumerable.Repeat("三体", 100)));
 Check("safe file name: short enough in bytes too, whole characters", System.Text.Encoding.UTF8.GetByteCount(longName) is > 190 and <= 200 && longName.All(c => c is '三' or '体'), longName.Length.ToString());
@@ -547,7 +547,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var cfgReload = await Load("/jf/web/config.json", "gzip, br", cfgTag);
     Check("config.json: compressed, its own ETag, and a 304 on a reload", CodingOf(cfgFile.Resp) == "br" && cfgTag.StartsWith("W/\"dogear-", StringComparison.Ordinal) && cfgTag != etag && cfgReload.Resp.StatusCode == HttpStatusCode.NotModified, $"{CodingOf(cfgFile.Resp)} {cfgTag} {cfgReload.Resp.StatusCode}");
 
-    // all-index-range-head, as Home Load Probe, Web Client Fixes and Server Control Interface fixed theirs: a Range
+    // all-bug-index-range-head, as Home Load Probe, Web Client Fixes and Server Control Interface fixed theirs: a Range
     // request, or a precondition judged against the unedited file, must not get Jellyfin's file without DogEar.
     foreach (var (path, marker) in new[] { ("/jf/web/index.html", "../Audiobooks/Client/audiobooks.js"), ("/jf/web/config.json", "\"DogEarPlayer\"") })
     {
