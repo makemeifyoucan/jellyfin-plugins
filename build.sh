@@ -95,10 +95,10 @@ stop_on_failures() {
 
 # The empty file whose presence says the tools' own tests passed with what they depend on as it is now. It is in the git
 # folder every worktree shares, named by a hash of every file outside the plugins' folders (not the ignored ones) and of
-# what the tests find on the machine: Node.js, .NET, the npm packages installed (npm's own list of them: an offline
-# build's may not be the lock file's), the programs and the app's script some tests are skipped without, and the
-# Jellyfin.Controller packages jellyfin-references.test.js reads. Nothing outside git, or when that folder can't be
-# written, or without a HOME, where the package cache is: they run every time.
+# what the tests find on the machine: .NET, the programs they run, the npm packages installed (npm's own list of them:
+# an offline build's may not be the lock file's), the app's script live-start.test.js runs, and the Jellyfin.Controller
+# packages jellyfin-references.test.js reads. Nothing outside git, or when that folder can't be written, or without a
+# HOME, where the package cache is: they run every time.
 tools_passed_file() {
     local dir files=$LOGS/shared-files hash
     [ -n "${HOME:-}" ] || return 0
@@ -111,7 +111,8 @@ tools_passed_file() {
     hash=$({
         node --version
         dotnet --version
-        command -v python3 perl ffmpeg ffprobe flock
+        # The program each name runs, with its size and date.
+        command -v git flock python3 perl ffmpeg ffprobe | xargs -d '\n' stat -L -c '%n %s %Y'
         ls "${NUGET_PACKAGES:-$HOME/.nuget/packages}/jellyfin.controller"
         sha256sum node_modules/.package-lock.json \
             "${JELLYFIN_ANDROID:-../jellyfin/jellyfin-android}/app/src/main/assets/native/nativeshell.js"

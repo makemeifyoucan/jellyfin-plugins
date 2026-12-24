@@ -223,6 +223,12 @@ for (const [what, change] of [
     check(`${what}: they run, once`, ran(build(dir)) && !ran(build(dir)));
 }
 fs.rmSync(path.join(bin, 'node'));
+const python = (note) => write(path.join(bin, 'python3'), `#!/bin/bash\n# ${note}\nPATH="\${PATH#*:}" exec python3 "$@"\n`, 0o755);
+python('one');
+build(dir);
+python('one, upgraded in place');
+check('another Python in the same place: they run, once', ran(build(dir)) && !ran(build(dir)));
+fs.rmSync(path.join(bin, 'python3'));
 check('they fail with the same files, in a build of every plugin: they run again', build(dir, { FAKE_TOOLS_FAIL: '1' }, []).status === 1
     && ran(build(dir)) && !ran(build(dir)));
 write(path.join(dir, 'README.md'), 'Changed\n');
