@@ -6736,7 +6736,9 @@
     // Two Nexts are owed at most (NEXTS_OWED_AT_MOST): a further one during the load is dropped. A key held down sends
     // many: jellyfin-web calls nextTrack at each repeat of a Next key (keyboardNavigation.js 248, inputManager.js 125
     // to 130), and the browser clicks a focused Next button at each repeat of Enter (seen in Chromium). Without the
-    // limit, playback would go on by all of them after the key's release.
+    // limit, playback would go on by all of them after the key's release; with it, by two at most (each load's start
+    // carries one out, and the repeats during the next load top the count up again). Its cost: a fourth press and any
+    // later one during a single load is lost.
     // Left alone: a nextTrack while the player's stream has ended, which is Jellyfin's own after a song's end (3599;
     // the mark, 3569), though a Next pressed in that gap looks the same and still loads the coming song twice; videos
     // (jellyfin-web calls nextTrack for them itself: upnextdialog.js 112, mediaSegmentManager.ts 55); a SyncPlay group;
