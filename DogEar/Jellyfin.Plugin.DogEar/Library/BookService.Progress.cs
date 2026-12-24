@@ -130,8 +130,9 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Whether the file was marked finished moments ago: Mark played, or the player ending the book (at its skipped end
-    /// credits, or Start now in Up next) and then stopping it or starting the next book. Jellyfin's reports for the file
+    /// Whether the file was marked finished moments ago: Mark played, a place set after it (<see cref="SetPosition"/>), or
+    /// the player ending the book (at its skipped end credits, or Start now in Up next) and then stopping it or starting
+    /// the next book. Jellyfin's reports for the file
     /// that follow (its stop, a last progress report) carry the position from before the finish, short of the end, and
     /// are not a new listen: they mustn't reopen the book. Jellyfin saves them on the session's own copy of the file, read
     /// before the finish, so its played mark is lost (UserDataManager.cs v12.4 lines 369-377, SessionManager.cs lines
@@ -206,6 +207,7 @@ public sealed partial class BookService
             var rt = f.RunTimeTicks ?? 0;
             if (bookPositionTicks >= acc + rt && bookPositionTicks > acc)
             {
+                _justFinished.Set((user.Id, f.Id), true); // another device's Stop in it mustn't take the place back
                 _store.Set(user.Id, f.Id, rt, true, book.KeyAt(i));
                 SaveWatched(user, f, true, 0, now.AddSeconds(-(book.Files.Count - i)), UserDataSaveReason.TogglePlayed);
             }
