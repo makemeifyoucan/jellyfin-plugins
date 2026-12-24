@@ -6806,17 +6806,18 @@ run(async () => {
     }
     for (const first of [true, false]) {
         // A start that failed is over (cancelPlayback): a Pause later isn't this player's, nor kept for the next.
-        const B = book('b2', 20), g = gatedNext('b2');
-        const t = await setup({ items: { w0: book('w0', 30), b2: B }, profile: g.profile });
+        const B = book('b2', 20), fails = [];
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, profile: item => (item === B ? new Promise((yes, no) => fails.push(no)) : browserProfile()) });
         if (!first) {
             await watched(t);
         }
-        t.pm.play({ items: [B] });
+        t.pm.play({ items: [B] }).catch(() => {});
         await turns();
-        t.deps.events.trigger(t.pm, 'playbackcancelled');
+        fails[0](new Error('500'));
+        await turns();
         const events = ownEvents(t);
         t.pm.pause();
-        check(`a ${first ? 'page\'s first ' : ''}book's start cancelled, then a Pause: nothing of this player's`, events.length === 0 && t.player.paused() === false,
+        check(`a ${first ? 'page\'s first ' : ''}book's start failed, then a Pause: nothing of this player's`, events.length === 0 && t.player.paused() === false,
             { events, paused: t.player.paused() });
         done(t, 'a start cancelled, then a Pause');
     }
@@ -7006,7 +7007,8 @@ run(async () => {
     {
         // The queue's last book on its way, Next (there is none), then its start fails, over 15 s on: nothing is on its way.
         const B = book('b2', 20), fails = [];
-        const t = await setup({ items: { b2: B }, profile: item => (item === B ? new Promise((r, j) => fails.push(j)) : browserProfile()) });
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, profile: item => (item === B ? new Promise((yes, no) => fails.push(no)) : browserProfile()) });
+        await watched(t);
         t.pm.play({ items: [B] }).catch(() => {});
         await turns();
         t.pm.nextTrack();
@@ -7017,23 +7019,96 @@ run(async () => {
         check('the last book on its way, Next, then its start fails, then a Pause: nothing is paused', t.player.paused() === false, { paused: t.player.paused() });
         done(t, 'the last book on its way, Next, fails');
     }
+    // Starts whose answers each come, or fail, when told: held(t, id, n) is the n-th profile asked for item id.
+    const heldStarts = async (items, ids) => {
+        const asks = {};
+        const profile = (item, options) => (!options && item && ids.includes(item.Id)
+            ? new Promise((yes, no) => { (asks[item.Id] = asks[item.Id] || []).push({ yes: () => yes(browserProfile()), no: () => no(new Error('500')) }); }) : browserProfile());
+        const t = await setup({ items: Object.assign({ w0: book('w0', 30) }, items), profile, own: true });
+        await watched(t);
+        return { t, answer: async (id, n, how) => { asks[id][n][how](); await turns(); }, asks };
+    };
+    const pick = async (t, item, options) => {
+        t.pm.play(Object.assign({ items: [].concat(item) }, options)).catch(() => {});
+        await turns();
+        t.clock(1000);
+    };
     {
-        // A book started twice, a Pause 17 s on as the first start's file loads: the second one comes paused too.
-        const B = book('b2', 20), held = [];
-        const t = await setup({ items: { b2: B }, profile: item => (item === B ? new Promise(r => held.push(() => r(browserProfile()))) : browserProfile()), durationOf: heldFile('b2') });
-        t.pm.play({ items: [B] }).catch(() => {});
-        t.clock(100);
-        t.pm.play({ items: [B] }).catch(() => {});
+        // Two Stops at once as a book's file loads: its start isn't reported.
+        const B = book('b2', 20);
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, durationOf: heldFile('b2') });
+        await watched(t);
+        await pick(t, B);
+        t.pm.stop();
+        t.pm.stop();
         await turns();
-        held[0]();
+        check('two Stops at once as a book\'s file loads: no start is reported, no player left', reportsOf(t, 'start', 'b2').length === 0 && t.pm.getCurrentPlayer() == null,
+            { starts: reportsOf(t, 'start', 'b2').length, who: who(t) });
+        done(t, 'two Stops at once');
+    }
+    {
+        // A book stopped on its way, then started at another place, both answers coming: it ends up at that place.
+        const B = book('b2', 30), { t, answer } = await heldStarts({ b2: B }, ['b2']);
+        await pick(t, B);
+        await t.pm.stop();
+        await pick(t, B, { startPositionTicks: 10 * MIN });
+        await answer('b2', 0, 'yes');
+        await answer('b2', 1, 'yes');
+        check('a book stopped on its way, started again at 10:00: it plays from there', /#t=600/.test(t.el().getAttribute('src') || '') && notPlayed(t) === 0 && t.hub.changing() === 0,
+            { src: t.el().getAttribute('src'), notPlayed: notPlayed(t), changing: t.hub.changing() });
+        done(t, 'stopped, started at another place');
+    }
+    {
+        // A start that failed, Play again, stopped much later: a Pause then isn't for a file on its way.
+        const B = book('b2', 30), { t, answer } = await heldStarts({ b2: B }, ['b2']);
+        await pick(t, B);
+        await answer('b2', 0, 'no');
+        t.clock(20000);
+        await pick(t, B);
+        await answer('b2', 1, 'yes');
+        const plays = t.hub.item() === B;
+        t.media.finish(t.el());
         await turns();
-        t.clock(17000);
+        t.clock(20000);
         t.pm.pause();
-        const paused = t.el().paused === true;
-        held[1]();
+        check('a book\'s start failed, Play again, played to its end, then a Pause: nothing is paused', plays && t.hub.item() === null && t.player.paused() === false,
+            { plays, item: t.hub.item() && t.hub.item().Id, paused: t.player.paused() });
+        done(t, 'failed, played again, ended');
+    }
+    for (const stopped of [true, false]) {
+        // A newer book's start fails while an older one, stopped or not, is still on its way: only the older one's
+        // Pause counts, and nothing is left behind.
+        const B = book('b2', 30), C = book('c3', 30), { t, answer } = await heldStarts({ b2: B, c3: C }, ['b2', 'c3']);
+        await pick(t, B);
+        if (stopped) {
+            await t.pm.stop();
+        }
+        await pick(t, C);
+        t.clock(17000);
+        await answer('c3', 0, 'no');
+        t.pm.pause();
+        const paused = t.player.paused();
+        await answer('b2', 0, 'yes');
+        const item = t.hub.item(), elPaused = t.el().paused;
+        check(`a book on its way${stopped ? ', stopped' : ''}, a newer one's start fails, then a Pause: ${stopped ? 'nothing is paused, nor plays' : 'the first starts paused'}`,
+            stopped ? !paused && item === null : paused && item === B && elPaused, { paused, item: item && item.Id, elPaused });
+        done(t, 'a newer start fails' + (stopped ? ', the older stopped' : ''));
+    }
+    {
+        // A book on its way, then a song picked whose start fails 17 s on, then a Pause: the book starts paused.
+        const B = book('b2', 30), { t, answer } = await heldStarts({ b2: B, s1: song('s1') }, ['b2']);
+        await pick(t, B);
+        let no = null;
+        t.own.audio.getDeviceProfile = () => new Promise((yes, fail) => { no = fail; });
+        await pick(t, song('s1'));
+        t.clock(17000);
+        no(new Error('500'));
         await turns();
-        check('a book started twice, a Pause 17 s on as the first start\'s file loads: it stays paused', paused && t.hub.item() === B && t.el().paused === true, { paused, later: t.el().paused });
-        done(t, 'a book started twice, a Pause');
+        t.pm.pause();
+        await answer('b2', 0, 'yes');
+        check('a book on its way, a song\'s start fails 17 s on, then a Pause: the book starts paused', t.hub.item() === B && t.el().paused === true,
+            { item: t.hub.item() && t.hub.item().Id, paused: t.el().paused });
+        done(t, 'a song fails while a book is on its way');
     }
     {
         // The page's first book gives way to a song that started meanwhile: its file isn't on its way any more, however

@@ -692,7 +692,6 @@
                 return Promise.resolve();
             }
             if (overtaken(streamInfo) || yields(streamInfo)) {
-                fileCame(streamInfo);
                 return unanswered(streamInfo); // a Stop overtook it on its way, or another player plays by now
             }
             var a = element();
@@ -729,7 +728,7 @@
             applyRate();
             applyVolume();
             var p = startsPaused(streamChange(streamInfo)) ? null : a.play();
-            fileCame(streamInfo);
+            fileOf(streamInfo.item).coming = false;
             var failed = new Promise(function (resolve, reject) {
                 failStart = function (code) {
                     var e = new Error('media error ' + code);
@@ -1509,6 +1508,7 @@
                 var settled = m.settle = function () { // m.settle: see gaveWayFor
                     var i = playsUnderWay.indexOf(at);
                     m.settled = true;
+                    startsOver(m);
                     if (i >= 0) {
                         playsUnderWay.splice(i, 1);
                     }
@@ -1678,11 +1678,10 @@
         // What a report of playbackManager's does first (see watchPlaybackManager).
         var firstOn = {
             playbackcancelled: function (pm) {
-                var m = moveUnderWay(), first = filesAsked.filter(function (f) { return !f.failed; })[0];
-                if (m && !m.asked) {
-                    m.asked = true; // its own: see filesAsked
-                } else if (first) {
-                    first.failed = true;
+                if (move && !move.asked) {
+                    move.asked = true; // its own cancel: dropped before it asked for its file (3617), or another player's
+                } else {
+                    startsOver();
                 }
                 cancelledAfterLetGo(pm);
             },
@@ -1733,41 +1732,50 @@
             return move;
         }
 
-        // The files on their way here ({ id: their item's, stopped, failed }), in the order their starts asked for this
-        // player's profile (12.4 line 2683, as the item before is stopped), each until its play() comes, however slow
-        // the server. A Stop, before or since, has it not played. A start that failed (playbackcancelled) isn't named: the
-        // move's while it has asked for none (dropped, 3617, or another player's), else taken to be the first asked here.
-        // Limit: before the profile is asked, a Stop or a Pause is lost for the page's first start, or over 15 s on.
-        var filesAsked = [];
+        // The files asked for here, by their item's id: { coming, stopped, by }. A start asks for this player's profile
+        // (12.4 line 2683) as the item before is stopped: its file is coming until its play() arrives, however slow the
+        // server, or its start ends without one. That is known for a play (by: its move, settled); a start of another kind
+        // (Next, the page's first) is over at a 'playbackcancelled'. A Stop, before or since, has the file not played,
+        // however often it was asked for, until a start asks for it again.
+        // Limits: before the profile is asked, a Stop or a Pause is lost for the page's first start, or over 15 s on; and
+        // over 15 s on, a Pause is lost for a book asked for twice once the first start's play() has come, and for Next's
+        // file once another start fails.
+        var filesAsked = {};
+
+        // The note of an item's file; for an item not asked for, one that isn't kept.
+        function fileOf(item) {
+            return filesAsked[bareId(item && item.Id)] || {};
+        }
 
         function noteComing(item) {
-            var m = moveUnderWay() || {};
+            var m = moveUnderWay(), stopped = !!endedFor(item) || !!(m && m.stopped);
             pauseNext = kept(); // a Pause taken in the move is the coming file's
-            filesAsked = filesAsked.concat({ id: bareId(item.Id), stopped: !!endedFor(item) || !!m.stopped }).slice(-20);
-            m.asked = true;
+            filesAsked[bareId(item.Id)] = { coming: !stopped, stopped: stopped, by: m };
+            (m || {}).asked = true;
+        }
+
+        function eachFile(fn) {
+            Object.keys(filesAsked).forEach(function (id) { fn(filesAsked[id]); });
+        }
+
+        // The starts of a play (m: its move) are over, or those whose end nothing tells.
+        function startsOver(m) {
+            eachFile(function (f) { f.coming = f.coming && (m ? f.by !== m : !!f.by && !!f.by.settle); });
         }
 
         // Whether a file is on its way here to be played.
         function coming() {
-            return filesAsked.some(function (f) { return !f.stopped && !f.failed; });
-        }
-
-        // The note of a start of a stream's item whose play() hasn't come, one not stopped first.
-        function noteOf(streamInfo) {
-            var id = !streamChange(streamInfo) && bareId(streamInfo.item && streamInfo.item.Id);
-            return filesAsked.filter(function (f) { return f.id === id; }).sort(function (a, b) { return a.stopped - b.stopped; })[0];
-        }
-
-        function fileCame(streamInfo) {
-            var came = noteOf(streamInfo);
-            filesAsked = filesAsked.filter(function (f) { return f !== came; });
+            return Object.keys(filesAsked).some(function (id) { return filesAsked[id].coming; });
         }
 
         // A Stop: whether it ended a change of item, a move under way, or a file's way here.
         function endChange() {
             var m = moveUnderWay(), loading = failStart && !streamChange(opts), first = coming();
-            var asked = filesAsked.some(function (f) { return !f.stopped && f.id === bareId(named && named.Id); });
-            filesAsked.forEach(function (f) { f.stopped = true; });
+            var asked = (m && m.asked) || fileOf(named).coming || (loading && fileOf(named) === fileOf(opts.item));
+            eachFile(function (f) {
+                f.coming = false;
+                f.stopped = true;
+            });
             lastStop = Date.now();
             tellDogEar('stopAsked');
             picked(null);
@@ -1775,7 +1783,7 @@
             if (!changeUnderWay() && !m && !first && !loading) {
                 return false;
             }
-            stoppedStream = m || loading ? opts : stoppedStream; // its play() isn't a start (emptied)
+            stoppedStream = ((m || loading) && opts) || stoppedStream; // its play() isn't a start (emptied)
             (m || {}).stopped = true;
             if (changeAt && !asked) { // a start may ask yet for the file it goes to
                 stopEnded.push({ item: named, at: lastStop });
@@ -1796,13 +1804,13 @@
         // loads"). Its play() is left unanswered whether the emptied element rejects it (one still loading) or resolves it
         // (Chromium, for one that had just become ready: dogear-stop-overtaken-play-resolved).
         function overtaken(streamInfo) {
-            return gaveWay === streamInfo || stoppedStream === streamInfo || !!(noteOf(streamInfo) || {}).stopped;
+            return gaveWay === streamInfo || (!streamChange(streamInfo) && !!fileOf(streamInfo.item).stopped);
         }
 
         // Whether a play() that settled was overtaken and its element emptied: one whose stream is still this player's
         // wasn't emptied (the Stop went to another player, a video player or a reader left current) and is a start.
         function emptied(streamInfo) {
-            return opts !== streamInfo && overtaken(streamInfo); // giveWay empties opts too
+            return opts !== streamInfo && (stoppedStream === streamInfo || overtaken(streamInfo)); // giveWay empties opts too
         }
 
         // Whether a change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES, or here) named the item a start
@@ -1821,9 +1829,9 @@
             var way = gaveWay === streamInfo; // see "a start elsewhere as a file loads": no Stop, nothing left behind
             if (way) {
                 gaveWay = null;
+                fileOf(streamInfo.item).coming = false;
             } else {
                 log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
-                endedFor(streamInfo.item); // over with, for a start of it since
                 if (changeAt && streamInfo.item && streamInfo.item.Id === named.Id) {
                     changeAt = 0; // the change of item that named it is over with it (a stop of Jellyfin's after the Stop)
                 }
