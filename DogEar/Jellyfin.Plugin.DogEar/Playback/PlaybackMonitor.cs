@@ -74,15 +74,13 @@ public sealed partial class PlaybackMonitor : IHostedService
     // dogear-idle-stop-after-late-report-moves-place): LateReport and NoteStop keep both from being the place.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
-    // The place each device's play last gave, by user and session, and when: its start's, or its last recorded report's
-    // (Recorded). A Stop at that same place, such as the one Jellyfin's idle check raises 5-10 min after an app died
-    // (SessionManager.cs v12.4 lines 639-662), says nothing new, so it isn't the place when the book's was changed since
-    // (MovedOnSince; dogear-idle-stop-dead-app-old-place). Its own Stops leave it: a paused app's comes after an idle one.
+    // The place each device's play last gave, by user and session: its start's (Recorded false) or its last report's; and
+    // when the book's place was last its own, so what is newer is someone else's change. A report or Stop that only repeats
+    // it isn't the place once the book was changed since: MovedOnSince, PlayedElsewhereSince. A Stop leaves it, as a
+    // paused app's own comes after Jellyfin's idle one.
     private readonly ExpiringCache<(Guid User, string Session), LastPlace> _lastPlaces = new(LeftPausedFor, 1000);
 
-    // The device whose play a book file's place was last recorded from, by user and file, and when: a book left paused on
-    // one device goes on reporting its place (jellyfin-web every 10 s: playbackmanager.js v12.4 lines 3343-3351), which
-    // isn't the place once another device played on (PlayedElsewhereSince; dogear-paused-player-takes-place-back).
+    // The device whose play each book file's place was last recorded from, by user and file, and when (PlayedElsewhereSince).
     private readonly ExpiringCache<(Guid User, Guid Item), PlayedOn> _playedOn = new(LeftPausedFor, 1000);
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept

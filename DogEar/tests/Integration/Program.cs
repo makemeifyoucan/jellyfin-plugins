@@ -3701,10 +3701,10 @@ Check("first listen: going back leaves later parts finished", store.Get(user.Id,
 
 // ---------- Play from beginning: the place is cleared once the book really starts, not when asked
 var placeBefore = svc.GetResume(relisten, user).BookPositionTicks;
-void Started(BaseItem file, SessionInfo? on = null, string? playId = null)
+void Started(BaseItem file, SessionInfo? on = null, string? playId = null, double? minutes = 0)
 {
     svc.RecordIntent(user.Id, svc.BuildPlan(relisten, user, null, null, true)); // the plugin's own play: no auto-resume
-    Raise("PlaybackStart", new PlaybackStartEventArgs { Item = file, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = on ?? session, PlaySessionId = playId });
+    Raise("PlaybackStart", new PlaybackStartEventArgs { Item = file, Users = new List<User> { user }, PlaybackPositionTicks = minutes is double m ? TimeSpan.FromMinutes(m).Ticks : null, Session = on ?? session, PlaySessionId = playId });
 }
 
 svc.AwaitStartOver(relisten, user, "dev1"); // asked, but the device can't be reached
@@ -4162,12 +4162,13 @@ Check("stopped play: a client with no play session id, its late report and the i
     PlaceOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, PlaceOfFirst()?.ToString());
 
 // Review round 4: a play's reports keep it (_plays, 12 h from its last report), so a play over 12 h keeps the guard.
-DateTime PlayKeptAt()
+DateTime KeptAt(string cache, object key)
 {
-    var entries = (System.Collections.IDictionary)Inside<object>(Inside<object>(monitor, "_plays"), "_entries");
-    var entry = entries[(user.Id, session.Id, againFiles[0].Id)]!;
+    var entry = ((System.Collections.IDictionary)Inside<object>(Inside<object>(monitor, cache), "_entries"))[key]!;
     return (DateTime)entry.GetType().GetField("Item1")!.GetValue(entry)!;
 }
+
+DateTime PlayKeptAt() => KeptAt("_plays", (user.Id, session.Id, againFiles[0].Id));
 Started(againFiles[0], playId: "k");
 var keptAt = PlayKeptAt();
 await Task.Delay(50);
@@ -4207,40 +4208,40 @@ Check("stopped play: a report handled at the same moment as its Stop doesn't wri
 // another device reached meanwhile stays.
 TrackedPosition? RecordOf(int file) => store.Get(user.Id, againFiles[file].Id);
 string PlaceNow() { var r = svc.GetResume(relisten, user); return !r.IsStarted ? "none" : r.IsFinished ? "finished" : $"{r.FileIndex} {TimeSpan.FromTicks(r.PositionTicks).TotalMinutes}"; }
-void StartedAt(int file, double? minutes, SessionInfo? on = null, string? playId = null)
-{
-    svc.RecordIntent(user.Id, svc.BuildPlan(relisten, user, null, null, true)); // the plugin's own play: no auto-resume
-    Raise("PlaybackStart", new PlaybackStartEventArgs { Item = againFiles[file], Users = new List<User> { user }, PlaybackPositionTicks = minutes is double m ? TimeSpan.FromMinutes(m).Ticks : null, Session = on ?? session, PlaySessionId = playId });
-}
-
 // This device plays to `minutes` in `file` and dies; `meanwhile`; then Jellyfin's idle Stop, which moved its own copy too.
-async Task<string> Dead(int file, double minutes, Action meanwhile, bool reports = true, string? playId = "dead", bool copy = true)
+// With no minutes: an app that never gave its place, whose Stop Jellyfin calls a completion.
+async Task<string> Dead(int file, double? minutes, Action meanwhile, bool reports = true, string? playId = "dead")
 {
     svc.ResetProgress(relisten, user);
-    StartedAt(file, reports ? 0 : minutes, playId: playId);
+    Started(againFiles[file], minutes: reports ? 0 : minutes, playId: playId);
     await Task.Delay(100);
-    stoppedNow += TimeSpan.FromMinutes(minutes);
+    stoppedNow += TimeSpan.FromMinutes(minutes ?? 0);
     if (reports)
     {
-        Raise("PlaybackProgress", Prog(againFiles[file], minutes, playSessionId: playId));
+        Raise("PlaybackProgress", Prog(againFiles[file], minutes!.Value, playSessionId: playId));
     }
 
     stoppedNow += TimeSpan.FromMinutes(1);
     meanwhile();
     await Task.Delay(100);
+    IdleStop(file, minutes);
+    return PlaceNow();
+}
+
+void IdleStop(int file, double? minutes)
+{
     stoppedNow += TimeSpan.FromMinutes(8);
-    if (copy)
+    if (minutes is double m)
     {
-        JellyfinSaves(againFiles[file], minutes);
+        JellyfinSaves(againFiles[file], m);
     }
 
-    Raise("PlaybackStopped", Stop(againFiles[file], minutes), arrived: false);
-    return PlaceNow();
+    Raise("PlaybackStopped", Stop(againFiles[file], minutes, completed: minutes is null), arrived: false);
 }
 
 void OnPhone(int file, double from, double to)
 {
-    StartedAt(file, from, phone, "alive");
+    Started(againFiles[file], phone, "alive", minutes: from);
     stoppedNow += TimeSpan.FromMinutes(to - from);
     Raise("PlaybackProgress", Prog(againFiles[file], to - 0.5, on: phone, playSessionId: "alive"));
     Raise("PlaybackStopped", Stop(againFiles[file], to, on: phone, playSessionId: "alive"));
@@ -4263,66 +4264,33 @@ deadPlace = await Dead(1, 6, () => svc.MarkUnplayed(relisten, user));
 Check("dead app: a book marked unplayed since stays so, in Jellyfin's copy too", deadPlace == "none" && userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks == 0, deadPlace);
 deadPlace = await Dead(1, 6, () => svc.SetPosition(relisten, user, TimeSpan.FromMinutes(12).Ticks));
 Check("dead app: a place set by hand in an earlier file stays", deadPlace == "0 12", deadPlace);
-var justFinished = svc.JustFinishedLifetime;
-svc.JustFinishedLifetime = TimeSpan.FromMilliseconds(50); // over by the idle Stop, as in life
-deadPlace = await Dead(1, 6, () => svc.MarkFinished(relisten, user));
-svc.JustFinishedLifetime = justFinished;
+deadPlace = await Dead(1, 6, () => svc.MarkFinished(relisten, user)); // JustFinishedLifetime is 0 here, so over, as in life
 Check("dead app: a book marked played since stays finished", deadPlace == "finished", deadPlace);
 
-foreach (var elsewhere in new[] { true, false })
-{
-    svc.ResetProgress(relisten, user);
-    StartedAt(1, null);
-    await Task.Delay(100);
-    stoppedNow += TimeSpan.FromMinutes(1);
-    if (elsewhere)
-    {
-        OnPhone(1, 6, 9);
-    }
-
-    stoppedNow += TimeSpan.FromMinutes(8);
-    Raise("PlaybackStopped", Stop(againFiles[1], null, completed: true), arrived: false); // which Jellyfin calls a completion
-    Check(elsewhere ? "dead app: started with no position, it doesn't finish the file over a place reached elsewhere" : "...with nothing changed since, a Stop with no position finishes the file, as before",
-        PlaceNow() == (elsewhere ? "1 9" : "2 0"), PlaceNow());
-}
+deadPlace = await Dead(1, null, () => OnPhone(1, 6, 9), reports: false);
+Check("dead app: started with no position, it doesn't finish the file over a place reached elsewhere", deadPlace == "1 9", deadPlace);
 
 // Nothing changed since: as before.
 deadPlace = await Dead(1, 6, () => { });
 Check("dead app: with nothing changed since, its place stays", deadPlace == "1 6", deadPlace);
-deadPlace = await Dead(1, 6, () => { }, reports: false, copy: false);
+deadPlace = await Dead(1, 6, () => { }, reports: false);
 Check("dead app: ...recorded at the idle Stop when it died before its first report", deadPlace == "1 6" && RecordOf(1) is not null, deadPlace);
 deadPlace = await Dead(1, 29.8, () => { });
 Check("dead app: ...and near its file's end, the file is finished", deadPlace == "2 0" && RecordOf(1) is { F: true }, $"{deadPlace} {RecordOf(1)?.F}");
+deadPlace = await Dead(1, null, () => { }, reports: false);
+Check("dead app: ...and so it is when it started with no position", deadPlace == "2 0", deadPlace);
 
 // The app heard on with no network, and its own Stop gets through: another place than the last it gave, so it counts.
 await Dead(1, 6, () => OnPhone(1, 6, 9));
 Raise("PlaybackStopped", Stop(againFiles[1], 14, playSessionId: "dead"));
 Check("dead app: back after listening on with no network, its own Stop is the place", PlaceNow() == "1 14", PlaceNow());
 
-// Paused and suspended, closed only after another device went on: its Stop says nothing new.
-svc.ResetProgress(relisten, user);
-StartedAt(1, 0, playId: "paused");
-await Task.Delay(100);
-stoppedNow += TimeSpan.FromMinutes(6);
-Raise("PlaybackProgress", Prog(againFiles[1], 6, paused: true, playSessionId: "paused"));
-OnPhone(1, 6, 9);
-stoppedNow += TimeSpan.FromMinutes(1);
-Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: "paused"));
-Check("a paused app closed after another device went on doesn't take the place back", PlaceNow() == "1 9", PlaceNow());
-
-// The same when Jellyfin's idle Stop came first, before the other device went on.
-await Dead(1, 6, () => { }, playId: "paused");
-OnPhone(1, 6, 9);
-stoppedNow += TimeSpan.FromMinutes(1);
-Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: "paused"));
-Check("...nor after Jellyfin's idle Stop came before that device went on", PlaceNow() == "1 9", PlaceNow());
-
 // ---------- a book left paused on one device (dogear-paused-player-takes-place-back, seen live 24 Dec): its player goes
 // on reporting the same place (jellyfin-web every 10 s), which isn't the place once another device played on.
 async Task Paused(int file, double minutes)
 {
     svc.ResetProgress(relisten, user);
-    StartedAt(file, 0, playId: "tab");
+    Started(againFiles[file], minutes: 0, playId: "tab");
     await Task.Delay(100);
     stoppedNow += TimeSpan.FromMinutes(minutes);
     PausedReport(file, minutes);
@@ -4335,12 +4303,6 @@ void PausedReport(int file, double minutes)
     Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused: true, playSessionId: "tab"));
 }
 
-DateTime LeftSince(string cache, object key)
-{
-    var entry = ((System.Collections.IDictionary)Inside<object>(Inside<object>(monitor, cache), "_entries"))[key]!;
-    return (DateTime)entry.GetType().GetField("Item1")!.GetValue(entry)!;
-}
-
 await Paused(1, 6);
 OnPhone(1, 6, 9);
 PausedReport(1, 6);
@@ -4348,7 +4310,7 @@ await Task.Delay(20);
 var secondReport = DateTime.UtcNow;
 PausedReport(1, 6);
 Check("left paused: each report keeps what it is told by, for a book left paused for days",
-    LeftSince("_lastPlaces", (user.Id, session.Id)) >= secondReport && LeftSince("_playedOn", (user.Id, againFiles[1].Id)) >= secondReport);
+    KeptAt("_lastPlaces", (user.Id, session.Id)) >= secondReport && KeptAt("_playedOn", (user.Id, againFiles[1].Id)) >= secondReport);
 Check("left paused: its reports don't take back the place another device reached", PlaceNow() == "1 9", PlaceNow());
 Check("left paused: ...and Jellyfin's own copy is put back to it", userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(9).Ticks, userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks.ToString());
 Raise("PlaybackProgress", Prog(againFiles[1], 6.2, playSessionId: "tab"));
@@ -4368,24 +4330,34 @@ svc.MarkUnplayed(relisten, user);
 PausedReport(1, 6);
 Check("left paused: another device's Mark unplayed, after it played on, stays", PlaceNow() == "none", PlaceNow());
 await Paused(1, 6);
-svc.JustFinishedLifetime = TimeSpan.FromMilliseconds(50);
 svc.MarkFinished(relisten, user);
-await Task.Delay(100);
-svc.JustFinishedLifetime = justFinished;
 PausedReport(1, 6);
 Check("left paused: a Mark played with no other device's play is still undone by its reports (the user's decision)", PlaceNow() == "1 6", PlaceNow());
 await Paused(1, 6);
 Raise("PlaybackProgress", Prog(againFiles[1], 12, paused: true, playSessionId: "tab"));
 Check("left paused: a place picked there while paused is the place", PlaceNow() == "1 12", PlaceNow());
 
+// The app suspended while paused, and closed only after another device went on: its Stop says nothing new.
+await Paused(1, 6);
+OnPhone(1, 6, 9);
+stoppedNow += TimeSpan.FromMinutes(1);
+Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: "tab"));
+Check("left paused: closed after another device went on, it doesn't take the place back", PlaceNow() == "1 9", PlaceNow());
+await Paused(1, 6);
+IdleStop(1, 6);
+OnPhone(1, 6, 9);
+stoppedNow += TimeSpan.FromMinutes(1);
+Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: "tab"));
+Check("left paused: ...nor after Jellyfin's idle Stop came before that device went on", PlaceNow() == "1 9", PlaceNow());
+
 // A device's own late Stop of a transcoded file isn't another's change: a chapter picked in the next file, left paused
 // and stopped there, is the place.
 svc.ResetProgress(relisten, user);
-StartedAt(0, 0, playId: "t1");
+Started(againFiles[0], minutes: 0, playId: "t1");
 await Task.Delay(100);
 stoppedNow += TimeSpan.FromMinutes(5);
 Raise("PlaybackProgress", Prog(againFiles[0], 5, playSessionId: "t1"));
-StartedAt(1, 7, playId: "t2");
+Started(againFiles[1], minutes: 7, playId: "t2");
 await Task.Delay(100);
 stoppedNow += TimeSpan.FromSeconds(2);
 Raise("PlaybackStopped", Stop(againFiles[0], 5.1, playSessionId: "t1"), arrived: false);
