@@ -211,27 +211,21 @@ public sealed partial class BookIndex : IDisposable
     /// </summary>
     public void Invalidate()
     {
-        lock (_listLock)
-        {
-            _invalidations++;
-            _listFailedTicks = 0;
-            _libraries = null;
-        }
-
+        ForgetLibraries();
         _forceRebuild = true;
         Interlocked.Increment(ref _changes);
     }
 
     /// <summary>
     /// Whether the library a folder is in is out of reach (a drive not mounted yet): its root isn't there, or is empty, as a
-    /// mount point is. Null when no library holds the folder, or the libraries can't be read.
+    /// mount point is. False when no library holds the folder, or the libraries can't be read.
     /// </summary>
-    public bool? OutOfReach(string folder)
+    public bool OutOfReach(string folder)
     {
-        var root = TryCurrentLibraries()?.Roots.Where(r => PathUtil.IsUnder(folder, r)).MaxBy(r => r.Length);
+        var root = RootOf(folder);
         try
         {
-            return root is null ? null : !Directory.Exists(root) || !Directory.EnumerateFileSystemEntries(root).Any();
+            return root is not null && (!Directory.Exists(root) || !Directory.EnumerateFileSystemEntries(root).Any());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -262,6 +256,17 @@ public sealed partial class BookIndex : IDisposable
         }
     }
 
+    // The library list is read again at its next use, and one being read now isn't kept.
+    private void ForgetLibraries()
+    {
+        lock (_listLock)
+        {
+            _invalidations++;
+            _listFailedTicks = 0;
+            _libraries = null;
+        }
+    }
+
     // Scans of other libraries raise thousands of these; only changes inside the audiobook folders matter, and to the
     // libraries themselves: one renamed is a new library to Jellyfin, with a new id (LibraryStructureController.cs v12.4
     // lines 184-188), which its books, whose own items stay as they are, have to be listed under.
@@ -269,13 +274,7 @@ public sealed partial class BookIndex : IDisposable
     {
         if (e.Item is CollectionFolder)
         {
-            lock (_listLock)
-            {
-                _invalidations++;
-                _listFailedTicks = 0;
-                _libraries = null;
-            }
-
+            ForgetLibraries();
             Interlocked.Increment(ref _changes);
             return;
         }

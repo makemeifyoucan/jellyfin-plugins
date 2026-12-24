@@ -209,6 +209,24 @@ public sealed class ListeningLog : IDisposable
         }
     }
 
+    /// <summary>Ties each book's history to its first file as it is now (<paramref name="firstFile"/>, by the book's id; null: not known).</summary>
+    public void RefreshKeys(Func<Guid, Library.FileKey?> firstFile)
+    {
+        lock (_lock)
+        {
+            var changed = false;
+            foreach (var (id, book) in _data.Books)
+            {
+                changed |= book.Follow(firstFile(id));
+            }
+
+            if (changed)
+            {
+                MarkDirty();
+            }
+        }
+    }
+
     /// <summary>
     /// Moves everyone's history of a book to its new id (renamed, or combined into one file). A book that keeps its id
     /// with new files (each converted to another format) only takes its new first file, so the history follows it.

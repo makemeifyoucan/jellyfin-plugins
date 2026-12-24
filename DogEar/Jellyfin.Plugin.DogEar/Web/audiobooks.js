@@ -3003,7 +3003,9 @@
             }
         } else {
             clearSleep();
-            sleptAt = bedtime ? sleptAt : null;
+            if (!bedtime) {
+                sleptAt = null;
+            }
             sleep = timerFor(option);
         }
         toast(option === 'off' ? 'Sleep timer off'
@@ -3021,7 +3023,7 @@
     // Where "End of chapter" set now ends, in the book: with the chapter playing, or with the one after it when that one's
     // end is where the timer has just paused the book (bedtime sets the timer again at Play, stepped back a little by
     // smart rewind), or is upon us: it would pause again at every Play. After the last chapter, never by listening.
-    var sleptAt = null; // {book, end}: where "End of chapter" last paused, until a timer is picked
+    var sleptAt = null; // the timer that last paused the book, until one is picked
 
     function sleepEnd() {
         var c = currentChapter(), end = chapterEnd(c), next = chapters()[c.Index + 1];
@@ -3029,8 +3031,7 @@
         return !over ? end : next ? chapterEnd(next) : end + TICKS;
     }
 
-    // The timer an option sets: "End of chapter" ends with the chapter playing now (sleepEnd); minutes set while the book is paused
-    // start paused.
+    // The timer an option sets ("End of chapter": sleepEnd). Minutes set while the book is paused start paused.
     function timerFor(option) {
         var now = Date.now();
         if (option === 'off') {
@@ -3214,7 +3215,7 @@
             due = !hub.seeking() && bookPos() >= sleep.end - TICKS / 2;
         }
         if (due) {
-            sleptAt = sleep.mode === 'chapter' ? { book: sleep.book, end: sleep.end } : null;
+            sleptAt = sleep;
             clearSleep();
             hub.player.pause(); // the player's, not the element's: it holds for the file a move just before is bringing, too
             setPaused(true); // for the rest of this look: at skipped end credits it would end the book

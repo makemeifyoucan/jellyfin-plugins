@@ -71,7 +71,7 @@ public sealed partial class M4bCombiner
         {
             if (_stuck is { Waiting: true } waiting)
             {
-                if (_index.OutOfReach(waiting.Folder) != true)
+                if (!_index.OutOfReach(waiting.Folder))
                 {
                     _stuck = null;
                     waiting.Waiting = false;
@@ -210,12 +210,13 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // Returns false when the record must stay: an original that couldn't be put back is tried again at the next start.
+    // Returns false when the record must stay: an original that couldn't be put back is tried again at the next start, and a
+    // drive that isn't there is waited for (StuckJob).
     private bool CleanUp(RunningJob job)
     {
         // Its drive not mounted (yet): every file of it looks gone, and taken for that, the record was deleted, and the
         // originals it says how to put back were left for good, offered for deletion as if the change had finished.
-        if (!Directory.Exists(job.Folder) && _index.OutOfReach(job.Folder) == true)
+        if (!Directory.Exists(job.Folder) && _index.OutOfReach(job.Folder))
         {
             job.Waiting = true;
             lock (_stuckLock)

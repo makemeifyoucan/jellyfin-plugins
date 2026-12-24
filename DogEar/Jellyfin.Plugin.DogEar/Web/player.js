@@ -186,7 +186,7 @@
         var heard = false;        // the file has played (kept from one of its streams to the next)
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
-        var cutShort = null;      // {ms}: the file's last stream cut short, where it ended (see ended)
+        var cutShort = null;      // where the file's last stream cut short ended, in ms (see ended)
         var brokenOff = null;     // {ms, at, stream}: the last stream cut short or failed, where and when (awaitOrRetryStream)
         var rate = 1;
         var userVolume = 1;       // the listener's volume (0-1, on the element's scale)
@@ -382,17 +382,13 @@
             })) {
                 return; // nor before that, while a seek's new stream is on its way (see "where a seek lands")
             }
-            var at = fileMs(), rt = runtimeMs(), item = opts.item || {};
-            // How much the retry of a stream cut short played before it ended too (Infinity: this one is no retry).
-            var retryPlayed = cutShort ? Math.abs(cutShort.ms - at) : Infinity;
+            var at = fileMs(), rt = runtimeMs();
             // Direct play knows the file's real length: a VBR file's can fall short of the one Jellyfin measured. So can a
             // transcode's: a retry that finds nothing more to play, in the file's second half, is at its end.
-            var full = direct() && elementSeconds()
-                ? el.currentTime >= el.duration - 1
-                : nearEnd(at, retryPlayed < 2000);
-            if (!full && retryPlayed >= 10000) { // cut short: an error, jellyfin-web's to answer with a new stream from here
+            var full = direct() && elementSeconds() ? el.currentTime >= el.duration - 1 : nearEnd(at);
+            if (!full && retryPlayed(at) >= 10000) { // cut short: an error, jellyfin-web's to answer with a new stream from here
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
-                cutShort = { ms: at };
+                cutShort = at;
                 broke();
                 fire('error', [{ type: 'NETWORK_ERROR' }]);
                 return;
@@ -400,21 +396,25 @@
             cutShort = null;
             // Played to its end: reported as the whole file, wherever the stream's last reading was.
             var endMs = full && rt > 0 ? rt : at;
-            tellDogEar('ended', { itemId: item.Id, full: full, ticks: endMs * TICKS_PER_MS });
+            tellDogEar('ended', { itemId: (opts.item || {}).Id, full: full, ticks: endMs * TICKS_PER_MS });
             stopped(endMs);
+        }
+
+        // How much the retry of a stream cut short played before a place (ms; Infinity: this stream is no retry).
+        function retryPlayed(at) {
+            return cutShort === null ? Infinity : Math.abs(cutShort - at);
         }
 
         // Whether a stream that ends at a place (ms) is taken for the file's end: near the length Jellyfin measured, and
         // nearer for a first one than for a retry that found nothing more there.
-        function nearEnd(at, nothingMore) {
+        function nearEnd(at) {
             var rt = runtimeMs();
-            return !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (nothingMore ? 2 : 5));
+            return !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (retryPlayed(at) < 2000 ? 2 : 5));
         }
 
-        // A retry whose play() failed where the stream before it was cut, at the file's end: the server had nothing left
-        // to send, and an element refuses an empty stream.
+        // A retry whose play() failed where the last stream was cut, at the file's end: an element refuses an empty stream.
         function emptyRetry() {
-            return !!cutShort && Math.abs(cutShort.ms - fileMs()) < 2000 && nearEnd(cutShort.ms, true);
+            return retryPlayed(fileMs()) < 2000 && nearEnd(cutShort);
         }
 
         // The stream playing broke off (cut short, or failed), told to jellyfin-web next: noted, for a retry that never

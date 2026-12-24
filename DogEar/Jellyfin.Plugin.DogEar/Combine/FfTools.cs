@@ -26,7 +26,7 @@ public static partial class FfTools
         // At "warning", ffprobe says when it guesses the length (libavformat demux.c, estimate_timings_from_bit_rate).
         var (code, stdout, warnings) = await RunAsync(
             ffprobe,
-            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,channel_layout,duration,bit_rate,extradata:format=format_name,duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
+            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,channel_layout,duration,bit_rate,nb_frames,extradata:format=format_name,duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
             null,
             ct).ConfigureAwait(false);
         if (code != 0 || string.IsNullOrWhiteSpace(stdout))
@@ -64,7 +64,8 @@ public static partial class FfTools
             layout,
             JoinKind.Of(codec, audio.Str("profile") ?? string.Empty, rate, channels, layout, Dumped(audio.Str("extradata") ?? string.Empty), bare),
             bare,
-            Said(warnings));
+            Said(warnings),
+            Frames: (long)audio.Num("nb_frames"));
     }
 
     /// <summary>The bytes of a file's sound, read through: a cover or another track left out. For a bare one, SoundFrames.</summary>
@@ -77,15 +78,6 @@ public static partial class FfTools
             line => bytes += long.TryParse(line.Trim(','), NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0,
             ct).ConfigureAwait(false);
         return bytes;
-    }
-
-    /// <summary>
-    /// How many frames of sound an MP4 file's index lists, read without reading the file through; 0 when it can't be read.
-    /// </summary>
-    public static async Task<long> FramesInIndexAsync(string ffprobe, string file, CancellationToken ct)
-    {
-        var (_, frames, _) = await RunAsync(ffprobe, new[] { "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", file }, null, ct).ConfigureAwait(false);
-        return long.TryParse(frames.Trim().Trim(','), NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
     }
 
     /// <summary>What a tool's errors say, each once, without the part of ffmpeg it is from ("[aac @ 0x5581c2a0] ").</summary>

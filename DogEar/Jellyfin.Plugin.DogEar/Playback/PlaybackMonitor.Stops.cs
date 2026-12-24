@@ -186,8 +186,8 @@ public sealed partial class PlaybackMonitor
     // Whether Jellyfin's played mark on a file is this very Stop's, as it called the Stop a completion.
     private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion && !MarkedBefore(e, user);
 
-    // Whether it is this very report's: Jellyfin marks a file played at one in its last MaxAudiobookResume minutes
-    // (UserDataManager.cs v12.4 lines 501-506; 5 unless changed in its settings).
+    // Whether Jellyfin's played mark on a file is this very report's: it marks a file played at one in its last
+    // MaxAudiobookResume minutes (UserDataManager.cs v12.4 lines 501-506; 5 unless changed in its settings).
     private bool MarkedByReport(PlaybackProgressEventArgs e, User user, long pos, long runtime) =>
         runtime - pos < JellyfinsEndTicks && !MarkedBefore(e, user);
 

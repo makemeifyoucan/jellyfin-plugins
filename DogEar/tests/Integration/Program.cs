@@ -3643,16 +3643,8 @@ var awayLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 });
 using (var awayIndex = new BookIndex(awayLibrary, overrides, NullLogger<BookIndex>.Instance))
 {
-    var awayJob = new M4bCombiner.RunningJob
-    {
-        Folder = awayBook,
-        Partials = { Path.Combine(awayBook, "Cut.m4b.abp-partial") },
-        Finals = { Path.Combine(awayBook, "Cut.m4b") },
-        NewPaths = { Path.Combine(awayBook, "Cut.m4b") },
-        Committing = true,
-        Migration = Guid.NewGuid(),
-        Originals = new[] { "01 One.mp3", "02 Two.mp3" }.Select(f => new M4bCombiner.RunningMove { From = Path.Combine(awayBook, f), To = Path.Combine(awayAside, f) }).ToList()
-    };
+    var awayJob = KilledJob((awayBook, new[] { "01 One.mp3", "02 Two.mp3" }.Select(f => Path.Combine(awayBook, f)).ToArray(),
+        new[] { Path.Combine(awayBook, "Cut.m4b") }, new[] { Path.Combine(awayBook, "Cut.m4b.abp-partial") }, string.Empty), committing: true);
     var awayData = DataDirWith(("combine-running.json", JsonSerializer.Serialize(awayJob)));
     Directory.Move(awayRoot, awayRoot + "-drive");
     Directory.CreateDirectory(awayRoot);
@@ -4710,10 +4702,10 @@ PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- whole-plugin review before 0.10.1.0, round 1: the library
 var upDir = $"{Root}/Naomi Novik/Uprooted";
-AudioBook UpPart(string dir, string name, long size, Guid? id = null)
+AudioBook UpPart(string dir, string name, long size)
 {
     var part = Ab($"{dir}/{name}", 10, name: Path.GetFileNameWithoutExtension(name));
-    (part.Size, part.Id) = (size, id ?? part.Id);
+    part.Size = size;
     return part;
 }
 
@@ -4810,11 +4802,10 @@ Check("Mark played while Jellyfin can't save one file's mark: the other files ha
     $"{userData.GetValueOrDefault((user.Id, upMoved[2].Id))?.Played} {listening.TimesFinished(user.Id, upNow.Id) - finishesBefore}");
 
 // Mark played on a book of 1,200 files: the player's report of its first file, on its way, doesn't reopen it.
-var longParts = Enumerable.Range(1, 1200).Select(n => UpPart("/away/Long", $"{n:0000}.mp3", 50_000_000 + n)).ToList();
-var longRep = new Folder { Id = Guid.NewGuid(), Path = "/away/Long", Name = "Long" };
+var longBook = BookOf("/away/Long", Enumerable.Range(1, 1200).Select(n => $"/away/Long/{n:0000}.mp3"));
 svc.JustFinishedLifetime = TimeSpan.FromSeconds(30);
-svc.MarkFinished(new Book { Key = "/away/Long", Id = longRep.Id, LibraryId = libId, Representative = longRep, Files = longParts, Title = "Long", FolderTitle = "Long", FolderPath = "/away/Long", DateAdded = DateTime.UtcNow, Keys = longParts.Select(_ => (FileKey?)null).ToList() }, user);
-Check("Mark played on a book of 1,200 files holds for every one of them", longParts.All(p => svc.JustFinished(user.Id, p.Id)), $"{longParts.Count(p => svc.JustFinished(user.Id, p.Id))}");
+svc.MarkFinished(longBook, user);
+Check("Mark played on a book of 1,200 files holds for every one of them", longBook.Files.All(f => svc.JustFinished(user.Id, f.Id)), $"{longBook.Files.Count(f => svc.JustFinished(user.Id, f.Id))}");
 svc.JustFinishedLifetime = TimeSpan.Zero;
 
 // A book of several files locked in Jellyfin: no metadata is fetched for it, as for a book of one file.

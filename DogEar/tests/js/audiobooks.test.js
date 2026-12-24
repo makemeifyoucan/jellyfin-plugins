@@ -14866,8 +14866,8 @@ run(async () => {
     for (const rewinds of [false, true]) {
         // Bedtime with "End of chapter" as the last timer: Play, once it has paused the book, plays on to the next
         // chapter's end, also when smart rewind steps back into the chapter that ended.
-        const t = await setup('#/home', { 'Audiobooks/Books/book1': Object.assign({}, single, { Settings: { SleepTimer: 'chapter', BedtimeHour: new Date().getHours() } }),
-            __cfg: Object.assign({}, CFG16, { SmartRewindSteps: [[5, 10]] }) });
+        const t = await setup('#/home', Object.assign(withSettings({ SleepTimer: 'chapter', BedtimeHour: new Date().getHours() }),
+            { __cfg: Object.assign({}, CFG16, { SmartRewindSteps: [[5, 10]] }) }));
         const a = await addAudio(t.w, A1, 12 * 60);
         await wait(1300);
         await openQueue(t.w);

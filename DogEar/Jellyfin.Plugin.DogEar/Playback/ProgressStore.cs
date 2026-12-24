@@ -300,12 +300,12 @@ public sealed class ProgressStore : IDisposable
             {
                 foreach (var (id, p) in u.Items)
                 {
-                    changed |= Refresh(p, file(id));
+                    changed |= p.Follow(file(id));
                 }
 
                 foreach (var (id, s) in u.Settings)
                 {
-                    changed |= Refresh(s, firstFile(id));
+                    changed |= s.Follow(firstFile(id));
                 }
             }
 
@@ -314,17 +314,6 @@ public sealed class ProgressStore : IDisposable
                 MarkDirty();
             }
         }
-    }
-
-    private static bool Refresh(FileBound entry, Library.FileKey? now)
-    {
-        if (now is null || now == entry.Key)
-        {
-            return false;
-        }
-
-        entry.Follow(now);
-        return true;
     }
 
     /// <summary>Copies of the tracked positions of the files <paramref name="include"/> picks (for re-keying after renames).</summary>
@@ -445,7 +434,7 @@ public sealed class ProgressStore : IDisposable
                         continue;
                     }
 
-                    rekeyed |= Refresh(b, file.Key);
+                    rekeyed |= b.Follow(file.Key);
                     if (file.Index != b.FileIndex)
                     {
                         b.FileIndex = file.Index;

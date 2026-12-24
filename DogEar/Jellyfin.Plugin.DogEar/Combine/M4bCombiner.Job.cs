@@ -173,7 +173,7 @@ public sealed partial class M4bCombiner
 
             if (format.Mp4 && !o.Copy)
             {
-                var sound = format.SecondsOf(await FfTools.FramesInIndexAsync(_encoder.ProbePath, o.Partial, ct).ConfigureAwait(false), check.SampleRate);
+                var sound = format.SecondsOf(check.Frames, check.SampleRate);
                 if (o.Seconds - sound > slack)
                 {
                     var from = string.Join(", ", o.Inputs.Take(3).Select(i => Path.GetFileName(book.Files[i].Path))) + (o.Inputs.Count > 3 ? "..." : string.Empty);

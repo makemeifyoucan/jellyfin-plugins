@@ -1479,7 +1479,7 @@ run(async () => {
         if (how === 'Pause') {
             t.pm.pause();
         } else {
-            t.w.document.body.dispatchEvent(new t.w.KeyboardEvent('keydown', { keyCode: 19, code: '', bubbles: true, cancelable: true }));
+            pauseKey(t.w, { code: '' });
         }
         await turns();
         g.release();
