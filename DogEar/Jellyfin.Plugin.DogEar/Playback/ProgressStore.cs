@@ -37,6 +37,8 @@ public sealed class ProgressStore : IDisposable
             {
                 _users[user] = progress;
             }
+
+            _changes.Clear(); // of places the file hasn't
         });
     }
 
@@ -94,7 +96,7 @@ public sealed class ProgressStore : IDisposable
             p.Follow(key);
             u.Items[itemId] = p;
             var change = _changes.GetValueOrDefault((userId, itemId)) with { Cleared = false };
-            _changes[(userId, itemId)] = playedOn is null ? change with { ByHandAt = DateTime.UtcNow } : change with { PlayedOn = playedOn, PlayedAt = DateTime.UtcNow };
+            _changes[(userId, itemId)] = playedOn is null ? change with { ByHandAt = p.T } : change with { PlayedOn = playedOn, PlayedAt = p.T };
             MarkDirty();
         }
     }
@@ -298,6 +300,10 @@ public sealed class ProgressStore : IDisposable
             if (!u.Items.TryGetValue(toItem, out var existing) || existing.T < entry.T)
             {
                 u.Items[toItem] = entry;
+                if (_changes.Remove((userId, fromItem), out var change))
+                {
+                    _changes[(userId, toItem)] = change;
+                }
             }
 
             MarkDirty();

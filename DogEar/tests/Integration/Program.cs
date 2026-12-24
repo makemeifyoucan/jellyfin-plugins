@@ -4403,16 +4403,22 @@ svc.MarkUnplayed(relisten, user);
 IdleStop(1, 6);
 Check("dead app: died before its first report, then Mark unplayed: the book stays unplayed", PlaceNow() == "none", PlaceNow());
 
-// Heard before DogEar was installed: only Jellyfin has a mark, and keeps it.
-svc.ResetProgress(relisten, user);
-Started(againFiles[1], minutes: 6);
-await Task.Delay(100);
-OnPhone(2, 0, 9);
-JellyfinSaves(againFiles[1], 6);
-userData[(user.Id, againFiles[1].Id)].Played = true;
-Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, againFiles[1].Id)); // it was never cleared
-Raise("PlaybackStopped", Stop(againFiles[1], 6), arrived: false);
-Check("dead app: a file only Jellyfin knows keeps its played mark there, and isn't the place", PlaceNow() == "2 9" && userData[(user.Id, againFiles[1].Id)].Played, $"{PlaceNow()} {userData[(user.Id, againFiles[1].Id)].Played}");
+// A file DogEar has no record of, never cleared: a played mark from before DogEar was installed stays, but not the one
+// Jellyfin sets for an idle Stop with no position.
+foreach (var minutes in new double?[] { 6, null })
+{
+    svc.ResetProgress(relisten, user);
+    Started(againFiles[1], minutes: minutes);
+    await Task.Delay(100);
+    OnPhone(2, 0, 9);
+    Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, againFiles[1].Id)); // it was never cleared
+    JellyfinSaves(againFiles[1], minutes ?? 0);
+    var jellyfins = userData[(user.Id, againFiles[1].Id)];
+    jellyfins.Played = true;
+    Raise("PlaybackStopped", Stop(againFiles[1], minutes, completed: minutes is null), arrived: false);
+    Check($"dead app: a file only Jellyfin knows {(minutes is null ? "gets no played mark from a Stop with no position" : "keeps its played mark there")}, and isn't the place",
+        PlaceNow() == "2 9" && jellyfins.Played == minutes is not null, $"{PlaceNow()} {jellyfins.Played}");
+}
 
 // Records lost as a data file that couldn't be read for a while is read again (Storage/BatchedSave) weren't cleared by anyone.
 await Paused(1, 6);
@@ -4465,6 +4471,32 @@ Raise("PlaybackStopped", Stop(againFiles[1], 7, playSessionId: "tab"));
 svc.MarkUnplayed(relisten, user);
 PausedReport(1, 6.5);
 Check("stopped play: a late report after a Mark unplayed leaves the book unplayed", PlaceNow() == "none", PlaceNow());
+
+// Review round 2.
+// A convert puts a place back where it was when the convert was recorded, dated then (M4bCombiner.Migration.cs): no one's change.
+await Paused(1, 6);
+store.Set(user.Id, againFiles[1].Id, TimeSpan.FromMinutes(3).Ticks, false, heardUtc: DateTime.UtcNow.AddMinutes(-5));
+IdleStop(1, 6);
+Check("dead app: an older place moved in by a convert isn't a change: the idle Stop is the place", PlaceNow() == "1 6", PlaceNow());
+
+// A renamed file is a new item, which its record moves to (here file 3's id stands for it): the change goes with it.
+svc.ResetProgress(relisten, user);
+Started(againFiles[0], minutes: 12, playId: "tab");
+await Task.Delay(100);
+OnPhone(1, 0, 9);
+store.MovePosition(user.Id, againFiles[1].Id, againFiles[2].Id);
+Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, againFiles[1].Id)); // no file of a book has the old id
+Raise("PlaybackStopped", Stop(againFiles[0], 12, playSessionId: "tab"));
+Check("left paused: closed after the file another device played was renamed, it doesn't take the place back", PlaceNow() == "2 9", PlaceNow());
+
+// Suspended just after a Mark played, its session gone, and closed later: its Stop comes on a new session with the same id.
+await Paused(1, 6);
+svc.JustFinishedLifetime = TimeSpan.FromSeconds(30);
+svc.MarkFinished(relisten, user);
+PausedReport(1, 6.1);
+svc.JustFinishedLifetime = TimeSpan.Zero;
+Raise("PlaybackStopped", Stop(againFiles[1], 6.1, on: awake, playSessionId: "tab"));
+Check("left paused: closed later at a last report just after Mark played, the book stays finished", PlaceNow() == "finished", PlaceNow());
 PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- a Stop in a file shorter than the 30 s a Stop near a file's end counts as its end (release review before
@@ -7582,6 +7614,7 @@ using (var u1Store = new ProgressStore(PathsAt(heldAtStart), NullLogger<Progress
         emptyWhileHeld && untouchedWhileHeld && readAgain && u1Store.Get(alice, phm.Id)?.P == 4321 && KeptAside(heldAtStart, "progress.json").Length == 0,
         $"{emptyWhileHeld} {untouchedWhileHeld} {readAgain} {KeptAside(heldAtStart, "progress.json").Length}");
     Check("stored data: a place recorded while the file couldn't be read is dropped once it reads (the file wins)", u1Store.Get(bob, phm.Id) is null);
+    Check("stored data: ...and no longer counts as a change to the book", !u1Store.ChangedSince(bob, new[] { phm.Id }, DateTime.MinValue, "tab", byHand: true));
 }
 
 // A file where the data folder goes: the stores are built (their constructors threw, and with them Jellyfin's start),

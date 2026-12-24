@@ -251,11 +251,13 @@ public sealed partial class BookService
     /// set, while that copy is read isn't written over. Known limit: one landing between the record's read and the save
     /// (no I/O there) is, until the next save. Unless the place was cleared (<paramref name="startedOver"/>), a copy with no
     /// record is left, as it may be the only place there is. With <paramref name="notLatest"/>, a play's old place, it is
-    /// cleared when the record was, and otherwise loses its date, so that it isn't the book's latest place. A played mark
-    /// Jellyfin keeps from an earlier listen while the file is heard again is left too. Known limit: also the one its idle Stop has just made in a book's last 5 minutes
-    /// (UserDataManager.cs v12.4 lines 503-508), though the listener has gone back since.
+    /// cleared when the record was, and otherwise loses its date, so that it isn't the book's latest place, and the played
+    /// mark this very Stop made there (<paramref name="markedNow"/>; one from before can't be told from it). With a record,
+    /// a played mark Jellyfin keeps from an earlier listen while the file is heard again is left. Known limit: also the one
+    /// its idle Stop has just made in a book's last 5 minutes (UserDataManager.cs v12.4 lines 503-508), though the
+    /// listener has gone back since.
     /// </summary>
-    public void PutBackJellyfinCopy(User user, BaseItem file, bool startedOver = false, bool notLatest = false)
+    public void PutBackJellyfinCopy(User user, BaseItem file, bool startedOver = false, bool notLatest = false, bool markedNow = false)
     {
         try
         {
@@ -276,6 +278,7 @@ public sealed partial class BookService
             }
             else if (notLatest)
             {
+                ud.Played &= !markedNow;
                 ud.LastPlayedDate = null;
             }
             else

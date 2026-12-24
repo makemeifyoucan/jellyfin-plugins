@@ -103,7 +103,7 @@ public sealed partial class PlaybackMonitor
             var prior = _store.Get(user.Id, e.Item.Id);
             if (MovedOnSince(e, user, ref book))
             {
-                _books.PutBackJellyfinCopy(user, e.Item, notLatest: true);
+                _books.PutBackJellyfinCopy(user, e.Item, notLatest: true, markedNow: e.PlayedToCompletion);
                 continue;
             }
 

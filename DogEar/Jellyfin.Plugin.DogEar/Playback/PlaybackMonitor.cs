@@ -71,8 +71,8 @@ public sealed partial class PlaybackMonitor : IHostedService
     // dogear-idle-stop-after-late-report-moves-place): LateReport and NoteStop keep both from being the place.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
-    // The place each device's play last gave, by user and session: its start's or its last recorded report's, and when. A
-    // report or Stop that only repeats it isn't the place once the book was changed since: MovedOnSince,
+    // The place each device's play last gave, by user and session: its start's or its last report's; and when one was
+    // last recorded. A report or Stop that only repeats it isn't the place once the book was changed since: MovedOnSince,
     // PlayedElsewhereSince. Kept while the server runs, as a book can be left paused for days (one entry a device; known
     // limit: a restart forgets it). Under _lateStop.
     private readonly Dictionary<(Guid User, string Session), LastPlace> _lastPlaces = new();
@@ -298,6 +298,11 @@ public sealed partial class PlaybackMonitor : IHostedService
         if (!finished && _books.JustFinished(user.Id, itemId))
         {
             _books.PutBackJellyfinCopy(user, e.Item);
+            if (e.Session is { } finishing && _lastPlaces.TryGetValue((user.Id, finishing.Id), out var last) && last.Item == itemId)
+            {
+                _lastPlaces[(user.Id, finishing.Id)] = last with { Ticks = pos }; // where the app's Stop comes, if it is closed now
+            }
+
             return; // a report from before the book was marked finished
         }
 
