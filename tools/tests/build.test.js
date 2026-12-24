@@ -2,12 +2,12 @@
 // for dotnet, tools/npm-install.sh, tools/check-organization.js, tools/check-served.js, tools/check-embedded.js and
 // tools/package.py, each of which logs its call. A failing suite shows its FAIL lines (or, with none, the end of its output) and names its kept
 // log; the suites after it still run; the build exits 1 before packaging. A one-plugin build skips the tools' own suites
-// when they already passed with the same shared files (in a git repository). Run: node tools/tests/build.test.js
+// when they already passed with the same shared files (in a git repository). Several suites run at once. Run: node tools/tests/build.test.js
 'use strict';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { onlyScratchGit } = require('../scratch-git');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -293,5 +293,62 @@ r = build(repo({ 'Fake/tests/js/a.test.js': suite('js-a', []) }), { FAKE_BUILD_F
 check('a failing dotnet build: stops before the suites and packaging, no log left', r.status !== 0 &&
     !r.calls.includes('suite js-a') && !r.calls.includes('package') && fs.readdirSync(logs).length === before, r);
 
-console.log(`build: ${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// ---- suites run at once, up to --jobs of them, and show their results in their own order ----
+
+// A suite that runs `body` (with note(text): a line of calls.log), then passes.
+const timed = (name, body) => `const fs = require('fs');
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const note = (text) => fs.appendFileSync(${JSON.stringify(path.join(scratch, 'calls.log'))}, text + '\\n');
+${body}
+console.log('${name}: 1 passed, 0 failed');
+`;
+// The first waits for the second to start, at most 10 s: only a build that runs both at once shows it.
+const meet = path.join(scratch, 'second-started');
+r = build(repo({
+    'Fake/tests/js/a.test.js': timed('first', `
+        for (let i = 0; i < 100 && !fs.existsSync(${JSON.stringify(meet)}); i++) sleep(100);
+        console.error('first\\'s stderr');
+        if (!fs.existsSync(${JSON.stringify(meet)})) { console.log('FAIL alone'); process.exit(1); }
+        sleep(300);`),
+    'Fake/tests/js/b.test.js': timed('second', `fs.writeFileSync(${JSON.stringify(meet)}, ''); console.error('second\\'s stderr');`),
+}), {}, ['--plugin', 'Fake', '--jobs', '2']);
+check('two at once: both run together, and the first\'s result and stderr come first though it ends last', r.status === 0 &&
+    /first: 1 passed[^]*b\.test\.js\nsecond: 1 passed/.test(r.out) && /first's stderr\nsecond's stderr/.test(r.err), r);
+const counted = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((n) =>
+    [`Fake/tests/js/${n}.test.js`, timed(n, "note('+'); sleep(150); note('-');")]));
+const most = (calls) => { let now = 0, top = 0; for (const c of calls) { now += c === '+' ? 1 : c === '-' ? -1 : 0; top = Math.max(top, now); } return top; };
+for (const jobs of [1, 3]) {
+    r = build(repo(counted), {}, ['--plugin', 'Fake', '--jobs', String(jobs)]);
+    check(`--jobs ${jobs}: five suites, never more than ${jobs} at once`, r.status === 0 && most(r.calls) <= jobs
+        && r.calls.filter((c) => c === '-').length === 5, r.calls);
+}
+for (const jobs of ['0', 'two', '']) {
+    r = build(repo({}), {}, ['--jobs', jobs]);
+    check(`--jobs "${jobs}": refused before anything runs, exit 2`, r.status === 2 && !r.calls.includes('organization'), r);
+}
+
+// ---- a build that is stopped ends the suites it runs ----
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const until = async (is) => { for (let i = 0; i < 100 && !is(); i++) await new Promise((done) => setTimeout(done, 50)); return is(); };
+(async () => {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        const had = fs.readdirSync(logs).length;
+        const pids = ['a', 'b'].map((n) => path.join(scratch, `${signal}-${n}`));
+        const hang = repo(Object.fromEntries(pids.map((file, i) =>
+            [`Fake/tests/js/${i}.test.js`, timed('hangs', `fs.writeFileSync(${JSON.stringify(file)}, String(process.pid)); sleep(20000);`)])));
+        const run = spawn('bash', ['build.sh', '--plugin', 'Fake', '--jobs', '2'],
+            { cwd: hang, stdio: 'ignore', env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: logs } });
+        const ended = new Promise((done) => run.on('exit', (code, by) => done(code !== 0 || by !== null)));
+        const started = await until(() => pids.every((f) => fs.existsSync(f) && fs.readFileSync(f, 'utf8')));
+        run.kill(signal);
+        const stopped = await Promise.race([ended, new Promise((done) => setTimeout(done, 5000, false))]);
+        const running = pids.filter((f) => fs.existsSync(f)).map((f) => Number(fs.readFileSync(f, 'utf8')));
+        check(`${signal}: the build ends, its suites with it, no log left`, started && stopped &&
+            await until(() => !running.some(alive)) && fs.readdirSync(logs).length === had, { started, stopped, alive: running.map(alive), logs: fs.readdirSync(logs) });
+        for (const pid of running.filter(alive)) process.kill(pid);
+    }
+
+    console.log(`build: ${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
+})();

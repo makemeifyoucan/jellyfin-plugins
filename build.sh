@@ -17,6 +17,7 @@
 #                                 builds and tests them all together. Tests that load a sibling plugin skip it, and
 #                                 the shared tools' own tests are skipped when they already passed with the shared
 #                                 files as they are (tools_passed_file)
+#   ./build.sh --jobs N           at most N test suites at once: by default 4, or one per processor when there are fewer
 set -euo pipefail
 shopt -s nullglob
 CALLER=$PWD
@@ -27,6 +28,8 @@ build_lock_enter "$(dirname "$0")" "$@"
 CDPATH= cd -- "$(dirname "$0")"
 
 REFDIR="" TESTS=1 PACKAGE_ARGS=() ONLY=()
+JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+[ "$JOBS" -le 4 ] || JOBS=4
 while [ $# -gt 0 ]; do
     case "$1" in
         # Absolute, from where build.sh was run: MSBuild reads a relative HintPath from each project's folder.
@@ -35,9 +38,15 @@ while [ $# -gt 0 ]; do
         --repo|--release) PACKAGE_ARGS+=("$1" "${2%/}"); shift 2 ;;
         --manifest|--replace) PACKAGE_ARGS+=("$1"); shift ;;
         --plugin) ONLY+=("${2%/}"); shift 2 ;;
+        --jobs) JOBS=$2; shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
+
+if ! [[ $JOBS =~ ^[1-9][0-9]*$ ]]; then
+    echo "--jobs takes how many test suites run at once, 1 or more: not '$JOBS'" >&2
+    exit 2
+fi
 
 # --release names a plugin --manifest releases: said before anything is built, not after the whole build.
 if [[ " ${PACKAGE_ARGS[*]} " == *" --release "* && " ${PACKAGE_ARGS[*]} " != *" --manifest "* && " ${PACKAGE_ARGS[*]} " != *" --repo "* ]]; then
@@ -45,17 +54,34 @@ if [[ " ${PACKAGE_ARGS[*]} " == *" --release "* && " ${PACKAGE_ARGS[*]} " != *" 
     exit 2
 fi
 
-# A test suite's stdout goes to a log; its stderr still goes to the terminal. A suite passes when it exits 0 and its
-# last line with something on it is "N passed, 0 failed" (some print a "name: " first, or more after it: ", 1 skipped"):
-# it shows that line and its log is deleted. Exit 0 alone isn't enough: a JS suite whose async chain never settles lets
-# Node exit 0 before its summary line. A failing one shows its first 40 FAIL lines and that last line (or says there is
-# none: it stopped early), or the log's last 40 lines when it printed no FAIL line (a compile error, a crash, an early
-# stop), and keeps its log. The build goes on to the next suite and stops after the group (stop_on_failures), so one run
-# names every suite that fails.
+# The test suites run in groups (the tools', the plugins'), up to JOBS of a group at once: start_suite starts each, and
+# finish_suites shows their results in the order they were started, each once it and those before it have ended, and
+# stops the build after the group when one failed, so one run names every suite that fails.
+#
+# A suite's stdout goes to a log. It passes when it exits 0 and its last line with something on it is "N passed, 0
+# failed" (some print a "name: " first, or more after it: ", 1 skipped"): it shows that line and its log is deleted. Exit
+# 0 alone isn't enough: a JS suite whose async chain never settles lets Node exit 0 before its summary line. A failing
+# one shows its first 40 FAIL lines and that last line (or says there is none: it stopped early), or the log's last 40
+# lines when it printed no FAIL line (a compile error, a crash, an early stop), and keeps its log, by which finish_suites
+# knows it failed. Its stderr is shown with its result.
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/build-tests.XXXXXX")
-FAILED=()
-trap '[ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
-run_suite() {  # run_suite NAME DIR COMMAND...: COMMAND runs in DIR
+SUITES=() PIDS=() FAILED=()
+trap 'end_suites; [ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
+start_suite() {  # start_suite NAME DIR COMMAND...: COMMAND runs in DIR, once fewer than JOBS suites run
+    while [ "$(jobs -pr | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+    local shown="$LOGS/${1//\//_}"
+    # In a process group of its own (set -m), which end_suites can end whole.
+    set -m
+    run_suite "$@" >"$shown.out" 2>"$shown.err" &
+    set +m
+    PIDS+=($!)
+    SUITES+=("$1")
+}
+end_suites() {  # a build that is stopped (Ctrl+C, say) leaves no suite running
+    local pid
+    for pid in "${PIDS[@]}"; do kill -- "-$pid" 2>/dev/null || true; done
+}
+run_suite() {  # start_suite's, in the background
     local name=$1 dir=$2 log status=0 fails last
     shift 2
     log="$LOGS/${name//\//_}.log"
@@ -84,9 +110,18 @@ run_suite() {  # run_suite NAME DIR COMMAND...: COMMAND runs in DIR
         tail -n 40 "$log"
     fi
     echo "   exit $status; its stdout: $log"
-    FAILED+=("$name")
 }
-stop_on_failures() {
+finish_suites() {
+    local i shown
+    for i in "${!SUITES[@]}"; do
+        wait "${PIDS[i]}" || true
+        shown="$LOGS/${SUITES[i]//\//_}"
+        cat "$shown.err" >&2
+        cat "$shown.out"
+        rm "$shown.err" "$shown.out"
+        [ ! -e "$shown.log" ] || FAILED+=("${SUITES[i]}")
+    done
+    SUITES=() PIDS=()
     [ ${#FAILED[@]} -eq 0 ] && return
     echo "${#FAILED[@]} suite(s) failed (logs in $LOGS):" >&2
     printf '  %s\n' "${FAILED[@]}" >&2
@@ -159,9 +194,9 @@ if [ "$TESTS" = 1 ]; then
     else
         rm -f "$TOOLS_PASSED"
         for suite in tools/tests/*.test.js; do
-            run_suite "$suite" . node "$suite"
+            start_suite "$suite" . node "$suite"
         done
-        stop_on_failures
+        finish_suites
         # Not when one of the files changed while they ran.
         if [ -n "$TOOLS_PASSED" ] && [ "$TOOLS_PASSED" = "$(tools_passed_file)" ]; then touch "$TOOLS_PASSED"; fi
     fi
@@ -193,15 +228,15 @@ if [ "$TESTS" = 1 ]; then
     for plugin in "${PLUGINS[@]}"; do
         for csproj in "$plugin"/tests/*/*.csproj; do
             suite="$(dirname "$csproj")"
-            run_suite "$suite" "$suite" dotnet run "${PROPS[@]}"
+            start_suite "$suite" "$suite" dotnet run "${PROPS[@]}"
         done
     done
     for plugin in "${PLUGINS[@]}"; do
         for suite in "$plugin"/tests/js/*.test.js; do
-            run_suite "$suite" . node "$suite"
+            start_suite "$suite" . node "$suite"
         done
     done
-    stop_on_failures
+    finish_suites
 fi
 
 python3 tools/package.py "${PACKAGE_ARGS[@]}"
