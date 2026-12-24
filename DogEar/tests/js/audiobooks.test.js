@@ -10175,6 +10175,57 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... and the review's third round: a long description, a library that didn't load, the player under
+    // a page opened again
+    {
+        const people = ['p1', 'p2', 'p3'].map(i => ({ Id: i, Name: 'Person ' + i, Role: 'Narrator' }));
+        const { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv', __items: { lost1: { Id: 'lost1', Type: 'AudioBook', MediaType: 'Audio', Name: 'Lost' } }, 'Audiobooks/Books/book2': Object.assign({}, multi, { Overview: 'Long.', People: people }),
+            'Audiobooks/Home': { ContinueListening: [], RecentlyAdded: [multi.Book], Sections: DEFAULT_SECTIONS } });
+        Object.defineProperty(w.HTMLElement.prototype, 'scrollHeight', { configurable: true, get() { return this.classList.contains('overview') ? 500 : 0; } });
+        let y = 0;
+        Object.defineProperty(w, 'scrollY', { configurable: true, get: () => y });
+        w.scrollTo = (x, to) => { y = to; };
+        const on = () => doc.activeElement.outerHTML.slice(0, 160);
+        const back = async () => { w.history.back(); await wait(300); };
+        const press = async n => { n.focus(); n.click(); await wait(300); };
+        const away = async () => { w.location.hash = '#/details?id=person1&serverId=s'; await wait(300); };
+        const top = () => doc.querySelector('.abp-page:not(.hide)');
+        await wait(900);
+        await press(doc.querySelector('.abp-shelf-ra .abp-card'));
+        const person = () => [...top().querySelectorAll('a')].filter(a => /Person p2/.test(a.textContent) && !a.closest('.hide'))[0];
+        const more = !top().querySelector('.overview-expand').classList.contains('hide');
+        person().focus();
+        await away();
+        await back();
+        check('page focus (TV): a long description, its Show more hidden as drawn: the same person has the focus', more && doc.activeElement === person(), { more, on: on() });
+        await back();
+        const get = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => (/\/Audiobooks\/Books(\?|$)/.test(url) ? Promise.reject(Object.assign(new Error('500'), { status: 500 })) : get(url));
+        await press(doc.querySelector('.abp-shelf-ra [data-act="browse"]'));
+        check('page focus (TV): a library that didn\'t load: a control of its has the focus', !!top().querySelector('.abp-empty') && top().contains(doc.activeElement), on());
+        const stats = () => top().querySelector('[data-act="stats"]');
+        await press(stats());
+        await back();
+        check('page focus (TV): ... back to it: what opened the page over it has the focus', !!stats() && doc.activeElement === stats(), on());
+        w.ApiClient.getJSON = get;
+        await back();
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await openQueue(w);
+        await press(doc.querySelector('.abp-player [data-act="info"]'));
+        const first = doc.querySelector('.abp-player');
+        await w.__t.pm.play({ items: [w.__t.itemFor('lost1')], startIndex: 0 }); // the player closes, then opens anew under the page
+        await wait(1500);
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1500);
+        const again = !!top() && top().matches('.abp-book') && !!doc.querySelector('.abp-player.hide') && !first.isConnected;
+        y = 500;
+        w.HTMLElement.prototype.getBoundingClientRect = function () { return { top: (this.matches('.btnPlayPause') ? 100 : 900) - y, left: 0, width: 0, height: 0 }; };
+        await back();
+        check('page focus (TV): back to a player built under a page scrolled down: Play has the focus', again && doc.activeElement === doc.querySelector('.abp-player .btnPlayPause'), { again, on: on() });
+        w.close();
+    }
+
     // ---------------- TV layout: Jellyfin's favorites sections have a plain title, no link (favorites.js 12.4, 291-292):
     // the Audiobooks row still goes after Books (dogear-tv-remote-gaps)
     {

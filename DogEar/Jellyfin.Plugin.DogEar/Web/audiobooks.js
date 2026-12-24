@@ -4599,6 +4599,13 @@
         s.place = 0;
     }
 
+    // What a page shows in box when its answer failed. Its place is kept (s.place), for a later answer.
+    function drawFailed(s, box, what) {
+        box.innerHTML = emptyHtml('Could not load ' + what + '.');
+        s.settled = true;
+        focusPage(s);
+    }
+
     // A page has drawn: to its place, then the focus (which can need the place).
     function settle(s) {
         s.settled = true;
@@ -4634,6 +4641,7 @@
             if (top.el.classList.contains('hide')) {
                 top.el.classList.remove('hide');
                 releaseFocus();
+                window.scrollTo(0, top.scroll || 0); // before it draws (focusPage goes by what is in view), and after
                 if (top.stale) {
                     top.stale = false;
                     top.refresh();
@@ -4742,7 +4750,7 @@
         }, function (err) {
             spinner(false);
             if (!s.closed && !keptDrawn(s, err, what)) {
-                s.el.innerHTML = emptyHtml('Could not load ' + what + '.');
+                drawFailed(s, s.el, what);
             }
         });
     }
@@ -4851,10 +4859,6 @@
     // What a remote can be on. Not a row's scroll arrows: the TV layout hides them (audiobooks.css).
     var CONTROLS = 'button:not(:disabled):not([data-scroll]), input:not([type="range"]):not([type="file"]):not(:disabled), textarea, select, a[href], .focusable';
 
-    function controls(box) {
-        return Array.prototype.filter.call(box.querySelectorAll(CONTROLS), isShown);
-    }
-
     // The first control showing in box that isn't a dialog header's Back; with no other, that one.
     function firstControl(box) {
         var list = box.querySelectorAll(CONTROLS), back = null;
@@ -4877,7 +4881,8 @@
 
     // What has the focus in box, to find it again (refocus) once box was drawn again or shows again: the node, its key and
     // which of the nodes with that key it is (a book can be in two narrators' groups), and which of box's controls (TV
-    // layout). null when the focus isn't in it. Without box: the row, page or dialog of DogEar's it is in, if any.
+    // layout), hidden ones counted: a book page's "Show more" shows only once measured (checkOverview). null when the
+    // focus isn't in it. Without box: the row, page or dialog of DogEar's it is in, if any.
     function noteFocus(box) {
         var had = document.activeElement;
         if (!had || had === document.body || had === box || (box && !box.contains(had))) {
@@ -4890,7 +4895,7 @@
             node: had,
             key: key,
             nth: key ? Array.prototype.indexOf.call(box.querySelectorAll(key), had) : -1,
-            control: box && isTvLayout() ? controls(box).indexOf(had) : -1
+            control: box && isTvLayout() ? Array.prototype.indexOf.call(box.querySelectorAll(CONTROLS), had) : -1
         };
     }
 
@@ -4925,8 +4930,9 @@
         if (box && !box.isConnected) {
             box = topScreen() && topScreen().el;
         }
-        var same = box && note.key ? box.querySelectorAll(note.key) : [], all = box && note.control >= 0 ? controls(box) : [];
-        return focusFirst([same[note.nth], same[0], all[note.control], all[all.length - 1]], scroll);
+        var same = box && note.key ? box.querySelectorAll(note.key) : [];
+        var all = box && note.control >= 0 ? Array.prototype.slice.call(box.querySelectorAll(CONTROLS)) : [];
+        return focusFirst([same[note.nth], same[0], all.slice(note.control).filter(isShown)[0], all.filter(isShown).pop()], scroll);
     }
 
     // Draws the markup in box again, what had the focus in it having it again: a TV remote or the keyboard goes on from
@@ -4962,8 +4968,8 @@
             return;
         }
         if (window.scrollY > 0) {
-            controls(s.el).some(function (c) {
-                seen = c.getBoundingClientRect().top >= 0 ? c : null;
+            Array.prototype.some.call(s.el.querySelectorAll(CONTROLS), function (c) {
+                seen = isShown(c) && c.getBoundingClientRect().top >= 0 ? c : null;
                 return seen;
             });
         }
@@ -6798,7 +6804,7 @@
                 return;
             }
             s.el.querySelector('.abp-count').classList.add('hide');
-            s.el.querySelector('.abp-groups').innerHTML = emptyHtml('Could not load audiobooks.');
+            drawFailed(s, s.el.querySelector('.abp-groups'), 'audiobooks');
         });
     }
 
