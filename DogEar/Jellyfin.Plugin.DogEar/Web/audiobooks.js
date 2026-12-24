@@ -2506,10 +2506,10 @@
     // replaces (jellyfin-web stops it as it changes items, which interrupts it if it was still starting), nor a stream
     // change of the file still playing while this start waits for the server.
     function onStarted(info) {
-        if (coming && info && info.outcome === 'started' && normId(info.itemId) === coming.file) {
+        var w = state.planned.watch, id = info && normId(info.itemId);
+        if (coming && id && id === coming.file && info.outcome === 'started') {
             coming.plays = true; // see passKeptMove
         }
-        var w = state.planned.watch, id = info && normId(info.itemId);
         if (!w || id !== w.file || !(info.start > state.planned.starts) || Date.now() > w.until) {
             return;
         }
@@ -3362,19 +3362,19 @@
     // ones are kept (owed: Next 1, Previous -1, together; two at most, as a key held down sends many) and passed on, one
     // at a time, each as the file before it has started. Dropped with anything else asked meanwhile (a Stop, a play, a
     // pick, a start of DogEar's), a Pause, or a file that doesn't start. A press that leaves the book for the next one
-    // queued (leaves) goes no further on: its first file isn't skipped by presses meant for this book.
-    var coming = null; // the press whose file is coming: { file, step, at, picks, planned, owed, plays, leaves, clicked }
+    // queued goes no further on (min, max): its first file isn't skipped by presses meant for this book.
+    var coming = null; // the press whose file is coming: { file, at, picks, planned, owed, min, max, plays, clicked }
 
     // Whether a Next (step 1) or Previous (-1) is kept: not once the file plays (after a first try that failed), nor for
     // ever, as it may never come.
     function keepMove(pm, player, step) {
         var m = coming;
-        if (!m || !nothingAskedSince(m) || m.plays || Date.now() - m.at >= 30000 || !forOurPlayer(pm, player)) {
+        if (!m || !nothingAskedSince(m) || m.plays || elapsed(m.at) >= 30000 || !forOurPlayer(pm, player)) {
             return false;
         }
         var click = clickOf(step);
         if (click < 2 || !m.clicked) {
-            m.owed = Math.max(m.leaves && m.step < 0 ? 0 : -2, Math.min(m.leaves && m.step > 0 ? 0 : 2, m.owed + step));
+            m.owed = Math.max(m.min, Math.min(m.max, m.owed + step));
         }
         m.clicked = m.clicked || click > 0;
         return true;
@@ -3395,15 +3395,17 @@
             return;
         }
         var m = coming = {
-            file: null, step: step, at: Date.now(), picks: hub.picks(), planned: state.planned,
-            owed: 0, plays: false, leaves: false, clicked: clickOf(step) > 0
+            file: null, at: Date.now(), picks: hub.picks(), planned: state.planned,
+            owed: 0, min: -2, max: 2, plays: false, clicked: clickOf(step) > 0
         };
         queueOf(pm).then(function (q) {
             var entry = q && to(q);
             m.picks = hub.picks();
             if (entry && hub.player.canPlayItem(entry)) {
                 m.file = normId(entry.Id);
-                m.leaves = fileIndexOf(state.itemId) >= 0 && fileIndexOf(m.file) < 0;
+                if (fileIndexOf(state.itemId) >= 0 && queuedAfter(entry)) {
+                    m[step > 0 ? 'max' : 'min'] = 0;
+                }
             } else if (coming === m) {
                 coming = null; // it goes nowhere, or to another player
             }

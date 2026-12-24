@@ -569,22 +569,24 @@ function jellyfinBar(w, pm, player) {
     slider.addEventListener('input', () => { slider.dragging = true; });
     slider.addEventListener('change', () => { slider.dragging = false; });
     slider.addEventListener('change', () => pm.seekPercent(parseFloat(slider.value), player));
-    bar.querySelector('.previousTrackButton').addEventListener('click', e => {
+    const prev = bar.querySelector('.previousTrackButton');
+    const press = (type, detail) => prev.dispatchEvent(new w.MouseEvent(type, { bubbles: true, detail }));
+    prev.addEventListener('click', e => {
         if (pm.isPlayingAudio ? pm.isPlayingAudio(player) : player.currentSrc()) { // the fake has it with a list of players only
             if (e.detail > 1) { return; }
             if (position >= 5) { pm.seekPercent(0, player); slider.value = 0; return; }
         }
         pm.previousTrack(player);
     });
-    bar.querySelector('.previousTrackButton').addEventListener('dblclick', () => pm.previousTrack(player));
+    prev.addEventListener('dblclick', () => pm.previousTrack(player));
     doc.body.appendChild(bar);
     return {
         bar, slider, time,
-        previous: () => bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 })),
+        previous: () => press('click', 1),
         // The browser's own events for a double click, a moment apart.
         async doubleClick() {
             for (const [type, detail] of [['click', 1], ['click', 2], ['dblclick', 2]]) {
-                bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent(type, { bubbles: true, detail }));
+                press(type, detail);
                 await wait(20);
             }
         },
@@ -10705,13 +10707,13 @@ run(async () => {
             ['Next at the last file goes nowhere: Previous still goes back', 2, [next, previous], 1],
             ['Next twice into the next book queued: its first file', 2, [next, next], single.Files[0].ItemId, { after: [single.Files[0].ItemId, SONG] }],
             ['Next twice into the next book, its details in before its sound: its first file', 2, [next, next], single.Files[0].ItemId,
-                { after: [single.Files[0].ItemId, SONG], late: single.Files[0].ItemId }],
+                { after: [single.Files[0].ItemId, SONG], late: true }],
             ['Next to a song queued, then Previous: Jellyfin gets both', 2, [next, previous], null, { after: [SONG], gate: 'precheck', passed: 2 }]
         ]) {
             const counts = []; // of the moves that reach jellyfin-web
             const count = jf => counts.push(countCalls(jf, 'nextTrack'), countCalls(jf, 'previousTrack'));
             const { w, hub, pm } = await setup('#/home', { __play: answer, __own: !!after, __made: count,
-                __durations: late && ((url, id) => (id === late ? null : 300)) });
+                __durations: late && ((url, id) => (id === to ? null : 300)) });
             if (after) {
                 await pm.play({ items: multiFiles.map(f => f.ItemId).concat(after).map(w.__t.itemFor), startIndex: from });
             } else {
