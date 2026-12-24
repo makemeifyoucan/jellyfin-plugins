@@ -1927,6 +1927,14 @@ run(async () => {
         check('rewind: none after a seek made while paused', el.currentTime === 720 && t.rec.rewindAsked.length === 2, { t: el.currentTime, asked: t.rec.rewindAsked });
         t.pm.pause();
         await turns();
+        t.clock(120000);
+        el.currentTime = 840; // the Plasma extension's slider moves the element alone
+        await turns();
+        t.pm.unpause();
+        await turns();
+        check('rewind: none after the element was moved while paused', el.currentTime === 840 && t.rec.rewindAsked.length === 2, { t: el.currentTime, asked: t.rec.rewindAsked });
+        t.pm.pause();
+        await turns();
         t.clock(300000);
         await t.pm.play({ items: [B] });
         await turns();
@@ -6963,6 +6971,73 @@ run(async () => {
         await comes(gates, 'c3');
         check('a group\'s first book stopped on its way, then the group\'s next: it plays', t.hub.item() === books.c3 && t.el().paused === false, { item: t.hub.item() && t.hub.item().Id, notPlayed: notPlayed(t) });
         done(t, 'a group\'s book stopped, then its next');
+    }
+    {
+        // The page's first book on its way, a song picked, then the book's start fails: once the song has played, a Pause
+        // isn't the book's.
+        const B = book('b2', 20), fails = [];
+        const t = await setup({ items: { b2: B }, profile: item => (item === B ? new Promise((yes, no) => fails.push(no)) : browserProfile()), own: true });
+        t.pm.play({ items: [B] }).catch(() => {});
+        await turns();
+        t.clock(1000);
+        const start = t.own.audio.getDeviceProfile;
+        let go = null;
+        t.own.audio.getDeviceProfile = function () { return new Promise(yes => { go = () => yes(start.apply(this, arguments)); }); };
+        t.pm.play({ items: [song('s1')] }).catch(() => {});
+        await turns();
+        fails[0](new Error('500'));
+        await turns();
+        go();
+        await turns();
+        const plays = playsSong(t, 's1');
+        t.own.end();
+        await turns();
+        t.clock(20000);
+        t.pm.pause();
+        check('the page\'s first book fails as a song starts, the song ends, then a Pause: nothing is paused', plays && t.player.paused() === false, { plays, paused: t.player.paused() });
+        done(t, 'a first book fails as a song starts');
+    }
+    {
+        // Two books picked within a song's fade: the first play hangs for good in Jellyfin's player (its second stop ends
+        // the fade under way). Once the second book has played, a Pause isn't the first one's.
+        const B = book('b2', 20), C = book('c3', 30);
+        const t = await setup({ items: { w0: book('w0', 30), b2: B, c3: C }, own: true });
+        await watched(t);
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        t.pm.play({ items: [B] }).catch(() => {});
+        await turns();
+        t.clock(100);
+        t.pm.play({ items: [C] }).catch(() => {});
+        await faded();
+        await turns();
+        const plays = t.hub.item() === C;
+        t.media.finish(t.el());
+        await turns();
+        t.clock(60000);
+        t.pm.pause();
+        check('two books picked within a song\'s fade, the second played to its end, then a Pause: nothing is paused', plays && t.hub.item() === null && t.player.paused() === false,
+            { plays, item: t.hub.item() && t.hub.item().Id, paused: t.player.paused() });
+        done(t, 'two books within a fade');
+    }
+    {
+        // DogEar's own start, its profile asked over 15 s after the press (a slow bitrate test), given up on: its play(),
+        // refused, ends it for a Pause too.
+        const B = book('b2', 20), held = [];
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, profile: item => (item === B ? new Promise(yes => held.push(() => yes(browserProfile()))) : browserProfile()) });
+        await watched(t);
+        t.pm.play({ items: [B], aspectRatio: 'dogear-7' }).catch(() => {});
+        t.clock(16000); // before it asks
+        await turns();
+        t.hub.giveUp(7);
+        t.clock(1000);
+        held[0]();
+        await turns();
+        t.clock(20000);
+        t.pm.pause();
+        check('a start given up on, its profile asked late, refused, then a Pause: nothing is paused', t.hub.item() === null && t.player.paused() === false,
+            { item: t.hub.item() && t.hub.item().Id, paused: t.player.paused() });
+        done(t, 'given up on, its profile asked late');
     }
     for (const from of ['a song', 'a book']) {
         // A book stopped while its file loads, Play pressed again (the same object) 3 s later: it plays.
