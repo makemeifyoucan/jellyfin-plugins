@@ -4641,7 +4641,9 @@
             if (top.el.classList.contains('hide')) {
                 top.el.classList.remove('hide');
                 releaseFocus();
-                window.scrollTo(0, top.scroll || 0); // before it draws (focusPage goes by what is in view), and after
+                if (isTvLayout()) {
+                    window.scrollTo(0, top.scroll || 0); // before it draws (focusPage goes by what is in view), and after
+                }
                 if (top.stale) {
                     top.stale = false;
                     top.refresh();
@@ -4859,6 +4861,12 @@
     // What a remote can be on. Not a row's scroll arrows: the TV layout hides them (audiobooks.css).
     var CONTROLS = 'button:not(:disabled):not([data-scroll]), input:not([type="range"]):not([type="file"]):not(:disabled), textarea, select, a[href], .focusable';
 
+    // Those in box, hidden ones too: a control's place among them (noteFocus) mustn't move as one shows. A book page's "Show
+    // more" shows only once measured (checkOverview).
+    function controls(box) {
+        return Array.prototype.slice.call(box.querySelectorAll(CONTROLS));
+    }
+
     // The first control showing in box that isn't a dialog header's Back; with no other, that one.
     function firstControl(box) {
         var list = box.querySelectorAll(CONTROLS), back = null;
@@ -4881,8 +4889,7 @@
 
     // What has the focus in box, to find it again (refocus) once box was drawn again or shows again: the node, its key and
     // which of the nodes with that key it is (a book can be in two narrators' groups), and which of box's controls (TV
-    // layout), hidden ones counted: a book page's "Show more" shows only once measured (checkOverview). null when the
-    // focus isn't in it. Without box: the row, page or dialog of DogEar's it is in, if any.
+    // layout). null when the focus isn't in it. Without box: the row, page or dialog of DogEar's it is in, if any.
     function noteFocus(box) {
         var had = document.activeElement;
         if (!had || had === document.body || had === box || (box && !box.contains(had))) {
@@ -4895,7 +4902,7 @@
             node: had,
             key: key,
             nth: key ? Array.prototype.indexOf.call(box.querySelectorAll(key), had) : -1,
-            control: box && isTvLayout() ? Array.prototype.indexOf.call(box.querySelectorAll(CONTROLS), had) : -1
+            control: box && isTvLayout() ? controls(box).indexOf(had) : -1
         };
     }
 
@@ -4931,8 +4938,11 @@
             box = topScreen() && topScreen().el;
         }
         var same = box && note.key ? box.querySelectorAll(note.key) : [];
-        var all = box && note.control >= 0 ? Array.prototype.slice.call(box.querySelectorAll(CONTROLS)) : [];
-        return focusFirst([same[note.nth], same[0], all.slice(note.control).filter(isShown)[0], all.filter(isShown).pop()], scroll);
+        if (focusFirst([same[note.nth], same[0]], scroll)) {
+            return true;
+        }
+        var all = box && note.control >= 0 ? controls(box) : [];
+        return focusFirst(all.slice(note.control).concat(all.reverse()), scroll);
     }
 
     // Draws the markup in box again, what had the focus in it having it again: a TV remote or the keyboard goes on from
@@ -4968,7 +4978,7 @@
             return;
         }
         if (window.scrollY > 0) {
-            Array.prototype.some.call(s.el.querySelectorAll(CONTROLS), function (c) {
+            controls(s.el).some(function (c) {
                 seen = isShown(c) && c.getBoundingClientRect().top >= 0 ? c : null;
                 return seen;
             });
@@ -6799,7 +6809,7 @@
             if (keptDrawn(s, err, 'audiobooks')) {
                 // What was drawn meanwhile without the narrators, where they are what is asked for, would be wrong.
                 if (people && !st.narrators && (st.group === 'narrator' || s.el.querySelector('.abp-groups .abp-empty'))) {
-                    s.el.querySelector('.abp-groups').innerHTML = emptyHtml('Could not load the narrators.');
+                    drawFailed(s, s.el.querySelector('.abp-groups'), 'the narrators');
                 }
                 return;
             }
