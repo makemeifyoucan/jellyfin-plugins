@@ -4318,7 +4318,8 @@ await Task.Delay(100);
 Check("start over: lapses when the book doesn't start in time", svc.GetResume(relisten, user).PositionTicks == TimeSpan.FromMinutes(7).Ticks);
 svc.StartOverLifetime = TimeSpan.FromMinutes(2);
 var phone = new SessionInfo(sessions, NullLogger.Instance) { Id = "s2", UserId = user.Id, DeviceId = "dev2", DeviceName = "Phone" };
-var fromPhone = new PlaybackController(svc, users, NullLogger<PlaybackController>.Instance)
+// Requests from a device.
+PlaybackController PlaybackFrom(string device) => new PlaybackController(svc, users, NullLogger<PlaybackController>.Instance)
 {
     ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
     {
@@ -4326,11 +4327,12 @@ var fromPhone = new PlaybackController(svc, users, NullLogger<PlaybackController
         {
             User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[]
             {
-                new System.Security.Claims.Claim("Jellyfin-UserId", user.Id.ToString("N")), new System.Security.Claims.Claim("Jellyfin-DeviceId", "dev2")
+                new System.Security.Claims.Claim("Jellyfin-UserId", user.Id.ToString("N")), new System.Security.Claims.Claim("Jellyfin-DeviceId", device)
             }, "test"))
         }
     }
 };
+var fromPhone = PlaybackFrom("dev2");
 var phonePlan = PlanOf(await fromPhone.PlayAsync(relisten.Id, null, null, fromStart: true, deliver: false));
 Started(againFiles[0]); // the phone never started it; the book started on another device (Jellyfin's own Resume there)
 await Task.Delay(100);
@@ -4736,31 +4738,18 @@ Check("left paused: a place picked there while paused is the place", PlaceNow() 
 
 // Play there after the pause (dogear-bug-paused-device-play-old-place, seen live 24 Dec): its player asks whether the
 // book went on elsewhere meanwhile, to go on from there rather than from its own old place.
-bool? Elsewhere(PlaybackController from, Guid book, double pausedMinutes) =>
-    ((from.Elsewhere(book, (long)TimeSpan.FromMinutes(pausedMinutes).TotalMilliseconds).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as ElsewhereDto)?.Moved;
+bool? Elsewhere(PlaybackController from, Guid book, long pausedMs) =>
+    ((from.Elsewhere(book, pausedMs).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as ElsewhereDto)?.Moved;
 
-var fromPixel = new PlaybackController(svc, users, NullLogger<PlaybackController>.Instance)
-{
-    ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
-    {
-        HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
-        {
-            User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[]
-            {
-                new System.Security.Claims.Claim("Jellyfin-UserId", user.Id.ToString("N")), new System.Security.Claims.Claim("Jellyfin-DeviceId", "dev1")
-            }, "test"))
-        }
-    }
-};
+var fromPixel = PlaybackFrom("dev1");
 
 // Paused at 6 min now, changed by `meanwhile`: what its Play is told, by a pause since just before the change.
 async Task<bool?> PlayAfter(Action meanwhile, PlaybackController? from = null)
 {
     await Paused(1, 6);
-    await Task.Delay(50); // its own last report is before the pause asked about
     var since = System.Diagnostics.Stopwatch.StartNew();
     meanwhile();
-    return Elsewhere(from ?? fromPixel, relisten.Id, since.Elapsed.TotalMinutes + (20 / 60000.0));
+    return Elsewhere(from ?? fromPixel, relisten.Id, since.ElapsedMilliseconds + 20);
 }
 
 Check("left paused, then Play: another device listened on: moved", await PlayAfter(() => OnPhone(1, 6, 9)) == true);
@@ -4779,10 +4768,9 @@ Check("left paused, then Play: ...and another device's play still is", await Pla
 sessionList.Insert(0, session);
 svc.ResetProgress(relisten, user);
 OnPhone(1, 6, 9);
-await Task.Delay(50);
 Check("left paused, then Play: another device played before the pause only: not moved (this one played on unheard, with no network)", Elsewhere(fromPixel, relisten.Id, 0) == false);
 Check("left paused, then Play: a pause of any length is taken, by a clock set wrong", Elsewhere(fromPixel, relisten.Id, -5) == false
-    && ((fromPixel.Elsewhere(relisten.Id, long.MaxValue).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as ElsewhereDto)?.Moved == true);
+    && Elsewhere(fromPixel, relisten.Id, long.MaxValue) == true);
 Check("left paused, then Play: a book that isn't there is refused as Play refuses it", playback.Elsewhere(Guid.NewGuid(), 1000).Result?.GetType() == (await playback.PlayAsync(Guid.NewGuid(), null, null)).Result?.GetType());
 
 // The app suspended while paused, and closed only after another device went on: its Stop says nothing new.

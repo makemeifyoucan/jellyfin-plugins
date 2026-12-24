@@ -295,6 +295,11 @@
         return book && book.ImageItemId ? itemImageUrl(book.ImageItemId, book.ImageTag, height || 300, height || 300) : null;
     }
 
+    // The Authorization header of a request that doesn't go through ApiClient.
+    function authHeader() {
+        return 'MediaBrowser Token="' + client().accessToken() + '"';
+    }
+
     function itemImageUrl(id, tag, height, width) {
         var q = { fillHeight: height, fillWidth: width, quality: 90 };
         if (tag) {
@@ -352,7 +357,7 @@
         // (jellyfin-apiclient 1.11.0, src/apiClient.js:103-110). An error status fails, as there.
         upload: function (path, file) {
             return request(function () {
-                return fetch(api.url(path), { method: 'POST', body: file, headers: { Authorization: 'MediaBrowser Token="' + client().accessToken() + '"' } })
+                return fetch(api.url(path), { method: 'POST', body: file, headers: { Authorization: authHeader() } })
                     .then(function (r) { if (!r.ok) throw r; });
             });
         }
@@ -548,10 +553,10 @@
         return !!state.playing && detailIs(id);
     }
 
-    // What the player asks of DogEar: how far to step back on resuming after a pause, whether a Play after one waits (and
-    // a Pause asked meanwhile), a speed picked in Jellyfin's own controls, a file played to its end, how a start went, a seek landed, a Stop asked for, and its diagnostics. Once
-    // jellyfin-web has made it (ready), its playback events are hooked, and the settings asked for (a hidden page, which
-    // boot leaves alone).
+    // What the player asks of DogEar: how far to step back on resuming after a pause, whether a Play after one waits
+    // (and a Pause asked meanwhile), a speed picked in Jellyfin's own controls, a file played to its end, how a start
+    // went, a seek landed, a Stop asked for, and its diagnostics. Once jellyfin-web has made it (ready), its playback
+    // events are hooked, and the settings asked for (a hidden page, which boot leaves alone).
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
             // none in unheard end credits: it isn't a move back into the book (backFromEnd)
@@ -2746,15 +2751,15 @@
     var LONG_PAUSE_MS = 30 * 1000, ELSEWHERE_WAIT_MS = 1500;
     var askingElsewhere = null; // the question a Play waits for: {file, pausedAt, sent, starts}; null once a Pause took it back
 
-    // The player's Play after a pause of awayMs, from any control: whether it waits here. A second one waits with the
+    // The player's Play, paused since `at`, from any control: whether it waits here. A second one waits with the
     // first. Not in a SyncPlay group, whose devices start together, nor while a start of DogEar's is on its way.
-    function playAsked(awayMs) {
-        var pm = localPlayer(), file = playingId();
+    function playAsked(at) {
+        var awayMs = Date.now() - at, pm = localPlayer(), file = playingId();
         if (awayMs < LONG_PAUSE_MS || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
             || planPending() || remoteDogEar()) {
             return false;
         }
-        var asked = askingElsewhere, at = hub.pausedAt();
+        var asked = askingElsewhere;
         if (!asked || asked.pausedAt !== at) {
             asked = { file: file, pausedAt: at };
             hub.wake('play pressed'); // while the tap still counts, as playBook does
@@ -2766,11 +2771,11 @@
     }
 
     // Whether the book went on elsewhere in the last awayMs: done(true) or done(false), once, no answer in time included.
-    // Not through ApiClient, whose requests can't be given up on.
+    // With the request's own timeout, not a timer of the page's, which a browser runs late on a locked phone.
     function askElsewhere(bookId, awayMs, done) {
         var xhr = new XMLHttpRequest();
         xhr.open('GET', api.url('Books/' + bookId + '/Elsewhere', { pausedMs: awayMs }));
-        xhr.setRequestHeader('Authorization', 'MediaBrowser Token="' + client().accessToken() + '"');
+        xhr.setRequestHeader('Authorization', authHeader());
         xhr.timeout = ELSEWHERE_WAIT_MS;
         xhr.onloadend = function () {
             var moved = false;
@@ -2794,7 +2799,7 @@
             return;
         }
         if (!moved || !at) {
-            hub.resume();
+            hub.playOn();
             return;
         }
         diag('went on elsewhere');

@@ -110,7 +110,7 @@ public sealed partial class BookService
     /// </summary>
     public bool MovedElsewhere(Book book, User user, string? deviceId, TimeSpan paused) =>
         _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), DateTime.UtcNow - paused, deviceId, byHand: true)
-        && GetResume(book, user) is { IsStarted: true, IsFinished: false };
+        && GetResume(book, user).IsInProgress;
 
     /// <summary>
     /// Finds the session that made the current API request.

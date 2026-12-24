@@ -2012,7 +2012,7 @@ run(async () => {
         await turns();
         const el = t.el(), asked = [];
         let take = true, pauses = 0;
-        t.hub.playAsked = ms => { asked.push(ms); return take; };
+        t.hub.playAsked = at => { asked.push(at); return take; };
         t.hub.pauseAsked = () => { pauses++; };
         t.pm.pause();
         await turns();
@@ -2020,9 +2020,9 @@ run(async () => {
         t.clock(60000);
         t.pm.unpause();
         await turns();
-        check('a Play DogEar takes: stays paused, with how long the pause was', el.paused === true && t.player.paused() === true
-            && JSON.stringify(asked) === '[60000]' && since > 0 && t.hub.pausedAt() === since && pauses === 1, { asked, pauses });
-        t.hub.resume();
+        check('a Play DogEar takes: stays paused, told since when', el.paused === true && t.player.paused() === true
+            && asked.length === 1 && asked[0] === since && since > 0 && t.hub.pausedAt() === since && pauses === 1, { asked, pauses });
+        t.hub.playOn();
         await turns();
         check('a Play DogEar takes: given back, it plays, with smart rewind', el.paused === false && el.currentTime === 590 && t.hub.pausedAt() === 0, el.currentTime);
         t.pm.pause();

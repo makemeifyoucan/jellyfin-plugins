@@ -929,23 +929,23 @@
                 cut.play = setTimeout(function () {
                     cut.play = 0;
                     if (brokenOff === cut && hub.brokeOff()) {
-                        self.unpause();
+                        playOn();
                     }
                 }, wait);
             }
             return true;
         }
 
-        // Play. After a pause DogEar may take it (hub.playAsked, how long the pause was), to ask first whether the book
-        // went on on another device meanwhile: it then calls resume, or starts the book there.
+        // Play. After a pause DogEar may take it (hub.playAsked, since when it is paused), to ask first whether the book
+        // went on on another device meanwhile: it then calls playOn, or starts the book there.
         self.unpause = function () {
             betweenFiles(false);
-            if (!opts || !pausedAt || !tellDogEar('playAsked', Date.now() - pausedAt)) {
-                resume();
+            if (!opts || !pausedAt || !tellDogEar('playAsked', pausedAt)) {
+                playOn();
             }
         };
 
-        function resume() {
+        function playOn() {
             pauseNext = startPaused = false;
             if (!el || !opts) {
                 return;
@@ -2209,9 +2209,9 @@
         };
 
         // Whether the stream playing ran out or failed, not paused by the listener: the element says paused all the same.
-        hub.pausedAt = function () { return opts ? pausedAt : 0; }; // since when it is paused, 0 once the place was picked since
-        hub.resume = resume;
         hub.brokeOff = function () { return !!opts && !startPaused && !!(el.ended || el.error); };
+        hub.pausedAt = function () { return opts ? pausedAt : 0; }; // since when it is paused; 0 with a place picked since
+        hub.playOn = playOn;
         hub.seek = seekFile;
 
         hub.rate = function () {

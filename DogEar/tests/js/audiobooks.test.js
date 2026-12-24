@@ -31,6 +31,8 @@ const waitFor = async (cond, ms = 3000) => {
         await wait(50);
     }
 };
+// The id of the item in DogEar's player.
+const playingItem = t => t.hub.item() && t.hub.item().Id;
 // A few turns of the event loop: the element's queued events, jellyfin-web's promise chains.
 const turns = async (n = 10) => { for (let i = 0; i < n; i++) { await wait(0); } };
 // A page the browser hides (a locked phone, a tab in the background) or shows again: document.hidden and visibilityState
@@ -3636,7 +3638,6 @@ run(async () => {
 
     // ---------------- Play after a long pause: goes on where another device got to (dogear-bug-paused-device-play-old-place)
     {
-        const playingItem = t => (t.hub.item() || {}).Id || null;
         // Paused in the multi-file book's second file at 100 s; `away` ms later the page's requests are answered by
         // answer(xhr), 200 ms on (never, when it gives nothing: the request's own timeout). plan: the server's place.
         const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS } } = {}) => {
@@ -8024,7 +8025,6 @@ run(async () => {
     const atChapter = d => (plan, q) => (d.Chapters[q.chapterIndex]
         ? Object.assign(plan, { StartIndex: d.Chapters[q.chapterIndex].FileIndex, StartPositionTicks: d.Chapters[q.chapterIndex].StartTicks }) : plan);
     const queueIds = t => t.pm.playlist.map(i => i.Id).join();
-    const playingItem = t => t.hub.item() && t.hub.item().Id;
     const queueNow = t => Object.assign({ queue: queueIds(t), index: t.pm.index }, atEnd(t));
     {
         // A song added by Add to queue, then Next into the book's next file (end credits in a file of their own, played).
