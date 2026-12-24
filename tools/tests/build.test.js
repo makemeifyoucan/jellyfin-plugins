@@ -9,6 +9,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { onlyScratchGit } = require('../scratch-git');
+const { check, run } = require('../checks').checks();
 
 const ROOT = path.join(__dirname, '..', '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'build-test-'));
@@ -18,10 +19,6 @@ onlyScratchGit(scratch);
 delete process.env.FAKE_JELLYFIN;
 process.env.HOME = scratch;
 
-let pass = 0, fail = 0;
-function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : JSON.stringify(detail)); }
-}
 const write = (file, text, mode) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text, { mode: mode || 0o644 });
@@ -77,10 +74,11 @@ echo "dotnet $1 \${2:-}" >> "${path.join(scratch, 'calls.log')}"
 `, 0o755);
 const logs = path.join(scratch, 'tmp');
 fs.mkdirSync(logs);
+const buildEnv = (env) => ({ ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: logs, ...env });
 function build(dir, env, args = ['--plugin', 'Fake']) {
     fs.rmSync(path.join(scratch, 'calls.log'), { force: true });
     const r = spawnSync('bash', ['build.sh', ...args], { cwd: dir, encoding: 'utf8',
-        env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: logs, ...env } });
+        env: buildEnv(env) });
     const calls = fs.existsSync(path.join(scratch, 'calls.log'))
         ? fs.readFileSync(path.join(scratch, 'calls.log'), 'utf8').trim().split('\n') : [];
     return { status: r.status, out: r.stdout, err: r.stderr, calls, logs: fs.readdirSync(logs) };
@@ -331,24 +329,20 @@ for (const jobs of ['0', 'two', '']) {
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const until = async (is) => { for (let i = 0; i < 100 && !is(); i++) await new Promise((done) => setTimeout(done, 50)); return is(); };
-(async () => {
+run(async () => {
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
         const had = fs.readdirSync(logs).length;
-        const pids = ['a', 'b'].map((n) => path.join(scratch, `${signal}-${n}`));
-        const hang = repo(Object.fromEntries(pids.map((file, i) =>
-            [`Fake/tests/js/${i}.test.js`, timed('hangs', `fs.writeFileSync(${JSON.stringify(file)}, String(process.pid)); sleep(20000);`)])));
-        const run = spawn('bash', ['build.sh', '--plugin', 'Fake', '--jobs', '2'],
-            { cwd: hang, stdio: 'ignore', env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: logs } });
-        const ended = new Promise((done) => run.on('exit', (code, by) => done(code !== 0 || by !== null)));
-        const started = await until(() => pids.every((f) => fs.existsSync(f) && fs.readFileSync(f, 'utf8')));
-        run.kill(signal);
-        const stopped = await Promise.race([ended, new Promise((done) => setTimeout(done, 5000, false))]);
-        const running = pids.filter((f) => fs.existsSync(f)).map((f) => Number(fs.readFileSync(f, 'utf8')));
-        check(`${signal}: the build ends, its suites with it, no log left`, started && stopped &&
-            await until(() => !running.some(alive)) && fs.readdirSync(logs).length === had, { started, stopped, alive: running.map(alive), logs: fs.readdirSync(logs) });
-        for (const pid of running.filter(alive)) process.kill(pid);
+        const files = ['a', 'b'].map((n) => path.join(scratch, `${signal}-${n}`));
+        const suites = files.map((file, i) => [`Fake/tests/js/${i}.test.js`,
+            timed('hangs', `fs.writeFileSync(${JSON.stringify(file)}, String(process.pid)); sleep(20000);`)]);
+        const pids = () => files.filter((f) => fs.existsSync(f)).map((f) => Number(fs.readFileSync(f, 'utf8'))).filter(Boolean);
+        const stopped = spawn('bash', ['build.sh', '--plugin', 'Fake', '--jobs', '2'],
+            { cwd: repo(Object.fromEntries(suites)), stdio: 'ignore', env: buildEnv() });
+        const started = await until(() => pids().length === 2);
+        stopped.kill(signal);
+        const ended = await until(() => stopped.exitCode || stopped.signalCode);
+        check(`${signal}: the build ends, its suites with it, no log left`, started && ended &&
+            await until(() => !pids().some(alive)) && fs.readdirSync(logs).length === had, { started, ended, alive: pids().map(alive) });
+        for (const pid of pids().filter(alive)) process.kill(pid);
     }
-
-    console.log(`build: ${pass} passed, ${fail} failed`);
-    process.exit(fail ? 1 : 0);
-})();
+});

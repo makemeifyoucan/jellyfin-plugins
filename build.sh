@@ -62,31 +62,31 @@ fi
 # failed" (some print a "name: " first, or more after it: ", 1 skipped"): it shows that line and its log is deleted. Exit
 # 0 alone isn't enough: a JS suite whose async chain never settles lets Node exit 0 before its summary line. A failing
 # one shows its first 40 FAIL lines and that last line (or says there is none: it stopped early), or the log's last 40
-# lines when it printed no FAIL line (a compile error, a crash, an early stop), and keeps its log, by which finish_suites
-# knows it failed. Its stderr is shown with its result.
+# lines when it printed no FAIL line (a compile error, a crash, an early stop), and keeps its log. Its stderr is shown
+# with its result.
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/build-tests.XXXXXX")
 SUITES=() PIDS=() FAILED=()
 trap 'end_suites; [ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
 start_suite() {  # start_suite NAME DIR COMMAND...: COMMAND runs in DIR, once fewer than JOBS suites run
     while [ "$(jobs -pr | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
-    local shown="$LOGS/${1//\//_}"
+    local name=$1 dir=$2 log="$LOGS/${1//\//_}.log"
+    shift 2
     # In a process group of its own (set -m), which end_suites can end whole.
     set -m
-    run_suite "$@" >"$shown.out" 2>"$shown.err" &
+    (cd "$dir" && exec "$@") >"$log" 2>"$log.err" &
     set +m
     PIDS+=($!)
-    SUITES+=("$1")
+    SUITES+=("$name")
 }
 end_suites() {  # a build that is stopped (Ctrl+C, say) leaves no suite running
     local pid
     for pid in "${PIDS[@]}"; do kill -- "-$pid" 2>/dev/null || true; done
 }
-run_suite() {  # start_suite's, in the background
-    local name=$1 dir=$2 log status=0 fails last
-    shift 2
-    log="$LOGS/${name//\//_}.log"
+show_suite() {  # show_suite NAME STATUS: the result of a suite that has ended
+    local name=$1 status=$2 log="$LOGS/${1//\//_}.log" fails last
     echo "== $name"
-    (cd "$dir" && "$@") >"$log" || status=$?
+    cat "$log.err" >&2
+    rm "$log.err"
     # -a: a NUL byte in its output would make grep take the log for binary and print none of it.
     last=$(grep -av '^[[:space:]]*$' "$log" | tail -n 1 || true)
     if [ "$status" = 0 ]; then
@@ -110,16 +110,14 @@ run_suite() {  # start_suite's, in the background
         tail -n 40 "$log"
     fi
     echo "   exit $status; its stdout: $log"
+    FAILED+=("$name")
 }
 finish_suites() {
-    local i shown
+    local i status
     for i in "${!SUITES[@]}"; do
-        wait "${PIDS[i]}" || true
-        shown="$LOGS/${SUITES[i]//\//_}"
-        cat "$shown.err" >&2
-        cat "$shown.out"
-        rm "$shown.err" "$shown.out"
-        [ ! -e "$shown.log" ] || FAILED+=("${SUITES[i]}")
+        status=0
+        wait "${PIDS[i]}" || status=$?
+        show_suite "${SUITES[i]}" "$status"
     done
     SUITES=() PIDS=()
     [ ${#FAILED[@]} -eq 0 ] && return

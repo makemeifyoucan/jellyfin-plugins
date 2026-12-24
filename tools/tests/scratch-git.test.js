@@ -6,17 +6,17 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { onlyScratchGit } = require('../scratch-git');
 const { check, run } = require('../checks').checks();
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'scratch-git-test-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
+onlyScratchGit(scratch); // this test's own git, until it names a made-up "real" repository below
 const folder = (name) => { const dir = path.join(scratch, name); fs.mkdirSync(dir, { recursive: true }); return dir; };
 
 run(async () => {
     // ---- a hook's environment, naming a made-up "real" repository ----
 
-    const { onlyScratchGit } = require('../scratch-git');
-    onlyScratchGit(scratch); // this test's own git, before it names that repository
     const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
     const real = folder('real');
     fs.writeFileSync(path.join(real, 'file'), 'real\n');
@@ -50,7 +50,7 @@ run(async () => {
     // ---- the tests that need it ----
 
     const RUNS_GIT = /'(?:git|build\.sh)'|build-lock\.sh|live-server\.sh|dev-check\.sh|npm-install\.sh|check-moves\.sh/;
-    const files = fs.readdirSync(__dirname).filter((f) => f.endsWith('.test.js') && f !== path.basename(__filename));
+    const files = fs.readdirSync(__dirname).filter((f) => f.endsWith('.test.js'));
     const code = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8').replace(/^\s*\/\/.*$/gm, '');
     const need = files.filter((f) => RUNS_GIT.test(code(f)));
     const without = need.filter((f) => !/^onlyScratchGit\(scratch\);/m.test(code(f)));
