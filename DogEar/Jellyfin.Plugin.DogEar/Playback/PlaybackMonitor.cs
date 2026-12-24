@@ -70,6 +70,12 @@ public sealed partial class PlaybackMonitor : IHostedService
     // dogear-idle-stop-after-late-report-moves-place): LateReport and NoteStop keep both from being the place.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
+    // The place each device's play last gave, by user and session, and when: its start's, or its last recorded report's
+    // (Recorded). A Stop at that same place, such as the one Jellyfin's idle check raises 5-10 min after an app died
+    // (SessionManager.cs v12.4 lines 639-662), says nothing new, so it isn't the place when the book's was changed since
+    // (MovedOnSince; dogear-idle-stop-dead-app-old-place). Its own Stops leave it: a paused app's comes after an idle one.
+    private readonly ExpiringCache<(Guid User, string Session), LastPlace> _lastPlaces = new(TimeSpan.FromHours(12), 1000);
+
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Report> _reports = new(ListeningCounter.MaxGap * 2, 2000);
@@ -189,6 +195,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
                 FinishPrevious(book, u, e.Session.Id, item.Id);
+                _lastPlaces.Set((u.Id, e.Session.Id), new LastPlace(item.Id, e.PlaybackPositionTicks, DateTime.UtcNow, false));
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
@@ -288,6 +295,10 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         SetProgress(user, itemId, ref book, pos, finished);
+        if (e.Session is { } reported)
+        {
+            _lastPlaces.Set((user.Id, reported.Id), new LastPlace(itemId, pos, DateTime.UtcNow, true));
+        }
     }
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop
