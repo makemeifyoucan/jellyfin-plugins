@@ -6671,6 +6671,7 @@
     var NEXT_HOLD = 30000;
     var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
     var themes = false; // whether jellyfin-web has played theme songs or videos on this page load
+    var themeItems = {}; // by Id, the items of its theme plays
 
     // ------------------------------------------------------------------ next-stop: the gap, the move and the players
 
@@ -6785,8 +6786,8 @@
     // one in that item's gap. Nothing played, so nothing is handed to Jellyfin (no player to let go, no queue set yet).
     //
     // Left to Jellyfin, the Stop lost as without the fix:
-    // - A video whose player's play is under way. As it begins to play, its player asks for the video page
-    //   (htmlVideoPlayer's onPlaying: showVideoOsd, before its play answers), which, shown with no player, goes Home or
+    // - A video whose player's play is under way: first, after an item in another player, or after a theme video
+    //   (nextPlay). As it begins to play, its player asks for the video page (htmlVideoPlayer's onPlaying: showVideoOsd, before its play answers), which, shown with no player, goes Home or
     //   stays empty (playback/video/index.js v12.4 lines 581-586 and 1668-1714): withholding the play would leave the
     //   user there. A second Stop, once the video plays, stops it. A Stop before the video reaches its player is
     //   carried out.
@@ -6796,7 +6797,7 @@
     //   the user's, and when it is owed can't be followed from outside. Such an item is no move.
     // - One in a SyncPlay group (playbackManager.syncPlayEnabled): the group waits for each member's start (syncPlay
     //   QueueCore.js v12.4 lines 169-197), which a withheld play never gives. No move either.
-    // - A first Live TV channel (liveStream).
+    // - A Live TV channel, first or not (liveStream).
     // - Two items picked while neither has started. A player's play can't be matched to its pick (an album becomes
     //   its songs, a film its intros), so the first move is the latest pick's, and a Stop holds one play, the next to
     //   reach a player: the other goes on as Jellyfin has it.
@@ -6825,6 +6826,8 @@
         if (!gap || gap.item !== next) {
             gap = newGap(next, info.player);
             gap.other = other;
+            var was = info.state && info.state.NowPlayingItem;
+            gap.afterTheme = !!was && themeItems[was.Id] === true; // what stopped is jellyfin-web's theme media
         }
         wrapNextPlays(pm);
         if (m && m.stopped) {
@@ -6871,7 +6874,8 @@
             endMove(move, true); // a pick after a Stop is the user's: that Stop no longer waits
         }
         var player = currentPlayer(pm);
-        first = !!first && !player && !themes && !pm.syncPlayEnabled; // not once a theme has played (a Stop naming none may be jellyfin-web's own), nor in a SyncPlay group (above)
+        // Not once a theme has played (a Stop naming none may be jellyfin-web's own), nor in a SyncPlay group (above).
+        first = !!first && !player && !themes && !pm.syncPlayEnabled;
         if (first || (queuedPlayer(player) && holdsSource(player))) {
             move = newGap(null, player);
             move.first = first;
@@ -7016,10 +7020,11 @@
         }
     }
 
-    // A held item's play, coming after the Stop (g's): not started (its answer never comes), unless the fix only watches.
+    // A held item's play, coming after the Stop (g's): not started (its answer never comes), unless the fix only watches
+    // or the play has a live stream open on the server.
     function heldPlay(g, play, player, streamInfo, bugDetail, done) {
-        if (!notedBug(g, bugDetail)) {
-            return play();
+        if (liveStream(streamInfo) || !notedBug(g, bugDetail)) {
+            return play(); // a live stream's: left to Jellyfin (see liveStream), nothing judged
         }
         try {
             letGo(g, player, streamInfo);
@@ -7063,8 +7068,10 @@
 
     // Whether a stream is one the server opened for this play before the player's play (a Live TV channel:
     // playbackmanager.js v12.4 lines 3023-3027). The server closes it only at a stop report, its transcode's end or the
-    // session's (SessionManager.cs v12.4 lines 317 and 1153): a first play refused or withheld reports nothing, and
-    // would leave it open, its tuner held. So a first item with one is left to play, as Jellyfin has it.
+    // session's (SessionManager.cs v12.4 lines 317 and 1153): a play refused or withheld reports nothing, and leaves it
+    // open, its tuner held (seen live on 12.4: a channel picked while a song played, Stop before it started; the
+    // tuner's connection stayed open until the server stopped). So an item with one is left to play, as Jellyfin has
+    // it, the Stop before it lost: first or not, refused (heldPlay) or under way (nextPlay).
     function liveStream(streamInfo) {
         return !!(streamInfo && streamInfo.liveStreamId); // createStreamInfo: its media source's LiveStreamId (line 2858)
     }
@@ -7092,6 +7099,15 @@
         }
         var g = gap;
         if (!g || item !== g.item) {
+            return play();
+        }
+        var paged = streamInfo.mediaType === 'Video' && streamInfo.fullscreen !== false; // asks for the video page
+        if ((paged && (player !== g.from || g.afterTheme)) || liveStream(streamInfo)) {
+            // Under way from here, and left to Jellyfin, a Stop lost as without the fix (above; liveStream). A video
+            // after one in the same player (an episode after another) has its page up already: withheld, below. Not
+            // after a theme video, which plays in that player without the page (themeMediaPlayer.js v12.4 41-45),
+            // and so is itself withheld like a song (fullscreen false, on its stream: playbackmanager.js v12.4 2762).
+            gap = null;
             return play();
         }
         var result = play();
@@ -7144,8 +7160,16 @@
             } else if (held) {
                 held.picked = true;
             }
-            themes = themes || themePlay(options);
+            var theme = themePlay(options);
+            themes = themes || theme; // before the move: a theme's own play is no first item to hold
             beginMove(pm, true);
+            if (theme) {
+                options.items.forEach(function (i) {
+                    if (i && i.Id) {
+                        themeItems[i.Id] = true;
+                    }
+                });
+            }
             return move && move.first ? move : null;
         };
         chainMethod(pm, 'play', function (play) {
