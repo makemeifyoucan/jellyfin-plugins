@@ -7042,6 +7042,25 @@ run(async () => {
             { item: t.hub.item() && t.hub.item().Id, paused: t.player.paused() });
         done(t, 'given up on, its profile asked late');
     }
+    {
+        // Next to a slow file, Next again (jellyfin-web drops it with no event: it throws at line 3617), then the file's
+        // start fails: nothing is on its way.
+        const B = book('b2', 20), fails = [];
+        const t = await setup({ items: { a1: book('a1', 30), b2: B, c3: book('c3', 30) }, profile: item => (item === B ? new Promise((yes, no) => fails.push(no)) : browserProfile()) });
+        await t.pm.play({ items: [book('a1', 30), B, book('c3', 30)] });
+        await turns();
+        t.pm.nextTrack();
+        await turns();
+        t.clock(2000);
+        Promise.resolve(t.pm.nextTrack()).catch(() => {});
+        await turns();
+        t.clock(17000);
+        fails[0](new Error('500'));
+        await turns();
+        t.pm.pause();
+        check('Next to a slow file, Next again, its start fails, then a Pause: nothing is paused', t.hub.item() === null && t.player.paused() === false, { paused: t.player.paused() });
+        done(t, 'Next twice, the file fails');
+    }
     for (const from of ['a song', 'a book']) {
         // A book stopped while its file loads, Play pressed again (the same object) 3 s later: it plays.
         const B = book('b2', 20);

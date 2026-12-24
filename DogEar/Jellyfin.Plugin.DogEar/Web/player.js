@@ -1698,10 +1698,10 @@
         // What a report of playbackManager's does first (see watchPlaybackManager).
         var firstOn = {
             playbackcancelled: function (pm) {
-                if (!move || move.asked) {
+                if (!move || move.asked || !move.settle) {
                     startsOver();
                 }
-                (move || {}).asked = true; // not yet: its own cancel, dropped before that (3617) or another player's
+                (move || {}).asked = true; // a play that asked for no file here: another player's, its own cancel
                 cancelledAfterLetGo(pm);
             },
             playbackstart: function (pm, player) {
