@@ -10953,7 +10953,7 @@ run(async () => {
     }
     {
         // ... but a chapter picked while Play's own start is on its way plays, though Play's comes first (round 4)
-        const t = await setup('#/home', { __own: true, __play: (plan, q) => Object.assign(plan, q.chapterIndex ? { StartPositionTicks: single.Chapters[Number(q.chapterIndex)].StartTicks } : {}) });
+        const t = await setup('#/home', { __own: true, __play: atChapter(single) });
         t.pm.hold('playbackInfo');
         await wait(900);
         t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();

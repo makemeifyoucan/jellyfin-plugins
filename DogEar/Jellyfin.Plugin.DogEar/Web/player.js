@@ -1706,10 +1706,10 @@
         }
 
         hub.giveUp = function (start) {
-            Object.keys(marked).map(function (mark) { return marked[mark]; }).forEach(function (m) { m.givenUp = m.givenUp || m.start <= start; });
+            Object.keys(marked).forEach(function (mark) { if (marked[mark].start <= start) { marked[mark].givenUp = true; } });
         };
 
-        var firstOn = { playbackcancelled: cancelledAfterLetGo, playbackstart: giveWay };
+        var firstOn = { playbackcancelled: cancelledAfterLetGo, playbackstart: giveWay }; // what a report of playbackManager's does first
 
         // ---- a stop between two items
 

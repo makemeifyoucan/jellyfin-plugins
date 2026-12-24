@@ -2214,15 +2214,15 @@
         });
     }
 
-    var startsSent = 0; // see planned.number
+    var playsSent = 0; // see planned.number
 
     // Jellyfin's own bugs that reach a book here (a leftover player after a video, a sleeping sound path, Now Playing's
     // stop on phones, a Stop between two files or while one loads) are worked around in player.js (see "Jellyfin's
     // bugs" there), which wraps some of playbackManager's functions too (its opening comment names them).
     // planned: the start's (state.planned). What it keeps of Jellyfin's queue (queuedWithBook) goes back once it plays:
     // planned.queueBack, set at once, a promise of whether it did (falsy with nothing kept), which the book's end at
-    // skipped end credits waits for meanwhile (creditsEnd). planned.number: the start's, in the order asked, which its
-    // plays carry to the player (see "a start given up on" in player.js).
+    // skipped end credits waits for meanwhile (creditsEnd). planned.number: the start's, that of its first play, which its
+    // plays carry to the player before their own (see "a start given up on" in player.js).
     function startLocally(pm, plan, planned) {
         var files = (plan.ItemIds || []).map(normId);
         var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
@@ -2230,9 +2230,8 @@
         var repeat = repeatOf(pm), setBefore = repeatSet;
         try {
             countPicks(planned);
-            planned.number = planned.number || ++startsSent;
-            planned.plays = (planned.plays || 0) + 1;
-            var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0, aspectRatio: 'dogear-' + planned.number + '-' + planned.plays });
+            planned.number = planned.number || playsSent + 1;
+            var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0, aspectRatio: 'dogear-' + planned.number + '-' + (++playsSent) });
             var played = Promise.resolve(r).then(function () { return true; }, function (e) {
                 playFailed(e);
                 return false;
