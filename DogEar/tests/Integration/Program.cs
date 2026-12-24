@@ -4410,11 +4410,13 @@ svc.MarkUnplayed(relisten, user);
 IdleStop(1, 6);
 Check("dead app: died before its first report, then Mark unplayed: the book stays unplayed", PlaceNow() == "none", PlaceNow());
 
-// A file DogEar has no record of, never cleared: a played mark from before DogEar was installed stays, but not the one
-// Jellyfin sets for an idle Stop with no position.
-foreach (var minutes in new double?[] { 6, null })
+// A file DogEar has no record of, never cleared: a played mark it had as its play started, from before DogEar was
+// installed, stays, but not the one Jellyfin sets for an idle Stop with no position.
+foreach (var (minutes, had) in new (double?, bool)[] { (6, true), (null, false), (null, true) })
 {
     svc.ResetProgress(relisten, user);
+    JellyfinSaves(againFiles[1], 0);
+    userData[(user.Id, againFiles[1].Id)].Played = had;
     Started(againFiles[1], minutes: minutes);
     await Task.Delay(100);
     OnPhone(2, 0, 9);
@@ -4423,8 +4425,8 @@ foreach (var minutes in new double?[] { 6, null })
     var jellyfins = userData[(user.Id, againFiles[1].Id)];
     jellyfins.Played = true;
     Raise("PlaybackStopped", Stop(againFiles[1], minutes, completed: minutes is null), arrived: false);
-    Check($"dead app: a file only Jellyfin knows {(minutes is null ? "gets no played mark from a Stop with no position" : "keeps its played mark there")}, and isn't the place",
-        PlaceNow() == "2 9" && jellyfins.Played == minutes is not null, $"{PlaceNow()} {jellyfins.Played}");
+    Check($"dead app: a file only Jellyfin knows {(had ? "keeps its played mark" : "gets no played mark")} at a Stop {(minutes is null ? "with no position" : "there")}, and isn't the place",
+        PlaceNow() == "2 9" && jellyfins.Played == had, $"{PlaceNow()} {jellyfins.Played}");
 }
 
 // Records lost as a data file that couldn't be read for a while is read again (Storage/BatchedSave) weren't cleared by anyone.
@@ -4721,6 +4723,7 @@ Check("after a finish: Jellyfin's own played mark, which its save of a report or
 // The finish undone with Jellyfin's own button, which removes DogEar's record: Jellyfin's place is the only one left.
 store.Remove(user.Id, new[] { ecFile.Id });
 JellyfinSaves(ecFile, 42);
+Raise("PlaybackProgress", Prog(ecFile, 41));
 Raise("PlaybackStopped", Stop(ecFile, 42));
 Check("...but with the finish undone in Jellyfin, its place is left as it is", store.Get(user.Id, ecFile.Id)?.P == TimeSpan.FromMinutes(42).Ticks && userData[(user.Id, ecFile.Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(42).Ticks,
     userData[(user.Id, ecFile.Id)].PlaybackPositionTicks.ToString());

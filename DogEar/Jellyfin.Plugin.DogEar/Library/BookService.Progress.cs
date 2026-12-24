@@ -136,9 +136,9 @@ public sealed partial class BookService
     /// are not a new listen: they mustn't reopen the book. Jellyfin saves them on the session's own copy of the file, read
     /// before the finish, so its played mark is lost (UserDataManager.cs v12.4 lines 369-377, SessionManager.cs lines
     /// 973, 998, 1184, 1201) and is put back (<see cref="PutBackJellyfinCopy"/>). Not once the finish was taken back:
-    /// Jellyfin's own Mark unplayed removes the record (WatchState).
+    /// Jellyfin's own Mark unplayed removes the finished record (WatchState).
     /// </summary>
-    public bool JustFinished(Guid userId, Guid fileId) => _justFinished.TryGet((userId, fileId), out _) && _store.Get(userId, fileId) is not null;
+    public bool JustFinished(Guid userId, Guid fileId) => _justFinished.TryGet((userId, fileId), out _) && _store.Get(userId, fileId) is { F: true };
 
     /// <summary>
     /// Mark unplayed: the book's progress cleared. Right after a Mark played (nothing heard since), that finish is taken
@@ -242,6 +242,20 @@ public sealed partial class BookService
         _userData.SaveUserData(user, live, ud, reason, CancellationToken.None);
     }
 
+    /// <summary>Whether Jellyfin has the file marked played for the user; false when that can't be read.</summary>
+    public bool PlayedInJellyfin(User user, BaseItem file)
+    {
+        try
+        {
+            return LiveUserData(user, file, out _) is { Played: true };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read Jellyfin's played mark of {Path}", file.Path);
+            return false;
+        }
+    }
+
     /// <summary>
     /// A report or Stop that isn't the place: of the play before a "Play from beginning", handled after the start that
     /// cleared the place, of a file just finished (<see cref="JustFinished"/>), of a play already stopped, or at a play's
@@ -251,8 +265,7 @@ public sealed partial class BookService
     /// was cleared is cleared too; any other keeps its position, which may be the only one there is, but no date, so that
     /// it isn't the book's latest place. Jellyfin's played mark stays, from an earlier listen, unless
     /// <paramref name="dropMark"/>: a start over took it off, or this very Stop put it there (one with no position, or in
-    /// a book's last 5 minutes: SessionManager.cs line 1197, UserDataManager.cs lines 503-508), which can't be told from
-    /// an earlier one. Saved as a progress: a toggle to unplayed would make WatchState drop a record set since. The record
+    /// a book's last 5 minutes: SessionManager.cs line 1197, UserDataManager.cs lines 503-508). Saved as a progress: a toggle to unplayed would make WatchState drop a record set since. The record
     /// is read last, after Jellyfin's copy, so a Mark played or unplayed, or a place set, while that copy is read isn't
     /// written over. Known limit: one landing between the record's read and the save (no I/O there) is, until the next save.
     /// </summary>

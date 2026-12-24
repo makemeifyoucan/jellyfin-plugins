@@ -88,7 +88,7 @@ public sealed partial class PlaybackMonitor
             {
                 if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, e.PlaySessionId))
                 {
-                    _books.PutBackJellyfinCopy(user, e.Item, dropMark: e.PlayedToCompletion);
+                    _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedNow(e, user));
                     continue; // Jellyfin's idle Stop after a late report (_plays)
                 }
 
@@ -102,7 +102,7 @@ public sealed partial class PlaybackMonitor
 
             if (MovedOnSince(e, user, ref book))
             {
-                _books.PutBackJellyfinCopy(user, e.Item, dropMark: e.PlayedToCompletion);
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedNow(e, user));
                 continue;
             }
 
@@ -168,6 +168,11 @@ public sealed partial class PlaybackMonitor
         book ??= _books.Index.FindByAnyId(e.Item.Id);
         return book is not null && _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), last.At, session.Id, byHand);
     }
+
+    // Whether Jellyfin's played mark on a file is this very Stop's: it called the Stop a completion, and the file wasn't
+    // marked as its play started.
+    private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion
+        && !(e.Session is { } session && _lastPlaces.TryGetValue((user.Id, session.Id), out var last) && last.Item == e.Item.Id && last.Played);
 
     // Whether a Stop is of the play before a "Play from beginning" in this session, handled after it (_startedOver).
     private bool StopOfPlayBefore(PlaybackStopEventArgs e, User user, ref Book? book)
@@ -274,7 +279,9 @@ public sealed partial class PlaybackMonitor
 
     private readonly record struct Stop(long Ticks, DateTime At, string PlayId);
 
-    private readonly record struct LastPlace(Guid Item, long? Ticks, DateTime At);
+    // Played: Jellyfin had the file marked played as this play started (its start keeps the mark: SessionManager.cs v12.4
+    // lines 844-863).
+    private readonly record struct LastPlace(Guid Item, long? Ticks, DateTime At, bool Played);
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
     private void NotePlayId((Guid User, string Session) key, string? id)

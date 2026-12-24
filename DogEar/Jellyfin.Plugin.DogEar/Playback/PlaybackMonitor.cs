@@ -196,7 +196,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
                 FinishPrevious(book, u, e.Session.Id, item.Id);
-                _lastPlaces[(u.Id, e.Session.Id)] = new LastPlace(item.Id, e.PlaybackPositionTicks, DateTime.UtcNow);
+                _lastPlaces[(u.Id, e.Session.Id)] = new LastPlace(item.Id, e.PlaybackPositionTicks, DateTime.UtcNow, _books.PlayedInJellyfin(u, item));
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
@@ -276,7 +276,8 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
-        if (session is not null && _lastPlaces.TryGetValue((user.Id, session.Id), out var last) && last.Item == itemId)
+        var last = session is null ? default : _lastPlaces.GetValueOrDefault((user.Id, session.Id));
+        if (session is not null && last.Item == itemId)
         {
             _lastPlaces[(user.Id, session.Id)] = last with { Ticks = pos }; // recorded below or not: the app's Stop can come there
         }
@@ -311,7 +312,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         SetProgress(user, e, ref book, pos, finished);
         if (session is not null)
         {
-            _lastPlaces[(user.Id, session.Id)] = new LastPlace(itemId, pos, DateTime.UtcNow);
+            _lastPlaces[(user.Id, session.Id)] = new LastPlace(itemId, pos, DateTime.UtcNow, last.Item == itemId && last.Played);
         }
     }
 
