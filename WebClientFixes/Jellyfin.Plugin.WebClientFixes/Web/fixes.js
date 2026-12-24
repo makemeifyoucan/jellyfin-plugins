@@ -7030,14 +7030,17 @@
     // - while onPlaybackChanging's stop is under way (Jellyfin not listening to the current player's 'stopped': the
     //   theme song's 0.7 s fade-out for a film): passed on, it cuts the fade-out short and the change never goes on
     //   (above; seen live on 12.4 with no plugin, Home opened 0.1 to 0.5 s after Play: the film never played);
-    // - once the item coming loads in a player (the gap's play under way: a song in the theme song's player): passed
-    //   on, it reaches that load (seen live on 12.4 with no plugin, a song picked over a theme song, its file held:
-    //   reported started with nothing playing, or stopped).
+    // - once the current player, the theme's, loads the item picked (its stream, set before its play: playbackmanager.js
+    //   v12.4 line 2768): passed on, the stop reaches that load, whose play answers all the same (seen live on 12.4 with
+    //   no plugin: a song picked over a theme song, its file held, reported started with nothing playing, or stopped; a
+    //   film over a theme video, the same, its saved place lost to the 0:00 it was reported at).
     // The user's own Stop naming no player there (a remote's, the media session's) can't be told from it, and is lost
     // as without the fix; one naming the player (the now-playing bar's) is held as any.
-    // Whether such a stop, in gap or move h, is answered with nothing done; else it is passed on.
+    // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open (none
+    // once a video or a channel loads: nextPlay).
     function themeStopAnswered(h, current) {
-        return h.underWay || (!!current && !listening(current, 'stopped'));
+        var loads = streamItem(current && current.streamInfo);
+        return (!!loads && themeItems[loads] !== true) || (!!h && !!current && !listening(current, 'stopped'));
     }
 
     // stop: playbackManager's stop under next-stop's step (the fixes hooked before it, then Jellyfin's).
@@ -7483,8 +7486,9 @@
                 var run = function () {
                     return stop.apply(self, args);
                 };
-                var current = h && currentPlayer(pm);
-                if (h && themeOwed && !player && (g ? themeItems[g.item] !== true : h.notTheme === true)) {
+                var themesOwn = themeOwed && !player && (!h || (g ? themeItems[g.item] !== true : h.notTheme === true));
+                var current = (h || themesOwn) && currentPlayer(pm);
+                if (themesOwn) {
                     return themeStopAnswered(h, current) ? Promise.resolve() : run(); // not the user's: jellyfin-web's own, of its theme
                 }
                 if (!h || !usersStop(player, current, h)) {

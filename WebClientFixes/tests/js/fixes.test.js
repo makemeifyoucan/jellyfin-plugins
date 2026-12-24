@@ -10065,9 +10065,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.faded = async () => { await until(() => !t.element(), 30000); await followed(); }; // a Stop's fade-out over: the element emptied
         t.plays = () => { const el = t.element(); return !!el && !el.paused; };
         t.leftAlone = () => t.plays() && !appliedCount(t.w, 'next-stop') && !checksOf(t); // left to play, nothing counted or judged
-        // Makes what the audio player is handed next a live stream's, as the server's PlaybackInfo does for a channel.
+        // Makes what the audio player (or player) is handed next a live stream's, as the server's PlaybackInfo does for a channel.
         // Called after the pick: over the fix's wrapper, put there at the pick.
-        t.goLive = () => { const play = t.audio.play; t.audio.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); }; };
+        t.goLive = (player = t.audio) => { const play = player.play; player.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); }; };
         t.detail = () => `started ${t.startedItems()} plays ${t.plays()} current ${!!t.pm.getCurrentPlayer()} counted ${appliedCount(t.w, 'next-stop')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
         return t;
     }
@@ -10378,6 +10378,35 @@ async function jellyfinPlayback(fixes, opts = {}) {
         if (fade.loading().length) { fade.media.metadata(fade.loading().pop(), 180); }
         await until(() => fade.startedItems() === 'theme1,film1', 3000);
         check('next-stop: ...while the theme fades out for a film picked: not passed on to the player, the film plays, nothing counted or judged', fade.fading && reached === 1 && fade.startedItems() === 'theme1,film1' && !appliedCount(fade.w, 'next-stop') && !checksOf(fade), `${reached} ${fade.detail()}`);
+    });
+    test('next-stop', async check => {
+        // The same stop once the item picked loads in the video player, which played the theme video: passed on, it ends
+        // that load, whose play answers all the same (seen live on 12.4 with no plugin: the film never played, was
+        // reported playing at 0:00, and lost its saved place). A film and a channel (its stream opened on the server).
+        // off: without the fix.
+        const [film, live, off] = await Promise.all(['f=&c=next-stop', 'f=&c=next-stop', 'f='].map(f => firstStop(f, { slow: true })));
+        for (const t of [film, live, off]) {
+            await t.pick(filmItem('themevideo'), THEME_PLAY); await t.fetched(); await t.arrive();
+            await until(() => t.startedItems() === 'themevideo', 30000);
+            await t.pick(filmItem('film1'));
+            if (t === live) { t.goLive(t.video); }
+            await t.fetched();
+            await until(() => t.loading().length > 0, 30000);
+            t.el = t.loading().pop();
+            await t.pm.stop();
+            if (t.el) { t.media.metadata(t.el, 180); }
+            await followed();
+        }
+        await Promise.all([film, live].map(t => until(() => t.startedItems() === 'themevideo,film1', 3000)));
+        const alone = await firstStop('f=&c=next-stop', { slow: true }); // nothing picked over it: the stop is the theme's
+        await alone.pick(filmItem('themevideo'), THEME_PLAY); await alone.fetched(); await alone.arrive();
+        await until(() => alone.startedItems() === 'themevideo', 30000);
+        const played = alone.plays();
+        await alone.pm.stop(); await followed();
+        check('next-stop: a stop naming no player with nothing picked over the theme video: the theme stopped, nothing counted or judged', played && !alone.plays() && !alone.pm.getCurrentPlayer() && !appliedCount(alone.w, 'next-stop') && !checksOf(alone), alone.detail());
+        check('next-stop: a stop naming no player while a film loads over a theme video (jellyfin-web\'s own, on leaving the theme\'s page): the film plays, nothing counted or judged', !!film.el && film.startedItems() === 'themevideo,film1' && film.el.isConnected && film.leftAlone(), film.detail());
+        check('next-stop: ...a channel: the same', !!live.el && live.startedItems() === 'themevideo,film1' && live.el.isConnected && live.leftAlone(), live.detail());
+        check('next-stop: ...off: the film reported started, its element out of the page (Jellyfin\'s bug)', !!off.el && off.startedItems() === 'themevideo,film1' && !off.el.isConnected && !off.plays(), off.detail());
     });
     test('next-stop', async check => {
         // ...and outside the fade it is passed on to Jellyfin's stop, like any stop that isn't the user's, so that the
