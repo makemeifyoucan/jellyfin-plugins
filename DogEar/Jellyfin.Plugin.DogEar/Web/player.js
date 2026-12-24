@@ -158,7 +158,6 @@
         var startMs = 0;          // where in the file a transcode starts (0 for direct play: the file itself)
         var absolute = null;      // whether a transcode's clock starts at the file's (true) or at 0; null: not known yet
         var pendingStartS = null; // direct play: the start position, until the element has gone there
-        var startSeek = false;    // the element is seeking to that start (its 'seeking' is queued): no seek of the listener's
         var seekTo = null;        // {ms, from, at, element, n, late, held}: a seek on its way (see "where a seek lands")
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
@@ -290,13 +289,6 @@
                 rewindAfterPause();
                 fire('unpause');
             });
-            el.addEventListener('seeking', function () {
-                if (startSeek) {
-                    startSeek = false;
-                } else {
-                    rewinds = false; // moved while paused: the listener picked the place
-                }
-            });
             el.addEventListener('seeked', function () {
                 var s = seekTo;
                 if (s && s.element && opts && !stopping) {
@@ -326,7 +318,6 @@
             var s = Math.min(pendingStartS, el.duration);
             pendingStartS = null;
             if (Math.abs((el.currentTime || 0) - s) >= 0.5) {
-                startSeek = true;
                 el.currentTime = s;
             }
         }
@@ -457,7 +448,6 @@
             errorsLive = false;
             failStart = null;
             pendingStartS = null;
-            startSeek = false;
             seekTo = null;
             el.removeAttribute('src');
             el.load();
@@ -570,7 +560,7 @@
         function seeking(ms, own) {
             var s = seekOnItsWay();
             seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: hub.clock(), element: !!own, n: ++seeksMade };
-            rewinds = false; // here too: a new stream fires no 'seeking'
+            rewinds = false;
             leftAt = leftAt && Date.now();
         }
 
@@ -719,7 +709,6 @@
             startMs = transcode ? startTicks / TICKS_PER_MS : 0;
             absolute = null;
             pendingStartS = !transcode && startTicks > 0 ? startTicks / TICKS : null;
-            startSeek = false;
             finalAt = null;
             rewinds = streamChange(streamInfo) && startPaused && rewinds; // kept paused: its break goes on
             errorsLive = false;
