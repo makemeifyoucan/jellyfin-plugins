@@ -101,9 +101,9 @@ stop_on_failures() {
 # written, or without a HOME, where the package cache is: they run every time.
 tools_passed_file() {
     local dir files=$LOGS/shared-files hash
+    [ -n "${HOME:-}" ] || return 0
     dir=$(git rev-parse --git-common-dir 2>/dev/null)/tools-tests-passed || return 0
     { mkdir -p "$dir" && [ -w "$dir" ]; } 2>/dev/null || return 0
-    [ -n "${HOME:-}" ] || return 0
     # Without a worktree inside this checkout, which git lists as a folder.
     git ls-files -z --cached --others --exclude-standard -- . "${ALL[@]/#/:(exclude)}" 2>/dev/null |
         grep -zv '/$' > "$files" || return 0
@@ -112,11 +112,11 @@ tools_passed_file() {
         node --version
         dotnet --version
         command -v python3 perl ffmpeg ffprobe flock
-        ls "${NUGET_PACKAGES:-${HOME:-}/.nuget/packages}/jellyfin.controller"
+        ls "${NUGET_PACKAGES:-$HOME/.nuget/packages}/jellyfin.controller"
         sha256sum node_modules/.package-lock.json \
             "${JELLYFIN_ANDROID:-../jellyfin/jellyfin-android}/app/src/main/assets/native/nativeshell.js"
         xargs -0 sha256sum < "$files"
-    } 2>&1 | sha256sum) || true
+    } 2>&1 | sha256sum)
     rm "$files" # a failing suite's log is all that stays in LOGS
     echo "$dir/${hash%% *}"
 }
