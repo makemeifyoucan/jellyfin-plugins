@@ -427,7 +427,7 @@ public sealed partial class M4bCombiner
     public static void FollowFiles(BookOverride o, PendingMigration m, Book book)
     {
         o.TieTo(book.KeyAt(0), replace: true);
-        if (o.Chapters is not { } c || !c.Fits(m.OldKeys))
+        if (o.Chapters?.For(m.OldKeys) is not { } c)
         {
             return; // no edit, or not one of the old files (set on the new ones already, or out of date)
         }

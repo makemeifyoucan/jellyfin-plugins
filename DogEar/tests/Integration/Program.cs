@@ -3482,6 +3482,9 @@ var ffEach = FfEdit(ffOld);
 M4bCombiner.FollowFiles(ffEach, ffMove, ffBook);
 Check("follow files: converted each, by the new number", ffEach.ChaptersFor(ffBook) is { } ffC && ffC.Marks!.Keys.Single() == 0 && ffC.Marks[0][1].Title == "B2"
     && ffC.Titles![1] == "A" && ffEach.FirstFile == Fk(5, "b.mp3"));
+var ffOther = FfEdit(Fk(5, "b.mp3"), Fk(3, "a.m4a")); // set when the files were ordered b, a
+M4bCombiner.FollowFiles(ffOther, ffMove, ffBook);
+Check("follow files: an edit set in another order of the files", ffOther.ChaptersFor(ffBook) is { } ffO && ffO.Marks!.Keys.Single() == 1 && ffO.Titles![0] == "A");
 var ffReordered = FfEdit(Fk(9, "a.mp3"), Fk(5, "b.mp3")).ChaptersFor(ffBook);
 Check("a book's files in another order (dogear-bug-files-out-of-order): the edit follows them", ffReordered?.Marks!.Keys.Single() == 0 && ffReordered.Titles![1] == "A"
     && FfEdit(Fk(9, "a.mp3"), Fk(4, "b.mp3")).ChaptersFor(ffBook) is null && FfEdit(Fk(5, "a.mp3"), Fk(5, "b.mp3")).ChaptersFor(ffBook) is null);
@@ -7508,6 +7511,13 @@ Check("chapter editor: refused: files as chapters can only be renamed", svc.Edit
 Check("chapter editor: files as chapters renamed, an emptied title back to the file's",
     svc.EditChapters(mbBook, new[] { Ce(0, 0, "The Radch"), Ce(1, 0, " ") }) is null && Chs(mbBook) == "0:0:The Radch|1:0:Part 2"
     && !chapters.ContainsKey(mbFiles[0].Id), Chs(mbBook));
+var mbEdit = overrides.Get(mbBook.Key)!; // ! : saved above
+mbEdit.Chapters = new ChapterEdit { Files = mbBook.FileKeys().AsEnumerable().Reverse().ToList(), Titles = new() { [1] = "The Radch" } };
+overrides.Set(mbBook.Key, mbEdit); // as saved when another version of DogEar ordered the files the other way
+index.Invalidate();
+await renames.MigrateAsync();
+Check("chapter editor: the files in another order: the edit follows, and is stored so", Chs(index.FindByAnyId(mbFiles[0].Id)!) == "0:0:The Radch|1:0:Part 2"
+    && overrides.Get(mbBook.Key)!.Chapters is { } mbNow && mbNow.Files.SequenceEqual(mbBook.FileKeys()) && mbNow.Titles!.Keys.Single() == 0);
 var mbMore = Ab($"{mbFolder.Path}/Part 3.mp3", 60); mbMore.Size = 78_000_003;
 allItems.Add(mbMore);
 index.Invalidate();

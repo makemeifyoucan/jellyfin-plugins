@@ -197,7 +197,9 @@ public sealed class RenameTracker : IHostedService
         _books.Listening.RefreshKeys(TiedFile);
         if (_overrides.RefreshKeys(
             (path, stored) => byPath.GetValueOrDefault(path) is { } book ? TiedFile(book.Id, stored) : null,
-            (path, stored) => byPath.GetValueOrDefault(path) is { } book && SameSound(book, stored) ? book.FileKeys() : null))
+            (path, chapters) => byPath.GetValueOrDefault(path) is not { } book ? null
+                : SameSound(book, chapters.Files) ? chapters.Moved(book.FileKeys(), Enumerable.Range(0, book.Files.Count).ToList())
+                : chapters.For(book.FileKeys()))) // in another order now, or not its files
         {
             BookService.ChaptersChanged(); // a list built since the files changed is without the edit
         }

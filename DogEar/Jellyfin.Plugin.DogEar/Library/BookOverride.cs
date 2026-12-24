@@ -100,7 +100,7 @@ public sealed class ChapterEdit
     public bool IsEmpty => Marks is not { Count: > 0 } && Titles is not { Count: > 0 };
 
     /// <summary>Whether these are the files the chapters were set on: as many, in the same order, by size.</summary>
-    public bool Fits(IReadOnlyList<FileKey?> keys) => Files.Count == keys.Count && Files.Select((k, i) => k?.Size == keys[i]?.Size).All(same => same);
+    private bool Fits(IReadOnlyList<FileKey?> keys) => Files.Count == keys.Count && Files.Select((k, i) => k?.Size == keys[i]?.Size).All(same => same);
 
     /// <summary>These chapters on a book of these files; null when they aren't the files the chapters were set on.</summary>
     public ChapterEdit? For(IReadOnlyList<FileKey?> keys)
