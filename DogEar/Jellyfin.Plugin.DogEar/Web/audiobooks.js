@@ -4553,6 +4553,7 @@
         s.later = was ? was.later : {}; // see laterPart
         s.parts = {};
         s.focus = was ? was.focus : null; // what had the focus in it when it last showed (noteFocus)
+        s.kept = s.focus; // the same until it has loaded (settle), whatever has the focus meanwhile
         if (!top) {
             // Reopened from another address, Jellyfin's page under it is built anew or shown again: back to where it was
             // then. By Forward from that page, it is where it is now.
@@ -4599,14 +4600,10 @@
         s.place = 0;
     }
 
-    // What a page shows in box when its answer failed. Its place (s.place) and what had the focus there (s.kept) are kept
-    // for a later answer, here or when it is opened again.
+    // What a page shows in box when its answer failed. Opened again, its place (s.place) and what had the focus there
+    // (s.kept) are kept for a later answer, here or when it is opened once more.
     function drawFailed(s, box, what) {
         box.innerHTML = emptyHtml('Could not load ' + what + '.');
-        if (!s.settled) {
-            s.kept = s.focus;
-            s.focus = topScreen() === s ? null : s.focus; // covered: what opened the page over it
-        }
         s.settled = true;
         focusPage(s);
     }

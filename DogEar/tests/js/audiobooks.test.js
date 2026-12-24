@@ -10222,6 +10222,25 @@ run(async () => {
         await away();
         await back();
         check('page focus (TV): a library opened again that didn\'t load, then did: the card has the focus again', first && !!card() && doc.activeElement === card(), { first, on: on() });
+        // The same from a toolbar button, there without the books too: it has the focus at once.
+        stats().focus();
+        await away();
+        w.ApiClient.getJSON = failing;
+        await back();
+        check('page focus (TV): a library opened again that didn\'t load: the toolbar button that had the focus has it', !!top().querySelector('.abp-empty') && doc.activeElement === stats(), on());
+        await back();
+        // A new library whose answer fails under a page opened from it: what had the focus last is noted, not that opener.
+        w.ApiClient.getJSON = url => (/\/Audiobooks\/Books(\?|$)/.test(url) ? new Promise(resolve => setTimeout(resolve, 600)).then(() => failing(url)) : get(url));
+        await press(doc.querySelector('.abp-shelf-ra [data-act="browse"]'));
+        await press(stats());
+        await wait(900);
+        await back();
+        const other = () => [...top().querySelectorAll('.abp-tool')].filter(b => b.dataset.act && b !== stats())[0];
+        other().focus();
+        w.ApiClient.getJSON = get;
+        await away();
+        await back();
+        check('page focus (TV): a new library that didn\'t load under another page: the control focused last has the focus', !!card() && doc.activeElement === other(), on());
         await back();
         await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
         await wait(1300);
