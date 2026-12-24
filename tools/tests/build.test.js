@@ -356,34 +356,36 @@ run(async () => {
     check('then its own, and the rest', await until(b.ended) && b.run.exitCode === 0 &&
         /b\.test\.js\nslow: 1 passed[^]*c\.test\.js\nlast: 0 passed/.test(b.out), b.out);
 
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-        const had = fs.readdirSync(logs).length;
-        const files = ['a', 'b'].map((n) => path.join(scratch, `${signal}-${n}`));
+    for (const [what, stop] of [
+        ['SIGINT', (build) => build.kill('SIGINT')], ['SIGHUP', (build) => build.kill('SIGHUP')],
+        ['SIGTERM', (build) => build.kill('SIGTERM')],
+        ['SIGTERM twice', (build) => { build.kill('SIGTERM'); setTimeout(() => build.kill('SIGTERM'), 300); }],
+        ['Ctrl+C with its output in a pipe, whose reader ends too', (build) => { build.stdout.destroy(); build.stderr.destroy(); build.kill('SIGINT'); }],
+    ]) {
+        const had = fs.readdirSync(logs);
+        const files = ['a', 'b'].map((n) => path.join(scratch, `${what}-${n}`));
         // After a SIGTERM the second goes on, as a .NET program with a web host does (which the build waits 2 s for).
+        const goesOn = !['SIGINT', 'SIGHUP'].includes(what);
         const suites = files.map((file, i) => [`Fake/tests/js/${i}.test.js`, timed('hangs', `
-            if (${i && signal === 'SIGTERM'}) process.on('SIGTERM', () => {});
+            if (${i && goesOn}) process.on('SIGTERM', () => {});
             fs.writeFileSync(${JSON.stringify(file)}, String(process.pid));
             ${i ? 'setTimeout(() => {}, 20000);' : 'sleep(20000);'}`)]);
         const pids = () => files.filter((f) => fs.existsSync(f)).map((f) => Number(fs.readFileSync(f, 'utf8'))).filter(Boolean);
-        b = start(Object.fromEntries(suites), '2');
-        const started = await until(() => pids().length === 2);
-        b.run.kill(signal);
+        b = start({ ...Object.fromEntries(suites), 'Fake/tests/js/2.test.js': suite('fails', ['FAIL a check']) }, '3');
+        const kept = () => fs.readdirSync(logs).filter((d) => !had.includes(d)).map((d) => path.join(logs, d));
+        const failed = () => kept().some((d) => { try { return fs.readFileSync(path.join(d, 'Fake_tests_js_2.test.js.log.status'), 'utf8'); } catch { return false; } });
+        const started = await until(() => pids().length === 2 && failed());
+        stop(b.run);
         const ended = await until(b.ended);
         await until(() => !pids().some(alive)); // killed, but still to be reaped
         const left = pids().filter(alive);
-        check(`${signal}: once the build has ended, so have its suites, and no log is left`, started && ended && !left.length &&
-            fs.readdirSync(logs).length === had, { started, ended, left });
-        check(`${signal}: says which it ended`, /stopped[^\n]*:\n *Fake\/tests\/js\/0\.test\.js\n *Fake\/tests\/js\/1\.test\.js\n/.test(b.out), b.out);
+        check(`${what}: once the build has ended, so have its suites`, started && ended && !left.length, { started, ended, left });
+        const log = kept().length === 1 && path.join(kept()[0], 'Fake_tests_js_2.test.js.log');
+        check(`${what}: what a suite behind them printed is kept`, log && fs.readFileSync(log, 'utf8').includes('FAIL a check'), kept());
+        if (!what.includes('pipe')) {
+            check(`${what}: names the suites whose results it hadn't shown, and that folder`, b.out.includes(`in ${kept()[0]}:\n`) &&
+                /:\n {2}Fake\/tests\/js\/0\.test\.js\n {2}Fake\/tests\/js\/1\.test\.js\n {2}Fake\/tests\/js\/2\.test\.js\n$/.test(b.out), b.out);
+        }
         for (const pid of left) process.kill(pid, 'SIGKILL');
     }
-
-    b = start({
-        'Fake/tests/js/a.test.js': timed('hangs', 'sleep(20000);'),
-        'Fake/tests/js/b.test.js': suite('fails', ['FAIL a check']) }, '2');
-    await until(() => fs.readdirSync(logs).some((d) => { try { return fs.readFileSync(path.join(logs, d, 'Fake_tests_js_b.test.js.log.status'), 'utf8'); } catch { return false; } }));
-    b.run.kill('SIGTERM');
-    await until(b.ended);
-    const log = keptLog(b.out, 'Fake_tests_js_b');
-    check('stopped after a suite failed behind one that still ran: its FAIL line shown, its log kept', b.out.includes('FAIL a check') &&
-        log && fs.existsSync(log), b.out);
 });

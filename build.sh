@@ -68,7 +68,7 @@ fi
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/build-tests.XXXXXX")
 SUITES=() PIDS=() # the group's suites whose results aren't shown yet, in their order, and their processes
 NAMED="" FAILED=() # the last name shown; the suites that failed
-trap 'stop_suites; [ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
+trap end_build EXIT
 suite_log() { echo "$LOGS/${1//\//_}.log"; }
 start_suite() {  # start_suite NAME DIR COMMAND...: COMMAND runs in DIR, once fewer than JOBS suites run
     while [ "$(jobs -pr | wc -l)" -ge "$JOBS" ]; do
@@ -78,7 +78,7 @@ start_suite() {  # start_suite NAME DIR COMMAND...: COMMAND runs in DIR, once fe
     local name=$1 dir=$2 log
     log=$(suite_log "$name")
     shift 2
-    # In a process group of its own (set -m), which stop_suites can end whole. Without the terminal: one that reads or
+    # In a process group of its own (set -m), which end_build can end whole. Without the terminal: one that reads or
     # sets it from there (ffmpeg does) is stopped until it is in the foreground, which it never is.
     # Its status goes to a file: bash forgets that of a job that ended a while ago once another process gets its number.
     set -m
@@ -90,21 +90,17 @@ start_suite() {  # start_suite NAME DIR COMMAND...: COMMAND runs in DIR, once fe
 }
 show_suites() {
     while [ ${#SUITES[@]} -gt 0 ]; do
-        show_name "${SUITES[0]}"
+        [ "$NAMED" = "${SUITES[0]}" ] || echo "== ${SUITES[0]}"
+        NAMED=${SUITES[0]}
         [ -s "$(suite_log "${SUITES[0]}").status" ] || return 0
         show_result "${SUITES[0]}"
         SUITES=("${SUITES[@]:1}") PIDS=("${PIDS[@]:1}")
     done
 }
-show_name() {
-    [ "$NAMED" = "$1" ] || echo "== $1"
-    NAMED=$1
-}
-show_result() {  # show_result NAME, of a suite that has ended
+show_result() {  # show_result NAME, of a suite that has ended and whose name is shown
     local name=$1 log status fails last
     log=$(suite_log "$name")
     status=$(cat "$log.status")
-    show_name "$name"
     cat "$log.err" >&2
     rm "$log.err" "$log.status"
     # -a: a NUL byte in its output would make grep take the log for binary and print none of it.
@@ -144,24 +140,27 @@ finish_suites() {
     printf '  %s\n' "${FAILED[@]}" >&2
     exit 1
 }
-# A build that is stopped (Ctrl+C, a timeout) leaves no suite running, and shows the results of those that had ended.
-stop_suites() {
-    set +e # it may come in the middle of a result, whose files are partly gone: the suites must still end
-    local i running=() names=()
+# However the build ends: when it is stopped (Ctrl+C, a timeout), it leaves no suite running, and says which results it
+# hadn't shown. The logs stay then, and after a failure. Nothing cuts this short: no second signal, no closed pipe.
+end_build() {
+    trap '' INT TERM HUP PIPE
+    set +e
+    local i running=()
     for i in "${!SUITES[@]}"; do
-        if [ -s "$(suite_log "${SUITES[i]}").status" ]; then
-            show_result "${SUITES[i]}"
-        else
-            running+=("-${PIDS[i]}") names+=("${SUITES[i]}")
-        fi
+        [ -s "$(suite_log "${SUITES[i]}").status" ] || running+=("-${PIDS[i]}")
     done
-    [ ${#running[@]} -gt 0 ] || return 0
-    kill -TERM -- "${running[@]}" 2>/dev/null || true
-    # A .NET program with a web host goes on after that.
-    for ((i = 0; i < 20; i++)); do kill -0 -- "${running[@]}" 2>/dev/null || break; sleep 0.1; done
-    kill -KILL -- "${running[@]}" 2>/dev/null || true
-    echo "The build was stopped while these suites ran:" >&2
-    printf '  %s\n' "${names[@]}" >&2
+    if [ ${#running[@]} -gt 0 ]; then
+        kill -TERM -- "${running[@]}" 2>/dev/null
+        # A .NET program with a web host goes on after that.
+        for ((i = 0; i < 20; i++)); do kill -0 -- "${running[@]}" 2>/dev/null || break; sleep 0.1; done
+        kill -KILL -- "${running[@]}" 2>/dev/null
+    fi
+    if [ ${#SUITES[@]} -gt 0 ]; then
+        echo "The build was stopped before it showed these suites' results. What they printed is in $LOGS:" >&2
+        printf '  %s\n' "${SUITES[@]}" >&2
+    elif [ ${#FAILED[@]} -eq 0 ]; then
+        rm -rf "$LOGS"
+    fi
 }
 
 # The empty file whose presence says the tools' own tests passed with what they depend on as it is now. It is in the git
