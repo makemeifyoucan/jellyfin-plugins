@@ -1080,11 +1080,13 @@
         return !!el && typeof el.matches === 'function' && el.matches('audio.mediaPlayerAudio, video.htmlvideoplayer');
     }
 
-    // Where playbackManager reads the player to be, in which item, and whether paused.
+    // Where playbackManager reads the player to be, in which item, and whether paused. The position as its stream changes
+    // read it (getCurrentTicks, playbackmanager.js v12.4 2272 and 2288), not the state's, which loading-place changes.
     function readPosition(pm, player) {
         try {
             var st = pm.getPlayerState(player);
-            return { ticks: st.PlayState.PositionTicks || 0, item: (st.NowPlayingItem && st.NowPlayingItem.Id) || null, paused: !!st.PlayState.IsPaused };
+            var ticks = typeof pm.getCurrentTicks === 'function' ? pm.getCurrentTicks(player) : st.PlayState.PositionTicks;
+            return { ticks: ticks || 0, item: (st.NowPlayingItem && st.NowPlayingItem.Id) || null, paused: !!st.PlayState.IsPaused };
         } catch (e) {
             return null;
         }
@@ -6415,6 +6417,7 @@
                         var state = own.apply(this, arguments);
                         if (p === player && state && state.PlayState) {
                             state.PlayState.PositionTicks = start;
+                            delete state.__wcfPlace; // kept by this fix, not by loading-place
                         }
                         return state;
                     };
@@ -7040,7 +7043,7 @@
     // page with the same theme (themeMediaPlayer.js v12.4 lines 80-133). Any later stop, and any naming the player (the
     // now-playing bar's), is held as the user's.
     // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open (none
-    // once a channel loads: nextPlay).
+    // once a channel loads, or a film over a theme song: nextPlay).
     function themeStopAnswered(h, current) {
         var loads = streamItem(current && current.streamInfo);
         return (!!loads && themeItems[loads] !== true) || (!!h && !!current && !listening(current, 'stopped'));
@@ -7558,7 +7561,8 @@
     // the beginning), and is left. A conversion whose stream starts at the place itself (transcodingOffsetTicks) reads
     // right already, and is left.
     // Judged and counted at a stop alone (a playbackstop whose state is one read so): Jellyfin having read none is the
-    // bug, Jellyfin having read the place is a clean pass. Watching, the place is only told as lost, and kept from then on.
+    // bug, Jellyfin having read the place is a clean pass. A Stop stream-stop carries out keeps the place itself, and is
+    // that fix's alone. Watching, the place is only told as lost, and kept from then on.
     function loadingState(state, player) {
         var stream = queuedPlayer(player) && player.streamInfo, play = state && state.PlayState;
         var start = stream && !stream.__wcfBegun && !stream.transcodingOffsetTicks && stream.playerStartPositionTicks;
@@ -7595,17 +7599,9 @@
     }
 
     function hookLoadingPlace(pm) {
-        chainMethod(pm, 'getPlayerState', function (method) {
-            return function (player) {
-                var state = method.apply(this, arguments);
-                try { // not attempt(): called at each timeupdate
-                    loadingState(state, player || currentPlayer(pm));
-                } catch (e) {
-                    hookFailed('playbackManager.getPlayerState', e); // the state as Jellyfin has it
-                }
-                return state;
-            };
-        });
+        afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
+            loadingState(state, args[0] || currentPlayer(pm));
+        }, 'playbackManager.getPlayerState');
         onPlaybackEvent(pm, 'playbackstop', loadingStop);
     }
 
