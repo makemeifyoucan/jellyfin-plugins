@@ -6963,6 +6963,78 @@ run(async () => {
         check('a group\'s first book stopped on its way, then the group\'s next: it plays', t.hub.item() === books.c3 && t.el().paused === false, { item: t.hub.item() && t.hub.item().Id, notPlayed: notPlayed(t) });
         done(t, 'a group\'s book stopped, then its next');
     }
+    for (const from of ['a song', 'a book']) {
+        // A book stopped while its file loads, Play pressed again (the same object) 3 s later: it plays.
+        const B = book('b2', 20);
+        const t = await setup({ items: { a1: book('a1', 30), b2: B }, own: true, durationOf: heldFile('b2') });
+        await t.pm.play({ items: [from === 'a song' ? song('s1') : book('a1', 30)] });
+        await turns();
+        t.pm.play({ items: [B] }).catch(() => {});
+        await (from === 'a song' ? faded() : turns());
+        const loading = t.hub.item() === B && t.el().paused === false;
+        await t.pm.stop();
+        await turns();
+        const stopped = t.hub.item() === null;
+        t.clock(3000);
+        t.pm.play({ items: [B] }).catch(() => {});
+        await turns();
+        check(`after ${from}, a book stopped as its file loads, then Play again: it plays`, loading && stopped && t.hub.item() === B && t.el().paused === false,
+            { loading, stopped, item: t.hub.item() && t.hub.item().Id, notPlayed: notPlayed(t) });
+        done(t, 'a book stopped as it loads, played again');
+    }
+    {
+        // A stopped book's start fails while another is on its way: that one is still on its way, for a Pause too.
+        const B = book('b2', 20), C = book('c3', 30), held = {};
+        const profile = item => (item === B || item === C ? new Promise((yes, no) => { held[item.Id] = { yes: () => yes(browserProfile()), no }; }) : browserProfile());
+        const t = await setup({ items: { b2: B, c3: C }, profile });
+        t.pm.play({ items: [B] }).catch(() => {});
+        await turns();
+        await t.pm.stop();
+        t.clock(1000);
+        t.pm.play({ items: [C] }).catch(() => {});
+        await turns();
+        t.clock(17000);
+        held.b2.no(new Error('500'));
+        await turns();
+        t.pm.pause();
+        held.c3.yes();
+        await turns();
+        check('a stopped book\'s start fails while another is on its way, then a Pause: the other starts paused', t.hub.item() === C && t.el().paused === true,
+            { item: t.hub.item() && t.hub.item().Id, paused: t.el().paused });
+        done(t, 'a stopped book fails, another comes, Pause');
+    }
+    {
+        // The queue's last book on its way, Next (there is none), then its start fails, over 15 s on: nothing is on its way.
+        const B = book('b2', 20), fails = [];
+        const t = await setup({ items: { b2: B }, profile: item => (item === B ? new Promise((r, j) => fails.push(j)) : browserProfile()) });
+        t.pm.play({ items: [B] }).catch(() => {});
+        await turns();
+        t.pm.nextTrack();
+        t.clock(17000);
+        fails[0](new Error('500'));
+        await turns();
+        t.pm.pause();
+        check('the last book on its way, Next, then its start fails, then a Pause: nothing is paused', t.player.paused() === false, { paused: t.player.paused() });
+        done(t, 'the last book on its way, Next, fails');
+    }
+    {
+        // A book started twice, a Pause 17 s on as the first start's file loads: the second one comes paused too.
+        const B = book('b2', 20), held = [];
+        const t = await setup({ items: { b2: B }, profile: item => (item === B ? new Promise(r => held.push(() => r(browserProfile()))) : browserProfile()), durationOf: heldFile('b2') });
+        t.pm.play({ items: [B] }).catch(() => {});
+        t.clock(100);
+        t.pm.play({ items: [B] }).catch(() => {});
+        await turns();
+        held[0]();
+        await turns();
+        t.clock(17000);
+        t.pm.pause();
+        const paused = t.el().paused === true;
+        held[1]();
+        await turns();
+        check('a book started twice, a Pause 17 s on as the first start\'s file loads: it stays paused', paused && t.hub.item() === B && t.el().paused === true, { paused, later: t.el().paused });
+        done(t, 'a book started twice, a Pause');
+    }
     {
         // The page's first book gives way to a song that started meanwhile: its file isn't on its way any more, however
         // long the song plays.
