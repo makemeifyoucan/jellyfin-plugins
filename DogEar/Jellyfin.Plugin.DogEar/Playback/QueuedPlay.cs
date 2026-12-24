@@ -9,8 +9,8 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// <summary>
 /// What a start's or a stop's body says: the item it plays, that item's entry in the queue, and the queue. jellyfin-web
 /// sends all three (playbackmanager.js v12.4 lines 79-129, 2224, 3390). It names a queue's entries once, as the queue is
-/// made (playqueuemanager.js v12.4 lines 3-9), so a move within the queue keeps their names, and a new play has new ones
-/// until the page is loaded again.
+/// made (playqueuemanager.js v12.4 lines 3-9), so a move within the queue keeps their names (a new play can have the same
+/// ones: DeviceTurns.Played).
 /// </summary>
 public sealed record QueuedPlay(Guid ItemId, string? PlaylistItemId, IReadOnlyList<QueueItem>? NowPlayingQueue)
 {

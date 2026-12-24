@@ -217,16 +217,15 @@ static class TurnTests
         // whole after. `book` and `song`: the numbers the book's and the song's entries are named by.
         string StartBody(Guid item, int entry, int book, int song) =>
             $"{{\"PositionTicks\":0,\"PlaylistItemId\":\"p{entry}\",\"itemId\":\"{item:N}\",\"NowPlayingQueue\":[{{\"Id\":\"{Book:N}\",\"PlaylistItemId\":\"p{book}\"}},{{\"Id\":\"{Song:N}\",\"PlaylistItemId\":\"p{song}\"}}]}}";
-        async Task<Guid?> Moved(string second, string? opened = null, string client = Client)
+        async Task<Guid?> Moved(string second, string? opened = null, string client = Client, Guid? stopped = null, bool openedFirst = false)
         {
             var played = new DeviceTurns();
             var moving = new Pipe(played, Auth);
             await moving.Send("POST", "/Sessions/Playing", StartBody(Song, 1, 0, 1));
-            if (opened is not null)
-            {
-                played.Opened(DeviceTurns.KeyOf(opened, Device, Listener.Id));
-            }
-
+            var open = () => { if (opened is not null) { played.Opened(DeviceTurns.KeyOf(opened, Device, Listener.Id)); } };
+            if (openedFirst) { open(); }
+            await moving.Send("POST", "/Sessions/Playing/Stopped", $"{{\"ItemId\":\"{stopped ?? Song}\"}}");
+            if (!openedFirst) { open(); }
             answer = _ => Task.FromResult(Signed(client: client));
             var from = TurnIn(await moving.Send("POST", "/Sessions/Playing", second))?.MovedFrom;
             answer = _ => Task.FromResult(Signed());
@@ -234,12 +233,19 @@ static class TurnTests
         }
 
         var back = StartBody(Book, 0, 0, 1);
-        var moved = new[] { await Moved(back), await Moved(back, opened: "Jellyfin Android"), await Moved(back.Replace("}]}", "},null]}")) };
+        var moved = new[]
+        {
+            await Moved(back),
+            await Moved(back, opened: "Jellyfin Android"),
+            await Moved(back, opened: Client, openedFirst: true), // another tab's opening
+            await Moved(back.Replace("}]}", "},null]}")),
+        };
         var notMoved = new[]
         {
             await Moved(StartBody(Book, 2, 2, 3)), // a new queue
             await Moved(back, opened: Client),
             await Moved(back, client: "Jellyfin Android"),
+            await Moved(back, stopped: Guid.NewGuid()),
             await Moved($"{{\"ItemId\":\"{Book}\"}}"),
             await Moved("{\"ItemId\":\"nope\"}"),
             await Moved("not json"),
@@ -247,11 +253,18 @@ static class TurnTests
         };
         check("turns: a start whose queue holds the entry its device played before is a move from that item; not in a new queue, from another app, once its app was opened again, or with a body that can't be read",
             moved.All(m => m == Song) && notMoved.All(m => m is null), string.Join(" | ", moved) + " / " + string.Join(" | ", notMoved));
+        // The same names as before, as a Jellyfin playlist's rows have at each play, well after the Stop: a new play.
+        var moveLimit = DeviceTurns.MoveLimit;
+        DeviceTurns.MoveLimit = TimeSpan.Zero;
+        var longAfter = await Moved(back);
+        DeviceTurns.MoveLimit = moveLimit;
+        check("turns: a start well after the stop of the entry before isn't a move from it, though its queue holds the same name", longAfter is null && moveLimit == TimeSpan.FromSeconds(15), $"{longAfter} {moveLimit}");
         turns = new DeviceTurns();
         turns.Played(Key, 2, Arrivals.InQueue(Song, 0, Book, Song));
+        bool StoppedThen(DeviceTurns on, long number) { on.RecordStop(Key, number, Song); return true; }
         var overtaken = turns.Played(Key, 1, Arrivals.InQueue(Book, 0, Book, Song));
         check("turns: a start whose body is read after a newer start's isn't a move, and leaves the newer one's entry",
-            overtaken is null && turns.Played(Key, 3, Arrivals.InQueue(Book, 0, Book, Song)) == Song, null);
+            overtaken is null && StoppedThen(turns, 3) && turns.Played(Key, 4, Arrivals.InQueue(Book, 0, Book, Song)) == Song, null);
 
         // A stop's item, from each route's path and from the body, which the last step still reads whole.
         var stopBody = $"{{\"itemId\":\"{Book:N}\",\"PositionTicks\":10000000}}";

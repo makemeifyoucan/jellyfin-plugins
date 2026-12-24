@@ -658,12 +658,17 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false)
 // Previous, or file 1 picked in Jellyfin's queue, from another file of the book: file 1 plays, as the listener asked
 // (dogear-bug-native-app-previous-jumps-back). A new play of the folder still jumps: from the same page its queue's
 // entries have new names; from a page loaded again they have the same ones, but the app was opened since.
-async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, bool opened = false)
+async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, bool opened = false, bool stopped = true)
 {
     NewFolderPlay();
     var (before, now) = (StartOf(from), StartOf(ch[0]));
     Arrivals.ArriveInQueue(session, user, before, queue);
     Raise("PlaybackStart", before, arrived: false);
+    if (stopped)
+    {
+        Arrivals.ArriveStop(session, user, from.Id); // as jellyfin-web moves on, or as the listener stops
+    }
+
     if (opened)
     {
         Raise("CapabilitiesChanged", new SessionEventArgs { SessionInfo = session });
@@ -682,10 +687,25 @@ var newQueue = await MovedToFile1(ch[1], ch, firstNow: 3);
 Check("folder play after file 2, in a new queue: jumps", newQueue == 1, newQueue.ToString());
 var reopened = await MovedToFile1(ch[1], ch, opened: true);
 Check("folder play after file 2, the app opened again (its queue's names start over): jumps", reopened == 1, reopened.ToString());
+var otherTab = await MovedToFile1(ch[1], ch, stopped: false);
+Check("folder play while file 2 still plays in another tab, whose queue has the same names: jumps", otherTab == 1, otherTab.ToString());
 var afterSongInQueue = await MovedToFile1(song, [song, .. ch]);
 Check("the book's file 1 after a song in one queue: jumps", afterSongInQueue == 1, afterSongInQueue.ToString());
 var sameFile = await MovedToFile1(ch[0], ch);
 Check("file 1 started again in the same queue: jumps once", sameFile == 1, sameFile.ToString());
+// Moved to file 1 by mistake, with no place of its own, and back within its first seconds: the place is still file 2's.
+store.Remove(user.Id, new[] { ch[0].Id });
+await MovedToFile1(ch[1], ch);
+Raise("PlaybackProgress", Prog(ch[0], 0.04));
+Raise("PlaybackStopped", StopOf(ch[0], 3, ""));
+rp = svc.GetResume(mist, user);
+Check("moved to file 1 and stopped at 0:03: the place stays in file 2", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
+Raise("PlaybackProgress", Prog(ch[0], 0.5));
+rp = svc.GetResume(mist, user);
+Check("moved to file 1 and listened on: the place is file 1's", rp.FileIndex == 0 && rp.PositionTicks == TimeSpan.FromMinutes(0.5).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
+store.Remove(user.Id, new[] { ch[0].Id, ch[1].Id }); // both written anew, file 2 last: the same place again keeps its old time
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 // Stopped and played again from 0:00, the two start events raised the other way round: one jump.
 NewFolderPlay();
 var (firstPlay, replay) = (StartOf(ch[0]), StartOf(ch[0]));

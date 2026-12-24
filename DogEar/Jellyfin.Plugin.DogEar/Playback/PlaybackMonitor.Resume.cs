@@ -52,17 +52,18 @@ public sealed partial class PlaybackMonitor
         }
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
         {
-            // Previous, or file 1 picked in Jellyfin's queue, from a later file of the book: file 1 is what the listener
-            // asked for (dogear-bug-native-app-previous-jumps-back). Told by the queue's own entries (DeviceTurns.Played).
-            if (turn.MovedFrom is { } from && book.IndexOf(from) > 0)
-            {
-                return;
-            }
-
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
             var plan = _books.PlanAt(book, rp);
             var jump = new PendingJump(user.Id, item.Id) { Turn = turn };
             if (!_turns.IfLive(turn, item.Id, () => _jumps.Set(session.Id, jump)))
+            {
+                return;
+            }
+
+            // Previous, or file 1 picked in Jellyfin's queue, from a later file of the book: file 1 is what the listener
+            // asked for (dogear-bug-native-app-previous-jumps-back). The jump stays, unsent, until the next start: file 1's
+            // first 10 s aren't the place yet (Covers), so a mistaken press loses nothing.
+            if (turn.MovedFrom is { } from && book.IndexOf(from) > 0)
             {
                 return;
             }

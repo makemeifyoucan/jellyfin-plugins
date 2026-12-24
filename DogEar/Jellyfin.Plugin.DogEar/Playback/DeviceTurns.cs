@@ -36,9 +36,9 @@ public sealed class DeviceTurns
     // Each device's latest stop of an item, by "key|item".
     private readonly ExpiringCache<string, long> _stops = new(TimeSpan.FromHours(12), 1000, StringComparer.OrdinalIgnoreCase);
 
-    // Each device's latest start and the queue's entry it played, for the next one's MovedFrom (Played); no entry once the
-    // app was opened again. Kept for days, as a book can be left paused.
-    private readonly ExpiringCache<string, (long Number, QueueItem? Entry)> _played = new(TimeSpan.FromDays(7), 1000, StringComparer.OrdinalIgnoreCase);
+    // Each device's latest start, the queue's entry it played, and when a stop of that item came since (none, or the app
+    // opened after it: null), for the next start's MovedFrom (Played). Kept for days, as a book can be left paused.
+    private readonly ExpiringCache<string, (long Number, QueueItem? Entry, DateTime? StoppedAt)> _played = new(TimeSpan.FromDays(7), 1000, StringComparer.OrdinalIgnoreCase);
 
     // The numbers whose lookup hasn't ended, and the sender of those whose sender is known (a stop whose body is read).
     private readonly SortedSet<long> _unknown = new();
@@ -54,6 +54,13 @@ public sealed class DeviceTurns
 
     /// <summary>Gets or sets how long a waiting check waits for lookups still running before it gives up.</summary>
     public static TimeSpan LookupLimit { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Gets or sets how long after the stop of the item before it a start can still be a move within the queue:
+    /// jellyfin-web sends that stop as it moves, then the start once the new item plays (playbackmanager.js v12.4 lines
+    /// 3617-3652), on a slow connection some seconds later.
+    /// </summary>
+    public static TimeSpan MoveLimit { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>The key Jellyfin gives the device's session.</summary>
     public static string KeyOf(string? client, string? deviceId, Guid userId) =>
@@ -93,7 +100,10 @@ public sealed class DeviceTurns
 
     /// <summary>
     /// Records what a numbered start plays (null: not known), and tells the item it moved from: the one its device's start
-    /// before it played, when that play's entry is in this one's queue. Null for any other start.
+    /// before it played, when that play's entry is in this one's queue and its stop came just before. Null for any other
+    /// start. The entry's name alone doesn't tell: a row of a Jellyfin playlist has the same one at each play
+    /// (PlaylistsController.cs v12.4 line 559), and each page of a browser names its entries from the same first number
+    /// (playqueuemanager.js v12.4 line 3).
     /// </summary>
     public Guid? Played(string key, long number, QueuedPlay? play)
     {
@@ -105,20 +115,24 @@ public sealed class DeviceTurns
                 return null; // overtaken by a newer start: nothing is resumed for it
             }
 
-            _played.Set(key, (number, play?.Entry));
-            return known && last.Entry is { } before && play?.NowPlayingQueue?.Contains(before) == true ? before.Id : null;
+            _played.Set(key, (number, play?.Entry, null));
+            return known && last.Entry is { } before && DateTime.UtcNow - last.StoppedAt < MoveLimit
+                && play?.NowPlayingQueue?.Contains(before) == true ? before.Id : null;
         }
     }
 
     /// <summary>
-    /// The app on that device was opened (its page loaded): its queue is a new one, though jellyfin-web names its entries
-    /// from the same first number again (playqueuemanager.js v12.4 line 3).
+    /// The app on that device was opened (its page loaded): a play stopped before that isn't moved on from. One still
+    /// under way is another page's, and can be.
     /// </summary>
     public void Opened(string key)
     {
         lock (_lock)
         {
-            Played(key, ++_sequence, null);
+            if (_played.TryGet(key, out var last) && last.StoppedAt is not null)
+            {
+                _played.Set(key, last with { StoppedAt = null });
+            }
         }
     }
 
@@ -130,6 +144,10 @@ public sealed class DeviceTurns
             if (item is { } stopped)
             {
                 KeepLarger(_stops, StopKey(key, stopped), number);
+                if (_played.TryGet(key, out var last) && last.Number < number && last.Entry?.Id == stopped)
+                {
+                    _played.Set(key, last with { StoppedAt = DateTime.UtcNow });
+                }
             }
             else
             {
