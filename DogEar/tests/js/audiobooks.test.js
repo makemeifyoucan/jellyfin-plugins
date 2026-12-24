@@ -10200,7 +10200,8 @@ run(async () => {
         check('page focus (TV): a long description, its Show more hidden as drawn: the same person has the focus', more && doc.activeElement === person(), { more, on: on() });
         await back();
         const get = w.ApiClient.getJSON;
-        w.ApiClient.getJSON = url => (/\/Audiobooks\/Books(\?|$)/.test(url) ? Promise.reject(Object.assign(new Error('500'), { status: 500 })) : get(url));
+        const failing = url => (/\/Audiobooks\/Books(\?|$)/.test(url) ? Promise.reject(Object.assign(new Error('500'), { status: 500 })) : get(url));
+        w.ApiClient.getJSON = failing;
         await press(doc.querySelector('.abp-shelf-ra [data-act="browse"]'));
         check('page focus (TV): a library that didn\'t load: a control of its has the focus', !!top().querySelector('.abp-empty') && top().contains(doc.activeElement), on());
         const stats = () => top().querySelector('[data-act="stats"]');
@@ -10209,16 +10210,29 @@ run(async () => {
         check('page focus (TV): ... back to it: what opened the page over it has the focus', !!stats() && doc.activeElement === stats(), on());
         w.ApiClient.getJSON = get;
         await back();
+        // Opened again while the server doesn't answer: the card the focus was on is kept for the next time.
+        await press(doc.querySelector('.abp-shelf-ra [data-act="browse"]'));
+        const card = () => top().querySelector('.abp-card[data-book="book2"]');
+        card().focus();
+        await away();
+        w.ApiClient.getJSON = failing;
+        await back();
+        const first = !!top().querySelector('.abp-empty') && top().contains(doc.activeElement);
+        w.ApiClient.getJSON = get;
+        await away();
+        await back();
+        check('page focus (TV): a library opened again that didn\'t load, then did: the card has the focus again', first && !!card() && doc.activeElement === card(), { first, on: on() });
+        await back();
         await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
         await wait(1300);
         await openQueue(w);
         await press(doc.querySelector('.abp-player [data-act="info"]'));
-        const first = doc.querySelector('.abp-player');
+        const player1 = doc.querySelector('.abp-player');
         await w.__t.pm.play({ items: [w.__t.itemFor('lost1')], startIndex: 0 }); // the player closes, then opens anew under the page
         await wait(1500);
         await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
         await wait(1500);
-        const again = !!top() && top().matches('.abp-book') && !!doc.querySelector('.abp-player.hide') && !first.isConnected;
+        const again = !!top() && top().matches('.abp-book') && !!doc.querySelector('.abp-player.hide') && !player1.isConnected;
         y = 500;
         w.HTMLElement.prototype.getBoundingClientRect = function () { return { top: (this.matches('.btnPlayPause') ? 100 : 900) - y, left: 0, width: 0, height: 0 }; };
         await back();

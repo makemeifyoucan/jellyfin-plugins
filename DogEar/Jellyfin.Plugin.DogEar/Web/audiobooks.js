@@ -4599,9 +4599,14 @@
         s.place = 0;
     }
 
-    // What a page shows in box when its answer failed. Its place is kept (s.place), for a later answer.
+    // What a page shows in box when its answer failed. Its place (s.place) and what had the focus there (s.kept) are kept
+    // for a later answer, here or when it is opened again.
     function drawFailed(s, box, what) {
         box.innerHTML = emptyHtml('Could not load ' + what + '.');
+        if (!s.settled) {
+            s.kept = s.focus;
+            s.focus = topScreen() === s ? null : s.focus; // covered: what opened the page over it
+        }
         s.settled = true;
         focusPage(s);
     }
@@ -4609,6 +4614,7 @@
     // A page has drawn: to its place, then the focus (which can need the place).
     function settle(s) {
         s.settled = true;
+        s.kept = null;
         toPlace(s);
         focusPage(s);
     }
@@ -4622,7 +4628,7 @@
             var onTop = topScreen() === s;
             places[s.key] = {
                 y: s.place || (onTop ? window.scrollY : s.scroll) || 0,
-                focus: forgetNode((onTop && pageFocus(s.el)) || s.focus),
+                focus: forgetNode(s.kept || (onTop && pageFocus(s.el)) || s.focus),
                 under: nativeScroll,
                 underFocus: forgetNode(nativeFocus),
                 later: s.later
