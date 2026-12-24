@@ -67,11 +67,11 @@ public sealed class BookOverride
     public ChapterEdit? Chapters { get; set; }
 
     /// <summary>
-    /// The admin's chapters while they fit the book: its files are the ones they were set on, in the same order, by size
-    /// (as a rename is followed: a renamed file still fits). A file added, removed or replaced since: they don't (markers
-    /// kept by file number would land on another file).
+    /// The admin's chapters while they fit the book: its files are the ones they were set on, in any order (a new version
+    /// of DogEar can order a book's files better), by size and name, or by size in the same order (a renamed file still
+    /// fits). A file added, removed or replaced since: they don't (markers kept by file number would land on another file).
     /// </summary>
-    public ChapterEdit? ChaptersFor(Book book) => Chapters is { } c && c.Fits(book.FileKeys()) ? c : null;
+    public ChapterEdit? ChaptersFor(Book book) => Chapters?.For(book.FileKeys());
 
     /// <summary>A copy to change: the stored ones are only replaced, under the store's lock.</summary>
     public BookOverride Copy()
@@ -87,7 +87,7 @@ public sealed class BookOverride
 /// <summary>An admin's chapters for a book, by file index.</summary>
 public sealed class ChapterEdit
 {
-    /// <summary>Gets or sets the book's files (size and name) when its chapters were edited, in order; matched by size.</summary>
+    /// <summary>Gets or sets the book's files (size and name) when its chapters were edited, in order.</summary>
     public List<FileKey?> Files { get; set; } = new();
 
     /// <summary>Gets or sets the edited files' markers, in order. A file's list is replaced, never changed.</summary>
@@ -99,8 +99,30 @@ public sealed class ChapterEdit
     [JsonIgnore]
     public bool IsEmpty => Marks is not { Count: > 0 } && Titles is not { Count: > 0 };
 
-    /// <summary>Whether these are the files the chapters were set on: as many, in the same order, by size.</summary>
-    public bool Fits(IReadOnlyList<FileKey?> keys) => Files.Count == keys.Count && Files.Select((k, i) => k?.Size == keys[i]?.Size).All(same => same);
+    /// <summary>
+    /// These chapters on a book of these files; null when they aren't the files the chapters were set on: by size and name
+    /// in any order (files of equal size are common, and their names tell which is where now), or by size in the same
+    /// order (renamed).
+    /// </summary>
+    public ChapterEdit? For(IReadOnlyList<FileKey?> keys)
+    {
+        var now = keys.ToList();
+        var at = Files.Select(k => k is null ? -1 : now.IndexOf(k)).ToList();
+        if (at.Count == now.Count && !at.Contains(-1) && at.Distinct().Count() == at.Count)
+        {
+            return Moved(now, at);
+        }
+
+        return Files.Select(k => k?.Size).SequenceEqual(now.Select(k => k?.Size)) ? Moved(now, Enumerable.Range(0, now.Count).ToList()) : null;
+    }
+
+    /// <summary>These chapters on the same files in another order, or made anew: the old file i is number at[i] now.</summary>
+    public ChapterEdit Moved(IReadOnlyList<FileKey?> keys, IReadOnlyList<int> at) => new()
+    {
+        Files = keys.ToList(),
+        Marks = Marks?.ToDictionary(kv => at[kv.Key], kv => kv.Value),
+        Titles = Titles?.ToDictionary(kv => at[kv.Key], kv => kv.Value)
+    };
 
     public ChapterEdit Copy() => new()
     {
