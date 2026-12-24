@@ -10757,20 +10757,22 @@ async function jellyfinPlayback(fixes, opts = {}) {
                 await answer();
             }
         };
+        const loads = () => t.played().join(), place = () => pm.getCurrentPlaylistIndex();
         return Object.assign(t, {
-            starts, answer, settle,
+            starts, answer, settle, loads, place,
             songs: n => list(i => songItem('song' + i), n), films: n => list(i => filmItem('film' + i), n),
             playing: async items => { pm.play({ items }); await answer(); },
             next: () => pm.nextTrack(pm.getCurrentPlayer()),
             ends: async () => { t.media.finish(t.audio._mediaElement); await until(() => pm.held('user'), 30000); pm.release('user'); await wait(50); },
-            reached: () => reached, loads: () => t.played().join(), place: () => pm.getCurrentPlaylistIndex(),
-            detail: () => 'starts ' + starts.join() + '; loads ' + t.played().join() + '; place ' + pm.getCurrentPlaylistIndex() + '; reached ' + reached + '; applied ' + appliedCount(t.w, 'next-twice') + '; checks ' + checksOf(t) + '; failed ' + t.w.__webClientFixes.failed.join()
+            reached: () => reached,
+            detail: () => 'starts ' + starts.join() + '; loads ' + loads() + '; place ' + place() + '; reached ' + reached + '; applied ' + appliedCount(t.w, 'next-twice') + '; checks ' + checksOf(t) + '; failed ' + t.w.__webClientFixes.failed.join()
         });
     }
-    // Next pressed n times while the first one's song loads, from song1 of five, then every load answered.
-    const nextsAtOnce = async (fixes, n, opts) => {
+    // Next pressed n times while the first one's song loads, from the first of opts.items(t) (five songs if not given),
+    // then every load answered.
+    const nextsAtOnce = async (fixes, n, opts = {}) => {
         const t = await nextTwices(fixes, opts);
-        await t.playing(t.songs(5));
+        await t.playing(opts.items ? opts.items(t) : t.songs(5));
         for (let i = 0; i < n; i++) { t.next(); await wait(20); }
         await t.settle();
         return t;
@@ -10789,9 +10791,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const one = await nextsAtOnce('f=next-twice', 1);
         one.next(); await one.settle(); // and another, once the song has started
         check('next-twice: a Next alone, and one after its song has started, go to Jellyfin untouched', one.place() === 2 && one.reached() === 2 && one.loads() === 'song1,song2,song3' && !appliedCount(one.w, 'next-twice') && quiet(one), one.detail());
-        const last = await nextTwices('f=next-twice');
-        await last.playing(last.songs(2));
-        last.next(); await wait(20); last.next(); await last.settle();
+        const last = await nextsAtOnce('f=next-twice', 2, { items: t => t.songs(2) });
         check('next-twice: at the queue\'s end the Next owed finds nothing next, and nothing more is owed', last.place() === 1 && last.loads() === 'song1,song2' && appliedCount(last.w, 'next-twice') === 1 && quiet(last), last.detail());
     });
 
@@ -10846,13 +10846,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await ended.ends(); // Jellyfin's own nextTrack, the stream marked ended
         ended.next(); await ended.settle();
         check('next-twice: Jellyfin\'s own move at a song\'s end, and a Next in that gap, are left alone', left(ended), ended.detail());
-        const films = await nextTwices('f=next-twice');
-        await films.playing(films.films(4));
-        films.next(); await wait(20); films.next(); await films.settle();
+        const films = await nextsAtOnce('f=next-twice', 2, { items: t => t.films(4) });
         check('next-twice: videos are left alone', left(films), films.detail());
-        const film = await nextTwices('f=next-twice');
-        await film.playing([songItem('song1'), filmItem('film2'), songItem('song3')]);
-        film.next(); await wait(20); film.next(); await film.settle();
+        const film = await nextsAtOnce('f=next-twice', 2, { items: () => [songItem('song1'), filmItem('film2'), songItem('song3')] });
         check('next-twice: a song with a video next is left alone', left(film), film.detail());
         const group = await nextsAtOnce('f=next-twice', 2, { syncPlay: true });
         check('next-twice: a SyncPlay group is left alone', left(group), group.detail());

@@ -1097,6 +1097,12 @@
         return !!streamInfo && streamInfo.resetSubtitleOffset === false;
     }
 
+    // Whether playbackManager has marked the stream player holds as ended (playbackmanager.js v12.4 line 3569): from an
+    // item's end, or a Stop, until that player is given another stream or let go.
+    function streamEnded(player) {
+        return !!player && !!player.streamInfo && !!player.streamInfo.ended;
+    }
+
     // The item a stream plays (its Id), if it has one.
     function streamItem(streamInfo) {
         return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
@@ -7531,10 +7537,6 @@
         return !!player && PAUSE_PLAYERS.indexOf(player.id) >= 0;
     }
 
-    function streamEnded(player) {
-        return !!player && !!player.streamInfo && !!player.streamInfo.ended;
-    }
-
     function itemInHand(player) {
         var stream = pausePlayer(player) && player.streamInfo;
         return !!stream && (!!stream.started || isReload(stream)) && !stream.ended && player !== pauseFailed;
@@ -7683,20 +7685,20 @@
     // Rules 1 and 2, at a nextTrack naming player or none: whether it is kept back.
     function nextTwiceAsk(pm, player) {
         var p = player || pm.getCurrentPlayer(), stream = p && p.streamInfo;
-        if (pm.syncPlayEnabled || !queuedPlayer(p) || (stream && stream.ended)) {
+        if (pm.syncPlayEnabled || !queuedPlayer(p) || streamEnded(p)) {
             return false;
         }
-        var queue = pm._playQueueManager, info = queue.getNextItemInfo(), next = info && info.item, load = nextLoad;
+        var queue = pm._playQueueManager, info = queue.getNextItemInfo(), next = info && info.item;
         var place = queue.getCurrentPlaylistItemId();
-        if (load && Date.now() - load.at < NEXT_LOAD_LASTS) {
-            if (next && next.PlaylistItemId === load.entry) {
-                if (bug('next-twice', 'a Next while the next song loaded would have loaded that song again')) {
+        if (nextLoad && Date.now() - nextLoad.at < NEXT_LOAD_LASTS) {
+            if (next && next.PlaylistItemId === nextLoad.entry) {
+                var kept = bug('next-twice', 'a Next while the next song loaded would have loaded that song again');
+                if (kept) {
                     nextsOwed++;
-                    return true;
                 }
-                return false; // watching was all it did: Jellyfin's own
+                return kept;
             }
-            if (next && place === load.entry) {
+            if (next && place === nextLoad.entry) {
                 evidence('next-twice', 'clean', 'a Next while the next song loaded found the queue already moved on');
             }
         }
