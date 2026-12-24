@@ -746,7 +746,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         // file picked on DogEar's player (standing in for Now Playing) starts it: a new play of the book's files, which
         // jellyfin-web makes its whole queue. The queued file goes back after the book's files, and plays at its end.
         // Jellyfin's queue is set to repeat all first: that play's new queue resets it (`playqueuemanager.js:42` at 12.4),
-        // and DogEar puts it back (dogear-repeat-mode-kept).
+        // and DogEar puts it back (dogear-bug-repeat-mode-kept).
         {
             const from = now();
             const chapter = await page.evaluate(async ids => {
@@ -786,12 +786,13 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
 
         check('Jellyfin\'s own audio player never played', !(await look()).ownPlaying);
 
-        // 19. A Stop or a Pause while a book's file comes (dogear-stop-leaves-player-current, dogear-stop-after-other-player,
-        // dogear-pause-while-loading). jellyfin-web 12.4 sends each to the player named or the current one
-        // (`playbackmanager.js` 4066, 4088-4118): none while the book comes from idle, or Jellyfin's own audio player
-        // after a song, stopped for the book with nothing loaded (3627) and current until the book's start (3366). The
-        // book's PlaybackInfo (before its play() reaches DogEar) or its file (after) is held here. Each case on a fresh
-        // page, after a play of DogEar's (its player watches playbackManager from its first play on a page).
+        // 19. A Stop or a Pause while a book's file comes (dogear-bug-stop-leaves-player-current,
+        // dogear-bug-stop-after-other-player, dogear-bug-pause-while-loading). jellyfin-web 12.4 sends each to the
+        // player named or the current one (`playbackmanager.js` 4066, 4088-4118): none while the book comes from idle,
+        // or Jellyfin's own audio player after a song, stopped for the book with nothing loaded (3627) and current
+        // until the book's start (3366). The book's PlaybackInfo (before its play() reaches DogEar) or its file (after)
+        // is held here. Each case on a fresh page, after a play of DogEar's (its player watches playbackManager from
+        // its first play on a page).
         {
             const songs = await page.evaluate(async () => {
                 const c = window.ApiClient;
@@ -923,12 +924,12 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             }
             // A book's file loads from idle (no player current) and a song is picked: the book's load ends as the song
             // starts, so the two don't play together once the file comes, no start is reported for the book, and
-            // Jellyfin's player stays the current one (dogear-loading-book-plays-with-song: the book played along, its
-            // start made DogEar's player current, and the song played on out of reach). Then Stop: the song's player's,
-            // with nothing of DogEar's stopped (not a Stop during the song's move to its next one: with no book on its
-            // way that is Jellyfin's player's own, and the next song plays after it). And the book started again plays.
-            // The same with the book's PlaybackInfo held, so its play() arrives once the song plays (a song asks none
-            // and often starts first): it isn't played.
+            // Jellyfin's player stays the current one (dogear-bug-loading-book-plays-with-song: the book played along,
+            // its start made DogEar's player current, and the song played on out of reach). Then Stop: the song's
+            // player's, with nothing of DogEar's stopped (not a Stop during the song's move to its next one: with no
+            // book on its way that is Jellyfin's player's own, and the next song plays after it). And the book started
+            // again plays. The same with the book's PlaybackInfo held, so its play() arrives once the song plays (a
+            // song asks none and often starts first): it isn't played.
             for (const at of ['file', 'info']) {
                 const c = await bookComes(false, at);
                 const logAt = playerLog.length;
@@ -1030,10 +1031,10 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             });
 
             // 20. Next into skipped end credits while a start of DogEar's waits for the server's answer
-            // (dogear-credits-before-answer, fix 1): Long Book's second file taken for end credits (its chapter's title as
-            // DogEar's credits pattern), Multi Book's first file queued after Long Book's first as it plays, a bookmark
-            // in the first file tapped on Long Book's page with the Play request held 3 s, and DogEar's Next at once.
-            // The book ends there and the queued file follows it once the start has put the queue back.
+            // (dogear-bug-credits-before-answer, fix 1): Long Book's second file taken for end credits (its chapter's
+            // title as DogEar's credits pattern), Multi Book's first file queued after Long Book's first as it plays, a
+            // bookmark in the first file tapped on Long Book's page with the Play request held 3 s, and DogEar's Next
+            // at once. The book ends there and the queued file follows it once the start has put the queue back.
             {
                 const last = await page.evaluate(async id => (await window.ApiClient.getJSON(window.ApiClient.getUrl('Audiobooks/Books/' + id))).Chapters.pop().Title, BOOK);
                 await setSettings({ CreditsPattern: '^' + last.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', SkipCredits: true });
@@ -1060,10 +1061,11 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await putSettingsBack();
             }
 
-            // 21. Opening credits picked while a start is on its way, then a skip within them (dogear-credits-pick-then-skip,
-            // fix 2): Live Book's first chapter taken for opening credits and DogEar's skip forward set to 10 s for the
-            // run; Live Book plays at 30 s, a bookmark at 50 s is tapped on its page, then on its player the first chapter
-            // is picked and skip forward pressed, each Play request held 1.5 s. The player stays in the credits picked.
+            // 21. Opening credits picked while a start is on its way, then a skip within them
+            // (dogear-bug-credits-pick-then-skip, fix 2): Live Book's first chapter taken for opening credits and
+            // DogEar's skip forward set to 10 s for the run; Live Book plays at 30 s, a bookmark at 50 s is tapped on
+            // its page, then on its player the first chapter is picked and skip forward pressed, each Play request held
+            // 1.5 s. The player stays in the credits picked.
             {
                 const live = q.ended;
                 await setSettings({ CreditsPattern: '^Chapter 1$', SkipCredits: true, SkipForwardSeconds: 10 });
@@ -1089,7 +1091,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await putSettingsBack();
             }
 
-            // 22. A stopped book's skips, then Play (dogear-stopped-book-controls, fix 4): Live Book plays its last
+            // 22. A stopped book's skips, then Play (dogear-bug-stopped-book-controls, fix 4): Live Book plays its last
             // seconds with its player open and a song queued after it. The book ends and Jellyfin plays the song, so
             // Now Playing stays (jellyfin-web 12.4 goes back at a stop with nothing next: remotecontrol.js 565-568).
             // DogEar's skip forward twice (from the finished book's start), then its Play. The song is neither sought
@@ -1138,7 +1140,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             }
 
             // 23. The playing book's details when look's request for them fails while a newer one is on its way
-            // (dogear-detail-fail-no-book, fix 6): Live Book's page open, its file played through Jellyfin, look's
+            // (dogear-bug-detail-fail-no-book, fix 6): Live Book's page open, its file played through Jellyfin, look's
             // request failing at 300 ms, and Favorite pressed on the page 100 ms in (the page's own request, answered at
             // 1.5 s; Jellyfin's UserDataChanged for the favourite empties DogEar's cache of details meanwhile). The player
             // has the book as that answer comes, not when look asks again 5 s after the failure.
@@ -1166,10 +1168,10 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await stopAndSettle().catch(() => {});
             }
 
-            // 24. Jellyfin's Pause between two files (dogear-pause-between-button, fix 8): a bookmark 4 s before the end
-            // of Long Book's first file tapped on its page, its player open, and the second file's PlaybackInfo held, so
-            // DogEar's player holds nothing between them; then Jellyfin's Pause. DogEar's button should show Play at once,
-            // not when the next file comes.
+            // 24. Jellyfin's Pause between two files (dogear-bug-pause-between-button, fix 8): a bookmark 4 s before
+            // the end of Long Book's first file tapped on its page, its player open, and the second file's PlaybackInfo
+            // held, so DogEar's player holds nothing between them; then Jellyfin's Pause. DogEar's button should show
+            // Play at once, not when the next file comes.
             {
                 await noProgress([BOOK]);
                 await freshPage();
@@ -1196,11 +1198,11 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await unbookmark(BOOK, bm);
             }
 
-            // 25. A start of another book whose play fails before it reaches the player (dogear-failed-start-shows-new-book,
-            // fix 5): Long Book plays at 20 s, Multi Book's Play pressed on its page, and jellyfin-web's look-up of its
-            // files for the play (Users/{id}/Items?Ids=...) failing both times (the start and the start watch's retry).
-            // Long Book plays on: DogEar's player shows it again as the play fails, and a skip forward moves it on from
-            // its own place.
+            // 25. A start of another book whose play fails before it reaches the player
+            // (dogear-bug-failed-start-shows-new-book, fix 5): Long Book plays at 20 s, Multi Book's Play pressed on
+            // its page, and jellyfin-web's look-up of its files for the play (Users/{id}/Items?Ids=...) failing both
+            // times (the start and the start watch's retry). Long Book plays on: DogEar's player shows it again as the
+            // play fails, and a skip forward moves it on from its own place.
             {
                 const other = q.queued;
                 await noProgress([BOOK, other.id]);
@@ -1225,10 +1227,11 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await stopAndSettle().catch(() => {});
             }
 
-            // 26. Jellyfin's Play between two files after a paused move (dogear-play-between-files-after-paused-move, in
-            // player.js): Long Book paused in its first file, DogEar's Next into the second with its PlaybackInfo held,
-            // so DogEar's player holds nothing; then Jellyfin's Play, the bar's button (playPause) or the lock screen's
-            // and a headset's (unpause). The player should be paused there, and the second file play as it comes.
+            // 26. Jellyfin's Play between two files after a paused move
+            // (dogear-bug-play-between-files-after-paused-move, in player.js): Long Book paused in its first file,
+            // DogEar's Next into the second with its PlaybackInfo held, so DogEar's player holds nothing; then
+            // Jellyfin's Play, the bar's button (playPause) or the lock screen's and a headset's (unpause). The player
+            // should be paused there, and the second file play as it comes.
             for (const [how, m] of [['the bar\'s button (playPause)', 'playPause'], ['the lock screen\'s Play (unpause)', 'unpause']]) {
                 await noProgress([BOOK]);
                 await freshPage();
@@ -1258,12 +1261,12 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await stopAndSettle().catch(() => {});
             }
         }
-        // 27. Auto-resume's wait (dogear-autoresume-wait-rewrite): Long Book started from Jellyfin's side (not DogEar's own
-        // play: auto-resume applies) with a saved place, its seek or its folder's jump waiting for the player to load.
-        // Judged from the client: the websocket's Seek and Play, page errors, and where the book plays. A transcoded play's
-        // Stop is recorded only once its transcode ends (PlaystateController.cs 12.4 lines 251-258, 1.5 s or more), so a
-        // wait that read the session's now-playing item sent the seek after it (jellyfin-web threw) or started the book
-        // again with the jump. Each case on a fresh page.
+        // 27. Auto-resume's wait (dogear-bug-autoresume-wait-rewrite): Long Book started from Jellyfin's side (not
+        // DogEar's own play: auto-resume applies) with a saved place, its seek or its folder's jump waiting for the
+        // player to load. Judged from the client: the websocket's Seek and Play, page errors, and where the book plays.
+        // A transcoded play's Stop is recorded only once its transcode ends (PlaystateController.cs 12.4 lines 251-258,
+        // 1.5 s or more), so a wait that read the session's now-playing item sent the seek after it (jellyfin-web
+        // threw) or started the book again with the jump. Each case on a fresh page.
         {
             const sent = [];
             let transcode = false;

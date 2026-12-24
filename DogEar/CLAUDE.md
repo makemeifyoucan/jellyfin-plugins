@@ -36,7 +36,7 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
     move is under way: `moveUnderWay`), when the book's late `play()` isn't played (`unanswered`), or when
     `audiobooks.js` takes its start as lost (`startTimedOut`, `hub.letGo`), the last two unless a change of item is
     past its stop.
-    Limits: dogear-limit-stop-while-loading, wcf-reader-fail-left-player.
+    Limits: dogear-limit-stop-while-loading, wcf-bug-reader-fail-left-player.
   - **Commands while the book's file is on its way** (*a pause as a file comes*, `watchSeeks`, `watchStop`) are passed
     on naming DogEar's player: a Stop, a Pause or a Play from the moment the start asks DogEar's player for its profile
     until the file plays, however long that takes (`filesAsked`; before it, 15 s at most, and not for the page's first
