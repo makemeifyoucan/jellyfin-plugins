@@ -39,7 +39,7 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
     Limits: dogear-limit-stop-while-loading, wcf-reader-fail-left-player.
   - **Commands while the book's file is on its way** (*a pause as a file comes*, `watchSeeks`, `watchStop`) are passed
     on naming DogEar's player: a Stop, a Pause or a Play from the moment the start asks DogEar's player for its profile
-    until the file plays, however long that takes (`mine`, at `beginMove`; before it, 15 s at most, and not for the
+    until the file plays, however long that takes (`until`, at `beginMove`; before it, 15 s at most, and not for the
     page's first start); a skip or a seek once the file's `play()` has come. A speed isn't (a limit).
   - ***a stop between two items***: a play that a Stop overtook isn't played, and its `play()` is left unanswered.
   - ***a start elsewhere as a file loads***: a book started with no player current gives way to an item another local

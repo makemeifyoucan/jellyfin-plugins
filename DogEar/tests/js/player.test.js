@@ -5592,7 +5592,7 @@ run(async () => {
         ['pause', 'unpause', 'stopped'].forEach(type => t.deps.events.on(t.player, type, () => list.push(type)));
         return list;
     };
-    // A first book, played and stopped: DogEar's player watches playbackManager from its first play on a page.
+    // A first book, played and stopped: DogEar's player watches playbackManager from its first start on a page.
     const watched = async t => {
         await t.pm.play({ items: [book('w0', 30)] });
         await turns();
@@ -6766,19 +6766,17 @@ run(async () => {
         for (const after of ['idle', 'a song']) {
             for (const window of ['before play() arrives', 'while the file loads']) {
                 for (const press of ['Stop', 'Pause']) {
-                    const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
-                    const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, own: true, durationOf: heldFile('b2') });
+                    const B = book('b2', 20), g = gatedNext('b2');
+                    const t = await setup({ items: { w0: book('w0', 30), b2: B }, profile: g.profile, own: true, durationOf: heldFile('b2') });
                     if (!first) {
-                        await t.pm.play({ items: [A] });
-                        await turns();
-                        await t.pm.stop();
+                        await watched(t);
                     }
                     if (after === 'a song') {
                         await t.pm.play({ items: [song('s1')] });
                         await turns();
                     }
                     t.pm.play({ items: [B] });
-                    await faded();
+                    await (after === 'a song' ? faded() : turns());
                     if (window === 'while the file loads') {
                         g.release();
                         await turns();
@@ -6808,12 +6806,10 @@ run(async () => {
     }
     for (const first of [true, false]) {
         // A start that failed is over (cancelPlayback): a Pause or a Stop later isn't this player's, nor kept for the next.
-        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
-        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile });
+        const B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, profile: g.profile });
         if (!first) {
-            await t.pm.play({ items: [A] });
-            await turns();
-            await t.pm.stop();
+            await watched(t);
         }
         t.pm.play({ items: [B] });
         await turns();
@@ -6835,7 +6831,7 @@ run(async () => {
         await turns();
         g.release();
         await turns();
-        const song1 = who(t) === 'jellyfin' && t.hub.item() === null;
+        const song1 = playsSong(t, 's1') && t.hub.item() === null;
         await t.pm.stop();
         const events = ownEvents(t);
         t.pm.pause();
