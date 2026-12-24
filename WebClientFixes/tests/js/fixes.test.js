@@ -9986,21 +9986,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.pm.hold('playbackInfo');
     };
     test('next-stop', async check => {
-        // jellyfin-web's stop in a theme gap while Jellyfin's player holds nothing (the item picked not handed to it yet):
-        // passed on like any stop that isn't the user's, so that the stop wrappers beneath (another plugin's) get it.
-        const t = await nextStops('f=&c=next-stop', 'audio');
-        let stops = 0;
-        const stop = t.audio.stop;
-        t.audio.stop = function () { stops++; return stop.apply(this, arguments); };
-        t.pm.play(Object.assign({ items: [{ Id: 'song1' }] }, THEME_PLAY)); // song1, playing, is a theme
-        await t.pick({ Id: 'song2', MediaType: 'Audio' });
-        const before = stops; // onPlaybackChanging's
-        await t.stop(); await t.fetch(); await t.probe(); await t.load();
-        check('next-stop: a stop naming no player in a theme\'s gap, the player holding nothing: passed on to Jellyfin\'s stop, the item picked plays, nothing counted or judged',
-            before === 1 && stops === 2 && t.pm.starts.join() === 'song1,song2' && !appliedCount(t.w, 'next-stop') && !checks(t.posts).length, `${before} ${stops} ${nextStopDetail(t)}`);
-    });
-    test('next-stop', async check => {
-        // Next within a theme's own items: no theme mark, jellyfin-web's stop is for the next theme too. And a film
+        // Next within a theme's own items: jellyfin-web's stop holds the next theme, as a user's Stop. And a film
         // picked while a theme video plays (in the video player, without the video page): left to Jellyfin once its
         // player's play is under way, as after an item in another player.
         const [next, film] = await Promise.all([firstStop('f=next-stop', { slow: true }), firstStop('f=&c=next-stop', { slow: true })]);
@@ -10022,38 +10008,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: a film picked while a theme video plays, the bar\'s Stop while its file loads: left to Jellyfin, nothing counted or judged', !!el && !appliedCount(film.w, 'next-stop') && !checksOf(film) && !film.w.__webClientFixes.failed.length, film.detail());
     });
     test('next-stop', async check => {
-        // jellyfin-web's stop of its theme while the item picked loads in the theme's player, in two more cases. video:
-        // a film after a theme video, left to Jellyfin for a Stop naming the player, but still the theme's gap. early:
-        // a song picked while the theme still loaded (no move begun at the pick): the gap is marked by what stopped.
-        const [video, early] = await Promise.all([firstStop('f=&c=next-stop', { slow: true }), firstStop('f=next-stop', { slow: true })]);
-        await video.pick(filmItem('themevideo'), THEME_PLAY); await video.fetched(); await video.arrive();
-        await until(() => video.startedItems() === 'themevideo');
-        await video.pick(filmItem('film1')); await video.fetched();
-        await early.pick(songItem('theme1'), THEME_PLAY);
-        early.pm.hold('precheck');
-        early.pm.play({ items: [early.item] }).catch(() => {});
-        await until(() => early.pm.held('precheck') > 0);
-        await early.fetched(); await early.arrive();
-        await until(() => early.startedItems() === 'theme1');
-        early.pm.release('precheck');
-        await until(() => early.pm.held('playbackInfo') > 0);
-        await early.fetched();
-        for (const t of [video, early]) {
-            await until(() => t.loading().length > 0, 5000);
-            const el = t.loading().pop();
-            await t.pm.stop();
-            if (el) { t.media.metadata(el, 180); }
-            await until(() => t.startedItems().split(',').length === 2, 3000);
-            t.el = el;
-        }
-        check('next-stop: jellyfin-web\'s stop while a film picked loads after a theme video: not passed on, the film plays, nothing counted or judged',
-            video.startedItems() === 'themevideo,film1' && !!video.el && !video.el.paused && !appliedCount(video.w, 'next-stop') && !checksOf(video), video.detail());
-        check('next-stop: ...while a song loads that was picked before the theme started: not passed on, the song plays, nothing counted',
-            early.startedItems() === 'theme1,song1' && !!early.el && !early.el.paused && !appliedCount(early.w, 'next-stop'), early.detail());
-    });
-    test('next-stop', async check => {
-        // A theme ending into an item queued behind it (Add to queue, Play next): nothing was picked over the theme, so
-        // a Stop naming no player in that gap is the user's, carried out.
+        // A theme ending into an item queued behind it (Add to queue, Play next): a Stop naming no player in that gap is
+        // carried out.
         const t = await nextStops('f=next-stop', 'audio');
         t.pm.play(Object.assign({ items: [{ Id: 'song1' }] }, THEME_PLAY)); // song1, playing, is a theme
         await t.ends(); await t.stop(); await t.user();
@@ -10070,37 +10026,6 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.pm.stop();
         t.media.metadata(el, 180); await wait(50);
         check('next-stop: a film picked while a film plays, Stop while its file loads: withheld (not reported playing), counted once', t.startedItems() === 'film0' && appliedCount(t.w, 'next-stop') === 1, t.detail());
-    });
-    test('next-stop', async check => {
-        // jellyfin-web's own stop of its theme, later than the test above has it. fade: while the theme fades out for the
-        // item picked (a second stop would cut the fade short, and onPlaybackChanging's stop would never end); under: once
-        // the item picked loads in the theme's player (the stop would reach that item). two: a theme picked while one
-        // plays, where the stop is for both.
-        const [fade, under, two] = await Promise.all([firstStop('f=&c=next-stop', { slow: true }), firstStop('f=&c=next-stop', { slow: true }), firstStop('f=next-stop', { slow: true })]);
-        for (const t of [fade, under, two]) {
-            await t.pick(songItem('theme1'), THEME_PLAY); await t.fetched();
-            await t.arrive();
-            await until(() => t.startedItems() === 'theme1');
-        }
-        const theme = fade.element();
-        await fade.pick(filmItem('film1')); fade.pm.release('playbackInfo'); // a film: the audio player fades out only for another player's item
-        await until(() => theme.volume < 1, 3000); // fading out, 0.7 s in all
-        fade.fading = theme.volume < 1 && !theme.paused;
-        await fade.pm.stop();
-        await until(() => fade.loading().length > 0, 3000);
-        if (fade.loading().length) { fade.media.metadata(fade.loading().pop(), 180); }
-        await until(() => fade.startedItems() === 'theme1,film1', 3000);
-        check('next-stop: jellyfin-web\'s stop while the theme fades out for the item picked: not passed on, the item plays, nothing counted or judged', fade.fading && fade.startedItems() === 'theme1,film1' && !appliedCount(fade.w, 'next-stop') && !checksOf(fade), fade.detail());
-        await under.pick(); await under.fetched();
-        await until(() => under.loading().length > 0, 5000);
-        const el = under.loading().pop();
-        await under.pm.stop();
-        under.media.metadata(el, 180);
-        await until(() => under.startedItems() === 'theme1,song1', 3000);
-        check('next-stop: ...while the item picked loads in the theme\'s player: not passed on, the item plays, nothing counted or judged', under.startedItems() === 'theme1,song1' && !el.paused && !appliedCount(under.w, 'next-stop') && !checksOf(under), under.detail());
-        await two.pick(songItem('theme2'), THEME_PLAY);
-        await two.pm.stop(); await two.fetched(); await wait(20);
-        check('next-stop: ...a theme picked while a theme plays: the stop is for both, the second not started', two.startedItems() === 'theme1' && appliedCount(two.w, 'next-stop') >= 1, two.detail());
     });
     test('next-stop', async check => {
         // Not a first item (a song plays): a film picked, Stop once its player's play is under way. Left to Jellyfin as
@@ -10137,22 +10062,6 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: a Live TV channel picked while a song plays, Stop before it starts: left to play (its stream on the server is closed only by a stop report), nothing counted for its play',
             live.startedItems() === 'song0,song1' && live.plays() && !live.w.__webClientFixes.failed.length, live.detail());
         check('next-stop: ...a song picked the same way: not started', song.startedItems() === 'song0' && appliedCount(song.w, 'next-stop') >= 1, song.detail());
-    });
-    test('next-stop', async check => {
-        // jellyfin-web's own stop of its theme, naming no player, as the user leaves the theme's page before the item
-        // picked there starts (themeMediaPlayer.js v12.4 54-60; seen live on 12.4: the film picked never played): not
-        // the user's. The now-playing bar's Stop, naming the player, still is.
-        const [own, bar] = await Promise.all([firstStop('f=&c=next-stop'), firstStop('f=next-stop')]);
-        for (const t of [own, bar]) {
-            await t.pick(songItem('theme1'), THEME_PLAY); await t.fetched();
-            await until(() => t.startedItems() === 'theme1');
-            await t.pick();
-            await t.pm.stop(t === bar ? t.pm.getCurrentPlayer() : undefined);
-            await t.fetched(); await wait(20);
-        }
-        check('next-stop: a stop naming no player after an item was picked while a theme played (jellyfin-web\'s own, on leaving the theme\'s page): the item plays, nothing counted or judged',
-            own.startedItems() === 'theme1,song1' && own.leftAlone(), own.detail());
-        check('next-stop: ...a Stop naming the player there (the bar\'s): the user\'s, the item not started', bar.startedItems() === 'theme1' && appliedCount(bar.w, 'next-stop') >= 1, bar.detail());
     });
     test('next-stop', async check => {
         // A held item's late play (a Stop in a gap, its next song's play already under way), coming after something
