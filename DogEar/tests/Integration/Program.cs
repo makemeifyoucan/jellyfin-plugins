@@ -4334,7 +4334,8 @@ await Task.Delay(100);
 Check("start over: lapses when the book doesn't start in time", svc.GetResume(relisten, user).PositionTicks == TimeSpan.FromMinutes(7).Ticks);
 svc.StartOverLifetime = TimeSpan.FromMinutes(2);
 var phone = new SessionInfo(sessions, NullLogger.Instance) { Id = "s2", UserId = user.Id, DeviceId = "dev2", DeviceName = "Phone" };
-var fromPhone = new PlaybackController(svc, users, NullLogger<PlaybackController>.Instance)
+// Requests from a device.
+PlaybackController PlaybackFrom(string device) => new PlaybackController(svc, users, NullLogger<PlaybackController>.Instance)
 {
     ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
     {
@@ -4342,11 +4343,12 @@ var fromPhone = new PlaybackController(svc, users, NullLogger<PlaybackController
         {
             User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[]
             {
-                new System.Security.Claims.Claim("Jellyfin-UserId", user.Id.ToString("N")), new System.Security.Claims.Claim("Jellyfin-DeviceId", "dev2")
+                new System.Security.Claims.Claim("Jellyfin-UserId", user.Id.ToString("N")), new System.Security.Claims.Claim("Jellyfin-DeviceId", device)
             }, "test"))
         }
     }
 };
+var fromPhone = PlaybackFrom("dev2");
 var phonePlan = PlanOf(await fromPhone.PlayAsync(relisten.Id, null, null, fromStart: true, deliver: false));
 Started(againFiles[0]); // the phone never started it; the book started on another device (Jellyfin's own Resume there)
 await Task.Delay(100);
@@ -4749,6 +4751,45 @@ Check("left paused: a Mark played with no other device's play is still undone by
 await Paused(1, 6);
 Raise("PlaybackProgress", Prog(againFiles[1], 12, paused: true, playSessionId: "tab"));
 Check("left paused: a place picked there while paused is the place", PlaceNow() == "1 12", PlaceNow());
+
+// Play there after the pause (dogear-bug-paused-device-play-old-place, seen live 24 Dec): its player asks whether the
+// book went on elsewhere meanwhile, to go on from there rather than from its own old place.
+bool? Elsewhere(PlaybackController from, Guid book, long pausedMs) =>
+    ((from.Elsewhere(book, pausedMs).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as ElsewhereDto)?.Moved;
+
+var fromPixel = PlaybackFrom("dev1");
+
+// Paused at 6 min now, changed by `meanwhile`: what its Play is told, by a pause since just before the change.
+async Task<bool?> PlayAfter(Action meanwhile, PlaybackController? from = null)
+{
+    await Paused(1, 6);
+    var since = System.Diagnostics.Stopwatch.StartNew();
+    meanwhile();
+    return Elsewhere(from ?? fromPixel, relisten.Id, since.ElapsedMilliseconds + 20);
+}
+
+Check("left paused, then Play: another device listened on: moved", await PlayAfter(() => OnPhone(1, 6, 9)) == true);
+Check("left paused, then Play: ...and is still, after the reports and the idle Stop of the paused one", await PlayAfter(() => { OnPhone(1, 6, 9); PausedReport(1, 6); IdleStop(1, 6); }) == true);
+Check("left paused, then Play: ...and for the other device, whose own play it was, not", await PlayAfter(() => OnPhone(1, 6, 9), fromPhone) == false);
+Check("left paused, then Play: another device listened on in another file: moved", await PlayAfter(() => OnPhone(2, 0, 9)) == true);
+Check("left paused, then Play: another device went back: moved", await PlayAfter(() => OnPhone(0, 0, 3)) == true);
+Check("left paused, then Play: nothing happened elsewhere: not moved", await PlayAfter(() => PausedReport(1, 6)) == false);
+Check("left paused, then Play: only its own reports, one late: not moved", await PlayAfter(() => Raise("PlaybackProgress", Prog(againFiles[1], 6.1, paused: true, playSessionId: "tab"))) == false);
+Check("left paused, then Play: a place set by hand: moved", await PlayAfter(() => svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks)) == true);
+Check("left paused, then Play: a place set by hand, undone by its own next report: not moved", await PlayAfter(() => { svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks); PausedReport(1, 6); }) == false, PlaceNow());
+Check("left paused, then Play: ...and by hand again after that report: moved", await PlayAfter(() => { svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks); PausedReport(1, 6); svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks); }) == true, PlaceNow());
+Check("left paused, then Play: finished elsewhere: not moved, nothing to go on from", await PlayAfter(() => { OnPhone(1, 6, 30); OnPhone(2, 0, 30); }) == false);
+Check("left paused, then Play: its place cleared elsewhere: not moved", await PlayAfter(() => svc.MarkUnplayed(relisten, user)) == false);
+sessionList.Remove(session); // its connection dropped as it slept (SessionManager.cs v12.4 CloseIfNeededAsync)
+Check("left paused, then Play: its own session gone: its own last report isn't another device's", await PlayAfter(() => Raise("PlaybackProgress", Prog(againFiles[1], 6.1, paused: true, playSessionId: "tab"))) == false);
+Check("left paused, then Play: ...and another device's play still is", await PlayAfter(() => OnPhone(1, 6, 9)) == true);
+sessionList.Insert(0, session);
+svc.ResetProgress(relisten, user);
+OnPhone(1, 6, 9);
+Check("left paused, then Play: another device played before the pause only: not moved (this one played on unheard, with no network)", Elsewhere(fromPixel, relisten.Id, 0) == false);
+Check("left paused, then Play: a pause of any length is taken, by a clock set wrong", Elsewhere(fromPixel, relisten.Id, -5) == false
+    && Elsewhere(fromPixel, relisten.Id, long.MaxValue) == true);
+Check("left paused, then Play: a book that isn't there is refused as Play refuses it", playback.Elsewhere(Guid.NewGuid(), 1000).Result?.GetType() == (await playback.PlayAsync(Guid.NewGuid(), null, null)).Result?.GetType());
 
 // The app suspended while paused, and closed only after another device went on: its Stop says nothing new.
 await Paused(1, 6);

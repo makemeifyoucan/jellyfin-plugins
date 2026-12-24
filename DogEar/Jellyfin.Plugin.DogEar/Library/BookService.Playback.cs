@@ -104,6 +104,21 @@ public sealed partial class BookService
     }
 
     /// <summary>
+    /// Whether the book went on elsewhere while a device's player sat paused: its place was changed in the last
+    /// <paramref name="paused"/> by another device's play or by hand, and it now has one to go on from. By who changed it,
+    /// not by comparing places: a device that played on with no network is ahead of the place kept here.
+    /// </summary>
+    public bool MovedElsewhere(Book book, User user, string? deviceId, TimeSpan paused)
+    {
+        // A change by hand that the paused player's own reports have undone since is no newer place.
+        var files = book.Files.Select(f => f.Id).ToList();
+        var pausedAt = DateTime.UtcNow - paused;
+        var playedAt = _store.LastPlayedOn(user.Id, files, deviceId);
+        return _store.ChangedSince(user.Id, files, playedAt > pausedAt ? playedAt : pausedAt, deviceId, byHand: true)
+            && GetResume(book, user).IsInProgress;
+    }
+
+    /// <summary>
     /// Finds the session that made the current API request.
     /// </summary>
     public SessionInfo? FindSession(Guid userId, string? deviceId)
