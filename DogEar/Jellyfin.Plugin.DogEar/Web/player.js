@@ -763,6 +763,7 @@
                 if (opts === streamInfo) {
                     errorsLive = true;
                     failStart = null;
+                    hub.giveUp(streamInfo.dogearStart); // see "a start given up on"
                 }
             };
             // A seek on its way, or a late one, lands with jellyfin-web's new stream from there, once that is set up
@@ -1630,10 +1631,9 @@
             return m;
         }
 
-        // The stream gave way, and the play that asked for its item is over: it never settles, so it is no longer under
-        // way (see "changes of item"), nor is its file if its move is the latest (see "a pause as a file comes").
-        // Jellyfin's own plays have no mark: taken to be the newest of the item asked before the stream's play() came
-        // (asked), not settled (a limit, with two on their way at once); an older one is over (a Stop, or replaced).
+        // The stream gave way: the play that asked for its item never settles, and is no longer under way (see "changes of
+        // item"), nor is its file if its move is the latest. Jellyfin's own plays have no mark: taken to be the newest of
+        // the item asked before the stream's play() came (asked), not settled (a limit, with two on their way at once).
         function gaveWayFor(stream, asked) {
             var m = (starts[bareId(stream.item && stream.item.Id)] || []).filter(function (s) {
                 return !s.settled && s.at <= asked && asked - s.at < PLAY_SETTLES;
@@ -1685,12 +1685,11 @@
 
         // ---- a start given up on
 
-        // jellyfin-web waits for the server's PlaybackInfo with no time limit, and nothing cancels a play: a book DogEar said
-        // didn't start would play by itself minutes later, and an older play start it over. DogEar marks each play with its
-        // start's number, in the one option jellyfin-web hands to the player as given: aspectRatio (`playbackmanager.js`
-        // 12.4 lines 663 and 2761; only its video player reads it). Once a start's play() has come, or DogEar has said it
-        // didn't (hub.giveUp), any other play of that start or an earlier one is left unanswered. But not one whose stop
-        // has ended what played: refused, nothing would play.
+        // jellyfin-web waits for the server's PlaybackInfo with no limit, and nothing cancels a play: a book DogEar said didn't
+        // start would play minutes later. DogEar marks each play with its start's number, in the one option handed to the
+        // player as given: aspectRatio (`playbackmanager.js` 12.4 lines 663 and 2761; only its video player reads it). Once a
+        // start's play() has come, earlier ones' are left unanswered; once it plays, or DogEar has said it didn't start
+        // (hub.giveUp), its own others too. Not one whose stop has ended what played: nothing would play.
         var marked = {}; // by mark, the moves (start, givenUp) of DogEar's plays yet to come
 
         function lateStart(streamInfo) {
@@ -1700,7 +1699,8 @@
                 log('a start given up on came: not played', { item: streamInfo.item && streamInfo.item.Id });
                 m.settle();
             } else {
-                hub.giveUp(m.start);
+                hub.giveUp(m.start - 1);
+                streamInfo.dogearStart = m.start;
             }
             return !!m.givenUp;
         }

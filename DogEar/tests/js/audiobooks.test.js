@@ -10952,6 +10952,20 @@ run(async () => {
         t.w.close();
     }
     {
+        // ... and when the first of the two comes and its file can't be loaded, the second plays (round 5)
+        const t = await heldStart(true);
+        t.media.fails = () => 4;
+        t.pm.release('playbackInfo');
+        await wait(1000);
+        const failed = !t.hub.element() || t.hub.element().paused;
+        t.media.fails = {};
+        answer(t, 'playbackInfo');
+        await wait(3000);
+        check('a start sent again, the first come but its file not loaded: the second plays', failed && playingItem(t) === B1 && !t.hub.element().paused,
+            { failed, item: playingItem(t), starts: startsOf(t.pm, B1), marks: t.pm.streamInfos.map(i => i.aspectRatio) });
+        t.w.close();
+    }
+    {
         // ... but a chapter picked while Play's own start is on its way plays, though Play's comes first (round 4)
         const t = await setup('#/home', { __own: true, __play: atChapter(single) });
         t.pm.hold('playbackInfo');
