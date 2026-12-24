@@ -7035,8 +7035,9 @@
     //   no plugin: a song picked over a theme song, its file held, reported started with nothing playing, or stopped; a
     //   film over a theme video, the same, its saved place lost to the 0:00 it was reported at).
     // The user's own Stop naming no player there (a remote's, another device's) can't be told from it, and is answered
-    // the same: the item picked plays, and the next Stop, once it does, stops it. Passed on, it would stop a film's load
-    // and lose its saved place as jellyfin-web's own does. When jellyfin-web's comes doesn't tell them apart: at once for
+    // the same: the item picked plays. Only the first is, since jellyfin-web makes one (lines 54-60): any other is the
+    // user's, and stops the item, loading or playing. Passed on, the first would stop a film's load and lose its saved
+    // place, as jellyfin-web's own does. When jellyfin-web's comes doesn't tell them apart: at once for
     // a page with no item, after two requests for an item's page, even once something is picked there, and not at all
     // for a page with the same theme (themeMediaPlayer.js v12.4 lines 80-133). One naming the player (the now-playing
     // bar's) is held as any.
@@ -7492,8 +7493,12 @@
                 };
                 var themesOwn = themeOwed && !player && (!h || (g ? themeItems[g.item] !== true : h.notTheme === true));
                 var current = (h || themesOwn) && currentPlayer(pm);
-                if (themesOwn) {
-                    return themeStopAnswered(h, current) ? Promise.resolve() : run(); // not the user's: jellyfin-web's own, of its theme
+                if (themesOwn) { // not the user's: jellyfin-web's own, of its theme
+                    if (!repairing('next-stop') || !themeStopAnswered(h, current)) {
+                        return run();
+                    }
+                    themeOwed = false; // it makes one
+                    return Promise.resolve();
                 }
                 if (!h || !usersStop(player, current, h)) {
                     return run();
