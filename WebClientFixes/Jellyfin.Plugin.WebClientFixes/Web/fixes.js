@@ -6417,22 +6417,21 @@
     // 1. Never heard again, and nothing of it answered on the player's next item: paused, muted, its autoplay off, and
     //    the player's error listener off it (playWithPromise puts it on once the element plays, htmlMediaHelper.js
     //    v12.4 211-213, after the stop's destroy took it off).
-    // 2. Its hls.js, if that load made one that still feeds it (htmlVideoPlayer/plugin.js v12.4 567-582; hls: the one
-    //    noteHls saw made for it, else the player's): destroyed, and taken off the player if it is still there. Nobody
+    // 2. Its hls.js, if that load made one that still feeds it (htmlVideoPlayer/plugin.js v12.4 567-582; the one
+    //    noteHls put on it, else the player's): destroyed, and taken off the player if it is still there. Nobody
     //    else ends it once the player has begun another play. Its destroy can throw (jellyfin-web guards the call,
     //    htmlMediaHelper.js v12.4 234-245).
     // 3. Emptied (as the player's destroy empties an element it still has), which ends its loading: always after step
     //    2, whether the destroy threw or not; without it, only when the source is a file's. A blob: source whose
     //    hls.js wasn't found is left as step 1 made it: emptying it under a running hls.js makes errors.
-    function silence(video, player, hls) {
+    function silence(video, player) {
         video.pause();
         video.muted = true;
         video.autoplay = false;
         if (typeof player.onError === 'function') {
             video.removeEventListener('error', player.onError);
         }
-        hls = hls || player._hlsPlayer;
-        var own = !!hls && hls.media === video;
+        var hls = video.__wcfHls || player._hlsPlayer, own = !!hls && hls.media === video;
         if (own) {
             if (player._hlsPlayer === hls) {
                 player._hlsPlayer = null;
@@ -6445,41 +6444,30 @@
         }
     }
 
-    // The hls.js the video player makes for a reload's element (watch.video), noted as the player is handed it
-    // (watch.hls): the next item's play can put its own there before the ended load answers (both waiting on the first
-    // download of hls.js: plugin.js v12.4 554-582; seen live on 12.4, where the first then fetched its 30 s of stream
-    // unheard and stayed until the page went), and the first can then be found nowhere else. The player keeps its
-    // _hlsPlayer through this from the first reload on; a watch ends with its load (unwatch).
-    function noteHls(player, watch) {
-        var watches = player.__wcfHlsWatches;
-        if (!watches) {
-            watches = [];
-            var value = player._hlsPlayer;
-            Object.defineProperty(player, '_hlsPlayer', {
-                configurable: true,
-                enumerable: true,
-                get: function () {
-                    return value;
-                },
-                set: function (hls) {
-                    value = hls;
-                    watches.forEach(function (w) {
-                        if (hls && hls.media === w.video) {
-                            w.hls = hls;
-                        }
-                    });
+    // Every hls.js the video player is handed (plugin.js v12.4 582), noted on the element it feeds (__wcfHls), from the
+    // player's first reload on. The next item's play can put its own on the player before an ended load answers (both
+    // waiting on the first download of hls.js: plugin.js v12.4 554-582; seen live on 12.4, where the ended load's then
+    // fetched its 30 s of stream unheard and stayed until the page went), and the ended load's is then on the player no
+    // more. The player keeps its _hlsPlayer through this.
+    function noteHls(player) {
+        if (player.__wcfHlsNoted) {
+            return;
+        }
+        var value = player._hlsPlayer;
+        Object.defineProperty(player, '_hlsPlayer', {
+            configurable: true,
+            enumerable: true,
+            get: function () {
+                return value;
+            },
+            set: function (hls) {
+                value = hls;
+                if (hls && hls.media) {
+                    hls.media.__wcfHls = hls;
                 }
-            });
-            player.__wcfHlsWatches = watches; // once the property is in place
-        }
-        watches.push(watch);
-    }
-
-    function unwatchHls(player, watch) {
-        var watches = player.__wcfHlsWatches || [], i = watches.indexOf(watch);
-        if (i >= 0) {
-            watches.splice(i, 1);
-        }
+            }
+        });
+        player.__wcfHlsNoted = true; // once the property is in place
     }
 
     // The play of one of Jellyfin's own players (onPlay): an item's first stream ends what a stop left; a reload after a
@@ -6502,13 +6490,11 @@
         }
         var n = player.__wcfPlays = (player.__wcfPlays || 0) + 1;
         var video = reloading && player.id === 'htmlvideoplayer' ? document.querySelector('.videoPlayerContainer video') : null;
-        var watch = { video: video, hls: null };
         if (video) {
-            attempt('a player\'s play', noteHls, [player, watch]); // failing, only the player's own hls.js is looked at
+            attempt('a player\'s play', noteHls, [player]); // failing, only the player's own hls.js is looked at
         }
         var result = play();
         if (!reloading || !result || typeof result.then !== 'function') {
-            unwatchHls(player, watch);
             return result;
         }
         // Ended by a stop while it loads (abandoned): its answer withheld from Jellyfin, which has stopped, and if it plays
@@ -6519,9 +6505,8 @@
             if (player.__wcfReload === reload) {
                 player.__wcfReload = null;
             }
-            unwatchHls(player, watch);
             if (reload.abandoned && video && !video.isConnected) {
-                attempt('a player\'s play', silence, [video, player, watch.hls]); // failing, as Jellyfin leaves it
+                attempt('a player\'s play', silence, [video, player]); // failing, as Jellyfin leaves it
             }
             return reload.abandoned;
         };
