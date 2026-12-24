@@ -4250,6 +4250,13 @@ run(async () => {
 
     // ================================================================ 1.6.1: reaching the player reliably
     // Opens the library and presses a book's play button.
+    // The server answers at last: every round trip held at the gate, in order, and those to come.
+    const answer = (t, gate) => {
+        t.pm.unhold(gate);
+        while (t.pm.held(gate)) {
+            t.pm.release(gate);
+        }
+    };
     const playFromLibrary = async (doc, id) => {
         doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
         await wait(150);
@@ -10804,12 +10811,10 @@ run(async () => {
             t.w.close();
         }
     }
-    // The server answers at last: every round trip held at the gate, in order, and those to come.
-    const answer = (t, gate) => {
-        t.pm.unhold(gate);
-        while (t.pm.held(gate)) {
-            t.pm.release(gate);
-        }
+    const toldNotStarted = async t => {
+        const said = () => /didn't start on this device/.test(t.doc.body.textContent);
+        await waitFor(said, 60000);
+        return said();
     };
     {
         // dogear-bug-slow-start-plays-after-toast: a book started on a link so slow that the server's word on how to stream
@@ -10821,9 +10826,7 @@ run(async () => {
             t.pm.hold('playbackInfo');
             await wait(900);
             await playFromLibrary(t.doc, 'book2');
-            const said = () => /didn't start on this device/.test(t.doc.body.textContent);
-            await waitFor(said, 60000);
-            const told = said(), asked = t.pm.held('playbackInfo');
+            const told = await toldNotStarted(t), asked = t.pm.held('playbackInfo');
             if (again) {
                 t.pm.play({ items: [t.itemFor(B1)] }).catch(() => {});
                 await wait(500);
@@ -10845,9 +10848,7 @@ run(async () => {
         await wait(1000);
         t.pm.hold('items');
         await playFromLibrary(t.doc, 'book1');
-        const said = () => /didn't start on this device/.test(t.doc.body.textContent);
-        await waitFor(said, 60000);
-        const told = said(), song = (t.pm.currentItem(t.own.audio) || {}).Id;
+        const told = await toldNotStarted(t), song = (t.pm.currentItem(t.own.audio) || {}).Id;
         answer(t, 'items');
         await wait(5000);
         check('a start said not to have come while a song plays on, answered afterwards: the book plays', told && song === SONG && playingItem(t) === A1,
@@ -14497,10 +14498,7 @@ run(async () => {
         const asked = nextStarted(t.calls);
         t.doc.querySelector('.abp-player [data-chapter="0"]').click();
         await wait(500);
-        t.pm.unhold('precheck');
-        while (t.pm.held('precheck')) {
-            t.pm.release('precheck'); // the next book's play, then the chapter's
-        }
+        answer(t, 'precheck'); // the next book's play, then the chapter's
         await wait(6000);
         const el = t.hub.element();
         check('a chapter picked once the next book\'s play is sent: it plays, and stays', asked === 1 && playingItem(t) === CRED && !!el && !el.paused, Object.assign({ asked }, atEnd(t)));

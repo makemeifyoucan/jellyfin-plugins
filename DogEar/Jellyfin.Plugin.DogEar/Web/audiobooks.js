@@ -1037,7 +1037,8 @@
 
     // player, item: what jellyfin-web says it started. With both starts landing at once, the first one's Stop empties the
     // player under the second, whose start is told all the same: a Stop then finds nothing to stop and says nothing, and
-    // the book would stay on Jellyfin's bar. So its end is told here, as player.js tells it (stopBetween).
+    // the book would stay on Jellyfin's bar. So its end is told here, as player.js tells it (stopBetween) for a Stop within
+    // 15 s of the move.
     function stopGivenUp(player, item) {
         var p = state.planned;
         if (!p.gaveUp || !item || normId(item.Id) !== p.file || playedOther(p)) {
@@ -1053,9 +1054,10 @@
 
     // What was asked of playbackManager since the start's own play was about to be (planned.sent): how many naming the
     // start's file (ofFile), how many the listener surely asked for since (since), and whether the first naming the file is
-    // among those (own: 1 or 0). The first naming it is the start's own play: as it is asked, or later in a SyncPlay group
-    // (its request runs jellyfin-web's play once the group's queue comes back: syncPlay/ui/players/NoActivePlayer.js lines
-    // 46 and 64, core/QueueCore.js line 233, at 12.4).
+    // among those (own: 1 or 0); and how many were plays or moves in the queue, not Stops (plays). The first naming the
+    // file is the start's own play: as it is asked, or later in a SyncPlay group (its request runs jellyfin-web's play
+    // once the group's queue comes back: syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js line
+    // 233, at 12.4).
     function picksOver(p) {
         var picks = hub.picksSince(p.sent || 0); // none counted before the page's first start
         var ofFile = function (pick) {
@@ -1064,7 +1066,8 @@
         // Those the listener surely asked for since: not a play or move that came in a SyncPlay group (see picked in
         // player.js: it may be an earlier start's), a Stop always.
         var since = picks.filter(function (pick) { return !pick.ids || !pick.group; });
-        return { ofFile: picks.filter(ofFile).length, since: since.length, own: since.some(ofFile) ? 1 : 0 };
+        return { ofFile: picks.filter(ofFile).length, since: since.length, own: since.some(ofFile) ? 1 : 0,
+            plays: picks.filter(function (pick) { return !!pick.ids; }).length };
     }
 
     // Whether another play naming the start's file was asked since its own. A play of something else doesn't count: the
@@ -1075,7 +1078,7 @@
 
     // Whether any other play or move in Jellyfin's queue was asked since the start's own play: what lands may be that one's.
     function playedOther(p) {
-        return hub.picksSince(p.sent).filter(function (pick) { return !!pick.ids; }).length > 1;
+        return picksOver(p).plays > 1;
     }
 
     // Whether the listener asked for anything since the start (a Stop, a play, a pick in Jellyfin's queue, or, once the
