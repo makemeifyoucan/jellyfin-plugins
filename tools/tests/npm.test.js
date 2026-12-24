@@ -6,10 +6,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { onlyScratchGit } = require('../scratch-git');
 
 const tools = path.join(__dirname, '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-test-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
+onlyScratchGit(scratch);
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
