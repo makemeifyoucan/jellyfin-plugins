@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { JSDOM, ResourceLoader, VirtualConsole } = require('jsdom');
 const { checks } = require('../../../tools/checks');
-const { wait, loseFocus } = require('./pages');
+const { wait, nowUtc, loseFocus } = require('./pages');
 
 const code = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
 
@@ -385,7 +385,7 @@ async function restartThrough(t, opts = {}) {
     server.boot = 'boot-2';
     server.failed = opts.failed || [];
     server.waiting = [];
-    server.history = [{ Seconds: 23.4, Kind: 'restart', ReadyUtc: new Date().toISOString() }];
+    server.history = [{ Seconds: 23.4, Kind: 'restart', ReadyUtc: nowUtc() }];
     server.statusDelay = 100;
     server.state = 'up';
     await until(() => /back/i.test(card().querySelector('b').textContent));
@@ -1000,7 +1000,7 @@ run(async () => {
         const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
         const said = [];
         new t.w.MutationObserver(() => said.push(t.card() ? t.card().textContent : '')).observe(t.doc.body, { childList: true, subtree: true, characterData: true });
-        t.server.history = [{ Seconds: null, Kind: 'unexpected', ReadyUtc: new Date().toISOString() }];
+        t.server.history = [{ Seconds: null, Kind: 'unexpected', ReadyUtc: nowUtc() }];
         t.server.boot = 'boot-2';
         await t.w.ServerControlInterface.refresh();
         await until(() => t.card() && /Every plugin loaded/.test(t.card().textContent), 500);
@@ -1222,7 +1222,7 @@ run(async () => {
         // before, not this restart's: when it started again is told, not how long it took.
         const t = await open();
         const ws = new t.w.WebSocket('ws://srv/socket');
-        t.server.history = [{ Seconds: 3720, Kind: 'restart', ReadyUtc: new Date().toISOString() }];
+        t.server.history = [{ Seconds: 3720, Kind: 'restart', ReadyUtc: nowUtc() }];
         ws.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
         t.server.state = 'down';
         await until(() => /offline/.test(t.card().querySelector('b').textContent));
@@ -1406,7 +1406,7 @@ run(async () => {
         new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.Event('close'));
         await until(() => t.card() && /Lost/.test(t.card().textContent));
         t.server.history = [{ Seconds: 31, Kind: 'restart', ReadyUtc: new Date(Date.now() - 9 * 86400000).toISOString() }];
-        t.server.readyUtc = new Date().toISOString();
+        t.server.readyUtc = nowUtc();
         t.server.boot = 'boot-2';
         t.server.state = 'up';
         await until(() => t.card() && /Every plugin loaded/.test(t.card().textContent));
@@ -1419,7 +1419,7 @@ run(async () => {
         t.server.state = 'down';
         new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.Event('close'));
         await until(() => t.card() && /Lost/.test(t.card().textContent));
-        t.server.history = [{ Seconds: 7240, Kind: 'restart', ReadyUtc: new Date().toISOString() }];
+        t.server.history = [{ Seconds: 7240, Kind: 'restart', ReadyUtc: nowUtc() }];
         t.server.boot = 'boot-2';
         t.server.state = 'up';
         await until(() => t.card() && /Every plugin loaded/.test(t.card().textContent));

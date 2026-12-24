@@ -14,6 +14,8 @@ const { checks } = require('../../../tools/checks');
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) { await wait(5); } };
+// The page time as the server writes a time: new Date() alone stays on real time, which page time runs ahead of.
+const nowUtc = () => new Date(Date.now()).toISOString();
 // The focus gone to nothing, as a browser does when the button that has it is disabled (jsdom leaves it there, and its
 // blur() does nothing on a disabled one).
 const loseFocus = doc => {
@@ -39,4 +41,4 @@ function pageChecks() {
     return { check, run, pageWindow, start };
 }
 
-module.exports = { pageChecks, wait, until, loseFocus };
+module.exports = { pageChecks, wait, until, nowUtc, loseFocus };
