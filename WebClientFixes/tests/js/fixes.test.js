@@ -9866,7 +9866,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: a Stop while a SyncPlay group\'s first item loads: left to play (the group waits for each member\'s start), nothing counted or judged',
             group.startedItems() === 'song1' && group.leftAlone(), group.detail());
     });
-    // The same harness with a song playing first (not a first item): after(t) plays song0 and waits for its start.
+    // The same harness with a song playing first (not a first item): afterSong(t, item) plays it (song0, or a film) and waits for its start.
     const afterSong = async (t, item = songItem('song0')) => {
         t.pm.unhold('playbackInfo');
         t.pm.play({ items: [item] }).catch(() => {});

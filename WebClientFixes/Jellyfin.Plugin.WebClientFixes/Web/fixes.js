@@ -6786,8 +6786,8 @@
     // one in that item's gap. Nothing played, so nothing is handed to Jellyfin (no player to let go, no queue set yet).
     //
     // Left to Jellyfin, the Stop lost as without the fix:
-    // - A video whose player's play is under way, first or after an item in another player (nextPlay). As it begins to play, its player asks for the video page
-    //   (htmlVideoPlayer's onPlaying: showVideoOsd, before its play answers), which, shown with no player, goes Home or
+    // - A video whose player's play is under way, first or after an item in another player (nextPlay). As it begins to
+    //   play, its player asks for the video page (htmlVideoPlayer's onPlaying: showVideoOsd, before its play answers), which, shown with no player, goes Home or
     //   stays empty (playback/video/index.js v12.4 lines 581-586 and 1668-1714): withholding the play would leave the
     //   user there. A second Stop, once the video plays, stops it. A Stop before the video reaches its player is
     //   carried out.
@@ -6879,8 +6879,9 @@
     }
 
     // Next, Previous, a queue entry or a pick while one of those players holds an item: a move, until its playbackstop.
-    // first: a pick (playbackManager.play) with no player current is one too, until that play answers.
-    function beginMove(pm, first) {
+    // first: a pick (playbackManager.play) with no player current is one too, until that play answers. theme: a pick of
+    // jellyfin-web's theme media.
+    function beginMove(pm, first, theme) {
         if (move) {
             endMove(move, true); // a pick after a Stop is the user's: that Stop no longer waits
         }
@@ -6889,7 +6890,9 @@
         if (first || (queuedPlayer(player) && holdsSource(player))) {
             move = newGap(null, player);
             move.first = first;
-            move.theme = !first && themeIds.indexOf(streamItem(player.streamInfo)) >= 0; // begun while a theme plays
+            // Begun while a theme plays, for an item that is none (theme: a theme picked; jellyfin-web's stop is then for
+            // both, as a user's).
+            move.theme = !first && !theme && themeIds.indexOf(streamItem(player.streamInfo)) >= 0;
             wrapNextPlays(pm);
         }
     }
@@ -7170,11 +7173,8 @@
             }
             var theme = themePlay(options);
             themes = themes || theme; // before the move: a theme's own play is no first item to hold
-            beginMove(pm, true); // before the theme's items are noted: what plays now is the theme before it
+            beginMove(pm, true, theme); // before the theme's items are noted: what plays now is the theme before it
             if (theme) {
-                if (move) {
-                    move.theme = false; // a theme picked while one plays: jellyfin-web's stop is for both, as a user's
-                }
                 themeIds = options.items.map(function (i) {
                     return i && i.Id;
                 });
