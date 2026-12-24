@@ -149,7 +149,7 @@ public sealed partial class PlaybackMonitor
             // Stopped at a file's beginning, where it started: nothing of it was heard. jellyfin-web reports a file it couldn't
             // load as started and, a moment on, stopped there (playbackmanager.js v12.4 lines 2768-2779). One without a place
             // yet gets none: the book stays where it was.
-            if (!finished && ticks < StartedAtBeginningTicks && prior is null && RepeatsStart(e, user))
+            if (!finished && ticks < StartedAtBeginningTicks && prior is null && LastPlaceOf(e, user)?.Ticks == ticks)
             {
                 _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedNow(e, user));
                 continue;
@@ -161,8 +161,9 @@ public sealed partial class PlaybackMonitor
         return true;
     }
 
-    private bool RepeatsStart(PlaybackStopEventArgs e, User user) => e.PlaybackPositionTicks is { } ticks && e.Session is { } session
-        && _lastPlaces.TryGetValue((user.Id, session.Id, e.Item.Id), out var last) && last.Ticks == ticks;
+    // The place this device's play of the file last gave (_lastPlaces), or null.
+    private LastPlace? LastPlaceOf(PlaybackProgressEventArgs e, User user) =>
+        e.Session is { } session && _lastPlaces.TryGetValue((user.Id, session.Id, e.Item.Id), out var last) ? last : null;
 
     // Whether a Stop only repeats the place its play last gave, and the book was changed since: by another device's play, or
     // by hand (Mark played or unplayed, a place set). It is no place then, nor its file's end. Jellyfin's idle check raises
@@ -182,7 +183,7 @@ public sealed partial class PlaybackMonitor
     // 947).
     private bool RepeatsChanged(PlaybackProgressEventArgs e, User user, ref Book? book, bool byHand)
     {
-        if (e.Session is not { } session || !_lastPlaces.TryGetValue((user.Id, session.Id, e.Item.Id), out var last)
+        if (e.Session is not { } session || LastPlaceOf(e, user) is not { } last
             || (e.PlaybackPositionTicks != last.Ticks && e.PlaybackPositionTicks != session.LastPlaybackCheckInPositionTicks))
         {
             return false;
@@ -216,8 +217,7 @@ public sealed partial class PlaybackMonitor
     // Whether the file was marked played as its play started, by an earlier listen, and hasn't been changed by hand since,
     // as every way to take the mark off is.
     private bool MarkedBefore(PlaybackProgressEventArgs e, User user) =>
-        e.Session is { } session && _lastPlaces.TryGetValue((user.Id, session.Id, e.Item.Id), out var last)
-            && last.MarkedAtStart is { } start && !_store.ChangedByHandSince(user.Id, e.Item.Id, start);
+        LastPlaceOf(e, user)?.MarkedAtStart is { } start && !_store.ChangedByHandSince(user.Id, e.Item.Id, start);
 
     // Whether a Stop is of the play before a "Play from beginning" in this session, handled after it (_startedOver).
     private bool StopOfPlayBefore(PlaybackStopEventArgs e, User user, ref Book? book)

@@ -53,10 +53,10 @@ public sealed partial class M4bCombiner
             var job = new RunningJob { Folder = folder, Work = work, Partials = outputs.Select(o => o.Partial).ToList(), Finals = outputs.Select(o => o.Final).ToList() };
             NoteJob(job);
             noted = true;
-            var complained = await EncodeAllAsync(book, outputs, format, work, status, ct).ConfigureAwait(false);
+            await EncodeAllAsync(book, outputs, format, work, status, ct).ConfigureAwait(false);
             status.State = "verifying";
             status.Message = outputs.Count > 1 ? "Checking the new files" : "Checking the new file";
-            await VerifyAsync(book, outputs, complained, format, ct).ConfigureAwait(false);
+            await VerifyAsync(book, outputs, format, ct).ConfigureAwait(false);
             CheckUnchanged(book); // files can be added to it while hours of it are encoded
             outputs.ForEach(o => ToDisk(o.Partial));
             Commit(book, folder, oneFile, outputs, startOf, job, ref keepRecord);
@@ -147,13 +147,12 @@ public sealed partial class M4bCombiner
     // One channel or two: the most any of the files has, no more than two.
     private static int ChannelsOf(IEnumerable<ProbeInfo> probes) => Math.Clamp(probes.Max(p => p.Channels), 1, 2);
 
-    // Each new file in turn, the job's percent following the whole book's length. Returns whether ffmpeg complained of each.
-    private async Task<List<bool>> EncodeAllAsync(Book book, List<Output> outputs, AudioFormat format, string work, CombineStatusDto status, CancellationToken ct)
+    // Each new file in turn, the job's percent following the whole book's length.
+    private async Task EncodeAllAsync(Book book, List<Output> outputs, AudioFormat format, string work, CombineStatusDto status, CancellationToken ct)
     {
         var cover = CoverPath(book);
         var total = outputs.Sum(o => o.Seconds);
         var before = 0.0;
-        var complained = new List<bool>();
         for (var n = 0; n < outputs.Count; n++)
         {
             var o = outputs[n];
@@ -161,25 +160,23 @@ public sealed partial class M4bCombiner
                 : outputs.Count > 1 ? $"Encoding file {n + 1} of {outputs.Count} to {format.Name} {o.Kbps} kbps"
                 : $"Encoding to {format.Name} {o.Kbps} kbps";
             var done = before;
-            complained.Add(await EncodeAsync(book, o, format, cover, work, seconds =>
+            await EncodeAsync(book, o, format, cover, work, seconds =>
             {
                 // Never back: jellyfin-ffmpeg 7's last time, for a file with a cover, is the cover's own (0.04 s).
                 if (total > 0)
                 {
                     status.Percent = Math.Clamp(Math.Round((done + seconds) / total * 100, 1), status.Percent, 99.9);
                 }
-            }, ct).ConfigureAwait(false));
+            }, ct).ConfigureAwait(false);
             before += o.Seconds;
         }
-
-        return complained;
     }
 
     // Each new file read back: its length and chapters as planned, or the job fails before anything moves. An MP4 file says it is
     // as long as planned though ffmpeg passed over a damaged part of a source, as the frames after it keep their times:
     // there the sound itself is counted. So does one whose sources are joined as they are, a part of one missing: there the
     // sources' frames are counted, where they state how many.
-    private async Task VerifyAsync(Book book, List<Output> outputs, List<bool> complained, AudioFormat format, CancellationToken ct)
+    private async Task VerifyAsync(Book book, List<Output> outputs, AudioFormat format, CancellationToken ct)
     {
         var checks = await EachAsync(outputs, (o, token) => FfTools.ProbeAsync(_encoder.ProbePath, o.Partial, token), ct).ConfigureAwait(false);
         for (var n = 0; n < outputs.Count; n++)
@@ -188,7 +185,7 @@ public sealed partial class M4bCombiner
             // The lengths files state are each a little off, so more is let by for a long book, but not when all were measured,
             // nor much when ffmpeg complained as it read them: it passes over a damaged part, and ends well.
             var off = MeasuredSlack + (0.1 * o.Inputs.Count);
-            var slack = o.Sources.All(p => p.Measured) ? MeasuredSlack : complained[n] ? off : Math.Max(MeasuredSlack, o.Seconds * 0.005);
+            var slack = o.Sources.All(p => p.Measured) ? MeasuredSlack : o.Complained ? off : Math.Max(MeasuredSlack, o.Seconds * 0.005);
             if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > slack || check.ChapterCount != o.Chapters.Count)
             {
                 var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
@@ -448,8 +445,7 @@ public sealed partial class M4bCombiner
         return null;
     }
 
-    // Returns whether ffmpeg complained of what it read, beyond what ffprobe said as it opened the files.
-    private async Task<bool> EncodeAsync(Book book, Output o, AudioFormat format, string? cover, string work, Action<double> progressSeconds, CancellationToken ct)
+    private async Task EncodeAsync(Book book, Output o, AudioFormat format, string? cover, string work, Action<double> progressSeconds, CancellationToken ct)
     {
         var metaFile = Path.Combine(work, "metadata.txt");
         await File.WriteAllTextAsync(metaFile, FfTools.Metadata(o.Tags, o.Chapters), ct).ConfigureAwait(false);
@@ -513,7 +509,7 @@ public sealed partial class M4bCombiner
             _logger.LogWarning("DogEar: ffmpeg wrote {File} for '{Title}', but said: {Complaints}", o.Partial, book.Title, string.Join(" ", complaints.TakeLast(3)));
         }
 
-        return complaints.Count > 0;
+        o.Complained = complaints.Count > 0;
     }
 
     private static string LastLines(string text) =>
@@ -692,5 +688,9 @@ public sealed partial class M4bCombiner
         int Channels,
         double Seconds,
         IReadOnlyList<ProbeInfo> Sources,
-        int? DecodeRate);
+        int? DecodeRate)
+    {
+        // Whether ffmpeg complained of what it read, beyond what ffprobe said as it opened the files (EncodeAsync).
+        public bool Complained { get; set; }
+    }
 }

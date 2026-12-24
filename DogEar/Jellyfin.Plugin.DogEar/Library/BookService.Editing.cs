@@ -240,7 +240,7 @@ public sealed partial class BookService
     /// its list would undo that edit. Null: not told.</param>
     public string? EditChapters(Book book, IReadOnlyList<ChapterEditDto> chapters, IReadOnlyList<ChapterEditDto>? from = null)
     {
-        if (ChaptersHeld?.GetInvocationList().Cast<Func<Book, string?>>().Select(held => held(book)).FirstOrDefault(why => why is not null) is { } held)
+        if (ChaptersHeld?.Invoke(book) is { } held)
         {
             return held;
         }

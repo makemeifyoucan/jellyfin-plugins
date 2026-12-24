@@ -447,7 +447,7 @@
             finalAt = atMs != null ? atMs : placeMs();
             stopping = true;
             pausedAt = 0;
-            heldOver = startPaused || (el.paused && !el.ended && !el.error); // see "a pause between two files"
+            heldOver = startPaused || (el.paused && !hub.brokeOff()); // see "a pause between two files"
             el.pause();
             clearElement();
             try {
@@ -947,7 +947,7 @@
             if (!el || !opts) {
                 return;
             }
-            if ((el.ended || el.error) && awaitOrRetryStream()) {
+            if (hub.brokeOff() && awaitOrRetryStream()) {
                 log('play before the new stream'); // play would replay the old one from its start, or load nothing (failed)
                 return;
             }

@@ -279,7 +279,7 @@ public sealed partial class M4bCombiner
         // One who has listened on since the change, in a file it kept or a new one already listed, is where that left them.
         MoveEach(m.Positions, p =>
         {
-            if (_store.Get(p.UserId, book.Files.Select(f => f.Id).ToList()).Any(e => e?.T > m.CreatedUtc && !(e.T <= p.LastActivityUtc)))
+            if (_store.Get(p.UserId, book.Files.Select(f => f.Id).ToList()).Any(e => e?.T > m.CreatedUtc && e.T > p.LastActivityUtc))
             {
                 _store.Remove(p.UserId, gone);
                 return;
@@ -375,7 +375,7 @@ public sealed partial class M4bCombiner
     {
         lock (_pendingLock)
         {
-            return (_jobs.TryGetValue(book.Id, out var job) && Busy(job)) || _pending.Any(m => m.OldFileIds.SequenceEqual(book.Files.Select(f => f.Id)))
+            return Busy(Status(book.Id)) || _pending.Any(m => m.OldFileIds.SequenceEqual(book.Files.Select(f => f.Id)))
                 ? "The book's files are being changed: edit its chapters once the new ones are here."
                 : null;
         }

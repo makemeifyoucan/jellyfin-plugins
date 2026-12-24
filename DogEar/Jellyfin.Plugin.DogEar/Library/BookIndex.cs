@@ -226,7 +226,7 @@ public sealed partial class BookIndex : IDisposable
         string? root;
         try
         {
-            root = FindRoot(_libraryManager.GetVirtualFolders().SelectMany(v => v.Locations ?? Array.Empty<string>()).Select(l => l.TrimEnd(Path.DirectorySeparatorChar)).ToList(), folder);
+            root = FindRoot(Libraries.RootsOf(_libraryManager.GetVirtualFolders().SelectMany(v => v.Locations ?? Array.Empty<string>())), folder);
         }
         catch (Exception ex)
         {
@@ -453,11 +453,7 @@ public sealed partial class BookIndex : IDisposable
         public Libraries(List<(Guid, string, string[])> list)
         {
             List = list;
-            Roots = list.SelectMany(l => l.Item3)
-                .Select(r => r.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-                .Where(r => r.Length > 0)
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
+            Roots = RootsOf(list.SelectMany(l => l.Item3));
         }
 
         public DateTime Read { get; } = DateTime.UtcNow;
@@ -465,6 +461,13 @@ public sealed partial class BookIndex : IDisposable
         public List<(Guid Id, string Name, string[] Locations)> List { get; }
 
         public string[] Roots { get; }
+
+        // Library folders without a separator at their end, each once.
+        public static string[] RootsOf(IEnumerable<string> locations) => locations
+            .Select(r => r.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            .Where(r => r.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
     }
 
     private sealed class Snapshot

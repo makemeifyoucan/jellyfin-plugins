@@ -3835,10 +3835,10 @@ foreach (var (what, act, wanted) in new (string, Action<Book>, string)[]
     store.Set(user.Id, onB.Id, TimeSpan.FromMinutes(9).Ticks, false);
     var onCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { on }))));
     await onCombiner.StartAsync(default);
-    var onHeld = svc.EditChapters(OnBook(onA, onB), new[] { new ChapterEditDto { Title = "One" }, new ChapterEditDto { FileIndex = 1, Title = "Two" } });
+    var onHeld = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
     var onItem = FileItem(onNew, 600);
     await onCombiner.ApplyPendingAsync(new[] { OnBook(onItem, onB) });
-    var onFree = svc.EditChapters(OnBook(onItem, onB), new[] { new ChapterEditDto { Title = "One" }, new ChapterEditDto { FileIndex = 1, Title = "Two" } });
+    var onFree = svc.EditChapters(OnBook(onItem, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
     await onCombiner.StopAsync(default);
     Release(onCombiner);
     Check("migration: what was heard since the change in a file it kept stands", store.Get(user.Id, onB.Id)?.P == TimeSpan.FromMinutes(9).Ticks, $"{TimeSpan.FromTicks(store.Get(user.Id, onB.Id)?.P ?? 0).TotalMinutes}");
@@ -5188,7 +5188,7 @@ index.Invalidate();
 await renames.MigrateAsync();
 store.AddBookmark(user.Id, evenFolder.Id, 1, TimeSpan.FromMinutes(4).Ticks, "even", FileKey.From(2_320_000, evenParts[1].Path));
 var evenBook = index.GetBook(evenFolder.Id)!; // ! : just added
-Check("chapters of a book of equal parts edited", svc.EditChapters(evenBook, new[] { "One", "Two", "Three", "Four" }.Select((t, i) => new ChapterEditDto { FileIndex = i, Title = t }).ToList()) is null);
+Check("chapters of a book of equal parts edited", svc.EditChapters(evenBook, new[] { "One", "Two", "Three", "Four" }.Select((t, i) => Ce(i, 0, t)).ToList()) is null);
 evenParts.Take(3).ToList().ForEach(p => p.Size -= 1);
 index.Invalidate();
 await renames.MigrateAsync();

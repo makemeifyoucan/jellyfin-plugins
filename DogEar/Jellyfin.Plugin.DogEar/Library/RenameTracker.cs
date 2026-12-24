@@ -43,6 +43,10 @@ public sealed class RenameTracker : IHostedService
     // Whether Jellyfin couldn't say, in this pass, if an old item is gone: the pass is made again. Under _gate.
     private bool _unread;
 
+    // How long after such a pass the next one comes, and the latest rebuild's run (OnRebuilt), the only one that makes it.
+    private static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(1);
+    private int _run;
+
     public RenameTracker(
         BookIndex index,
         BookService books,
@@ -63,9 +67,6 @@ public sealed class RenameTracker : IHostedService
         _logger = logger;
     }
 
-    /// <summary>Gets or sets how long after a pass Jellyfin's database was too busy for (part of) the next one comes.</summary>
-    public TimeSpan RetryAfter { get; set; } = TimeSpan.FromMinutes(1);
-
     public Task StartAsync(CancellationToken cancellationToken)
     {
         if (Plugin.StandsAside)
@@ -80,6 +81,7 @@ public sealed class RenameTracker : IHostedService
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _index.Rebuilt -= OnRebuilt;
+        Interlocked.Increment(ref _run); // no pass is made again from here on
         return Task.CompletedTask;
     }
 
@@ -262,8 +264,7 @@ public sealed class RenameTracker : IHostedService
             // Each bookmark goes to the book its file is in now (a book split across folders keeps all of them).
             var targets = new Dictionary<Guid, BookmarkTarget>();
             var unmatched = new List<Bookmark>();
-            FileKey? tied = null;
-            Book? to = null;
+            (FileKey Key, Book Book)? tied = null;
             foreach (var bm in list)
             {
                 if (bm.Key is not { } key || keyed.Find(key) is not Guid fileId)
@@ -278,13 +279,13 @@ public sealed class RenameTracker : IHostedService
                     targets[book.Id] = target = new BookmarkTarget(book);
                 }
 
-                (tied, to) = (key, book);
+                tied = (key, book);
                 target.NewIndex.TryAdd(bm.FileIndex, index);
                 bm.FileIndex = index;
                 target.Bookmarks.Add(bm);
             }
 
-            if (tied is null || to is null || !Moved(bookId, files, tied, to))
+            if (tied is not { } last || !Moved(bookId, files, last.Key, last.Book))
             {
                 continue;
             }
@@ -438,6 +439,7 @@ public sealed class RenameTracker : IHostedService
             return;
         }
 
+        var run = Interlocked.Increment(ref _run);
         _ = Task.Run(async () =>
         {
             try
@@ -446,6 +448,11 @@ public sealed class RenameTracker : IHostedService
                 for (var again = 0; _unread && again < 5; again++)
                 {
                     await Task.Delay(RetryAfter).ConfigureAwait(false);
+                    if (run != Volatile.Read(ref _run))
+                    {
+                        return; // a later rebuild's run made the pass since
+                    }
+
                     await MigrateAsync().ConfigureAwait(false);
                 }
             }
@@ -487,7 +494,8 @@ public sealed class RenameTracker : IHostedService
         {
             foreach (var (id, key) in _now.Values.SelectMany(f => f))
             {
-                keys[id] = (key, files[id] is var (book, index) ? book.Files[index].RunTimeTicks : null);
+                var (book, index) = files[id];
+                keys[id] = (key, book.Files[index].RunTimeTicks);
             }
         }
 

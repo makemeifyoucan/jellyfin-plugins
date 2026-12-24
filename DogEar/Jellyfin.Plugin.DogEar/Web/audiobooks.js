@@ -47,7 +47,7 @@
         hub.fileLength = function () { return 0; };
         hub.rate = function () { return 1; };
         hub.seek = hub.setRate = hub.setGain = hub.watch = hub.picked = function () {};
-        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = function () { return false; };
+        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
         hub.contextState = function () { return 'none'; };
         hub.lastStop = hub.picks = hub.starts = function () { return 0; };
         hub.picksSince = function () { return []; };
@@ -776,7 +776,7 @@
         if (id === state.itemId) {
             return true;
         }
-        var was = state.itemId, moved = queueMoved, followed = !!was && playedOut === was;
+        var was = state.itemId, moved = queueMoved, followed = playedOut === was;
         state.itemId = id;
         queueMoved = false;
         playedOut = null;
@@ -1341,8 +1341,8 @@
     // that ends nearest the old one's end, of the one playing and those after it, unless it is due already (checkSleep). That
     // end is a place in its file: a file before it gone, or measured anew, moves it in the book.
     function showDetail(d) {
-        var was = state.detail, old = sleep && sleep.book === d.Book.Id && !chapterOver(sleep.chapter, TICKS / 2) && sleep.chapter;
-        var file = old && detailIs(sleep.book) && was.Files[old.FileIndex];
+        var old = sleep && sleep.book === d.Book.Id && !chapterOver(sleep.chapter, TICKS / 2) && sleep.chapter;
+        var file = old && detailIs(sleep.book) && state.detail.Files[old.FileIndex];
         state.detail = d;
         var list = chapters(), now = file ? fileIndexOf(normId(file.ItemId)) : -1;
         if (!old || !list.length || (list[old.Index] && now === old.FileIndex && chapterEnd(list[old.Index]) === chapterEnd(old))) {
@@ -1381,12 +1381,12 @@
         fileEnded = true;
         playedOut = normId(info.itemId);
         queueMoved = false; // it went nowhere: what comes now follows this file's end
-        var d = state.detail, i = fileIndexOf(normId(info.itemId)), f = d && d.Files[i];
+        var d = state.detail, i = fileIndexOf(playedOut), f = d && d.Files[i];
         state.endedBook = null;
         if (!f || !info.full) {
             return;
         }
-        if (f.RuntimeTicks > 0 && !planPlaced()) {
+        if (measured(f) && !planPlaced()) {
             state.fileIndex = i;
             state.pos = f.RuntimeTicks; // the place kept until the next file plays (a start planned meanwhile wins)
         }
@@ -3060,9 +3060,9 @@
     // again at each Play. After the last chapter there is none, and it never ends.
     function sleepChapter(bedtime) {
         var near = TICKS * (1 + (bedtime ? rewindSeconds(Infinity) : 0));
-        return chapters().slice(currentChapter().Index).filter(function (c) {
+        return chapters().slice(currentChapter().Index).find(function (c) {
             return !chapterOver(c, near);
-        })[0];
+        });
     }
 
     // Whether the book is past a chapter, or within `near` of its end; for one of no known length (in a file Jellyfin
@@ -6636,7 +6636,7 @@
             return x.FileIndex === fileIndex && x.Index !== skip && Math.abs(x.StartTicks - at) < MIN_CHAPTER_TICKS;
         })[0];
         var file = d.Files[fileIndex];
-        return near ? '"' + near.Title + '"' : file && file.RuntimeTicks > 0 && file.RuntimeTicks - at < MIN_CHAPTER_TICKS ? 'the end of its file' : null;
+        return near ? '"' + near.Title + '"' : file && measured(file) && file.RuntimeTicks - at < MIN_CHAPTER_TICKS ? 'the end of its file' : null;
     }
 
     function tooCloseText(near) {

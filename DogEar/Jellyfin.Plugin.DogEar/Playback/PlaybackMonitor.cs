@@ -79,7 +79,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     // was last recorded. A report or Stop that only repeats it isn't the place once the book was changed since:
     // MovedOnSince, PlayedElsewhereSince. By file too: tabs of one browser are one session, and one can be left paused as
     // another plays. Kept while the server runs, as a book can be left paused for days (known limit: a restart forgets
-    // it). Under _lateStop.
+    // it): about 90 bytes a file played on a device. Under _lateStop.
     private readonly Dictionary<(Guid User, string Session, Guid Item), LastPlace> _lastPlaces = new();
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
@@ -283,7 +283,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
-        LastPlace? last = session is not null && _lastPlaces.TryGetValue((user.Id, session.Id, itemId), out var given) ? given : null;
+        var last = LastPlaceOf(e, user);
         if (session is not null && last is { } before)
         {
             _lastPlaces[(user.Id, session.Id, itemId)] = before with { Ticks = pos }; // recorded below or not: the app's Stop can come there
