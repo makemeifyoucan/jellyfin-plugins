@@ -2491,8 +2491,8 @@
     // replaces (jellyfin-web stops it as it changes items, which interrupts it if it was still starting), nor a stream
     // change of the file still playing while this start waits for the server.
     function onStarted(info) {
-        if (move && info && info.outcome === 'started') {
-            move.plays = true; // see keepMove
+        if (coming && info && info.outcome === 'started' && info.start > coming.starts) {
+            coming.plays = true; // see passKeptMove
         }
         var w = state.planned.watch, id = info && normId(info.itemId);
         if (!w || id !== w.file || !(info.start > state.planned.starts) || Date.now() > w.until) {
@@ -3346,41 +3346,59 @@
     // loaded the same file again, one short. So while a press passed on has a file coming to DogEar's player, the next
     // ones are kept (owed: Next 1, Previous -1, together; two at most, as a key held down sends many) and passed on, one
     // at a time, each as the file before it has started. Dropped with anything else asked meanwhile (a Stop, a play, a
-    // pick in the queue), a Pause, or a file that doesn't start: jellyfin-web reports a start for a failed play too
-    // (2774-2777), so the player's word is asked for (plays, onStarted).
-    var move = null; // the press whose file is coming: { at, picks, owed, plays }
+    // pick, a start of DogEar's), a Pause, a file that doesn't start, or one of another book: its first file isn't
+    // skipped by a press meant for this one.
+    var coming = null; // the press whose file is coming: { at, starts, picks, planned, owed, plays }
 
-    // A Next (step 1) or Previous (-1) to pass on; to: where it goes in a queue. Whether it is kept instead.
-    function keepMove(pm, player, step, to) {
-        if (!hub.player || (player || currentPlayer(pm)) !== hub.player || pm.syncPlayEnabled) {
-            return false;
-        }
-        if (move && move.picks === hub.picks() && Date.now() - move.at < 30000) {
-            move.owed = Math.max(-2, Math.min(2, move.owed + step));
-            return true;
-        }
-        var m = move = { at: Date.now(), picks: hub.picks(), owed: 0, plays: false };
-        queueOf(pm).then(function (q) {
-            m.picks = hub.picks(); // the press itself can count as one (tellMove)
-            if (move === m && !(q && to(q))) {
-                move = null; // it goes nowhere
-            }
-        });
-        return false;
+    function moveStands(m) {
+        return !!m && m.picks === hub.picks() && m.planned === state.planned && Date.now() - m.at < 30000;
     }
 
-    // At each start jellyfin-web reports: the queue's place has moved.
+    // Whether a Next (step 1) or Previous (-1) is kept.
+    function keepMove(pm, player, step) {
+        if (!moveStands(coming) || pm.syncPlayEnabled || (player || currentPlayer(pm)) !== hub.player) {
+            return false;
+        }
+        // A double click on Jellyfin's Previous sends one for the first click and one for both (nowPlayingBar.js 201, 207).
+        if (!(step < 0 && window.event && window.event.type === 'dblclick')) {
+            coming.owed = Math.max(-2, Math.min(2, coming.owed + step));
+        }
+        return true;
+    }
+
+    // A Next or Previous passed on, told (tellMove) first, as that can count as a pick; to: where it goes in a queue.
+    function noteMove(pm, player, to) {
+        var m = null, p = player || currentPlayer(pm);
+        coming = null;
+        if (!hub.player || p !== hub.player || pm.syncPlayEnabled) {
+            return;
+        }
+        m = coming = { at: Date.now(), starts: hub.starts(), picks: hub.picks(), planned: state.planned, owed: 0, plays: false };
+        queueOf(pm).then(function (q) {
+            var entry = q && to(q);
+            m.picks = hub.picks();
+            if (coming === m && !(entry && p.canPlayItem(entry))) {
+                coming = null; // it goes nowhere, or to another player
+            }
+        });
+    }
+
+    // At each start jellyfin-web reports: the queue's place has moved. An older file's changes nothing; a file that
+    // failed is reported as started too (2774-2777), so the player's own word (plays, onStarted) is asked for.
     function passKeptMove(pm, player) {
-        var m = move;
-        move = null;
-        if (!m || !m.owed || !m.plays || m.picks !== hub.picks() || player !== hub.player || player.paused()) {
+        var m = coming;
+        if (!m || (player === hub.player && hub.starts() === m.starts)) {
+            return;
+        }
+        coming = null;
+        if (!m.owed || !m.plays || !moveStands(m) || player !== hub.player || player.paused() || fileIndexOf(playingId()) < 0) {
             return;
         }
         var step = m.owed > 0 ? 1 : -1;
         Promise.resolve().then(function () { // once jellyfin-web is done with the start (onPlaybackStarted, 3398)
             pm[step > 0 ? 'nextTrack' : 'previousTrack'](player);
-            if (move) {
-                move.owed = m.owed - step;
+            if (coming) {
+                coming.owed = m.owed - step;
             }
         });
     }
@@ -3432,7 +3450,7 @@
                 var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
                 var to = function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; };
                 var pass = function (atEnd) {
-                    if (!atEnd && keepMove(pm, args[0], next ? 1 : -1, to)) {
+                    if (!atEnd && keepMove(pm, args[0], next ? 1 : -1)) {
                         return;
                     }
                     // While the server answers a start of DogEar's, a Next or Previous doesn't overtake it: the start plays.
@@ -3440,6 +3458,7 @@
                         queueMoved = !atEnd;
                         tellMove(pm, args[0], to, next && normId(hub.stoppedFor()));
                     }
+                    noteMove(pm, args[0], to);
                     return orig.apply(pm, args);
                 };
                 // jellyfin-web's own, at a file's end (onPlaybackStopped, `playbackmanager.js:3599` at 12.4), isn't the
@@ -3526,7 +3545,7 @@
             var picked = function (q) { return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0]; };
             var pass = function () {
                 queueMoved = true;
-                move = null;
+                coming = null;
                 tellMove(pm, player, picked);
                 return orig.apply(pm, args);
             };
