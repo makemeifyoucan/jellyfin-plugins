@@ -6672,6 +6672,7 @@
     var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
     var themes = false; // whether jellyfin-web has played theme songs or videos on this page load
     var themeItems = {}; // by Id, the items of its theme plays
+    var pickedOver = false; // whether something that is no theme was picked since its latest theme play
 
     // ------------------------------------------------------------------ next-stop: the gap, the move and the players
 
@@ -6830,10 +6831,10 @@
         if (!gap || gap.item !== next) {
             gap = newGap(next, info.player);
             gap.other = other;
-            // What stopped is a theme and what comes is none, whether or not a move led here (a pick made while
-            // the theme still loaded begins none).
+            // A theme stopped for something picked over it that is none, whether or not a move led here (a pick
+            // made while the theme still loaded begins none). Not a theme ending into an item queued behind it.
             var was = info.state && info.state.NowPlayingItem;
-            gap.theme = !!was && themeItems[was.Id] === true && themeItems[next] !== true;
+            gap.theme = pickedOver && !!was && themeItems[was.Id] === true && themeItems[next] !== true;
         }
         wrapNextPlays(pm);
         if (m && m.stopped) {
@@ -7186,6 +7187,7 @@
             var theme = themePlay(options);
             themes = themes || theme; // before the move: a theme's own play is no first item to hold
             beginMove(pm, true, theme); // before the theme's items are noted: what plays now is the theme before it
+            pickedOver = !theme;
             if (theme) {
                 options.items.forEach(function (i) {
                     if (i && i.Id) {

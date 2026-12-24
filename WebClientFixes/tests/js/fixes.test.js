@@ -10052,6 +10052,14 @@ async function jellyfinPlayback(fixes, opts = {}) {
             early.startedItems() === 'theme1,song1' && !!early.el && !early.el.paused && !appliedCount(early.w, 'next-stop'), early.detail());
     });
     test('next-stop', async check => {
+        // A theme ending into an item queued behind it (Add to queue, Play next): nothing was picked over the theme, so
+        // a Stop naming no player in that gap is the user's, carried out.
+        const t = await nextStops('f=next-stop', 'audio');
+        t.pm.play(Object.assign({ items: [{ Id: 'song1' }] }, THEME_PLAY)); // song1, playing, is a theme
+        await t.ends(); await t.stop(); await t.user();
+        check('next-stop: a Stop naming no player as a theme ends into a queued song: the user\'s, carried out, counted once', t.stopped() && t.audio.plays === 0 && appliedCount(t.w, 'next-stop') === 1, nextStopDetail(t));
+    });
+    test('next-stop', async check => {
         // A film after a film, in the same player (as an episode after another): its page is up already, so a Stop while
         // its file loads is still carried out, its play's answer withheld.
         const t = await firstStop('f=next-stop', { slow: true });
