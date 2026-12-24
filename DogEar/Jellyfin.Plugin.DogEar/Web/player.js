@@ -1552,7 +1552,7 @@
                 if (info && info.nextItem) {
                     changeAt = Date.now();
                     named = info.nextItem.item || info.nextItem;
-                    playsOf(named).forEach(function (m) { m.gaveUp = false; }); // see "a start given up on"
+                    delete givenUp[bareId(named.Id)]; // see "a start given up on"
                     letGoChange = stoppedForAnother(pm, info);
                 }
             });
@@ -1613,11 +1613,19 @@
             return String(id || '').replace(/-/g, '').toLowerCase();
         }
 
-        // A play asked of playbackManager (its options: items or ids, from startIndex), noted for gaveWayFor and playsOf.
+        // A play asked of playbackManager (its options: items or ids, from startIndex), noted for gaveWayFor and lateStart.
         function noteStart(options, m) {
-            var o = options || {}, first = (o.items || o.ids || [])[o.startIndex || 0];
+            var now = Date.now(), o = options || {}, first = (o.items || o.ids || [])[o.startIndex || 0];
+            Object.keys(starts).forEach(function (id) {
+                starts[id] = starts[id].filter(function (s) { return !s.settled && now - s.at < PLAY_SETTLES; });
+            });
             if (first) {
-                starts[bareId(first.Id || first)] = playsOf(first.Id ? first : { Id: first }).concat(m);
+                var id = bareId(first.Id || first);
+                starts[id] = (starts[id] || []).concat(m);
+                delete givenUp[id];
+            }
+            if (!first || o.shuffle || (first.Id && (first.IsFolder || !/^(Audio|Video)$/.test(first.MediaType)))) {
+                givenUp = {}; // a folder, a playlist: which file it starts with isn't known
             }
             return m;
         }
@@ -1678,28 +1686,21 @@
 
         // ---- a start given up on
 
-        // jellyfin-web waits for the server's word on how to stream a file (PlaybackInfo) with no time limit, and nothing
-        // cancels a play: a book DogEar had sent again, then said didn't start, would play by itself minutes later. DogEar
-        // gives up on its plays then (hub.giveUp), and on the other one once one of the two has started: their play() is
-        // left unanswered. Not once a play of that file was asked since (they can't be told apart), nor once something was
-        // stopped for it since (refused, it would leave silence).
-        function playsOf(item) {
-            return (starts[bareId(item && item.Id)] || []).filter(function (m) { return !m.settled; });
-        }
+        // jellyfin-web waits for the server's PlaybackInfo with no time limit, and nothing cancels a play: a book DogEar had
+        // sent again, then said didn't start, would play by itself minutes later, and of the two plays the later would start
+        // the book over. DogEar gives up on that file then (hub.giveUp), and a play() of it is left unanswered, until a play
+        // that may bring it is asked (noteStart) or a stop names it. Limit: not in a SyncPlay group (plays unseen here).
+        var givenUp = {}; // by the file's id
 
         function lateStart(streamInfo) {
-            var plays = streamChange(streamInfo) ? [] : playsOf(streamInfo.item);
-            if (!plays.length || !plays[plays.length - 1].gaveUp) {
-                return false;
+            var late = !streamChange(streamInfo) && !!givenUp[bareId(streamInfo.item && streamInfo.item.Id)] && !deps.playbackManager.syncPlayEnabled;
+            if (late) {
+                log('a start given up on came: not played', { item: streamInfo.item.Id });
             }
-            log('a start given up on came: not played', { item: streamInfo.item.Id });
-            plays[0].settle();
-            return true;
+            return late;
         }
 
-        hub.giveUp = function (id) {
-            playsOf({ Id: id }).forEach(function (m) { m.gaveUp = true; });
-        };
+        hub.giveUp = function (id) { givenUp[bareId(id)] = true; };
 
         // What a report of playbackManager's does first.
         var firstOn = {

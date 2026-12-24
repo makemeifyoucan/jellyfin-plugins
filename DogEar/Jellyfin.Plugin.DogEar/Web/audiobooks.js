@@ -2503,7 +2503,7 @@
             sendDiagnostics('book started, sound path asleep');
         } else if (info.outcome === 'started' && !w.started) {
             w.started = true;
-            if (w.retry.tried) {
+            if (w.retry.tried && !overtakenBy(state.planned)) {
                 hub.giveUp(w.file); // the other of the two plays, landing later, would start the book over where this one did
             }
             if (ms > SLOW_MS + 1000) {

@@ -10921,6 +10921,39 @@ run(async () => {
         t.w.close();
     }
     {
+        // ... and the listener's own play of that file asked since plays (review round 2): of its folder from Jellyfin's
+        // pages, which names the folder (modelled as that ask, then the held play(): the fake queues no folder's items); or as the first of the two plays starts, a "Play from beginning" after both.
+        const t = await setup('#/home', { __own: true });
+        t.pm.hold('playbackInfo');
+        await wait(900);
+        await playFromLibrary(t.doc, 'book1');
+        const told = await toldNotStarted(t);
+        t.pm.hold('items');
+        t.pm.play({ items: [Object.assign({}, t.itemFor(A1), { Id: 'f01de7', IsFolder: true, MediaType: 'Unknown' })] }).catch(() => {});
+        await wait(300);
+        answer(t, 'playbackInfo');
+        await wait(3000);
+        check('a start said not to have come, then its folder played from Jellyfin\'s pages: it plays', told && playingItem(t) === A1, { told, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        const t = await setup('#/home', { __own: true });
+        t.pm.hold('playbackInfo');
+        await wait(900);
+        await playFromLibrary(t.doc, 'book2');
+        await waitFor(() => t.pm.held('playbackInfo') === 2, 30000);
+        t.pm.play({ items: [t.itemFor(B1)], startPositionTicks: 0 }).catch(() => {});
+        await waitFor(() => t.pm.held('playbackInfo') === 3);
+        const asked = t.pm.held('playbackInfo');
+        t.pm.release('playbackInfo');
+        await wait(1000);
+        answer(t, 'playbackInfo');
+        await wait(2000);
+        check('a start sent again, the file then played from Jellyfin\'s pages, the answers in turn: that play isn\'t refused',
+            asked === 3 && startsOf(t.pm, B1) >= 2 && playingItem(t) === B1 && !t.hub.element().paused, { asked, starts: startsOf(t.pm, B1), item: playingItem(t) });
+        t.w.close();
+    }
+    {
         // dogear-back-past-screen-page-place: a page of DogEar's and Jellyfin's page under it come back where they were.
         // jsdom keeps no scroll: scrollTo sets it here, and pushed notes where it was as each entry was left (where the
         // browser itself goes on Back).
