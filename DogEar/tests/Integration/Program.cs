@@ -5666,6 +5666,25 @@ svc.MarkFinished(credBook, user);
 Raise("PlaybackStopped", Stop(credFiles[2], 40 - SecMin(0.4)));
 rp = svc.GetResume(credBook, user);
 Check("end credits file: the player's finish holds, credits file included", rp.IsFinished && store.Get(user.Id, credFiles[3].Id) is { F: true }, $"{rp.IsFinished} {rp.FileIndex}");
+
+// "Listened up to here" while another device plays an earlier file (dogear-bug-listened-up-to-here-reopened): that
+// device's last report and Stop, from before it, don't take the place back; a later listen there does.
+svc.ResetProgress(credBook, user);
+Raise("PlaybackProgress", Prog(credFiles[1], 5));
+var upTo = credBook.StartOf(2) + TimeSpan.FromMinutes(3).Ticks;
+svc.SetPosition(credBook, user, upTo);
+Raise("PlaybackProgress", Prog(credFiles[1], 5.1));
+Raise("PlaybackStopped", Stop(credFiles[1], 5.2));
+rp = svc.GetResume(credBook, user);
+Check("listened up to here, then the Stop of an earlier file played elsewhere: the place stays", rp.FileIndex == 2 && rp.BookPositionTicks == upTo && store.Get(user.Id, credFiles[1].Id) is { F: true },
+    $"{rp.FileIndex} {rp.BookPositionTicks / TimeSpan.TicksPerMinute}");
+svc.JustFinishedLifetime = TimeSpan.FromMilliseconds(50);
+svc.SetPosition(credBook, user, upTo);
+await Task.Delay(120);
+Raise("PlaybackProgress", Prog(credFiles[1], 7));
+rp = svc.GetResume(credBook, user);
+Check("...: a later report of that file is a new listen", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(7).Ticks, $"{rp.FileIndex} {rp.PositionTicks / TimeSpan.TicksPerMinute}");
+svc.ResetProgress(credBook, user);
 svc.JustFinishedLifetime = finishWindow;
 
 // ---------- a book split across two folders: each bookmark goes to the book its file is in now
