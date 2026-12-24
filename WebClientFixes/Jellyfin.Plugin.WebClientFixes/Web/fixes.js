@@ -6786,7 +6786,7 @@
     // one in that item's gap. Nothing played, so nothing is handed to Jellyfin (no player to let go, no queue set yet).
     //
     // Left to Jellyfin, the Stop lost as without the fix:
-    // - A video whose player's play is under way, first or not (nextPlay). As it begins to play, its player asks for the video page
+    // - A video whose player's play is under way, first or after an item in another player (nextPlay). As it begins to play, its player asks for the video page
     //   (htmlVideoPlayer's onPlaying: showVideoOsd, before its play answers), which, shown with no player, goes Home or
     //   stays empty (playback/video/index.js v12.4 lines 581-586 and 1668-1714): withholding the play would leave the
     //   user there. A second Stop, once the video plays, stops it. A Stop before the video reaches its player is
@@ -6800,7 +6800,8 @@
     // - A Live TV channel, first or not (liveStream).
     // - A Stop naming no player in a move or gap begun while jellyfin-web's theme media played: its own stop of the
     //   theme comes there when the user leaves the theme's page before the item picked starts (seen live on 12.4: the
-    //   film picked never played). One naming the player (the now-playing bar's) is still the user's.
+    //   film picked never played). One naming the player (the now-playing bar's) is still the user's. Such a stop is
+    //   passed on only while it can do no harm (themesStop).
     // - Two items picked while neither has started. A player's play can't be matched to its pick (an album becomes
     //   its songs, a film its intros), so the first move is the latest pick's, and a Stop holds one play, the next to
     //   reach a player: the other goes on as Jellyfin has it.
@@ -6867,6 +6868,14 @@
         return afterSettling(run, function () {
             attempt('playbackManager\'s stop', stoppedInGap, [g]); // failing, stopped as Jellyfin left it
         });
+    }
+
+    // A stop naming no player in a move or gap begun while a theme played (h; a gap: inGap), which may be jellyfin-web's
+    // own stop of that theme: Jellyfin's (run) only while the theme still plays untouched. Once onPlaybackChanging's stop
+    // of it is under way, a second stop would cut its fade-out short and that stop would never end (stopInMove); in the
+    // gap the theme has stopped, and the player may hold the item picked. There the theme needs no stop: answered.
+    function themesStop(inGap, current, run) {
+        return inGap || (current && !listening(current, 'stopped')) ? Promise.resolve() : run();
     }
 
     // Next, Previous, a queue entry or a pick while one of those players holds an item: a move, until its playbackstop.
@@ -7103,8 +7112,9 @@
         if (!g || item !== g.item) {
             return play();
         }
-        if (streamInfo.mediaType === 'Video' || liveStream(streamInfo)) {
-            // Under way from here, and left to Jellyfin, a Stop lost as without the fix (above; liveStream).
+        if ((streamInfo.mediaType === 'Video' && player !== g.from) || liveStream(streamInfo)) {
+            // Under way from here, and left to Jellyfin, a Stop lost as without the fix (above; liveStream). A video
+            // after one in the same player (an episode after another) has its page up already: withheld, below.
             gap = null;
             return play();
         }
@@ -7162,6 +7172,9 @@
             themes = themes || theme; // before the move: a theme's own play is no first item to hold
             beginMove(pm, true); // before the theme's items are noted: what plays now is the theme before it
             if (theme) {
+                if (move) {
+                    move.theme = false; // a theme picked while one plays: jellyfin-web's stop is for both, as a user's
+                }
                 themeIds = options.items.map(function (i) {
                     return i && i.Id;
                 });
@@ -7199,8 +7212,11 @@
                     return stop.apply(self, args);
                 };
                 var current = h && currentPlayer(pm);
-                if (!h || !usersStop(player, current, h) || (h.theme && !player)) {
-                    return run(); // not the user's, or one that may be jellyfin-web's own stop of its theme (above)
+                if (!h || !usersStop(player, current, h)) {
+                    return run();
+                }
+                if (h.theme && !player) {
+                    return themesStop(!!g, current, run);
                 }
                 var stopIn = g ? stopInGap : stopInMove;
                 if (player || current || h.other || h.first) {
