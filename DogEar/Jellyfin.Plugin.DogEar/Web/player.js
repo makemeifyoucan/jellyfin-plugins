@@ -1552,7 +1552,7 @@
                 if (info && info.nextItem) {
                     changeAt = Date.now();
                     named = info.nextItem.item || info.nextItem;
-                    delete givenUp[bareId(named.Id)]; // see "a start given up on"
+                    markedPlay((named.playOptions || {}).aspectRatio).givenUp = false; // see "a start given up on"
                     letGoChange = stoppedForAnother(pm, info);
                 }
             });
@@ -1613,7 +1613,7 @@
             return String(id || '').replace(/-/g, '').toLowerCase();
         }
 
-        // A play asked of playbackManager (its options: items or ids, from startIndex), noted for gaveWayFor and lateStart.
+        // A play asked of playbackManager (its options: items or ids, from startIndex), noted for gaveWayFor.
         function noteStart(options, m) {
             var now = Date.now(), o = options || {}, first = (o.items || o.ids || [])[o.startIndex || 0];
             Object.keys(starts).forEach(function (id) {
@@ -1622,18 +1622,14 @@
             if (first) {
                 var id = bareId(first.Id || first);
                 starts[id] = (starts[id] || []).concat(m);
-                delete givenUp[id];
             }
-            if (!first || o.shuffle || (first.Id && (first.IsFolder || !/^(Audio|Video)$/.test(first.MediaType)))) {
-                givenUp = {}; // a folder, a playlist: which file it starts with isn't known
-            }
-            return m;
+            return o.aspectRatio ? (marked[o.aspectRatio] = m) : m; // see "a start given up on"
         }
 
         // The stream gave way, and the play that asked for its item is over: it never settles, so it is no longer under
         // way (see "changes of item"), nor is its file if its move is the latest (see "a pause as a file comes").
-        // Nothing passed to play() names its play: taken to be the newest of the item asked before the stream's play()
-        // came (asked), not settled; one asked after is still under way, an older one is over (a Stop, or replaced).
+        // Taken to be the newest play of the item asked before the stream's play() came (asked), not settled; one asked
+        // after is still under way, an older one is over (a Stop, or replaced).
         // Limit: with two plays of the book on their way at once, the newer is taken.
         function gaveWayFor(stream, asked) {
             var m = (starts[bareId(stream.item && stream.item.Id)] || []).filter(function (s) {
@@ -1688,25 +1684,31 @@
 
         // jellyfin-web waits for the server's PlaybackInfo with no time limit, and nothing cancels a play: a book DogEar had
         // sent again, then said didn't start, would play by itself minutes later, and of the two plays the later would start
-        // the book over. DogEar gives up on that file then (hub.giveUp), and a play() of it is left unanswered, until a play
-        // that may bring it is asked (noteStart) or a stop names it. Limit: not in a SyncPlay group (plays unseen here).
-        var givenUp = {}; // by the file's id
+        // the book over. DogEar marks each play it asks for in the one option jellyfin-web hands to the player as given,
+        // aspectRatio (`playbackmanager.js` 12.4 lines 663 and 2761; only its video player reads it). The play() of one
+        // DogEar gave up on is left unanswered, unless its stop has ended what played: refused, nothing would play.
+        var marked = {}; // the marked plays' moves: givenUp, or came (no longer given up on: the queue brings its item again)
 
-        function lateStart(streamInfo) {
-            var late = !streamChange(streamInfo) && !!givenUp[bareId(streamInfo.item && streamInfo.item.Id)] && !deps.playbackManager.syncPlayEnabled;
-            if (late) {
-                log('a start given up on came: not played', { item: streamInfo.item.Id });
-            }
-            return late;
+        function markedPlay(mark) {
+            return marked[mark] || {};
         }
 
-        hub.giveUp = function (id) { givenUp[bareId(id)] = true; };
+        function lateStart(streamInfo) {
+            var m = markedPlay(streamInfo.aspectRatio);
+            m.came = !m.givenUp;
+            if (m.givenUp) {
+                log('a start given up on came: not played', { item: streamInfo.item && streamInfo.item.Id });
+                m.settle();
+            }
+            return !!m.givenUp;
+        }
+
+        hub.giveUp = function (marks) {
+            marks.map(markedPlay).forEach(function (m) { m.givenUp = !m.came; });
+        };
 
         // What a report of playbackManager's does first.
-        var firstOn = {
-            playbackcancelled: cancelledAfterLetGo,
-            playbackstart: giveWay
-        };
+        var firstOn = { playbackcancelled: cancelledAfterLetGo, playbackstart: giveWay };
 
         // ---- a stop between two items
 
@@ -1954,17 +1956,16 @@
         // ends or a newer one begins. A play takes it back; the change's end, a Stop, a new play, or the change over
         // unseen (at the next move) forgets it.
         //
-        // A file paused before a move is stopped for it paused. The next file plays all the same, as after Jellyfin's
-        // own players' Next, unless the move is DogEar's own start in another file of the book: DogEar keeps that Pause
-        // itself and pauses the file as it comes (audiobooks.js startMove), and hears of a Play only through this
-        // player's 'unpause' (its watchPauseBetween). So this player stays paused between the two files (heldOver)
-        // while a move is under way with no Stop: the bar's button is a Play, and a Play there takes the pause back and
-        // is told. No file starts paused for it.
+        // After a file stopped paused for a move, the next plays all the same, as after Jellyfin's own players' Next,
+        // unless the move is DogEar's own start in another file of the book: DogEar keeps that Pause itself, pauses the
+        // file as it comes (audiobooks.js startMove), and hears of a Play only through this player's 'unpause' (its
+        // watchPauseBetween). So this player stays paused between the two files (heldOver) while a move is under way
+        // with no Stop: the bar's button is a Play, which takes the pause back and is told. No file starts paused for it.
         var pauseNext = false, startPaused = false; // the kept Pause: true between two files, or the move it's taken in;
         // startPaused: the stream playing came paused, or the listener paused it, and its changes come paused
         var heldOver = false; // the file last stopped was paused: this player is, between two files (pausedBetween)
 
-        // A pause (paused) or play between two files, kept and told; false when not between two files.
+        // A pause (paused) or play between two files, kept and told; else false.
         function betweenFiles(paused) {
             if (opts || !(paused ? changeUnderWay() : pausedBetween())) {
                 return false;
@@ -1975,16 +1976,14 @@
             return true;
         }
 
-        // Whether this player, holding nothing, is paused: a Pause is kept for the file that comes, or the file last
-        // stopped was paused and a move is under way, not ended by a Stop.
+        // Whether this player, holding nothing, is paused: a Pause kept, or the file last stopped paused (heldOver).
         function pausedBetween() {
             var m = moveUnderWay();
             heldOver = heldOver && !!m && !m.stopped;
             return kept() || heldOver;
         }
 
-        // Whether a Pause is kept: one taken in a move while that move is under way, one taken between two files while
-        // a change or move is (see "changes of item").
+        // Whether a Pause is kept: one taken in a move while it is under way, one between two files while any change is.
         function kept() {
             var m = moveUnderWay();
             return !!(pauseNext = pauseNext === true ? changeUnderWay() > 0 || !!m : pauseNext === m && m);

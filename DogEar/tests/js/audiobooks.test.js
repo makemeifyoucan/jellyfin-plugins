@@ -10921,22 +10921,69 @@ run(async () => {
         t.w.close();
     }
     {
-        // ... and the listener's own play of that file asked since plays (review round 2): of its folder from Jellyfin's
-        // pages, which names the folder (modelled as that ask, then the held play(): the fake queues no folder's items); or as the first of the two plays starts, a "Play from beginning" after both.
+        // ... and pressed again once DogEar has said so: that start plays on as the two given up on are answered (review
+        // round 3: they started the book over)
         const t = await setup('#/home', { __own: true });
         t.pm.hold('playbackInfo');
         await wait(900);
-        await playFromLibrary(t.doc, 'book1');
+        await playFromLibrary(t.doc, 'book2');
         const told = await toldNotStarted(t);
-        t.pm.hold('items');
-        t.pm.play({ items: [Object.assign({}, t.itemFor(A1), { Id: 'f01de7', IsFolder: true, MediaType: 'Unknown' })] }).catch(() => {});
+        t.pm.unhold('playbackInfo');
+        t.doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(2000);
+        t.hub.element().currentTime = 10; // 10 s on
         await wait(300);
+        const late = t.pm.held('playbackInfo');
         answer(t, 'playbackInfo');
-        await wait(3000);
-        check('a start said not to have come, then its folder played from Jellyfin\'s pages: it plays', told && playingItem(t) === A1, { told, item: playingItem(t) });
+        await wait(2000);
+        check('a start said not to have come, Play pressed again, then the answers to the two before: the book plays on',
+            told && late === 2 && playingItem(t) === B1 && !t.hub.element().paused && t.hub.position() / TICKS === 10 && startsOf(t.pm, B1) === 1,
+            { told, late, item: playingItem(t), at: t.hub.position() / TICKS, starts: startsOf(t.pm, B1) });
         t.w.close();
     }
     {
+        // ... and with another book picked from Jellyfin's pages before the first of the two comes: the second doesn't start
+        // over it either, and is no longer under way once refused (hub.changing); the book picked then plays (round 3)
+        const t = await setup('#/home', { __own: true });
+        t.pm.hold('playbackInfo');
+        await wait(900);
+        await playFromLibrary(t.doc, 'book2');
+        await waitFor(() => t.pm.held('playbackInfo') === 2, 30000);
+        t.pm.play({ items: [t.itemFor(A1)] }).catch(() => {});
+        await waitFor(() => t.pm.held('playbackInfo') === 3);
+        const seen = [];
+        for (let i = 0; i < 3; i++) {
+            t.pm.release('playbackInfo');
+            await wait(1000);
+            seen.push(playingItem(t) + ' ' + startsOf(t.pm, B1));
+        }
+        check('a start sent again, another book picked from Jellyfin\'s pages, the answers in turn: each once, that book last',
+            seen.join() === [B1 + ' 1', B1 + ' 1', A1 + ' 1'].join() && !t.hub.changing(), { seen, changing: t.hub.changing() });
+        t.w.close();
+    }
+    {
+        // ... and a start that came is never given up on: the queue brings its item again, its mark with it (round 3)
+        const t = await setup('#/home', { __own: true });
+        t.pm.hold('playbackInfo');
+        await wait(900);
+        await playFromLibrary(t.doc, 'book2');
+        await waitFor(() => t.pm.held('playbackInfo') === 2, 30000);
+        t.pm.unhold('playbackInfo');
+        t.pm.release('playbackInfo');
+        await wait(1000);
+        const first = playingItem(t), mark = t.pm.streamInfos[0].aspectRatio;
+        t.pm.setCurrentPlaylistItem(t.pm.playlist[1].PlaylistItemId);
+        await wait(1000);
+        const next = playingItem(t);
+        t.pm.setCurrentPlaylistItem(t.pm.playlist[0].PlaylistItemId);
+        await wait(1000);
+        check('a start sent again, the first come: its file picked again in Jellyfin\'s queue plays', first === B1 && next && next !== B1
+            && playingItem(t) === B1 && !!mark && t.pm.streamInfos[t.pm.streamInfos.length - 1].aspectRatio === mark,
+            { first, next, now: playingItem(t), marks: t.pm.streamInfos.map(i => i.aspectRatio) });
+        t.w.close();
+    }
+    {
+        // ... and the listener's own play of the file, asked before the first of the two starts, isn't refused (round 2)
         const t = await setup('#/home', { __own: true });
         t.pm.hold('playbackInfo');
         await wait(900);
