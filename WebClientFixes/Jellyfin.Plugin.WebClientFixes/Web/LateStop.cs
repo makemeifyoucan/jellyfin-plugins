@@ -1,18 +1,16 @@
 using System;
-using System.Diagnostics;
-using System.Linq;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Security.Claims;
-using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Session;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.WebClientFixes.Web;
@@ -22,287 +20,347 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// it plays: PlaystateController.ReportPlaybackStopped (Jellyfin.Api/Controllers/PlaystateController.cs 254 and 258,
 /// Jellyfin 12.4) ends the Stop's transcode before it handles the Stop, and ending it waits 1.5 seconds before the
 /// files are deleted (MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs 240 and 258). The next item's Start
-/// comes during that wait and is handled at once; the Stop, handled after it, clears what the session plays
-/// (Emby.Server.Implementations/Session/SessionManager.cs 1072 and 1137), which by then is the next item, until its
+/// comes during that wait and is handled at once; the Stop, handled after it, clears what the session shows
+/// (Emby.Server.Implementations/Session/SessionManager.cs 1137 and 466-478), which by then is the next item, until its
 /// next progress report.
-/// Here, an MVC action filter on ReportPlaybackStart and ReportPlaybackStopped alone (put there by
-/// <see cref="Register"/>). It changes no session and no saved place: it sets when Jellyfin handles the two.
-/// 1. A transcoded Stop (its play has a transcode listed as it arrives) is handled in its turn among its sign-in's
-///    (user, device id and app, upper and lower case alike: SessionManager.cs 481-482 and 64-65) Starts and Stops, in
-///    the order they reach the filter: it waits until Jellyfin is done with those before it, and those behind it
-///    wait their turn too, until Jellyfin is done with it and with each one that waited. Each waits
-///    <see cref="WaitLimit"/> at most, whether or not its app hangs up meanwhile. With none of that under way, a
-///    Start or a Stop waits for nothing, as without the fix.
-/// 2. That Stop, its place taken, ends its transcode with Jellyfin's own call (KillTranscodingJobs): the part that waits
-///    for ffmpeg runs first, the 1.5 seconds and the deleting go on beside the Stop. Jellyfin's own call then finds
-///    nothing to end and handles the Stop at once. A call that fails is logged, and the Stop is still handled.
-/// 3. The Stop's answer still waits for the files to be gone; the next Start doesn't.
-/// Checking and watching: the filter doesn't end the transcode, and nothing waits. As it passes a Stop
-/// on, it notes for that request the transcode Jellyfin lists for its play session (none for a blank play session id:
-/// Jellyfin ends no transcode for one, PlaystateController.cs 252). Jellyfin publishes the stop while it handles it
-/// (SessionManager.cs 1171), to <see cref="LateStopCheck"/> too, which asks <see cref="Judge"/>: the same transcode
-/// still listed is a clean pass (Jellyfin handled the Stop first), no longer listed is the bug. Each transcode is
-/// judged once, by the first of its Stops to get there: jellyfin-web sends two Stops when an item runs out.
-/// Stepped in counts, while the fix is on, each Stop that Jellyfin had handled, and whose transcode's files weren't
-/// deleted yet, when the next Start of its sign-in had its turn: the Start Jellyfin would have cleared.
+/// Here, a listener of Jellyfin's own start, report and stop events, which Jellyfin awaits inside its handling of each
+/// (SessionManager.cs 826, 959 and 1171). It changes no request and makes none wait, saves nothing and raises no event:
+/// a Start made to wait for the Stop could be handled after its own first report.
+/// 1. At a Start it remembers the item and what the session shows of it; reports of the same item refresh that. A Start
+///    of another item ends it, and after a report of another item from the app it is never put back. One of
+///    Jellyfin's own ticks for another item makes it forget what it remembered, until the next report of the item.
+/// 2. At a Stop of another item, one that names a play session (Jellyfin's idle check names none), after which the
+///    session shows nothing, it puts back what it remembered: the item, its play state and its playlist id.
+/// 3. What it put back it takes away again at the item's own Stop (the same item, or the same play session when the
+///    Start named one: jellyfin-web names none for an item played directly), at a Start or a report of another item,
+///    and after <see cref="ReportLimit"/> with no report from the app.
+/// 4. A Stop can be handled just before its own Start. So a Stop of another item than the one followed is kept for
+///    <see cref="KeepStopFor"/>, and a Start with its item and play session takes it and is never put back. So is a
+///    Stop that names a play session while nothing is followed; one that names none isn't kept then: jellyfin-web
+///    stops an item that ran out twice.
+/// What it can't tell apart stays as Jellyfin leaves it, such as the same item played twice in a row.
+/// Another plugin may do the same (DogEar does, for books): whichever listens first puts the item back, the other finds
+/// the session showing something and does nothing, and each takes away only what it put back itself.
+/// Checking and watching, it puts back all the same, and having to is the bug. A clean pass, while checked: an item's
+/// own Stop handled while the transcode listed for its play at its Start or a report is still listed (Jellyfin handled
+/// the Stop before it ended the transcode). Stepped in counts each item put back.
 /// </summary>
-public sealed class LateStopFilter : IAsyncActionFilter
+public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEventConsumer<PlaybackProgressEventArgs>, IEventConsumer<PlaybackStopEventArgs>
 {
     public const string FixId = "late-stop";
 
-    /// <summary>How long a Start or a Stop waits for the one before it. In the scratch runs the longest wait was 0.15 s.</summary>
-    public static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(3);
-
     private readonly ITranscodeManager _transcodes;
     private readonly FixLog _log;
-    private readonly ILogger<LateStopFilter> _logger;
-    private readonly TimeSpan _waitLimit;
-    private readonly LateStopOrder _order = new();
-    // The Stop this request passed on while checked or watched, for Judge: it flows into Jellyfin's action and what it awaits.
-    private readonly AsyncLocal<Passed?> _passed = new();
+    private readonly ILogger<LateStopRepair> _logger;
+    private readonly object _lock = new();
 
-    // The transcodes a Stop was judged by: each once.
-    private readonly ConditionalWeakTable<TranscodingJob, object> _judged = new();
+    // What each session plays, from its Start to its Stop, and its kept Stops. An entry goes with its session.
+    private readonly ConditionalWeakTable<SessionInfo, Followed> _sessions = new(); // under _lock
 
-    public LateStopFilter(ITranscodeManager transcodes, FixLog log, ILogger<LateStopFilter> logger, TimeSpan? waitLimit = null)
+    // The three handlers, made once: every report on the server passes here.
+    private readonly Action<SessionInfo, PlaybackStartEventArgs, FixMode> _started;
+    private readonly Action<SessionInfo, PlaybackProgressEventArgs, FixMode> _reported;
+    private readonly Action<SessionInfo, PlaybackStopEventArgs, FixMode> _stopped;
+
+    // Events passed by while the fix was off or retired: what was followed before may no longer play.
+    private volatile bool _missed;
+
+    public LateStopRepair(ITranscodeManager transcodes, FixLog log, ILogger<LateStopRepair> logger)
     {
         _transcodes = transcodes;
         _log = log;
         _logger = logger;
-        _waitLimit = waitLimit ?? WaitLimit;
-    }
-
-    /// <summary>Puts the filter on Jellyfin's ReportPlaybackStart and ReportPlaybackStopped alone, so other actions don't pay for it.</summary>
-    /// <param name="options">The MVC options, as the plugin's services configure them.</param>
-    public static void Register(MvcOptions options)
-    {
-        options.Conventions.Add(new OnAction<LateStopFilter>("Playstate", "ReportPlaybackStart"));
-        options.Conventions.Add(new OnAction<LateStopFilter>("Playstate", "ReportPlaybackStopped"));
-    }
-
-    public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
-    {
-        if (!Plugin.Config.FixLateStop || FixRetirement.ModeNow(FixId) is not { } mode)
-        {
-            return next(); // off or retired
-        }
-
-        var user = context.HttpContext.User;
-        var stop = context.ActionArguments.Values.OfType<PlaybackStopInfo>().FirstOrDefault();
-        var request = new Request(
-            stop is not null,
-            string.IsNullOrWhiteSpace(stop?.PlaySessionId) ? null : stop.PlaySessionId,
-            user.FindFirstValue(Claims.UserId),
-            user.FindFirstValue(Claims.DeviceId),
-            user.FindFirstValue(Claims.Device),
-            user.FindFirstValue(Claims.Client));
-        if (mode != FixMode.Active)
-        {
-            // Checked or watched, nothing waits: its play's first progress report would pass a Start held back 1.5 s.
-            return request.PlaySessionId is { } play ? PassOnAsync(request, play, next) : next();
-        }
-
-        return InTurnAsync(request, next);
+        (_started, _reported, _stopped) = (Started, Reported, Stopped);
     }
 
     /// <summary>
-    /// What <see cref="LateStopCheck"/> asks while Jellyfin handles a stop: was it a Stop this filter passed on while
-    /// checked or watched, and is its transcode still listed? Says nothing for any other stop, and lets no error out.
+    /// Gets or sets how long an item put back stays without a report from its app: more than two of jellyfin-web's, and
+    /// far less than the 5 minutes after which Jellyfin's idle check stops an item that shows as playing
+    /// (SessionManager.cs 639-662). That stop saves the item's last known place, an old one if the app is gone and the
+    /// user went on elsewhere. Settable for the tests.
     /// </summary>
-    /// <param name="playSessionId">The stop's play session id, as Jellyfin publishes it.</param>
-    public void Judge(string? playSessionId)
+    public TimeSpan ReportLimit { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Gets or sets how long a Stop of another item than the one followed is kept for its own Start. Settable for the tests.</summary>
+    public TimeSpan KeepStopFor { get; set; } = TimeSpan.FromSeconds(30);
+
+    public Task OnEvent(PlaybackStartEventArgs eventArgs) => Hear(eventArgs, _started);
+
+    public Task OnEvent(PlaybackProgressEventArgs eventArgs) => Hear(eventArgs, _reported);
+
+    public Task OnEvent(PlaybackStopEventArgs eventArgs) => Hear(eventArgs, _stopped);
+
+    // Every start, report and stop on the server comes here. No error gets out to Jellyfin's handling of the request.
+    private Task Hear<T>(T heard, Action<SessionInfo, T, FixMode> act)
+        where T : PlaybackProgressEventArgs
     {
-        if (_passed.Value is not { Closed: false } passed || !string.Equals(playSessionId, passed.PlaySessionId, StringComparison.OrdinalIgnoreCase))
+        if (!Plugin.Config.FixLateStop || FixRetirement.ModeNow(FixId) is not { } mode)
+        {
+            _missed = true; // off or retired
+            return Task.CompletedTask;
+        }
+
+        if (heard.Session is not { } session)
+        {
+            return Task.CompletedTask;
+        }
+
+        try
+        {
+            lock (_lock)
+            {
+                if (_missed)
+                {
+                    _sessions.Clear();
+                    _missed = false;
+                }
+
+                act(session, heard, mode);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Web Client Fixes: could not follow what {Device} plays", FixLog.Clean(session.DeviceName, 100));
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private void Started(SessionInfo session, PlaybackStartEventArgs start, FixMode mode)
+    {
+        var followed = _sessions.GetOrCreateValue(session);
+        Unfollow(followed, session, start.Item);
+        if (start.Item is not { } item)
         {
             return;
         }
 
-        try
+        var play = followed.Play = new Play(item, start.PlaySessionId);
+        if (followed.TakeStop(item.Id, start.PlaySessionId, KeepStopFor))
         {
-            if (!_judged.TryAdd(passed.Job, passed.Job))
-            {
-                return; // another Stop of the same play got here first
-            }
-
-            var listed = ReferenceEquals(_transcodes.GetTranscodingJob(passed.PlaySessionId), passed.Job);
-            FixRetirement.Current?.Record(
-                FixId,
-                listed ? CheckResult.Clean : CheckResult.Bug,
-                passed.From.DeviceId,
-                passed.From.Device,
-                listed ? "Jellyfin handled a Stop before it ended the play's transcode" : "Jellyfin ended a play's transcode before it handled its Stop");
+            play.GiveUp(session); // its Stop was handled first: it doesn't play
         }
-        catch (Exception ex)
+        else
         {
-            _logger.LogError(ex, "Web Client Fixes: could not look at a Stop's transcode");
+            Remember(play, session, mode);
         }
     }
 
-    // Active: Jellyfin handles the request in its turn. It waits for the turn before it only behind a transcoded Stop.
-    private async Task InTurnAsync(Request request, ActionExecutionDelegate next)
+    private void Reported(SessionInfo session, PlaybackProgressEventArgs report, FixMode mode)
     {
-        var key = string.Join('\n', request.UserId, request.DeviceId, request.Client);
-        var mine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Places are taken in the order the requests arrive: each once the one before it has its place, or at the
-        // limit. A Stop's lookup can wait for the lock Jellyfin holds while it ends a transcode (TranscodeManager.cs
-        // 224 to 234, Jellyfin 12.4), and no Start, which looks nothing up, may take a place ahead of it meanwhile.
-        var placed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var (turns, arrivedBefore) = _order.Arrive(key, placed.Task);
-        var left = await WaitAsync(arrivedBefore, _waitLimit).ConfigureAwait(false);
-        var transcoded = IsTranscodedStop(request);
-        var (before, place) = _order.TakePlace(turns, mine.Task, transcoded);
-        placed.SetResult();
-        LateStopOrder.EndedStop? ended = null; // a Stop's whose transcode the fix ends
-        try
+        if (!_sessions.TryGetValue(session, out var followed) || followed.Play is not { } play)
         {
-            if (transcoded)
-            {
-                ended = new LateStopOrder.EndedStop(place, EndTranscodeAsync(request));
-                if (!ended.Ending.IsCompleted)
-                {
-                    _order.Keep(turns, ended); // until its files are gone
-                }
-            }
-
-            if (before is not null)
-            {
-                await WaitAsync(before, left).ConfigureAwait(false);
-            }
-
-            // Stepped in, at a Start's turn.
-            if (!request.IsStop && _order.TakeStopsAhead(turns, place) is > 0 and var late)
-            {
-                _log.Record(FixId, request.Device, request.Client, "handled a transcoded item's Stop before the next item's Start, which it would have cleared", count: late);
-            }
-
-            if (await next().ConfigureAwait(false) is { Exception: null, Canceled: false } && ended is not null)
-            {
-                ended.Handled = true; // an action that threw, or that another filter answered for, handled nothing
-            }
+            return;
         }
-        finally
+
+        if (play.Item.Id == report.Item?.Id)
         {
-            if (before is not null)
-            {
-                _order.Handled(turns);
-            }
-
-            mine.SetResult();
-            try
-            {
-                await (ended?.Ending ?? Task.CompletedTask).ConfigureAwait(false); // the Stop's answer waits for its files to be gone, as Jellyfin's does
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Web Client Fixes: could not end a stopped play's transcode. Its Stop was still handled");
-            }
-
-            _order.Leave(key, turns, ended);
+            Remember(play, session, mode);
+        }
+        else if (report.IsAutomated)
+        {
+            // One of Jellyfin's own ticks for the item before, which run on until its Stop is handled (SessionManager.cs
+            // 1072). It says nothing new of what the app plays, but it wrote that item over what the session shows
+            // (447-458), the state remembered included: nothing to put back until the item is heard of again.
+            play.Forget(session);
+        }
+        else
+        {
+            // A late report of the item before, or an app that went on without a Start: which one plays is unknown.
+            play.GiveUp(session);
         }
     }
 
-    // The Stop the fix is for: Jellyfin would handle it 1.5 seconds late. When that can't be told, it counts as one.
-    private bool IsTranscodedStop(Request request)
+    private void Stopped(SessionInfo session, PlaybackStopEventArgs stop, FixMode mode)
     {
-        try
+        // A transcoded item's Stop names its play session. Jellyfin's idle check names none, and neither does
+        // jellyfin-web for an item played directly.
+        var named = !string.IsNullOrEmpty(stop.PlaySessionId);
+        if (!_sessions.TryGetValue(session, out var followed) || followed.Play is not { } play)
         {
-            return request.PlaySessionId is not null && _transcodes.GetTranscodingJob(request.PlaySessionId) is not null;
+            if (named)
+            {
+                // Kept though nothing is followed: after an item that ran out, whose second Stop was handled first,
+                // nothing is until the next Start. A named Stop can't be taken for a later play's.
+                _sessions.GetOrCreateValue(session).KeepStop(stop.Item?.Id, stop.PlaySessionId, KeepStopFor);
+            }
+
+            return;
         }
-        catch (Exception ex)
+
+        if (play.IsOf(stop))
         {
-            _logger.LogError(ex, "Web Client Fixes: could not look for a Stop's transcode");
+            if (mode == FixMode.Checking && play.Job is { } job && named && ReferenceEquals(_transcodes.GetTranscodingJob(stop.PlaySessionId), job))
+            {
+                FixRetirement.Current?.Record(FixId, CheckResult.Clean, session.DeviceId, session.DeviceName, "Jellyfin handled a Stop before it ended the play's transcode");
+            }
+
+            Unfollow(followed, session, null);
+            return;
+        }
+
+        followed.KeepStop(stop.Item?.Id, stop.PlaySessionId, KeepStopFor);
+        if (session.NowPlayingItem is not null || !named || !play.PutBack(session))
+        {
+            return;
+        }
+
+        if (mode != FixMode.Active)
+        {
+            // Watching, this brings the fix back on.
+            FixRetirement.Current?.Record(FixId, CheckResult.Bug, session.DeviceId, session.DeviceName, "Jellyfin handled an item's Stop after the next item's Start, and cleared that item from the session");
+        }
+
+        _log.Record(FixId, session.DeviceName, session.Client, "put back the item that an earlier item's late Stop had cleared from the session");
+        _ = TakeAwayUnlessReportedAsync(session, play);
+    }
+
+    // What the session shows of the play now, and, while checked, the transcode listed for it.
+    private void Remember(Play play, SessionInfo session, FixMode mode)
+    {
+        play.Remember(session);
+        if (mode == FixMode.Checking && play.Job is null && !string.IsNullOrEmpty(play.Id))
+        {
+            play.Job = _transcodes.GetTranscodingJob(play.Id);
+        }
+    }
+
+    // Jellyfin handles a request some milliseconds before its listeners hear of it. A late Stop between the two puts
+    // back an item that no longer plays, so it is taken away again here, unless it is the one that plays now.
+    private static void Unfollow(Followed followed, SessionInfo session, BaseItem? playing)
+    {
+        if (followed.Play is { } play)
+        {
+            followed.Play = null;
+            if (play.Item.Id != playing?.Id)
+            {
+                play.TakeAway(session);
+            }
+        }
+    }
+
+    // Jellyfin notes when each Start and each report of the app came, not its own ticks between them (SessionManager.cs
+    // 433-436): the time its idle check goes by.
+    private async Task TakeAwayUnlessReportedAsync(SessionInfo session, Play play)
+    {
+        var lastReport = session.LastPlaybackCheckIn;
+        await Task.Delay(ReportLimit).ConfigureAwait(false);
+        lock (_lock)
+        {
+            if (session.LastPlaybackCheckIn == lastReport)
+            {
+                play.TakeAway(session);
+            }
+        }
+    }
+
+    // A session's play, if one is followed, and the Stops kept for their own Starts (few: each lasts KeepStopFor, and
+    // past MaxStops the oldest goes).
+    private sealed class Followed
+    {
+        private const int MaxStops = 16;
+        private readonly List<(Guid? Item, string? PlayId, long At)> _stops = new();
+
+        public Play? Play { get; set; }
+
+        public void KeepStop(Guid? item, string? playId, TimeSpan keepFor)
+        {
+            Drop(item, playId, keepFor);
+            if (_stops.Count == MaxStops)
+            {
+                _stops.RemoveAt(0);
+            }
+
+            _stops.Add((item, playId, Environment.TickCount64));
+        }
+
+        // Whether a Stop of this item and play session was kept, and still is in time. It is kept no longer.
+        public bool TakeStop(Guid item, string? playId, TimeSpan keepFor) => Drop(item, playId, keepFor) > 0;
+
+        // Drops the Stops past their time, and the one of this item and play session: how many of that one were in time.
+        private int Drop(Guid? item, string? playId, TimeSpan keepFor)
+        {
+            var oldest = Environment.TickCount64 - (long)keepFor.TotalMilliseconds;
+            _stops.RemoveAll(s => s.At <= oldest);
+            return _stops.RemoveAll(s => s.Item == item && s.PlayId == playId);
+        }
+    }
+
+    // An item that started, and what its session showed of it last.
+    private sealed class Play(BaseItem item, string? id)
+    {
+        private BaseItemDto? _shown;
+        private PlayerStateInfo? _state;
+        private string? _playlistItemId;
+        private bool _putBack;
+        private bool _givenUp;
+
+        public BaseItem Item { get; } = item;
+
+        // Its play session, as its Start named it. jellyfin-web names none for an item played directly.
+        public string? Id { get; } = id;
+
+        // While checked: the transcode listed for its play session at its Start or a report.
+        public TranscodingJob? Job { get; set; }
+
+        // An app can change a play's session on the way, with its audio track say.
+        public bool IsOf(PlaybackStopEventArgs stop) => stop.Item?.Id == Item.Id || (!string.IsNullOrEmpty(Id) && stop.PlaySessionId == Id);
+
+        // Jellyfin updates the state it holds in place, and makes a new one only as it clears the session.
+        public void Remember(SessionInfo session)
+        {
+            if (session.NowPlayingItem is { } shown && shown.Id == Item.Id)
+            {
+                _shown = shown;
+                _state = session.PlayState;
+                _playlistItemId = session.PlaylistItemId;
+            }
+        }
+
+        // What the session showed of it is no longer its own. The next Start or report of it remembers it afresh. When
+        // a late Stop handled meanwhile has just put it back, it goes first: it carries the other item's position, and
+        // once forgotten nothing would take it away.
+        public void Forget(SessionInfo session)
+        {
+            TakeAway(session);
+            _shown = null;
+            _putBack = false;
+        }
+
+        // Never puts it back from here on: it stopped before its Start was handled, or may not be what plays. It stays
+        // followed, so that a Stop of another item is still kept for its own Start.
+        public void GiveUp(SessionInfo session)
+        {
+            TakeAway(session);
+            _givenUp = true;
+        }
+
+        // Shows it again. False when it was given up, or no Start or report found the session showing it.
+        public bool PutBack(SessionInfo session)
+        {
+            if (_givenUp || _shown is null)
+            {
+                return false;
+            }
+
+            session.PlayState = _state;
+            session.PlaylistItemId = _playlistItemId;
+            session.FullNowPlayingItem = Item;
+            session.NowPlayingItem = _shown;
+            _putBack = true;
             return true;
         }
-    }
 
-    // Waits for it, as long as the request has left to wait, and answers what is left then: a request waits the limit
-    // in all, and the time it works (its lookup, ending its transcode) doesn't count. Past that, it goes on. No token:
-    // a request whose app hung up is still handled, in its turn, as Jellyfin would handle it.
-    private static async Task<TimeSpan> WaitAsync(Task task, TimeSpan left)
-    {
-        if (task.IsCompleted || left <= TimeSpan.Zero)
+        // Clears what Jellyfin clears of the session (SessionManager.cs 466-472), if it shows what was put back. The
+        // transcode details stay: they are the device's, not the item's.
+        public void TakeAway(SessionInfo session)
         {
-            return left;
-        }
-
-        var from = Stopwatch.GetTimestamp();
-        try
-        {
-            await task.WaitAsync(left).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            // Past the limit.
-        }
-
-        return left - Stopwatch.GetElapsedTime(from);
-    }
-
-    // Jellyfin's own call, made as the Stop arrives. It returns once ffmpeg has ended; its task ends with the files.
-    private async Task EndTranscodeAsync(Request request) =>
-        await _transcodes.KillTranscodingJobs(request.DeviceId ?? string.Empty, request.PlaySessionId, _ => true).ConfigureAwait(false);
-
-    // Checked or watched: a Stop is passed on with its transcode noted, for Judge.
-    private async Task PassOnAsync(Request request, string playSessionId, ActionExecutionDelegate next)
-    {
-        Passed? passed = null;
-        try
-        {
-            if (_transcodes.GetTranscodingJob(playSessionId) is { } job)
+            if (_putBack && ReferenceEquals(session.NowPlayingItem, _shown))
             {
-                _passed.Value = passed = new Passed(job, playSessionId, request);
+                session.NowPlayingItem = null;
+                session.FullNowPlayingItem = null;
+                session.PlayState = new PlayerStateInfo();
             }
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Web Client Fixes: could not note a Stop's transcode");
-        }
-
-        try
-        {
-            await next().ConfigureAwait(false);
-        }
-        finally
-        {
-            if (passed is not null)
-            {
-                passed.Closed = true; // a timer started under this request can still carry the note
-            }
-        }
-    }
-
-    // A Start or a Stop, with its sign-in. PlaySessionId: a Stop's, null when blank.
-    private sealed record Request(bool IsStop, string? PlaySessionId, string? UserId, string? DeviceId, string? Device, string? Client);
-
-    // A Stop passed on while checked or watched: the transcode listed for it then. Closed once its request is done.
-    private sealed class Passed(TranscodingJob job, string playSessionId, Request from)
-    {
-        public volatile bool Closed;
-
-        public TranscodingJob Job { get; } = job;
-
-        public string PlaySessionId { get; } = playSessionId;
-
-        public Request From { get; } = from;
-    }
-}
-
-/// <summary>
-/// late-stop's check after a Jellyfin upgrade: Jellyfin calls it while it handles a stop (SessionManager.cs 1171,
-/// Jellyfin 12.4), and it asks the filter, which knows whether a Stop it passed on is being handled.
-/// </summary>
-public sealed class LateStopCheck : IEventConsumer<PlaybackStopEventArgs>
-{
-    private readonly LateStopFilter _filter;
-
-    public LateStopCheck(LateStopFilter filter)
-    {
-        _filter = filter;
-    }
-
-    public Task OnEvent(PlaybackStopEventArgs eventArgs)
-    {
-        _filter.Judge(eventArgs.PlaySessionId);
-        return Task.CompletedTask;
     }
 }

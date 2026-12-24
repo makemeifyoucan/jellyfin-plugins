@@ -33,10 +33,11 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         // library-add-scan: one instance (it notes the libraries added during a scan until it ends), on AddVirtualFolder alone.
         serviceCollection.AddSingleton<LibraryAddScanFilter>();
         serviceCollection.Configure<MvcOptions>(LibraryAddScanFilter.Register);
-        // late-stop: one instance (it holds each sign-in's order), on ReportPlaybackStart and ReportPlaybackStopped
-        // alone, and its check, which Jellyfin calls while it handles a stop.
-        serviceCollection.AddSingleton<LateStopFilter>();
-        serviceCollection.Configure<MvcOptions>(LateStopFilter.Register);
-        serviceCollection.AddSingleton<IEventConsumer<PlaybackStopEventArgs>, LateStopCheck>();
+        // late-stop: one instance (it follows what each session plays), among Jellyfin's start, report and stop
+        // listeners.
+        serviceCollection.AddSingleton<LateStopRepair>();
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackStartEventArgs>>(sp => sp.GetRequiredService<LateStopRepair>());
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackProgressEventArgs>>(sp => sp.GetRequiredService<LateStopRepair>());
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackStopEventArgs>>(sp => sp.GetRequiredService<LateStopRepair>());
     }
 }
