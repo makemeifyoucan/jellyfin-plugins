@@ -7555,35 +7555,38 @@
     // (htmlMediaHelper.js 135). The server keeps the 0. Seen live on 12.4 with no plugin: a film opened at 5:00 over
     // another film or a theme video, then Stop, Home or Back while its file loaded.
     // Here getPlayerState answers the place the stream was asked to start at (playerStartPositionTicks) where Jellyfin
-    // reads 0 and the stream hasn't begun: its player hasn't said 'playing' (after that, a 0 is the user's, gone back to
-    // the beginning). So the start and progress reports made meanwhile say it too. Left as Jellyfin reads it:
-    // - players that may not say 'playing' (LOADING_PLAYERS are those whose code does: jellyfin-web's and mpv's);
-    // - a conversion whose stream starts at the place itself (transcodingOffsetTicks), which reads right;
-    // - a start the server wouldn't keep as a place (keptAsPlace): it would mark the item watched.
+    // reads 0 and that stream hasn't begun: its player hasn't said 'playing', nor has anyone sought in it (after either, a
+    // 0 is the user's, gone back to the beginning). So the start and progress reports made meanwhile say it too.
+    // Only a place that is surely the item's:
+    // - its saved one (UserData, fetched with it): the server has kept it before, so reporting it changes nothing;
+    // - once the item has played in that player, where a change of its stream starts.
+    // Any other start (a chapter, say) is left as Jellyfin reads it: near the item's end the server would mark it watched
+    // (UserDataManager.cs v12.4 UpdatePlayState, by its settings and the length of the version played).
+    // Left too: players that may not say 'playing' (LOADING_PLAYERS are those whose code does, jellyfin-web's and mpv's),
+    // and a conversion whose stream starts at the place itself (transcodingOffsetTicks), which reads right.
     // Judged and counted at a stop alone (a playbackstop whose state is one read so): Jellyfin having read 0 is the bug.
     // A clean pass is Jellyfin having read the place with the player itself still at 0: one at the place may be the
     // browser's doing, as today. A Stop stream-stop carries out keeps the place itself, and is that fix's alone.
     // Watching, the place is only told as lost, and kept from then on.
     var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
 
-    // Whether the server keeps ticks as item's place, by its default settings (UserDataManager.cs v12.4 UpdatePlayState):
-    // not in a film's last tenth, in an audiobook's last five minutes, or in anything else under five minutes long.
-    function keptAsPlace(item, ticks) {
-        var runtime = (item && item.RunTimeTicks) || 0, fiveMinutes = 3000000000;
-        return item && item.Type === 'AudioBook' ? runtime - ticks >= fiveMinutes : runtime >= fiveMinutes && ticks <= runtime * 0.9;
+    // Whether start is a place of stream's item to keep (above).
+    function itsPlace(player, stream, start) {
+        var data = stream.item && stream.item.UserData;
+        return player.__wcfItemPlayed === true || (!!data && data.PlaybackPositionTicks === start);
     }
 
     function loadingState(state, player) {
         var stream = player && LOADING_PLAYERS.indexOf(player.id) >= 0 && player.streamInfo, play = state && state.PlayState;
         var start = stream && !stream.__wcfBegun && !stream.transcodingOffsetTicks && stream.playerStartPositionTicks;
-        if (!(start > 0) || !play) {
+        if (!(start > 0) || !play || !itsPlace(player, stream, start)) {
             return;
         }
         if (play.PositionTicks > 0) {
             if (play.PositionTicks === start && !player.currentTime()) {
                 state.__wcfPlace = 'clean';
             }
-        } else if (keptAsPlace(stream.item, start)) { // 0, or NaN from a player already torn down
+        } else { // 0, or NaN from a player already torn down
             state.__wcfPlace = start;
             if (repairing('loading-place')) {
                 play.PositionTicks = start;
@@ -7593,6 +7596,9 @@
 
     function loadingStop(e, info) {
         var state = info && info.state, place = state && state.__wcfPlace;
+        if (info && info.player) {
+            info.player.__wcfItemPlayed = false; // its next item hasn't
+        }
         if (!place) {
             return;
         }
@@ -7608,19 +7614,28 @@
         }
     }
 
+    // player's stream has begun (above). playing: it plays.
+    function streamBegun(player, playing) {
+        if (player && player.streamInfo) {
+            player.streamInfo.__wcfBegun = true;
+            player.__wcfItemPlayed = playing || player.__wcfPlayed;
+        }
+    }
+
     function hookLoadingPlace(pm) {
         afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
             loadingState(state, args[0] || currentPlayer(pm));
         }, 'playbackManager.getPlayerState');
+        beforeMethod(pm, 'seek', function (self, args) { // every seek goes through it (hookStreamChanges)
+            streamBegun(args[1] || currentPlayer(pm), false);
+        });
         onPlaybackEvent(pm, 'playbackstop', loadingStop);
     }
 
     FIXES['loading-place'] = function () {
         withPlaybackManager(hookLoadingPlace);
         onTrigger('playing', function (player, args, dispatch) {
-            if (player && player.streamInfo) {
-                player.streamInfo.__wcfBegun = true;
-            }
+            streamBegun(player, true);
             return dispatch();
         });
     };
