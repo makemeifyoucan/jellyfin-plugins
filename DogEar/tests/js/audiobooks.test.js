@@ -14920,6 +14920,44 @@ run(async () => {
         t.w.close();
     }
     {
+        // ... and in the book's last chapter, stepped back a little by smart rewind: Play plays the book to its end
+        const t = await setup('#/home', Object.assign(withSettings({ SleepTimer: 'chapter', BedtimeHour: new Date().getHours() }),
+            { __cfg: Object.assign({}, CFG16, { SmartRewindSteps: [[5, 10]] }) }));
+        const a = await addAudio(t.w, A1, 25 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        playTo(t.w, a, 30 * 60 - 0.4);
+        await wait(700);
+        const slept = a.paused;
+        await wait(8000);
+        t.doc.querySelector('.abp-player .btnPlayPause').click();
+        await wait(1300);
+        const back = a.currentTime < 30 * 60 - 5, plays = !a.paused;
+        playTo(t.w, a, 30 * 60 - 0.4);
+        await wait(300);
+        check('bedtime, "End of chapter" paused the book at the end of its last chapter: Play plays it to its end', slept && back && plays && !a.paused,
+            { slept, back, plays, paused: a.paused, at: a.currentTime });
+        t.w.close();
+    }
+    {
+        // "End of chapter" in a file Jellyfin hasn't measured, a chapter of its own: paused as the next file starts
+        const none = JSON.parse(JSON.stringify(multi));
+        none.Files[0].RuntimeTicks = none.Chapters[0].DurationTicks = 0;
+        [1, 2].forEach(i => { none.Files[i].BookStartTicks = none.Chapters[i].BookStartTicks = (i - 1) * 5 * MIN; });
+        none.Book.DurationTicks = 10 * MIN;
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': none });
+        const a = await addAudio(t.w, B1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, 'chapter');
+        await wait(1300);
+        const plays = !a.paused;
+        await playToEnd(t.w, a, 5 * 60);
+        await wait(2500);
+        check('"End of chapter" in a file of no known length: paused as the next one starts', plays && t.hub.element().paused && playingItem(t) === B2, { plays, item: playingItem(t), paused: t.hub.element().paused });
+        t.w.close();
+    }
+    {
         // ... and in the last chapter before skipped end credits, Play ends the book there, with no next book (a timer is set)
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, credits, { Settings: { SleepTimer: 'chapter', BedtimeHour: new Date().getHours() } }) }));
         const a = await addAudio(t.w, CRED, 20 * 60);
