@@ -90,7 +90,8 @@ identifier>/]stripped/`.
 A compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,
 `build.sh`'s or a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one,
 a plain `dotnet build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no
-such switch). With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that
+such switch). The test projects compile without .NET's code analyzers, one of which took over 5 minutes on DogEar's
+largest suite. With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that
 folder, those of `Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a
 folder without `MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this
 way against a development build.

@@ -9,6 +9,7 @@
 //   Jellyfin package; in the default mode, nothing changes; a folder without Jellyfin's DLLs stops restore with an
 //   error naming it, and one without one of them compiles without it, with a warning naming it. The real plugins aren't
 //   evaluated, so no plugin's build depends on another's project.
+// - The same projects: .NET's code analyzers run in a plugin's compile, and not in a test project's.
 // Needs dotnet for the second part (skipped without it). Run: node tools/tests/jellyfin-references.test.js
 'use strict';
 const fs = require('fs');
@@ -129,6 +130,10 @@ async function items(csproj, props, target = []) {
         return { error: r.stdout + r.stderr, packages: [], references: [], frameworks: [] };
     }
 }
+// Whether the compile runs without analyzers: what the SDK works out from RunAnalyzers just before it (nothing when it
+// runs them).
+const skipsAnalyzers = async (csproj) =>
+    (await dotnet(['msbuild', csproj, '-nologo', '-t:_ComputeSkipAnalyzers', '-getProperty:_SkipAnalyzers'])).stdout.trim();
 const dir = ['-p:JellyfinRefDir=' + refdir];
 const hints = (refs) => refs.every((r) => path.normalize(r.HintPath) === path.join(refdir, r.Identity + '.dll'));
 // A folder without Jellyfin's DLLs (a typo, or a path relative to somewhere else) stops before restore, naming it.
@@ -136,7 +141,7 @@ const wrong = path.join(scratch, 'not-jellyfin');
 
 (async () => {
     const [inPlugin, inTests, inOlder, inOther, defPlugin, defTests, restore, restoreShort, inShort, inShortTests, checkShort,
-        checkBlocky, defBlocky] = await Promise.all([
+        checkBlocky, defBlocky, pluginSkips, testsSkip] = await Promise.all([
         items(plugin, dir), items(tests, dir), items(older, dir), items(other, dir), items(plugin, []), items(tests, []),
         dotnet(['restore', wrongProject, '-nologo', '-p:JellyfinRefDir=' + wrong]),
         dotnet(['restore', shortProject, '-nologo', '-p:JellyfinRefDir=' + short]),
@@ -144,7 +149,8 @@ const wrong = path.join(scratch, 'not-jellyfin');
         items(tests, ['-p:JellyfinRefDir=' + short], ['-t:_JellyfinRefDirCheck']),
         dotnet(['msbuild', shortProject, '-nologo', '-t:_JellyfinRefDirCheck', '-p:JellyfinRefDir=' + short]),
         dotnet(['msbuild', blocky, '-nologo', '-t:_JellyfinRefDirCheck', ...dir]),
-        dotnet(['msbuild', blocky, '-nologo', '-t:_JellyfinRefDirCheck'])]);
+        dotnet(['msbuild', blocky, '-nologo', '-t:_JellyfinRefDirCheck']),
+        skipsAnalyzers(plugin), skipsAnalyzers(tests)]);
     for (const [name, r, copied] of [
         ['a new plugin, --refdir: the DLLs, from the folder, not copied beside it', inPlugin, 'false'],
         ['a test project, --refdir: the DLLs, copied beside its build (it runs Jellyfin\'s code)', inTests, 'true']]) {
@@ -182,6 +188,8 @@ const wrong = path.join(scratch, 'not-jellyfin');
         check(`--refdir without one of Jellyfin's DLLs, ${name}: the others, without it`, same(r.references.map((x) => x.Identity),
             given.filter((g) => g !== lacking)) && r.references.every((x) => x.Private === copied), r);
     }
+    check('a plugin compiles with .NET\'s code analyzers', pluginSkips === '', pluginSkips);
+    check('a test project compiles without them', testsSkip === 'true', testsSkip);
 
     console.log(`jellyfin-references: ${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
