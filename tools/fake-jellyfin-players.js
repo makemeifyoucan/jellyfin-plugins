@@ -611,13 +611,14 @@ function makeHtmlVideoPlayer(window, deps, options) {
 
     // V 502-521: no subtitles or aspect ratio. updateVideoUrl (V 519): options.updateVideoUrl, else a turn, as off iOS
     // and macOS (V 475, V 498).
-    const updateVideoUrl = streamInfo => (options.updateVideoUrl
-        ? options.updateVideoUrl(streamInfo).then(() => {}, () => {}) : window.Promise.resolve());
+    const updateVideoUrl = options.updateVideoUrl || (() => window.Promise.resolve());
     proto.play = function (playOptions) {
         started = false;
         currentTime = null;
-        return createMediaElement(playOptions)
-            .then(elem => updateVideoUrl(playOptions).then(() => setCurrentSrc(elem, playOptions)));
+        return createMediaElement(playOptions).then(elem => {
+            const goOn = () => setCurrentSrc(elem, playOptions);
+            return updateVideoUrl(playOptions).then(goOn, goOn); // V 492-496: a failed request is only logged
+        });
     };
 
     // V 593-666: hls.js (V 552-588) or the plain element path (V 651-665); no tracks or CORS credentials setting; flv.js

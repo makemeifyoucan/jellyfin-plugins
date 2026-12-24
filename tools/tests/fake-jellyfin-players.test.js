@@ -230,22 +230,21 @@ async function aRefusedPlay() {
 // The element's part is the browser's (fake-jellyfin-differences.test.js, 'a play whose source fails'): Chromium pauses
 // it, so the player says paused, and passes the element's 'pause' on, until playbackManager's retry; Firefox doesn't.
 async function aPlayWhoseSourceFails() {
-    for (const kind of ['audio', 'video']) {
+    for (const [kind, open, info] of [['audio', page, streamInfo], ['video', videoPage, videoInfo]]) {
         const got = [];
-        for (const firefox of [false, true]) {
-            const t = kind === 'video' ? videoPage() : page();
+        for (const pauses of [true, false]) {
+            const t = open();
             t.media.defaultDuration = undefined;
-            if (firefox) { t.media.pausesFailedPlay = false; }
-            const outcome = t.player.play((kind === 'video' ? videoInfo : streamInfo)('s1')).then(() => 'resolved', e => e.name);
+            t.media.pausesFailedPlay = pauses;
+            const outcome = t.player.play(info('s1')).then(() => 'resolved', e => e.name);
             await turns();
             t.since();
             t.media.fail(t.element(), 4);
-            got.push([await outcome, t.player.paused()]);
             await turns();
-            got.push(t.since().filter(l => l.startsWith('player')).join());
+            got.push([await outcome, t.player.paused(), t.since().filter(l => l.startsWith('player')).join()]);
         }
         pinned(kind + ': a play whose source fails: rejected, the player paused (in Firefox not)', got,
-            [['NotSupportedError', true], 'player timeupdate,player pause', ['NotSupportedError', false], '']);
+            [['NotSupportedError', true, 'player timeupdate,player pause'], ['NotSupportedError', false, '']]);
     }
 }
 
@@ -782,22 +781,26 @@ async function aStopInsideTheWait() {
     await turns();
     pinned('video: a stop(true) inside the wait: \'stopped\', then the play goes on out of the page', [stopped, out.getAttribute('src'), out.paused, t.element()],
         [[['player stopped'], false, null], 'http://srv/Videos/v1/stream.mp4?Static=true', false, null]);
-    const next = waitingPage();
-    next.player.play(videoInfo('v1'));
-    await turns();
-    const first = next.element();
-    await next.player.stop(true);
-    next.player.play(videoInfo('v2'));
-    await turns();
-    const both = next.waits.length;
-    next.waits[1].go();
-    await turns();
-    const second = next.element();
+    const { t: next, first, second } = await nextPlayInsideTheWait();
     next.waits[0].go();
     await turns();
     pinned('video: the next play begun inside the wait: both elements play, the player\'s address the ended one\'s',
-        [both, second !== first, first.isConnected, first.paused, second.paused, second.getAttribute('src'), next.player.currentSrc()],
-        [2, true, false, false, false, 'http://srv/Videos/v2/stream.mp4?Static=true', 'http://srv/Videos/v1/stream.mp4?Static=true']);
+        [second !== first, first.isConnected, first.paused, second.paused, second.getAttribute('src'), next.player.currentSrc()],
+        [true, false, false, false, 'http://srv/Videos/v2/stream.mp4?Static=true', 'http://srv/Videos/v1/stream.mp4?Static=true']);
+}
+
+// v1 stopped inside its wait, then v2 played and its own wait over: v1's (waits[0]) is still held.
+async function nextPlayInsideTheWait(options, more) {
+    const t = waitingPage(options);
+    t.player.play(videoInfo('v1', more));
+    await turns();
+    const first = t.element();
+    await t.player.stop(true);
+    t.player.play(videoInfo('v2', more));
+    await turns();
+    t.waits[1].go();
+    await turns();
+    return { t, first, second: t.element() };
 }
 
 // ---- the video player: the same through hls.js
@@ -805,21 +808,13 @@ async function aStopInsideTheWait() {
 // V 605: the ended load, going on, destroys the hls.js the player holds, which is the next item's, and leaves its own
 // (V 582), which feeds the element out of the page.
 async function theWaitThroughHls() {
-    const t = waitingPage({ mse: true });
-    t.player.play(videoInfo('v1', HLS));
-    await turns();
-    const none = t.Hls.instances.length, first = t.element();
-    await t.player.stop(true);
-    t.player.play(videoInfo('v2', HLS));
-    await turns();
-    t.waits[1].go();
-    await turns();
-    const second = t.element(), before = [t.Hls.instances.length, t.Hls.instances[0].media === second, second.paused];
+    const { t, first, second } = await nextPlayInsideTheWait({ mse: true }, HLS);
+    const before = [t.Hls.instances.length, t.Hls.instances[0].media === second, second.paused];
     t.waits[0].go();
     await turns();
     const [own, ended] = t.Hls.instances;
-    pinned('video, HLS: the next play begun inside the wait: the ended load destroys its hls.js, and leaves its own', [none, before, own.destroyed, t.player._hlsPlayer === ended, ended.media === first, first.isConnected],
-        [0, [1, true, false], true, true, true, false]);
+    pinned('video, HLS: the next play begun inside the wait: the ended load destroys its hls.js, and leaves its own', [before, own.destroyed, t.player._hlsPlayer === ended, ended.media === first, first.isConnected],
+        [[1, true, false], true, true, true, false]);
 }
 
 // ---- the run

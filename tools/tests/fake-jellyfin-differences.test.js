@@ -412,38 +412,34 @@ async function hlsTranscodeUrl() {
 
 // ---- a play whose source fails
 
-// The browser's part, seen in Chromium 159 and Firefox 153, a <video> in the page given an address that answers 404 and
-// play() called at once; the same in Chromium for an <audio>, a refused connection and a file that isn't media, with
-// autoplay or without. Chromium has paused the element when an 'error' listener added after it was put in the page runs,
-// and says so after the rejection; Firefox leaves it not paused, as the HTML spec does. A source set by an 'error' listener is a load of its own: the failed
-// play's rejection doesn't touch a play() called for it. (Both browsers send 'loadstart' after 'play' and 'waiting': the
-// fake's load starts at once, as its header says.)
+// What the fake's header says of it, seen in Chromium 159 and Firefox 153: a <video> in the page given an address that
+// answers 404 and play() called at once; the same in Chromium for an <audio>, a refused connection and a file that isn't
+// media, with autoplay or without. (Both browsers send 'loadstart' after 'play' and 'waiting': the fake's load starts at once.)
 async function aPlayWhoseSourceFails() {
-    const run = async (how, firefox) => {
+    const run = async (how, pauses = true) => {
         const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
         const media = installFakeMedia(dom.window), el = dom.window.document.createElement('video'), log = [];
-        if (firefox) { media.pausesFailedPlay = false; }
+        const note = text => log.push(text + (el.paused ? ' (paused)' : ''));
+        media.pausesFailedPlay = pauses;
         media.fails = url => (/bad/.test(url) ? 4 : 0);
         media.defaultDuration = 600;
         dom.window.document.body.appendChild(el);
-        media.onevent = (e, type) => log.push(type + (el.paused ? ' (paused)' : ''));
-        how(el, log);
+        media.onevent = (e, type) => note(type);
+        how(el, () => el.play().then(() => note('played'), e => note('rejected ' + e.name)));
         await turns();
-        return [log.join(', '), el.paused];
+        return log.join(', ');
     };
-    const played = (el, log, name = 'rejected') => el.play().then(() => log.push('played'), e => log.push(`${name} ${e.name}${el.paused ? ' (paused)' : ''}`));
-    const pinned = (name, got, expected) => check('a play whose source fails: ' + name, JSON.stringify(got) === JSON.stringify(expected), got);
-    const plain = (el, log) => { el.src = 'http://srv/bad'; played(el, log); };
-    pinned("Chromium has paused it at its 'error', then 'timeupdate' and 'pause'", await run(plain),
-        ['loadstart, play, waiting, error (paused), rejected NotSupportedError (paused), timeupdate (paused), pause (paused)', true]);
-    pinned('Firefox leaves it not paused', await run(plain, true), ['loadstart, play, waiting, error, rejected NotSupportedError', false]);
-    pinned('nothing played: paused before and after, no event more', await run(el => { el.src = 'http://srv/bad'; }), ['loadstart (paused), error (paused)', true]);
-    pinned("a pause() from an 'error' listener", await run((el, log) => { plain(el, log); el.addEventListener('error', () => el.pause()); }),
-        ['loadstart, play, waiting, error (paused), rejected NotSupportedError (paused), timeupdate (paused), pause (paused)', true]);
-    pinned("a new source from an 'error' listener, played: only the first play is rejected", await run((el, log) => {
-        plain(el, log);
-        el.addEventListener('error', () => { el.src = 'http://srv/good'; played(el, log, 'second rejected'); });
-    }), ['loadstart, play, waiting, error, rejected NotSupportedError, emptied, loadstart, play, waiting, durationchange, loadedmetadata, loadeddata, canplay, playing, played, canplaythrough', false]);
+    const pinned = (name, got, expected) => check('a play whose source fails: ' + name, got === expected, got);
+    const plain = (el, play) => { el.src = 'http://srv/bad'; play(); };
+    const paused = 'loadstart, play, waiting, error (paused), rejected NotSupportedError (paused), timeupdate (paused), pause (paused)';
+    pinned("Chromium has paused it at its 'error', then 'timeupdate' and 'pause'", await run(plain), paused);
+    pinned('Firefox leaves it not paused', await run(plain, false), 'loadstart, play, waiting, error, rejected NotSupportedError');
+    pinned('nothing played: paused before and after, no event more', await run(el => { el.src = 'http://srv/bad'; }), 'loadstart (paused), error (paused)');
+    pinned("a pause() from an 'error' listener changes nothing", await run((el, play) => { plain(el, play); el.addEventListener('error', () => el.pause()); }), paused);
+    pinned("a new source from an 'error' listener, played: only the first play is rejected", await run((el, play) => {
+        plain(el, play);
+        el.addEventListener('error', () => { el.src = 'http://srv/good'; play(); });
+    }), 'loadstart, play, waiting, error, rejected NotSupportedError, emptied, loadstart, play, waiting, durationchange, loadedmetadata, loadeddata, canplay, playing, played, canplaythrough');
 }
 
 // ---- Jellyfin's player is paused once stopped, ended or destroyed

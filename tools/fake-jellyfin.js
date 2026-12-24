@@ -522,23 +522,25 @@ function installFakeMedia(window) {
     function failSource(el, code) {
         const s = st(el);
         s.error = { code, message: 'fake media error ' + code, MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
-        if (code !== 4) {
-            fire(el, 'error');
-            return;
+        if (code === 4) {
+            s.networkState = NO_SOURCE;
+            // Before the 'error', whose listener's play() for a new source is another load's; the rejection is heard after it.
+            settle(s, domError('NotSupportedError', 'Failed to load because no supported source was found.'));
+            if (media.pausesFailedPlay && s.readyState === 0) {
+                pause(el);
+            }
         }
-        s.networkState = NO_SOURCE;
-        // The plays under way fail with this source, whatever an 'error' listener does: a play() it calls for a new
-        // source is that load's, which drops the 'timeupdate' and 'pause' queued here.
-        const pending = s.pending;
-        s.pending = [];
-        if (media.pausesFailedPlay && s.readyState === 0 && !s.paused) {
+        fire(el, 'error');
+    }
+
+    function pause(el) {
+        const s = st(el);
+        if (!s.paused) {
             s.paused = true;
+            settle(s, domError('AbortError', 'The play() request was interrupted by a call to pause().'));
             queueFire(el, 'timeupdate');
             queueFire(el, 'pause');
         }
-        fire(el, 'error');
-        const error = domError('NotSupportedError', 'Failed to load because no supported source was found.');
-        pending.forEach(p => p.reject(error));
     }
 
     function seekableList(el) {
@@ -673,15 +675,7 @@ function installFakeMedia(window) {
         return promise;
     };
 
-    proto.pause = function () {
-        const s = st(this);
-        if (!s.paused) {
-            s.paused = true;
-            settle(s, domError('AbortError', 'The play() request was interrupted by a call to pause().'));
-            queueFire(this, 'timeupdate');
-            queueFire(this, 'pause');
-        }
-    };
+    proto.pause = function () { pause(this); };
 
     media.state = st;
     media.metadata = (el, seconds, hold) => queue(el, () => gotMetadata(el, seconds, hold));
