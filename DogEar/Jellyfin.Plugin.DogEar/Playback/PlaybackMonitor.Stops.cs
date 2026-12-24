@@ -88,7 +88,7 @@ public sealed partial class PlaybackMonitor
             {
                 if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, e.PlaySessionId))
                 {
-                    _books.PutBackJellyfinCopy(user, e.Item);
+                    _books.PutBackJellyfinCopy(user, e.Item, startedOver: _store.Get(user.Id, e.Item.Id) is null);
                     continue; // Jellyfin's idle Stop after a late report (_plays)
                 }
 

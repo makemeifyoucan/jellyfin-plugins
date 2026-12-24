@@ -304,6 +304,11 @@ public sealed partial class PlaybackMonitor : IHostedService
         if (!finished && _books.JustFinished(user.Id, itemId))
         {
             _books.PutBackJellyfinCopy(user, e.Item);
+            if (e.Session is { } finishing && _lastPlaces.TryGet((user.Id, finishing.Id), out var last) && last.Item == itemId)
+            {
+                _lastPlaces.Set((user.Id, finishing.Id), last with { Ticks = pos, Recorded = true }); // where an idle Stop comes
+            }
+
             return; // a report from before the book was marked finished
         }
 

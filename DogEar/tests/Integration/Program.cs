@@ -4350,6 +4350,22 @@ stoppedNow += TimeSpan.FromMinutes(1);
 Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: "tab"));
 Check("left paused: ...nor after Jellyfin's idle Stop came before that device went on", PlaceNow() == "1 9", PlaceNow());
 
+// Its last report wasn't recorded, and is where Jellyfin's idle Stop comes: one just after a Mark played, and a late one
+// (handled after its play's Stop) of a book marked unplayed since.
+await Paused(1, 6);
+svc.JustFinishedLifetime = TimeSpan.FromSeconds(30);
+svc.MarkFinished(relisten, user);
+PausedReport(1, 6.1);
+svc.JustFinishedLifetime = TimeSpan.Zero;
+IdleStop(1, 6.1);
+Check("dead app: a last report just after Mark played: the idle Stop leaves the book finished", PlaceNow() == "finished", PlaceNow());
+await Paused(1, 6);
+Raise("PlaybackStopped", Stop(againFiles[1], 7, playSessionId: "tab"));
+PausedReport(1, 6.5);
+svc.MarkUnplayed(relisten, user);
+IdleStop(1, 6.5);
+Check("dead app: a late report, then Mark unplayed: the idle Stop leaves the book unplayed", PlaceNow() == "none", PlaceNow());
+
 // A device's own late Stop of a transcoded file isn't another's change: a chapter picked in the next file, left paused
 // and stopped there, is the place.
 svc.ResetProgress(relisten, user);
