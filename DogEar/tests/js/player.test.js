@@ -2005,6 +2005,49 @@ run(async () => {
         done(t, 'rewind direct stream while paused');
     }
     {
+        // Play after a pause: DogEar may take it (hub.playAsked), and gives it back (hub.resume) or not.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el(), asked = [];
+        let take = true, pauses = 0;
+        t.hub.playAsked = ms => { asked.push(ms); return take; };
+        t.hub.pauseAsked = () => { pauses++; };
+        t.pm.pause();
+        await turns();
+        const since = t.hub.pausedAt();
+        t.clock(60000);
+        t.pm.unpause();
+        await turns();
+        check('a Play DogEar takes: stays paused, with how long the pause was', el.paused === true && t.player.paused() === true
+            && JSON.stringify(asked) === '[60000]' && since > 0 && t.hub.pausedAt() === since && pauses === 1, { asked, pauses });
+        t.hub.resume();
+        await turns();
+        check('a Play DogEar takes: given back, it plays, with smart rewind', el.paused === false && el.currentTime === 590 && t.hub.pausedAt() === 0, el.currentTime);
+        t.pm.pause();
+        await turns();
+        take = false;
+        t.pm.unpause();
+        await turns();
+        check('a Play DogEar doesn\'t take plays at once', el.paused === false && asked.length === 2, asked);
+        t.pm.pause();
+        await turns();
+        t.pm.seek(12 * MIN);
+        await turns();
+        check('a place picked while paused: no pause to ask about', t.hub.pausedAt() === 0);
+        t.pm.unpause();
+        await turns();
+        check('a place picked while paused: Play isn\'t asked about', el.paused === false && asked.length === 2, asked);
+        t.pm.pause();
+        await turns();
+        t.hub.playAsked = () => { throw new Error('playAsked broke'); };
+        t.pm.unpause();
+        await turns();
+        check('a failing hub.playAsked: plays on', el.paused === false && t.errors.splice(0).length === 1);
+        done(t, 'a Play DogEar takes');
+    }
+    {
         // A failure in DogEar's own answers stays out of the player: Play is still told, the speed still set.
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A } });

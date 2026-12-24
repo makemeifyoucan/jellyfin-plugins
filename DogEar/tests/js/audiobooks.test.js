@@ -3634,6 +3634,139 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- Play after a long pause: goes on where another device got to (dogear-bug-paused-device-play-old-place)
+    {
+        const playingItem = t => (t.hub.item() || {}).Id || null;
+        // Paused in the multi-file book's second file at 100 s; `away` ms later the page's requests are answered by
+        // answer(xhr), 200 ms on (never, when it gives nothing: the request's own timeout). plan: the server's place.
+        const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS } } = {}) => {
+            const t = await setup('#/home', { __play: p => Object.assign(p, plan) });
+            const { w } = t, asked = [];
+            let shift = 0;
+            const now = w.Date.now.bind(w.Date);
+            w.Date.now = () => now() + shift;
+            w.XMLHttpRequest = function () {
+                const xhr = this;
+                xhr.headers = {};
+                xhr.open = (m, url) => { xhr.method = m; xhr.url = url; };
+                xhr.setRequestHeader = (k, v) => { xhr.headers[k] = v; };
+                xhr.send = () => {
+                    asked.push(xhr);
+                    const a = answer(xhr);
+                    setTimeout(() => {
+                        Object.assign(xhr, a ? { status: 200, responseText: typeof a === 'string' ? a : JSON.stringify(a) } : { status: 0, responseText: '' });
+                        xhr.onloadend();
+                    }, a ? 200 : xhr.timeout);
+                };
+            };
+            const a = await addAudio(w, MULTI_IDS[1], 100, { method });
+            await wait(1300);
+            t.pm.pause();
+            await wait(1200);
+            shift = away;
+            const at = () => playingItem(t) === MULTI_IDS[1] ? Math.round(t.hub.position() / TICKS) : playingItem(t);
+            return Object.assign(t, { a, asked, at, was: at(), plays: () => posted(t.calls, 'Audiobooks/Books/book2/Play').length,
+                toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
+        };
+        const YES = () => ({ Moved: true }), NO = () => ({ Moved: false });
+
+        for (const method of ['DirectPlay', 'Transcode']) {
+            const t = await paused(YES, { method });
+            t.pm.unpause();
+            await wait(100);
+            check(`play after a long pause (${method}): asked first, still paused`, t.asked.length === 1 && t.player.paused() && t.at() === t.was, t.at());
+            const u = new URL(t.asked[0].url), ms = Number(u.searchParams.get('pausedMs'));
+            check(`play after a long pause (${method}): asks about this book and this pause, signed in, for 1.5 s at most`, t.asked[0].method === 'GET'
+                && u.pathname === '/Audiobooks/Books/book2/Elsewhere' && ms > 60000 && ms < 63000 && /Token="token"/.test(t.asked[0].headers.Authorization)
+                && t.asked[0].timeout === 1500, t.asked[0].url);
+            await wait(2500);
+            check(`play after a long pause (${method}): the book went on elsewhere: plays from there`, !t.player.paused() && t.at() >= 200 && t.at() < 205 && t.plays() === 1, t.at());
+            check(`play after a long pause (${method}): ...and says where it was here`, t.toasts().includes('Here it was at 6:41') || t.toasts().includes('Here it was at 6:40'), t.toasts());
+            t.w.close();
+        }
+        {
+            const t = await paused(YES, { plan: { StartIndex: 2, StartPositionTicks: 30 * TICKS } });
+            t.pm.playPause();
+            await wait(2500);
+            check('play after a long pause: went on elsewhere into another file', playingItem(t) === MULTI_IDS[2] && !t.player.paused(), t.at());
+            t.w.close();
+        }
+        for (const [name, answer] of [['nothing elsewhere', NO], ['no answer in time', () => null], ['an answer that isn\'t DogEar\'s', () => '<html>']]) {
+            const t = await paused(answer);
+            t.pm.unpause();
+            await wait(1900);
+            check(`play after a long pause, ${name}: plays on here`, !t.player.paused() && t.plays() === 0 && t.at() < t.was + 3 && t.at() >= t.was - 6 && !t.toasts(), t.at());
+            t.w.close();
+        }
+        {
+            const t = await paused(YES, { away: 5000 });
+            t.pm.unpause();
+            await turns();
+            check('play after a short pause: at once, nothing asked', !t.player.paused() && t.asked.length === 0);
+            t.w.close();
+        }
+        for (const [name, set] of [
+            ['with no network', t => Object.defineProperty(t.w.navigator, 'onLine', { value: false, configurable: true })],
+            ['in a SyncPlay group', t => { t.pm.syncPlayEnabled = true; }]]) {
+            const t = await paused(YES);
+            set(t);
+            t.player.unpause();
+            await turns();
+            check(`play after a long pause ${name}: at once, nothing asked`, !t.player.paused() && t.asked.length === 0, t.asked.length);
+            t.w.close();
+        }
+        {
+            const t = await paused(YES);
+            t.pm.unpause();
+            await wait(50);
+            t.pm.unpause();
+            await wait(2500);
+            check('play twice after a long pause: one question, one start', t.asked.length === 1 && t.plays() === 1 && !t.player.paused(), t.asked.length);
+            t.w.close();
+        }
+        for (const answer of [YES, NO]) {
+            const t = await paused(answer);
+            t.pm.unpause();
+            await wait(50);
+            t.pm.pause();
+            await wait(2500);
+            check(`play after a long pause, then Pause before the answer (${answer().Moved}): stays paused here`, t.player.paused() && t.plays() === 0 && t.at() === t.was, t.at());
+            t.pm.unpause();
+            await wait(2500);
+            check('... and the next Play asks again', !t.player.paused() && t.asked.length === 2 && t.plays() === (answer().Moved ? 1 : 0), t.asked.length);
+            t.w.close();
+        }
+        {
+            const t = await paused(YES);
+            t.pm.unpause();
+            await wait(50);
+            t.pm.stop();
+            await wait(2500);
+            check('play after a long pause, then Stop before the answer: stopped', !t.hub.item() && t.plays() === 0);
+            t.w.close();
+        }
+        for (const method of ['DirectPlay', 'Transcode']) {
+            const t = await paused(YES, { method });
+            t.pm.unpause();
+            await wait(50);
+            t.pm.seek(50 * TICKS);
+            await wait(2500);
+            check(`play after a long pause, then a seek before the answer (${method}): plays from the place picked`, !t.player.paused() && t.plays() === 0 && t.at() >= 50 && t.at() < 54, t.at());
+            t.w.close();
+        }
+        {
+            const t = await paused(YES);
+            t.pm.unpause();
+            await wait(50);
+            const song = t.itemFor('5555000000000000000000000000aaaa');
+            t.pm.play({ items: [song] });
+            await wait(2500);
+            check('play after a long pause, then another item before the answer: that one plays', playingItem(t) !== MULTI_IDS[1], t.at());
+            check('... and the book isn\'t started', t.plays() === 0);
+            t.w.close();
+        }
+    }
+
     // ---------------- library browser: collapsible groups, remembered, expand/collapse all, narrator grouping
     {
         const { w, calls, doc } = await setup('#/home', { 'Audiobooks/Books': [Object.assign({}, single.Book, { Narrators: ['Ray Porter'], Genres: ['Sci-Fi'] }), Object.assign({}, multi.Book, { Narrators: ['Michael Kramer'], Genres: ['Fantasy'] })] });

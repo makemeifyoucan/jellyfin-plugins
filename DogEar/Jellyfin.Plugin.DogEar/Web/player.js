@@ -902,6 +902,7 @@
         self.pause = function () {
             if (!betweenFiles(true) && el) {
                 pauseNext = moveUnderWay(); // see "a pause between two files"
+                tellDogEar('pauseAsked');
                 forgetTapStart();
                 if (opts && !startPaused) {
                     notePaused(); // here too: an element whose stream has run out or failed is paused already, and fires none
@@ -935,8 +936,16 @@
             return true;
         }
 
+        // Play. After a pause DogEar may take it (hub.playAsked, how long the pause was), to ask first whether the book
+        // went on on another device meanwhile: it then calls resume, or starts the book there.
         self.unpause = function () {
             betweenFiles(false);
+            if (!opts || !pausedAt || !tellDogEar('playAsked', Date.now() - pausedAt)) {
+                resume();
+            }
+        };
+
+        function resume() {
             pauseNext = startPaused = false;
             if (!el || !opts) {
                 return;
@@ -949,7 +958,7 @@
             if (p && p.catch) {
                 p.catch(function (e) { log('unpause refused', String(e && e.name)); });
             }
-        };
+        }
 
         self.resume = self.unpause; // a retry after an error
 
@@ -2200,6 +2209,8 @@
         };
 
         // Whether the stream playing ran out or failed, not paused by the listener: the element says paused all the same.
+        hub.pausedAt = function () { return opts ? pausedAt : 0; }; // since when it is paused, 0 once the place was picked since
+        hub.resume = resume;
         hub.brokeOff = function () { return !!opts && !startPaused && !!(el.ended || el.error); };
         hub.seek = seekFile;
 
