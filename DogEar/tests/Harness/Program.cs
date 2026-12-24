@@ -153,6 +153,8 @@ Order("... the first file named by the title alone", ("/b/1984.mp3", null, 1), (
 Order("... and no usable tags: the names' order", ("/b/Catch-22 - Four.mp3", null, 1), ("/b/Catch-22 - One.mp3", null, 1), ("/b/Catch-22 - Two.mp3", null, 1));
 Order("numbers that tell the files apart win over the tags'", ("/b/Catch-22 01.mp3", null, 2), ("/b/Catch-22 02.mp3", null, 1));
 Order("... one of them without a number too", ("/b/Dune.mp3", null, 2), ("/b/Dune 2.mp3", null, 1));
+Order("... two of them without one: a numbered book's extras stay last", ("/b/CD 1/01.mp3", 1, 1), ("/b/CD 1/02.mp3", 1, 2), ("/b/CD 2/01.mp3", 2, 1),
+    ("/b/CD 2/02.mp3", 2, 2), ("/b/Epilogue.mp3", null, 1), ("/b/Interview.mp3", null, 2));
 Order("... and the same numbers in numbered discs", ("/b/Disc 1/01 End.mp3", null, 2), ("/b/Disc 2/01 Start.mp3", null, 1));
 
 var groups = BookIndex.GroupFiles(new[]

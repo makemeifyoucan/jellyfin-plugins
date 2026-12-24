@@ -3485,6 +3485,11 @@ Check("follow files: converted each, by the new number", ffEach.ChaptersFor(ffBo
 var ffOther = FfEdit(Fk(5, "b.mp3"), Fk(3, "a.m4a")); // set when the files were ordered b, a
 M4bCombiner.FollowFiles(ffOther, ffMove, ffBook);
 Check("follow files: an edit set in another order of the files", ffOther.ChaptersFor(ffBook) is { } ffO && ffO.Marks!.Keys.Single() == 1 && ffO.Titles![0] == "A");
+string FfNow(FileKey?[] was, params FileKey?[] now) => FfEdit(was).Chapters!.For(now) is { } e ? $"{e.Marks!.Keys.Single()} {e.Titles!.Keys.Single()}" : "none"; // ! : set just now
+var ffEqual = new FileKey?[] { Fk(5, "dune 2.mp3"), Fk(5, "dune.mp3") };
+var ffSame = string.Join("|", FfNow(ffEqual, Fk(5, "dune.mp3"), Fk(5, "dune 2.mp3")), FfNow([.. ffEqual, Fk(7, "dune 0.mp3")], Fk(7, "dune 0.mp3"), Fk(5, "dune.mp3"), Fk(5, "dune 2.mp3")),
+    FfNow(ffEqual, Fk(5, "one.mp3"), Fk(5, "two.mp3")), FfNow([.. ffEqual, Fk(7, "dune 0.mp3")], Fk(7, "one.mp3"), Fk(5, "two.mp3"), Fk(5, "three.mp3")));
+Check("a book's files in another order, two of them of equal size: told by name; renamed, by the order; both changed, no edit", ffSame == "0 1|1 2|1 0|none", ffSame);
 var ffReordered = FfEdit(Fk(9, "a.mp3"), Fk(5, "b.mp3")).ChaptersFor(ffBook);
 Check("a book's files in another order (dogear-bug-files-out-of-order): the edit follows them", ffReordered?.Marks!.Keys.Single() == 0 && ffReordered.Titles![1] == "A"
     && FfEdit(Fk(9, "a.mp3"), Fk(4, "b.mp3")).ChaptersFor(ffBook) is null && FfEdit(Fk(5, "a.mp3"), Fk(5, "b.mp3")).ChaptersFor(ffBook) is null);
@@ -3859,6 +3864,7 @@ foreach (var (what, from, to, ended) in new[]
     var onCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { on }))));
     await onCombiner.StartAsync(default);
     var onHeld = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
+    var onHeldOther = svc.EditChapters(OnBook(onB, onA), new[] { Ce(0, 0, "Two"), Ce(1, 0, "One") }); // its files in another order now
     File.WriteAllBytes(onA.Path, new byte[10]);
     var onBack = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
     File.Delete(onA.Path);
@@ -3871,7 +3877,7 @@ foreach (var (what, from, to, ended) in new[]
     var onWanted = finished ? "finished" : $"{from}";
     Check($"migration: {what} between the change and the scan: the place before the change comes back",
         onPlace == onWanted, $"{onPlace}, wanted {onWanted}");
-    Check("chapters can't be edited between a change and the scan that finds the new files", onHeld?.StartsWith("The book's files are being changed", StringComparison.Ordinal) == true && onFree is null, $"{onHeld} | {onFree}");
+    Check("chapters can't be edited between a change and the scan that finds the new files", onHeld?.StartsWith("The book's files are being changed", StringComparison.Ordinal) == true && onHeldOther == onHeld && onFree is null, $"{onHeld} | {onHeldOther} | {onFree}");
     Check("...but once the old files are put back by hand", onBack is null, onBack);
     overrides.Set(onRep.Path, new BookOverride());
 }

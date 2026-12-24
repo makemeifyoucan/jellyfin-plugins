@@ -376,7 +376,7 @@ public sealed partial class M4bCombiner
         lock (_pendingLock)
         {
             busy = Busy(Status(book.Id));
-            pending = _pending.Any(m => m.OldFileIds.SequenceEqual(book.Files.Select(f => f.Id)));
+            pending = _pending.Any(m => m.OldFileIds.ToHashSet().SetEquals(book.Files.Select(f => f.Id)));
         }
 
         return busy || (pending && book.Files.Any(f => !File.Exists(f.Path))) // the disk, which can be slow, asked outside the lock
