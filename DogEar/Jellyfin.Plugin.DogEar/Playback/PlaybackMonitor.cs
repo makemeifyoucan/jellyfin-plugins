@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
@@ -69,6 +70,12 @@ public sealed partial class PlaybackMonitor : IHostedService
     // at that report's place 5-10 min later (SessionManager.cs v12.4 lines 965, 639-662;
     // dogear-idle-stop-after-late-report-moves-place): LateReport and NoteStop keep both from being the place.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
+
+    // The place each device's play last gave, by user and session: its start's or its last report's; and when one was
+    // last recorded. A report or Stop that only repeats it isn't the place once the book was changed since: MovedOnSince,
+    // PlayedElsewhereSince. Kept while the server runs, as a book can be left paused for days (one entry a device; known
+    // limit: a restart forgets it). Under _lateStop.
+    private readonly Dictionary<(Guid User, string Session), LastPlace> _lastPlaces = new();
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
@@ -189,6 +196,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
                 FinishPrevious(book, u, e.Session.Id, item.Id);
+                _lastPlaces[(u.Id, e.Session.Id)] = new LastPlace(item.Id, e.PlaybackPositionTicks, DateTime.UtcNow, _books.PlayedInJellyfin(u, item) ? DateTime.UtcNow : null);
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
@@ -244,28 +252,36 @@ public sealed partial class PlaybackMonitor : IHostedService
     private void Reported(PlaybackProgressEventArgs e, User user, ref Book? book, long pos, long runtime, bool jumpPending)
     {
         var itemId = e.Item.Id;
-        if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
+        var session = e.Session;
+        if (!string.IsNullOrEmpty(e.PlaySessionId) && session is not null)
         {
             if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook
-                && _startedOver.TryGet((user.Id, playing.Id, playingBook.Id), out var startOver) && startOver.ReportOfPlayBefore(e.PlaySessionId))
+                && _startedOver.TryGet((user.Id, session.Id, playingBook.Id), out var startOver) && startOver.ReportOfPlayBefore(e.PlaySessionId))
             {
                 // The play before a "Play from beginning" here, reported before its Stop and handled after the start
                 // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
                 // 830, 961): its place was cleared (dogear-start-over-late-report-of-play-before).
-                _books.PutBackJellyfinCopy(user, e.Item, startedOver: true);
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: true);
                 return;
             }
 
-            NotePlayId((user.Id, playing.Id), e.PlaySessionId);
+            NotePlayId((user.Id, session.Id), e.PlaySessionId);
         }
 
-        if (e.Session is { } reporting && LateReport((user.Id, reporting.Id, itemId), pos, e.PlaySessionId))
+        if (session is not null && LateReport((user.Id, session.Id, itemId), pos, e.PlaySessionId))
         {
             _books.PutBackJellyfinCopy(user, e.Item);
             return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
         }
 
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
+        var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
+        var last = session is null ? default : _lastPlaces.GetValueOrDefault((user.Id, session.Id));
+        if (session is not null && last.Item == itemId)
+        {
+            _lastPlaces[(user.Id, session.Id)] = last with { Ticks = pos }; // recorded below or not: the app's Stop can come there
+        }
+
         if (jumpPending)
         {
             return;
@@ -280,6 +296,12 @@ public sealed partial class PlaybackMonitor : IHostedService
             return;
         }
 
+        if (playedElsewhere)
+        {
+            _books.PutBackJellyfinCopy(user, e.Item);
+            return; // paused here all the while
+        }
+
         var finished = ResumeCalculator.AtEnd(pos, runtime);
         if (!finished && _books.JustFinished(user.Id, itemId))
         {
@@ -287,7 +309,11 @@ public sealed partial class PlaybackMonitor : IHostedService
             return; // a report from before the book was marked finished
         }
 
-        SetProgress(user, itemId, ref book, pos, finished);
+        SetProgress(user, e, ref book, pos, finished);
+        if (session is not null)
+        {
+            _lastPlaces[(user.Id, session.Id)] = new LastPlace(itemId, pos, DateTime.UtcNow, last.Item == itemId ? last.MarkedAtStart : null);
+        }
     }
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop
@@ -321,14 +347,14 @@ public sealed partial class PlaybackMonitor : IHostedService
         string.IsNullOrEmpty(e.PlaySessionId) ? e.Session?.Id ?? e.DeviceId ?? string.Empty : e.PlaySessionId;
 
     // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
-    private void SetProgress(User user, Guid itemId, ref Book? book, long ticks, bool finished)
+    private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished)
     {
         if (finished)
         {
-            book ??= _books.Index.FindByAnyId(itemId);
+            book ??= _books.Index.FindByAnyId(e.Item.Id);
         }
 
-        _books.SetFileProgress(book, user, itemId, ticks, finished);
+        _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.Id);
     }
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);

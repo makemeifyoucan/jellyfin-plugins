@@ -25,9 +25,9 @@ public sealed partial class BookService
     /// <summary>
     /// Records where the user is in one file of a book (playback, a stop, the queue moving on): a new listen of a finished
     /// book when the file wasn't in progress (see <see cref="ListeningAgain"/>), and the book's finish when this file
-    /// turning finished finishes the book.
+    /// turning finished finishes the book. <paramref name="playedOn"/>: the session that played it.
     /// </summary>
-    public void SetFileProgress(Book? book, User user, Guid fileId, long ticks, bool finished)
+    public void SetFileProgress(Book? book, User user, Guid fileId, long ticks, bool finished, string? playedOn = null)
     {
         var key = book is not null ? book.KeyAt(book.IndexOf(fileId)) : _index.KeyOf(fileId);
         var prior = _store.Get(user.Id, fileId);
@@ -38,7 +38,7 @@ public sealed partial class BookService
 
         var turnedFinished = finished && prior is not { F: true } ? book : null;
         var wasFinished = turnedFinished is not null && GetResume(turnedFinished, user).IsFinished;
-        _store.Set(user.Id, fileId, ticks, finished, key);
+        _store.Set(user.Id, fileId, ticks, finished, key, playedOn: playedOn);
         if (turnedFinished is not null)
         {
             NoteFinished(turnedFinished, user, wasFinished);
@@ -135,9 +135,10 @@ public sealed partial class BookService
     /// that follow (its stop, a last progress report) carry the position from before the finish, short of the end, and
     /// are not a new listen: they mustn't reopen the book. Jellyfin saves them on the session's own copy of the file, read
     /// before the finish, so its played mark is lost (UserDataManager.cs v12.4 lines 369-377, SessionManager.cs lines
-    /// 973, 998, 1184, 1201) and is put back (<see cref="PutBackJellyfinCopy"/>).
+    /// 973, 998, 1184, 1201) and is put back (<see cref="PutBackJellyfinCopy"/>). Not once the finish was taken back:
+    /// Jellyfin's own Mark unplayed removes the finished record (WatchState).
     /// </summary>
-    public bool JustFinished(Guid userId, Guid fileId) => _justFinished.TryGet((userId, fileId), out _);
+    public bool JustFinished(Guid userId, Guid fileId) => _justFinished.TryGet((userId, fileId), out _) && _store.Get(userId, fileId) is { F: true };
 
     /// <summary>
     /// Mark unplayed: the book's progress cleared. Right after a Mark played (nothing heard since), that finish is taken
@@ -241,21 +242,34 @@ public sealed partial class BookService
         _userData.SaveUserData(user, live, ud, reason, CancellationToken.None);
     }
 
+    /// <summary>Whether Jellyfin has the file marked played for the user; false when that can't be read.</summary>
+    public bool PlayedInJellyfin(User user, BaseItem file)
+    {
+        try
+        {
+            return LiveUserData(user, file, out _) is { Played: true };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read Jellyfin's played mark of {Path}", file.Path);
+            return false;
+        }
+    }
+
     /// <summary>
     /// A report or Stop that isn't the place: of the play before a "Play from beginning", handled after the start that
-    /// cleared the place, or of a file just finished (<see cref="JustFinished"/>). Jellyfin saved its position first
-    /// (SessionManager.cs v12.4 lines 934, 981-984, 1187-1199), so its copy is put back to the plugin's record (cleared
-    /// with none), as WatchSync.Push writes one: a finished file at 0, a time not known
-    /// (a sentinel of ResumeCalculator's) dating nothing. Saved as a progress: a toggle to unplayed would make WatchState
-    /// drop a record set since. The record is read last, after Jellyfin's copy, so a Mark played or unplayed, or a place
-    /// set, while that copy is read isn't written over. Known limit: one landing between the record's read and the save
-    /// (no I/O there) is, until the next save. Unless the place was cleared
-    /// (<paramref name="startedOver"/>), a copy with no record is left, as it may be the only place there is, and so is a
-    /// played mark Jellyfin keeps from an earlier listen while the file is heard again.
-    /// Known limit: also the one its idle Stop has just made in a book's last 5 minutes (UserDataManager.cs v12.4 lines
-    /// 503-508), though the listener has gone back since.
+    /// cleared the place, of a file just finished (<see cref="JustFinished"/>), of a play already stopped, or at a play's
+    /// old place, the book having moved on since. Jellyfin saved its position first (SessionManager.cs v12.4 lines 934,
+    /// 981-984, 1187-1199), so its copy is put back to the plugin's record, as WatchSync.Push writes one: a finished file
+    /// at 0, a time not known (a sentinel of ResumeCalculator's) dating nothing. With no record, the copy of a place that
+    /// was cleared is cleared too; any other keeps its position, which may be the only one there is, but no date, so that
+    /// it isn't the book's latest place. Jellyfin's played mark stays, from an earlier listen, unless
+    /// <paramref name="dropMark"/>: a start over took it off, or this very Stop put it there (one with no position, or in
+    /// a book's last 5 minutes: SessionManager.cs line 1197, UserDataManager.cs lines 503-508). Saved as a progress: a toggle to unplayed would make WatchState drop a record set since. The record
+    /// is read last, after Jellyfin's copy, so a Mark played or unplayed, or a place set, while that copy is read isn't
+    /// written over. Known limit: one landing between the record's read and the save (no I/O there) is, until the next save.
     /// </summary>
-    public void PutBackJellyfinCopy(User user, BaseItem file, bool startedOver = false)
+    public void PutBackJellyfinCopy(User user, BaseItem file, bool dropMark = false)
     {
         try
         {
@@ -266,14 +280,10 @@ public sealed partial class BookService
             }
 
             var record = _store.Get(user.Id, file.Id);
-            if (record is null && !startedOver)
-            {
-                return;
-            }
-
-            var finished = record?.F ?? false;
-            ud.Played = finished || (!startedOver && ud.Played);
-            ud.PlaybackPositionTicks = finished ? 0 : record?.P ?? 0;
+            var finished = record is { F: true };
+            var cleared = record is null && _store.Cleared(user.Id, file.Id);
+            ud.Played = finished || (ud.Played && !dropMark && !cleared);
+            ud.PlaybackPositionTicks = finished || cleared ? 0 : record?.P ?? ud.PlaybackPositionTicks;
             ud.LastPlayedDate = ResumeCalculator.Known(record?.T);
             _userData.SaveUserData(user, live, ud, UserDataSaveReason.PlaybackProgress, CancellationToken.None);
         }
