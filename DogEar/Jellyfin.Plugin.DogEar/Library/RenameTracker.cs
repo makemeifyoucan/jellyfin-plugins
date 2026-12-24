@@ -35,6 +35,10 @@ public sealed class RenameTracker : IHostedService
     // book's id with it. Only in memory, so a book renamed before the first pass after a start isn't in it. Under _gate.
     private readonly Dictionary<Guid, FileKey> _firstFiles = new();
 
+    // Every file's key at the last pass, by its item: one whose tags changed since keeps its item, and has another size.
+    // Only in memory, so tags changed while the server was off aren't told. Under _gate.
+    private Dictionary<Guid, FileKey> _lastKeys = new();
+
     public RenameTracker(
         BookIndex index,
         BookService books,
@@ -131,12 +135,27 @@ public sealed class RenameTracker : IHostedService
                 return 0;
             }
 
+            // Where a file of a book is in it now, by a key stored earlier: the file whose tags changed since the last pass,
+            // or the one of that size (Find). Null: it isn't in the book (its files may be moving, others left behind).
+            var retagged = Retagged(files);
+            (int Index, FileKey? Key)? Now(Guid bookId, FileKey key) =>
+                (retagged.TryGetValue((bookId, key), out var fileId) || (Find(keyed, key) is Guid found && (fileId = found) != default))
+                    && files[fileId] is var (book, index) && book.Id == bookId ? (index, book.KeyAt(index)) : null;
+
             // Only entries of a file or book that isn't in the index any more are copied out of the stores.
-            RefreshKeys(byId, byPath, files);
+            RefreshKeys(byId, byPath, files, Now);
             var moved = 0;
             moved += MovePositions(files, keyed);
             moved += MoveBookmarks(byId, files, keyed);
-            moved += RepointBookmarks(byId, files, keyed);
+
+            // A book still in the index whose folder's files changed (one added, removed or renamed so the order moved)
+            // keeps its id, so MoveBookmarks leaves its bookmarks alone; but they are placed by their file's number
+            // (BookService.Details ToDetail), so each after the change would open the wrong file. Each is put back on its
+            // own file, when that is still in the same book. One without a key (older data), or whose file is gone or can't
+            // be told apart, stays by number. Walked in place under the store's lock, with no copies: on every rebuild, and
+            // almost always nothing moves.
+            moved += _store.RepointBookmarks(byId.ContainsKey, Now);
+
             moved += MoveByFirstFile(byId, files, keyed);
             moved += await MoveOverridesAsync(byPath, keyed, files).ConfigureAwait(false);
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
@@ -160,12 +179,35 @@ public sealed class RenameTracker : IHostedService
     // What is stored for a file or book of the index gets its file's key as it is now. Kept as it was when stored, it no
     // longer matched a file whose tags were changed later (Jellyfin's item keeps its id, its size changes), and a rename
     // after that left the place, bookmarks, speed, edits and cover behind.
-    private void RefreshKeys(Dictionary<Guid, Book> byId, Dictionary<string, Book> byPath, Dictionary<Guid, (Book Book, int Index)> files)
+    // A book's settings are tied to its first file when they were saved, or its first file now when none was saved; one that
+    // isn't in the book any more stays (now: MigrateAsync).
+    private void RefreshKeys(Dictionary<Guid, Book> byId, Dictionary<string, Book> byPath, Dictionary<Guid, (Book Book, int Index)> files, Func<Guid, FileKey, (int Index, FileKey? Key)?> now)
     {
-        FileKey? TiedFile(Guid id, FileKey? stored) => byId.GetValueOrDefault(id)?.TiedFile(stored);
+        FileKey? TiedFile(Guid id, FileKey? stored) => stored is null ? byId.GetValueOrDefault(id)?.KeyAt(0) : now(id, stored)?.Key;
         _store.RefreshKeys(id => files.TryGetValue(id, out var at) ? at.Book.KeyAt(at.Index) : null, TiedFile);
         _books.Listening.RefreshKeys(TiedFile);
-        _overrides.RefreshKeys((path, stored) => byPath.GetValueOrDefault(path)?.TiedFile(stored));
+        _overrides.RefreshKeys((path, stored) => byPath.GetValueOrDefault(path) is { } book ? TiedFile(book.Id, stored) : null);
+    }
+
+    // The files whose key changed since the last pass, by their book and the key they had.
+    private Dictionary<(Guid Book, FileKey Was), Guid> Retagged(Dictionary<Guid, (Book Book, int Index)> files)
+    {
+        var retagged = new Dictionary<(Guid Book, FileKey Was), Guid>();
+        var keys = new Dictionary<Guid, FileKey>(files.Count);
+        foreach (var (id, (book, index)) in files)
+        {
+            if (book.KeyAt(index) is { } key)
+            {
+                keys[id] = key;
+                if (_lastKeys.TryGetValue(id, out var was) && was != key)
+                {
+                    retagged.TryAdd((book.Id, was), id);
+                }
+            }
+        }
+
+        _lastKeys = keys;
+        return retagged;
     }
 
     private bool Gone(Guid itemId) => _library.GetItemById(itemId) is null;
@@ -254,23 +296,6 @@ public sealed class RenameTracker : IHostedService
 
         return moved;
     }
-
-    // A book still in the index whose folder's files changed (one added, removed or renamed so the order moved) keeps its
-    // id, so MoveBookmarks leaves its bookmarks alone; but they are placed by their file's number (BookService.Details
-    // ToDetail), so each after the change would open the wrong file. Each is put back on its own file, found by its key,
-    // or by its name if only its size changed (its tags), when that file is still in the same book. One without a key (older
-    // data), or whose file is gone or can't be told apart, stays by number.
-    // Walked in place under the store's lock, with no copies: on every rebuild, and almost always nothing moves.
-    private int RepointBookmarks(Dictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed) =>
-        _store.RepointBookmarks(books.ContainsKey, (bookId, key, was) =>
-        {
-            if (Find(keyed, key) is Guid fileId && files[fileId] is var (book, index) && book.Id == bookId)
-            {
-                return (index, book.KeyAt(index));
-            }
-
-            return books.TryGetValue(bookId, out var own) && own.Named(key.Name, was) is int at ? (at, own.KeyAt(at)) : null;
-        });
 
     // A book's speed and voice boost, and its listening history (time listened, finishes), follow its first file, like
     // its bookmarks: once the book's old id is gone, each moves to the book that file is in now.

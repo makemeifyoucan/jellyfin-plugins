@@ -141,7 +141,7 @@ public sealed class BookOverrides : IDisposable
 
     /// <summary>
     /// Brings the key of the file each edit is tied to up to date (<paramref name="tiedFile"/>, by the book's path and the
-    /// key stored: Book.TiedFile; null: not in the library, or not known).
+    /// key stored: RenameTracker.RefreshKeys; null: it stays).
     /// </summary>
     public void RefreshKeys(Func<string, FileKey?, FileKey?> tiedFile)
     {

@@ -69,51 +69,6 @@ public sealed class Book
     /// <summary>The path-independent keys of all its files, in order (null where unknown).</summary>
     public List<FileKey?> FileKeys() => Enumerable.Range(0, Files.Count).Select(KeyAt).ToList();
 
-    /// <summary>
-    /// The file that what is stored for the book is tied to, as it is now: <paramref name="stored"/>, its first file when
-    /// that was saved, found by its size (renamed) or its name (its tags changed: the first of that
-    /// name, as each disc's folder can have its own 01), or its first file now when none was
-    /// saved. One that isn't in the book any more stays as it was: its files may have been moved, others left behind.
-    /// </summary>
-    public FileKey? TiedFile(FileKey? stored)
-    {
-        if (stored is null || stored == KeyAt(0))
-        {
-            return KeyAt(0); // the usual case, at every index rebuild
-        }
-
-        var sameSize = Keys.Where(k => k?.Size == stored.Size).Take(2).ToList();
-        return sameSize.Count == 1 ? sameSize[0] : Keys.FirstOrDefault(k => k?.Name == stored.Name) ?? stored;
-    }
-
-    /// <summary>
-    /// The number of the file with this name (a <see cref="FileKey"/>'s) that had the number <paramref name="was"/>: that
-    /// one still, as each disc's folder can have its own 01, or the only one with the name; null when neither.
-    /// </summary>
-    public int? Named(string name, int was)
-    {
-        if (KeyAt(was)?.Name == name)
-        {
-            return was;
-        }
-
-        int? found = null;
-        for (var i = 0; i < Keys.Count; i++)
-        {
-            if (string.Equals(Keys[i]?.Name, name, StringComparison.Ordinal))
-            {
-                if (found is not null)
-                {
-                    return null;
-                }
-
-                found = i;
-            }
-        }
-
-        return found;
-    }
-
     /// <summary>Where the file at <paramref name="index"/> starts in the book, in ticks.</summary>
     public long StartOf(int index) => Files.Take(index).Sum(f => f.RunTimeTicks ?? 0);
 

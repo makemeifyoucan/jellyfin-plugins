@@ -289,7 +289,7 @@ public sealed class ProgressStore : IDisposable
     /// <summary>
     /// Brings the keys of places and book settings up to date with their files as they are now: <paramref name="file"/>
     /// gives a file's key, <paramref name="tiedFile"/> that of the file a book's settings are tied to, given the one stored
-    /// (Book.TiedFile; null: not in the library, or not known).
+    /// (RenameTracker.RefreshKeys; null: it stays).
     /// A file's tags changed since its place was saved change its size, which a later rename is followed by.
     /// </summary>
     public void RefreshKeys(Func<Guid, Library.FileKey?> file, Func<Guid, Library.FileKey?, Library.FileKey?> tiedFile)
@@ -417,10 +417,10 @@ public sealed class ProgressStore : IDisposable
 
     /// <summary>
     /// Puts the keyed bookmarks of the books <paramref name="include"/> picks on the file number <paramref name="fileOf"/>
-    /// gives for their book, key and number (null: they stay), with that file's key as it is now, in place under the lock, and says
+    /// gives for their book and key (null: they stay), with that file's key as it is now, in place under the lock, and says
     /// how many moved.
     /// </summary>
-    public int RepointBookmarks(Func<Guid, bool> include, Func<Guid, Library.FileKey, int, (int Index, Library.FileKey? Key)?> fileOf)
+    public int RepointBookmarks(Func<Guid, bool> include, Func<Guid, Library.FileKey, (int Index, Library.FileKey? Key)?> fileOf)
     {
         lock (_lock)
         {
@@ -430,7 +430,7 @@ public sealed class ProgressStore : IDisposable
             {
                 foreach (var b in list)
                 {
-                    if (b.Key is not { } key || fileOf(book, key, b.FileIndex) is not { } file)
+                    if (b.Key is not { } key || fileOf(book, key) is not { } file)
                     {
                         continue;
                     }

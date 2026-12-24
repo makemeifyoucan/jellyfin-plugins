@@ -14939,7 +14939,8 @@ run(async () => {
             { slept, back, plays, paused: a.paused, at: a.currentTime });
         t.w.close();
     }
-    for (const [how, at] of [['added where the book plays', [0, 10 * MIN, 11 * MIN, 12 * MIN, 20 * MIN]], ['removed before it', [0, 20 * MIN]]]) {
+    for (const [how, at] of [['added where the book plays', [0, 10 * MIN, 11 * MIN, 12 * MIN, 20 * MIN]], ['removed before it', [0, 20 * MIN]],
+        ['moved to start earlier after it', [0, 10 * MIN, 19 * MIN]]]) {
         // "End of chapter", then an admin's edit of the book's chapters: it still ends where it did
         const edited = JSON.parse(JSON.stringify(single));
         const t = await setup('#/home', { 'Audiobooks/Books/book1': edited });
@@ -14955,9 +14956,31 @@ run(async () => {
         await submitPrompt(t.doc, 'New', 300);
         await wait(2500);
         const plays = !a.paused, shown = t.doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter-menu]').length;
-        playTo(t.w, a, 20 * 60 - 0.4);
+        const end = at.includes(19 * MIN) ? 19 * 60 : 20 * 60;
+        playTo(t.w, a, end - 0.4);
         await wait(1300);
-        check(`"End of chapter", then a chapter ${how}: the book pauses where it would have`, plays && shown === at.length && a.paused && a.currentTime < 20 * 60 + 5, { plays, shown, paused: a.paused, at: a.currentTime });
+        check(`"End of chapter", then a chapter ${how}: the book pauses at its end`, plays && shown === at.length && a.paused && a.currentTime < end + 5, { plays, shown, paused: a.paused, at: a.currentTime });
+        t.w.close();
+    }
+    {
+        // "End of chapter" in a file Jellyfin hasn't measured, with chapters inside it: paused at its own chapter's end
+        const part = JSON.parse(JSON.stringify(multi));
+        part.Files[0].RuntimeTicks = 0;
+        [1, 2].forEach(i => { part.Files[i].BookStartTicks = part.Chapters[i].BookStartTicks = (i - 1) * 5 * MIN; });
+        part.Chapters[0].DurationTicks = 2 * MIN;
+        part.Chapters.splice(1, 0, Object.assign({}, part.Chapters[0], { Title: 'Inside', StartTicks: 2 * MIN, BookStartTicks: 2 * MIN, DurationTicks: 0 }));
+        part.Chapters.forEach((c, i) => { c.Index = i; });
+        part.Book.DurationTicks = 10 * MIN;
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': part, __durations: () => 5 * 60 }); // as the browser reads it
+        const a = await addAudio(t.w, B1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, 'chapter');
+        await wait(1300);
+        const plays = !a.paused;
+        playTo(t.w, a, 2 * 60 - 0.4);
+        await wait(1300);
+        check('"End of chapter" in a file of no known length with chapters inside: paused at that chapter\'s end', plays && a.paused && playingItem(t) === B1, { plays, item: playingItem(t), paused: a.paused });
         t.w.close();
     }
     {

@@ -910,7 +910,7 @@
             }
             return (known ? Promise.resolve(known) : loadDetail(bookId, true)).then(function (d) {
                 if (followed()) {
-                    state.detail = d;
+                    showDetail(d);
                     state.fileIndex = Math.max(0, fileIndexOf(id));
                     state.pos = 0; // not the last book's place, should the player let go of the file unread
                     state.playing = true;
@@ -1216,9 +1216,8 @@
                     break;
                 }
             }
-            var ends = sleep && sleep.mode === 'chapter' && chapterNow(sleep.chapter);
-            if (ends) {
-                marks.push(chapterEnd(ends) - TICKS / 2);
+            if (sleep && sleep.mode === 'chapter' && sleep.chapter) {
+                marks.push(chapterEnd(sleep.chapter) - TICKS / 2);
             }
             var m = endMoments(d);
             marks.push(m.finish);
@@ -1315,7 +1314,7 @@
         var list = chapters(), at = place(), found = null;
         for (var i = 0; i < list.length; i++) {
             var c = list[i];
-            if (startsBy(c, at.file, at.pos + 5000)) {
+            if (c.FileIndex < at.file || (c.FileIndex === at.file && c.StartTicks <= at.pos + 5000)) {
                 found = c;
             } else {
                 break;
@@ -1324,22 +1323,20 @@
         return found || list[0] || null;
     }
 
-    function startsBy(c, file, ticks) {
-        return c.FileIndex < file || (c.FileIndex === file && c.StartTicks <= ticks);
-    }
-
     function chapterEnd(c) {
         return c.BookStartTicks + c.DurationTicks;
     }
 
-    // A chapter held since (the sleep timer's) as the book has it now, its chapters edited meanwhile: the last one that
-    // starts before the old one's end, so that the timer still ends there.
-    function chapterNow(c) {
-        var list = c ? chapters() : [], i = list.length - 1;
-        while (i >= 0 && !startsBy(list[i], c.FileIndex, c.StartTicks) && list[i].BookStartTicks >= chapterEnd(c) - TICKS) {
-            i--;
+    // The details of the book shown from now on. With its chapters edited since, "End of chapter" goes on with the chapter
+    // that ends nearest the old one's end, of the one playing and those after it, unless it is due already (checkSleep).
+    function showDetail(d) {
+        var held = sleep && sleep.mode === 'chapter' && detailIs(sleep.book) && !chapterOver(sleep.chapter, TICKS / 2) && sleep.chapter;
+        state.detail = d;
+        if (held && detailIs(sleep.book) && chapters().length) {
+            sleep.chapter = chapters().slice(currentChapter().Index).reduce(function (best, c) {
+                return Math.abs(chapterEnd(c) - chapterEnd(held)) < Math.abs(chapterEnd(best) - chapterEnd(held)) ? c : best;
+            });
         }
-        return list[i];
     }
 
     // The chapter playing and how far into it.
@@ -2171,7 +2168,7 @@
             if (c && c.at > start.pressedAt && c.book === d.Book.Id && detailIs(c.book)) {
                 d.Settings = state.detail.Settings;
             }
-            state.detail = d;
+            showDetail(d);
             state.fileIndex = plan.StartIndex || 0;
             state.pos = plan.StartPositionTicks || 0;
             planned.placed = true;
@@ -3041,15 +3038,15 @@
     var sleptAt = null; // the timer that last paused the book, until one is picked
 
     function sleepChapter() {
-        var c = currentChapter(), slept = sleptAt && sleptAt.book === state.detail.Book.Id && chapterNow(sleptAt.chapter) === c;
-        return chapterOver(c, TICKS + (slept ? rewindSeconds(Infinity) * TICKS : 0)) ? chapters()[c.Index + 1] : c;
+        var c = currentChapter(), slept = sleptAt && sleptAt.book === state.detail.Book.Id && sleptAt.chapter.Index === c.Index;
+        return chapterOver(c, TICKS + (slept ? rewindSeconds(Infinity) * TICKS : 0)) ? chapters()[c.Index + 1] || null : c;
     }
 
     // Whether the book is past a chapter, or within `near` of its end; for one of no known length (in a file Jellyfin
     // hasn't measured), only once a later one plays.
-    function chapterOver(chapter, near) {
-        var c = chapterNow(chapter);
-        return !!c && (currentChapter().Index > c.Index || (c.DurationTicks > 0 && bookPos() >= chapterEnd(c) - near));
+    function chapterOver(c, near) {
+        var playing = currentChapter();
+        return !!c && !!playing && (playing.Index > c.Index || (c.DurationTicks > 0 && bookPos() >= chapterEnd(c) - near));
     }
 
     // The timer an option sets ("End of chapter": sleepChapter). Minutes set while the book is paused start paused.
@@ -4156,7 +4153,7 @@
         loadDetail(id).then(function (d) {
             to.loading = null;
             if (remote === to && to.last && String(to.last.book) === id) {
-                state.detail = d;
+                showDetail(d);
                 state.pickedBook = null;
                 showRemote();
             }
@@ -5926,7 +5923,7 @@
                     // This device's speed and boost stay: saveSettings changes them before the server has them, and an
                     // answer that left before a change was stored would put the old ones back.
                     fresh.Settings = state.detail.Settings;
-                    state.detail = fresh;
+                    showDetail(fresh);
                     render();
                     tickSoon(); // its chapters, as the lock screen shows them and as moments to wake for
                 }

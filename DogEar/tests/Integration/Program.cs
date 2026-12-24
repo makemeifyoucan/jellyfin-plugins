@@ -4882,11 +4882,12 @@ Check("chapters that can't be read now: the book page is told", pageWithout.Cont
 Check("chapters that can't be read now: no new file is made without them", madeWithout.StartsWith("Jellyfin couldn't read the book's chapters", StringComparison.Ordinal), madeWithout);
 
 // The files' tags are changed (their sizes too, not their ids) as a file is added in front: the bookmark stays on its
-// own file, found by its name. Then the book is renamed: everything follows by the sizes the files have now.
+// own file, found by its item. Then the book is renamed: everything follows by the sizes the files have now.
 store.Set(user.Id, upParts[1].Id, TimeSpan.FromMinutes(3).Ticks, false, UpBook().KeyAt(1));
 store.AddBookmark(user.Id, upFolder.Id, 1, TimeSpan.FromMinutes(4).Ticks, "the Wood", UpBook().KeyAt(1));
 store.SaveSettings(user.Id, upFolder.Id, 1.6, null, null, UpBook().KeyAt(0));
 listening.Finish(user.Id, upFolder.Id, DateTime.UtcNow.AddDays(-9), UpBook().KeyAt(0));
+await renames.MigrateAsync(); // as after every rebuild of the index
 upParts.ToList().ForEach(p => p.Size += 5_000);
 var upIntro = UpPart(upDir, "00 Opening.mp3", 1_700_001);
 allItems.Add(upIntro);
@@ -4990,35 +4991,52 @@ await renames.MigrateAsync();
 Check("a book's files moved, others left behind a while: its edits and speed follow its own first file",
     overrides.Get(spNewDir)?.Title == "Spindle, edited" && store.GetSettings(user.Id, spNewFolder.Id).Book.Speed == 1.7,
     $"{overrides.Get(spNewDir)?.Title} {store.GetSettings(user.Id, spNewFolder.Id).Book.Speed}");
-// A book with a 01.mp3 in each disc's folder, its tags changed since: its edits are tied to the first one as it is now.
-var discs = new FileKey?[] { Fk(510, "01.mp3"), Fk(620, "01.mp3") };
-var discBook = new Book { Key = "/away/Discs", Id = Guid.NewGuid(), LibraryId = libId, Representative = spNewFolder, Files = spNewParts, Title = "Discs", DateAdded = DateTime.UtcNow, Keys = discs };
-Check("a book with a 01.mp3 on each disc, its tags changed: what is stored for it follows its first file", discBook.TiedFile(Fk(500, "01.mp3")) == discs[0]);
 folders.Remove(spNewFolder);
 allItems.RemoveAll(spNewParts.Contains);
 
-// ... and its bookmarks, when the book's folder is renamed after that.
-var dsDirs = new[] { "Discs", "Discs (2016)" }.Select(d => $"{Root}/Naomi Novik/{d}").ToArray();
-var dsFolders = dsDirs.Select(d => new Folder { Id = Guid.NewGuid(), Path = d, Name = Path.GetFileName(d) }).ToArray();
-var dsFiles = new[] { UpPart(dsDirs[0], "Disc 1/01.mp3", 2_400_001), UpPart(dsDirs[0], "Disc 2/01.mp3", 2_400_002) };
-folders.Add(dsFolders[0]);
-allItems.AddRange(dsFiles);
-index.Invalidate();
-store.AddBookmark(user.Id, dsFolders[0].Id, 1, TimeSpan.FromMinutes(3).Ticks, "disc 2", FileKey.From(2_400_002, dsFiles[1].Path));
-dsFiles[0].Size += 10;
-dsFiles[1].Size += 20;
-index.Invalidate();
-await renames.MigrateAsync();
-folders.Remove(dsFolders[0]);
-allItems.RemoveAll(dsFiles.Contains);
-var dsMoved = new[] { UpPart(dsDirs[1], "Disc 1/01.mp3", 2_400_011), UpPart(dsDirs[1], "Disc 2/01.mp3", 2_400_022) };
-folders.Add(dsFolders[1]);
-allItems.AddRange(dsMoved);
-index.Invalidate();
-await renames.MigrateAsync();
-Check("...and its bookmarks follow the book renamed after that", store.GetBookmarks(user.Id, dsFolders[1].Id) is [{ FileIndex: 1 }], $"{store.GetBookmarks(user.Id, dsFolders[0].Id).Count} {store.GetBookmarks(user.Id, dsFolders[1].Id).Count}");
-folders.Remove(dsFolders[1]);
-allItems.RemoveAll(dsMoved.Contains);
+// A book of three discs, each with a 01.mp3. Its tags changed, then its folder renamed: all of it follows. Disc 1 gone for
+// a while, or moved with the others left behind: what is stored for its file isn't taken for the next disc's 01.mp3.
+foreach (var (what, retag, away, wanted) in new[] { ("its tags changed, then renamed", true, false, "0 1.8 Edited"), ("disc 1 gone for a while", false, true, "0 1.8 Edited") })
+{
+    var dsDirs = new[] { "", " (2016)" }.Select(d => $"{Root}/Naomi Novik/Discs {what}{d}").ToArray();
+    var dsFolders = dsDirs.Select(d => new Folder { Id = Guid.NewGuid(), Path = d, Name = Path.GetFileName(d) }).ToArray();
+    BaseItem[] Discs(string dir, long more) => Enumerable.Range(1, 3).Select(n => (BaseItem)UpPart(dir, $"Disc {n}/01.mp3", 2_400_000 + (n * 10) + more)).ToArray();
+    var dsFiles = Discs(dsDirs[0], 0);
+    folders.Add(dsFolders[0]);
+    allItems.AddRange(dsFiles);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    var dsKey = FileKey.From(dsFiles[0].Size, dsFiles[0].Path);
+    store.AddBookmark(user.Id, dsFolders[0].Id, 0, TimeSpan.FromMinutes(3).Ticks, "disc 1", dsKey);
+    store.SaveSettings(user.Id, dsFolders[0].Id, 1.8, null, null, dsKey);
+    overrides.Set(dsDirs[0], new BookOverride { Title = "Edited", FirstFileSize = dsKey!.Size, FirstFileName = dsKey.Name }); // ! : it has a size
+    if (retag)
+    {
+        foreach (var f in dsFiles)
+        {
+            f.Size += 1000;
+        }
+    }
+
+    if (away)
+    {
+        allItems.Remove(dsFiles[0]);
+    }
+
+    index.Invalidate();
+    await renames.MigrateAsync();
+    folders.Remove(dsFolders[0]);
+    allItems.RemoveAll(dsFiles.Contains);
+    var dsMoved = Discs(dsDirs[1], retag ? 1000 : 0);
+    folders.Add(dsFolders[1]);
+    allItems.AddRange(away ? dsMoved.Take(1) : dsMoved);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    var dsNow = $"{store.GetBookmarks(user.Id, dsFolders[1].Id).FirstOrDefault()?.FileIndex} {store.GetSettings(user.Id, dsFolders[1].Id).Book.Speed} {overrides.Get(dsDirs[1])?.Title}";
+    Check($"a book with a 01.mp3 on each disc, {what}: its bookmark, speed and edits stay with its own file", dsNow == wanted, dsNow);
+    folders.Remove(dsFolders[1]);
+    allItems.RemoveAll(dsMoved.Contains);
+}
 index.Invalidate();
 
 // The library renamed in Jellyfin: a new library to it, with a new id, its books' items as they were.
