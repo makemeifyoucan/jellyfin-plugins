@@ -10016,6 +10016,25 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: a Stop naming no player as a theme ends into a queued song: the user\'s, carried out, counted once', t.stopped() && t.audio.plays === 0 && appliedCount(t.w, 'next-stop') === 1, nextStopDetail(t));
     });
     test('next-stop', async check => {
+        // A theme video asks for no video page (fullscreen false), so its play under way is withheld like a song's:
+        // after a theme song (another player) and after a theme video.
+        const [song, video] = await Promise.all([firstStop('f=next-stop', { slow: true }), firstStop('f=next-stop', { slow: true })]);
+        for (const t of [song, video]) {
+            const before = t === song ? songItem('theme1') : filmItem('themevideo1');
+            await t.pick(before, THEME_PLAY); await t.fetched(); await t.arrive();
+            await until(() => t.startedItems() === before.Id);
+            await t.pick(filmItem('themevideo2'), THEME_PLAY); await t.fetched();
+            await until(() => t.loading().length > 0, 5000);
+            const el = t.loading().pop();
+            await t.pm.stop();
+            if (el) { t.media.metadata(el, 180); }
+            await wait(50);
+            t.el = el;
+        }
+        check('next-stop: a stop while a theme video loads after a theme song: withheld (not reported playing), counted once', !!song.el && song.startedItems() === 'theme1' && appliedCount(song.w, 'next-stop') === 1, song.detail());
+        check('next-stop: ...after a theme video: withheld, counted once', !!video.el && video.startedItems() === 'themevideo1' && appliedCount(video.w, 'next-stop') === 1, video.detail());
+    });
+    test('next-stop', async check => {
         // A film after a film, in the same player (as an episode after another): its page is up already, so a Stop while
         // its file loads is still carried out, its play's answer withheld.
         const t = await firstStop('f=next-stop', { slow: true });

@@ -7101,10 +7101,12 @@
         if (!g || item !== g.item) {
             return play();
         }
-        if ((streamInfo.mediaType === 'Video' && (player !== g.from || g.afterTheme)) || liveStream(streamInfo)) {
+        var paged = streamInfo.mediaType === 'Video' && streamInfo.fullscreen !== false; // asks for the video page
+        if ((paged && (player !== g.from || g.afterTheme)) || liveStream(streamInfo)) {
             // Under way from here, and left to Jellyfin, a Stop lost as without the fix (above; liveStream). A video
             // after one in the same player (an episode after another) has its page up already: withheld, below. Not
-            // after a theme video, which plays in that player without the page (themeMediaPlayer.js v12.4 41-45).
+            // after a theme video, which plays in that player without the page (themeMediaPlayer.js v12.4 41-45),
+            // and so is itself withheld like a song (fullscreen false, on its stream: playbackmanager.js v12.4 2762).
             gap = null;
             return play();
         }
