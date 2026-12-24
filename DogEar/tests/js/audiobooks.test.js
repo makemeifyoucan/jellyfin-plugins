@@ -580,15 +580,27 @@ function jellyfinBar(w, pm, player) {
     slider.addEventListener('input', () => { slider.dragging = true; });
     slider.addEventListener('change', () => { slider.dragging = false; });
     slider.addEventListener('change', () => pm.seekPercent(parseFloat(slider.value), player));
-    bar.querySelector('.previousTrackButton').addEventListener('click', e => {
-        if (e.detail > 1) { return; }
-        if (position >= 5) { pm.seekPercent(0, player); slider.value = 0; return; }
+    const prev = bar.querySelector('.previousTrackButton');
+    const press = (type, detail) => prev.dispatchEvent(new w.MouseEvent(type, { bubbles: true, detail }));
+    prev.addEventListener('click', e => {
+        if (pm.isPlayingAudio ? pm.isPlayingAudio(player) : player.currentSrc()) { // the fake has it with a list of players only
+            if (e.detail > 1) { return; }
+            if (position >= 5) { pm.seekPercent(0, player); slider.value = 0; return; }
+        }
         pm.previousTrack(player);
     });
+    prev.addEventListener('dblclick', () => pm.previousTrack(player));
     doc.body.appendChild(bar);
     return {
         bar, slider, time,
-        previous: () => bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 })),
+        previous: () => press('click', 1),
+        // The browser's own events for a double click, a moment apart.
+        async doubleClick() {
+            for (const [type, detail] of [['click', 1], ['click', 2], ['dblclick', 2]]) {
+                press(type, detail);
+                await wait(20);
+            }
+        },
         drag: v => { raw.set.call(slider, v); slider.dispatchEvent(new w.Event('input')); slider.dispatchEvent(new w.Event('change')); },
         touch(...values) {
             slider.touched = true;
@@ -11073,6 +11085,93 @@ run(async () => {
         const more = doc.querySelector('.abp-book .overview-expand');
         check('review 0.10 (UI 7): a book page drawn while covered, shown again: its overview\'s Show more is measured', covered && !!more && !more.classList.contains('hide'), { covered, more: more && more.className });
         w.close();
+    }
+    // ---------------- Next and Previous while the last one's file comes (dogear-bug-next-twice-skips-one)
+    {
+        // A book of three files with no chapters inside, each file's PlaybackInfo held back until all is pressed.
+        const next = t => t.pm.nextTrack(), previous = t => t.pm.previousTrack(), stopIt = t => t.pm.stop(), pauseIt = t => t.pm.pause();
+        const chapter = n => t => t.doc.querySelector(`.abp-player [data-chapter="${n}"]`).click();
+        const doubleClick = t => t.bar.doubleClick();
+        const ends = t => playToEnd(t.w, t.hub.element());
+        const slowAnswer = (plan, q) => wait(3500).then(() => placedPlay(plan, q));
+        for (const [what, from, presses, to, { paused = false, ours = false, after, answer = atChapter(multi), never, passed, late, loading = [], then = [], gate = 'playbackInfo' } = {}] of [
+            ['Next twice: two files on', 0, [next, next], 2],
+            ['Next twice in a book started by DogEar: two files on', 0, [next, next], 2, { ours: true }],
+            ['Previous twice: two files back', 2, [previous, previous], 0],
+            ['a double click on Jellyfin\'s Previous: one file back', 2, [doubleClick], 1],
+            ['Next, then a double click on Jellyfin\'s Previous well into the file: back at the first', 0, [next, t => { t.bar.update(100, 300); return doubleClick(t); }], 0, { gate: 'precheck' }],
+            ['Next twice, the file over 30 s in coming: two files on', 0, [next, next, () => wait(33000)], 2],
+            ['Next twice just before the file ends: the next file (a known limit: the second is lost)', 0, [next, next, t => playToEnd(t.w, t.hub.element())], 1, { gate: 'precheck' }],
+            ['a file picked, then Next twice: the pick\'s start isn\'t the Next\'s', 0, [t => pickInQueue(t, 2), next, next], 2],
+            ['Next, then Previous: back at the first', 0, [next, previous], 0],
+            ['Next twice from the last file but one: the last, once', 1, [next, next], 2],
+            ['Next twice, then a file picked in the queue: that one', 0, [next, next, t => pickInQueue(t, 1)], 1],
+            ['Next twice, then a chapter picked, its answer still out as the file comes: no third file before it', 0, [next, next, chapter(0)], 0, { answer: slowAnswer, never: 2 }],
+            ['a file\'s end, then Next twice as the next one comes: on from there by one', 0, [t => playToEnd(t.w, t.hub.element()), next, next], 2],
+            ['Next twice, then Pause: the next file, paused', 0, [next, next, pauseIt], 1, { paused: true }],
+            ['Next twice, then Stop: nothing', 0, [next, next, stopIt], null],
+            ['Next at the last file goes nowhere: Previous still goes back', 2, [next, previous], 1],
+            ['Next twice into the next book queued: its first file', 2, [next, next], single.Files[0].ItemId, { after: [single.Files[0].ItemId, SONG] }],
+            ['Next twice into the next book, its details in before its sound: its first file', 2, [next, next], single.Files[0].ItemId,
+                { after: [single.Files[0].ItemId, SONG], late: single.Files[0].ItemId }],
+            ['Next three times from the last file but one, another book queued: that book\'s start', 1, [next, next, next], single.Files[0].ItemId,
+                { after: [single.Files[0].ItemId, SONG], late: single.Files[0].ItemId }],
+            ['Next, paused as its file loads, then played: the next Next works at once', 0, [next], 2, { late: multiFiles[1].ItemId, loading: [pauseIt], then: [t => t.pm.unpause(), next] }],
+            ['Next twice, paused as the file loads, then played, the queue going round by itself: no file skipped', 0, [next, next], 1, { late: multiFiles[1].ItemId, loading: [pauseIt],
+                then: [t => t.pm.setRepeatMode('RepeatAll'), t => t.pm.unpause(), ends, ends, ends, t => t.w.__t.media.metadata(t.hub.element(), 1800)] }],
+            ['Next, nothing coming for 20 s: a second Next asks again', 0, [next, () => wait(20000), next], 1, { passed: 2 }],
+            ['Next into the next book, nothing coming for 20 s, then Next twice: its start', 2, [next, () => wait(20000), next, next], single.Files[0].ItemId,
+                { after: [single.Files[0].ItemId, SONG], late: single.Files[0].ItemId }],
+            ['Next into the next book by mistake, then Previous: back, though it has chapters', 2, [next, previous], 2, { after: [single.Files[0].ItemId], late: single.Files[0].ItemId }],
+            ['Next twice, then into a SyncPlay group: the group isn\'t moved', 0, [next, next, t => { t.pm.syncPlayEnabled = true; }], 1],
+            ['a file picked, then Next, which comes to nothing: a Previous works at once', 0, [t => pickInQueue(t, 2), next], 1, { then: [previous] }],
+            ['Next to a song queued, then Previous: Jellyfin gets both', 2, [next, previous], null, { after: [SONG], gate: 'precheck', passed: 2 }]
+        ]) {
+            const counts = []; // of the moves that reach jellyfin-web
+            const count = jf => counts.push(countCalls(jf, 'nextTrack'), countCalls(jf, 'previousTrack'));
+            const { w, hub, pm } = await setup('#/home', { __play: answer, __own: !!after, __made: count,
+                __durations: late && ((url, id) => (id === late ? null : 300)) });
+            if (after) {
+                await pm.play({ items: multiFiles.map(f => f.ItemId).concat(after).map(w.__t.itemFor), startIndex: from });
+            } else {
+                await addAudio(w, multiFiles[ours ? 2 : from].ItemId, 2);
+            }
+            await wait(1300);
+            await openQueue(w);
+            if (ours) {
+                chapter(from)(w.__t);
+                await wait(1500);
+            }
+            w.__t.bar = jellyfinBar(w, pm, hub.player);
+            pm.hold(gate);
+            for (const press of presses) {
+                await press(w.__t);
+                await wait(200);
+            }
+            pm.unhold(gate);
+            while (pm.held(gate)) {
+                pm.release(gate);
+            }
+            await wait(answer === slowAnswer ? 6000 : 3000);
+            for (const press of loading) {
+                await press(w.__t);
+                await wait(200);
+            }
+            if (late) {
+                w.__t.media.metadata(hub.element(), 1800);
+                await wait(1000);
+            }
+            for (const press of then) {
+                await press(w.__t);
+                await wait(1500);
+            }
+            const moves = counts.reduce((n, c) => n + c(), 0);
+            const item = hub.item() && hub.item().Id, el = hub.element(), want = typeof to === 'number' ? multiFiles[to].ItemId : to;
+            check(`a slow connection, ${what}`, item === want && (to === null || !!el && el.paused === paused && el.currentTime < 60)
+                && (!passed || moves === passed) && !(never && startsOf(pm, multiFiles[never].ItemId)),
+                { item: multiFiles.findIndex(f => f.ItemId === item), id: item, moves, paused: el && el.paused, at: el && el.currentTime });
+            w.close();
+        }
     }
     // ---------------- the release review before 0.10.0.0 (final round, audiobooks.js)
     {
