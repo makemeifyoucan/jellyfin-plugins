@@ -478,6 +478,13 @@ function pauses(w, a) {
     return w.__t.media.log.filter(e => e.el === a && e.type === 'pause').length;
 }
 
+// The server's plan for a start of book d by the place asked for (a chapter's or a place in the book), at once.
+const byPlace = d => (plan, q) => {
+    const pos = q.chapterIndex != null ? d.Chapters[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0);
+    const f = d.Files.filter(x => x.BookStartTicks <= pos).pop();
+    return Object.assign(plan, { StartIndex: f.Index, StartPositionTicks: pos - f.BookStartTicks });
+};
+
 // A file's PlaybackInfo (and so its play) waits until the returned function is called: the player's device profile for
 // it waits.
 function gateNext(deps, id) {
@@ -3640,15 +3647,10 @@ run(async () => {
 
     // ---------------- Play after a long pause: goes on where another device got to (dogear-bug-paused-device-play-old-place)
     {
-        // The server's plan for a place asked for: that place (files of 5 min, a chapter each).
-        const atPlace = (p, q) => {
-            const to = q.chapterIndex != null ? Number(q.chapterIndex) * 5 * MIN : Number(q.bookPositionTicks);
-            return Object.assign(p, { StartIndex: Math.floor(to / (5 * MIN)), StartPositionTicks: to % (5 * MIN) });
-        };
         // Paused in the multi-file book's second file at 100 s; `away` ms later the page's requests are answered by
         // answer(xhr), 200 ms on (never, when it gives nothing: the request's own timeout). plan: the server's place.
         const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS }, planIn = 0 } = {}) => {
-            const t = await setup('#/home', { __play: (p, q) => wait(planIn).then(() => (q.bookPositionTicks != null || q.chapterIndex != null ? atPlace(p, q) : Object.assign(p, plan))) });
+            const t = await setup('#/home', { __play: (p, q) => wait(planIn).then(() => (q.bookPositionTicks != null || q.chapterIndex != null ? byPlace(multi)(p, q) : Object.assign(p, plan))) });
             const { w } = t, asked = [];
             let shift = 0;
             const now = w.Date.now.bind(w.Date);
@@ -3673,7 +3675,7 @@ run(async () => {
             await wait(1200);
             shift = away;
             const at = () => playingItem(t) === MULTI_IDS[1] ? Math.round(t.hub.position() / TICKS) : playingItem(t);
-            return Object.assign(t, { a, asked, at, was: at(), plays: () => posted(t.calls, 'Audiobooks/Books/book2/Play').length,
+            return Object.assign(t, { a, asked, at, later: ms => { shift += ms; }, was: at(), plays: () => posted(t.calls, 'Audiobooks/Books/book2/Play').length,
                 toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
         };
         const YES = () => ({ Moved: true }), NO = () => ({ Moved: false });
@@ -3840,8 +3842,7 @@ run(async () => {
             const t = await paused(YES, { away: 0 });
             t.pm.seek(50 * TICKS);
             await wait(100);
-            const now = t.w.Date.now;
-            t.w.Date.now = () => now() + 60000;
+            t.later(60000);
             t.pm.unpause();
             await wait(2500);
             const ms = t.asked.length && Number(new URL(t.asked[0].url).searchParams.get('pausedMs'));
@@ -3863,8 +3864,7 @@ run(async () => {
             const t = await paused(YES);
             t.pm.unpause();
             await wait(50);
-            const now = t.w.Date.now;
-            t.w.Date.now = () => now() + 60 * 60000;
+            t.later(60 * 60000);
             await wait(2500);
             check('play after a long pause, the answer an hour late: stays paused', t.player.paused() && t.plays() === 0 && t.at() === t.was, t.at());
             t.w.close();
@@ -7144,12 +7144,6 @@ run(async () => {
         const pos = q.chapterIndex ? multiFiles[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0), i = Math.min(2, Math.floor(pos / (5 * MIN)));
         r(Object.assign(plan, { StartIndex: i, StartPositionTicks: pos - i * 5 * MIN }));
     }, 1500));
-    // The server's plan for a start of book d by the place asked for (a chapter's or a place in the book), at once.
-    const byPlace = d => (plan, q) => {
-        const pos = q.chapterIndex != null ? d.Chapters[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0);
-        const f = d.Files.filter(x => x.BookStartTicks <= pos).pop();
-        return Object.assign(plan, { StartIndex: f.Index, StartPositionTicks: pos - f.BookStartTicks });
-    };
     // A move made once jellyfin-web has the server's answer for the start on its way: it stops the old stream, then asks
     // the server how to stream the start's, and the player holds nothing meanwhile (jellyfin-web playbackmanager.js 2646
     // onPlaybackChanging, 3627 its stop, then 2770 player.play): a second or two here, each round trip taking one.

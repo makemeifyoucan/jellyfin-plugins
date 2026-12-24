@@ -2804,14 +2804,14 @@
         xhr.send();
     }
 
-    // Its answer. Anything else asked for since (a Stop, another item, a start or move under way) has overtaken the Play;
+    // Its answer. Anything else asked for since (a Stop, another item, a start of DogEar's) has overtaken the Play;
     // a place picked since is the listener's own: it goes on from there.
     function elsewhereAnswered(play, moved) {
         if (waitingPlay !== play) {
             return;
         }
         waitingPlay = null;
-        if (picksOver(play).since || planPending() || hub.moving() || playingId() !== play.file
+        if (picksOver(play).since || planPending() || playingId() !== play.file
             || elapsed(play.at) > ELSEWHERE_LATE_MS) {
             return;
         }
@@ -3511,8 +3511,8 @@
     // 3241), here and not on a device controlled from here. stoppedFor: for a Next, the item the change past its stop goes
     // to (hub.stoppedFor): a Next to it is jellyfin-web's own, going on at an item's end.
     function tellMove(pm, player, to, stoppedFor) {
-        if (!(state.planned.at || state.goingOn) || !isHere(player || currentPlayer(pm))) {
-            return; // no start of DogEar's to overtake, on its way or to come (bookEnded), or another device's move
+        if (!(state.planned.at || state.goingOn || waitingPlay) || !isHere(player || currentPlayer(pm))) {
+            return; // no start or waiting Play of DogEar's to overtake, on its way or to come (bookEnded), or another device's move
         }
         queueOf(pm).then(function (q) {
             var entry = q && to(q);

@@ -162,8 +162,8 @@
         var seekTo = null;        // {ms, from, at, element, n, late, held}: a seek on its way (see "where a seek lands")
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
-        var pausedAt = 0;         // when the listener paused (smart rewind); 0 once a place was picked since
-        var leftAt = 0;           // when they last paused, or picked a place while paused (hub.leftAt)
+        var leftAt = 0;           // when the listener last paused, or picked a place while paused (hub.leftAt)
+        var rewinds = false;      // whether that break brings a smart rewind: the file heard, and no place picked since
         var heard = false;        // the file has played (kept from one of its streams to the next)
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
@@ -294,7 +294,7 @@
                 if (startSeek) {
                     startSeek = false;
                 } else {
-                    pausedAt = 0; // moved while paused: the listener picked the place
+                    rewinds = false; // moved while paused: the listener picked the place
                 }
             });
             el.addEventListener('seeked', function () {
@@ -315,7 +315,7 @@
         // before the start has played: nothing was heard, and the server has stepped its place back already.
         function notePaused() {
             leftAt = Date.now();
-            pausedAt = heard ? leftAt : 0;
+            rewinds = heard;
             startPaused = true;
         }
 
@@ -337,8 +337,9 @@
         // Smart rewind: on resuming after a pause, back a little, more the longer the break (DogEar's settings). At the
         // element's play, so every way of resuming gets it; none after a seek asked while paused (seeking).
         function rewindAfterPause() {
-            var away = pausedAt ? Date.now() - pausedAt : 0;
-            pausedAt = leftAt = 0;
+            var away = rewinds ? Date.now() - leftAt : 0;
+            rewinds = false;
+            leftAt = 0;
             var secs = away && opts ? tellDogEar('rewindSeconds', away) : 0;
             if (secs > 0) {
                 log('rewind', { s: secs, awayS: Math.round(away / 1000) });
@@ -442,7 +443,7 @@
             var src = opts.url;
             finalAt = atMs != null ? atMs : placeMs();
             stopping = true;
-            pausedAt = 0;
+            rewinds = false;
             heldOver = startPaused || (el.paused && !hub.brokeOff()); // see "a pause between two files"
             el.pause();
             clearElement();
@@ -571,8 +572,8 @@
         function seeking(ms, own) {
             var s = seekOnItsWay();
             seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: hub.clock(), element: !!own, n: ++seeksMade };
-            pausedAt = 0; // here too: a new stream fires no 'seeking'
-            leftAt = leftAt && Date.now(); // for a paused book
+            rewinds = false; // here too: a new stream fires no 'seeking'
+            leftAt = leftAt && Date.now();
         }
 
         // Where the player is, in ms (null when nothing plays): where a seek on its way for a new stream goes, otherwise
@@ -725,7 +726,7 @@
             pendingStartS = !transcode && startTicks > 0 ? startTicks / TICKS : null;
             startSeek = false;
             finalAt = null;
-            pausedAt = streamChange(streamInfo) && startPaused ? pausedAt : 0; // kept paused: its break goes on
+            rewinds = streamChange(streamInfo) && startPaused && rewinds; // kept paused: its break goes on
             errorsLive = false;
             streamStarting(streamInfo);
             var start = startsAsked;
@@ -833,7 +834,7 @@
                     finalAt = placeMs(); // no stop() first (jellyfin-web's cancelPlayback): its progress timer reads on
                 }
                 opts = null;
-                pausedAt = 0;
+                rewinds = false;
                 // Once only: jellyfin-web's Stop is stop(true, true), and stop() has just emptied the element. A second
                 // load() in the same task would drop the 'pause' and 'emptied' that the first one queued, and fire none
                 // of its own, so a Stop would show no element events at all.
@@ -938,8 +939,7 @@
             return true;
         }
 
-        // Play. After a pause DogEar may take it (hub.playAsked), to ask first whether the book went on on another device
-        // since leftAt: it then calls playOn, or starts the book there.
+        // Play. DogEar may take it (hub.playAsked), to ask first where the book is now: it calls playOn or starts it there.
         self.unpause = function () {
             betweenFiles(false);
             if (!hub.leftAt() || !tellDogEar('playAsked', leftAt)) {
