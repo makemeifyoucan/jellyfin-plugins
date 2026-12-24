@@ -3755,6 +3755,7 @@ foreach (var each in new[] { false, true })
     var beforeId = Guid.NewGuid();
     var known = new M4bCombiner.PendingMigration { NewPath = beforeNew[0], NewPaths = beforeNew, OldBookId = beforeId, OldFileIds = before.Select(f => f.Id).ToList(), OldStarts = { 0, TimeSpan.FromMinutes(10).Ticks, TimeSpan.FromMinutes(20).Ticks } };
     known.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = TimeSpan.FromMinutes(20).Ticks, LastActivityUtc = DateTime.UtcNow.AddDays(-3) });
+    known.JellyfinOnly.AddRange(new[] { 0, 1 }.Select(n => new M4bCombiner.PendingFile { UserId = user.Id, FileIndex = n, Finished = true, HeardUtc = DateTime.UtcNow.AddDays(-3) }));
     if (each)
     {
         known.Played.AddRange(new[] { 0, 1 }.Select(n => new M4bCombiner.PendingPlayed { UserId = user.Id, FileIndex = n, PlayCount = 1, LastPlayedUtc = DateTime.UtcNow.AddDays(-3) }));
@@ -3772,6 +3773,36 @@ foreach (var each in new[] { false, true })
     var (beforePlace, beforeMark) = (svc.GetResume(beforeBook, user).BookPositionTicks, !each || userData.GetValueOrDefault((user.Id, beforeItems[1].Id))?.Played == true);
     Check($"migration: one file marked played before the scan, others known to Jellyfin alone{(each ? ", converted each" : "")}: the rest stays as recorded",
         beforePlace == TimeSpan.FromMinutes(20).Ticks && beforeMark, $"{TimeSpan.FromTicks(beforePlace).TotalMinutes} {beforeMark}");
+}
+
+// A combine's record says what only Jellyfin knew. Then, before the scan: file 1 of a book Jellyfin marks played without a
+// date is marked unplayed (it isn't heard now), and file 3 of a book started there is (nothing of it is heard any more).
+foreach (var (what, played, unmarked) in new[] { ("played long ago", new[] { 0, 1, 2 }, 0), ("started at file 3", new[] { 2 }, 2) })
+{
+    var onlyFiles = Enumerable.Range(1, 3).Select(n => FileItem($"/away/{what}/{n}.mp3", 600)).ToArray();
+    var onlyRep = new Folder { Id = Guid.NewGuid(), Path = "/away/" + what, Name = what };
+    var onlyOld = new Book { Key = onlyRep.Path, Id = onlyRep.Id, LibraryId = libId, Representative = onlyRep, Files = onlyFiles, Title = what, FolderTitle = what, FolderPath = onlyRep.Path, DateAdded = DateTime.UtcNow, Keys = new FileKey?[] { null, null, null } };
+    foreach (var n in played)
+    {
+        userData[(user.Id, onlyFiles[n].Id)] = new UserItemData { Key = $"{what} {n}", Played = true };
+    }
+
+    var onlyNew = Path.Combine(cvWork, what + ".m4b");
+    File.WriteAllBytes(onlyNew, new byte[10]);
+    var onlyData = DataDirWith();
+    var recorder = LateCombiner(onlyData);
+    await recorder.StartAsync(default);
+    typeof(M4bCombiner).GetMethod("RecordMigration", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)! // ! : there
+        .Invoke(recorder, new object[] { onlyOld, new[] { onlyNew }, Guid.NewGuid(), (Func<int, long>)onlyOld.StartOf });
+    await Task.Delay(20);
+    svc.MarkUnplayed(new Book { Key = onlyRep.Path, Id = Guid.NewGuid(), LibraryId = libId, Representative = onlyRep, Files = new[] { onlyFiles[unmarked] }, Title = what, FolderTitle = what, FolderPath = onlyRep.Path, DateAdded = DateTime.UtcNow }, user);
+    var onlyItem = FileItem(onlyNew, 1800, what);
+    await recorder.ApplyPendingAsync(new[] { OneFileBook(onlyItem, "/away/" + what, what) });
+    await recorder.StopAsync(default);
+    Release(recorder);
+    var onlyNow = svc.GetResume(OneFileBook(onlyItem, "/away/" + what, what), user);
+    Check($"migration: a book only Jellyfin knows, {what}, one file marked unplayed before the scan: {(unmarked == 0 ? "not heard just now" : "not started")}",
+        unmarked == 0 ? onlyNow.IsFinished && onlyNow.LastActivityUtc is null : !onlyNow.IsStarted, $"{onlyNow.IsStarted} {onlyNow.IsFinished} {onlyNow.BookPositionTicks} {onlyNow.LastActivityUtc}");
 }
 
 Directory.Delete(cvWork, true);
@@ -4750,7 +4781,7 @@ againFiles[1].RunTimeTicks = TimeSpan.FromMinutes(7).Ticks;
 svc.ResetProgress(relisten, user);
 Started(againFiles[1], minutes: null);
 await Task.Delay(100);
-session.LastPlaybackCheckIn = DateTime.UtcNow.AddMinutes(-7).AddSeconds(-5);
+session.LastPlaybackCheckIn = DateTime.UtcNow.AddMinutes(-7).AddSeconds(1); // its start's report took a second to arrive
 Raise("PlaybackStopped", Stop(againFiles[1], null, completed: true));
 Check("...also that of an app that gives no reports at all, at the end of a file of 5-10 minutes", RecordOf(1) is { F: true }, PlaceNow());
 againFiles[1].RunTimeTicks = TimeSpan.FromMinutes(30).Ticks;
@@ -4962,6 +4993,10 @@ await renames.MigrateAsync();
 Check("a book's files moved, others left behind a while: its edits and speed follow its own first file",
     overrides.Get(spNewDir)?.Title == "Spindle, edited" && store.GetSettings(user.Id, spNewFolder.Id).Book.Speed == 1.7,
     $"{overrides.Get(spNewDir)?.Title} {store.GetSettings(user.Id, spNewFolder.Id).Book.Speed}");
+// A book with a 01.mp3 in each disc's folder, its tags changed since: its edits are tied to the first one as it is now.
+var discs = new[] { (1, 510L), (2, 620L) }.Select(d => (FileKey?)FileKey.From(d.Item2, $"/away/Discs/Disc {d.Item1}/01.mp3")).ToList();
+var discBook = new Book { Key = "/away/Discs", Id = Guid.NewGuid(), LibraryId = libId, Representative = spNewFolder, Files = spNewParts, Title = "Discs", FolderTitle = "Discs", FolderPath = "/away/Discs", DateAdded = DateTime.UtcNow, Keys = discs };
+Check("a book with a 01.mp3 on each disc, its tags changed: what is stored for it follows its first file", discBook.TiedFile(FileKey.From(500, "/away/Discs/Disc 1/01.mp3")) == discs[0]);
 folders.Remove(spNewFolder);
 allItems.RemoveAll(spNewParts.Contains);
 index.Invalidate();

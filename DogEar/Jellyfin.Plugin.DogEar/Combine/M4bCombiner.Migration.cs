@@ -46,7 +46,17 @@ public sealed partial class M4bCombiner
         {
             // When it was heard isn't known for a book Jellyfin marks played without a date: recorded as not known, not
             // as now, which would make it the listener's latest activity once applied.
-            var rp = _books.GetResume(book, user);
+            var inputs = _books.FileInputs(book, user);
+            var rp = ResumeCalculator.Calculate(inputs);
+            for (var i = 0; i < inputs.Count; i++)
+            {
+                ResumeCalculator.Effective(inputs[i], out var pos, out var finished, out var time);
+                if (inputs[i].TrackedUpdatedUtc is null && time is { } heard)
+                {
+                    m.JellyfinOnly.Add(new PendingFile { UserId = user.Id, FileIndex = i, PositionTicks = pos, Finished = finished, HeardUtc = heard });
+                }
+            }
+
             if (rp.IsStarted || rp.IsFinished)
             {
                 m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = startOf(rp.FileIndex) + rp.PositionTicks, Finished = rp.IsFinished, LastActivityUtc = rp.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
@@ -310,17 +320,18 @@ public sealed partial class M4bCombiner
         {
             var places = _store.Get(user.Id, m.OldFileIds);
             var changed = m.OldFileIds.Select(id => _store.ChangedByHandSince(user.Id, id, m.CreatedUtc)).ToList();
-            var recorded = m.Positions.Find(p => p.UserId == user.Id);
-            var now = ResumeCalculator.Calculate(places.Select((p, i) => p is null && !changed[i] && recorded is not null
-                ? AsRecorded(recorded, m.OldStarts[i], Length(i))
-                : new FileProgressInput { RuntimeTicks = Length(i), TrackedPositionTicks = p?.P, TrackedFinished = p?.F == true, TrackedUpdatedUtc = p?.T }).ToList());
+            var now = ResumeCalculator.Calculate(places.Select((p, i) =>
+            {
+                var recorded = p is null && !changed[i] ? m.JellyfinOnly.Find(f => f.UserId == user.Id && f.FileIndex == i) : null;
+                return new FileProgressInput { RuntimeTicks = Length(i), TrackedPositionTicks = p?.P ?? recorded?.PositionTicks, TrackedFinished = p?.F ?? recorded?.Finished ?? false, TrackedUpdatedUtc = p?.T ?? recorded?.HeardUtc };
+            }).ToList());
             lock (_pendingLock)
             {
                 m.Positions.RemoveAll(p => p.UserId == user.Id);
                 m.Played.RemoveAll(p => p.UserId == user.Id && changed.ElementAtOrDefault(p.FileIndex));
                 if (now.IsStarted)
                 {
-                    m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = now.BookPositionTicks, Finished = now.IsFinished, LastActivityUtc = now.LastActivityUtc ?? DateTime.UtcNow });
+                    m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = now.BookPositionTicks, Finished = now.IsFinished, LastActivityUtc = now.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
                 }
 
                 if (m.EachOnItsOwn)
@@ -337,13 +348,6 @@ public sealed partial class M4bCombiner
         }
 
         long Length(int i) => (i + 1 < m.OldStarts.Count ? m.OldStarts[i + 1] : book.DurationTicks) - m.OldStarts[i];
-
-        // A file DogEar has nothing of, only Jellyfin (heard before DogEar): as the place recorded has it, before it or in it.
-        static FileProgressInput AsRecorded(PendingPosition place, long start, long length)
-        {
-            var (finished, at) = (place.Finished || place.BookPositionTicks >= start + length, place.BookPositionTicks - start);
-            return new FileProgressInput { RuntimeTicks = length, TrackedPositionTicks = Math.Max(0, at), TrackedFinished = finished, TrackedUpdatedUtc = finished || at > 0 ? place.LastActivityUtc : null };
-        }
     }
 
     // An admin's edits of the book, moved to its new files and put on them.
@@ -550,6 +554,13 @@ public sealed partial class M4bCombiner
 
         public List<PendingPosition> Positions { get; set; } = new();
 
+        /// <summary>
+        /// Gets or sets what only Jellyfin knew of the old files (heard before DogEar, which has no record of them): its
+        /// copy goes with them, and a change made by hand before the scan has the book's place worked out again from every
+        /// file. Empty in a record from before this was kept.
+        /// </summary>
+        public List<PendingFile> JellyfinOnly { get; set; } = new();
+
         /// <summary>Gets or sets the migration's id, also on its job's record (empty in entries written before there was one).</summary>
         public Guid Id { get; set; }
 
@@ -580,6 +591,21 @@ public sealed partial class M4bCombiner
         public bool Finished { get; set; }
 
         public DateTime LastActivityUtc { get; set; }
+    }
+
+    public sealed class PendingFile
+    {
+        public Guid UserId { get; set; }
+
+        /// <summary>Gets or sets the old file's place in the book.</summary>
+        public int FileIndex { get; set; }
+
+        public long PositionTicks { get; set; }
+
+        public bool Finished { get; set; }
+
+        /// <summary>Gets or sets when it was heard, for ordering (it can be ResumeCalculator.PlayedWithoutDate).</summary>
+        public DateTime HeardUtc { get; set; }
     }
 
     public sealed class PendingBookmark

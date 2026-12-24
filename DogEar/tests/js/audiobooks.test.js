@@ -14939,6 +14939,29 @@ run(async () => {
             { slept, back, plays, paused: a.paused, at: a.currentTime });
         t.w.close();
     }
+    for (const how of ['added where the book plays', 'removed before it']) {
+        // "End of chapter", then an admin's edit of the book's chapters: it still ends where it did
+        const edited = JSON.parse(JSON.stringify(single));
+        const t = await setup('#/home', { 'Audiobooks/Books/book1': edited });
+        const a = await addAudio(t.w, A1, 12 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, 'chapter');
+        await wait(300);
+        const at = how === 'removed before it' ? [0, 20 * MIN] : [0, 10 * MIN, 11 * MIN, 12 * MIN, 20 * MIN];
+        const chapter = edited.Chapters[0];
+        edited.Chapters = at.map((s, i) => Object.assign({}, chapter, { Index: i, Title: 'C' + i, StartTicks: s, BookStartTicks: s, DurationTicks: (at[i + 1] || 30 * MIN) - s }));
+        t.doc.querySelector('.abp-player [data-act="more"]').click();
+        await wait(50);
+        await pick(t.doc, 'chapter');
+        await submitPrompt(t.doc, 'New', 300);
+        await wait(2500);
+        const plays = !a.paused, shown = t.doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter-menu]').length;
+        playTo(t.w, a, 20 * 60 - 0.4);
+        await wait(1300);
+        check(`"End of chapter", then a chapter ${how}: the book pauses where it would have`, plays && shown === at.length && a.paused && a.currentTime < 20 * 60 + 5, { plays, shown, paused: a.paused, at: a.currentTime });
+        t.w.close();
+    }
     {
         // "End of chapter" in a file Jellyfin hasn't measured, a chapter of its own: paused as the next file starts
         const none = JSON.parse(JSON.stringify(multi));

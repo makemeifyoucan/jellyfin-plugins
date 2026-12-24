@@ -71,7 +71,8 @@ public sealed class Book
 
     /// <summary>
     /// The file that what is stored for the book is tied to, as it is now: <paramref name="stored"/>, its first file when
-    /// that was saved, found by its size (renamed) or its name (its tags changed), or its first file now when none was
+    /// that was saved, found by its size (renamed) or its name (its tags changed: the first of that
+    /// name, as each disc's folder can have its own 01), or its first file now when none was
     /// saved. One that isn't in the book any more stays as it was: its files may have been moved, others left behind.
     /// </summary>
     public FileKey? TiedFile(FileKey? stored)
@@ -82,7 +83,7 @@ public sealed class Book
         }
 
         var sameSize = Keys.Where(k => k?.Size == stored.Size).Take(2).ToList();
-        return sameSize.Count == 1 ? sameSize[0] : Named(stored.Name) is int i ? KeyAt(i) : stored;
+        return sameSize.Count == 1 ? sameSize[0] : Keys.FirstOrDefault(k => k?.Name == stored.Name) ?? stored;
     }
 
     /// <summary>The number of the only file with this name (a <see cref="FileKey"/>'s), or null.</summary>

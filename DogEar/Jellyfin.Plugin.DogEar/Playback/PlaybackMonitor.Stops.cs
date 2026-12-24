@@ -185,10 +185,11 @@ public sealed partial class PlaybackMonitor
     // 1193-1199), but nobody knows how far that play went. The check's own marks: no play session id, and more than 5
     // minutes since the app was last heard (lines 647-662). An app that reports no place at all is heard only as it starts,
     // and the check runs every 5 minutes (line 609): its own Stop at the end of a file of 5-10 minutes can come first. So a
-    // file that can have played through since then counts as finished.
+    // file that can have played through since then, near enough to its end, counts as finished. Known limit: not one
+    // played faster by such an app.
     private static bool IdleStopOfNoPlace(PlaybackStopEventArgs e) => string.IsNullOrEmpty(e.PlaySessionId)
         && e.Session is { } session && DateTime.UtcNow - session.LastPlaybackCheckIn is var unheard && unheard > IdleAfter
-        && unheard.Ticks < (e.Item.RunTimeTicks ?? long.MaxValue);
+        && unheard.Ticks < (e.Item.RunTimeTicks ?? long.MaxValue) - StopAtEndTicks;
 
     // Whether Jellyfin's played mark on a file is this very Stop's, as it called the Stop a completion.
     private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion && !MarkedBefore(e, user);

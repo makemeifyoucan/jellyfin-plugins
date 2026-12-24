@@ -186,8 +186,8 @@ public sealed partial class BookService
     public ResumePoint GetResume(Book book, User user, Guid startedId, long playedTo) =>
         ResumeCalculator.Calculate(FileInputs(book, user, (startedId, playedTo)));
 
-    // What is known of the user's progress in each of the book's files, in order: what ResumeCalculator works from.
-    private List<FileProgressInput> FileInputs(Book book, User user, (Guid Id, long PlayedTo)? started = null)
+    /// <summary>What is known of the user's progress in each of the book's files, in order: what ResumeCalculator works from.</summary>
+    public List<FileProgressInput> FileInputs(Book book, User user, (Guid Id, long PlayedTo)? started = null)
     {
         var inputs = new List<FileProgressInput>(book.Files.Count);
         var positions = _store.Get(user.Id, book.Files.Select(f => f.Id).ToList());

@@ -93,7 +93,7 @@
     };
     var resolveCache = {};     // itemId -> bookId | false
     var detailCache = {};      // bookId -> {t, detail}
-    var sleep = null;          // {mode:'time', endAt | left + pausedAt} | {mode:'chapter', book, index}: the chapter it ends with
+    var sleep = null;          // {mode:'time', endAt | left + pausedAt} | {mode:'chapter', book, chapter}: the chapter it ends with
     // Continue Listening (top of home), Recently Added (above Jellyfin's "Latest" rows), New in Your Series and Listen
     // Again (after them), Audiobooks (Favorites tab)
     var shelves = { cl: null, ra: null, ns: null, la: null, fav: null };
@@ -1216,8 +1216,8 @@
                     break;
                 }
             }
-            if (sleep && sleep.mode === 'chapter' && list[sleep.index]) {
-                marks.push(chapterEnd(list[sleep.index]) - TICKS / 2);
+            if (sleep && sleep.mode === 'chapter' && chapterNow(sleep.chapter)) {
+                marks.push(chapterEnd(chapterNow(sleep.chapter)) - TICKS / 2);
             }
             var m = endMoments(d);
             marks.push(m.finish);
@@ -3020,21 +3020,30 @@
         tickSoon(); // its moments are woken for (its last minute, its fade, its end), and remotes watching hear of it
     }
 
-    // The chapter "End of chapter" set now ends with (its index): the one playing, or the one after it when that one's end is
-    // upon us, or is where the timer has just paused the book (bedtime sets the timer again at Play, stepped back a little
-    // by smart rewind): it would pause again at every Play. After the last chapter there is none, and it never ends.
+    // The chapter "End of chapter" set now ends with: the one playing, or the one after it when that one's end is upon us, or
+    // is where the timer has just paused the book (bedtime sets the timer again at Play, stepped back a little by smart
+    // rewind): it would pause again at every Play. After the last chapter there is none, and it never ends.
     var sleptAt = null; // the timer that last paused the book, until one is picked
 
     function sleepChapter() {
-        var i = currentChapter().Index, slept = sleptAt && sleptAt.book === state.detail.Book.Id && sleptAt.index === i;
-        return chapterOver(i, TICKS + (slept ? rewindSeconds(Infinity) * TICKS : 0)) ? i + 1 : i;
+        var c = currentChapter(), slept = sleptAt && sleptAt.book === state.detail.Book.Id && chapterNow(sleptAt.chapter) === c;
+        return chapterOver(c, TICKS + (slept ? rewindSeconds(Infinity) * TICKS : 0)) ? chapters()[c.Index + 1] : c;
+    }
+
+    // A chapter held by the timer as the book has it now, its chapters edited since: the last one that starts before the
+    // old one's end, so that the timer still ends there.
+    function chapterNow(c) {
+        return c && chapters().filter(function (x) {
+            return x.FileIndex < c.FileIndex || (x.FileIndex === c.FileIndex && x.StartTicks <= c.StartTicks)
+                || x.BookStartTicks < chapterEnd(c) - TICKS;
+        }).pop();
     }
 
     // Whether the book is past a chapter, or within `near` of its end; for one of no known length (in a file Jellyfin
     // hasn't measured), only once a later one plays.
-    function chapterOver(index, near) {
-        var c = chapters()[index];
-        return !!c && (currentChapter().Index > index || (c.DurationTicks > 0 && bookPos() >= chapterEnd(c) - near));
+    function chapterOver(chapter, near) {
+        var c = chapterNow(chapter);
+        return !!c && (currentChapter().Index > c.Index || (c.DurationTicks > 0 && bookPos() >= chapterEnd(c) - near));
     }
 
     // The timer an option sets ("End of chapter": sleepChapter). Minutes set while the book is paused start paused.
@@ -3044,7 +3053,7 @@
             return null;
         }
         if (option === 'chapter') {
-            return { mode: 'chapter', book: state.detail.Book.Id, index: sleepChapter() };
+            return { mode: 'chapter', book: state.detail.Book.Id, chapter: sleepChapter() };
         }
         var t = { mode: 'time', endAt: now + option * 60000 };
         return state.paused ? Object.assign(t, { left: option * 60000, pausedAt: now }) : t;
@@ -3168,14 +3177,14 @@
     function retargetSleep() {
         var c = sleep && sleep.mode === 'chapter' && currentChapter();
         if (c) {
-            sleep.index = c.Index;
+            sleep.chapter = c;
         }
     }
 
     // After a jump (a seek landed, a start at another place): "End of chapter" passed by a jump (Next, a skip, Jellyfin's
     // own slider), not by listening, ends with the chapter it landed in.
     function sleepJumped() {
-        if (sleep && sleep.mode === 'chapter' && chapterOver(sleep.index, TICKS / 2)) {
+        if (sleep && sleep.mode === 'chapter' && chapterOver(sleep.chapter, TICKS / 2)) {
             retargetSleep();
         }
     }
@@ -3218,7 +3227,7 @@
         } else if (sleep.mode === 'chapter') {
             // Past the end by listening. A seek on its way counts once it lands, where a jump past the end moves it
             // (onSeeked): until then the player is already where the seek goes.
-            due = !hub.seeking() && chapterOver(sleep.index, TICKS / 2);
+            due = !hub.seeking() && chapterOver(sleep.chapter, TICKS / 2);
         }
         if (due) {
             sleptAt = sleep;
