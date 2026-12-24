@@ -10804,6 +10804,56 @@ run(async () => {
             t.w.close();
         }
     }
+    // The server answers at last: every round trip held at the gate, in order, and those to come.
+    const answer = (t, gate) => {
+        t.pm.unhold(gate);
+        while (t.pm.held(gate)) {
+            t.pm.release(gate);
+        }
+    };
+    {
+        // dogear-bug-slow-start-plays-after-toast: a book started on a link so slow that the server's word on how to stream
+        // it comes only after DogEar has sent the start again and then said it didn't start: it doesn't play by itself
+        // then, neither the first play nor the one sent again (seen live, main cebdf39). A play of the same file asked
+        // from Jellyfin's pages since is the listener's own: it plays.
+        for (const again of [false, true]) {
+            const t = await setup('#/home', { __own: true });
+            t.pm.hold('playbackInfo');
+            await wait(900);
+            await playFromLibrary(t.doc, 'book2');
+            const said = () => /didn't start on this device/.test(t.doc.body.textContent);
+            await waitFor(said, 60000);
+            const told = said(), asked = t.pm.held('playbackInfo');
+            if (again) {
+                t.pm.play({ items: [t.itemFor(B1)] }).catch(() => {});
+                await wait(500);
+            }
+            answer(t, 'playbackInfo');
+            await wait(5000);
+            check(again ? '...: the same file played from Jellyfin\'s pages since: it plays'
+                : 'a start said not to have come, the server\'s answer to it coming afterwards: the book doesn\'t play by itself',
+                asked === 2 && told && (again ? playingItem(t) === B1 : playingItem(t) === null && t.pm.getCurrentPlayer() === null),
+                { asked, told, item: playingItem(t), player: (t.pm.getCurrentPlayer() || {}).id });
+            t.w.close();
+        }
+    }
+    {
+        // ... with a song still playing as that is said (its item's details not answered yet, so nothing has been stopped
+        // for the book): the book plays as its answer comes, as before. Stopping it then would leave silence.
+        const t = await setup('#/home', { __own: true });
+        await t.pm.play({ items: [t.itemFor(SONG)] });
+        await wait(1000);
+        t.pm.hold('items');
+        await playFromLibrary(t.doc, 'book1');
+        const said = () => /didn't start on this device/.test(t.doc.body.textContent);
+        await waitFor(said, 60000);
+        const told = said(), song = (t.pm.currentItem(t.own.audio) || {}).Id;
+        answer(t, 'items');
+        await wait(5000);
+        check('a start said not to have come while a song plays on, answered afterwards: the book plays', told && song === SONG && playingItem(t) === A1,
+            { told, song, item: playingItem(t) });
+        t.w.close();
+    }
     {
         // dogear-back-past-screen-page-place: a page of DogEar's and Jellyfin's page under it come back where they were.
         // jsdom keeps no scroll: scrollTo sets it here, and pushed notes where it was as each entry was left (where the

@@ -1025,6 +1025,32 @@
         }
     }
 
+    // A start the listener was told didn't come (startTimedOut), with nothing playing here then. jellyfin-web gives its
+    // question of how to stream the file no time limit (getPlaybackInfo, playbackmanager.js 12.4 line 2656), so on a slow
+    // link the book could still come, minutes later, by itself, the phone put away. It is stopped however late, and so is
+    // the start sent again: each lands on its own. Not with something playing: jellyfin-web stops that for the book as it
+    // lands, and a Stop then would leave silence.
+    function giveUp(p) {
+        var pm = localPlayer();
+        p.gaveUp = !!pm && !pm.isPlaying();
+    }
+
+    // player, item: what jellyfin-web says it started. With both starts landing at once, the first one's Stop empties the
+    // player under the second, whose start is told all the same: a Stop then finds nothing to stop and says nothing, and
+    // the book would stay on Jellyfin's bar. So its end is told here, as player.js tells it (stopBetween).
+    function stopGivenUp(player, item) {
+        var p = state.planned;
+        if (!p.gaveUp || !item || normId(item.Id) !== p.file || playedOther(p)) {
+            return;
+        }
+        diag('start after it was given up: stopped');
+        var emptied = player === hub.player && !hub.item();
+        askStop(); // jellyfin-web goes on to the book's next file after a 'stopped' with no Stop asked (12.4 line 4070)
+        if (emptied) {
+            (jellyfin('events') || window.Events).trigger(player, 'stopped', [{ src: null }]);
+        }
+    }
+
     // What was asked of playbackManager since the start's own play was about to be (planned.sent): how many naming the
     // start's file (ofFile), how many the listener surely asked for since (since), and whether the first naming the file is
     // among those (own: 1 or 0). The first naming it is the start's own play: as it is asked, or later in a SyncPlay group
@@ -1045,6 +1071,11 @@
     // dropped start may still land after it.
     function playedSince(p) {
         return picksOver(p).ofFile > 1;
+    }
+
+    // Whether any other play or move in Jellyfin's queue was asked since the start's own play: what lands may be that one's.
+    function playedOther(p) {
+        return hub.picksSince(p.sent).filter(function (pick) { return !!pick.ids; }).length > 1;
     }
 
     // Whether the listener asked for anything since the start (a Stop, a play, a pick in Jellyfin's queue, or, once the
@@ -1136,9 +1167,10 @@
     // as it goes on, naming its queue entry, which has no Id: read as nothing next here, a stop already handled.)
     function hookPlaybackEvents(pm) {
         onEvents(pm, ['playbackstart', 'playbackcancelled', 'playbackerror'], tickSoon);
-        onEvents(pm, ['playbackstart'], function () {
+        onEvents(pm, ['playbackstart'], function (e, player) {
             upNextQueue = null; // a play can replace Jellyfin's queue without a word to the player (see upNextFree)
             stopDropped();
+            stopGivenUp(player, pm.currentItem(player));
         });
         // Jellyfin's choice of device (its cast menu, autocast.js 12.4 at sign-in, the device controlled from here
         // gone): the device controlled from here follows at once, hidden page or not.
@@ -2478,6 +2510,7 @@
             return;
         }
         state.planned.watch = null;
+        giveUp(state.planned);
         tickSoon(); // settleNext
         toast('Playback didn\'t start on this device. Please try again.');
         sendDiagnostics('book did not start');
