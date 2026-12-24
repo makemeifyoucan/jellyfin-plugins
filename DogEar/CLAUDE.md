@@ -32,13 +32,15 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
   changing it, and keep them in step with the code.
   - **Jellyfin's audio player left behind** (`leftBehind`, `letGoOther`): after a song, `htmlaudioplayer` (the desktop
     app's `mpvaudioplayer`), never the video player or a reader, can stay current with nothing loaded as a book starts.
-    When the book's start never comes, DogEar has playbackManager drop it: at the Stop that ends the start (within
-    `PLAY_SETTLES`, 15 s, of its move), when the book's late `play()` isn't played (`unanswered`), or when `audiobooks.js`
-    takes its start as lost (`startTimedOut`, `hub.letGo`), the last two unless a change of item is past its stop.
+    When the book's start never comes, DogEar has playbackManager drop it: at the Stop that ends the start (while its
+    move is under way: `moveUnderWay`), when the book's late `play()` isn't played (`unanswered`), or when
+    `audiobooks.js` takes its start as lost (`startTimedOut`, `hub.letGo`), the last two unless a change of item is
+    past its stop.
     Limits: dogear-limit-stop-while-loading, wcf-reader-fail-left-player.
   - **Commands while the book's file is on its way** (*a pause as a file comes*, `watchSeeks`, `watchStop`) are passed
-    on naming DogEar's player: a Pause or a Play at once (before the file's `play()` has come, only within those 15 s);
-    a skip or a seek once it has come; a Stop too, but only within those 15 s. A speed isn't (a limit).
+    on naming DogEar's player: a Stop, a Pause or a Play from the moment the start asks DogEar's player for its profile
+    until the file plays, however long that takes (`mine`, at `beginMove`; before it, 15 s at most, and not for the
+    page's first start); a skip or a seek once the file's `play()` has come. A speed isn't (a limit).
   - ***a stop between two items***: a play that a Stop overtook isn't played, and its `play()` is left unanswered.
   - ***a start elsewhere as a file loads***: a book started with no player current gives way to an item another local
     player plays, whichever was picked first, and to another item's start in DogEar's player (`replaced`).
