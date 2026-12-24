@@ -6733,9 +6733,10 @@
     //    stop, at playbackcancelled or playbackerror, at a playbackstop naming no next item, and at any other start.
     // A play of the load's player that fails forgets them too: Jellyfin announces it as a start all the same (2774 to
     // 2777) and handles the failure 100 ms later (2778 to 2783), and a Next carried out meanwhile would run into that.
-    // Left alone: a nextTrack from a key held down (the keydown's repeat: jellyfin-web calls nextTrack at each,
-    // keyboardNavigation.js 248 and inputManager.js 125 to 130), which neither begins a load nor is owed, or a held
-    // key would go on by itself after its release; a nextTrack while the player's stream has ended, which is Jellyfin's own after a song's end (3599;
+    // Left alone: a nextTrack while a key is held down (from a keydown that says repeat until the next keyup or
+    // keydown), which neither begins a load nor is owed, or playback would go on by itself after the key's release.
+    // jellyfin-web calls nextTrack at each repeat of a Next key (keyboardNavigation.js 248, inputManager.js 125 to
+    // 130), and the browser clicks a focused Next button at each repeat of Enter (seen in Chromium); a nextTrack while the player's stream has ended, which is Jellyfin's own after a song's end (3599;
     // the mark, 3569), though a Next pressed in that gap looks the same and still loads the coming song twice; videos
     // (jellyfin-web calls nextTrack for them itself: upnextdialog.js 112, mediaSegmentManager.ts 55); a SyncPlay group;
     // another plugin's player; a player with a queue of its own.
@@ -6745,6 +6746,7 @@
     var nextLoad = null; // the pressed Next whose song loads: { entry, player, at }
     var nextsOwed = 0; // the Nexts kept back during it
     var NEXT_LOAD_LASTS = 30000;
+    var keyHeld = false; // a key is held down: its keydown repeated, and no keyup or other keydown since
 
     function forgetNexts() {
         nextLoad = null;
@@ -6757,8 +6759,8 @@
 
     // Rules 1 and 2, at a nextTrack naming player or none: whether it is kept back.
     function nextTwiceAsk(pm, player) {
-        var p = player || pm.getCurrentPlayer(), stream = p && p.streamInfo, key = window.event;
-        if (pm.syncPlayEnabled || !queuedPlayer(p) || streamEnded(p) || (key && key.type === 'keydown' && key.repeat)) {
+        var p = player || pm.getCurrentPlayer(), stream = p && p.streamInfo;
+        if (keyHeld || pm.syncPlayEnabled || !queuedPlayer(p) || streamEnded(p)) {
             return false;
         }
         var queue = pm._playQueueManager, info = queue.getNextItemInfo(), next = info && info.item;
@@ -6844,6 +6846,12 @@
 
     FIXES['next-twice'] = function () {
         withPlaybackManager(hookNextTwice);
+        document.addEventListener('keydown', function (e) {
+            keyHeld = !!e.repeat;
+        }, true);
+        document.addEventListener('keyup', function () {
+            keyHeld = false;
+        }, true);
         onEachPlayer(function (player) {
             if (queuedPlayer(player)) {
                 onPlay(player, '__wcfNextTwicePlay', nextTwicePlay);

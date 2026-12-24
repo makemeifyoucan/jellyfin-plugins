@@ -9556,6 +9556,18 @@ async function jellyfinPlayback(fixes, opts = {}) {
         for (let i = 0; i < 6; i++) { key(true); await wait(20); }
         await held.settle();
         check('next-twice: a Next key held down owes nothing: its repeats are left to Jellyfin', held.reached() === 7 && !appliedCount(held.w, 'next-twice') && held.place() === 1 && quiet(held), held.detail());
+        // Round 2: OK or Enter held on the focused Next button clicks it at each repeat, the click coming after its
+        // keydown (seen in Chromium: project files wcf/next-twice/build/held-key.js).
+        const button = await nextTwices('f=next-twice');
+        await button.playing(button.songs(5));
+        const enter = (type, repeat) => button.doc.dispatchEvent(new button.w.KeyboardEvent(type, { key: 'Enter', repeat }));
+        enter('keydown', false); button.next(); await wait(20);
+        for (let i = 0; i < 6; i++) { enter('keydown', true); button.next(); await wait(20); }
+        enter('keyup');
+        await button.settle();
+        check('next-twice: OK held on the Next button owes nothing: the clicks of its repeats are left to Jellyfin', button.reached() === 7 && !appliedCount(button.w, 'next-twice') && button.place() === 1 && quiet(button), button.detail());
+        button.next(); await wait(20); button.next(); await button.settle();
+        check('next-twice: once the key is up, two Nexts are two again', button.place() === 3 && appliedCount(button.w, 'next-twice') === 1, button.detail());
         const pressed = await nextTwices('f=next-twice');
         await pressed.playing(pressed.songs(5));
         pressed.doc.addEventListener('keydown', () => pressed.pm.nextTrack());
