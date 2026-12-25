@@ -612,7 +612,7 @@ button.abp-card {
     position: fixed;
     left: 50%;
     bottom: 0.75em;
-    z-index: 1000;
+    z-index: 1001; /* over the chapter list a phone's player opens, at 1000 (remotecontrol.scss 12.4, line 180) */
     transform: translateX(-50%);
     transition: opacity 0.3s;
 }
