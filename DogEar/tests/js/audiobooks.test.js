@@ -16671,26 +16671,6 @@ run(async () => {
             check('way back: "End of chapter" pauses at the end of the chapter gone back to', await pausesBy(t, 20 * 60 + 5), a.currentTime);
             w.close();
         }
-        {
-            // The timer set for the last chapter, then a move back to the first, which leaves it there: so does the way
-            // back to that one.
-            const t = await playingAt(A1, 25 * 60), { w, doc, hub, a } = t;
-            await endOfChapter(t);
-            hub.seek(2 * MIN);
-            await landed(t);
-            await wait(12000);
-            for (let s = 121; s < 135; s++) {
-                playTo(w, a, s);
-            }
-            hub.seek(12 * MIN);
-            await landed(t);
-            const shown = wayBack(doc);
-            tapBack(doc);
-            await landed(t);
-            playTo(w, a, 9 * 60 + 55);
-            check('... and a timer the jump hadn\'t moved stays where it was', shown === 'Back to 2:14' && !await pausesBy(t, 10 * 60 + 5), shown + ' ' + a.currentTime);
-            w.close();
-        }
         for (const end of [false, true]) {
             // Credits picked on purpose, and left by mistake.
             const t = await setup('#/home', Object.assign({}, CRED_ROUTES)), { w, doc, hub } = t, list = credits.Chapters, at = end ? list.length - 1 : 0;
@@ -16825,6 +16805,73 @@ run(async () => {
             playTo(w, t.a = t.hub.element(), 5);
             await pickAndLand(t, 2);
             check('way back: from the first seconds of a file DogEar started', playingItem(t) === multiFiles[2].ItemId && wayBack(doc) === 'Back to 5:05', playingItem(t) + ' ' + wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- review round 3
+        {
+            // Listening on to the place left, just past a chapter's end, is no way back: the timer stays with the chapter
+            // playing, which the jump moved it to.
+            const t = await playingAt(A1, 9 * 60 + 58), { w, doc, a } = t; // at 10:03
+            await endOfChapter(t);
+            setHidden(doc, true);
+            doc.querySelector('.abp-player [data-act="prev"]').click();
+            await landed(t);
+            const from = a.currentTime;
+            for (let s = 4; s <= 9 * 60 + 56; s += 4) {
+                playTo(w, a, s);
+            }
+            setHidden(doc, false);
+            check('way back: "End of chapter" still pauses as listening on nears the place left', from < 5 && await pausesBy(t, 10 * 60 + 5), from + ' ' + a.currentTime);
+            w.close();
+        }
+        {
+            // A book Jellyfin's queue has after another one: started at 0:00, then moved by auto-resume.
+            const t = await playingAt(A1, 29 * 60), { w, doc, pm, hub } = t;
+            await pm.queue({ items: [w.__t.itemFor(multiFiles[0].ItemId)] });
+            await playToEnd(w, t.a);
+            await wait(1300);
+            playTo(w, t.a, 1.5);
+            hub.seek(3 * MIN);
+            await landed(t);
+            check('way back: none as auto-resume moves the book after one played to its end', playingItem(t) === multiFiles[0].ItemId && t.a.currentTime > 3 * 60 && wayBack(doc) === null, playingItem(t) + ' ' + t.a.currentTime + ' ' + wayBack(doc));
+            w.close();
+        }
+        {
+            // A SyncPlay group joined while it shows, and left later.
+            const t = await at1205(), { w, doc, pm, a } = t;
+            pm.nextTrack();
+            await landed(t);
+            pm.syncPlayEnabled = true;
+            await landed(t);
+            await wait(60000);
+            await landed(t);
+            pm.syncPlayEnabled = false;
+            await landed(t);
+            await landed(t);
+            await wait(1100);
+            check('way back: not there again as the group is left', a.currentTime > 20 * 60 && wayBack(doc) === null, wayBack(doc));
+            w.close();
+        }
+        {
+            // "End of chapter", and a chapter taken out of the list meanwhile.
+            const t = await at1205(), { w, doc, routes, a } = t;
+            await endOfChapter(t);
+            doc.querySelector('.abp-player [data-act="next"]').click();
+            await landed(t);
+            const fewer = JSON.parse(JSON.stringify(routes['Audiobooks/Books/book1']));
+            fewer.Chapters.splice(0, 1);
+            fewer.Chapters.forEach((c, i) => { c.Index = i; });
+            fewer.Chapters[0].DurationTicks += fewer.Chapters[0].BookStartTicks;
+            fewer.Chapters[0].StartTicks = fewer.Chapters[0].BookStartTicks = 0;
+            routes['Audiobooks/Books/book1'] = fewer;
+            doc.querySelector('.abp-player [data-act="favorite"]').click();
+            await wait(500);
+            tapBack(doc);
+            await landed(t);
+            const back = a.currentTime;
+            playTo(w, a, 19 * 60 + 50);
+            check('way back: "End of chapter" follows it in a chapter list changed meanwhile', Math.abs(back - 12 * 60 - 5) < 1 && await pausesBy(t, 20 * 60 + 5), back + ' ' + a.currentTime);
             w.close();
         }
 
