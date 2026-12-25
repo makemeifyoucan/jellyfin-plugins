@@ -87,8 +87,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Report> _reports = new(ListeningCounter.MaxGap * 2, 2000);
 
     // A folder's jump on its way (JumpAsync), held while the listener has paused file 1 (HoldWhilePaused, OnJumpReport),
-    // or just sent, by session (Covers); or never to be sent, for a move to file 1 (JumpAsync). It leaves at the next start's
-    // event, at its release, or when it dies or fails.
+    // or just sent, by session (Covers): it leaves at the next start's event, at its release, or when it dies or fails.
     private readonly ExpiringCache<string, PendingJump> _jumps = new(TimeSpan.FromHours(12), 1000);
 
     // A jump another file's start took out of _jumps, by session, for LateStopWindow: file 1's own Stop can come after
@@ -205,10 +204,9 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 FinishPrevious(book, u, e.Session, item.Id);
                 var played = _books.PlayedInJellyfin(u, item);
-                if (!played && PlaceElsewhere(book, u, item.Id, e.PlaybackPositionTicks ?? 0))
+                if (!played && _store.Get(u.Id, item.Id) is null && PlaceElsewhere(book, u, item.Id, e.PlaybackPositionTicks ?? 0))
                 {
-                    // Jellyfin has dated it now (SessionManager.cs v12.4 lines 852-855): with no record of the file, that
-                    // would make it the place.
+                    // Jellyfin has dated it now (SessionManager.cs v12.4 lines 852-855), which would make it the place.
                     _books.PutBackJellyfinCopy(u, item);
                 }
 
@@ -299,7 +297,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var existing = _store.Get(user.Id, itemId);
-        if (jumpPending || PlaceElsewhere(book, user, e.Item.Id, pos))
+        if (jumpPending || PlaceElsewhere(book, user, itemId, pos))
         {
             if (existing is not null || !jumpPending) // with a jump and no record, what Jellyfin had is gone, and its date of the start doesn't count (GetResume)
             {
