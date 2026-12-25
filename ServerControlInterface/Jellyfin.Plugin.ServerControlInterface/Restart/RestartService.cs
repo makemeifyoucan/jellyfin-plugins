@@ -38,6 +38,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private Timer? _timer;
     private DateTime _lastPlanCheck;
     private RestartPlan? _plan;
+    private DateTime? _missed;
     private StopRecord? _asked; // set once its call is made: until then a stop is someone else's (sci-restart-skip-asked)
     private RestartEntry? _unnoted;
     private bool _restarting;
@@ -85,6 +86,21 @@ public sealed class RestartService : IHostedService, IDisposable
             lock (_lock)
             {
                 return _plan;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the time of the last scheduled restart when it was missed (<see cref="PlanStep.Missed"/>), until another is
+    /// scheduled; null otherwise. Kept in memory, like the plan: any restart since does what it was for.
+    /// </summary>
+    public DateTime? MissedUtc
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _missed;
             }
         }
     }
@@ -199,6 +215,7 @@ public sealed class RestartService : IHostedService, IDisposable
             }
 
             _plan = plan;
+            _missed = null;
             _lastPlanCheck = DateTime.MinValue; // its first warning goes out at the next tick
         }
 
@@ -334,6 +351,7 @@ public sealed class RestartService : IHostedService, IDisposable
                 if (step == PlanStep.Missed)
                 {
                     _plan = null;
+                    _missed = plan.AtUtc;
                 }
             }
 

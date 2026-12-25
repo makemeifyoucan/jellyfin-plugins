@@ -46,6 +46,10 @@ public sealed class HealthService : IHostedService, IDisposable
     private const string PluginKey = "plugin:";
     private const string Earlier = " (From an earlier check.)";
 
+    // Without its time: the server's clock and the reader's can be in different zones.
+    private const string MissedRestart = "A scheduled restart didn't happen: the server was asleep at its time, or its clock was changed. " +
+        "The dashboard's Restart button schedules it again, or restarts Jellyfin now.";
+
     private readonly ISystemManager _system;
     private readonly IServerApplicationHost _host;
     private readonly IPluginManager _plugins;
@@ -92,9 +96,12 @@ public sealed class HealthService : IHostedService, IDisposable
     /// first check, and once a tick or a check finds the alerts off. The alerts' check and a look at the health page
     /// both set it, so the page and the dashboard's card agree. A part a check couldn't reach keeps the last check's
     /// alerts, so the card still tells them, and a device keeps a dismissed key while the list holds it, and forgets it
-    /// after a day without it (<see cref="Publish"/>).
+    /// after a day without it (<see cref="Publish"/>). A missed restart is told as it is now, not as of the last check: its
+    /// plan leaves the card at the same moment, and a restart scheduled again answers it.
     /// </summary>
-    public List<AlertLine>? Alerts => _alerts;
+    public List<AlertLine>? Alerts => _alerts is { } found && _restart.MissedUtc is { } at
+        ? found.Append(new AlertLine { Key = $"missed:{at.Ticks}", Text = MissedRestart }).OrderByDescending(a => a.Problem).ToList()
+        : _alerts;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -243,7 +250,7 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // Tasks, ffmpeg, unclean starts, maintenance mode and the log.
+    // Tasks, ffmpeg, unclean starts, a missed restart, maintenance mode and the log.
     private static IEnumerable<Finding> ServerFindings(HealthReport r)
     {
         foreach (var t in r.FailedTasks)
@@ -266,6 +273,11 @@ public sealed class HealthService : IHostedService, IDisposable
                 Text = (r.UncleanStarts == 1 ? "Jellyfin started once" : $"Jellyfin started {r.UncleanStarts} times") +
                     " without stopping cleanly in the last 30 days: a crash, a power cut, or the container being killed."
             };
+        }
+
+        if (r.MissedRestartUtc is not null)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Restarts", Text = MissedRestart }; // no key: Alerts tells it itself
         }
 
         if (r.MaintenanceSinceUtc is { } since)
@@ -322,6 +334,7 @@ public sealed class HealthService : IHostedService, IDisposable
             StartedUtc = _restart.StartedUtc,
             UncleanStarts = unclean.Count,
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
+            MissedRestartUtc = _restart.MissedUtc,
             MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
             MaintenanceUnsaved = maintenance.Unsaved,
             FailedTasks = FailedTasks()

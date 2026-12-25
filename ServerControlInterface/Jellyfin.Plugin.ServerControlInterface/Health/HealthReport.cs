@@ -52,6 +52,9 @@ public sealed class HealthReport
     /// <summary>Gets or sets when the newest of those starts was, or null.</summary>
     public DateTime? LastUncleanStartUtc { get; set; }
 
+    /// <summary>Gets or sets when a scheduled restart was missed (RestartService.MissedUtc), or null.</summary>
+    public DateTime? MissedRestartUtc { get; set; }
+
     /// <summary>Gets or sets since when maintenance mode is on, or null when off.</summary>
     public DateTime? MaintenanceSinceUtc { get; set; }
 
@@ -71,7 +74,8 @@ public sealed class Finding
 
     /// <summary>
     /// Gets or sets what it is about, for the dashboard's alerts: the same until it changes, so an alert dismissed stays
-    /// quiet until then. Null for what isn't alerted: a restart waiting, maintenance mode being on, the log.
+    /// quiet until then. Null for what isn't alerted (a restart waiting, maintenance mode being on, the log), and for a
+    /// missed restart, which HealthService.Alerts adds itself.
     /// </summary>
     public string? Key { get; set; }
 }
