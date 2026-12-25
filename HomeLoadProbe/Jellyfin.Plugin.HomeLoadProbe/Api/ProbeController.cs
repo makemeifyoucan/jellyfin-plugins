@@ -96,8 +96,8 @@ public sealed class ProbeController : ControllerBase
     }
 
     /// <summary>
-    /// The settings page reads the timings (t) and the plugin's requests (audiobooks.requests[].path): a report without
-    /// that shape isn't one of the probe's, and would only break the page.
+    /// Every report of the probe's has timings (t), and a path for each of the plugin's requests it lists
+    /// (audiobooks.requests[].path): one without that shape isn't one of them.
     /// </summary>
     public static bool LooksLikeProbe(JsonObject sample)
     {

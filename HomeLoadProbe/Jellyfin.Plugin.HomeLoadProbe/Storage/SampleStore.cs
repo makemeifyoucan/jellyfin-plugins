@@ -18,8 +18,8 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 public sealed class SampleStore : IDisposable
 {
     /// <summary>
-    /// The most a sample may take, written out: what bounds the memory and the file, since a report can grow sixfold as
-    /// it is written (\u003C for each "&lt;").
+    /// The most a sample may take, written out: with the number kept, what bounds the memory and the file, since a report
+    /// can grow sixfold as it is written (\u003C for each "&lt;").
     /// </summary>
     public const int MaxSampleBytes = 64 * 1024;
 
@@ -102,10 +102,15 @@ public sealed class SampleStore : IDisposable
     /// <summary>A snapshot of the samples as one JSON array.</summary>
     public string ToJson()
     {
+        byte[][] samples;
         lock (_lock)
         {
-            return "[" + string.Join(',', _samples.Select(Encoding.UTF8.GetString)) + "]";
+            samples = _samples.ToArray();
         }
+
+        using var json = new MemoryStream();
+        Write(json, samples);
+        return Encoding.UTF8.GetString(json.GetBuffer(), 0, (int)json.Length);
     }
 
     public void Clear()
@@ -149,18 +154,7 @@ public sealed class SampleStore : IDisposable
                 var tmp = FilePath + ".tmp";
                 using (var file = File.Create(tmp))
                 {
-                    file.WriteByte((byte)'[');
-                    for (var i = 0; i < samples.Length; i++)
-                    {
-                        if (i > 0)
-                        {
-                            file.WriteByte((byte)',');
-                        }
-
-                        file.Write(samples[i]);
-                    }
-
-                    file.WriteByte((byte)']');
+                    Write(file, samples);
                 }
 
                 File.Move(tmp, FilePath, true);
@@ -184,6 +178,23 @@ public sealed class SampleStore : IDisposable
     }
 
     private static byte[] Written(JsonObject sample) => Encoding.UTF8.GetBytes(sample.ToJsonString());
+
+    // The samples as one JSON array, one by one: they may come to more than a string holds.
+    private static void Write(Stream to, byte[][] samples)
+    {
+        to.WriteByte((byte)'[');
+        for (var i = 0; i < samples.Length; i++)
+        {
+            if (i > 0)
+            {
+                to.WriteByte((byte)',');
+            }
+
+            to.Write(samples[i]);
+        }
+
+        to.WriteByte((byte)']');
+    }
 
     private List<byte[]> Load()
     {

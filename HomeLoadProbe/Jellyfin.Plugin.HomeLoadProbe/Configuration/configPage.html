@@ -113,6 +113,7 @@
             var pluginId = '32e8a48d-49a8-4202-bf80-2a6b94545b6a';
             var page = document.querySelector('#HomeLoadProbePage');
             var samples = [];
+            var loaded = false; // the settings are in the fields: Save writes what those hold, the probe off until then
 
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -228,7 +229,7 @@
                         Object.keys(s.req && typeof s.req === 'object' ? s.req : {}).forEach(function (k) { r.req[k] = flat(s.req[k]); });
                         r.audiobooks = flat(s.audiobooks);
                         var reqs = s.audiobooks && Array.isArray(s.audiobooks.requests) ? s.audiobooks.requests : [];
-                        r.audiobooks.requests = reqs.map(flat).filter(function (q) { return typeof q.path === 'string'; });
+                        r.audiobooks.requests = reqs.map(flat).filter(function (x) { return typeof x.path === 'string'; });
                         return r;
                     });
                     render();
@@ -236,18 +237,24 @@
             }
 
             page.addEventListener('pageshow', function () {
+                loaded = false; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
                 Dashboard.showLoadingMsg();
-                // Filled in whatever becomes of the results: a Save writes what the fields hold.
+                // Filled in whatever becomes of the results.
                 var settings = ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     q('Enabled').checked = !!c.Enabled;
                     q('ShowResultOnDevice').checked = c.ShowResultOnDevice !== false;
                     q('MaxSamples').value = c.MaxSamples || 1000;
+                    loaded = true;
                 });
                 Promise.all([settings, load()]).then(Dashboard.hideLoadingMsg, Dashboard.hideLoadingMsg);
             });
 
             q('HomeLoadProbeForm').addEventListener('submit', function (e) {
                 e.preventDefault();
+                if (!loaded) {
+                    Dashboard.alert('The settings haven\'t loaded yet, so nothing was saved. Reload the page and try again.');
+                    return false;
+                }
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     c.Enabled = q('Enabled').checked;

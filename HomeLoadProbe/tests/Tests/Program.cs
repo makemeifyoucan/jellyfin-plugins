@@ -143,9 +143,9 @@ Check("1.0.1: a full report with the plugin's requests is kept",
     await Controller(cs, "{\"t\":{\"homeDone\":900},\"audiobooks\":{\"active\":true,\"requests\":[{\"path\":\"/Audiobooks/Home\",\"start\":1,\"end\":2}]}}").AddSample() is NoContentResult && cs.Count == shapeBefore + 1);
 Check("1.0.1: the size limit is the server's own (chunked uploads too)", typeof(ProbeController).GetMethod(nameof(ProbeController.AddSample))!.GetCustomAttributes(typeof(RequestSizeLimitAttribute), false).Length == 1);
 // A report the store couldn't write gets a 400, wherever half of a surrogate pair is in it, and so does one too large as
-// it is written. One 64 levels deep, all the
-// parser takes, is kept, and is there after a restart with the others: at the parser's default limit samples.json, one
-// level deeper, couldn't be read then, and every measurement was dropped (seen live in 12.4).
+// it is written. One 64 levels deep, all the parser takes, is kept, and is there after a restart with the others: at the
+// parser's default limit samples.json, one level deeper, couldn't be read then, and every measurement was dropped (seen
+// live in 12.4).
 async Task<string> Answer(SampleStore s, string body)
 {
     try
