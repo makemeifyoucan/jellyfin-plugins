@@ -84,6 +84,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a Next pressed while a pressed Next's song still loads is kept back and carried out once that song has started, instead of loading the same song a second time and moving on by one song only (not reported).</summary>
     public bool FixNextTwice { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a song or video that something else was picked over while it still loaded is kept from playing once it arrives, instead of replacing the later pick or playing along with it (not reported).</summary>
+    public bool FixSkippedLoad { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether Stop pressed while jellyfin-web moves on to the next item in the queue (a song, chapter or episode ending with another after it, Next, or another item picked) stops playback, instead of being lost while the next item plays (not reported).</summary>
     public bool FixNextStop { get; set; } = true;
 

@@ -44,14 +44,14 @@ public sealed partial class PlaybackMonitor : IHostedService
 
     // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow, by user
     // and session: only the next file's start on that device shows its queue moved on (see OnPlaybackStopped and
-    // FinishPrevious; dogear-complete-stop-other-device-finishes).
+    // FinishPrevious; dogear-bug-complete-stop-other-device-finishes).
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
 
     // A "Play from beginning" carried out at a start (BookService.StartedPlaying), by user, session and book, for
     // LateStopWindow. The Stop of the play before it on that device can come after the start when it was transcoded
     // (PlaystateController.cs v12.4 lines 251-258), with a play session id of its own then (lines 252-255), and isn't the
-    // place (dogear-play-from-beginning-late-stop). See StartOver for which Stop is that play's. Any later start of the
-    // book there drops it. Changed under _lateStop.
+    // place (dogear-bug-play-from-beginning-late-stop). See StartOver for which Stop is that play's. Any later start of
+    // the book there drops it. Changed under _lateStop.
     private readonly ExpiringCache<(Guid User, string Session, Guid Book), StartOver> _startedOver = new(LateStopWindow, 1000);
 
     // The latest play session id each device's book plays carried, and the one before it, by user and session (whatever
@@ -64,15 +64,15 @@ public sealed partial class PlaybackMonitor : IHostedService
     // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
     // whose queue moved on; another device's play of the same book is its own): a complete stop of the file before one
     // is handled after it when the stop waited for its transcode to end (PlaystateController.cs v12.4 lines 251-258,
-    // TranscodeManager.cs 240-275: 1.5 s or more; dogear-finish-previous-late-stop), and that file is finished then, as
-    // FinishPrevious would have.
+    // TranscodeManager.cs 240-275: 1.5 s or more; dogear-bug-finish-previous-late-stop), and that file is finished
+    // then, as FinishPrevious would have.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _starts = new(LateStopWindow, 1000);
 
     // Each device's play of a book file, by user and session: when it started, whether it has carried a play session
     // id, and its last Stop from the client (null: none since a report or the start); kept 12 h from its last report or
     // Stop. A report handled after its Stop restarts Jellyfin's automated reports, so its idle check raises a second Stop
     // at that report's place 5-10 min later (SessionManager.cs v12.4 lines 965, 639-662;
-    // dogear-idle-stop-after-late-report-moves-place): LateReport and NoteStop keep both from being the place.
+    // dogear-bug-idle-stop-after-late-report-moves-place): LateReport and NoteStop keep both from being the place.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
     // The place each device's play of a file last gave, by user and session: its start's or its last report's; and when one
@@ -93,7 +93,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     // A jump another file's start took out of _jumps, by session, for LateStopWindow: file 1's own Stop can come after
     // that start when file 1 was transcoded (its Stop waits for the transcode to end: PlaystateController.cs v12.4 lines
     // 251-258, TranscodeManager.cs 240-275), and Covers still keeps it from being the place
-    // (dogear-finish-previous-late-stop).
+    // (dogear-bug-finish-previous-late-stop).
     private readonly ExpiringCache<string, PendingJump> _landed = new(LateStopWindow, 1000);
 
     // Held while a Stop or a report is handled, and while a start hands its jump to _landed and pairs with a complete stop
@@ -280,7 +280,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             {
                 // The play before a "Play from beginning" here, reported before its Stop and handled after the start
                 // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
-                // 830, 961): its place was cleared (dogear-start-over-late-report-of-play-before).
+                // 830, 961): its place was cleared (dogear-bug-start-over-late-report-of-play-before).
                 _books.PutBackJellyfinCopy(user, e.Item, dropMark: true);
                 return;
             }
