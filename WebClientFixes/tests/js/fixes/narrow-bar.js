@@ -4,13 +4,15 @@ const { animationStart, appliedCount, checksOf, fixStyles, logDetail, modeOf, se
 
 // nowPlayingBar.js's bar in a narrow desktop window. jsdom lays nothing out and knows no window width, so what shows
 // is nowPlayingBar.scss's as a fake: the play/pause in the middle shows with the fix's class on <html> (its rule,
-// checked in a real browser), the one at the right end for a Jellyfin that shows it itself (opts.fixed). show():
-// the bar comes to show in such a window (the animation the fix's style starts).
+// checked in a real browser), the one at the right end for a Jellyfin that shows it itself (opts.fixed). opts.phone:
+// a bar built in the phone layout, the display mode changed to desktop since. show(): the bar comes to show in such a
+// window (the animation the fix's style starts).
 const narrowBar = async (fixes, opts = {}) => {
     const s = await setup(fixes), { w, doc } = s;
     const bar = doc.createElement('div');
     bar.className = 'nowPlayingBar';
     bar.innerHTML = '<div class="nowPlayingBarCenter"><button class="playPauseButton"></button></div><div class="nowPlayingBarRight"><button class="playPauseButton"></button></div>';
+    if (opts.phone) { bar.querySelector('.nowPlayingBarCenter').classList.add('hide'); }
     doc.body.appendChild(bar);
     const [middle, right] = bar.querySelectorAll('.playPauseButton');
     const ruled = () => doc.documentElement.classList.contains('wcf-narrow-bar');
@@ -39,6 +41,11 @@ test('narrow-bar', async check => {
     const clean = await narrowBar('c=narrow-bar', { fixed: true });
     clean.show();
     check('narrow-bar check: a play/pause Jellyfin shows itself is a clean pass', checksOf(clean) === 'narrow-bar:clean' && clean.count() === 0, checksOf(clean));
+    for (const mode of ['c', 'w']) {
+        const phone = await narrowBar(mode + '=narrow-bar', { phone: true });
+        phone.show();
+        check('narrow-bar ' + mode + ': a bar built in the phone layout has no buttons for another reason, and tells nothing', checksOf(phone) === '' && modeOf(phone.w, 'narrow-bar') === (mode === 'c' ? 'check' : 'watch'), checksOf(phone));
+    }
     const watch = await narrowBar('w=narrow-bar');
     check('narrow-bar watch: the rule off', !watch.ruled() && fixStyles(watch.doc).length === 1);
     watch.show();

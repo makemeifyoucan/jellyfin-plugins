@@ -21,9 +21,16 @@ function jellyfinPlayPause(bar) {
 }
 
 function narrowBarShown(bar) {
-    if (!fixing('narrow-bar') && jellyfinPlayPause(bar)) {
-        evidence('narrow-bar', 'clean', 'Jellyfin showed play/pause in the playing bar of a narrow window');
-    } else if (bug('narrow-bar', 'the playing bar of a narrow window had no play/pause') && ruleOn('narrow-bar')) {
+    if (!fixing('narrow-bar')) {
+        if (jellyfinPlayPause(bar)) {
+            evidence('narrow-bar', 'clean', 'Jellyfin showed play/pause in the playing bar of a narrow window');
+            return;
+        }
+        // Built in the phone layout, which hides the middle for good (nowPlayingBar.js 307-310), and the display mode
+        // changed to desktop since: its missing buttons tell nothing of the narrow window.
+        if (bar.querySelector('.nowPlayingBarCenter.hide')) { return; }
+    }
+    if (bug('narrow-bar', 'the playing bar of a narrow window had no play/pause') && ruleOn('narrow-bar')) {
         applied('narrow-bar', 'showed the playing bar\'s buttons in a window ' + window.innerWidth + ' px wide');
     }
 }
