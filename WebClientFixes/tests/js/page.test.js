@@ -196,6 +196,8 @@ run(async () => {
         answers[3]({ Other: 'kept' });
         await wait(5);
         check('page: shown again while a save is under way, the page asks for the settings once it is through', asked === 4 && answers.length === 5 && s.saved.length === 1 && s.saved[0].FixAudioFade === false, `asked ${asked} then ${answers.length}`);
+        await s.save();
+        check('page: ...and Save waits for them, the save through or not', s.saved.length === 1 && answers.length === 5 && s.alerts.length === 2, s.alerts.join());
         s.w.close();
     }
     {

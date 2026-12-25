@@ -1242,12 +1242,15 @@
                     Dashboard.alert('The settings haven\'t loaded yet, so nothing was saved. Reload the page and try again.');
                     return false;
                 }
+                var visit = visits;
                 Dashboard.showLoadingMsg();
                 saving = ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     SWITCHES.forEach(function (id) { c[id] = q(id).checked; });
                     return ApiClient.updatePluginConfiguration(pluginId, c).then(function (result) {
-                        stored = c;
-                        renderAll(); // saved: the rows stop saying they change, before the status comes back
+                        if (visit === visits) { // else shown again since, and the settings are on their way
+                            stored = c;
+                            renderAll(); // saved: the rows stop saying they change, before the status comes back
+                        }
                         return result;
                     });
                 }).then(function (result) {
