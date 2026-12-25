@@ -658,18 +658,18 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false)
 // Previous, or file 1 picked in Jellyfin's queue, from another file of the book: file 1 plays, as the listener asked
 // (dogear-bug-native-app-previous-jumps-back). A new play of the folder still jumps: from the same page its queue's
 // entries have new names; from a page loaded again they have the same ones, but the app was opened since.
-async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, bool opened = false, bool stopped = true, bool stopLate = false, bool again = false)
+async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, bool opened = false, bool stopped = true, bool stopReadLate = false, bool again = false)
 {
     void AppOpened() => Raise("CapabilitiesChanged", new SessionEventArgs { SessionInfo = session });
     NewFolderPlay();
     AppOpened(); // the case before this one is forgotten
     var (before, now) = (StartOf(from), StartOf(ch[0]));
     Raise("PlaybackStart", before);
-    var read = stopped ? Arrivals.Begin(session, user) : null;
-    var entry = Arrivals.InQueue(from.Id, 0, queue.Select(i => i.Id).ToArray()).Entry;
-    if (!stopLate)
+    MediaBrowser.Model.Session.QueueItem? EntryOf(BaseItem item) => Arrivals.InQueue(item.Id, 0, queue.Select(i => i.Id).ToArray()).Entry;
+    var stop = stopped ? Arrivals.Begin(session, user) : null; // it arrives now; its body is read now, or after file 1's start
+    if (!stopReadLate)
     {
-        read?.End(from.Id, entry);
+        stop?.End(from.Id, EntryOf(from));
     }
 
     if (opened)
@@ -679,18 +679,18 @@ async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, 
 
     Arrivals.ArriveInQueue(session, user, now, queue, firstNow);
     Raise("PlaybackStart", now, arrived: false);
-    if (stopLate)
+    if (stopReadLate)
     {
-        read?.End(from.Id, entry);
+        stop?.End(from.Id, EntryOf(from));
     }
 
     if (again)
     {
-        Arrivals.Begin(session, user).End(ch[0].Id, Arrivals.InQueue(ch[0].Id, 0, queue.Select(i => i.Id).ToArray()).Entry);
+        Arrivals.Begin(session, user).End(ch[0].Id, EntryOf(ch[0]));
         NewFolderPlay();
-        var once = StartOf(ch[0]);
-        Arrivals.ArriveInQueue(session, user, once, queue);
-        Raise("PlaybackStart", once, arrived: false);
+        var second = StartOf(ch[0]);
+        Arrivals.ArriveInQueue(session, user, second, queue);
+        Raise("PlaybackStart", second, arrived: false);
     }
 
     var jumps = await JumpsSent();
@@ -700,7 +700,7 @@ async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, 
 
 var previous = await MovedToFile1(ch[1], ch);
 Check("Previous from file 2 to file 1 in the same queue: file 1 plays on, no jump back", previous == 0, previous.ToString());
-var lateStop = await MovedToFile1(ch[1], ch, stopLate: true);
+var lateStop = await MovedToFile1(ch[1], ch, stopReadLate: true);
 Check("Previous from file 2 to file 1, file 2's stop read after file 1's start: no jump back", lateStop == 0, lateStop.ToString());
 var pressedTwice = await MovedToFile1(ch[1], ch, again: true);
 Check("Previous from file 2 pressed twice, or file 1 picked again: file 1 started twice in the same queue, no jump back", pressedTwice == 0, pressedTwice.ToString());

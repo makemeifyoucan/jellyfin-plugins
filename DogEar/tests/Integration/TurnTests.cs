@@ -217,7 +217,7 @@ static class TurnTests
         // whole after. `book` and `song`: the numbers the book's and the song's entries are named by.
         string StartBody(Guid item, int entry, int book, int song) =>
             $"{{\"PositionTicks\":0,\"PlaylistItemId\":\"p{entry}\",\"itemId\":\"{item:N}\",\"NowPlayingQueue\":[{{\"Id\":\"{Book:N}\",\"PlaylistItemId\":\"p{book}\"}},{{\"Id\":\"{Song:N}\",\"PlaylistItemId\":\"p{song}\"}}]}}";
-        async Task<bool?> Moved(string second, string client = Client, string? openedBefore = null, string? openedAfter = null, TimeSpan? limit = null, string? stop = null)
+        async Task<bool> Moved(string second, string client = Client, string? openedBefore = null, string? openedAfter = null, TimeSpan? limit = null, string? stop = null)
         {
             var played = new DeviceTurns();
             played.MoveLimit = limit ?? played.MoveLimit;
@@ -236,7 +236,7 @@ static class TurnTests
             answer = _ => Task.FromResult(Signed(client: client));
             var numbered = TurnIn(await moving.Send("POST", "/Sessions/Playing", second));
             answer = _ => Task.FromResult(Signed());
-            return moving.Bodies[^1] != second || numbered is null ? null : played.Moved(numbered, id => id == Song);
+            return numbered is not null && moving.Bodies[^1] == second ? played.Moved(numbered, id => id == Song) : throw new InvalidOperationException("the start wasn't numbered, or its body wasn't read whole");
         }
 
         var back = StartBody(Book, 0, 0, 1);
@@ -260,7 +260,7 @@ static class TurnTests
             await Moved(string.Empty),
         };
         check("turns: a start whose queue holds the entry its device stopped just before is a move from that item; not in a new queue, from another app, once its app was opened again, long after the stop, or with a body that doesn't say or can't be read",
-            moved.All(m => m == true) && notMoved.All(m => m == false), string.Join(" | ", moved) + " / " + string.Join(" | ", notMoved));
+            moved.All(m => m) && !notMoved.Any(m => m), string.Join(" | ", moved) + " / " + string.Join(" | ", notMoved));
         turns = new DeviceTurns();
         var (songStops, bookStarts) = (Arrivals.InQueue(Song, 0, Book, Song), Arrivals.InQueue(Book, 0, Book, Song));
         turns.RecordStop(Key, 3, Book, bookStarts.Entry);

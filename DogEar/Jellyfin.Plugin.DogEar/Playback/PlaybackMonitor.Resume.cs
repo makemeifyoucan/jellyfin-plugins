@@ -121,6 +121,7 @@ public sealed partial class PlaybackMonitor
     private async Task JumpAsync(SessionInfo session, PendingJump jump, Api.PlayPlanDto plan, Book book, TimeSpan delay)
     {
         var title = book.Title;
+        var stays = false; // file 1 plays on: the jump is kept, never sent
         try
         {
             await Task.Delay(delay).ConfigureAwait(false); // the player's moment to load, at a start
@@ -139,7 +140,7 @@ public sealed partial class PlaybackMonitor
             // first 10 s aren't the place yet (Covers), so a mistaken press loses nothing.
             if (_turns.Moved(turn, id => book.IndexOf(id) > 0))
             {
-                jump.Unsent = true;
+                stays = true;
                 return;
             }
 
@@ -169,7 +170,7 @@ public sealed partial class PlaybackMonitor
         }
         finally
         {
-            if (!jump.Held && !jump.Unsent && jump.SentAt == 0)
+            if (!jump.Held && !stays && jump.SentAt == 0)
             {
                 _jumps.TryTake(session.Id, j => ReferenceEquals(j, jump));
             }
@@ -250,9 +251,9 @@ public sealed partial class PlaybackMonitor
     private static string? DeviceOf(SessionInfo session) => Api.LogText.Clean(session.DeviceName, 100);
 
     // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
-    // paused (-1: not paused), whether it is held, when it was sent (ticks, 0: not yet), whether it never
-    // will be (a move to file 1), and its start's number (null: put in with none, by the tests: older than any start).
-    // Changed in place, so the entry in _jumps stays the same object.
+    // paused (-1: not paused), whether it is held, when it was sent (ticks, 0: not yet, or never: a
+    // move to file 1), and its start's number (null: put in with none, by the tests: older than any start). Changed in
+    // place, so the entry in _jumps stays the same object.
     private sealed class PendingJump(Guid userId, Guid itemId)
     {
         private long _pausedAt = -1;
@@ -264,8 +265,6 @@ public sealed partial class PlaybackMonitor
         public Guid ItemId { get; } = itemId;
 
         public Turn? Turn { get; init; }
-
-        public bool Unsent { get; set; } // JumpAsync's own
 
         public long PausedAt
         {

@@ -114,9 +114,10 @@ public sealed class DeviceTurns
     {
         lock (_lock)
         {
-            var opened = _opened.TryGet(turn.Key, out var at) ? at : 0;
-            return turn.Play?.NowPlayingQueue?.Any(entry => entry is not null && from(entry.Id)
-                && _ended.TryGet(EntryKey(turn.Key, entry), out var ended) && ended > opened && ended < turn.Number) == true;
+            _ = _opened.TryGet(turn.Key, out var opened); // 0 when not known
+            return turn.Play?.NowPlayingQueue?.Any(entry => entry is not null
+                && _ended.TryGet(EntryKey(turn.Key, entry), out var ended) && ended > opened && ended < turn.Number
+                && from(entry.Id)) == true;
         }
     }
 
