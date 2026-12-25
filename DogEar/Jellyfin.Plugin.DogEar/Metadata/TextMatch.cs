@@ -218,12 +218,14 @@ public static partial class TextMatch
 
     /// <summary>
     /// Whether the candidate can be by the wanted author, going by the names ("The Gift" is Danielle Steel's, and Cecelia
-    /// Ahern's). True with no author on one side ("Various Authors" is none): nothing says otherwise. A name spelled another way, in initials or in part
-    /// is the same author's; a pen name isn't.
+    /// Ahern's). True with no author on one side ("Various Authors" is none): nothing says otherwise. A name spelled another
+    /// way, in initials or in part is the same author's; a pen name isn't.
     /// </summary>
     public static bool CanBeBy(string? wanted, IReadOnlyCollection<string> authors) =>
-        string.IsNullOrWhiteSpace(wanted) || NoAuthors.Contains(Normalise(wanted)) || authors.Count == 0 || AuthorSimilarity(wanted, authors) >= SameAuthor
+        string.IsNullOrWhiteSpace(wanted) || IsNoAuthor(wanted) || authors.All(IsNoAuthor) || AuthorSimilarity(wanted, authors) >= SameAuthor
         || authors.Any(a => SameNameShortened(Flip(wanted), a));
+
+    private static bool IsNoAuthor(string name) => NoAuthors.Contains(Normalise(name));
 
     // One name's words all in the other ("Tolkien", "J.R.R. Tolkien"; the first of "Douglas Preston, Lincoln Child"), or
     // the same surname and first initial ("P. D. James", "Phyllis Dorothy James").

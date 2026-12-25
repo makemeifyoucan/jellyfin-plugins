@@ -288,6 +288,8 @@ By(true, null, "Cecelia Ahern"); // not known: nothing says otherwise
 By(true, "Danielle Steel");
 By(true, "Various Authors", "Neil Gaiman");
 By(true, "Unknown", "Neil Gaiman");
+By(true, "Robert Silverberg", "Various Artists"); // an anthology, under its editor's name
+By(false, "Stephen King", "Various Artists", "Joe Hill");
 var good = TextMatch.Score("The Final Empire", "Brandon Sanderson", "The Final Empire", "Mistborn, Book 1", new[] { "Brandon Sanderson" });
 var bad = TextMatch.Score("The Final Empire", "Brandon Sanderson", "The Well of Ascension", null, new[] { "Brandon Sanderson" });
 Check("score ranks", good > 0.9 && bad < good - 0.2, $"{good} {bad}");
