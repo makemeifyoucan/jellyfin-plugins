@@ -7975,8 +7975,8 @@
         var still = within(moved, JUMP_S) || within(moved - was.skipped, JUMP_S);
         // Back where it began: by the button, the slider or listening. Within a minute when a jump leads there.
         var back = !!jump && within(now - bookAt(jump.from), still ? 5 : JUMP_S);
-        if (back && !listened && sleep && sleep.mode === 'chapter' && currentChapter()) {
-            sleep.chapter = sleepChapter(sleep.bedtime); // "End of chapter": as if set there anew
+        if (back && !listened) {
+            sleepBack();
         }
         if (back && (still || jump.heard < JUMP_S * TICKS)) {
             jump = null; // a jump back after more listening leaves a place of its own
@@ -7999,6 +7999,14 @@
     // skipped, a step back after a pause set to more than a minute.
     function noJump(bookId) {
         heardAt = { book: normId(bookId), known: true };
+    }
+
+    // Back where a jump began: "End of chapter" with another chapter than the one playing is set there anew.
+    function sleepBack() {
+        var c = sleep && sleep.mode === 'chapter' && currentChapter();
+        if (c && (!sleep.chapter || sleep.chapter.Index !== c.Index)) {
+            sleep.chapter = sleepChapter(sleep.bedtime);
+        }
     }
 
     // Whether the book plays on this page's own player, outside a SyncPlay group.
