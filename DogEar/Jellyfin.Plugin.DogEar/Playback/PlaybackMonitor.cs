@@ -204,7 +204,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 FinishPrevious(book, u, e.Session, item.Id);
                 var played = _books.PlayedInJellyfin(u, item);
-                if (!played && _store.Get(u.Id, item.Id) is null && PlaceElsewhere(book, u, item, e.PlaybackPositionTicks ?? 0, marked: false))
+                if (!played && _store.Get(u.Id, item.Id) is null && PlaceElsewhere(book, u, item.Id, e.PlaybackPositionTicks ?? 0, marked: false))
                 {
                     // Jellyfin has dated it now (SessionManager.cs v12.4 lines 852-855), which would make it the place.
                     _books.PutBackJellyfinCopy(u, item);
@@ -282,9 +282,10 @@ public sealed partial class PlaybackMonitor : IHostedService
             NotePlayId((user.Id, session.Id), e.PlaySessionId);
         }
 
+        var marked = MarkedByReport(e, user, pos, runtime);
         if (session is not null && LateReport((user.Id, session.Id, itemId), pos, e.PlaySessionId))
         {
-            _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedByReport(e, user, pos, runtime));
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
             return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
         }
 
@@ -297,8 +298,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var existing = _store.Get(user.Id, itemId);
-        var marked = MarkedByReport(e, user, pos, runtime);
-        if (jumpPending || PlaceElsewhere(book, user, e.Item, pos, marked))
+        if (jumpPending || PlaceElsewhere(book, user, itemId, pos, marked))
         {
             _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked, keepPlayed: true);
             return;
@@ -340,21 +340,16 @@ public sealed partial class PlaybackMonitor : IHostedService
     // (ResumeCalculator). What this play itself changed in Jellyfin doesn't count: its date on a file not played, or its
     // mark (marked). A file an earlier listen left played keeps the date of that listen so near its start (SessionManager.cs
     // v12.4 lines 852-855, 981-985), so that date does.
-    private bool PlaceElsewhere(Book? book, User user, BaseItem file, long pos, bool marked)
+    private bool PlaceElsewhere(Book? book, User user, Guid fileId, long pos, bool marked)
     {
         if (pos >= StartedAtBeginningTicks)
         {
             return false;
         }
 
-        book ??= _books.Index.FindByAnyId(file.Id);
-        if (book is not { Files.Count: > 1 })
-        {
-            return false;
-        }
-
-        var place = !marked && _books.PlayedInJellyfin(user, file) ? _books.GetResume(book, user) : _books.GetResume(book, user, file.Id, pos, marked);
-        return place.IsInProgress && place.FileIndex != book.IndexOf(file.Id);
+        book ??= _books.Index.FindByAnyId(fileId);
+        return book is { Files.Count: > 1 }
+            && _books.GetResume(book, user, fileId, pos, marked) is { IsInProgress: true } place && place.FileIndex != book.IndexOf(fileId);
     }
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop

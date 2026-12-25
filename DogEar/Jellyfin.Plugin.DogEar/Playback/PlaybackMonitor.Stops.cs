@@ -86,11 +86,12 @@ public sealed partial class PlaybackMonitor
             || (JumpOf(e.Session) is { } jump && Covers(jump, e.Item.Id, ticks));
         foreach (var user in e.Users)
         {
+            var marked = MarkedNow(e, user);
             if (e.PlaybackPositionTicks is long stoppedAt)
             {
                 if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, e.PlaySessionId))
                 {
-                    _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedNow(e, user));
+                    _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
                     continue; // Jellyfin's idle Stop after a late report (_plays)
                 }
 
@@ -98,7 +99,7 @@ public sealed partial class PlaybackMonitor
             }
             else if (IdleStopOfNoPlace(e))
             {
-                _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedNow(e, user));
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
                 continue;
             }
 
@@ -109,7 +110,7 @@ public sealed partial class PlaybackMonitor
 
             if (MovedOnSince(e, user, ref book))
             {
-                _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedNow(e, user));
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
                 continue;
             }
 
@@ -131,8 +132,7 @@ public sealed partial class PlaybackMonitor
             }
 
             var prior = _store.Get(user.Id, e.Item.Id);
-            var marked = MarkedNow(e, user);
-            if (!finished && (jumpPending || PlaceElsewhere(book, user, e.Item, ticks, marked)))
+            if (!finished && (jumpPending || PlaceElsewhere(book, user, e.Item.Id, ticks, marked)))
             {
                 // As at such a report (Reported): file 1 stopped at its start while its jump is on its way or held
                 // (Jellyfin's idle Stop), or a file stopped in its first seconds with the place in another.

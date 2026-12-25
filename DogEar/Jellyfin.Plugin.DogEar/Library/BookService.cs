@@ -181,14 +181,15 @@ public sealed partial class BookService
     /// 1193-1201). So the started file's Jellyfin date never counts (decided 21 Dec): with no record of DogEar's, its place in
     /// Jellyfin counts as heard just after the latest activity in the files before it (just after a file played with no date
     /// when there is none: ResumeCalculator.StartedWithoutDate): a book is heard in order. The book's other paths (its
-    /// page, DogEar's Play, the home rows) have no started file and keep Jellyfin's date: a limit. With
-    /// <paramref name="markedNow"/>, its played mark is this play's own too, and doesn't count.
+    /// page, DogEar's Play, the home rows) have no started file and keep Jellyfin's date: a limit. Where
+    /// the caller knows whose the file's played mark is (<paramref name="markedNow"/>): this play's own doesn't count, and an
+    /// earlier listen's counts with its date.
     /// </summary>
-    public ResumePoint GetResume(Book book, User user, Guid startedId, long playedTo, bool markedNow = false) =>
+    public ResumePoint GetResume(Book book, User user, Guid startedId, long playedTo, bool? markedNow = null) =>
         ResumeCalculator.Calculate(FileInputs(book, user, (startedId, playedTo, markedNow)));
 
     /// <summary>What is known of the user's progress in each of the book's files, in order: what ResumeCalculator works from.</summary>
-    public List<FileProgressInput> FileInputs(Book book, User user, (Guid Id, long PlayedTo, bool MarkedNow)? started = null)
+    public List<FileProgressInput> FileInputs(Book book, User user, (Guid Id, long PlayedTo, bool? MarkedNow)? started = null)
     {
         var inputs = new List<FileProgressInput>(book.Files.Count);
         var positions = _store.Get(user.Id, book.Files.Select(f => f.Id).ToList());
@@ -200,14 +201,13 @@ public sealed partial class BookService
             // Jellyfin's copy counts only where the plugin has no record of its own (ResumeCalculator), so it isn't asked
             // for otherwise.
             var jf = tracked is null ? _watch.Get(user, f) : default;
-            if (tracked is null && f.Id == started?.Id)
+            if (tracked is null && started is { } s && f.Id == s.Id && !(jf.Played && s.MarkedNow == false))
             {
                 // Not played and with no place worth resuming past this play's own reach (Jellyfin may keep that, with
                 // MinAudiobookResume set to 0), the file isn't heard: the start alone isn't a place.
-                var (_, ownReach, markedNow) = started!.Value; // started is set: f.Id matched it
-                jf = jf with { Played = jf.Played && !markedNow };
-                var heard = jf.Played || jf.PositionTicks > Math.Max(PlaybackMonitor.MinimumWorthResumingTicks, ownReach);
-                jf = jf with { LastPlayedUtc = !heard ? null : latest?.AddTicks(1) ?? ResumeCalculator.StartedWithoutDate };
+                var played = jf.Played && s.MarkedNow != true;
+                var heard = played || jf.PositionTicks > Math.Max(PlaybackMonitor.MinimumWorthResumingTicks, s.PlayedTo);
+                jf = jf with { Played = played, LastPlayedUtc = !heard ? null : latest?.AddTicks(1) ?? ResumeCalculator.StartedWithoutDate };
             }
 
             var input = new FileProgressInput
