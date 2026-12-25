@@ -1178,6 +1178,11 @@
         }
     }
 
+    // The element one of jellyfin-web's two players has in the page.
+    function loadElement(player) {
+        return document.querySelector(player.id === 'htmlvideoplayer' ? '.videoPlayerContainer video' : '.mediaPlayerAudio');
+    }
+
     // The element of an ended load (load, if its player has one: endedLoad), given its source after the stop took it out
     // of the page (the play was waiting for it): out of the player's reach, and it would play there.
     function silenceOrphan(player, load) {
@@ -6916,61 +6921,45 @@
     // - Android app, a song's file loading, a video picked for the app's player: the stop ends the song's load, whose
     //   play answers as if it had started (htmlMediaHelper.js v12.4 204-211), and the song is shown as playing during
     //   the video and after it.
-    // Here the item picked last is the one that plays, and what was loading for an earlier one is dropped (as librespot's
-    // play_request_id has it, and Shaka Player's operationId_).
-    // 1. Each item playbackManager hands jellyfin-web's audio or video player is a load, until its play answers.
+    // Here an item still loading as another reaches its player is dropped (as librespot's play_request_id and Shaka
+    // Player's operationId_ have it):
+    // 1. Each song or video playbackManager hands jellyfin-web's audio or video player is a load, until its play answers.
     // 2. A load is over once playbackManager has stopped its player for another item (the playbackstop naming one), and
-    //    passed once one of Jellyfin's players is handed another. Another player's: this one is torn down, unless it is
-    //    the current one, which playbackManager has stopped itself.
-    // 3. The answer to an over load's HEAD request never comes, so its player never gets the source. A player still
-    //    current then with no stream is given that load's, as its late start gave it: playbackManager can't stop a player
-    //    with none for the next pick, and that pick is lost (3617).
-    // 4. The answer of an over load's play never comes if it is passed, or if its player is no longer current (let go for
-    //    the app's player: stale-player). Else it goes on: that start moves the queue's place, and gives the player a
-    //    stream (next-stop, "a load a stop ended").
-    // 5. With nothing playing, the pick made first can reach its player last (a video's takes a request more than a
-    //    song's). So such picks are numbered, and one coming after a later one isn't started. Unless playbackManager has
-    //    stopped the later one for it (it was held up before that, by the bitrate test, say): then nothing would play.
-    //    The number goes along in the play's aspectRatio, which playbackManager only copies, from the pick to the stream
-    //    (663, 2761) or to the first item's playOptions (2353, for the app's player), and which gets its own value back
-    //    before the player has it. A film's intros carry none, and take their turn as they come.
+    //    passed once one of Jellyfin's players, the apps' included, is handed another song or video. Passed, and in another
+    //    player than that one and the current one (which playbackManager has stopped itself), it is torn down.
+    // 3. The answer to an over load's HEAD request never comes, so its player never gets the source.
+    // 4. Nor does the answer of a passed load's play, or of an over one's whose player is no longer current (let go for the
+    //    app's player: stale-player). What it has begun to play all the same (hls.js was still on its way, say) is
+    //    silenced. An over load's else goes on to Jellyfin: that late start moves the queue's place (next-stop, "a load a
+    //    stop ended").
+    // 5. A player still current with no stream as its load is dropped is given that load's, as its late start gave it:
+    //    playbackManager can't stop a player with none for the next pick, and that pick is lost (3617).
+    // The item that reaches a player last wins, not the one picked last: nothing ties a stream to its pick. With nothing
+    // playing, a film's request can answer after the song picked over it: it takes the place of the song still loading, or
+    // plays with one that has started, as Jellyfin has it.
     // jellyfin-web's theme media passes over nothing but theme media: it isn't the user's pick. Left alone: a stream's
     // reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each start; a Live TV channel,
-    // whose stream on the server only a stop report closes (next-stop, liveStream); another plugin's player. A Stop
-    // while an item loads is next-stop's.
+    // whose stream on the server only a stop report closes (liveStream); photos and books, which play beside a song;
+    // another plugin's player. A Stop while an item loads is next-stop's.
     // Not checked after an upgrade: a load dropped here never gets to show whether Jellyfin would have dropped it.
     // Retired by a plugin release (FixedIn).
-    var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told (droppedLoad), el (its <video>)
+    var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (loadElement, as it is stopped)
     var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
-    var picks = 0, latestPick = 0; // the last number given (rule 5), and the highest to have reached a player
-
-    // The number of the pick a stream (or the app's player's options) comes from, 0 for none, its aspectRatio put back.
-    function takePick(stream) {
-        var item = stream.item || (stream.items && stream.items[stream.startIndex || 0]), number = 0;
-        [stream, item && item.playOptions].forEach(function (o) {
-            var mark = o && o.aspectRatio;
-            if (mark && mark.wcfPick) {
-                number = mark.wcfPick;
-                o.aspectRatio = mark.was;
-            }
-        });
-        return number;
-    }
 
     // A stream of jellyfin-web's theme media, as themePlay for its play.
     function themeStream(stream) {
         return stream.aspectRatio === 'cover' && stream.fullscreen === false;
     }
 
-    function droppedLoad(load) {
+    function closeLoad(load) {
+        openLoads = openLoads.filter(function (l) { return l !== load; });
+    }
+
+    function tellDropped(load) {
         if (!load.told) {
             load.told = true;
             applied('skipped-load', 'kept an item from playing: another was picked while it loaded');
         }
-    }
-
-    function closeLoad(load) {
-        openLoads = openLoads.filter(function (l) { return l !== load; });
     }
 
     // Rule 2: next, one of Jellyfin's players, is handed another item (theme: theme media).
@@ -6985,90 +6974,71 @@
                 if (player.streamInfo === load.stream) {
                     player.streamInfo = null; // as onPlaybackChanging leaves a player it stops
                 }
-                load.el = load.el || document.querySelector('.videoPlayerContainer video');
-                droppedLoad(load);
+                load.el = loadElement(player);
+                tellDropped(load);
                 attempt('a player\'s play', tearDown, [player]);
             }
         });
     }
 
-    // The play of one of Jellyfin's players (onPlay).
+    // Rules 4 and 5: a load's answer withheld.
+    function dropLoad(load) {
+        var player = load.player, el = loadElement(player);
+        closeLoad(load);
+        tellDropped(load);
+        silenceOrphan(player, load);
+        if (player.__wcfLastLoad === load && el && hasSource(el)) {
+            tearDown(player);
+        }
+        if (!player.streamInfo && player === currentPlayer(foundPm)) {
+            player.streamInfo = load.stream;
+        }
+    }
+
+    // The play of one of Jellyfin's players (onPlay): a stream, or, for the app's player, the items and the place to start.
     function skipPlay(stream, play, player) {
-        var pick = takePick(stream), theme = themeStream(stream), live = liveStream(stream), handed = player.__wcfHanded;
-        player.__wcfHanded = stream;
-        if (isReload(stream) || !foundPm || foundPm.syncPlayEnabled) {
+        var item = stream.item || (stream.items && stream.items[stream.startIndex || 0]), type = item && item.MediaType;
+        if (isReload(stream) || (type !== 'Audio' && type !== 'Video') || !foundPm || foundPm.syncPlayEnabled) {
             return play();
         }
-        if (pick && pick < latestPick && !live) { // rule 5
-            player.__wcfHanded = handed;
-            if (player.streamInfo === stream) {
-                player.streamInfo = handed || null;
-            }
-            droppedLoad({});
-            return new Promise(noop);
-        }
-        passLoads(player, theme);
-        if (!theme) {
-            latestPick = Math.max(latestPick, pick);
-        }
-        if (!webPlayer(player) || live) {
+        passLoads(player, themeStream(stream));
+        var load = player.__wcfLastLoad = { stream: stream, player: player };
+        if (!webPlayer(player) || liveStream(stream)) {
             return play();
         }
-        var load = { stream: stream, player: player };
         openLoads = openLoads.concat(load).slice(-OPEN_LOADS_AT_MOST);
         return answerUnless(play(), function () { // rule 4
-            closeLoad(load);
-            if (!(load.passed || (load.over && player !== currentPlayer(foundPm)))) {
+            if (!load.passed && !(load.over && player !== currentPlayer(foundPm))) {
+                closeLoad(load);
                 return false;
             }
-            droppedLoad(load);
-            attempt('a player\'s play', silenceOrphan, [player, load]);
+            attempt('a player\'s play', dropLoad, [load]);
             return true;
         });
     }
 
-    // Rule 3, at each fetch: the HEAD request of a load, its address the stream's (with the place to start at, #t=).
+    // Rule 3, at each fetch: the HEAD request of a load, its address the stream's (with the place to start at, #t=),
+    // which names its play session: a song loading twice has two.
     function skipHead(input, init, result) {
         if (!openLoads.length || !init || init.method !== 'HEAD') {
             return undefined;
         }
         var url = String(input).split('#')[0], load = openLoads.filter(function (l) { return l.stream.url === url; })[0];
         return load && answerUnless(result, function () {
-            if (!load.over) {
-                return false;
+            if (load.over) {
+                attempt('a player\'s play', dropLoad, [load]);
             }
-            closeLoad(load);
-            droppedLoad(load);
-            var player = load.player;
-            if (!player.streamInfo && player === currentPlayer(foundPm)) {
-                player.streamInfo = load.stream;
-            }
-            return true;
+            return load.over;
         });
     }
 
     function hookSkippedLoads(pm) {
-        chainMethod(pm, 'play', function (play) {
-            return function (options) {
-                var args = arguments;
-                if (options && typeof options === 'object' && !currentPlayer(pm)) { // rule 5
-                    args = [copyOf(options, { aspectRatio: { wcfPick: ++picks, was: options.aspectRatio } })];
-                }
-                return play.apply(this, args);
-            };
-        });
         onPlaybackEvent(pm, 'playbackstop', function (e, info) { // rule 2
-            if (info && info.nextItem) {
-                var options = info.nextItem.playOptions, mark = options && options.aspectRatio;
-                if (mark && mark.wcfPick) {
-                    latestPick = mark.wcfPick; // rule 5: the later pick is stopped for this one
+            openLoads.forEach(function (load) {
+                if (info && info.nextItem && load.player === info.player) {
+                    load.over = true;
                 }
-                openLoads.forEach(function (load) {
-                    if (load.player === info.player) {
-                        load.over = true;
-                    }
-                });
-            }
+            });
         });
         onFetchResult(skipHead);
     }
@@ -7079,6 +7049,14 @@
             if (jellyfinPlayer(player)) {
                 onPlay(player, '__wcfSkipPlay', skipPlay);
             }
+        });
+        onTrigger('stopped', function (player, args, dispatch) { // the player's destroy, after this, lets go of its element
+            openLoads.forEach(function (load) {
+                if (load.player === player) {
+                    load.el = loadElement(player);
+                }
+            });
+            return dispatch();
         });
     };
 
@@ -7673,7 +7651,7 @@
             player.__wcfLoad = null; // the next play's is another
             load.ended = true;
             load.stream = player.streamInfo; // the one this stop's report names
-            load.el = document.querySelector(player.id === 'htmlvideoplayer' ? '.videoPlayerContainer video' : '.mediaPlayerAudio');
+            load.el = loadElement(player);
         }
     }
 
