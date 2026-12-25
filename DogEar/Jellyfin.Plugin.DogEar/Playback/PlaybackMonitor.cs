@@ -299,11 +299,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         var existing = _store.Get(user.Id, itemId);
         if (jumpPending || PlaceElsewhere(book, user, itemId, pos))
         {
-            if (existing is not null || !jumpPending) // with a jump and no record, what Jellyfin had is gone, and its date of the start doesn't count (GetResume)
-            {
-                _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedByReport(e, user, pos, runtime));
-            }
-
+            PutBackPlaceElsewhere(user, e.Item, existing is not null, MarkedByReport(e, user, pos, runtime));
             return;
         }
 
@@ -350,6 +346,17 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         book ??= _books.Index.FindByAnyId(fileId);
         return book is { Files.Count: > 1 } && _books.GetResume(book, user, fileId, pos) is { IsInProgress: true } place && place.FileIndex != book.IndexOf(fileId);
+    }
+
+    // Puts Jellyfin's copy of such a file back after a report or Stop. Not that of a file with no record here that an earlier
+    // listen left played: Jellyfin moves neither its mark nor its date so near the start (SessionManager.cs v12.4 lines
+    // 852-855, 981-985), and that date tells which file was heard last. Known limit: with MinAudiobookResume set to 0 it does.
+    private void PutBackPlaceElsewhere(User user, BaseItem file, bool recorded, bool marked)
+    {
+        if (recorded || marked || !_books.PlayedInJellyfin(user, file))
+        {
+            _books.PutBackJellyfinCopy(user, file, dropMark: marked);
+        }
     }
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop

@@ -135,11 +135,7 @@ public sealed partial class PlaybackMonitor
             {
                 // As at such a report (Reported): file 1 stopped at its start while its jump is on its way or held
                 // (Jellyfin's idle Stop), or a file stopped in its first seconds with the place in another.
-                if (prior is not null || !jumpPending)
-                {
-                    _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedNow(e, user));
-                }
-
+                PutBackPlaceElsewhere(user, e.Item, prior is not null, MarkedNow(e, user));
                 continue;
             }
 
@@ -214,9 +210,11 @@ public sealed partial class PlaybackMonitor
     private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion && !MarkedBefore(e, user);
 
     // Whether Jellyfin's played mark on a file is this very report's: it marks a file played at one in its last
-    // MaxAudiobookResume minutes (UserDataManager.cs v12.4 lines 501-506; 5 unless changed in its settings).
+    // MaxAudiobookResume minutes (5 unless changed in its settings), but none in its first MinAudiobookResume (UserDataManager.cs
+    // v12.4 lines 491-507).
     private bool MarkedByReport(PlaybackProgressEventArgs e, User user, long pos, long runtime) =>
-        (pos >= runtime || TimeSpan.FromTicks(runtime - pos).TotalMinutes < _serverConfig.Configuration.MaxAudiobookResume) && !MarkedBefore(e, user);
+        TimeSpan.FromTicks(pos).TotalMinutes >= _serverConfig.Configuration.MinAudiobookResume
+        && (pos >= runtime || TimeSpan.FromTicks(runtime - pos).TotalMinutes < _serverConfig.Configuration.MaxAudiobookResume) && !MarkedBefore(e, user);
 
     // Whether the file was marked played as its play started, by an earlier listen, and hasn't been changed by hand since,
     // as every way to take the mark off is.

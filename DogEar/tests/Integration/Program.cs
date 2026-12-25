@@ -1424,6 +1424,31 @@ Raise("PlaybackProgress", Prog(ch[2], 0.05));
 rp = svc.GetResume(mist, user);
 Check("the next file after the one before ended: its first seconds are the place", rp.FileIndex == 2 && rp.PositionTicks == TimeSpan.FromSeconds(3).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
 Raise("PlaybackStopped", StopOf(ch[2], 5, ""));
+
+// Previous to a file only Jellyfin has as played: its mark and date there are its own, from an earlier listen, and stay.
+// Without the date, a place left behind in an older file would be the latest.
+store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
+InJellyfin(ch[0], new UserItemData { Key = "file1", PlayCount = 1, PlaybackPositionTicks = TimeSpan.FromMinutes(6).Ticks, LastPlayedDate = DateTime.UtcNow.AddDays(-2) });
+InJellyfin(ch[1], new UserItemData { Key = "file2", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-1) });
+InJellyfin(ch[2], new UserItemData { Key = "file3" });
+var pressedPlayed = svc.GetResume(mist, user).FileIndex;
+Raise("PlaybackStart", StartOf(ch[1]));
+Raise("PlaybackProgress", Prog(ch[1], 0.05));
+Raise("PlaybackStopped", StopOf(ch[1], 4, ""));
+rp = svc.GetResume(mist, user);
+Check("Previous to a file played in Jellyfin alone, stopped at 0:04: the place stays in file 3, not back in file 1",
+    pressedPlayed == 2 && rp.FileIndex == 2, $"{pressedPlayed} {rp.FileIndex} {rp.PositionTicks}");
+// Such a file under 5 minutes, a report handled before its start's event: Jellyfin marks none played this near the start
+// (UserDataManager.cs v12.4 lines 495-507), so the mark is an earlier listen's.
+var file2Length = ch[1].RunTimeTicks;
+ch[1].RunTimeTicks = TimeSpan.FromMinutes(4).Ticks;
+svc.SetFileProgress(mist, user, ch[2].Id, TimeSpan.FromMinutes(5).Ticks, false);
+InJellyfin(ch[1], new UserItemData { Key = "file2", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-1) });
+session.NowPlayingItem = null;
+Raise("PlaybackProgress", Prog(ch[1], 0.02));
+Check("Previous to a short file played in Jellyfin alone, its report before its start: still played there", userData[(user.Id, ch[1].Id)].Played, null);
+ch[1].RunTimeTicks = file2Length;
+Raise("PlaybackStopped", StopOf(ch[1], 2, ""));
 if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
 store.Remove(user.Id, new[] { ch[1].Id }); // written anew, last: the same place again keeps its old time
 ResetPlaces();
