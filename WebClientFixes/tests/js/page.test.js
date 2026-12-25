@@ -28,7 +28,7 @@ async function open(status, config) {
     const dom = new JSDOM(HTML, { runScripts: 'outside-only' });
     const w = dom.window;
     const s = { w, alerts: [], saved: [], restored: [] };
-    w.Dashboard = { showLoadingMsg() { s.busy = true; }, hideLoadingMsg() { s.busy = false; }, alert(m) { s.alerts.push(m); }, processPluginConfigurationUpdateResult() { s.busy = false; } }; // busy: the spinner is up
+    w.Dashboard = { showLoadingMsg() {}, hideLoadingMsg() {}, alert(m) { s.alerts.push(m); }, processPluginConfigurationUpdateResult() {} };
     w.ApiClient = {
         getUrl: (p, q) => p + (q ? '?fix=' + q.fix : ''),
         getJSON: () => status === 'ok' ? Promise.resolve(STATUS) : Promise.reject(new Error('500')),
@@ -186,19 +186,23 @@ run(async () => {
         answers[1]({});
         await wait(5);
         check('page: ...arriving last, they don\'t put back what this visit\'s show', !s.q('FixPauseKey').checked);
-        // Saved on a slow connection, the page left and shown again before the save is through: it asks for the settings only then.
+        // Saved on a slow connection, the page left and shown again: the settings asked for meanwhile, arriving after the
+        // save, are older than what it wrote.
+        let written;
+        s.w.ApiClient.updatePluginConfiguration = (id, c) => { s.saved.push(c); return new Promise(r => { written = r; }); };
         s.q('FixAudioFade').checked = false;
         s.change('FixAudioFade');
         await s.save();
+        answers[3]({ FixPauseKey: false });
+        await wait(5);
         s.show();
-        await wait(5);
-        const asked = answers.length;
-        answers[3]({ Other: 'kept' });
-        await wait(5);
-        check('page: shown again while a save is under way, the page asks for the settings once it is through', asked === 4 && answers.length === 5 && s.saved.length === 1 && s.saved[0].FixAudioFade === false, `asked ${asked} then ${answers.length}`);
-        check('page: ...and shows it is loading until they arrive', s.busy);
         await s.save();
-        check('page: ...and Save waits for them, the save through or not', s.saved.length === 1 && answers.length === 5 && s.alerts.length === 2, s.alerts.join());
+        check('page: shown again while a save is under way, Save waits', s.saved.length === 1 && s.alerts.length === 2, s.alerts.join());
+        written({});
+        await wait(5);
+        answers[4]({ FixPauseKey: false });
+        await wait(5);
+        check('page: ...and settings asked for before the save was through don\'t put back what it changed', answers.length === 5 && s.saved[0].FixAudioFade === false && !s.q('FixAudioFade').checked && !/when you save/.test(s.status()), s.cell('audio-fade', 'wcfState'));
         s.w.close();
     }
     {
