@@ -132,16 +132,12 @@ public sealed partial class PlaybackMonitor
             }
 
             var prior = _store.Get(user.Id, e.Item.Id);
-            var elsewhere = StillElsewhere(book, user, e.Item, ticks, LastPlaceOf(e, user));
-            if (!finished && (jumpPending || elsewhere))
+            var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, LastPlaceOf(e, user));
+            if (elsewhere || (!finished && jumpPending))
             {
                 // As at such a report (Reported): file 1 stopped at its start while its jump is on its way or held
                 // (Jellyfin's idle Stop), or a file stopped in its first seconds with the place in another.
-                if (elsewhere || prior is not null)
-                {
-                    _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked, keepPlayed: true);
-                }
-
+                PutBackAwayFromPlace(user, e.Item, prior is not null, elsewhere, marked);
                 continue;
             }
 

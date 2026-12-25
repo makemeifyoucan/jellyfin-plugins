@@ -302,11 +302,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         var elsewhere = StillElsewhere(book, user, e.Item, pos, last);
         if (jumpPending || elsewhere)
         {
-            if (elsewhere || existing is not null) // with no record, what Jellyfin had is gone, and its date of the start doesn't count (GetResume)
-            {
-                _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked, keepPlayed: true);
-            }
-
+            PutBackAwayFromPlace(user, e.Item, existing is not null, elsewhere, marked);
             return;
         }
 
@@ -345,7 +341,8 @@ public sealed partial class PlaybackMonitor : IHostedService
     // (dogear-bug-previous-press-takes-place). A file that follows one played to its end is the place itself
     // (ResumeCalculator). Told as it starts, while Jellyfin still has what it had: its start changes only the date of a file
     // not played (SessionManager.cs v12.4 lines 852-855), its reports the position, and the mark of a file whose length it
-    // doesn't know (UserDataManager.cs v12.4 lines 491-515).
+    // doesn't know (UserDataManager.cs v12.4 lines 491-515). So a played file's date is its earlier listen's, and counts here,
+    // unlike where auto-resume looks for the place (GetResume with a started file).
     private bool PlaceElsewhere(Book? book, User user, BaseItem file, long pos, bool played) =>
         pos < StartedAtBeginningTicks && book is { Files.Count: > 1 }
         && (played ? _books.GetResume(book, user) : _books.GetResume(book, user, file.Id, pos)) is { IsInProgress: true } place
@@ -356,6 +353,16 @@ public sealed partial class PlaybackMonitor : IHostedService
     private bool StillElsewhere(Book? book, User user, BaseItem file, long pos, LastPlace? last) =>
         pos < StartedAtBeginningTicks
         && (last?.Elsewhere ?? PlaceElsewhere(book ?? _books.Index.FindByAnyId(file.Id), user, file, pos, _books.PlayedInJellyfin(user, file)));
+
+    // Puts Jellyfin's copy back at a report or Stop with the place in another file, or with a jump on its way. In the second
+    // case only over a record: with none, what Jellyfin had is gone, and its date of the start doesn't count (GetResume).
+    private void PutBackAwayFromPlace(User user, BaseItem file, bool recorded, bool elsewhere, bool marked)
+    {
+        if (elsewhere || recorded)
+        {
+            _books.PutBackJellyfinCopy(user, file, dropMark: marked, keepPlayed: true);
+        }
+    }
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop
     // ends the session's reports.

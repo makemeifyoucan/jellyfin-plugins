@@ -1309,7 +1309,7 @@ Check("folder play from file 1 played in Jellyfin alone: its Jellyfin date doesn
 var tieData = ch.Select(f => userData.TryGetValue((user.Id, f.Id), out var d) ? d : null).ToArray();
 var tieRecords = ch.Select(f => store.Get(user.Id, f.Id)).ToArray();
 store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
-foreach (var f in ch) { Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, f.Id)); } // never recorded, rather than cleared
+foreach (var f in ch) { ForgetChange(f.Id); } // never recorded, rather than cleared
 InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) });
 InJellyfin(ch[1], new UserItemData { Key = ch[1].Id.ToString("N") }); // never heard
 InJellyfin(ch[2], new UserItemData { Key = ch[2].Id.ToString("N"), Played = true, PlayCount = 1 });
@@ -1436,9 +1436,7 @@ ResumePoint PressedBriefly(AudioBook file, Func<UserItemData>? saved = null) // 
     if (saved is not null) { InJellyfin(file, saved(), jfListener); }
     Raise("PlaybackProgress", By(jfListener, Prog(file, 0.05)));
     if (saved is not null) { InJellyfin(file, saved(), jfListener); }
-    var stop = StopOf(file, 4, "");
-    stop.PlayedToCompletion = saved?.Invoke().Played == true;
-    Raise("PlaybackStopped", By(jfListener, stop));
+    Raise("PlaybackStopped", By(jfListener, Stop(file, 4 / 60d, completed: saved?.Invoke().Played == true, playSessionId: "")));
     return svc.GetResume(mist, jfListener);
 }
 
@@ -4774,7 +4772,7 @@ Check("stopped play: a report handled at the same moment as its Stop doesn't wri
 // ---------- an app closed, or cut off, without a Stop (dogear-bug-idle-stop-dead-app-old-place, seen live 24 Dec):
 // 5-10 min later Jellyfin's idle check raises its Stop (SessionManager.cs 12.4 lines 639-662) at the last place it
 // gave. The place another device reached meanwhile stays.
-void ForgetChange(int file) => Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, againFiles[file].Id));
+void ForgetChange(Guid file) => Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, file));
 TrackedPosition? RecordOf(int file) => store.Get(user.Id, againFiles[file].Id);
 string PlaceNow() { var r = svc.GetResume(relisten, user); return !r.IsStarted ? "none" : r.IsFinished ? "finished" : $"{r.FileIndex} {TimeSpan.FromTicks(r.PositionTicks).TotalMinutes}"; }
 // This device plays to `minutes` in `file` and dies; `meanwhile`; then Jellyfin's idle Stop, which moved its own copy too.
@@ -5055,7 +5053,7 @@ foreach (var (minutes, had) in new (double?, bool)[] { (6, true), (null, false),
     Started(againFiles[1], minutes: minutes);
     await Task.Delay(100);
     OnPhone(2, 0, 9);
-    ForgetChange(1); // it was never cleared
+    ForgetChange(againFiles[1].Id); // it was never cleared
     JellyfinSaves(againFiles[1], minutes ?? 0);
     var jellyfins = userData[(user.Id, againFiles[1].Id)];
     jellyfins.Played = true;
@@ -5157,7 +5155,7 @@ Started(againFiles[0], minutes: 12, playId: "tab");
 await Task.Delay(100);
 OnPhone(1, 0, 9);
 store.MovePosition(user.Id, againFiles[1].Id, againFiles[2].Id);
-ForgetChange(1); // no file of a book has the old id
+ForgetChange(againFiles[1].Id); // no file of a book has the old id
 Raise("PlaybackStopped", Stop(againFiles[0], 12, playSessionId: "tab"));
 Check("left paused: closed after the file another device played was renamed, it doesn't take the place back", PlaceNow() == "2 9", PlaceNow());
 
