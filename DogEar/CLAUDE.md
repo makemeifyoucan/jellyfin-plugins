@@ -79,11 +79,11 @@ step with the code. The open limits are in dogear-limit-stop-while-loading and d
     the book gave way to another player's item;
   - when `audiobooks.js` takes its start as lost (`startTimedOut`, `hub.letGo`), unless a change of item is past its
     stop.
-- **Commands while the book's file is on its way** (*a pause as a file comes*, `watchSeeks`, `watchStop`) are passed on
-  naming DogEar's player:
-  - a Stop, a Pause or a Play from the moment the start asks DogEar's player for its profile until the file plays,
-    however long that takes (`filesAsked`). Before that, not reliably (dogear-limit-stop-while-loading, case 1);
-  - a skip or a seek once the file's `play()` has come. A speed isn't (a limit).
+- **Jellyfin's controls while the book's file is on its way.** These reach the book though no player, or the one left
+  behind, is current. When each starts and stops to count is in the comments named; what gets lost is in the two limits:
+  - a Pause or a Play, passed on naming DogEar's player (*a pause as a file comes*, `filesAsked`);
+  - a skip or a seek, the same way, but only once the file's `play()` has come (`watchSeeks`). A speed never is;
+  - a Stop: every file on its way is noted as stopped (`watchStop`), and it names DogEar's player once `play()` has come.
 - ***a stop between two items***: a Stop ends every file on its way (`filesAsked`), not only the latest. Its `play()`
   isn't played, and is never answered: jellyfin-web would report a start, and the stopped book would show as playing.
 - ***a start elsewhere as a file loads***: a book started with no player current gives way to an item another local
@@ -118,11 +118,11 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
   or more first asks the server whether its place moved elsewhere (another device, a change by hand), and goes there if so. One rule, `waiting()`,
   says whether a held Play still counts: add no flags beside it. The page compares no places itself: a device that
   played on with no network is ahead of the server.
-- **While a book's file is on its way**, seeks and speeds asked too early for it are let go, not kept for later: keeping
-  them, or blocking the controls, was turned down. A Stop, a Pause and a Play count, and a further Next or Previous is
-  kept (`audiobooks.js`, *a Next or Previous while the last one's file comes*).
-- **Each file on its way has its own note** (`filesAsked`), ended by its own start's end, as its comment says. Another
-  file's start doesn't end it, as nothing cancels the first: tried in review, that lost a Pause.
+- **While a book's file is on its way**, a seek or a speed from Jellyfin's controls that comes too early is let go:
+  keeping it for later, or blocking the controls, was turned down. DogEar's own seeks, skips and speeds do count then,
+  and so does a further Next or Previous (`audiobooks.js`, *a Next or Previous while the last one's file comes*).
+- **Each file on its way has its own note** (`filesAsked`, whose comment says what ends it). Another file's start doesn't
+  end it, as nothing cancels the first: tried in review, that lost a Pause.
 
 ## The budgets
 
