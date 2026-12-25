@@ -7294,7 +7294,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             const ids = query.Ids.split(','), n = requests.push(ids);
             await wait(opts.wait ? opts.wait(n) : 1);
             if (opts.fails) { throw new Error('offline'); }
-            return { Items: ids.filter(id => has.has(id)).reverse().map(Id => ({ Id: opts.dashes ? Id + '-' : Id })) };
+            return { Items: [...new Set(ids)].filter(id => has.has(id)).reverse().map(Id => ({ Id: opts.dashes ? Id + '-' : Id })) };
         };
         const pm = fakePm(Object.assign({
             async play(o) {
@@ -7364,6 +7364,14 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const edge = await listPage(['list-pick'], ids.filter(id => id !== 's300'));
         await edge.pick(ids, 299);
         check('list-pick: the 300th picked and gone, the last asked for: the one before it starts', edge.started[0] === 's299', edge.started.join());
+    });
+    test('list-pick', async check => {
+        // The same song twice in a list (a playlist another device plays here): the server answers it once.
+        const t = await listPage(['list-pick'], ['a', 'b', 'c']);
+        await t.pick(['a', 'b', 'c', 'a'], 3);
+        await t.pick(['a', 'b', 'a', 'c'], 2);
+        await t.pick(['a', 'b', 'a', 'c'], 3);
+        check('list-pick: a list with the same song twice: the picked one starts', t.started.join() === 'a,a,c', t.started.join());
     });
     test('list-pick', async check => {
         const ids = listIds(10), t = await listPage(['list-pick'], ids.slice(1)), { pm } = t;

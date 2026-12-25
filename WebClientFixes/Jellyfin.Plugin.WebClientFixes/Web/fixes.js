@@ -5464,10 +5464,12 @@
         if (places.indexOf(-1) >= 0) {
             return; // ids written another way than the server's: play leaves the items in the server's order
         }
-        var at = options.startIndex, before = places.filter(function (p) { return p < at; }).length;
-        options.startIndex = Math.max(0, Math.min(before, places.length - 1)); // itself gone, the next; none asked for after it, the last
+        var at = options.startIndex, first = options.ids.indexOf(options.ids[at]); // an item listed twice is answered once
+        var before = places.filter(function (p) { return p < first; }).length;
+        // The picked item, or, gone itself, the next; with none asked for after it, the last.
+        options.startIndex = Math.max(0, Math.min(before, places.length - 1));
         if (options.startIndex !== at) {
-            applied('list-pick', 'started the item picked in a list ' + (at - options.startIndex) + ' places before its row\'s: others are gone from the server');
+            applied('list-pick', 'started the item picked in a list ' + (at - options.startIndex) + ' places before its row\'s: the server answered fewer items');
         }
     }
 
