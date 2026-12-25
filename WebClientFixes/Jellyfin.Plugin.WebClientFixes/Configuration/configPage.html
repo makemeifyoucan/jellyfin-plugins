@@ -1224,9 +1224,11 @@
                 var visit = ++visits;
                 stored = null; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
                 renderAll();
-                Dashboard.showLoadingMsg();
                 loadStatus(); // on its own: the settings don't wait for it, or fail with it
-                saving.then(function () { return ApiClient.getPluginConfiguration(pluginId); }).then(function (c) {
+                saving.then(function () { // whose end takes the spinner down
+                    Dashboard.showLoadingMsg();
+                    return ApiClient.getPluginConfiguration(pluginId);
+                }).then(function (c) {
                     if (visit !== visits) { return; }
                     SWITCHES.forEach(function (id) { q(id).checked = on(c, id); });
                     stored = c;

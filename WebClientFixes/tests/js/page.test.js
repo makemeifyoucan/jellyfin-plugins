@@ -28,7 +28,7 @@ async function open(status, config) {
     const dom = new JSDOM(HTML, { runScripts: 'outside-only' });
     const w = dom.window;
     const s = { w, alerts: [], saved: [], restored: [] };
-    w.Dashboard = { showLoadingMsg() {}, hideLoadingMsg() {}, alert(m) { s.alerts.push(m); }, processPluginConfigurationUpdateResult() {} };
+    w.Dashboard = { showLoadingMsg() { s.busy = true; }, hideLoadingMsg() { s.busy = false; }, alert(m) { s.alerts.push(m); }, processPluginConfigurationUpdateResult() { s.busy = false; } }; // busy: the spinner is up
     w.ApiClient = {
         getUrl: (p, q) => p + (q ? '?fix=' + q.fix : ''),
         getJSON: () => status === 'ok' ? Promise.resolve(STATUS) : Promise.reject(new Error('500')),
@@ -196,6 +196,7 @@ run(async () => {
         answers[3]({ Other: 'kept' });
         await wait(5);
         check('page: shown again while a save is under way, the page asks for the settings once it is through', asked === 4 && answers.length === 5 && s.saved.length === 1 && s.saved[0].FixAudioFade === false, `asked ${asked} then ${answers.length}`);
+        check('page: ...and shows it is loading until they arrive', s.busy);
         await s.save();
         check('page: ...and Save waits for them, the save through or not', s.saved.length === 1 && answers.length === 5 && s.alerts.length === 2, s.alerts.join());
         s.w.close();
