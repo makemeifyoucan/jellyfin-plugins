@@ -47,7 +47,8 @@ async function open(status, config) {
         s.q('WebClientFixesForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
         await wait(20);
     };
-    w.document.querySelector('#WebClientFixesPage').dispatchEvent(new w.Event('pageshow'));
+    s.show = () => w.document.querySelector('#WebClientFixesPage').dispatchEvent(new w.Event('pageshow'));
+    s.show();
     await wait(20);
     return s;
 }
@@ -163,10 +164,45 @@ run(async () => {
         s.q('FixPauseKey').checked = false;
         s.change('FixPauseKey');
         s.w.ApiClient.getPluginConfiguration = () => Promise.reject(new Error('500'));
-        s.w.document.querySelector('#WebClientFixesPage').dispatchEvent(new s.w.Event('pageshow'));
+        s.show();
         await wait(20);
         await s.save();
         check('0.18 page: shown again, Save waits for this visit\'s settings, not the last one\'s', s.saved.length === 0 && s.alerts.length === 1 && !/when you save/.test(s.status()), s.alerts.join());
+        s.w.close();
+    }
+    {
+        // Shown three times, the settings answered out of order: only the last visit's fill the switches in.
+        const s = await open('ok', 'ok');
+        const answers = [], held = () => new Promise(r => answers.push(r));
+        s.w.ApiClient.getPluginConfiguration = held;
+        s.show(); s.show(); s.show();
+        await wait(5);
+        answers[0]({});
+        await wait(5);
+        await s.save();
+        check('page: an earlier visit\'s settings, arriving first, don\'t let Save write', s.saved.length === 0 && s.alerts.length === 1, s.alerts.join());
+        answers[2]({ FixPauseKey: false });
+        await wait(5);
+        answers[1]({});
+        await wait(5);
+        check('page: ...arriving last, they don\'t put back what this visit\'s show', !s.q('FixPauseKey').checked);
+        // Saved on a slow connection, the page left and shown again: the settings asked for meanwhile, arriving after the
+        // save, are older than what it wrote.
+        let written;
+        s.w.ApiClient.updatePluginConfiguration = (id, c) => { s.saved.push(c); return new Promise(r => { written = r; }); };
+        s.q('FixAudioFade').checked = false;
+        s.change('FixAudioFade');
+        await s.save();
+        answers[3]({ FixPauseKey: false });
+        await wait(5);
+        s.show();
+        await s.save();
+        check('page: shown again while a save is under way, Save waits', s.saved.length === 1 && s.alerts.length === 2, s.alerts.join());
+        written({});
+        await wait(5);
+        answers[4]({ FixPauseKey: false });
+        await wait(5);
+        check('page: ...and settings asked for before the save was through don\'t put back what it changed', answers.length === 5 && s.saved[0].FixAudioFade === false && !s.q('FixAudioFade').checked && !/when you save/.test(s.status()), s.cell('audio-fade', 'wcfState'));
         s.w.close();
     }
     {
