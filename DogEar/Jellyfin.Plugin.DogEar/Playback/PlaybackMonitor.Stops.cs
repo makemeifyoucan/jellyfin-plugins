@@ -132,7 +132,7 @@ public sealed partial class PlaybackMonitor
             }
 
             var prior = _store.Get(user.Id, e.Item.Id);
-            var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, LastPlaceOf(e, user));
+            var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, prior is not null, LastPlaceOf(e, user));
             if (elsewhere || (!finished && jumpPending))
             {
                 // As at such a report (Reported): file 1 stopped at its start while its jump is on its way or held
@@ -221,7 +221,7 @@ public sealed partial class PlaybackMonitor
 
     // Whether the file was marked played as its play started, by an earlier listen, and hasn't been changed by hand since,
     // as every way to take the mark off is. Not one whose length Jellyfin doesn't know, which it marks and dates anew at
-    // every report: that earlier listen's mark is lost (a limit), or the book's place would move there.
+    // every report: that earlier listen's mark and date are lost (a limit), or the book's place would move there.
     private bool MarkedBefore(PlaybackProgressEventArgs e, User user) =>
         e.Item.RunTimeTicks > 0 && LastPlaceOf(e, user)?.MarkedAtStart is { } start && !_store.ChangedByHandSince(user.Id, e.Item.Id, start);
 
@@ -332,8 +332,8 @@ public sealed partial class PlaybackMonitor
     private readonly record struct Stop(long Ticks, DateTime At, string PlayId);
 
     // MarkedAtStart: when this play started, if Jellyfin had the file marked played then (its start keeps the mark:
-    // SessionManager.cs v12.4 lines 844-863). Elsewhere: whether the book's place was in another file then, until this play
-    // records one (PlaceElsewhere).
+    // SessionManager.cs v12.4 lines 844-863). Elsewhere: whether the book's place was in another file then (PlaceElsewhere),
+    // asked only while the file has no record.
     private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool Elsewhere);
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
