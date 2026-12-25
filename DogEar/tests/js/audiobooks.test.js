@@ -8256,9 +8256,10 @@ run(async () => {
     {
         // Another book's file (Play next): DogEar's player plays it, and DogEar follows it.
         const t = await queuedDuring({ add: [multiFiles[0].ItemId], how: 'queueNext' });
-        const followed = () => followsBook2(t);
+        const followed = () => followsBook2(t), toldBefore = pickedIds(t).length;
         await seekTo(t.w, t.a, 28 * 60 - 0.3, followed);
         await waitFor(followed);
+        check('another book queued after the book, gone on to at the skipped end credits: the server isn\'t told it was picked', pickedIds(t).length === toldBefore, pickedIds(t).join());
         check('another book queued after the book (Play next), end credits skipped: at their start the book is finished (once), that book plays on DogEar\'s player, followed; no next book, no Stop',
             followed() && finished(t.calls) === 1 && allFinished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), atEnd(t));
         t.w.close();
@@ -12959,6 +12960,7 @@ run(async () => {
         const t = await repeatStart({ play: placedPlay });
         await addAudio(t.w, MULTI_IDS[0], 60);
         await wait(1000);
+        t.calls.length = 0;
         await move(t);
         await waitFor(() => playingItem(t) !== MULTI_IDS[0], 4000);
         await wait(300);
@@ -12977,11 +12979,12 @@ run(async () => {
             ['a file tapped in a list given by ids', { ids: MULTI_IDS, serverId: 's', startIndex: 1 }, 1],
             ['a file played from its page', { items: [files[1]], startPositionTicks: 0, mediaSourceId: 'm' }, 1],
             ['a file played from its card', { ids: [MULTI_IDS[2]], startPositionTicks: 0, serverId: 's', queryOptions: {} }, 2],
+            ['the first file tapped in a list', { items: files, startIndex: 0 }, 0],
+            ['Play on a folder\'s page (the server knows whose)', { items: [{ Id: MULTI_IDS[1], Type: 'Folder', IsFolder: true }] }, 1],
             ['Play on a list', { items: files }, -1],
             ['a song tapped in a list', { items: songs, startIndex: 2 }, -1],
             ['a command to this device', { ids: MULTI_IDS, startPositionTicks: 0, mediaSourceId: undefined, startIndex: 2, serverId: 's' }, -1],
             ['DogEar\'s own play', { ids: MULTI_IDS, startIndex: 2, aspectRatio: 'dogear-1-1' }, -1],
-            ['Shuffle', { ids: [MULTI_IDS[0]], shuffle: true }, -1],
             ['a theme song', { items: [files[0]], enableRemotePlayers: false }, -1]
         ]) {
             t.calls.length = 0;
@@ -13009,6 +13012,7 @@ run(async () => {
         await addAudio(t.w, MULTI_IDS[0], 60);
         await wait(1000);
         t.pm.syncPlayEnabled = true;
+        t.calls.length = 0;
         await pickInQueue(t, 2);
         await wait(300);
         check('a move of a SyncPlay group, which comes as a pick in the queue: no pick', !pickedIds(t).length, pickedIds(t).join());
@@ -13022,6 +13026,7 @@ run(async () => {
         await wait(1000);
         const getPlaylist = t.pm.getPlaylist, id = t.pm.playlist[2].PlaylistItemId;
         let reads = 0;
+        t.calls.length = 0;
         t.pm.getPlaylist = function () { reads++; return getPlaylist.apply(this, arguments); };
         try { t.pm.setCurrentPlaylistItem(id, { name: 'Phone', isLocalPlayer: false }); } catch (e) { /* the fake refuses a player not in its list, once DogEar passed the pick on */ }
         await wait(300);

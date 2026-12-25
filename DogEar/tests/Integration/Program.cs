@@ -1543,12 +1543,12 @@ ResetLateStop();
 
 // Picked on purpose, the file is the place from its first seconds (dogear-limit-press-keeps-place, limit 1): the listener's
 // place is in file 2, file 3 plays from 0:00 and is stopped at `seconds`. picked: where a page said file 3 was picked, on
-// `device`. then: what happens before the Stop.
-string Picked(long? picked = null, double? before = null, double seconds = 4, string? device = null, Action? then = null)
+// `device`; from: where Jellyfin plays it from, with only the file picked. then: what happens before the Stop.
+string Picked(long? picked = null, double? from = null, double? before = null, double seconds = 4, string? device = null, Action? then = null)
 {
     _ = PressedNext(before);
-    if (picked is { } at) { svc.NotePick(user.Id, mist, 2, at, device ?? session.DeviceId); }
-    Raise("PlaybackStart", StartOf(ch[2]));
+    if (picked is not null || from is not null) { svc.NotePick(user.Id, mist, 2, picked, device ?? session.DeviceId); }
+    Raise("PlaybackStart", StartOf(ch[2], from ?? 0));
     then?.Invoke();
     Raise("PlaybackStopped", StopOf(ch[2], seconds, ""));
     return FilePlace();
@@ -1556,8 +1556,10 @@ string Picked(long? picked = null, double? before = null, double seconds = 4, st
 
 foreach (var (what, got, want) in new[]
 {
-    ("a file never played, picked", Picked(picked: 0), "3@4"),
-    ("a file left at 20:00, picked: that place isn't lost", Picked(picked: 0, before: 20), "3@1200"),
+    ("a file never played, picked", Picked(from: 0), "3@4"),
+    ("a file left at 20:00, picked: that place isn't lost", Picked(from: 0, before: 20), "3@1200"),
+    ("a file resumed at 20:00, a place Jellyfin alone has, its first report at 0:00", Picked(from: 20, seconds: 0, then: () => Raise("PlaybackProgress", Prog(ch[2], 0))), "3@1200"),
+    ("its first chapter picked", Picked(picked: 0), "3@4"),
     ("a chapter at 5:00 in it picked, stopped before its player got there", Picked(picked: TimeSpan.FromMinutes(5).Ticks, before: 20), "3@300"),
     ("a file whose start was the place before, picked again and stopped there after a report", Picked(picked: 0, before: 0, seconds: 0, then: () => Raise("PlaybackProgress", Prog(ch[2], 0))), "3@0"),
     ("a file picked that didn't play (stopped where it started)", Picked(picked: 0, seconds: 0), "2@720"),
@@ -1573,6 +1575,22 @@ foreach (var (what, got, want) in new[]
 _ = Picked(picked: 0, then: () => { svc.MarkFinished(mist, user); Raise("PlaybackProgress", Prog(ch[2], 0.05)); });
 Check("a file picked, then the book marked played before its first report: it stays finished", svc.GetResume(mist, user).IsFinished, FilePlace());
 store.Remove(user.Id, ch.Select(c => c.Id));
+// A chapter picked at the start of the file with the place, which takes over 30 s to load (the plan's own mark is gone by
+// then): it plays from there, no resume to the old place. The file alone picked is resumed, as Jellyfin's Play of it is.
+var soughtAfterPick = new List<int>();
+foreach (long? at in new long?[] { 0, null })
+{
+    _ = PressedNext(null);
+    sentState.Clear();
+    svc.ConsumeIntent(user.Id, ch[1].Id);
+    svc.NotePick(user.Id, mist, 1, at, session.DeviceId);
+    Raise("PlaybackStart", StartOf(ch[1]));
+    await Task.Delay(400);
+    soughtAfterPick.Add(sentState.Count);
+    Raise("PlaybackStopped", StopOf(ch[1], 0, ""));
+}
+
+Check("a chapter picked at its file's start, loaded after its plan's mark is gone: not taken back to the old place; the file alone picked is resumed", soughtAfterPick is [0, 1], string.Join(",", soughtAfterPick));
 // A pick is one start's: Next to the same file later isn't one.
 svc.NotePick(user.Id, mist, 2, 0, session.DeviceId);
 Raise("PlaybackStart", StartOf(ch[1]));
@@ -4368,17 +4386,26 @@ svc.AwaitStartOver(relisten, user, "dev1");
 var chapterCount = svc.GetChapters(relisten, out _).Count;
 var goneChapter = PlanOf(await playback.PlayAsync(relisten.Id, chapterCount, null, deliver: false));
 var goneBefore = PlanOf(await playback.PlayAsync(relisten.Id, -1, null, deliver: false));
-long? PickAfter(Microsoft.AspNetCore.Mvc.ActionResult? answer, int file, string? device = null) => answer is null ? null : svc.TakePick(user.Id, relisten, againFiles[file].Id, device);
+BookService.Pick? PickAfter(Microsoft.AspNetCore.Mvc.ActionResult? answer, int file, string? device = null) => answer is null ? null : svc.TakePick(user.Id, relisten, againFiles[file].Id, device);
 var lastPart = svc.GetChapters(relisten, out _).Count(c => c.FileIndex < againFiles.Count - 1); // the last file's first chapter
 Check("play: a chapter picked on the page is noted as picked, where it starts; one Next or Previous came to isn't, nor a plain Play",
-    PickAfter((await playback.PlayAsync(relisten.Id, lastPart, null, deliver: false)).Result, againFiles.Count - 1) == 0
-    && PickAfter((await playback.PlayAsync(relisten.Id, null, TimeSpan.FromMinutes(3).Ticks, deliver: false)).Result, 0) == TimeSpan.FromMinutes(3).Ticks
+    PickAfter((await playback.PlayAsync(relisten.Id, lastPart, null, deliver: false)).Result, againFiles.Count - 1) is { Ticks: 0 }
+    && PickAfter((await playback.PlayAsync(relisten.Id, null, TimeSpan.FromMinutes(3).Ticks, deliver: false)).Result, 0) is { Ticks: 3 * TimeSpan.TicksPerMinute }
     && PickAfter((await playback.PlayAsync(relisten.Id, lastPart, null, deliver: false, pressed: true)).Result, againFiles.Count - 1) is null
     && PickAfter((await playback.PlayAsync(relisten.Id, null, null, deliver: false)).Result, 0) is null);
-Check("a file picked in Jellyfin's own lists or queue is noted as picked, at its start; the book's folder drops that, and what is no book is passed over",
-    PickAfter(playback.Picked(againFiles[1].Id), 1) == 0
+Check("a file picked in Jellyfin's own lists or queue is noted as picked, its place not told; the book's folder drops that, and what is no book is passed over",
+    PickAfter(playback.Picked(againFiles[1].Id), 1) is { Ticks: null }
     && playback.Picked(againFiles[1].Id) is Microsoft.AspNetCore.Mvc.NoContentResult && PickAfter(playback.Picked(relisten.Id), 1) is null
     && playback.Picked(Guid.NewGuid()) is Microsoft.AspNetCore.Mvc.NoContentResult);
+// A disc's folder plays from its first file, which so is picked; the book's own folder, or its first disc's, is a plain Play.
+var disc2 = new Folder { Id = Guid.NewGuid(), Path = Path.GetDirectoryName(ch[2].Path)!, Name = "Disc 2" };
+folders.Add(disc2);
+var discBook = index.FindByAnyId(ch[2].Id)!;
+discBook.Files[2].ParentId = disc2.Id;
+Check("a disc's folder played in Jellyfin: its first file is noted as picked, unless it is the book's first",
+    playback.Picked(disc2.Id) is Microsoft.AspNetCore.Mvc.NoContentResult && svc.TakePick(user.Id, discBook, ch[2].Id, null) is { Ticks: null }
+    && playback.Picked(discBook.Id) is Microsoft.AspNetCore.Mvc.NoContentResult && svc.TakePick(user.Id, discBook, ch[0].Id, null) is null);
+folders.Remove(disc2);
 foreach (var reached in new[] { true, false })
 {
     connected = reached;

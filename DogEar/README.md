@@ -286,7 +286,7 @@ Books and progress:
 
 Playback:
 - `POST Books/{id}/Play?chapterIndex|bookPositionTicks|fromStart&sessionId&deliver&pressed`: starts the book on the calling device, or on another of your sessions, and returns the play plan. With `deliver=false` it returns only the plan, for a page that starts DogEar's player itself. `pressed=true` says that Next or Previous came to that chapter: in another file than the book's place, it becomes the place only after 10 seconds.
-- `POST Picked/{itemId}`: the listener picked this item in Jellyfin's own lists or queue, to play on this device: a file of a book is the book's place as it starts. Nothing for any other item.
+- `POST Picked/{itemId}`: the listener picked this item in Jellyfin's own lists or queue, to play on this device: a file of a book, or a disc's folder in it, is the book's place as it starts. Nothing for an item of no book.
 - `GET Books/{id}/Elsewhere?pausedMs`: whether another device's play, or a change by hand, moved the book's place while the calling device's player sat paused for that long (`Moved`), and left a place to go on from.
 - `POST Control {Command, PositionTicks}`: any of Jellyfin's `PlaystateCommand` values (Seek, Stop, Pause, Unpause, PlayPause, NextTrack, PreviousTrack, Rewind, FastForward), sent to the calling device's session.
 - `POST Diagnostics {Reason, UserAgent, Events}`: a device's playback report for the server log, at most one a minute per device (429).

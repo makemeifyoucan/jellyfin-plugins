@@ -1889,6 +1889,7 @@
     // way (after its interceptors and bitrate check: onPlaybackChanging, `playbackmanager.js:2646` at 12.4), and cancels
     // playback should that start fail (onPlaybackRejection, cancelPlayback 2419-2427). The book's files still to come
     // leave the queue: Play next puts the item ahead of them, and the credits' own file would play after it.
+    var handingOver = false;
     function handOver(pm, entry) {
         if (hub.player && !hub.player.paused()) {
             hub.player.pause();
@@ -1903,7 +1904,12 @@
                 }));
             }
         }).then(null, function () { /* the queue as it is */ }).then(function () {
-            pm.setCurrentPlaylistItem(entry.PlaylistItemId);
+            handingOver = true; // not the listener's pick (hookQueuePick)
+            try {
+                pm.setCurrentPlaylistItem(entry.PlaylistItemId);
+            } finally {
+                handingOver = false;
+            }
         });
     }
 
@@ -3666,15 +3672,16 @@
     // The listener picked this item in Jellyfin's lists or queue, to play here: a file of a book so picked is the book's
     // place from its first seconds, which one Next or Previous comes to isn't (as a chapter picked: goChapter). Not in a
     // SyncPlay group, whose moves come as picks on every device (`syncPlay/core/QueueCore.js` 12.4 lines 70-91, 249-258).
-    // Untold, the file is the place 10 s on. item: an id alone when a play by ids doesn't tell its type; the server knows.
+    // Untold, the file is the place 10 s on. item: an id alone when a play by ids doesn't tell its type.
     function tellPicked(pm, item) {
-        if (item && (!item.Id || item.Type === 'AudioBook') && !pm.syncPlayEnabled) {
+        if (item && (!item.Id || item.Type === 'AudioBook' || item.IsFolder) && !pm.syncPlayEnabled) {
             api.post('Picked/' + (item.Id || item)).then(null, function () { /* untold, then */ });
         }
     }
 
     // A file picked in one of Jellyfin's lists, or played by itself from its page or card: a play of one item, or of a
-    // list from the item picked (`shortcuts.js` 12.4 lines 20-72). Not a play that names more than that: a command to
+    // list from the item picked, which alone names a startIndex (`shortcuts.js` 12.4 lines 20-72). A folder's play is told
+    // too: the server knows a disc's from the book's, whose Play ends a pick that never started. Not a play that names more than that: a command to
     // this device (`serverNotifications.js` 152-160), DogEar's own (its aspectRatio), a theme song (`themeMediaPlayer.js`
     // 41-46).
     function hookListPick(pm) {
@@ -3684,7 +3691,7 @@
         }
         pm.play = function (o) {
             var list = o && (o.items || o.ids), at = o && o.startIndex || 0;
-            if (list && (at > 0 || list.length === 1) && !o.shuffle && !o.aspectRatio && o.enableRemotePlayers !== false
+            if (list && (o.startIndex != null || list.length === 1) && !o.aspectRatio && o.enableRemotePlayers !== false
                 && !(o.ids && 'mediaSourceId' in o) && playingHere()) {
                 tellPicked(pm, list[at]);
             }
@@ -3745,7 +3752,7 @@
                 tellMove(pm, player, picked);
                 // Not for a device controlled from here, whose player hands its queue over once for each item, for Now
                 // Playing (`sessionPlayer/plugin.js` 12.4 lines 586-599), nor with the entry playing gone (above).
-                if (isHere(player || currentPlayer(pm))) {
+                if (!handingOver && isHere(player || currentPlayer(pm))) {
                     queueOf(pm).then(function (q) {
                         tellPicked(pm, q && q.at >= 0 && picked(q));
                     });

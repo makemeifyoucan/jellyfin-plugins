@@ -188,7 +188,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var startedAt = e.PlaybackPositionTicks ?? 0;
-        var picked = false; // the listener picked this very file
+        BookService.Pick? pick = null; // the listener picked this very file
 
         // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
         foreach (var u in e.Users)
@@ -214,9 +214,9 @@ public sealed partial class PlaybackMonitor : IHostedService
                     _books.PutBackJellyfinCopy(u, item);
                 }
 
-                var pickedAt = _books.TakePick(u.Id, book, item.Id, e.Session.DeviceId);
-                picked |= pickedAt is not null;
-                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, pickedAt);
+                var picked = _books.TakePick(u.Id, book, item.Id, e.Session.DeviceId);
+                pick ??= picked;
+                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null);
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), startedAt, false));
@@ -229,7 +229,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             return;
         }
 
-        if (_books.ConsumeIntent(user.Id, item.Id))
+        if (_books.ConsumeIntent(user.Id, item.Id) || pick?.Ticks is not null)
         {
             return; // started by our own player at an exact point
         }
@@ -239,7 +239,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             return; // the client already resumed (e.g. native Resume button)
         }
 
-        Resume(e.Session, book, user, item, turn, false, startedAt, picked);
+        Resume(e.Session, book, user, item, turn, false, startedAt, pick is not null);
     }
 
     private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)

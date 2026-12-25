@@ -44,8 +44,9 @@ public sealed class PlaybackController : DogEarControllerBase
     }
 
     /// <summary>
-    /// The listener picked this item in Jellyfin's own lists or queue, and this device is about to play it. Nothing for one
-    /// that isn't a book's file: a page can't always tell.
+    /// The listener picked this item in Jellyfin's own lists or queue, and this device is about to play it: a book's file, or
+    /// a disc's folder in it, which plays from its first file. The book's own folder is a plain Play. Nothing for an item of
+    /// no book: a page can't always tell.
     /// </summary>
     [HttpPost("Picked/{itemId}")]
     public ActionResult Picked([FromRoute] Guid itemId)
@@ -55,13 +56,19 @@ public sealed class PlaybackController : DogEarControllerBase
             return error is NotFoundResult ? NoContent() : error;
         }
 
-        if (book.IndexOf(itemId) is var file && file >= 0)
+        var file = book.IndexOf(itemId);
+        if (file < 0 && book.Files.FirstOrDefault(f => f.ParentId == itemId) is { } first)
         {
-            Books.NotePick(user.Id, book, file, 0, DeviceId);
+            file = book.IndexOf(first.Id) is > 0 and var disc ? disc : -1;
+        }
+
+        if (file >= 0)
+        {
+            Books.NotePick(user.Id, book, file, null, DeviceId);
         }
         else
         {
-            Books.DropPick(user.Id, book, DeviceId); // the book's folder: a plain Play
+            Books.DropPick(user.Id, book, DeviceId);
         }
 
         return NoContent();
