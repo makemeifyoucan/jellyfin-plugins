@@ -137,7 +137,7 @@ public sealed partial class PlaybackMonitor
             // Previous, or file 1 picked in Jellyfin's queue, from a later file of the book: file 1 is what the listener
             // asked for (dogear-bug-native-app-previous-jumps-back). The jump stays, unsent, until the next start: file 1's
             // first 10 s aren't the place yet (Covers), so a mistaken press loses nothing.
-            if (_turns.MovedFrom(turn) is { } from && book.IndexOf(from) > 0)
+            if (_turns.Moved(turn, id => book.IndexOf(id) > 0))
             {
                 jump.Unsent = true;
                 return;

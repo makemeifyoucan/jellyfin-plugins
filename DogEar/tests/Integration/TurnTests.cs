@@ -217,7 +217,7 @@ static class TurnTests
         // whole after. `book` and `song`: the numbers the book's and the song's entries are named by.
         string StartBody(Guid item, int entry, int book, int song) =>
             $"{{\"PositionTicks\":0,\"PlaylistItemId\":\"p{entry}\",\"itemId\":\"{item:N}\",\"NowPlayingQueue\":[{{\"Id\":\"{Book:N}\",\"PlaylistItemId\":\"p{book}\"}},{{\"Id\":\"{Song:N}\",\"PlaylistItemId\":\"p{song}\"}}]}}";
-        async Task<Guid?> Moved(string second, string client = Client, string? openedBefore = null, string? openedAfter = null, TimeSpan? limit = null, string? stop = null)
+        async Task<bool?> Moved(string second, string client = Client, string? openedBefore = null, string? openedAfter = null, TimeSpan? limit = null, string? stop = null)
         {
             var played = new DeviceTurns();
             played.MoveLimit = limit ?? played.MoveLimit;
@@ -234,9 +234,9 @@ static class TurnTests
             }
 
             answer = _ => Task.FromResult(Signed(client: client));
-            var from = TurnIn(await moving.Send("POST", "/Sessions/Playing", second)) is { } numbered ? played.MovedFrom(numbered) : null;
+            var numbered = TurnIn(await moving.Send("POST", "/Sessions/Playing", second));
             answer = _ => Task.FromResult(Signed());
-            return moving.Bodies[^1] == second ? from : throw new InvalidOperationException("the body wasn't read whole");
+            return moving.Bodies[^1] != second || numbered is null ? null : played.Moved(numbered, id => id == Song);
         }
 
         var back = StartBody(Book, 0, 0, 1);
@@ -260,13 +260,14 @@ static class TurnTests
             await Moved(string.Empty),
         };
         check("turns: a start whose queue holds the entry its device stopped just before is a move from that item; not in a new queue, from another app, once its app was opened again, long after the stop, or with a body that doesn't say or can't be read",
-            moved.All(m => m == Song) && notMoved.All(m => m is null), string.Join(" | ", moved) + " / " + string.Join(" | ", notMoved));
+            moved.All(m => m == true) && notMoved.All(m => m == false), string.Join(" | ", moved) + " / " + string.Join(" | ", notMoved));
         turns = new DeviceTurns();
         var (songStops, bookStarts) = (Arrivals.InQueue(Song, 0, Book, Song), Arrivals.InQueue(Book, 0, Book, Song));
+        turns.RecordStop(Key, 3, Book, bookStarts.Entry);
         turns.RecordStop(Key, 2, Song, songStops.Entry);
-        turns.RecordStop(Key, 1, Book, bookStarts.Entry);
-        check("turns: moved from the latest stop, by arrival, whatever order the bodies are read in; within a minute",
-            turns.MovedFrom(new Turn(Key, 3, bookStarts)) == Song && turns.MoveLimit == TimeSpan.FromMinutes(1), null);
+        check("turns: by arrival, whatever order the stops are read in: moved from an item stopped before the start (not only the last one), not from one stopped after it; within a minute",
+            turns.Moved(new Turn(Key, 4, bookStarts), id => id == Song) && !turns.Moved(new Turn(Key, 1, bookStarts), id => id == Song)
+            && !turns.Moved(new Turn(Key, 4, bookStarts), id => id == Guid.Empty) && turns.MoveLimit == TimeSpan.FromMinutes(1), null);
 
         // A stop's item, from each route's path and from the body, which the last step still reads whole.
         var stopBody = $"{{\"itemId\":\"{Book:N}\",\"PositionTicks\":10000000}}";

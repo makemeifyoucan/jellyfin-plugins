@@ -17,7 +17,7 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// item, which a late report sets again (SessionManager.cs 12.4 line 430) and a transcoded play's Stop clears only once
 /// its transcode has ended (PlaystateController.cs 12.4 lines 251-258, TranscodingJob.cs line 315, TranscodeManager.cs
 /// lines 240-275: 1.5 s or more after it came). It also tells whether a start is a move within the queue its device was
-/// playing from (MovedFrom).
+/// playing from (Moved).
 /// </summary>
 /// <remarks>
 /// A device is Jellyfin's session key: client, device id and user (SessionManager.cs 12.4 GetSessionKey, lines 478-482),
@@ -36,14 +36,17 @@ public sealed class DeviceTurns
     // Each device's latest stop of an item, by "key|item".
     private readonly ExpiringCache<string, long> _stops = new(TimeSpan.FromHours(12), 1000, StringComparer.OrdinalIgnoreCase);
 
-    // The queue's entry each device's latest stop ended, for the next start's MovedFrom; none when its app was opened since.
-    // Kept as long as that start can still be a move within the queue: jellyfin-web sends the stop as it moves, then the
-    // start once the new item plays (playbackmanager.js v12.4 lines 3617-3652, 2681-2768), on a slow connection much later.
-    // The entry's name alone doesn't tell a move from a new play: a row of a Jellyfin playlist has the same one at each
-    // play (PlaylistsController.cs v12.4 line 559), and each page of a browser names its entries from the same first number
-    // (playqueuemanager.js v12.4 line 3). So a playlist's row played again within that time counts as a move, and a move
-    // that takes longer doesn't (limits).
-    private readonly ExpiringCache<string, (long Number, QueueItem? Entry)> _ended = new(TimeSpan.FromMinutes(1), 1000, StringComparer.OrdinalIgnoreCase);
+    // The queue's entries each device's stops ended, by "key|item|name", for Moved. Kept as long as the next start can still
+    // be a move within the queue: jellyfin-web sends the stop as it moves, then the start once the new item plays
+    // (playbackmanager.js v12.4 lines 3617-3652, 2681-2768), on a slow connection much later. The names alone don't tell a
+    // move from a new play: a row of a Jellyfin playlist has the same one at each play (PlaylistsController.cs v12.4 line
+    // 559), and each page of a browser names its entries from the same first number (playqueuemanager.js v12.4 line 3).
+    // Limits: such a row, or the same queue in another tab, played within that time counts as a move, and a move that takes
+    // longer doesn't.
+    private readonly ExpiringCache<string, long> _ended = new(TimeSpan.FromMinutes(1), 1000, StringComparer.OrdinalIgnoreCase);
+
+    // When each device's app was last opened: no start after that moves on from a play stopped before it.
+    private readonly ExpiringCache<string, long> _opened = new(TimeSpan.FromHours(12), 1000, StringComparer.OrdinalIgnoreCase);
 
     // The numbers whose lookup hasn't ended, and the sender of those whose sender is known (a stop whose body is read).
     private readonly SortedSet<long> _unknown = new();
@@ -103,25 +106,26 @@ public sealed class DeviceTurns
     }
 
     /// <summary>
-    /// The item a start moved from: the one its device stopped last, when that play's entry is in the start's queue. Null
-    /// for any other start, and for a client that doesn't tell its queue. Asked a moment after the start, as the stop can be
-    /// slower to come or to be read.
+    /// Whether that start is a move within its queue from one of those items: one its device stopped just before, whose own
+    /// entry is in the start's queue. False for a client that doesn't tell its queue. Asked a moment after the start, as an
+    /// earlier stop can be read later.
     /// </summary>
-    public Guid? MovedFrom(Turn turn)
+    public bool Moved(Turn turn, Func<Guid, bool> from)
     {
         lock (_lock)
         {
-            return _ended.TryGet(turn.Key, out var ended) && ended.Entry is { } entry
-                && turn.Play?.NowPlayingQueue?.Contains(entry) == true ? entry.Id : null;
+            var opened = _opened.TryGet(turn.Key, out var at) ? at : 0;
+            return turn.Play?.NowPlayingQueue?.Any(entry => entry is not null && from(entry.Id)
+                && _ended.TryGet(EntryKey(turn.Key, entry), out var ended) && ended > opened && ended < turn.Number) == true;
         }
     }
 
-    /// <summary>The app on that device was opened (its page loaded): no start after it moves on from a play stopped before it.</summary>
+    /// <summary>The app on that device was opened (its page loaded).</summary>
     public void Opened(string key)
     {
         lock (_lock)
         {
-            _ended.Set(key, (++_sequence, null));
+            _opened.Set(key, ++_sequence);
         }
     }
 
@@ -133,9 +137,9 @@ public sealed class DeviceTurns
             if (item is { } stopped)
             {
                 KeepLarger(_stops, StopKey(key, stopped), number);
-                if (!_ended.TryGet(key, out var had) || had.Number < number)
+                if (entry is not null)
                 {
-                    _ended.Set(key, (number, entry));
+                    KeepLarger(_ended, EntryKey(key, entry), number);
                 }
             }
             else
@@ -257,6 +261,8 @@ public sealed class DeviceTurns
     }
 
     private static string StopKey(string key, Guid item) => key + "|" + item.ToString("N", CultureInfo.InvariantCulture);
+
+    private static string EntryKey(string key, QueueItem entry) => StopKey(key, entry.Id) + "|" + entry.PlaylistItemId;
 
     private static void KeepLarger(ExpiringCache<string, long> numbers, string key, long number)
     {

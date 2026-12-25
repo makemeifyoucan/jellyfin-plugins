@@ -31,10 +31,6 @@ static class Arrivals
     public static void ArriveInQueue(SessionInfo session, User user, PlaybackStartEventArgs start, IEnumerable<BaseItem> queue, int first = 0) =>
         Arrive(session, user, start, InQueue(start.Item!.Id, first, queue.Select(i => i.Id).ToArray()));
 
-    /// <summary>The stop request of that item, playing in such a queue: as jellyfin-web moves on, or as the listener stops.</summary>
-    public static void ArriveStopInQueue(SessionInfo session, User user, Guid item, IEnumerable<BaseItem> queue) =>
-        Begin(session, user).End(item, InQueue(item, 0, queue.Select(i => i.Id).ToArray()).Entry);
-
     /// <summary>What a start or a stop of that item says of such a queue.</summary>
     public static QueuedPlay InQueue(Guid item, int first, params Guid[] queue)
     {
