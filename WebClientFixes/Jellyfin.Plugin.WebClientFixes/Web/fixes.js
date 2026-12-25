@@ -7569,15 +7569,20 @@
     // be the browser's doing, as today. Watching, the place is only told as lost, and kept from then on.
     var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
 
+    // The opening stream plays for (above): its item's playOptions, kept on it from its first 'playing' on, as the item can
+    // be picked again, with new ones, while it plays.
+    function openingOf(stream) {
+        return stream.__wcfOpened || (stream.item && stream.item.playOptions);
+    }
+
     // The saved place of the item player loads, to keep (above); else 0.
     function unplayedPlace(player) {
-        var stream = player && LOADING_PLAYERS.indexOf(player.id) >= 0 && player.streamInfo, item = stream && stream.item;
-        var opened = item && item.playOptions;
+        var stream = player && LOADING_PLAYERS.indexOf(player.id) >= 0 && player.streamInfo, opened = stream && openingOf(stream);
         if (!opened || opened.__wcfPlayed || !opened.startPositionTicks || stream.transcodingOffsetTicks ||
             (stream.mediaSource && stream.mediaSource.hasAlternateVersions)) {
             return 0;
         }
-        return (item.UserData && item.UserData.PlaybackPositionTicks) || 0;
+        return (stream.item.UserData && stream.item.UserData.PlaybackPositionTicks) || 0;
     }
 
     function loadingState(state, player) {
@@ -7624,11 +7629,10 @@
     FIXES['loading-place'] = function () {
         withPlaybackManager(hookLoadingPlace);
         onTrigger('playing', function (player, args, dispatch) {
-            var stream = player && player.streamInfo, opened = stream && stream.item && stream.item.playOptions;
+            var stream = player && player.streamInfo, opened = stream && openingOf(stream);
             if (opened) {
-                // The opening is the stream's first: one going on after a stall may have its item picked again meanwhile.
-                stream.__wcfOpened = stream.__wcfOpened || opened;
-                stream.__wcfOpened.__wcfPlayed = true;
+                stream.__wcfOpened = opened;
+                opened.__wcfPlayed = true;
             }
             return dispatch();
         });
