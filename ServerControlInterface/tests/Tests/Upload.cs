@@ -82,6 +82,8 @@ static class Upload
         Is("a file that isn't in the list", "damaged config/x.xml", z => z.Extra.Add(("config/x.xml", "<A/>"u8.ToArray())));
         Is("a folder of its own", "damaged config/", z => z.Extra.Add(("config/", [])));
         Is("a file that isn't whole XML, as listed", "damaged " + General, z => z.Put(General, "<A><B>"));
+        var deep = string.Concat(Enumerable.Repeat("<A>", 102)) + string.Concat(Enumerable.Repeat("</A>", 102)); // 100,000 took .NET 45 seconds to load
+        Is("XML nested deeper than any settings", "damaged " + General, z => z.Put(General, deep));
         Is("no plugins known, as when Jellyfin's list kept changing", "taken", z => z.List["plugins"] = null);
     }
 

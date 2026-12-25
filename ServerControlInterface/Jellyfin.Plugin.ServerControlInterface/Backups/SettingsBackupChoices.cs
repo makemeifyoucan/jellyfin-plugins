@@ -35,7 +35,7 @@ public sealed class SettingsBackupChoice
     /// <summary>Jellyfin can't read the copy's file, and would write its defaults over it.</summary>
     public const string Unread = "unread";
 
-    /// <summary>It is named as one of Jellyfin's own, but in another case (<see cref="SettingsParts.IsRecased"/>).</summary>
+    /// <summary>It is named as one of Jellyfin's own (<see cref="SettingsParts.IsRecased"/>), or the one a plugin reads, but in another case.</summary>
     public const string Recased = "case";
 
     public string Name { get; set; } = string.Empty;

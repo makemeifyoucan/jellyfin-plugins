@@ -179,10 +179,10 @@ static class PutBack
         check("put back: not a file Jellyfin can't read, which it would write its defaults over; this plugin's own, which it reads, all the same",
             told == "Networking!unread, Library Films!unread, DogEar!unread, ServerControlInterface~", told);
 
-        then = new() { ["plugins/configurations/Jellyfin.Plugin.DogEar.XML"] = bad, [Own] = Bytes("<A/>") };
+        then = new() { ["config/Mine.XML"] = bad, [Own] = Bytes("<A/>") };
         copy = new SettingsBackupManifest { Plugins = [new() { Id = plugins[0].Id, Name = "DogEar", Version = "1.0", File = Own.Split('/')[^1] }], Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
         told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, [], new())));
-        check("put back: nor one named in another case; and a plugin's file goes by the plugin that reads it now, whatever an uploaded copy calls it", told == "DogEar!unread, ServerControlInterface~", told);
+        check("put back: nor one whose name ends in .XML; and a plugin's file goes by the plugin that reads it now, whatever an uploaded copy calls it", told == "Mine.XML!unread, ServerControlInterface~", told);
     }
 
     // Jellyfin's own files go by their exact names. On a drive that ignores case (Windows) config/Encoding.xml is the same file
@@ -194,6 +194,12 @@ static class PutBack
         var told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, [], [], new() { ["config/encoding.xml"] = then["config/encoding.xml"], ["config/ENCODING.xml"] = Bytes("<B/>") })));
         check("put back: not a file of Jellyfin's named in another case; the one named as Jellyfin does, and other files, all the same",
             told == "General!case, Branding!case, Transcoding!case, Transcoding=, Networking!case, Database engine!case, Logging!case, MIGRATIONS.xml!case, Mine.xml~", told);
+
+        // A plugin's file goes by the name the plugin reads now, once it says which.
+        then = new[] { "Dogear.xml", "DogEar.xml", "off.xml" }.ToDictionary(p => SettingsFiles.PluginsPrefix + p, _ => Bytes("<A/>"));
+        copy = new SettingsBackupManifest { Plugins = [new() { Id = Guid.NewGuid(), Name = "Off", Version = "1.0", File = "off.xml" }], Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
+        told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, [new() { Id = Guid.NewGuid(), Name = "DogEar", Version = "1.0", File = "DogEar.xml" }, new() { Id = copy.Plugins[0].Id, Name = "Off", Version = "1.0" }], [], new())));
+        check("put back: nor a plugin's, which it wouldn't read on a drive that minds case; one turned off doesn't say", told == "DogEar!case, DogEar~, Off~", told);
     }
 
     private static void Libraries(Action<string, bool, string?> check)

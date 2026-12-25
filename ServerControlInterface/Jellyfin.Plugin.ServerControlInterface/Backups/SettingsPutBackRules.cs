@@ -142,9 +142,15 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Never;
         }
 
-        if (IsPlugin(path) ? Installed(path, copy, now) is null : IsLibrary(path) && !now.Libraries.Contains(path.Split('/')[^2]))
+        var plugin = IsPlugin(path) ? Installed(path, copy, now) : null;
+        if (IsPlugin(path) ? plugin is null : IsLibrary(path) && !now.Libraries.Contains(path.Split('/')[^2]))
         {
             return SettingsBackupChoice.Gone;
+        }
+
+        if (plugin?.File is { } read && SettingsFiles.PluginsPrefix + read != path)
+        {
+            return SettingsBackupChoice.Recased; // its file in any case, for a drive that ignores it
         }
 
         if (!IsPlugin(path) && copy.ServerVersion != now.ServerVersion)

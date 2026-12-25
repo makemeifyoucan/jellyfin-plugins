@@ -23,6 +23,10 @@ public static class SettingsFiles
     /// <summary>A larger file isn't settings (a plugin keeping data in its settings file): it is left out, and named.</summary>
     public const long MaxSize = 5 * 1024 * 1024;
 
+    // Settings nest a few levels deep. Read to its end is one thing, loading it another: 100,000 levels, 700 KB, take .NET 10
+    // 45 seconds (XDocument.Load, for the folders that stay).
+    private const int MaxDepth = 100;
+
     public const string ConfigPrefix = "config/";
     public const string TasksPrefix = "config/ScheduledTasks/";
     public const string LibrariesPrefix = "root/default/";
@@ -194,7 +198,7 @@ public static class SettingsFiles
         }
     }
 
-    /// <summary>Whether a reader with these settings reads an XML file to its end.</summary>
+    /// <summary>Whether a reader with these settings reads an XML file to its end, nested no deeper than <see cref="MaxDepth"/>.</summary>
     internal static bool ReadsToEnd(byte[] bytes, XmlReaderSettings settings)
     {
         try
@@ -202,6 +206,10 @@ public static class SettingsFiles
             using var reader = XmlReader.Create(new MemoryStream(bytes), settings);
             while (reader.Read())
             {
+                if (reader.Depth > MaxDepth)
+                {
+                    return false;
+                }
             }
 
             return true;
