@@ -59,9 +59,10 @@ for (const f of ['tools/build-lock.sh', 'tools/live-server.sh', SCRIPT, 'ServerC
 spawnSync('git', ['init', '-q'], { cwd: repo, env });
 const LOCK = path.join(repo, '.git', 'build.lock');
 
-// A run that waits when it shouldn't is ended after `timeout`, with no status.
-function runIn(args, timeout = 20000) {
-    const r = spawnSync(args[0], args.slice(1), { cwd: repo, encoding: 'utf8', env, timeout });
+// A run that waits when it shouldn't is ended after `seconds`, without the status a check expects: by timeout(1), which
+// ends its whole process group, so that nothing goes on waiting for the lock ahead of the next run.
+function runIn(args, seconds = 20) {
+    const r = spawnSync('timeout', ['-s', 'KILL', String(seconds), ...args], { cwd: repo, encoding: 'utf8', env });
     return { status: r.status, out: r.stdout, err: r.stderr };
 }
 const isHeld = () => spawnSync('flock', ['-n', LOCK, 'true']).status !== 0;
@@ -85,7 +86,7 @@ function runBehind(args) {
             sleep 0.01
         done
         kill -KILL -- -${holder.pid}
-        wait $pid`, 'bash', ...args], 60000);
+        wait $pid`, 'bash', ...args], 60);
     r.waiting = r.out.startsWith('WAITING\n');
     return r;
 }
