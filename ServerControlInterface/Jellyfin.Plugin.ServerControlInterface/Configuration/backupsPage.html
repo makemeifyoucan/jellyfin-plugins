@@ -297,16 +297,21 @@
                 return read(text + ' The copies couldn\'t be read again: open this page again to see them as they are now.');
             }
 
+            // A change the server answered with the copies: said, and they are drawn. Asked for again meanwhile (a copy deleted),
+            // that answer may be from before the change: they are read again, without what only that answer shows.
+            function took(mine, r, text, shown) {
+                if (mine !== asked) { return settle(text); }
+                say(text + shown);
+                show(mine, r);
+            }
+
             // ---------------- The buttons
 
             q('sciMake').addEventListener('click', function () {
                 var mine = ++asked, done = busy(q('sciMake'));
                 say('Copying the settings…');
                 ApiClient.ajax({ type: 'POST', url: url(), dataType: 'json' }).then(function (r) {
-                    // Asked for again meanwhile (a copy deleted): that answer may be from before this copy.
-                    if (mine !== asked) { return settle('Copied.'); }
-                    say('Copied. The new copy is at the top.');
-                    show(mine, r);
+                    return took(mine, r, 'Copied.', ' The new copy is at the top.');
                 }, function (e) {
                     return settle(noAnswer(e) ? 'No answer from the server: there may or may not be a new copy.' : 'The settings weren\'t copied. The server\'s log says why.', true);
                 }).then(done);
@@ -327,9 +332,7 @@
                 say('Uploading ' + file.name + '…');
                 base64(file).then(function (zip) {
                     return ApiClient.ajax({ type: 'POST', url: url('Upload'), data: zip, contentType: 'application/zip', dataType: 'json' }).then(function (r) {
-                        if (mine !== asked) { return settle('Uploaded.'); } // as after Back up now
-                        say('Uploaded. The copy is at the top.');
-                        show(mine, r);
+                        return took(mine, r, 'Uploaded.', ' The copy is at the top.');
                     }, function (e) {
                         return notTaken(e).then(function (text) { return settle(text, true); });
                     });
@@ -444,11 +447,8 @@
                 var mine = ++asked;
                 [].forEach.call(q('sciCopies').querySelectorAll('[data-putbackform] button'), function (b) { b.disabled = true; });
                 ApiClient.ajax({ type: 'POST', url: url(from.id, '/PutBack'), data: JSON.stringify(files), contentType: 'application/json', dataType: 'json' }).then(function (r) {
-                    var words = 'Nothing has changed yet: it is put back when Jellyfin restarts.';
                     answered(from);
-                    if (mine !== asked) { return settle(words); }
-                    say(words);
-                    show(mine, r);
+                    return took(mine, r, 'Nothing has changed yet: it is put back when Jellyfin restarts.', '');
                 }, function (e) {
                     var status = e && e.status;
                     answered(from);

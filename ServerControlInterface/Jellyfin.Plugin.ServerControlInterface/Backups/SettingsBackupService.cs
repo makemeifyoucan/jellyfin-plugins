@@ -124,7 +124,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     /// <param name="by">Who uploaded it, or null.</param>
     /// <param name="cancellationToken">Gives it up.</param>
     public Task<SettingsUploadRefusal?> AddAsync(byte[] zip, string? by, CancellationToken cancellationToken)
-        => InTimeAsync(giveUp => AddInTurnAsync(zip, by, giveUp), AskedWait, cancellationToken);
+        => InTimeAsync(giveUp => CheckAndAddAsync(zip, by, giveUp), AskedWait, cancellationToken);
 
     // On a thread of its own, which a file on a drive that doesn't answer can hold for good. Told to give up once it is late.
     private static async Task<T> InTimeAsync<T>(Func<CancellationToken, Task<T>> work, TimeSpan wait, CancellationToken cancellationToken)
@@ -140,25 +140,26 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
         }
     }
 
-    private async Task<SettingsUploadRefusal?> AddInTurnAsync(byte[] zip, string? by, CancellationToken cancellationToken)
+    private async Task<SettingsUploadRefusal?> CheckAndAddAsync(byte[] zip, string? by, CancellationToken cancellationToken)
     {
+        var (manifest, files, refusal) = SettingsBackupUpload.Read(zip); // before its turn: a stop's copy, say, needn't wait for it
+        if (manifest is null)
+        {
+            return refusal;
+        }
+
+        manifest.Kind = SettingsBackupManifest.Upload; // whatever it says: part of the file's name
+        manifest.By = by;
         await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var (manifest, files, refusal) = SettingsBackupUpload.Read(zip);
-            if (manifest is null)
-            {
-                return refusal;
-            }
-
-            if (_store.List().Exists(e => _store.Read(e) is { } here && here.CreatedUtc == manifest.CreatedUtc && SettingsParts.Same(here, manifest) && _store.Open(e.Id) is { IsWhole: true }))
+            if (_store.List().Exists(e => _store.Read(e)?.CreatedUtc == manifest.CreatedUtc && Holds(e, manifest)))
             {
                 return new SettingsUploadRefusal { Why = SettingsUploadRefusal.Here, CreatedUtc = manifest.CreatedUtc };
             }
 
-            manifest.UploadedBy = by;
             cancellationToken.ThrowIfCancellationRequested();
-            var added = _store.Write(SettingsBackupManifest.Upload, manifest, files);
+            var added = _store.Write(manifest, files);
             _logger.LogInformation("Server Control Interface: {By} uploaded a settings copy ({Count} files), kept as {File}", by ?? "an API key", files.Count, added);
             return null;
         }
@@ -192,14 +193,13 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
             };
 
             // Nothing changed since the newest copy: no new one, unless that one is damaged.
-            if (kind != SettingsBackupManifest.Hand && _store.NewestMade() is { } newest && _store.Read(newest) is { } last && SettingsParts.Same(last, manifest)
-                && _store.Open(newest.Id) is { IsWhole: true })
+            if (kind != SettingsBackupManifest.Hand && _store.NewestMade() is { } newest && Holds(newest, manifest))
             {
                 return false;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var made = _store.Write(manifest.Kind, manifest, files);
+            var made = _store.Write(manifest, files);
             _logger.LogInformation("Server Control Interface: copied the settings ({Count} files) to {File}", files.Count, made);
             _store.Prune(_putBack.WaitsFor());
             return true;
@@ -209,6 +209,10 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
             _turn.Release();
         }
     }
+
+    // Whether a copy here holds the same, undamaged.
+    private bool Holds(SettingsBackupStore.Entry entry, SettingsBackupManifest manifest)
+        => _store.Read(entry) is { } here && SettingsParts.Same(here, manifest) && _store.Open(entry.Id) is { IsWhole: true };
 
     /// <summary>
     /// The copies, each with what changed since the one before it that can be read. A file that one left out is compared
@@ -225,7 +229,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
             if (_store.Read(entry) is { } manifest)
             {
                 line.What = manifest.What;
-                line.By = entry.Kind == SettingsBackupManifest.Upload ? manifest.UploadedBy : manifest.By;
+                line.By = manifest.By;
                 line.ServerVersion = manifest.ServerVersion;
                 line.LeftOut = manifest.LeftOut;
                 if (entry.Kind != SettingsBackupManifest.Upload)

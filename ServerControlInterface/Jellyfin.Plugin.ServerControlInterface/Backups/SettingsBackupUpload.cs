@@ -60,8 +60,7 @@ public static class SettingsBackupUpload
             var left = MaxUnpacked;
             foreach (var file in manifest.Files)
             {
-                if (entries[file.Path].ToList() is not [var packed] || Unpack(packed) is not { } content || content.Length != file.Size
-                    || SettingsBackupStore.Checksum(content) != file.Sha256 || !SettingsFiles.IsWhole(Path.GetExtension(file.Path), content))
+                if (entries[file.Path].Count() != 1 || SettingsBackupStore.Unpack(zip, file) is not { } content || !SettingsFiles.IsWhole(Path.GetExtension(file.Path), content))
                 {
                     return Refused(SettingsUploadRefusal.Damaged, file.Path);
                 }
@@ -75,8 +74,13 @@ public static class SettingsBackupUpload
                 files.Add((file.Path, content));
             }
 
-            var listed = manifest.Files.Select(f => f.Path).Append(SettingsBackupStore.ManifestName).ToHashSet(StringComparer.Ordinal);
-            return zip.Entries.FirstOrDefault(e => !listed.Contains(e.FullName)) is { } added ? Refused(SettingsUploadRefusal.Damaged, added.FullName) : (manifest, files, null);
+            var listed = manifest.Files.Select(f => f.Path).Append(SettingsBackupStore.ManifestName);
+            if (zip.Entries.ExceptBy(listed, e => e.FullName).FirstOrDefault() is { } added)
+            {
+                return Refused(SettingsUploadRefusal.Damaged, added.FullName);
+            }
+
+            return (manifest, files, null);
         }
         catch (InvalidDataException)
         {
@@ -84,12 +88,14 @@ public static class SettingsBackupUpload
         }
     }
 
-    // The copy's list, or null when it isn't one the plugin could have written: what reads the copies takes it as it is.
+    // The copy's list, or null when it isn't one the plugin could have written: what reads the copies takes it as it is. Read
+    // no further than a settings file's limit, whatever size the zip gives it.
     private static SettingsBackupManifest? ListIn(ZipArchiveEntry entry)
     {
         try
         {
-            return Unpack(entry) is { } bytes && JsonSerializer.Deserialize<SettingsBackupManifest>(bytes, SettingsBackupStore.Json) is { } manifest && IsList(manifest) ? manifest : null;
+            using var stream = entry.Open();
+            return ReadAsync(stream, (int)SettingsFiles.MaxSize, CancellationToken.None).GetAwaiter().GetResult() is { } bytes && JsonSerializer.Deserialize<SettingsBackupManifest>(bytes, SettingsBackupStore.Json) is { } manifest && IsList(manifest) ? manifest : null;
         }
         catch (JsonException)
         {
@@ -102,26 +108,12 @@ public static class SettingsBackupUpload
         // Null where the plugin's code says it can't be: JSON can.
         static bool Said(string? text) => !string.IsNullOrEmpty(text);
         return list.CreatedUtc != default && Said(list.ServerVersion)
-            && list.Files is { Count: > 0 } files && files.TrueForAll(f => f is not null && Said(f.Path) && SettingsFiles.IsName(f.Path)) && files.DistinctBy(f => f.Path, StringComparer.Ordinal).Count() == files.Count
-            && list.LeftOut is { } leftOut && leftOut.TrueForAll(l => l is not null && Said(l.Path) && Said(l.Why))
-            && (list.Plugins is null || list.Plugins.TrueForAll(p => p is not null && Said(p.Name) && Said(p.Version)));
+            && list.Files is { Count: > 0 } files && files.TrueForAll(f => f?.Path is { } path && SettingsFiles.IsName(path)) && files.DistinctBy(f => f.Path, StringComparer.Ordinal).Count() == files.Count
+            && list.LeftOut is { } leftOut && leftOut.TrueForAll(l => Said(l?.Path) && Said(l?.Why))
+            && (list.Plugins is null || list.Plugins.TrueForAll(p => Said(p?.Name) && Said(p?.Version)));
     }
 
-    // What is in an entry, or null when it can't be unpacked or is over a settings file's limit: read no further, whatever
-    // size the zip gives it.
-    private static byte[]? Unpack(ZipArchiveEntry entry)
-    {
-        try
-        {
-            using var stream = entry.Open();
-            return ReadAsync(stream, (int)SettingsFiles.MaxSize, CancellationToken.None).GetAwaiter().GetResult();
-        }
-        catch (InvalidDataException)
-        {
-            return null;
-        }
-    }
-
+    // To its end, or null when that is past the most.
     private static async Task<byte[]?> ReadAsync(Stream stream, int most, CancellationToken cancellationToken)
     {
         using var bytes = new MemoryStream();

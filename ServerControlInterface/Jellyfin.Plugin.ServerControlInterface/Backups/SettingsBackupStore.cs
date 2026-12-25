@@ -83,7 +83,7 @@ public sealed class SettingsBackupStore
         {
             using var zip = ZipFile.OpenRead(entry.File);
             var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-            foreach (var file in manifest.Files.Where(f => f.Size <= SettingsFiles.MaxSize))
+            foreach (var file in manifest.Files)
             {
                 if (Unpack(zip, file) is { } bytes)
                 {
@@ -104,10 +104,7 @@ public sealed class SettingsBackupStore
     /// Writes a copy: the manifest and the files it lists. It can hold passwords and API keys, so only the account Jellyfin
     /// runs as can read it (Windows: whoever can read Jellyfin's data folder). Returns its path.
     /// </summary>
-    /// <param name="kind">Why it is here (<see cref="SettingsBackupManifest.Kind"/>). Part of the file's name, so never what an uploaded manifest says.</param>
-    /// <param name="manifest">What it holds.</param>
-    /// <param name="files">The files in it.</param>
-    public string Write(string kind, SettingsBackupManifest manifest, IReadOnlyList<(string Path, byte[] Bytes)> files)
+    public string Write(SettingsBackupManifest manifest, IReadOnlyList<(string Path, byte[] Bytes)> files)
     {
         using var buffer = new MemoryStream();
         using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, true))
@@ -125,7 +122,7 @@ public sealed class SettingsBackupStore
         }
 
         var number = (List().FirstOrDefault()?.Number ?? 0) + 1;
-        var file = Path.Combine(Folder, Prefix + number.ToString("D6", CultureInfo.InvariantCulture) + "-" + manifest.CreatedUtc.ToString(Stamp, CultureInfo.InvariantCulture) + "-" + kind + ".zip");
+        var file = Path.Combine(Folder, Prefix + number.ToString("D6", CultureInfo.InvariantCulture) + "-" + manifest.CreatedUtc.ToString(Stamp, CultureInfo.InvariantCulture) + "-" + manifest.Kind + ".zip");
         AtomicFile.WritePrivate(file, buffer.ToArray());
         return file;
     }
@@ -155,8 +152,8 @@ public sealed class SettingsBackupStore
 
     /// <summary>
     /// The copies no longer kept: automatic ones, but for the newest <see cref="KeepNewest"/>, and the one dated last in each
-    /// of the last <see cref="KeepMonths"/> months that have any. One made by hand, or uploaded, is kept until deleted. The time now has no
-    /// part in it: a clock set back while a copy is made would have the months after it deleted. Pure, for tests.
+    /// of the last <see cref="KeepMonths"/> months that have any. One made by hand, or uploaded, is kept until deleted. The
+    /// time now has no part in it: a clock set back while a copy is made would have the months after it deleted. Pure, for tests.
     /// </summary>
     public static List<Entry> Expired(IEnumerable<Entry> copies)
     {
@@ -166,11 +163,11 @@ public sealed class SettingsBackupStore
     }
 
     // A file of a copy, or null when it isn't what was copied: damage to it leaves the others.
-    private static byte[]? Unpack(ZipArchive zip, SettingsBackupFile file)
+    internal static byte[]? Unpack(ZipArchive zip, SettingsBackupFile file)
     {
         try
         {
-            if (zip.GetEntry(file.Path) is not { } packed || packed.Length != file.Size)
+            if (file.Size > SettingsFiles.MaxSize || zip.GetEntry(file.Path) is not { } packed || packed.Length != file.Size)
             {
                 return null;
             }

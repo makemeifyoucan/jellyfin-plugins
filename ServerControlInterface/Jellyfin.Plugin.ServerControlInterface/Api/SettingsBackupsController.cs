@@ -20,9 +20,6 @@ namespace Jellyfin.Plugin.ServerControlInterface.Api;
 [Authorize(Policy = Policies.RequiresElevation)]
 public sealed class SettingsBackupsController : ControllerBase
 {
-    // The largest zip taken, as base64.
-    private const long MaxBody = (SettingsBackupUpload.MaxZip + 2L) / 3 * 4;
-
     private readonly SettingsBackupService _backups;
     private readonly SettingsPutBackService _putBack;
     private readonly ILogger<SettingsBackupsController> _logger;
@@ -71,12 +68,15 @@ public sealed class SettingsBackupsController : ControllerBase
         SettingsUploadRefusal? refusal;
         try
         {
-            // A body with a length over the limit isn't read: Jellyfin's web server would refuse a larger one with an error
-            // of its own, which Jellyfin answers as a 500 (12.4's ExceptionMiddleware.cs).
-            var zip = Request.ContentLength > MaxBody ? null : await SettingsBackupUpload.ReceiveAsync(Request.Body, HttpContext.RequestAborted).ConfigureAwait(false);
+            var zip = await SettingsBackupUpload.ReceiveAsync(Request.Body, HttpContext.RequestAborted).ConfigureAwait(false);
 
             // To its end, whether or not the page still waits for it.
             refusal = zip is null ? new SettingsUploadRefusal { Why = SettingsUploadRefusal.Large } : await _backups.AddAsync(zip, Requester.NameOf(User), default).ConfigureAwait(false);
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            // Jellyfin's web server refused it, by its length: left to Jellyfin, that is a 500 (12.4's ExceptionMiddleware.cs).
+            refusal = new SettingsUploadRefusal { Why = SettingsUploadRefusal.Large };
         }
         catch (BadHttpRequestException ex)
         {

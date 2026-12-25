@@ -43,7 +43,12 @@ static class Upload
             return manifest is null ? (refusal!.Why + " " + refusal.Path).Trim() : "taken";
         }
 
-        void Is(string what, string expected, Action<Zip> edit) => check($"upload: {what}: {expected}", Told(Edited(copy, edit)) == expected, Told(Edited(copy, edit)));
+        void Is(string what, string expected, Action<Zip> edit)
+        {
+            var told = Told(Edited(copy, edit));
+            check($"upload: {what}: {expected}", told == expected, told);
+        }
+
         void List(string what, Action<JsonObject> edit) => Is(what, "other", z => edit(z.List));
         check("upload: a copy as it was downloaded is taken, and one zipped again with the same files", Told(copy) == "taken" && Told(Edited(copy, _ => { })) == "taken", Told(copy));
         check("upload: nothing, something that isn't a zip, or a copy cut short: other", Told([]) == "other" && Told("not a zip"u8.ToArray()) == "other" && Told(copy[..(copy.Length / 2)]) == "other", null);
@@ -264,7 +269,8 @@ static class Upload
                 files.Remove(old);
             }
 
-            files.Add(new JsonObject { ["path"] = name, ["size"] = Files[name].Length, ["sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Files[name])) });
+            var file = SettingsBackupStore.Describe([(name, Files[name])])[0];
+            files.Add(new JsonObject { ["path"] = file.Path, ["size"] = file.Size, ["sha256"] = file.Sha256 });
         }
 
         public byte[] Bytes()

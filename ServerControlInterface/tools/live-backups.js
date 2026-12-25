@@ -103,6 +103,16 @@ function unzip(file) {
     return JSON.parse(execFileSync('python3', ['-I', '-c', 'import json,sys,zipfile\nz=zipfile.ZipFile(sys.argv[1])\nprint(json.dumps({n:z.read(n).decode("utf-8-sig") for n in z.namelist()}))', file], { maxBuffer: 1 << 26 }));
 }
 
+// Waits until so many copies are listed.
+const listed = (page, count) => page.waitForFunction(n => document.querySelectorAll('#sciCopies [data-delete]').length === n, count, { timeout: 15000 });
+
+async function deleteFirst(page, left, screenshot) {
+    await page.locator('#sciCopies [data-delete]').first().click();
+    if (screenshot) { await page.screenshot({ path: path.join(out, screenshot), fullPage: true }); }
+    await page.click('[data-deleteform] button[type=submit]');
+    await listed(page, left);
+}
+
 async function pageChecks(page, device, there) {
     await openBackups(page);
     const result = page.locator('#SciBackupsPage #sciResult');
@@ -116,7 +126,7 @@ async function pageChecks(page, device, there) {
     }
     const before = await page.locator('[data-delete]').count();
     await page.click('#sciMake');
-    await page.waitForFunction(n => document.querySelectorAll('#sciCopies [data-delete]').length === n + 1, before, { timeout: 15000 });
+    await listed(page, before + 1);
     const first = page.locator('#sciCopies tbody tr').first();
     const changed = there ? /Nothing/ : /Home Load Probe [\d.]+ is new/; // the restart loaded it
     check('desktop: Back up now: a copy at the top, by admin, with what changed since the one before', /By admin/.test(await first.textContent()) && changed.test(await first.textContent()) && /^Copied/.test(await result.textContent()), await first.textContent());
@@ -130,10 +140,7 @@ async function pageChecks(page, device, there) {
     const names = Object.keys(files).filter(n => n !== 'settings-backup.json');
     check('desktop: Download saves the zip, with Jellyfin\'s settings as they are on the server', /^settings-.*-hand\.zip$/.test(download.suggestedFilename()) && names.includes('config/system.xml') && names.includes('config/encoding.xml') && names.every(n => files[n] === onDisk(n)), names.join(' '));
 
-    await first.locator('[data-delete]').click();
-    await page.screenshot({ path: path.join(out, 'desktop-backups-delete.png'), fullPage: true });
-    await page.click('[data-deleteform] button[type=submit]');
-    await page.waitForFunction(n => document.querySelectorAll('#sciCopies [data-delete]').length === n, before, { timeout: 15000 });
+    await deleteFirst(page, before, 'desktop-backups-delete.png');
     check('desktop: Delete copy deletes it, and says so', /^Deleted the copy made/.test(await result.textContent()), await result.textContent());
     await uploadChecks(page, file, before);
     fs.unlinkSync(file); // it may hold settings that are nobody else's business
@@ -160,9 +167,7 @@ async function uploadChecks(page, file, before) {
     const form = await page.locator('[data-putbackform]').textContent();
     check('desktop: Put back… of it lists its parts', /^Put back from the copy made/.test(form) && /General/.test(form) && /Same as now/.test(form), form);
     await page.click('[data-putbackform] [data-keep]');
-    await first.locator('[data-delete]').click();
-    await page.click('[data-deleteform] button[type=submit]');
-    await page.waitForFunction(n => document.querySelectorAll('#sciCopies [data-delete]').length === n, before, { timeout: 15000 });
+    await deleteFirst(page, before);
 }
 
 (async () => {
