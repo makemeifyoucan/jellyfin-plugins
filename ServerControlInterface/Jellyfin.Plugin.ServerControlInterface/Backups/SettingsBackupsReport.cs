@@ -9,6 +9,9 @@ public sealed class SettingsBackupsReport
     /// <summary>Gets or sets the folder on the server the copies are in.</summary>
     public string Folder { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets how large a copy to upload can be, in bytes.</summary>
+    public int MaxUpload { get; set; } = SettingsBackupUpload.MaxZip;
+
     /// <summary>Gets or sets the copies, newest first.</summary>
     public List<SettingsBackupLine> Copies { get; set; } = new();
 
@@ -28,12 +31,13 @@ public sealed class SettingsBackupLine
 
     public string? What { get; set; }
 
+    /// <summary>Gets or sets who made it by hand, or uploaded it, or null.</summary>
     public string? By { get; set; }
 
     /// <summary>Gets or sets the Jellyfin that ran, or null when what the copy holds can't be read (a damaged zip).</summary>
     public string? ServerVersion { get; set; }
 
-    /// <summary>Gets or sets the parts that changed since the copy before it, or null when there is none to compare with.</summary>
+    /// <summary>Gets or sets the parts that changed since the copy before it, or null when there is none to compare with, or it was uploaded.</summary>
     public List<string>? Changed { get; set; }
 
     /// <summary>Gets or sets what ran in another version than in the copy before it.</summary>
