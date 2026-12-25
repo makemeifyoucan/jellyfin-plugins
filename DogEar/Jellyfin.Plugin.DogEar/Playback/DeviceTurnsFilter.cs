@@ -10,8 +10,9 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.DogEar.Playback;
 
 /// <summary>
-/// Numbers each start and stop request as it reaches Jellyfin, before Jellyfin acts on it (DeviceTurns): it runs ahead
-/// of Jellyfin's base-URL mapping and authentication (Jellyfin.Server/Startup.cs 12.4 lines 173-177 and 232).
+/// Numbers each start and stop request as it reaches Jellyfin, before Jellyfin acts on it (DeviceTurns), and an app's
+/// opening among them: it runs ahead of Jellyfin's base-URL mapping and authentication (Jellyfin.Server/Startup.cs 12.4
+/// lines 173-177 and 232).
 /// </summary>
 public sealed class DeviceTurnsFilter : IStartupFilter
 {
@@ -33,8 +34,11 @@ public sealed class DeviceTurnsFilter : IStartupFilter
     /// <summary>What a request is to the numbering.</summary>
     public enum Route
     {
-        /// <summary>Neither a start nor a stop.</summary>
+        /// <summary>None of those below.</summary>
         None,
+
+        /// <summary>The app opened: it tells what it can do, jellyfin-web once a page load (Sessions/Capabilities/Full; connectionManager.js v12.4 lines 196-201).</summary>
+        Opening,
 
         /// <summary>A start (Sessions/Playing, or a POST on PlayingItems/{itemId}).</summary>
         Start,
@@ -59,16 +63,17 @@ public sealed class DeviceTurnsFilter : IStartupFilter
     }
 
     /// <summary>
-    /// The start and stop routes (PlaystateController.cs 12.4 lines 201, 247, 275, 321, 445 and 490), matched at the end of
-    /// the path, case ignored, under any base URL: and a PlayingItems route's item (null when it won't parse or is empty).
+    /// The start and stop routes (PlaystateController.cs 12.4 lines 201, 247, 275, 321, 445 and 490) and an app's opening
+    /// (SessionController.cs lines 351 and 384), matched at the end of the path, case ignored, under any base URL: and a
+    /// PlayingItems route's item (null when it won't parse or is empty).
     /// Pure, for tests.
     /// </summary>
     public static Route RouteOf(string method, string? path, out Guid? item)
     {
         item = null;
-        if (path is null || !path.Contains("Playing", StringComparison.OrdinalIgnoreCase))
+        if (path is null || !(path.Contains("Playing", StringComparison.OrdinalIgnoreCase) || path.Contains("Capabilities", StringComparison.OrdinalIgnoreCase)))
         {
-            return Route.None; // every route below has it: the rest of the requests cost no split
+            return Route.None; // every route below has one: the rest of the requests cost no split
         }
 
         var parts = path.Trim('/').Split('/');
@@ -82,6 +87,12 @@ public sealed class DeviceTurnsFilter : IStartupFilter
         if (n >= 3 && post && Is(parts[n - 3], "Sessions") && Is(parts[n - 2], "Playing") && Is(parts[n - 1], "Stopped"))
         {
             return Route.StopWithBody;
+        }
+
+        if (post && ((n >= 2 && Is(parts[n - 2], "Sessions") && Is(parts[n - 1], "Capabilities"))
+            || (n >= 3 && Is(parts[n - 3], "Sessions") && Is(parts[n - 2], "Capabilities") && Is(parts[n - 1], "Full"))))
+        {
+            return Route.Opening;
         }
 
         if (n >= 2 && Is(parts[n - 2], "PlayingItems") && (post || HttpMethods.IsDelete(method)))
@@ -135,6 +146,10 @@ public sealed class DeviceTurnsFilter : IStartupFilter
                     _turns.Known(number, key);
                     context.Items[ItemsKey] = new Turn(key, number, await BodyAsync(context.Request).ConfigureAwait(false));
                 }
+                else if (route == Route.Opening)
+                {
+                    _turns.RecordOpening(key, number);
+                }
                 else if (route == Route.StopWithBody)
                 {
                     _turns.Known(number, key);
@@ -149,7 +164,7 @@ public sealed class DeviceTurnsFilter : IStartupFilter
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "DogEar: could not tell whose start or stop {Path} was", Api.LogText.Clean(context.Request.Path.Value, 200));
+            _logger.LogDebug(ex, "DogEar: could not tell whose request {Path} was", Api.LogText.Clean(context.Request.Path.Value, 200));
         }
         finally
         {

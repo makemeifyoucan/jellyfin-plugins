@@ -41,6 +41,14 @@ static class Arrivals
     /// <summary>A stop request of that item reaching Jellyfin (null: one whose item can't be read).</summary>
     public static void ArriveStop(SessionInfo session, User user, Guid? itemId) => Begin(session, user).End(itemId);
 
+    /// <summary>The app opened on that device: its page loaded.</summary>
+    public static void Open(SessionInfo session, User user)
+    {
+        var number = Shared.Arrived();
+        Shared.RecordOpening(KeyOf(session, user), number);
+        Shared.Ended(number);
+    }
+
     /// <summary>A start with no request (a plugin's own call), numbered as its event is published.</summary>
     public static void RaisedAlone(PlaybackStartEventArgs start) => new StartTurnConsumer(Shared).OnEvent(start).GetAwaiter().GetResult();
 

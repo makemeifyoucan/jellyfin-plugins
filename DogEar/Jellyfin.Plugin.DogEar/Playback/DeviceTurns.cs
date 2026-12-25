@@ -10,9 +10,9 @@ using MediaBrowser.Model.Session;
 namespace Jellyfin.Plugin.DogEar.Playback;
 
 /// <summary>
-/// Numbers the start and stop requests each device sends, as they reach Jellyfin, so that auto-resume's waiting seek or
-/// jump goes only if no newer start, and no stop of its own file, came from that device since its own start
-/// (dogear-autoresume-wait-rewrite). Not the events: Jellyfin raises each on a task of its own
+/// Numbers the start and stop requests each device sends, and its app's openings, as they reach Jellyfin, so that
+/// auto-resume's waiting seek or jump goes only if no newer start, and no stop of its own file, came from that device
+/// since its own start (dogear-autoresume-wait-rewrite). Not the events: Jellyfin raises each on a task of its own
 /// (MediaBrowser.Common/Events/EventHelper.cs 12.4 lines 46-62), so they come in either order; and not its now-playing
 /// item, which a late report sets again (SessionManager.cs 12.4 line 430) and a transcoded play's Stop clears only once
 /// its transcode has ended (PlaystateController.cs 12.4 lines 251-258, TranscodingJob.cs line 315, TranscodeManager.cs
@@ -45,8 +45,9 @@ public sealed class DeviceTurns
     // longer doesn't, nor one whose stop is still being read as Moved is asked.
     private readonly ExpiringCache<string, long> _ended = new(TimeSpan.FromMinutes(1), 1000, StringComparer.OrdinalIgnoreCase);
 
-    // When each device's app was last opened: no start after that moves on from a play stopped before it.
-    private readonly ExpiringCache<string, long> _opened = new(TimeSpan.FromHours(12), 1000, StringComparer.OrdinalIgnoreCase);
+    // Each device's latest openings of its app (its page loaded): a start after one doesn't move on from a
+    // play stopped before it. More than the latest, as another tab can open after the start.
+    private readonly ExpiringCache<string, long[]> _opened = new(TimeSpan.FromHours(12), 1000, StringComparer.OrdinalIgnoreCase);
 
     // The numbers whose lookup hasn't ended, and the sender of those whose sender is known (a stop whose body is read).
     private readonly SortedSet<long> _unknown = new();
@@ -106,31 +107,29 @@ public sealed class DeviceTurns
     }
 
     /// <summary>
-    /// Whether that start is a move within its queue from one of those items: one its device stopped just before, whose own
-    /// entry is in the start's queue. False for a client that doesn't tell its queue. Asked a moment after the start, as an
-    /// earlier stop can be read later.
+    /// Whether that start is a move within its queue from one of those items: one its device stopped just before, with no
+    /// opening of its app between the two, whose own entry is in the start's queue. False for a client that doesn't tell
+    /// its queue. Asked a moment after the start, as an earlier stop can be read later.
     /// </summary>
     public bool Moved(Turn turn, Func<Guid, bool> from)
     {
         lock (_lock)
         {
-            if (!_opened.TryGet(turn.Key, out var opened) || opened > turn.Number)
-            {
-                opened = 0; // not known, or opened since the start: another tab's page
-            }
-
+            var openings = _opened.TryGet(turn.Key, out var known) ? known : [];
             return turn.Play?.NowPlayingQueue?.Any(entry => entry is not null
-                && _ended.TryGet(EntryKey(turn.Key, entry), out var ended) && ended > opened && ended < turn.Number
+                && _ended.TryGet(EntryKey(turn.Key, entry), out var ended) && ended < turn.Number
+                && !openings.Any(opened => opened > ended && opened < turn.Number)
                 && from(entry.Id)) == true;
         }
     }
 
-    /// <summary>The app on that device was opened (its page loaded).</summary>
-    public void Opened(string key)
+    /// <summary>Records a numbered opening of the app whose sender is known.</summary>
+    public void RecordOpening(string key, long number)
     {
         lock (_lock)
         {
-            _opened.Set(key, ++_sequence);
+            var had = _opened.TryGet(key, out var known) ? known : [];
+            _opened.Set(key, [.. had.TakeLast(9), number]); // ten: more tabs than open within MoveLimit
         }
     }
 

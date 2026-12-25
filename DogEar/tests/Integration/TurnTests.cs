@@ -50,6 +50,10 @@ static class TurnTests
             ("delete", $"/base/Users/{Listener.Id}/playingitems/{id}/", "Stop:id"),
             ("DELETE", "/PlayingItems/not-an-id", "Stop"),
             ("DELETE", $"/PlayingItems/{Guid.Empty}", "Stop"),
+            ("POST", "/Sessions/Capabilities", "Opening"),
+            ("POST", "/base/sessions/capabilities/FULL/", "Opening"),
+            ("GET", "/Sessions/Capabilities/Full", "None"),
+            ("POST", "/Capabilities/Full", "None"),
             ("POST", "/Sessions/Playing/Progress", "None"),
             ("POST", "/Sessions/Playing/Ping", "None"),
             ("POST", $"/PlayingItems/{id}/Progress", "None"),
@@ -59,7 +63,7 @@ static class TurnTests
             ("POST", "/", "None"),
         };
         var wrong = cases.Where(c => Of(c.Method, c.Path) != c.Want).Select(c => $"{c.Method} {c.Path}: {Of(c.Method, c.Path)}").ToList();
-        check("turns: the start and stop routes, by method, case, base URL and trailing slash; Progress and Ping not", wrong.Count == 0, string.Join(" | ", wrong));
+        check("turns: the start, stop and opening routes, by method, case, base URL and trailing slash; Progress and Ping not", wrong.Count == 0, string.Join(" | ", wrong));
 
         var body = (string json) => QueuedPlay.OfBody(Encoding.UTF8.GetBytes(json))?.Item;
         check("turns: a stop body's ItemId, its name in any case, with or without dashes",
@@ -222,21 +226,24 @@ static class TurnTests
             var played = new DeviceTurns();
             played.MoveLimit = limit ?? played.MoveLimit;
             var moving = new Pipe(played, Auth);
-            if (openedBefore is not null)
-            {
-                played.Opened(DeviceTurns.KeyOf(openedBefore, Device, Listener.Id));
-            }
+            await Open(openedBefore);
 
             await moving.Send("POST", "/Sessions/Playing/Stopped", stop ?? StartBody(Song, 1, 0, 1)); // a stop says the same of its queue
-            if (openedAfter is not null)
-            {
-                played.Opened(DeviceTurns.KeyOf(openedAfter, Device, Listener.Id));
-            }
-
+            await Open(openedAfter);
             answer = _ => Task.FromResult(Signed(client: client));
             var numbered = TurnIn(await moving.Send("POST", "/Sessions/Playing", second));
             answer = _ => Task.FromResult(Signed());
             return numbered is not null && moving.Bodies[^1] == second ? played.Moved(numbered, id => id == Song) : throw new InvalidOperationException("the start wasn't numbered, or its body wasn't read whole");
+
+            async Task Open(string? app)
+            {
+                if (app is not null)
+                {
+                    answer = _ => Task.FromResult(Signed(client: app));
+                    await moving.Send("POST", "/Sessions/Capabilities/Full", "{}");
+                    answer = _ => Task.FromResult(Signed());
+                }
+            }
         }
 
         var back = StartBody(Book, 0, 0, 1);
@@ -272,8 +279,28 @@ static class TurnTests
         turns = new DeviceTurns();
         turns.RecordStop(Key, turns.Arrived(), Song, songStops.Entry);
         var bookStart = new Turn(Key, turns.Arrived(), bookStarts);
-        turns.Opened(Key);
+        turns.RecordOpening(Key, turns.Arrived());
         check("turns: another tab opened just after the start leaves it a move", turns.Moved(bookStart, id => id == Song), null);
+
+        turns = new DeviceTurns();
+        turns.RecordStop(Key, turns.Arrived(), Song, songStops.Entry);
+        turns.RecordOpening(Key, turns.Arrived());
+        bookStart = new Turn(Key, turns.Arrived(), bookStarts);
+        turns.RecordOpening(Key, turns.Arrived());
+        check("turns: the app opened between the stop and the start, and another tab after it: not a move", !turns.Moved(bookStart, id => id == Song), null);
+
+        // The page's own opening, its lookup ended only after the start's.
+        turns = new DeviceTurns();
+        pipe = new Pipe(turns, Auth);
+        await pipe.Send("POST", "/Sessions/Playing/Stopped", StartBody(Song, 1, 0, 1));
+        var openingLookup = new TaskCompletionSource<AuthorizationInfo>();
+        answer = _ => openingLookup.Task;
+        var opening = pipe.Send("POST", "/Sessions/Capabilities/Full", "{}");
+        answer = _ => Task.FromResult(Signed());
+        var played = TurnIn(await pipe.Send("POST", "/Sessions/Playing", back))!;
+        openingLookup.SetResult(Signed());
+        await opening;
+        check("turns: the app opened before the start, but looked up after it: not a move", !turns.Moved(played, id => id == Song), null);
 
         // A stop's item, from each route's path and from the body, which the last step still reads whole.
         var stopBody = $"{{\"itemId\":\"{Book:N}\",\"PositionTicks\":10000000}}";

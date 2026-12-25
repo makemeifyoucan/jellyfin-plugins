@@ -660,7 +660,7 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false)
 // entries have new names; from a page loaded again they have the same ones, but the app was opened since.
 async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, bool opened = false, bool stopped = true, bool stopReadLate = false, bool again = false)
 {
-    void AppOpened() => Raise("CapabilitiesChanged", new SessionEventArgs { SessionInfo = session });
+    void AppOpened() => Arrivals.Open(session, user);
     NewFolderPlay();
     AppOpened(); // the case before this one is forgotten
     var (before, now) = (StartOf(from), StartOf(ch[0]));

@@ -141,7 +141,6 @@ public sealed partial class PlaybackMonitor : IHostedService
         _sessions.PlaybackStart += OnPlaybackStart;
         _sessions.PlaybackProgress += OnPlaybackProgress;
         _sessions.PlaybackStopped += OnPlaybackStopped;
-        _sessions.CapabilitiesChanged += OnAppOpened;
         return Task.CompletedTask;
     }
 
@@ -150,7 +149,6 @@ public sealed partial class PlaybackMonitor : IHostedService
         _sessions.PlaybackStart -= OnPlaybackStart;
         _sessions.PlaybackProgress -= OnPlaybackProgress;
         _sessions.PlaybackStopped -= OnPlaybackStopped;
-        _sessions.CapabilitiesChanged -= OnAppOpened;
         if (Plugin.StandsAside)
         {
             return Task.CompletedTask; // the other copy saves the files: this one's copies of them are older
@@ -159,16 +157,6 @@ public sealed partial class PlaybackMonitor : IHostedService
         _store.Flush();
         _books.Listening.Flush();
         return Task.CompletedTask;
-    }
-
-    // An app tells what it can do as it opens: jellyfin-web once a page load (connectionManager.js v12.4 lines 196-201).
-    // Raised within that request (SessionManager.cs v12.4 lines 1901-1919).
-    private void OnAppOpened(object? sender, SessionEventArgs e)
-    {
-        if (e.SessionInfo is { } session)
-        {
-            _turns.Opened(DeviceTurns.KeyOf(session.Client, session.DeviceId, session.UserId));
-        }
     }
 
     private void OnPlaybackStart(object? sender, PlaybackProgressEventArgs e)
