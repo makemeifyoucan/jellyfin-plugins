@@ -100,10 +100,13 @@ step with the code. The open limits are in dogear-limit-stop-while-loading and d
 - Jellyfin gives a renamed, moved, combined or converted book new item ids. So anything new stored for a book or a file
   moves to the new ones in both places that do that, each with a test: `Library/RenameTracker.cs` and
   `Combine/M4bCombiner.Migration.cs`.
-- DogEar can be holding its work (`Storage/DataHold.cs` says when). What acts outside its own files then waits:
-  - an endpoint (a place set by hand, an edit, a cover, a combine) finds its book with `TryResolveToChange`, or asks
-    `WhileHeld`. Playback, settings and bookmarks are never held: a 503 would lose them;
-  - a task, a hosted service or a provider checks `DataHold.Held`, or `LookupsHeld` for a metadata lookup.
+- DogEar can be holding its work (`Storage/DataHold.cs` says when, and what waits). Playback, settings and bookmarks are
+  never held: a 503 would lose them. Anything new that acts outside DogEar's own files asks first:
+
+  | | In an endpoint | Elsewhere |
+  |---|---|---|
+  | Goes by the settings (a metadata lookup, say) | `TryResolveToChange` or `WhileHeld`, with `lookup: true` | `DataHold.LookupsHeld` |
+  | Anything else | the same, without it | `DataHold.Held` |
 - What acts on its own (a hosted service, a task, a provider, a filter) does nothing while `Plugin.StandsAside`: two
   copies of DogEar can be loaded.
 - A write to a book's Jellyfin item goes through `ItemWrites.RunAsync`, or it puts back what another write changed.
