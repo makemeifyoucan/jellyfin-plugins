@@ -1057,6 +1057,14 @@
         return !!player && (player.id === 'htmlaudioplayer' || player.id === 'htmlvideoplayer');
     }
 
+    function currentPlayer(pm) {
+        try {
+            return pm.getCurrentPlayer() || null;
+        } catch (e) {
+            return null;
+        }
+    }
+
     // Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
     // and still holds. currentSrc alone doesn't say: jellyfin-web empties an element by setting src to '' and removing the
     // attribute (htmlMediaHelper's resetSrc, at every stop), and Chromium keeps the old address in currentSrc (an empty src
@@ -1100,6 +1108,16 @@
     // setSrcIntoPlayer, the one play whose streamInfo has resetSubtitleOffset false.
     function isReload(streamInfo) {
         return !!streamInfo && streamInfo.resetSubtitleOffset === false;
+    }
+
+    // Whether a stream is one the server opened for this play before the player's play (a Live TV channel:
+    // playbackmanager.js v12.4 lines 3023-3027). The server closes it only at a stop report, its transcode's end or the
+    // session's (SessionManager.cs v12.4 lines 317 and 1153): a play refused or withheld reports nothing, and leaves it
+    // open, its tuner held (seen live on 12.4: a channel picked while a song played, Stop before it started; the
+    // tuner's connection stayed open until the server stopped). So an item with one is left to play, as Jellyfin has
+    // it, a Stop before it lost: first or not, refused or under way (next-stop: heldPlay, nextPlay).
+    function liveStream(streamInfo) {
+        return !!(streamInfo && streamInfo.liveStreamId); // createStreamInfo: its media source's LiveStreamId (line 2858)
     }
 
     // Whether playbackManager has marked the stream player holds as ended (playbackmanager.js v12.4 line 3569): from an
@@ -1157,6 +1175,15 @@
         if (own || String(video.currentSrc || '').indexOf('blob:') !== 0) {
             video.removeAttribute('src');
             video.load();
+        }
+    }
+
+    // The element of an ended load (load, if its player has one: endedLoad), given its source after the stop took it out
+    // of the page (the play was waiting for it): out of the player's reach, and it would play there.
+    function silenceOrphan(player, load) {
+        var el = load && load.el;
+        if (el && !el.isConnected && hasSource(el)) {
+            silence(el, player);
         }
     }
 
@@ -6949,14 +6976,6 @@
         return !player || player === (current || g.from);
     }
 
-    function currentPlayer(pm) {
-        try {
-            return pm.getCurrentPlayer() || null;
-        } catch (e) {
-            return null;
-        }
-    }
-
     // Only Jellyfin's own players whose queue playbackManager runs: a player with a queue of its own (the Android app's
     // ExoPlayer: getPlaylist) moves on by itself, and no gap opens at its items' ends. Once a gap or move is open, its
     // play is wrapped too: playbackManager hands it the new list once the server has answered (sendPlaybackListToPlayer),
@@ -7374,16 +7393,6 @@
         return after ? after[0] : play();
     }
 
-    // Whether a stream is one the server opened for this play before the player's play (a Live TV channel:
-    // playbackmanager.js v12.4 lines 3023-3027). The server closes it only at a stop report, its transcode's end or the
-    // session's (SessionManager.cs v12.4 lines 317 and 1153): a play refused or withheld reports nothing, and leaves it
-    // open, its tuner held (seen live on 12.4: a channel picked while a song played, Stop before it started; the
-    // tuner's connection stayed open until the server stopped). So an item with one is left to play, as Jellyfin has
-    // it, the Stop before it lost: first or not, refused (heldPlay) or under way (nextPlay).
-    function liveStream(streamInfo) {
-        return !!(streamInfo && streamInfo.liveStreamId); // createStreamInfo: its media source's LiveStreamId (line 2858)
-    }
-
     // The play of one of Jellyfin's own players (onPlay), wrapped once a gap opens: the held gap's next item isn't
     // started; the open gap's, under way at a Stop, has its answer withheld. Each play begun is noted on its player, with
     // its gap: the last one begun (one not started is none) says whether what the player loads is still wanted.
@@ -7508,15 +7517,6 @@
             attempt('a player\'s play', letLoadGo, [player, load]); // failing, withheld all the same
             return true;
         });
-    }
-
-    // The element of an ended load (load, if its player has one: endedLoad), given its source after the stop took it out
-    // of the page (the play was waiting for it): out of the player's reach, and it would play there.
-    function silenceOrphan(player, load) {
-        var el = load && load.el;
-        if (el && !el.isConnected && hasSource(el)) {
-            silence(el, player);
-        }
     }
 
     // A load ended by a Stop, its answer withheld. Its element, emptied by the stop, given its source after that: silenced
