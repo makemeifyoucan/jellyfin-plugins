@@ -53,7 +53,7 @@ public static class SettingsPutBackRules
                     Name = g.Key.Part.Name,
                     Files = g.Select(f => f.Path).ToList(),
                     Blocked = g.Key.Blocked,
-                    MovesServer = g.Any(f => f.Path == Networking),
+                    MovesServer = g.Any(f => Known(f.Path) == Networking),
                     Keeps = added.Contains(g.Key.Part),
                     OtherFolders = g.Key.Blocked is null ? g.SelectMany(f => OtherFolders(f.Path, then[f.Path], now)).ToList() : [],
                     Same = g.Key.Blocked is null && !added.Contains(g.Key.Part) && g.All(f => Same(f.Path, then[f.Path], now))
@@ -92,7 +92,7 @@ public static class SettingsPutBackRules
     // start when it can't, or when one holds another (12.4's BaseConfigurationManager.cs:228-231, ServerConfigurationManager.cs:74-80,
     // Program.cs:199, BaseApplicationPaths.cs:129-145): the dashboard tries a new one first, a file put back wouldn't be. Nor
     // does it start without the ffmpeg chosen (ApplicationHost.cs:429-434), and where it found one it writes itself (FoundAt).
-    private static string[] FoldersIn(string path) => path switch
+    private static string[] FoldersIn(string path) => Known(path) switch
     {
         General => ["CachePath", "MetadataPath"],
         Transcoding => ["TranscodingTempPath", Ffmpeg, FoundAt],
@@ -115,8 +115,8 @@ public static class SettingsPutBackRules
     // but the ffmpeg chosen: there may be no other.
     private static IEnumerable<XElement> FoldersNow(string path, SettingsNow now)
         => IsLibrary(path) ? [LibraryFolders(path, now)]
-            : now.Files.TryGetValue(path, out var bytes) ? Folders(path, Load(bytes).Root!) // whole XML, as above
-            : path == Transcoding && !string.IsNullOrEmpty(now.Ffmpeg) ? [new XElement(Ffmpeg, now.Ffmpeg)] : [];
+            : (now.Files.GetValueOrDefault(path) ?? now.Files.FirstOrDefault(f => Known(f.Key) == Known(path)).Value) is { } bytes ? Folders(path, Load(bytes).Root!) // whole XML, as above
+            : Known(path) == Transcoding && !string.IsNullOrEmpty(now.Ffmpeg) ? [new XElement(Ffmpeg, now.Ffmpeg)] : [];
 
     // The folders of Jellyfin's own (and the ffmpeg chosen) that a copy's file names where the server uses others now.
     private static IEnumerable<string> OtherFolders(string path, byte[] then, SettingsNow now)
@@ -130,17 +130,15 @@ public static class SettingsPutBackRules
         return Folders(path, Load(then).Root!).Where(f => f.Name != FoundAt && !string.IsNullOrWhiteSpace(f.Value) && f.Value != today.Find(t => t.Name == f.Name)?.Value).Select(f => f.Value);
     }
 
-    /// <summary>
-    /// Whether a file has the name of one of Jellyfin's that these rules know, but in another case: on a drive that ignores
-    /// case it is that file, and they would miss it. Jellyfin never names one so.
-    /// </summary>
-    public static bool IsRecased(string path)
-        => Array.Exists([General, Transcoding, Networking, Database, Migrations], n => n != path && string.Equals(n, path, StringComparison.OrdinalIgnoreCase));
+    // One of Jellyfin's own files these rules know, by its name in any case; any other path as it is. On a drive that ignores
+    // case (Windows) config/Encoding.xml is Jellyfin's encoding.xml, and a copy names a file as the disk does.
+    private static string Known(string path)
+        => Array.Find([General, Transcoding, Networking, Database, Migrations], n => string.Equals(n, path, StringComparison.OrdinalIgnoreCase)) ?? path;
 
     /// <summary>Why a file of a copy can't be put back (<see cref="SettingsBackupChoice.Blocked"/>), or null when it can.</summary>
     public static string? Blocked(string path, SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
     {
-        if (path is Database or Migrations)
+        if (Known(path) is Database or Migrations)
         {
             // Jellyfin 12.4 doesn't start with a migrations.xml whose steps its database has already
             // (JellyfinMigrationService.cs:144-168).
@@ -167,7 +165,7 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Unread;
         }
 
-        return path == General && Load(bytes).Root?.Element("IsStartupWizardCompleted")?.Value != "true" ? SettingsBackupChoice.BeforeSetup : null;
+        return Known(path) == General && Load(bytes).Root?.Element("IsStartupWizardCompleted")?.Value != "true" ? SettingsBackupChoice.BeforeSetup : null;
     }
 
     /// <summary>Whether the server has a file as it is in a copy, but for the folders that stay (<see cref="FoldersIn"/>).</summary>

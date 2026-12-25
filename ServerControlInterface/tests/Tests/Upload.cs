@@ -74,14 +74,7 @@ static class Upload
             Is("a file no copy has, " + name, "other", z => z.Put(name, "<A/>"));
         }
 
-        // On a drive that ignores case (Windows) these are Jellyfin's own files, which the rules for putting back know by name.
-        foreach (var name in new[] { "config/System.xml", "config/Encoding.xml", "config/network.XML", "config/Database.xml", "config/MIGRATIONS.xml" })
-        {
-            Is("a file of Jellyfin's in another case, " + name, "other", z => z.Put(name, "<A/>"));
-        }
-
-        Is("other files in any case", "taken", z => z.Put("config/Mine.XML", "<A/>"));
-
+        Is("a file named in another case, as a server can have one", "taken", z => z.Put("config/Encoding.XML", "<A/>"));
         Is("a file changed", "damaged " + General, z => z.Files[General] = Encoding.UTF8.GetBytes(Backups.System12.Replace("Home", "Gone", StringComparison.Ordinal)));
         Is("a file longer than listed", "damaged " + General, z => z.Files[General] = [.. z.Files[General], (byte)' ']);
         Is("a file missing", "damaged " + DogEar, z => z.Files.Remove(DogEar));

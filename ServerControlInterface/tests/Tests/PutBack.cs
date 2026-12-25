@@ -30,6 +30,7 @@ static class PutBack
             Libraries(check);
             Folders(check);
             Unread(check);
+            Recased(check);
             await Running(check, Path.Combine(root, "running"));
             await AtTheStop(check, Path.Combine(root, "stop"));
             await TurnedOff(check, Path.Combine(root, "off"));
@@ -182,6 +183,33 @@ static class PutBack
         copy = new SettingsBackupManifest { Plugins = [new() { Id = plugins[0].Id, Name = "DogEar", Version = "1.0", File = Own.Split('/')[^1] }], Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
         told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, [], new())));
         check("put back: nor one named in another case; and a plugin's file goes by the plugin that reads it now, whatever an uploaded copy calls it", told == "DogEar!unread, ServerControlInterface~", told);
+    }
+
+    // On a drive that ignores case (Windows), config/Encoding.xml is Jellyfin's encoding.xml. A copy names a file as the disk
+    // does, and an uploaded one as it likes.
+    private static void Recased(Action<string, bool, string?> check)
+    {
+        const string Theirs = "<A><EncoderAppPath>/theirs</EncoderAppPath><TranscodingTempPath>/theirs</TranscodingTempPath></A>", Ours = "<A><EncoderAppPath>/ours</EncoderAppPath></A>";
+        var then = new Dictionary<string, byte[]>
+        {
+            ["config/System.xml"] = Bytes("<A/>"),
+            ["config/Encoding.XML"] = Bytes(Theirs),
+            ["config/Network.xml"] = Bytes("<A/>"),
+            ["config/Database.xml"] = Bytes("<A/>"),
+            ["config/MIGRATIONS.xml"] = Bytes("<A/>")
+        };
+        var copy = new SettingsBackupManifest { Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
+        var now = new SettingsNow(string.Empty, [], [], new() { ["config/encoding.xml"] = Bytes(Ours) });
+        var choices = SettingsPutBackRules.Choices(copy, then, now);
+        var written = Encoding.UTF8.GetString(SettingsPutBackRules.Content("config/Encoding.XML", then["config/Encoding.XML"], now));
+        check("put back: Jellyfin's own files by their names in any case: what is never put back, or not from before the setup, the server's address told, the folders and the ffmpeg in use kept",
+            Told(choices) == "General!setup, Transcoding~, Networking~, Database engine!never, MIGRATIONS.xml!never" && choices[2].MovesServer && string.Join(",", choices[1].OtherFolders) == "/theirs,/theirs"
+                && !written.Contains("theirs", StringComparison.Ordinal) && written.Contains("/ours", StringComparison.Ordinal), Told(choices) + " " + written);
+
+        // On one that doesn't, both can be there: Jellyfin reads the one it knows.
+        now.Files["config/Encoding.xml"] = Bytes(Theirs);
+        written = Encoding.UTF8.GetString(SettingsPutBackRules.Content("config/encoding.xml", Bytes("<A/>"), new SettingsNow(string.Empty, [], [], now.Files.Reverse().ToDictionary())));
+        check("put back: with a file of its name in another case beside it, the folders in use are the file's own", written.Contains("/ours", StringComparison.Ordinal), written);
     }
 
     private static void Libraries(Action<string, bool, string?> check)

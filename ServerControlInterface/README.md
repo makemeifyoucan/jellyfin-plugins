@@ -244,7 +244,7 @@ With a copy you downloaded, on the new server:
 4. Install this plugin and the ones whose settings you want back, and restart.
 5. On this page, **Upload a copy…**, then tick what you want in its **Put back…** form, and restart.
 
-A copy the page doesn't take (too large, or one file in it damaged) can still be put back by hand, as below.
+From a copy the page doesn't take (too large, or with a file damaged), put back what you can by hand (the last point below).
 
 ### Putting settings back
 
@@ -281,10 +281,9 @@ with why. A task or a plugin that saves its settings even later writes over them
   copy's folders (`config`, `root/default`, `plugins/configurations`) are named as in a data folder laid out by default;
   Docker's `/config` is one; a server that keeps its configuration elsewhere (a Debian or Ubuntu package in
   `/etc/jellyfin`) takes the `config` folder's files there. Leave
-  `config/database.xml` and `config/migrations.xml` out. **On another server than the copy's**, also take out of the
-  files what names a folder or program it doesn't have, or Jellyfin may not start: `CachePath` and `MetadataPath` in
-  `config/system.xml`, `TranscodingTempPath` and `EncoderAppPath` in `config/encoding.xml`. Delete the whole line, and
-  Jellyfin uses its default.
+  `config/database.xml` and `config/migrations.xml` out. On another server than the copy's, unzip only the plugins'
+  files, and set the rest again in the dashboard, reading it from the copy's files: those name media folders, folders of
+  Jellyfin's own and an ffmpeg that server may not have, and Jellyfin may not start without them.
 
 ## Server log
 
