@@ -1318,9 +1318,10 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                     await bookPlays(g);
                     await page.evaluate(s => { document.querySelector('audio.dogearPlayerAudio').currentTime = s; }, at);
                     await wait(1500);
-                    await stopNow();
-                    await idle();
-                    await wait(16000); // clear of that Stop's 15 s (player.js)
+                    await stopAndSettle();
+                    // A new page remembers no Stop (player.js keeps one 15 s).
+                    await page.reload({ waitUntil: 'networkidle' });
+                    await hookPage();
                 }
             };
             // One case on a fresh page: the place saved, then `run`; what the client got and where the book plays after.

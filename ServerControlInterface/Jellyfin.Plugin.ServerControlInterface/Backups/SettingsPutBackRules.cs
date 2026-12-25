@@ -5,6 +5,8 @@ using System.Linq;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
+using System.Xml.Serialization;
+using MediaBrowser.Model.Configuration;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 
@@ -30,11 +32,11 @@ public static class SettingsPutBackRules
     /// <param name="now">The server now.</param>
     public static List<SettingsBackupChoice> Choices(SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
     {
-        var plugins = (copy.Plugins ?? new()).Concat(now.Plugins).ToList();
+        var plugins = now.Plugins.Concat(copy.Plugins ?? new()).ToList(); // a file goes by the plugin that reads it now
 
         // The parts of Jellyfin's own settings that have files now which the copy doesn't.
         var added = now.Files.Keys.Except(copy.Files.Select(f => f.Path))
-            .Where(f => f.StartsWith(SettingsFiles.ConfigPrefix, StringComparison.Ordinal))
+            .Where(f => f.StartsWith(SettingsFiles.ConfigPrefix, StringComparison.Ordinal) && !SettingsParts.IsRecased(f))
             .Select(f => SettingsParts.Of(f, plugins))
             .ToHashSet();
         return copy.Files
@@ -130,6 +132,14 @@ public static class SettingsPutBackRules
     /// <summary>Why a file of a copy can't be put back (<see cref="SettingsBackupChoice.Blocked"/>), or null when it can.</summary>
     public static string? Blocked(string path, SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
     {
+        // Exact names alone, on Windows too, where any other case is the same file: the rules below go by them, and elsewhere
+        // nothing would read what was put back. A plugin that is turned off doesn't say its file's name, and isn't held to one.
+        var plugin = IsPlugin(path) ? Installed(path, copy, now) : null;
+        if (SettingsParts.IsRecased(path) || (plugin?.File is { } read && SettingsFiles.PluginsPrefix + read != path))
+        {
+            return SettingsBackupChoice.Recased;
+        }
+
         if (path is SettingsFiles.ConfigPrefix + "database.xml" or SettingsFiles.ConfigPrefix + "migrations.xml")
         {
             // Jellyfin 12.4 doesn't start with a migrations.xml whose steps its database has already
@@ -137,7 +147,7 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Never;
         }
 
-        if (IsPlugin(path) ? Installed(path, copy, now) is null : IsLibrary(path) && !now.Libraries.Contains(path.Split('/')[^2]))
+        if (IsPlugin(path) ? plugin is null : IsLibrary(path) && !now.Libraries.Contains(path.Split('/')[^2]))
         {
             return SettingsBackupChoice.Gone;
         }
@@ -152,12 +162,22 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Damaged;
         }
 
-        if (path.EndsWith(".xml", StringComparison.Ordinal) && path != Own && !JellyfinReads(bytes))
+        if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) && path != Own && !JellyfinReads(bytes))
         {
             return SettingsBackupChoice.Unread;
         }
 
-        return path == General && Load(bytes).Root?.Element("IsStartupWizardCompleted")?.Value != "true" ? SettingsBackupChoice.BeforeSetup : null;
+        if (path != General)
+        {
+            return null;
+        }
+
+        return SetupFinished(bytes) switch
+        {
+            null => SettingsBackupChoice.Unread,
+            false => SettingsBackupChoice.BeforeSetup,
+            true => null
+        };
     }
 
     /// <summary>Whether the server has a file as it is in a copy, but for the folders that stay (<see cref="FoldersIn"/>).</summary>
@@ -196,6 +216,21 @@ public static class SettingsPutBackRules
     // Whether Jellyfin can read a whole XML file: not with a control character in it, which it saves all the same (12.4's
     // MyXmlSerializer.cs:46-53). Its settings, and any plugin's, then start from their defaults (ConfigurationHelper.cs:27-37).
     private static bool JellyfinReads(byte[] bytes) => SettingsFiles.ReadsToEnd(bytes, new XmlReaderSettings());
+
+    // Whether General settings say the first setup was finished, read as Jellyfin reads them (12.4's MyXmlSerializer.cs); null
+    // when it can't, and would start from its defaults, where it wasn't.
+    private static bool? SetupFinished(byte[] bytes)
+    {
+        try
+        {
+            using var reader = XmlReader.Create(new MemoryStream(bytes));
+            return (new XmlSerializer(typeof(ServerConfiguration)).Deserialize(reader) as ServerConfiguration)?.IsStartupWizardCompleted;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
 
     // As SettingsFiles.IsWhole reads it.
     private static XDocument Load(byte[] bytes)

@@ -4,8 +4,8 @@ The repository's `CLAUDE.md` applies in full. This file adds Web Client Fixes' o
 
 ## A fix's parts
 
-- **Its parts:** README *Adding a fix for a new Jellyfin bug*, steps 2 to 4 (`Fixes.cs`, the switch, the section in
-  `Web/fixes.js`, the tests for the fix, check and watch modes), plus a row in README's table and a bullet under *After
+- **Its parts:** README *Adding a fix for a new Jellyfin bug*, steps 2 to 4 (`Fixes.cs`, the switch, its file in
+  `Web/fixes/`, the tests for the fix, check and watch modes), plus a row in README's table and a bullet under *After
   a Jellyfin upgrade* ("What counts, for each fix").
 - **Its check** says "clean" only when the situation came up and Jellyfin handled it, and "bug" only when the bug
   happened; when it can't tell, it says nothing. A check that would mistake a Jellyfin fix for the bug is retired by
@@ -16,8 +16,8 @@ The repository's `CLAUDE.md` applies in full. This file adds Web Client Fixes' o
     of a method only one fix steps into use `keepMarks` alone: move one onto `chainMethod` when a second fix steps in;
   - `Events.trigger`, `fetch`, the query client's `invalidateQueries` and `XMLHttpRequest`'s `open()` through the table
     each has of the fixes that want its calls (`onTrigger`, `wrapFetch`, `onInvalidate`, `onXhrOpen`).
-- **Tests on the old code:** save the old script with `git show
-  HEAD:WebClientFixes/Jellyfin.Plugin.WebClientFixes/Web/fixes.js > <scratch>/old.js`, then run
+- **Tests on the old code:** save the old script, its parts in place, with `node tools/join.js
+  WebClientFixes/Jellyfin.Plugin.WebClientFixes/Web/fixes.js HEAD > <scratch>/old.js`, then run
   `WCF_SCRIPT=<scratch>/old.js node WebClientFixes/tests/js/fixes.test.js`. Each new test should fail there; the same
   for a review's fixes. For the server tests: the root's *Common commands*.
 - **Live** (root fix step 5): each of the fix's modes, on, checking, watching and off (where the bug shows). Keep the
@@ -30,10 +30,11 @@ Brotli), to the nearest KB: the server tests print it on every build.
 
 ## Web Client Fixes' code
 
-- `Web/fixes.js` is one script on purpose: each device makes one cached request. Keep its header, which gives the
-  layout, in step with the sections (README points to it rather than listing them). `tests/js/fixes.test.js` has a
-  section per fix in the same order, which a set-up check holds it to, and the fixtures two sections use in its shared
-  helpers.
+- `Web/fixes.js` reaches devices as one script on purpose: each makes one cached request. It is written in parts (root
+  README *A script in parts*): a file per fix in `Web/fixes/`, what the fixes share in `Web/fixes/shared/`. They are all
+  in one function, so a name declared in one is every other's too: a helper two fixes use goes in `shared/`.
+  `tests/js/fixes.test.js` has a section per fix in the same order, which a set-up check holds it to, and the fixtures
+  two sections use in its shared helpers.
 - `Fixes.cs` lists every fix once; the switches, the server log, the settings page and retirement read it.
 - C#: `Retirement/` holds the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection and
   the fixes' parts on the server.
@@ -73,7 +74,8 @@ joining a chain, in the recorded list raises that budget: only on purpose, and s
 
 ## Agents
 
-Most of Web Client Fixes is one file, so its lanes are an exception to the root's *Lanes only where files don't
-overlap*: parallel fix agents each take one fix's section of `fixes.js` and of `tests/js/fixes.test.js`, nothing else.
-The conversation writes the parts every fix touches (`Fixes.cs`, `PluginConfiguration`, README's table and its *After a
-Jellyfin upgrade*, the shared helpers) itself, before or after the agents, and cherry-picks their commits.
+Parallel fix agents each take one fix: its file, `Web/fixes/<id>.js`, and its section of `tests/js/fixes.test.js`, an
+exception to the root's *Lanes only where files don't overlap* as every fix's tests are in that one file. The
+conversation writes the parts every fix touches (`Fixes.cs`, `PluginConfiguration`, `Web/fixes.js`, `Web/fixes/shared/`,
+the tests' shared helpers, README's table and its *After a Jellyfin upgrade*) itself, before or after the agents, and
+cherry-picks their commits.
