@@ -60,11 +60,12 @@ public sealed partial class M4bCombiner
             CheckUnchanged(book); // files can be added to it while hours of it are encoded
             outputs.ForEach(o => ToDisk(o.Partial));
             Commit(book, folder, oneFile, outputs, startOf, job, ref keepRecord);
-            ReportChanged(folder);
+            status.Message = outputs.Count > 1 ? "Adding the new files to the library" : "Adding the new file to the library";
+            var listed = await MoveNowAsync(folder, job, ct).ConfigureAwait(false);
             status.State = "done";
             status.Percent = 100;
             status.OutputPath = outputs[0].Final;
-            status.Message = DoneMessage(book, oneFile, format, outputs);
+            status.Message = DoneMessage(book, oneFile, format, outputs) + (listed ? string.Empty : LaterMessage);
             _logger.LogInformation("DogEar: {Message} ('{Title}')", status.Message, book.Title);
         }
         catch (Exception ex)
@@ -601,19 +602,6 @@ public sealed partial class M4bCombiner
         var back = RestoreOriginals(folder, moved);
         ForgetMigration(migration, newPaths);
         return back;
-    }
-
-    // Tells Jellyfin the book's folder changed. Its failure changes nothing of the job's: the next scan finds the files.
-    private void ReportChanged(string folder)
-    {
-        try
-        {
-            _monitor.ReportFileSystemChanged(folder);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "DogEar couldn't tell Jellyfin that {Folder} changed: the next library scan finds it", folder);
-        }
     }
 
     private void TryDeleteWork(string work)

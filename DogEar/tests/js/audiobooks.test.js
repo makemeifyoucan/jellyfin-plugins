@@ -4549,7 +4549,7 @@ run(async () => {
         setHidden(doc, false);
         await wait(50);
         const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
-        check('... and a job that ended meanwhile is told as the page shows', /Combined\./.test(toasts) && /Done/.test(box.textContent), toasts);
+        check('... and a job that ended meanwhile is told as the page shows', /Combined/.test(toasts) && /Done/.test(box.textContent), toasts);
         const ended = asks();
         setHidden(doc, true);
         setHidden(doc, false);

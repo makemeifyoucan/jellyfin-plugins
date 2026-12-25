@@ -187,6 +187,7 @@ public sealed partial class M4bCombiner
         _index.Rebuilt -= OnRebuilt;
         _books.FavoriteSaved -= OnFavoriteSaved;
         _books.ChaptersHeld -= ChaptersHeld;
+        _books.PlayHeld -= PlayHeld;
         Storage.DataHold.Waiting -= LateCleanUp;
     }
 
@@ -239,7 +240,7 @@ public sealed partial class M4bCombiner
         if (job.Undoing)
         {
             var back = RestoreOriginals(job.Folder, Aside(job));
-            ReportChanged(job.Folder); // some may have come back
+            _listing.Report(job.Folder); // some may have come back
             if (!back)
             {
                 KeepUndo(job);
@@ -264,14 +265,14 @@ public sealed partial class M4bCombiner
         }
         else if (placed.Count == job.Finals.Count && job.Originals.All(m => File.Exists(m.To) && !File.Exists(m.From)))
         {
-            ReportChanged(job.Folder); // the job's own report may have been lost with the server
+            _listing.Report(job.Folder); // the job's own report may have been lost with the server
             what = "the change had finished, and is kept";
         }
         else if (job.Originals.All(m => File.Exists(m.To) || File.Exists(m.From)))
         {
             // An original aside whose place something else has taken can't go back: the undo says so (KeepUndo).
             var back = UndoCommit(job.Folder, placed, Aside(job), job.Migration, job.NewPaths);
-            ReportChanged(job.Folder); // new files went, and originals came back, even when not all of them could
+            _listing.Report(job.Folder); // new files went, and originals came back, even when not all of them could
             if (!back)
             {
                 KeepUndo(job);

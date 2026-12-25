@@ -24,6 +24,9 @@ public sealed partial class BookService
     /// <summary>Asked before a chapter edit is saved: why it can't be now, or null (M4bCombiner).</summary>
     public event Func<Book, string?>? ChaptersHeld;
 
+    /// <summary>Asked before a play is planned: why the book can't be played now, or null.</summary>
+    public event Func<Book, string?>? PlayHeld;
+
     private const string ChaptersEditedSince = "The chapters changed while these were edited (another save, or a convert): reload the book and edit them again.";
 
     /// <summary>The shortest chapter an edit can make: a chapter it adds or moves is at least this far from its neighbours.</summary>

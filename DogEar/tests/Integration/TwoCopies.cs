@@ -354,6 +354,7 @@ static class TwoCopies
         brokenServices.AddLogging();
         brokenServices.AddSingleton(PathsIn(brokenDir));
         brokenServices.AddSingleton(Fake<ILibraryManager>.Create(brokenServer.Answer));
+        brokenServices.AddSingleton(Fake<MediaBrowser.Model.IO.IFileSystem>.Create(brokenServer.Answer));
         brokenServices.AddSingleton(Fake<IUserManager>.Create(brokenServer.Answer));
         ((IPluginServiceRegistrator)Activator.CreateInstance(In(copyD, typeof(PluginServiceRegistrator)))!).RegisterServices(brokenServices, Fake<IServerApplicationHost>.Create(brokenServer.Answer));
         await using (var brokenProvider = brokenServices.BuildServiceProvider())
@@ -697,6 +698,7 @@ static class TwoCopies
         services.AddSingleton(PathsIn(root));
         services.AddSingleton(manager);
         services.AddSingleton(Fake<ILibraryManager>.Create(server.Answer));
+        services.AddSingleton(Fake<MediaBrowser.Model.IO.IFileSystem>.Create(server.Answer));
         services.AddSingleton(Fake<IUserManager>.Create(server.Answer));
         services.AddSingleton(Fake<ISessionManager>.Create(server.Answer));
         services.AddSingleton(Fake<IUserDataManager>.Create(server.Answer));

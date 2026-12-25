@@ -8403,7 +8403,7 @@
             } else if (watching) {
                 watching = false;
                 if (s.State === 'done') {
-                    toast(oneFile ? 'Combined. Jellyfin will pick up the new file shortly.' : 'Converted. Jellyfin will pick up the change shortly.');
+                    toast(oneFile ? 'Combined' : 'Converted');
                 }
             }
         };

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Playback;
@@ -24,6 +25,9 @@ public sealed partial class M4bCombiner
 
     // A change to _pending not on disk: see SavePending.
     private bool _pendingUnsaved;
+
+    // Said with a done job's message when the new files weren't listed at once (MoveNowAsync).
+    private const string LaterMessage = " Jellyfin hasn't listed the change yet: the book can be played again once it has, usually in a few minutes.";
 
     // The earlier migrations of the same files that this one replaces go with it (Replaced), saved in the same write:
     // an undo, by the job or at the next start, puts them back (ForgetMigration). <paramref name="id"/> is on the job's
@@ -134,6 +138,34 @@ public sealed partial class M4bCombiner
         _ = ApplyPendingAsync(_index.GetBooks());
     }
 
+    // The end of a job: Jellyfin lists the new files now, and everyone's places move to them, before the job says it is done.
+    // Never throws, as the files have changed: when they aren't listed, or a move fails, Jellyfin is told of the folder, and
+    // the places move after its scan, as they do after a restart. Returns whether they have moved.
+    private async Task<bool> MoveNowAsync(string folder, RunningJob job, CancellationToken ct)
+    {
+        await _listing.ListAsync(folder, job.NewPaths, ct).ConfigureAwait(false);
+        try
+        {
+            _index.Invalidate();
+            await ApplyPendingAsync(_index.GetBooks()).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't move everyone's places to the new files of {Folder} at once", folder);
+        }
+
+        lock (_pendingLock)
+        {
+            if (_pending.All(m => m.Id != job.Migration))
+            {
+                return true;
+            }
+        }
+
+        _listing.Report(folder);
+        return false;
+    }
+
     /// <summary>
     /// Moves progress and bookmarks to new files that are now in the library. Not while DogEar holds its work
     /// (Storage.DataHold): the hold's end reads the index, whose rebuild runs it.
@@ -190,23 +222,22 @@ public sealed partial class M4bCombiner
 
     // The migration stays on file until everything has moved, so a server stopped part way, or a failure, leaves it for
     // the next start or rebuild. Every step may run twice, what was moved from the record leaving it (MoveEach). Whether it
-    // was applied, by this call.
-    private async Task<bool> ApplyAsync(PendingMigration m, Book book)
+    // was applied: one that another rebuild applies now is waited for, as a job says it is done only then (MoveNowAsync).
+    private Task<bool> ApplyAsync(PendingMigration m, Book book)
     {
         lock (_pendingLock)
         {
-            if (m.Applying || !_pending.Contains(m))
-            {
-                return false; // another rebuild applies it, or has
-            }
-
-            m.Applying = true;
+            return _pending.Contains(m) ? m.Applying ??= Task.Run(() => MoveAsync(m, book)) : Task.FromResult(false);
         }
+    }
 
+    private async Task<bool> MoveAsync(PendingMigration m, Book book)
+    {
         var moved = false;
         try
         {
             await MoveToNewFilesAsync(m, book).ConfigureAwait(false);
+            Follow(m.OldBookId, book.Id);
             moved = true;
             _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
         }
@@ -217,7 +248,7 @@ public sealed partial class M4bCombiner
 
         lock (_pendingLock)
         {
-            m.Applying = false;
+            m.Applying = null;
             if (moved)
             {
                 _pending.Remove(m);
@@ -227,6 +258,21 @@ public sealed partial class M4bCombiner
         }
 
         return moved;
+    }
+
+    // The book has another id once its files are one, or its one file another: a page open on the old one, the job's own
+    // screen first of all, goes on with the book, and finds its job.
+    private void Follow(Guid old, Guid now)
+    {
+        if (old != now)
+        {
+            if (_jobs.TryGetValue(old, out var job))
+            {
+                _jobs[now] = job;
+            }
+
+            _index.Follow(old, now);
+        }
     }
 
     // Each recorded entry leaves the list once moved: a later run doesn't undo what its listener did since. A record's
@@ -277,9 +323,9 @@ public sealed partial class M4bCombiner
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
-        // Whatever was heard or set in the book's files between the change and here is undone. That is a minute or so, until
-        // the scan has the new files, but longer (30 days at most: ApplyPendingAsync) when one stays unmeasured or a move
-        // fails. It can be a start from the wrong place, with the file that has the right one not listed yet, and nothing
+        // Whatever was heard or set in the book's files between the change and here is undone. That is a second or so
+        // (MoveNowAsync), but longer (30 days at most: ApplyPendingAsync) when Jellyfin doesn't list the new files at once,
+        // one stays unmeasured or a move fails: DogEar plays the book again only then (PlayHeld), other players can. It can be a start from the wrong place, with the file that has the right one not listed yet, and nothing
         // tells that from a listener who meant it. Known limit; a player still on the book sets its place again as it reports.
         MoveEach(m.Positions, p =>
         {
@@ -313,7 +359,7 @@ public sealed partial class M4bCombiner
         await MoveEditsAsync(m, book).ConfigureAwait(false);
     }
 
-    // The book page lists the old files until the index holds the new ones (one to three minutes after the commit, live):
+    // The book page lists the old files until the index holds the new ones (a second or so, or minutes: MoveNowAsync):
     // Mark played or unplayed, or a place set there meanwhile, is on the old files, and replaces what was recorded of that
     // listener in those files. Once for a migration: moving the places takes them off the old files, by hand as the store
     // sees it. A record from before the old files' starts were kept can't place them. A place set in a file the change left
@@ -370,18 +416,31 @@ public sealed partial class M4bCombiner
     // Why a book's chapters can't be edited now: its files are being changed, or are changed and not listed yet (the listed
     // ones are gone; put back by hand, they are the book again). The new ones have the chapters as they were when the job
     // started, and an edit made meanwhile would be of the old ones (FollowFiles).
-    private string? ChaptersHeld(Book book)
+    private string? ChaptersHeld(Book book) => Busy(Status(book.Id)) || OldFilesGone(book)
+        ? "The book's files are being changed: edit its chapters once the new ones are here."
+        : null;
+
+    // Why the book can't be played now: the files listed are gone, and what would be heard in one that stays (it was in the
+    // new format already) is undone as the places move. In the words that follow the page's "Could not start playback: ".
+    private string? PlayHeld(Book book) => OldFilesGone(book) ? "the book's files are being changed. Try again in a moment." : null;
+
+    // Whether these are the files a job has changed, or is just changing, the new ones not listed yet.
+    private bool OldFilesGone(Book book)
     {
-        bool busy, pending;
-        lock (_pendingLock)
+        if (_pending.Count == 0)
         {
-            busy = Busy(Status(book.Id));
-            pending = _pending.Any(m => m.OldFileIds.ToHashSet().SetEquals(book.Files.Select(f => f.Id)));
+            return false; // nearly always
         }
 
-        return busy || (pending && book.Files.Any(f => !File.Exists(f.Path))) // the disk, which can be slow, asked outside the lock
-            ? "The book's files are being changed: edit its chapters once the new ones are here."
-            : null;
+        lock (_pendingLock)
+        {
+            if (!_pending.Any(m => m.OldFileIds.ToHashSet().SetEquals(book.Files.Select(f => f.Id))))
+            {
+                return false;
+            }
+        }
+
+        return book.Files.Any(f => !File.Exists(f.Path)); // the disk, which can be slow, asked outside the lock
     }
 
     // An admin's edits of the book, moved to its new files and put on them.
@@ -479,7 +538,7 @@ public sealed partial class M4bCombiner
     }
 
     // Each user's bookmarks as they are now, not as recorded: the book page lists the old files until the index holds the
-    // new ones (one to three minutes after the commit, live), and a bookmark can be added or deleted there meanwhile. The
+    // new ones (a second or so, or minutes: MoveNowAsync), and a bookmark can be added or deleted there meanwhile. The
     // live list wins, by bookmark id: a recorded one goes to its recorded place in the book, one added since to its place
     // in the old files (OldPlace), and one deleted since stays deleted. A file kept as it was keeps its id, so the list is
     // read and replaced in one hold of the store's lock. A listener with none left under the old id deleted them all. Once
@@ -548,9 +607,9 @@ public sealed partial class M4bCombiner
 
     public sealed class PendingMigration
     {
-        /// <summary>Gets or sets a value indicating whether a rebuild is applying it now (under _pendingLock).</summary>
+        /// <summary>Gets or sets the move under way, null while there is none (under _pendingLock).</summary>
         [JsonIgnore]
-        public bool Applying { get; set; }
+        public Task<bool>? Applying { get; set; }
 
         /// <summary>Gets or sets the first of the new files (the only one, in entries written before there could be several).</summary>
         public string NewPath { get; set; } = string.Empty;

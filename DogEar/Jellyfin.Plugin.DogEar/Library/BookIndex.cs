@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -43,6 +44,8 @@ public sealed partial class BookIndex : IDisposable
     // Invalidate came since it began (new settings saved meanwhile: what it read may be from the settings before).
     private readonly object _listLock = new();
     private long _invalidations; // counts Invalidate (under _listLock)
+    // The ids of books whose files a job changed, with the id each has now (Follow). In memory: for pages open meanwhile.
+    private readonly ConcurrentDictionary<Guid, Guid> _changedIds = new();
 
     /// <summary>
     /// Raised (on a worker thread) after the index has been rebuilt from the library.
@@ -164,13 +167,24 @@ public sealed partial class BookIndex : IDisposable
     public Book? FindListed(Guid id)
     {
         var snap = GetSnapshot();
-        var book = FindIn(snap, id);
+        var book = FindIn(snap, id) ?? (_changedIds.TryGetValue(id, out var now) ? FindIn(snap, now) : null);
         if (book is null)
         {
             _ = Listed(snap); // a miss in an index never built says nothing
         }
 
         return book;
+    }
+
+    /// <summary>The book with this id has another now: requests for the old one find it (<see cref="FindListed"/>).</summary>
+    public void Follow(Guid old, Guid now)
+    {
+        foreach (var earlier in _changedIds.Where(c => c.Value == old))
+        {
+            _changedIds[earlier.Key] = now;
+        }
+
+        _changedIds[old] = now;
     }
 
     /// <summary>

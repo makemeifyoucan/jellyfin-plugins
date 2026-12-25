@@ -34,6 +34,12 @@ public sealed partial class BookService
     public PlayPlanDto BuildPlan(Book book, User user, int? chapterIndex, long? bookPositionTicks, bool fromStart)
     {
         var plan = NewPlan(book);
+        if (PlayHeld?.Invoke(book) is { } held)
+        {
+            plan.Error = held;
+            return plan;
+        }
+
         if (fromStart)
         {
             return StartOfStory(book, plan);

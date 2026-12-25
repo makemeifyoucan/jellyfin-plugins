@@ -27,7 +27,7 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <item>A new file never takes the name of a file it replaces (Jellyfin would take it for the same item), and the
 /// originals are moved into <c>.audiobooks-originals</c> inside the book folder, with an empty <c>.ignore</c> file so
 /// Jellyfin skips them. They are only deleted when an admin asks.</item>
-/// <item>Everyone's position, finished state and bookmarks are carried to the new files once Jellyfin has added them.</item>
+/// <item>Everyone's position, finished state and bookmarks are carried to the new files as soon as Jellyfin has listed them, which the job sees to.</item>
 /// </list>
 /// Sources already in the chosen codec are copied without re-encoding; the others are encoded (see <see cref="AudioFormat.Kbps"/>),
 /// and so is all of a book whose files, in different formats, become one.
@@ -47,7 +47,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     private readonly IUserManager _users;
     private readonly IUserDataManager _userData;
     private readonly IMediaEncoder _encoder;
-    private readonly ILibraryMonitor _monitor;
+    private readonly FolderListing _listing;
     private readonly ISessionManager _sessions;
     private readonly ILogger<M4bCombiner> _logger;
     private readonly Storage.JsonFile _pendingFile;
@@ -69,7 +69,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         IUserManager users,
         IUserDataManager userData,
         IMediaEncoder encoder,
-        ILibraryMonitor monitor,
+        FolderListing listing,
         ISessionManager sessions,
         IApplicationPaths paths,
         ILogger<M4bCombiner> logger)
@@ -81,7 +81,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         _users = users;
         _userData = userData;
         _encoder = encoder;
-        _monitor = monitor;
+        _listing = listing;
         _sessions = sessions;
         _logger = logger;
         _pendingFile = new Storage.JsonFile(paths, "combine-pending.json", logger);
@@ -121,6 +121,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         });
         _books.FavoriteSaved += OnFavoriteSaved; // until Stop
         _books.ChaptersHeld += ChaptersHeld; // the same
+        _books.PlayHeld += PlayHeld; // the same
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -294,11 +295,11 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return "A change of this book is running: try again when it ends.";
         }
 
-        // Only once every file of the book is in place: right after a change Jellyfin still lists the old files until
-        // it has scanned the folder again (about a minute, seen live on 12.4); or a file went missing some other way.
+        // Only once every file of the book is in place: after a change whose new files Jellyfin didn't list at once
+        // (MoveNowAsync) it lists the old ones until its next look at the folder; or a file went missing some other way.
         if (book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)))
         {
-            return "One of the book's files isn't where Jellyfin lists it: right after a change, try again once Jellyfin has scanned the book (about a minute).";
+            return "One of the book's files isn't where Jellyfin lists it: right after a change, try again once Jellyfin has scanned the book (usually a few minutes).";
         }
 
         return null;
