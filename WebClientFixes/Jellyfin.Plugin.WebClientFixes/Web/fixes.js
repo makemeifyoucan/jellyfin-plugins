@@ -1128,6 +1128,33 @@
         player.destroy();
     }
 
+    // A <video> out of the page, of a load a stop ended.
+    // 1. Never heard again, and nothing of it answered on the player's next item: paused, muted, its autoplay off, and
+    //    the player's error listener off it (playWithPromise puts it on once the element plays, htmlMediaHelper.js
+    //    v12.4 211-213, after the stop's destroy took it off).
+    // 2. Its hls.js, if that load made one that still feeds it (htmlVideoPlayer/plugin.js v12.4 567-582; the one
+    //    noteHls put on it, else the player's): destroyed, and taken off the player if it is still there. Nobody
+    //    else ends it once the player has begun another play.
+    // 3. Emptied (as the player's destroy empties an element it still has), which ends its loading: always after step
+    //    2, whether the destroy threw or not; without it, only when the source is a file's. A blob: source whose
+    //    hls.js wasn't found is left as step 1 made it: emptying it under a running hls.js makes errors.
+    function silence(video, player) {
+        video.pause();
+        video.muted = true;
+        video.autoplay = false;
+        if (typeof player.onError === 'function') {
+            video.removeEventListener('error', player.onError);
+        }
+        var hls = video.__wcfHls || player._hlsPlayer, own = !!hls && hls.media === video;
+        if (own) {
+            endHls(player, hls);
+        }
+        if (own || String(video.currentSrc || '').indexOf('blob:') !== 0) {
+            video.removeAttribute('src');
+            video.load();
+        }
+    }
+
     // The tracks and bitrate playbackManager keeps on a player for its stream (getPlayerData returns the player
     // itself): what changeStream asks the server for at the next change, and what the menus and progress reports show.
     // setOnly: only those it holds (none for one left to the server, whose default plays).
@@ -6442,33 +6469,6 @@
     }
 
     // ------------------------------------------------------------------ stream-stop: a load a stop ended
-
-    // A <video> out of the page, of a load a stop ended.
-    // 1. Never heard again, and nothing of it answered on the player's next item: paused, muted, its autoplay off, and
-    //    the player's error listener off it (playWithPromise puts it on once the element plays, htmlMediaHelper.js
-    //    v12.4 211-213, after the stop's destroy took it off).
-    // 2. Its hls.js, if that load made one that still feeds it (htmlVideoPlayer/plugin.js v12.4 567-582; the one
-    //    noteHls put on it, else the player's): destroyed, and taken off the player if it is still there. Nobody
-    //    else ends it once the player has begun another play.
-    // 3. Emptied (as the player's destroy empties an element it still has), which ends its loading: always after step
-    //    2, whether the destroy threw or not; without it, only when the source is a file's. A blob: source whose
-    //    hls.js wasn't found is left as step 1 made it: emptying it under a running hls.js makes errors.
-    function silence(video, player) {
-        video.pause();
-        video.muted = true;
-        video.autoplay = false;
-        if (typeof player.onError === 'function') {
-            video.removeEventListener('error', player.onError);
-        }
-        var hls = video.__wcfHls || player._hlsPlayer, own = !!hls && hls.media === video;
-        if (own) {
-            endHls(player, hls);
-        }
-        if (own || String(video.currentSrc || '').indexOf('blob:') !== 0) {
-            video.removeAttribute('src');
-            video.load();
-        }
-    }
 
     // Every hls.js the video player is handed (plugin.js v12.4 582), noted on the element it feeds (__wcfHls), from the
     // player's first reload on. The next item's play can put its own on the player before an ended load answers (both
