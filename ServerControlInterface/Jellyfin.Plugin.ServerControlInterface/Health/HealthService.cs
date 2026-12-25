@@ -98,12 +98,14 @@ public sealed class HealthService : IHostedService, IDisposable
     /// first check, and once a tick or a check finds the alerts off. The alerts' check and a look at the health page
     /// both set it, so the page and the dashboard's card agree. A part a check couldn't reach keeps the last check's
     /// alerts, so the card still tells them, and a device keeps a dismissed key while the list holds it, and forgets it
-    /// after a day without it (<see cref="Publish"/>). A missed restart is told as it is now, not as of the last check: its
-    /// plan leaves the card at the same moment, and a restart scheduled again answers it.
+    /// after a day without it (<see cref="Publish"/>).
     /// </summary>
-    public List<AlertLine>? Alerts => _alerts is { } found && _restart.MissedUtc is { } at
-        ? found.Append(new AlertLine { Key = $"missed:{at.Ticks}", Text = MissedRestart }).OrderByDescending(a => a.Problem).ToList()
-        : _alerts;
+    public List<AlertLine>? Alerts =>
+        // A missed restart as it is now, not as of the last check: its plan leaves the card at the same moment, and a restart
+        // scheduled again answers it. Last, as it is no problem.
+        _alerts is { } found && _restart.MissedUtc is { } at
+            ? [.. found, new AlertLine { Key = $"missed:{at.Ticks}", Text = MissedRestart }]
+            : _alerts;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -277,7 +279,7 @@ public sealed class HealthService : IHostedService, IDisposable
             };
         }
 
-        if (r.MissedRestartUtc is not null)
+        if (r.RestartMissed)
         {
             yield return new Finding { Level = Level.Warning, Area = "Restarts", Text = MissedRestart }; // no key: Alerts tells it itself
         }
@@ -341,19 +343,18 @@ public sealed class HealthService : IHostedService, IDisposable
             StartedUtc = _restart.StartedUtc,
             UncleanStarts = unclean.Count,
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
-            MissedRestartUtc = _restart.MissedUtc,
+            RestartMissed = _restart.MissedUtc is not null,
             MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
             MaintenanceUnsaved = maintenance.Unsaved,
             FailedTasks = FailedTasks()
         };
 
-        // Both begun, and both waits, before either is waited for: a drive that doesn't answer holds the look for one
-        // StorageWait at most, whichever it is.
+        // One wait for both. WaitAsync stops its timer once they answer, so a quick look leaves no 10 s timer behind. Neither
+        // the wait running out nor a failure throws here: both are read below.
         var storage = _storage.Run();
         var log = readLog ? _log.Run() : null;
-        var storageWait = AnswersAsync(storage);
-        var logWait = log is null ? null : AnswersAsync(log);
-        if (!await storageWait.ConfigureAwait(false))
+        await Task.WhenAll(storage, log ?? Task.CompletedTask).WaitAsync(StorageWait).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (!storage.IsCompleted)
         {
             report.StorageTimedOut = true;
         }
@@ -370,15 +371,15 @@ public sealed class HealthService : IHostedService, IDisposable
             report.Unmeasured = folders.Where(f => f.Found && f.FreeBytes < 0).ToList();
         }
 
-        if (logWait is not null && !await logWait.ConfigureAwait(false))
+        if (log is { IsCompleted: false })
         {
             report.LogTimedOut = true;
         }
         else if (log is not null)
         {
             var read = await log.ConfigureAwait(false);
-            report.LogErrors = read.Groups.Take(50).ToList();
-            report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
+            report.LogErrors = read.Groups;
+            report.LogFatal = read.Fatal;
             report.LogNewestUtc = read.NewestUtc;
         }
 
@@ -391,14 +392,6 @@ public sealed class HealthService : IHostedService, IDisposable
         _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null) : null;
 
         return report;
-    }
-
-    // Whether it ended within StorageWait, a failure included: neither that nor the wait running out throws here. WaitAsync
-    // stops its timer once it ends, so a quick look leaves no 10 s timer behind.
-    private static async Task<bool> AnswersAsync(Task look)
-    {
-        await look.WaitAsync(StorageWait).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        return look.IsCompleted;
     }
 
     // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
@@ -511,7 +504,9 @@ public sealed class HealthService : IHostedService, IDisposable
         }
 
         var read = new LogRead();
-        read.Groups = HealthRules.ScanLog(LogLines(chosen, read), nowUtc.AddHours(-24));
+        var groups = HealthRules.ScanLog(LogLines(chosen, read), nowUtc.AddHours(-24));
+        read.Fatal = groups.Sum(g => g.FatalCount); // counted before the list is cut
+        read.Groups = groups.Take(50).ToList(); // cut here: the last read is kept until the next (OneAtATime)
         return read;
     }
 
@@ -604,10 +599,12 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // The log's errors of the last 24 hours, the latest group first, and when the newest entry read was written.
+    // The log's errors of the last 24 hours, the 50 latest groups, the latest first, the fatal ones of all of them, and when the newest entry read was written.
     private sealed class LogRead
     {
         public List<LogGroup> Groups { get; set; } = new();
+
+        public int Fatal { get; set; }
 
         public DateTime? NewestUtc { get; set; }
     }

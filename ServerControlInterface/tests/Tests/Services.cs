@@ -62,10 +62,9 @@ static class Services
         var root = Directory.CreateTempSubdirectory("sci-services-").FullName;
         try
         {
-            // Started first and checked last: their waits (StorageWait, 10 s) run while the other checks do, which hold
-            // pool threads at times, so their upper bounds are loose.
-            var storageTimeout = StorageTimeout(Path.Combine(root, "storage-timeout"), logToo: false);
-            var bothTimeout = StorageTimeout(Path.Combine(root, "both-timeout"), logToo: true);
+            // Started first and checked last: its wait (StorageWait, 10 s) runs while the other checks do, which hold
+            // pool threads at times, so its upper bound is loose.
+            var timeout = Timeout(Path.Combine(root, "timeout"));
             await StateChecks(check, Path.Combine(root, "state"));
             await PluginListChecks(check, Path.Combine(root, "plugins"));
             await HealthChecks(check, Path.Combine(root, "health"));
@@ -80,16 +79,15 @@ static class Services
             await RestartOnceChecks(check, Path.Combine(root, "restart-once"));
             await StoppingChecks(check, Path.Combine(root, "stopping"));
             await ShutdownChecks(check, Path.Combine(root, "shutdown"));
-            var (timedOut, waited) = await storageTimeout;
+            var (timedOut, waited) = await timeout;
             check("health: a storage check that doesn't answer within StorageWait: the look says so, without disks, and waits no longer",
                 timedOut.StorageTimedOut && timedOut.Disks.Count == 0 && timedOut.StorageError is null
-                && waited >= HealthService.StorageWait - TimeSpan.FromMilliseconds(500) && waited < HealthService.StorageWait + TimeSpan.FromSeconds(10),
+                && waited >= HealthService.StorageWait - TimeSpan.FromMilliseconds(500) && waited < HealthService.StorageWait + TimeSpan.FromSeconds(8),
                 $"timed out={timedOut.StorageTimedOut} disks={timedOut.Disks.Count} error={timedOut.StorageError} waited={waited.TotalSeconds:0.0} s");
-            var (neither, waitedOnce) = await bothTimeout;
-            check("health: a log on a drive or share that doesn't answer: the look says it wasn't read, with no other word on it, and one wait covers the storage and the log",
-                neither.StorageTimedOut && neither.LogErrors.Count == 0 && neither.LogNewestUtc is null && neither.Findings.Any(f => f.Area == "Log" && f.Level == Level.Warning && f.Key is null && f.Text.Contains("wasn't read within 10 seconds", StringComparison.Ordinal))
-                && waitedOnce >= HealthService.StorageWait - TimeSpan.FromMilliseconds(500) && waitedOnce < HealthService.StorageWait + TimeSpan.FromSeconds(8),
-                $"{string.Join(" | ", neither.Findings.Select(f => f.Text))} waited={waitedOnce.TotalSeconds:0.0} s");
+            check("health: a log that doesn't answer in that time either: the same look says it wasn't read, with no other word on it",
+                timedOut.LogTimedOut && timedOut.LogErrors.Count == 0 && timedOut.LogNewestUtc is null
+                && timedOut.Findings.Single(f => f.Area == "Log") is { Level: Level.Warning, Key: null } said && said.Text.Contains("wasn't read within 10 seconds", StringComparison.Ordinal),
+                string.Join(" | ", timedOut.Findings.Select(f => f.Text)));
         }
         finally
         {
@@ -282,9 +280,9 @@ static class Services
             $"while changing: noted={notedWhileChanging} ready={readyWhileChanging}; then {string.Join(" | ", restart.History.Entries.Select(e => $"{e.Kind} {string.Join(",", e.FailedPlugins)} ready={e.ReadyUtc:O}"))}");
     }
 
-    // A drive or share that doesn't answer for longer than StorageWait, with Jellyfin's log on it too or not: the look
-    // gives up on it then, and the threads it holds are let go once the test is done.
-    private static async Task<(HealthReport Report, TimeSpan Waited)> StorageTimeout(string root, bool logToo)
+    // A drive or share that doesn't answer for longer than StorageWait, with Jellyfin's log on it too: the look gives up on
+    // both then, not on one after the other, and the threads they hold are let go once the test is done.
+    private static async Task<(HealthReport Report, TimeSpan Waited)> Timeout(string root)
     {
         // Not disposed: the storage check's thread may still be inside Wait when it is set.
         var answer = new ManualResetEventSlim();
@@ -298,20 +296,11 @@ static class Services
             answer.Wait(TimeSpan.FromSeconds(60));
             return Storage();
         });
-        var plainPaths = TwoCopies.PathsIn(root);
-        var paths = !logToo ? plainPaths : Fake<IApplicationPaths>.Of((m, a) =>
-        {
-            if (m.Name == "get_LogDirectoryPath") // only reading the log asks for it
-            {
-                answer.Wait(TimeSpan.FromSeconds(60));
-            }
-
-            return m.Invoke(plainPaths, a);
-        });
+        var paths = LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60)));
         var started = Stopwatch.StartNew();
         try
         {
-            var report = await Health(paths, NoPlugins, hung).CheckAsync(readLog: logToo);
+            var report = await Health(paths, NoPlugins, hung).CheckAsync();
             return (report, started.Elapsed);
         }
         finally
@@ -345,45 +334,33 @@ static class Services
         check("health: a look while the storage check still runs waits on that one rather than start another",
             calls == 1 && reports.All(r => !r.StorageTimedOut), $"storage checks={calls}");
 
-        // The log's drive or share likewise: two looks while the first read hangs share it. It is asked for its folder
-        // more than once as it reads, so what counts is how many were asking while none got an answer.
-        var asking = 0;
+        // The log's drive or share likewise. A read asks for the log's folder once here, as it holds no file yet.
+        var reads = 0;
         using var logAnswer = new ManualResetEventSlim();
-        var hungPaths = Fake<IApplicationPaths>.Of((m, a) =>
+        var hungLog = Health(LogAsked(root, () =>
         {
-            if (m.Name == "get_LogDirectoryPath" && !logAnswer.IsSet)
-            {
-                Interlocked.Increment(ref asking);
-                logAnswer.Wait(TimeSpan.FromSeconds(30));
-            }
-
-            return m.Invoke(TwoCopies.PathsIn(root), a);
-        });
-        var hungLog = Health(hungPaths, NoPlugins, NoStorage);
+            Interlocked.Increment(ref reads);
+            logAnswer.Wait(TimeSpan.FromSeconds(30));
+        }), NoPlugins, NoStorage);
         var looks = new[] { hungLog.CheckAsync(), hungLog.CheckAsync() };
-        await Task.Delay(500); // time for a second read to have begun, were there one
-        var askedAtOnce = Volatile.Read(ref asking);
         logAnswer.Set();
-        var hungReports = await Task.WhenAll(looks);
+        var joined = await Task.WhenAll(looks);
         check("health: a look while the log is still being read waits on that read rather than start another",
-            askedAtOnce == 1 && hungReports.All(r => r.Findings.All(f => f.Area != "Log")), $"reads at once={askedAtOnce}");
+            reads == 1 && joined.All(r => !r.LogTimedOut), $"reads={reads}");
 
         // The log read while the storage check runs: a slow drive or share doesn't add its wait to the log's. Each waits
-        // here for the other to have begun (only reading the log asks for its folder), so in either order, one after the
+        // here for the other to have begun, so in either order, one after the
         // other, the first one's wait runs out.
         using var logAsked = new ManualResetEventSlim();
         using var storageAsked = new ManualResetEventSlim();
         bool logSawStorage = false, storageSawLog = false;
-        var plainPaths = TwoCopies.PathsIn(root);
-        var askingPaths = Fake<IApplicationPaths>.Of((m, a) =>
+        var askingPaths = LogAsked(root, () =>
         {
-            if (m.Name == "get_LogDirectoryPath" && !logAsked.IsSet)
+            if (!logAsked.IsSet)
             {
                 logAsked.Set();
                 logSawStorage = storageAsked.Wait(TimeSpan.FromSeconds(5));
             }
-
-            return m.Invoke(plainPaths, a);
         });
         var waitsForLog = Fake<ISystemManager>.Of((m, _) =>
         {
@@ -538,19 +515,8 @@ static class Services
         // /Status sends the dashboard's pages, and a look at the health page sets the same. Switched off: no check, and
         // /Status sends none.
         var withBroken = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { Broken } : null);
-        // The log's folder is asked for only to read the log: counted, what the check every few minutes reads shows.
-        var logLooks = 0;
-        var rootPaths = TwoCopies.PathsIn(root);
-        var countingPaths = Fake<IApplicationPaths>.Of((m, a) =>
-        {
-            if (m.Name == "get_LogDirectoryPath")
-            {
-                Interlocked.Increment(ref logLooks);
-            }
-
-            return m.Invoke(rootPaths, a);
-        });
-        var watcher = Health(countingPaths, withBroken, NoStorage);
+        var logLooks = 0; // what the check every few minutes reads of the log shows here
+        var watcher = Health(LogAsked(root, () => Interlocked.Increment(ref logLooks)), withBroken, NoStorage);
         var statusApi = new ServerControlController(Restart(TwoCopies.PathsIn(root), NoPlugins, false), Maintenance(TwoCopies.PathsIn(root)), watcher)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
@@ -1403,6 +1369,21 @@ static class Services
         restart ?? Restart(paths, plugins, false),
         maintenance ?? Maintenance(paths),
         NullLogger<HealthService>.Instance);
+
+    // The paths in root; `asked` runs each time the log's folder is asked for (only reading the log does).
+    private static IApplicationPaths LogAsked(string root, Action asked)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        return Fake<IApplicationPaths>.Of((m, a) =>
+        {
+            if (m.Name == "get_LogDirectoryPath")
+            {
+                asked();
+            }
+
+            return m.Invoke(paths, a);
+        });
+    }
 
     // No folders: the health check's storage part has nothing to measure.
     private static SystemStorageInfo Storage() => new()
