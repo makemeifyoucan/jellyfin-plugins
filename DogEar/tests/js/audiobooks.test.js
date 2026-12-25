@@ -16289,6 +16289,10 @@ run(async () => {
         // The place reported once a move has landed, s seconds on.
         const landed = async (t, s = 0.2) => { await turns(); playTo(t.w, t.a, t.a.currentTime + s); };
 
+        // The player open, "End of chapter" set, and a place reported with it on.
+        const endOfChapter = async t => { await openQueue(t.w); await setSleep(t.doc, 'chapter'); await landed(t); };
+        // A chapter of another file picked on the player, and a place in it reported.
+        const pickAndLand = async (t, i) => { pickChapter(t, i); await wait(1500); await landed(t); };
         // Whether the book, playing on second by second, is paused before its place is `end` (seconds).
         const pausesBy = async (t, end) => {
             for (let s = t.a.currentTime + 1; s < end && !t.a.paused; s++) {
@@ -16636,9 +16640,7 @@ run(async () => {
         {
             // An old jump, first seen after 2 minutes heard on a locked phone, and tapped: that leaves a place too.
             const t = await at1205(), { w, doc, hub, a } = t;
-            await openQueue(w);
-            await setSleep(doc, 'chapter');
-            playTo(w, t.a, t.a.currentTime + 0.2);
+            await endOfChapter(t);
             setHidden(doc, true);
             doc.querySelector('.abp-player [data-act="next"]').click();
             await turns();
@@ -16660,9 +16662,7 @@ run(async () => {
         // ---------------- review round 1: what a tap brings back with the place
         {
             const t = await at1205(), { w, doc, a } = t;
-            await openQueue(w);
-            await setSleep(doc, 'chapter');
-            playTo(w, t.a, t.a.currentTime + 0.2);
+            await endOfChapter(t);
             doc.querySelector('.abp-player [data-act="next"]').click();
             await landed(t);
             tapBack(doc);
@@ -16675,9 +16675,7 @@ run(async () => {
             // The timer set for the last chapter, then a move back to the first, which leaves it there: so does the way
             // back to that one.
             const t = await playingAt(A1, 25 * 60), { w, doc, hub, a } = t;
-            await openQueue(w);
-            await setSleep(doc, 'chapter');
-            playTo(w, t.a, t.a.currentTime + 0.2);
+            await endOfChapter(t);
             hub.seek(2 * MIN);
             await landed(t);
             await wait(12000);
@@ -16742,6 +16740,31 @@ run(async () => {
             check('way back: gone at a tap that moves the book less than a minute', shown === 'Back to 11:05' && t.a.currentTime > 11 * 60 && wayBack(doc) === null, shown + ' ' + t.a.currentTime + ' ' + wayBack(doc));
             w.close();
         }
+        {
+            // The same with the slider, not the button.
+            const t = await playingAt(A1, 11 * 60), { w, doc, pm, hub } = t;
+            pm.previousTrack();
+            await landed(t);
+            playTo(w, t.a, 10 * 60 + 6);
+            hub.seek((11 * 60 + 4) * TICKS);
+            await landed(t);
+            check('way back: gone as the slider goes back there, less than a minute', wayBack(doc) === null, wayBack(doc));
+            w.close();
+        }
+        {
+            // A chapter picked in the button's last second, in a file slow to come: one jump with the first.
+            const t = await playingAt(multiFiles[0].ItemId, 100, { __play: (plan, q) => wait(3500).then(() => byPlace(multi)(plan, q)) }), { w, doc, pm } = t;
+            await openQueue(w);
+            pm.nextTrack();
+            await wait(1000);
+            await landed(t);
+            await wait(8500);
+            pickChapter(t, 2);
+            await wait(5000);
+            await landed(t);
+            check('way back: two jumps in a row, the second slow to come: to where the first began', playingItem(t) === multiFiles[2].ItemId && wayBack(doc) === 'Back to 1:45', playingItem(t) + ' ' + wayBack(doc));
+            w.close();
+        }
         for (const fails of [false, true]) {
             // Tapped in its last second, and the file to go back to slow to come.
             const t = await playingAt(multiFiles[0].ItemId, 100, { __play: (plan, q) => wait(3500).then(() => (fails ? Promise.reject(new TypeError('Failed to fetch')) : byPlace(multi)(plan, q))) }), { w, doc, pm } = t;
@@ -16761,13 +16784,9 @@ run(async () => {
         {
             // "End of chapter", a chapter picked by mistake 10 s before its end, then the next one, which starts there.
             const t = await playingAt(multiFiles[0].ItemId, 4 * 60 + 45, { __play: byPlace(multi) }), { w, doc } = t;
-            await openQueue(w);
-            await setSleep(doc, 'chapter');
-            playTo(w, t.a, t.a.currentTime + 0.2);
+            await endOfChapter(t);
             for (const c of [2, 1]) {
-                pickChapter(t, c);
-                await wait(1500);
-                await landed(t);
+                await pickAndLand(t, c);
             }
             check('way back: "End of chapter" doesn\'t pause a chapter picked just past the place left', playingItem(t) === multiFiles[1].ItemId && !await pausesBy(t, 10), playingItem(t) + ' ' + t.a.currentTime);
             w.close();
@@ -16775,13 +16794,9 @@ run(async () => {
         {
             // "End of chapter", and the files before measured between the jump and the way back.
             const t = await playingAt(multiFiles[1].ItemId, 100, { 'Audiobooks/Books/book2': unmeasured(), __play: byPlace(multi) }), { w, doc, routes } = t;
-            await openQueue(w);
-            await setSleep(doc, 'chapter');
-            playTo(w, t.a, t.a.currentTime + 0.2);
+            await endOfChapter(t);
             routes['Audiobooks/Books/book2'] = multi;
-            pickChapter(t, 2);
-            await wait(1500);
-            await landed(t);
+            await pickAndLand(t, 2);
             const shown = wayBack(doc);
             tapBack(doc);
             await wait(1500);
@@ -16795,9 +16810,7 @@ run(async () => {
             await openQueue(w);
             await playToEnd(w, t.a);
             playTo(w, t.a, 5);
-            pickChapter(t, 2);
-            await wait(1500);
-            await landed(t);
+            await pickAndLand(t, 2);
             check('way back: from the first seconds of a file reached by listening', playingItem(t) === multiFiles[2].ItemId && wayBack(doc) === 'Back to 5:05', playingItem(t) + ' ' + wayBack(doc));
             w.close();
         }
@@ -16810,9 +16823,7 @@ run(async () => {
             pickChapter(t, 1);
             await wait(1500);
             playTo(w, t.a = t.hub.element(), 5);
-            pickChapter(t, 2);
-            await wait(1500);
-            await landed(t);
+            await pickAndLand(t, 2);
             check('way back: from the first seconds of a file DogEar started', playingItem(t) === multiFiles[2].ItemId && wayBack(doc) === 'Back to 5:05', playingItem(t) + ' ' + wayBack(doc));
             w.close();
         }
