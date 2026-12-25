@@ -1,4 +1,4 @@
-// A script written in parts (x.js, its parts under x/): whole(), parts() and scripts() of tools/strip.js, tools/join.js
+// A script written in parts (x.js, its parts under x/): whole(), sources() and scripts() of tools/strip.js, tools/join.js
 // (the script at a commit too), and what the checks make of one: tools/check-served.js, tools/check-organization.js and
 // tools/check-moves.sh, on made-up plugins in a scratch repository. The build's part is strip-build.test.js's.
 // Needs git, and acorn from package.json. Run: node tools/tests/script-parts.test.js
@@ -9,7 +9,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { onlyScratchGit } = require('../scratch-git');
 const { checks } = require('../checks');
-const { whole, parts, scripts, strip } = require('../strip');
+const { whole, sources, scripts, strip } = require('../strip');
 
 const TOOLS = path.join(__dirname, '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'script-parts-test-'));
@@ -42,13 +42,14 @@ const B = '// ==== b\n\nvar b = 1;\n';
 const WHOLE = '/*\n * The map.\n */\n(function () {\n    // ==== a: what it is\n    function a(n) {\n        return n;\n    }\n'
     + '    // ==== b\n\n    var b = 1;\n    a(b);\n})();\n';
 
-// ---------------------------------------------------------------- whole(), parts() and scripts()
+// ---------------------------------------------------------------- whole(), sources() and scripts()
 
 {
     const { folder, web, script } = plugin(X, { 'a.js': A, 'shared/b.js': B, 'notes.txt': 'no script' });
     const got = whole(script);
     equal('whole: each part in the place of the line that includes it, at its indentation, empty lines left empty', got.text, WHOLE);
-    equal('parts: the .js files under the folder named as the script, in folders of their own too', parts(script), ['x/a.js', 'x/shared/b.js']);
+    equal('sources: the script and its parts', sources(folder),
+        ['x.js', 'x/a.js', 'x/shared/b.js'].map(file => `Jellyfin.Plugin.P/Web/${file}`));
     equal('scripts: the script, not its parts', scripts(folder), ['Jellyfin.Plugin.P/Web/x.js']);
     const at = line => { const { file, line: l } = got.at(line); return `${path.relative(web, file)}:${l}`; };
     equal('whole: where a line comes from: the script, a part, the script after its parts',
@@ -64,6 +65,19 @@ const WHOLE = '/*\n * The map.\n */\n(function () {\n    // ==== a: what it is\n
 {
     const { script } = plugin('\uFEFF// @include x/a.js\nvar x;\n', { 'a.js': '\uFEFFvar a;' });
     equal('whole: byte order marks left out, a part\'s last line ended or not', whole(script).text, 'var a;\nvar x;\n');
+}
+{
+    const { web, script, folder } = plugin('var x;\n// @include x/a.js\n// @include x/a/c.js\n',
+        { 'a.js': '/* A map,\n   over lines. */\nvar a;\n', 'a/c.js': 'var c;\n' });
+    const got = whole(script);
+    equal('whole: a part\'s opening block left out, as over lines it could stand only at the top', got.text, 'var x;\nvar a;\nvar c;\n');
+    equal('whole: ...and the lines after it still known', got.at(2), { file: path.join(web, 'x', 'a.js'), line: 3 });
+    equal('scripts: a part under a folder named as another part belongs to the script', scripts(folder), ['Jellyfin.Plugin.P/Web/x.js']);
+}
+{
+    const { script, web } = plugin('// @include x/a.js\n', { 'a.js': '' });
+    fs.writeFileSync(path.join(web, 'x', 'a.js'), Buffer.from('\uFEFFvar a;\n', 'utf16le'));
+    equal('whole: a part in UTF-16: refused', thrown(() => whole(script)), `not UTF-8, save it as UTF-8: ${path.join(web, 'x', 'a.js')}`);
 }
 for (const [what, text, files, message] of [
     ['a part no line includes', 'var x;\n', { 'a.js': A }, 'no line includes its part x/a.js'],
@@ -93,8 +107,9 @@ const node = (tool, folder) => {
 }
 {
     const { folder } = plugin(X, { 'a.js': A, 'shared/b.js': 'var b = 1;\n/* two\n   lines */\n' });
-    equal('check-served: a finding in a part is at the part\'s own line', node('check-served.js', folder).lines[0].split(': ')[0],
-        `${path.basename(folder)}/Jellyfin.Plugin.P/Web/x/shared/b.js:2`);
+    const found = node('check-served.js', folder).lines[0];
+    check('check-served: a finding in a part is at the part\'s own lines',
+        found.startsWith(`${path.basename(folder)}/Jellyfin.Plugin.P/Web/x/shared/b.js:2: a /* */ comment over lines (lines 2-3)`), found);
     const lost = plugin(X, { 'a.js': A });
     const r = node('check-served.js', lost.folder);
     check('check-served: parts that don\'t fit: exit 2, naming the script and the line', r.status === 2
@@ -105,16 +120,14 @@ const node = (tool, folder) => {
     const half = plugin(X, { 'a.js': 'function a(n) {\n', 'shared/b.js': 'return n;\n}\nvar b = 1;\n' });
     const r = node('check-organization.js', half.folder);
     check('check-organization: a part that isn\'t whole statements: exit 2, naming it', r.status === 2 && /can't parse .*Web\/x\/a\.js/.test(r.err), r);
-    const vars = n => Array.from({ length: n }, (_, i) => `var v${i};`).join('\n');
-    const long = head => `// ==== b: a long one\n${head}\n// ---- one\n${vars(280)}\n// ---- two: more\n${vars(280).replace(/v/g, 'w').replace(/war/g, 'var')}\n`;
-    const lines = head => node('check-organization.js', plugin(X, { 'a.js': A, 'shared/b.js': long(head) }).folder).lines
-        .map(l => l.replace(/^Plug\d+\/Jellyfin\.Plugin\.P\/Web\//, ''));
-    equal('check-organization: a part over 500 lines without a map: found', lines('')[0],
-        'x/shared/b.js:1: no map: a script over 500 lines opens with a map of its sections (// lines after its first header, before any code)');
-    equal('check-organization: ...with a header its map doesn\'t name: found', lines('//\n// Its sections: one.')[0],
-        'x/shared/b.js:285: map: "two" isn\'t named in the map after "one" (header "two: more")');
-    check('check-organization: ...with a map in the // lines after its first header: passes',
-        / pass \(0 allowed/.test(lines('//\n// Its sections: one; two.')[0]), lines('//\n// Its sections: one; two.'));
+    const vars = (n, name) => Array.from({ length: n }, (_, i) => `var ${name}${i};`).join('\n');
+    const long = map => `${map}// ==== b: a long one\n// ---- one\n${vars(280, 'v')}\n// ---- two: more\n${vars(280, 'w')}\n`;
+    const lines = map => node('check-organization.js', plugin(X, { 'a.js': A, 'shared/b.js': long(map) }).folder).lines[0]
+        .replace(/^Plug\d+\/Jellyfin\.Plugin\.P\/Web\//, '');
+    equal('check-organization: a part over 500 lines without a map: found', lines(''),
+        'x/shared/b.js:1: no map: a script over 500 lines opens with a map of its sections (a /* */ comment before any code)');
+    const mapped = lines('/*\n * b: one; two.\n */\n');
+    check('check-organization: ...with one: passes', / pass \(0 allowed/.test(mapped), mapped);
 }
 
 // ---------------------------------------------------------------- at a commit: join.js and check-moves.sh
@@ -131,7 +144,8 @@ function version(files) {
     fs.rmSync(web, { recursive: true, force: true });
     Object.entries(files).forEach(([name, text]) => write(path.join(web, name), text));
     git('add', '-A');
-    git('commit', '-q', '-m', 'v');
+    const made = git('commit', '-q', '-m', 'v');
+    if (made.status !== 0) throw new Error(`no commit: ${made.stderr}`);
     return git('rev-parse', 'HEAD').stdout.trim();
 }
 git('init', '-q');
@@ -146,31 +160,39 @@ write(path.join(web, 'x', 'a.js'), 'var edited;\n');
 equal('join.js: ...as it was at a commit, its parts too', join(repo, x, cut), { status: 0, out: WHOLE, err: '' });
 equal('join.js: ...from a folder of the repository, and by a path up from it', join(path.join(web, 'x'), '../x.js', 'HEAD').out, WHOLE);
 equal('join.js: ...one with no parts there, though it has some now', join(repo, x, one).out, WHOLE);
-check('join.js: no such script at the commit: exit 1, git\'s reason', join(repo, 'Plug/y.js', cut).status === 1
-    && /Plug\/y\.js/.test(join(repo, 'Plug/y.js', cut).err), join(repo, 'Plug/y.js', cut));
-check('join.js: no script given: exit 2', join(repo).status === 2 && join(repo).err.startsWith('usage: '), join(repo));
+let r = join(repo, 'Plug/y.js', cut);
+check('join.js: no such script at the commit: exit 1, git\'s reason', r.status === 1 && r.out === '' && /Plug\/y\.js/.test(r.err), r);
+r = join(repo);
+check('join.js: no script given: exit 2', r.status === 2 && r.err.startsWith('usage: '), r);
 
-const moves = (...args) => {
-    const r = spawnSync('bash', ['tools/check-moves.sh', ...args], { cwd: repo, encoding: 'utf8' });
-    return { status: r.status, lines: (r.stdout + r.stderr).trim().split('\n') };
+// check-moves.sh, its exit code and its lines, each checked once.
+const moves = (what, args, status, lines) => {
+    const run = spawnSync('bash', ['tools/check-moves.sh', ...args], { cwd: repo, encoding: 'utf8' });
+    const got = (run.stdout + run.stderr).trim().split('\n');
+    check(`check-moves.sh: ${what}`, run.status === status && got.length === lines.length
+        && lines.every((line, i) => got[i].startsWith(line)), { status: run.status, got });
 };
-const same = r => r.status === 0 && r.lines.length === 1 && r.lines[0].startsWith(`OK: ${x}, whole (`);
-check('check-moves.sh: a script cut into parts: the same program, compared once', same(moves(one, cut)), moves(one, cut));
-check('check-moves.sh: ...and put together again', same(moves(cut, one)), moves(cut, one));
-check('check-moves.sh: a part changed in the working tree: different, named by the whole script', moves(cut).status === 1
-    && moves(cut).lines.some(l => l.startsWith(`DIFFERENT: ${x}, whole (`)), moves(cut));
+moves('a script cut into parts: the same program, compared once', [one, cut], 0, [`OK: ${x} (`]);
+moves('...and put together again', [cut, one], 0, [`OK: ${x} (`]);
+moves('a part changed in the working tree: different, each side\'s line in its own file', [cut], 1,
+    ['DIFFERENT in the program > statement 1 (function): statement 1 is only in the new version', '  old (none)',
+        `  new ${x.replace('.js', '/a.js')}:1  var edited;`, 'DIFFERENT in the program > statement 1 (function): function a is gone',
+        `  old ${x.replace('.js', '/a.js')} (base):2  function a(n) {`, '  new (none)', `DIFFERENT: ${x} (`]);
 const moved = version({ 'x.js': X.replace('x/a.js', 'x/a2.js'), 'x/a2.js': '// why\n' + A, 'x/shared/b.js': B });
-check('check-moves.sh: a part renamed, a comment added: the same program', same(moves(cut, moved)), moves(cut, moved));
+moves('a part renamed, a comment added: the same program', [cut, moved], 0, [`OK: ${x} (`]);
 const between = version({ 'x.js': X, 'x/a.js': '// ==== a\nvar b = 1;\n', 'x/shared/b.js': A });
-check('check-moves.sh: a function moved to another part: the same program', same(moves(cut, between)), moves(cut, between));
+moves('a function moved to another part: the same program', [cut, between], 0, [`OK: ${x} (`]);
+const y = x.replace('x.js', 'y.js');
+const renamed = version({ 'y.js': X.replace(/x\//g, 'y/'), 'y/a.js': A, 'y/shared/b.js': B });
+moves('a script renamed with its parts: compared once, against its old name', [cut, renamed], 0, [`OK: ${y} (renamed from ${x}) (`]);
 const lone = version({ 'x.js': X, 'x/a.js': A, 'x/shared/b.js': B, 'y.js': 'var y;\n' });
-check('check-moves.sh: a script of its own beside it: new, the parts unchanged', moves(cut, lone).status === 1
-    && moves(cut, lone).lines.join() === 'DIFFERENT: Plug/Jellyfin.Plugin.P/Web/y.js is new', moves(cut, lone));
+moves('a script of its own beside it: new, the parts unchanged', [cut, lone], 1, [`DIFFERENT: ${y} is new`]);
+const nested = version({ 'x.js': X + '// @include x/a/c.js\n', 'x/a.js': A, 'x/a/c.js': 'var c;\n', 'x/shared/b.js': B });
+const commented = version({ 'x.js': X + '// @include x/a/c.js\n', 'x/a.js': A, 'x/a/c.js': '// why\nvar c;\n', 'x/shared/b.js': B });
+moves('a comment in a part under a folder named as another part: the same program', [nested, commented], 0, [`OK: ${x} (`]);
 const broken = version({ 'x.js': 'var x;\n', 'x/a.js': A });
-check('check-moves.sh: parts that don\'t fit: exit 2, saying so', moves(cut, broken).status === 2
-    && moves(cut, broken).lines.some(l => l.includes('no line includes its part x/a.js')), moves(cut, broken));
-const gone = version({ 'z.js': 'var z;\n' });
-check('check-moves.sh: the script and its parts gone: said once', moves(cut, gone).status === 1
-    && moves(cut, gone).lines.filter(l => l === `DIFFERENT: ${x} is gone`).length === 1, moves(cut, gone));
+moves('parts that don\'t fit: exit 2, saying so', [cut, broken], 2, [`check-moves.js: ${x}: no line includes its part x/a.js`]);
+const gone = version({ 'z.js': 'var zebra = [1, 2, 3];\n' });
+moves('the script and its parts gone: said once', [cut, gone], 1, [`DIFFERENT: ${x} is gone`, `DIFFERENT: ${x.replace('x.js', 'z.js')} is new`]);
 
 run(async () => {}); // the checks above ran as the file loaded: the summary

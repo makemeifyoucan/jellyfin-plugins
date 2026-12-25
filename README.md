@@ -70,7 +70,7 @@ stops it at once: it installs the npm packages again if `node_modules` isn't wha
 already), runs the tests of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files
 against the organization rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A
 plugin's `tests/organization.json` lists what it still carries (`{}` when nothing); a plugin without it fails. Each
-script (one written in parts, as *A script in parts* says, put together) must also stay the same code when sent without its comments (the opening `/* */` block, whole-line `//` comments,
+script must also stay the same code when sent without its comments (the opening `/* */` block, whole-line `//` comments,
 blank lines and the white space around each line: `tools/strip.js`): nothing else in it spans lines, no string or
 template literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and
 stripped). The build strips every script a plugin embeds (`tools/strip-scripts.targets`, from
@@ -115,12 +115,11 @@ been written in one file.
   statements, and no include line of its own.
 - Every `.js` file under `x/` has its one line in `x.js`. A part with no line, a line with no part, or one named twice
   stops the build. The project embeds `x.js` alone (not `Web\**\*.js`): the build refuses a part embedded by itself.
-- The organization rules hold for `x.js` and for each part by itself. A part over 500 lines has its map in `//` lines
-  after its first header, since only the block a whole script opens with may be a `/* */` over lines.
+- The organization rules hold for `x.js` and for each part by itself: a part over 500 lines opens with its own map.
 - What reads the script as devices get it, a test say, reads it whole: `whole(file).text` from `tools/strip.js` in
   Node.js, or `node tools/join.js <script.js> [<commit>]`, which prints it as it is or as it was at a commit.
-  `tools/check-served.js` names a finding by the part's own file and line; `tools/check-moves.sh` compares the whole
-  script, so code can move between parts.
+  The checks name a finding by the part's own file and line, and `tools/check-moves.sh` compares the whole script, so
+  code can move between parts.
 
 ### Checking the plugins in a real Jellyfin
 

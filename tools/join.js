@@ -2,9 +2,8 @@
 //
 //   node tools/join.js <script.js> [<commit>]
 //
-// Paths are from the current folder; with a commit, both the script and its parts are read from it. A script with no parts
-// is printed as it is. tools/check-moves.sh compares two versions of a script this way, and a plugin's tests can run an
-// older one (its notes say how).
+// Paths are from the current folder; with a commit, both the script and its parts are read from it. A script with no
+// parts is printed as it is.
 // Exit 0: printed. Exit 1: nothing printed, as there's no such script or its parts don't fit (said on stderr). Exit 2:
 // wrong use.
 'use strict';
@@ -12,34 +11,55 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { whole } = require('./strip');
 
-// Files as they were at a commit (whole()'s files): git's own paths, from the current folder.
-function at(commit) {
-    const git = (...args) => {
-        const run = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 1 << 28 });
-        if (run.error || run.status !== 0) {
-            throw new Error(run.error ? run.error.message : run.stderr.trim());
-        }
-        return run.stdout;
-    };
+// git's output, as bytes; its own words thrown when it fails.
+function git(args, input) {
+    const run = spawnSync('git', args, { input, maxBuffer: 1 << 28 });
+    if (run.error || run.status !== 0) {
+        throw new Error(run.error ? run.error.message : run.stderr.toString().trim());
+    }
+    return run.stdout;
+}
+
+// Files as they were at a commit, for whole(): git's own paths, from the current folder.
+function atCommit(commit) {
     const here = file => './' + path.relative('.', file).split(path.sep).join('/');
+    const texts = new Map(); // by here(): what list() has read, a folder's files in one go
     return {
-        read: file => git('show', `${commit}:${here(file)}`),
-        // -z: names as they are, unquoted. Regular files alone, as whole() reads them on disk: no link (mode 120000).
-        list: folder => git('ls-tree', '-r', '-z', commit, '--', here(folder) + '/').split('\0').filter(Boolean)
-            .map(entry => /^(\d+) \w+ \w+\t(.*)$/s.exec(entry)).filter(([, mode]) => mode.startsWith('100'))
-            .map(([, , file]) => path.posix.relative(here(folder), file)).filter(file => file.endsWith('.js')),
+        read: file => texts.get(here(file)) ?? git(['show', `${commit}:${here(file)}`]).toString('utf8'),
+        list: folder => {
+            // -z: names as they are, unquoted. Regular files alone, as on disk: no link (mode 120000).
+            const found = git(['ls-tree', '-r', '-z', commit, '--', here(folder) + '/']).toString('utf8').split('\0')
+                .map(entry => /^100\d+ blob (\w+)\t(.*\.js)$/s.exec(entry)).filter(Boolean)
+                .map(([, hash, file]) => ({ hash, file }));
+            // For each hash, a line "<hash> blob <size>", then the file and a line break.
+            let rest = found.length ? git(['cat-file', '--batch'], found.map(f => f.hash + '\n').join('')) : null;
+            for (const { file } of found) {
+                const start = rest.indexOf('\n') + 1, end = start + Number(rest.toString('utf8', 0, start).split(' ')[2]);
+                texts.set(here(file), rest.toString('utf8', start, end));
+                rest = rest.subarray(end + 1);
+            }
+            return found.map(({ file }) => path.posix.relative(here(folder), file));
+        },
     };
 }
 
-const args = process.argv.slice(2);
-if (args.length < 1 || args.length > 2 || args.some(arg => arg.startsWith('-'))) {
-    console.error('usage: node tools/join.js <script.js> [<commit>]');
-    process.exitCode = 2;
-} else {
-    try {
-        process.stdout.write(whole(args[0], args[1] === undefined ? undefined : at(args[1])).text);
-    } catch (e) {
-        console.error(`tools/join.js: ${args[0]}: ${e.message}`);
-        process.exitCode = 1;
+module.exports = { git, atCommit };
+
+function main(args) {
+    if (args.length < 1 || args.length > 2 || args.some(arg => arg.startsWith('-'))) {
+        console.error('usage: node tools/join.js <script.js> [<commit>]');
+        return 2;
     }
+    const [script, commit] = args;
+    try {
+        process.stdout.write(whole(script, commit === undefined ? undefined : atCommit(commit)).text);
+        return 0;
+    } catch (e) {
+        console.error(`tools/join.js: ${script}: ${e.message}`);
+        return 1;
+    }
+}
+
+if (require.main === module) {
+    process.exitCode = main(process.argv.slice(2));
 }

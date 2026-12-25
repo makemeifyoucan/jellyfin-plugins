@@ -204,7 +204,7 @@ const noOutput = () => fs.readdirSync(scratch).every((f) => !f.startsWith('run.o
 // A script that isn't UTF-8 (UTF-16, with its byte order mark): strip.js stops, writing nothing.
 fs.writeFileSync(path.join(web, 'utf16.js'), Buffer.from('\uFEFFvar a;\n', 'utf16le'));
 let run = stripRun(path.join(web, 'utf16.js'));
-check('a script in UTF-16: strip.js stops, saying so, and writes nothing', run.status === 1 && run.stderr.includes("isn't UTF-8")
+check('a script in UTF-16: strip.js stops, saying so, and writes nothing', run.status === 1 && run.stderr.includes(": not UTF-8")
     && noOutput(), run);
 fs.rmSync(path.join(web, 'utf16.js'));
 
@@ -299,7 +299,7 @@ for (const [what, items, says] of [
         ['<EmbeddedResource Include="Web\\a.de.js" />', '<EmbeddedResource Include="Web\\b.js" LogicalName="b.again.js" />'],
         /^(?=.*embeds .*Jellyfin\.Plugin\.P\.Web\.a\.js)(?=.*embeds .*Jellyfin\.Plugin\.P\.Web\.b\.js).* \(names compared ignoring case\):/m],
     // What strip.js says shows at build.sh's verbosity (quiet), which hides what a command prints but its errors.
-    ['a script in UTF-16', ['<EmbeddedResource Include="Web\\u.js" />'], /strip\.js : error : \S*Web.u\.js isn't UTF-8/],
+    ['a script in UTF-16', ['<EmbeddedResource Include="Web\\u.js" />'], /strip\.js : error : \S*Web.u\.js: not UTF-8/],
     ['a script named .JS', ['<EmbeddedResource Include="Web\\d.JS" />'],
         /strip\.js : error : \S*Web.d\.JS isn't a script tools\/check-served\.js checks/],
     ['a script tools/check-served.js doesn\'t check', ['<EmbeddedResource Include="Web\\node_modules\\x.js" />'],

@@ -14,8 +14,7 @@
 //   Client Fixes' "fix: <id>" sections, one per fix: its server tests hold them to the catalogue's order), so what
 //   follows their name isn't checked. A name is found as words anywhere after the one before it, so the map's other
 //   prose can stand in for a name its list leaves out: a map keeps its list together, before any other prose that names
-//   the same things. A part's map is in the // lines after its first header, before any code: only the block a whole
-//   script opens with may be a /* */ over lines.
+//   the same things.
 // - Stretches: in a script over 500 lines, no more than 300 lines without a header, from the top to the end.
 // - Functions: none over 80 lines, other than one that holds headers of its own (a closure of sections; a header is
 //   the innermost function's around it) or the closure a script runs in (the script's one statement, directives and
@@ -52,7 +51,7 @@ function loadAcorn() {
 const acorn = loadAcorn();
 // The list of a plugin's scripts, after acorn (a copy of the tool alone stops above, as it says): tools/strip.js holds
 // it, so the build's strip, which loads no npm package, refuses what it leaves out.
-const { scripts, parts } = require('./strip');
+const { sources } = require('./strip');
 
 // ---------------------------------------------------------------- reading a script
 
@@ -114,18 +113,10 @@ function headers(src, comments, lines) {
     return found;
 }
 
-// The map's text, its lines joined: the first /* */ comment, when no code comes before it; in a part, the // comments
-// between its first header and the next one or any code. Null when there's none.
-function mapText(ast, comments, heads, part) {
-    const code = ast.body.length ? ast.body[0].start : Infinity;
-    if (part) {
-        const end = heads.length > 1 ? heads[1].line : Infinity;
-        const lines = heads.length ? comments.filter(c => c.type === 'Line' && c.start < code
-            && c.loc.start.line > heads[0].line && c.loc.start.line < end) : [];
-        return lines.length ? lines.map(c => c.value).join(' ').replace(/\s+/g, ' ') : null;
-    }
+// The map's text, its lines joined: the first /* */ comment, when no code comes before it; null when there's none.
+function mapText(ast, comments) {
     const first = comments.find(c => c.type === 'Block');
-    if (!first || code < first.start) {
+    if (!first || (ast.body.length && ast.body[0].start < first.start)) {
         return null;
     }
     return first.value.split(LINE_BREAK).map(l => l.replace(/^\s*\* ?/, '')).join(' ').replace(/\s+/g, ' ');
@@ -303,20 +294,19 @@ function checkFunctions(ast, src, heads) {
             text: `function ${f.name}: ${f.end - f.start + 1} lines` }));
 }
 
-// Everything the rules find in one script, or one part: {kind: 'map' | 'stretches' | 'functions', key, length, line,
-// text}.
-function check(src, part = false) {
+// Everything the rules find in one script: {kind: 'map' | 'stretches' | 'functions', key, length, line, text}.
+function check(src) {
     const { ast, comments } = parse(src);
     const lines = lineCount(src);
     const heads = headers(src, comments, lines);
     const findings = [];
     if (lines > MAP_LINES) {
-        const map = mapText(ast, comments, heads, part);
+        const map = mapText(ast, comments);
         if (map === null) {
             findings.push({ kind: 'map', line: 1, text: `no map: a script over ${MAP_LINES} lines opens with a map of`
-                + ` its sections (${part ? '// lines after its first header, before' : 'a /* */ comment before'} any code)` });
+                + ' its sections (a /* */ comment before any code)' });
         } else {
-            findings.push(...checkMap(map, part ? heads.slice(1) : heads)); // a part's first header is its title
+            findings.push(...checkMap(map, heads));
         }
         findings.push(...checkStretches(heads, lines));
     }
@@ -423,13 +413,10 @@ function main(args) {
     const results = new Map();
     try {
         list = loadList(listName);
-        const partsOf = script => parts(path.join(folder, script))
-            .map(name => path.posix.join(path.posix.dirname(script), name));
-        const all = scripts(folder).flatMap(script => [[script, false], ...partsOf(script).map(part => [part, true])]);
-        for (const [script, part] of all) {
+        for (const script of sources(folder)) {
             const file = path.posix.join(folder, script);
             try {
-                results.set(script, check(fs.readFileSync(file, 'utf8'), part));
+                results.set(script, check(fs.readFileSync(file, 'utf8')));
             } catch (e) {
                 // acorn's, from parse(); anything else is this tool's own failure, and stops it with its stack.
                 throw e instanceof SyntaxError ? cantCheck(`can't parse ${file}: ${e.message}`) : e;

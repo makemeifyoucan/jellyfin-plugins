@@ -9,18 +9,17 @@
 // \ at a line's end, a template literal over lines, or another /* */ comment over lines would come out changed, or
 // broken.
 //
-// For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), its parts in
-// place (whole() in tools/strip.js) and a byte order mark it starts with left out first (as the build's strip does, and
-// a plugin reading the script as text):
+// For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output, its parts in place (scripts() and whole() in
+// tools/strip.js), a byte order mark it starts with left out first (as the build's strip does, and a plugin reading the
+// script as text):
 // - Spans: no token (a string, a template literal's text; its ${ } parts may span lines) holds a \n, and no comment
 //   does but the /* */ block the script opens with, in the lines strip() drops. Each is named by its lines.
 // - Same code: the script as strip() leaves it has the source's tokens, each with the same text, and a line break
 //   before each one (in the gap or in a comment there) exactly where the source has one.
 // - Stripped once: strip() of the stripped script is the stripped script (a script is sent as the build
 //   embedded it, never stripped again).
-// It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do; the part's own file and line, a
-// second line it names in the text counted in the whole script), and a line for the plugin:
-// its scripts' sizes, whole and stripped.
+// It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do; in the part's own
+// file, for one in a part), and a line for the plugin: its scripts' sizes, whole and stripped.
 // Exit 0: every script passes. Exit 1: a finding. Exit 2: can't check (no plugin folder, a script that doesn't parse,
 // the tool's own failure).
 'use strict';
@@ -76,14 +75,14 @@ function lineFinder(src) {
 }
 
 // Tokens and comments that span lines, the comment the script opens with aside.
-function spans(src, { tokens, comments }) {
+function spans(src, { tokens, comments }, lineOf) {
     const found = [];
     for (const t of tokens) {
         // At \n, where the strip splits the script: a U+2028 in a string is served as it is. Only strings and template
         // literals' text can hold one (a regular expression with a line break in it doesn't parse).
         if (t.text.includes('\n')) {
             const kind = t.label === 'string' ? 'a string continued over lines' : 'a template literal over lines';
-            found.push({ line: t.from, text: `${kind} (lines ${t.from}-${t.to})` });
+            found.push({ line: t.from, text: `${kind} (lines ${lineOf(t.from)}-${lineOf(t.to)})` });
         }
     }
     // The comment the lines strip() drops hold whole: the opening block.
@@ -91,7 +90,7 @@ function spans(src, { tokens, comments }) {
     const dropped = lines.slice(0, opening(lines).dropped).join('\n').length;
     comments.forEach(c => {
         if (c.end > dropped && src.slice(c.start, c.end).includes('\n')) {
-            found.push({ line: c.from, text: `a /* */ comment over lines (lines ${c.from}-${c.to}): only the block the`
+            found.push({ line: c.from, text: `a /* */ comment over lines (lines ${lineOf(c.from)}-${lineOf(c.to)}): only the block the`
                 + ' script opens with, which the strip drops, may span lines' });
         }
     });
@@ -114,13 +113,14 @@ function sameCode(source, served) {
 }
 
 // Every finding for a script, by line, and its stripped text. Throws acorn's SyntaxError when the source doesn't
-// tokenize; a stripped script that doesn't is a finding.
-function check(whole) {
+// tokenize; a stripped script that doesn't is a finding. A finding's line is the text's; lineOf gives the one to print
+// where its own text names lines.
+function check(text, lineOf = line => line) {
     // As the build's strip takes it, and a plugin reading the script as text (a StreamReader).
-    const src = withoutBom(whole);
+    const src = withoutBom(text);
     const source = read(src);
     const stripped = strip(src);
-    const findings = spans(src, source);
+    const findings = spans(src, source, lineOf);
     // Sent as stripped once: a plugin's server sends what the build embedded, never stripping it again (README),
     // so that text must be what the rule leaves. One whose stripped text opens with a /* */ block loses more stripped
     // again: '/* a */\n/* b */\nc;' strips to '/* b */\nc;', and that to 'c;'.
@@ -173,7 +173,7 @@ function main(args) {
             return 2;
         }
         try {
-            result = check(src.text);
+            result = check(src.text, line => src.at(line).line);
         } catch (e) {
             if (!(e instanceof SyntaxError)) {
                 throw e; // the tool's own failure: its stack, exit 2

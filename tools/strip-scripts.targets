@@ -12,11 +12,11 @@
        time, the rest that tools/check-served.js doesn't check: README says where a script belongs) or when two share a
        manifest name, which the compiler doesn't forbid (a language's copy, x.de.js, is named as x.js is, and
        LogicalName may differ): their stripped file would be one. _StripScripts writes the files, again only when a
-       script, a part of one, strip.js, this file or the project file changes (a part taken away changes its script, which
-       includes it). _StrippedScripts then swaps each script for its stripped
-       file, keeping every metadata value (a CopyToOutputDirectory too, which then copies the stripped file), so the DLL
-       holds it under its usual name (last in its list of resources); _GenerateCompileInputs passes the swapped items to
-       the compiler, which takes the stripped files as inputs. -->
+       script, a part of one, strip.js, this file or the project file changes (a part taken away changes its script,
+       which includes it). _StrippedScripts then swaps each script for its stripped file, keeping every metadata value (a
+       CopyToOutputDirectory too, which then copies the stripped file), so the DLL holds it under its usual name (last in
+       its list of resources); _GenerateCompileInputs passes the swapped items to the compiler, which takes the stripped
+       files as inputs. -->
   <Target Name="_ScriptsToStrip" AfterTargets="CreateManifestResourceNames">
     <PropertyGroup>
       <_StrippedDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'stripped'))</_StrippedDir>
@@ -25,7 +25,7 @@
       <!-- Ignoring case: x.JS is one too, which strip.js refuses. -->
       <_ScriptToStrip Include="@(EmbeddedResource->WithMetadataValue('Extension', '.js'))"
                       Stripped="$(_StrippedDir)%(ManifestResourceName)" />
-      <!-- A script written in parts (whole() in strip.js): the .js files of the folder named as it, beside it. -->
+      <!-- The parts of a script written in parts (whole() in strip.js). -->
       <_ScriptPart Include="%(_ScriptToStrip.RootDir)%(_ScriptToStrip.Directory)%(_ScriptToStrip.Filename)/**/*.js" />
       <!-- Compared by ordinal: by culture, a folder named as the project's and a zero-width space would count as in
            it. -->

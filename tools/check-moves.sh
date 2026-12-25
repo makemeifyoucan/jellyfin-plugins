@@ -4,11 +4,11 @@
 #   tools/check-moves.sh --plugin <Folder> <base> [<head>] [--dll]   (no <head>: the working tree, new files included)
 #
 # Each changed script in the repository goes through check-moves.js (the same statements in the same order in every
-# scope; a renamed one against its old name), one written in parts (tools/strip.js) as the whole script its parts make, so
-# code may move between the script and its parts, and the plugin's C# (the folder of <Folder>/Jellyfin.Plugin.*/*.csproj)
-# through check-moves-cs.py (the same members, each whole, serialized member order and static initializers). Every other
-# changed file (CSS, HTML, the project file, tests' C#, README, other plugins' C#) is listed as not checked: read those
-# yourself. Without --plugin, all C# is listed as not checked.
+# scope; a renamed one against its old name; one written in parts whole, so code may move between its files), and the
+# plugin's C# (the folder of <Folder>/Jellyfin.Plugin.*/*.csproj) through check-moves-cs.py (the same members, each
+# whole, serialized member order and static initializers). Every other changed file (CSS, HTML, the project file, tests'
+# C#, README, other plugins' C#) is listed as not checked: read those yourself. Without --plugin, all C# is listed as
+# not checked.
 #
 # --dll also builds the plugin's two versions without a PDB and expects the same DLL, byte for byte. That holds when only
 # usings, comments or layout changed; moving a member changes the metadata order, so a reorganization that moves members
@@ -54,71 +54,21 @@ else
 fi
 [ -n "$CHANGED" ] || { echo "OK: nothing changed"; exit 0; }
 
-show() {   # one version of a file, or nothing when it isn't there
-    if [ -n "$1" ]; then git show "$1:$2" 2>/dev/null; else cat "$2" 2>/dev/null; fi
-}
-
-there() {   # whether a path is in one version
-    if [ -n "$1" ]; then git cat-file -e "$1:$2" 2>/dev/null; else [ -e "$2" ]; fi
-}
-
-# The script written in parts a .js file belongs to, in either version: x.js for a file under x/, and for x.js itself when
-# there is an x/. Nothing for any other file.
-parted() {
-    local at=${1%.js}
-    while [ "$at" != . ] && [ "$at" != / ]; do
-        if { there "$BASE" "$at.js" || there "$HEAD" "$at.js"; } && { there "$BASE" "$at" || there "$HEAD" "$at"; }; then
-            printf '%s\n' "$at.js"
-            return
-        fi
-        at=$(dirname "$at")
-    done
-}
-
-compare() {   # $TMP/old.js and $TMP/new.js, under these names
-    local out rc
-    out=$(node tools/check-moves.js "$TMP/old.js" "$TMP/new.js"); rc=$?
-    printf '%s\n' "$out" | sed "s|$TMP/new.js|$2|g; s|$TMP/old.js|$1 (base)|g"
-    [ $rc = 0 ] || STATUS=$(( rc > STATUS ? rc : STATUS ))
-}
-
-STATUS=0 UNCHECKED=() CS=0
-PARTED=()   # the scripts written in parts that changed: each is compared whole, once, below
+STATUS=0 UNCHECKED=() JS="" CS=0
 while IFS=$'\t' read -r status old new; do
     [ -n "$new" ] || new=$old
     case "$new" in
         node_modules/*|*/node_modules/*) UNCHECKED+=("$new") ;;
-        *.js)
-            oldwhole=$(parted "$old") newwhole=$(parted "$new")
-            if [ -n "$oldwhole$newwhole" ]; then
-                [ -z "$oldwhole" ] || PARTED+=("$oldwhole")
-                [ -z "$newwhole" ] || PARTED+=("$newwhole")
-                if [ -z "$oldwhole" ] && [ "${status:0:1}" = R ]; then echo "DIFFERENT: $old is gone"; STATUS=1; fi
-                if [ -z "$newwhole" ]; then echo "DIFFERENT: $new is new"; STATUS=1; fi
-                continue
-            fi
-            if [ "${status:0:1}" = A ]; then echo "DIFFERENT: $new is new"; STATUS=1; continue; fi
-            if [ "${status:0:1}" = D ]; then echo "DIFFERENT: $new is gone"; STATUS=1; continue; fi
-            show "$BASE" "$old" > "$TMP/old.js"
-            show "$HEAD" "$new" > "$TMP/new.js"
-            label=$new; [ "$old" = "$new" ] || label="$new (renamed from $old)"
-            compare "$old" "$label"
-            ;;
+        *.js) JS+="$status"$'\t'"$old"$'\t'"$new"$'\n' ;;
         *.cs) if [ -n "$SRC" ] && [ "${new#"$SRC"/}" != "$new" ]; then CS=1; else UNCHECKED+=("$new"); fi ;;
         *) if [ "$old" = "$new" ]; then UNCHECKED+=("$new"); else UNCHECKED+=("$new (renamed from $old)"); fi ;;
     esac
 done <<< "$CHANGED"
-while IFS= read -r script; do
-    [ -n "$script" ] || continue
-    if ! there "$BASE" "$script"; then echo "DIFFERENT: $script is new"; STATUS=1; continue; fi
-    if ! there "$HEAD" "$script"; then echo "DIFFERENT: $script is gone"; STATUS=1; continue; fi
-    if node tools/join.js "$script" "$BASE" > "$TMP/old.js" && node tools/join.js "$script" ${HEAD:+"$HEAD"} > "$TMP/new.js"; then
-        compare "$script, whole" "$script, whole"
-    else
-        STATUS=2
-    fi
-done < <(printf '%s\n' "${PARTED[@]:-}" | sort -u)
 
+if [ -n "$JS" ]; then
+    printf '%s' "$JS" | node tools/check-moves.js "$BASE" ${HEAD:+"$HEAD"}; rc=$?
+    [ $rc = 0 ] || STATUS=$(( rc > STATUS ? rc : STATUS ))
+fi
 if [ $CS = 1 ]; then
     python3 tools/check-moves-cs.py --plugin "$PLUGIN" "$BASE" ${HEAD:+"$HEAD"}; rc=$?
     [ $rc = 0 ] || STATUS=$(( rc > STATUS ? rc : STATUS ))
