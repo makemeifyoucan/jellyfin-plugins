@@ -368,10 +368,10 @@ run(async () => {
             check('Put back… of a copy the server can\'t read (' + status + '): said, no form', !form() && doc.querySelector('#sciResult').className === 'sciError');
             await wait(5);
         }
-        shown.parts = Object.assign({}, PARTS, { ServerVersionNow: '12.5.0', Parts: [{ Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: 'version' }, { Name: 'Branding', Files: ['config/branding.xml'], Same: false, Blocked: 'version' }, { Name: 'Trakt', Files: ['plugins/configurations/Trakt.xml'], Same: false, Blocked: 'unread' }] });
+        shown.parts = Object.assign({}, PARTS, { ServerVersionNow: '12.5.0', Parts: [{ Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: 'version' }, { Name: 'Branding', Files: ['config/branding.xml'], Same: false, Blocked: 'version' }, { Name: 'Trakt', Files: ['plugins/configurations/Trakt.xml'], Same: false, Blocked: 'unread' }, { Name: 'Logging', Files: ['config/Logging.json'], Same: false, Blocked: 'case' }] });
         button('putback', 'f').click();
         await until(form);
-        check('a copy of which nothing can be put back: said, why, no button to', /^Nothing in the copy made .* can be put back\./.test(form().textContent) && /General, Branding \(this copy is from Jellyfin 12\.4\.0, and 12\.5\.0 runs now\)/.test(form().textContent) && /Trakt \(a control character in it keeps Jellyfin from reading it/.test(form().textContent) && !form().querySelector('[type="submit"]') && doc.activeElement.textContent === 'Close', form().textContent);
+        check('a copy of which nothing can be put back: said, why, no button to', /^Nothing in the copy made .* can be put back\./.test(form().textContent) && /General, Branding \(this copy is from Jellyfin 12\.4\.0, and 12\.5\.0 runs now\)/.test(form().textContent) && /Trakt \(a control character in it keeps Jellyfin from reading it/.test(form().textContent) && /Logging \(its file's name has other capitals than Jellyfin's own\)/.test(form().textContent) && !form().querySelector('[type="submit"]') && doc.activeElement.textContent === 'Close', form().textContent);
         check('Put back: no errors', errors.length === 0, errors.join(' | '));
         close();
     }
@@ -587,6 +587,8 @@ run(async () => {
         check('what the copy made first doesn\'t have: where it was set aside', lines().length === 2 && lines()[1] === `What was there of General isn't in the copy made first, so it was set aside, in ${FOLDER} under “replaced”.`, lines().join('\n'));
         await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'keep']));
         check('one not put back because what is there can\'t be kept: said', lines().join() === '!Not put back: General (what is there now couldn\'t be kept first: the server\'s log says why).', lines().join('\n'));
+        await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'case']));
+        check('one named in other capitals than Jellyfin\'s file, asked for before an update of the plugin: said', lines().join() === '!Not put back: General (its file\'s name has other capitals than Jellyfin\'s own).', lines().join('\n'));
         await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'changed']));
         check('one written over after it was put back: said', lines().join() === '!Not put back: General (it was, but was changed again before Jellyfin was up).', lines().join('\n'));
         await again(request());

@@ -168,6 +168,7 @@
             // ---------------- Putting back
 
             var UNREAD = 'a control character in it keeps Jellyfin from reading it, and it would start from its defaults';
+            var RECASED = 'its file\'s name has other capitals than Jellyfin\'s own';
 
             // Why a part can't be put back, after its name.
             function because(why, parts) {
@@ -177,6 +178,7 @@
                     case 'gone': return 'not on this server now';
                     case 'setup': return 'from before Jellyfin\'s first setup was finished';
                     case 'unread': return UNREAD;
+                    case 'case': return RECASED;
                     default: return 'damaged in this copy';
                 }
             }
@@ -245,6 +247,7 @@
                     case 'version': return 'Jellyfin was updated first';
                     case 'gone': return 'no longer on this server';
                     case 'unread': return UNREAD;
+                    case 'case': return RECASED;
                     default: return 'the copy is damaged or gone';
                 }
             }
