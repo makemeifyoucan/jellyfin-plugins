@@ -124,9 +124,10 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
   or more first asks the server whether its place moved elsewhere (another device, a change by hand), and goes there if
   so. One rule, `waiting()`, says whether a held Play still counts: add no flags beside it. The page compares no places
   itself: a device that played on with no network is ahead of the server.
-- **While a book's file is on its way**, a seek or a speed from Jellyfin's controls that comes too early is let go:
-  keeping it for later, or blocking the controls, was turned down. DogEar's own seeks, skips and speeds do count then,
-  and so does a further Next or Previous (`audiobooks.js`, *a Next or Previous while the last one's file comes*).
+- **A seek or a speed from Jellyfin's controls that comes before the book's file** is let go: keeping it for later, or
+  blocking the controls, was turned down (dogear-limit-start-on-its-way, case 13). A further Next or Previous is kept
+  (`audiobooks.js`, *a Next or Previous while the last one's file comes*). What DogEar's own controls do then is another
+  matter, in the comments at `startMove` and `setRate`.
 - **Each file on its way has its own note** (`filesAsked`, whose comment says what ends it). Another file's start
   doesn't end it, as nothing cancels the first: tried in review, that lost a Pause.
 
