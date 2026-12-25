@@ -1183,7 +1183,7 @@
         return document.querySelector(player.id === 'htmlvideoplayer' ? '.videoPlayerContainer video' : '.mediaPlayerAudio');
     }
 
-    // The element of an ended load (load, if its player has one: endedLoad), given its source after the stop took it out
+    // The element of an ended load (load, if there is one), given its source after the stop took it out
     // of the page (the play was waiting for it): out of the player's reach, and it would play there.
     function silenceOrphan(player, load) {
         var el = load && load.el;
@@ -6943,7 +6943,7 @@
     // another plugin's player. A Stop while an item loads is next-stop's.
     // Not checked after an upgrade: a load dropped here never gets to show whether Jellyfin would have dropped it.
     // Retired by a plugin release (FixedIn).
-    var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (loadElement, as it is stopped)
+    var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (noteElement)
     var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
 
     // A stream of jellyfin-web's theme media, as themePlay for its play.
@@ -6953,6 +6953,11 @@
 
     function closeLoad(load) {
         openLoads = openLoads.filter(function (l) { return l !== load; });
+    }
+
+    // The element a load began on, noted before the player's destroy lets go of it.
+    function noteElement(load) {
+        load.el = load.el || loadElement(load.player);
     }
 
     function tellDropped(load) {
@@ -6974,7 +6979,7 @@
                 if (player.streamInfo === load.stream) {
                     player.streamInfo = null; // as onPlaybackChanging leaves a player it stops
                 }
-                load.el = loadElement(player);
+                noteElement(load);
                 tellDropped(load);
                 attempt('a player\'s play', tearDown, [player]);
             }
@@ -6995,10 +7000,9 @@
         }
     }
 
-    // The play of one of Jellyfin's players (onPlay): a stream, or, for the app's player, the items and the place to start.
+    // The play of one of Jellyfin's players of songs or videos (onPlay).
     function skipPlay(stream, play, player) {
-        var item = stream.item || (stream.items && stream.items[stream.startIndex || 0]), type = item && item.MediaType;
-        if (isReload(stream) || (type !== 'Audio' && type !== 'Video') || !foundPm || foundPm.syncPlayEnabled) {
+        if (isReload(stream) || !foundPm || foundPm.syncPlayEnabled) {
             return play();
         }
         passLoads(player, themeStream(stream));
@@ -7008,12 +7012,9 @@
         }
         openLoads = openLoads.concat(load).slice(-OPEN_LOADS_AT_MOST);
         return answerUnless(play(), function () { // rule 4
-            if (!load.passed && !(load.over && player !== currentPlayer(foundPm))) {
-                closeLoad(load);
-                return false;
-            }
-            attempt('a player\'s play', dropLoad, [load]);
-            return true;
+            var drop = load.passed || (load.over && player !== currentPlayer(foundPm));
+            attempt('a player\'s play', drop ? dropLoad : closeLoad, [load]);
+            return drop;
         });
     }
 
@@ -7034,11 +7035,11 @@
 
     function hookSkippedLoads(pm) {
         onPlaybackEvent(pm, 'playbackstop', function (e, info) { // rule 2
-            openLoads.forEach(function (load) {
-                if (info && info.nextItem && load.player === info.player) {
-                    load.over = true;
-                }
-            });
+            if (info && info.nextItem) {
+                openLoads.forEach(function (load) {
+                    load.over = load.over || load.player === info.player;
+                });
+            }
         });
         onFetchResult(skipHead);
     }
@@ -7046,14 +7047,14 @@
     FIXES['skipped-load'] = function () {
         withPlaybackManager(hookSkippedLoads);
         onEachPlayer(function (player) {
-            if (jellyfinPlayer(player)) {
+            if (jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'))) {
                 onPlay(player, '__wcfSkipPlay', skipPlay);
             }
         });
-        onTrigger('stopped', function (player, args, dispatch) { // the player's destroy, after this, lets go of its element
+        onTrigger('stopped', function (player, args, dispatch) { // before the player's destroy
             openLoads.forEach(function (load) {
                 if (load.player === player) {
-                    load.el = loadElement(player);
+                    noteElement(load);
                 }
             });
             return dispatch();
