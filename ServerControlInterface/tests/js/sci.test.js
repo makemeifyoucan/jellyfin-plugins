@@ -106,11 +106,11 @@ function changedSince(w) {
 
 // The time from start to the first request to a path after it, then from each to the next, in ms: said as "3000, 1000" for
 // a check's detail, and whether they are the waits given, each up to 100 ms late (the virtual clock's switches; a busy
-// machine in real time).
+// machine in real time) or 2 ms early (in real time, Date.now can see a timer of Node's run 1 ms early).
 function waitsOf(server, path, start) {
     const at = server.requests.filter(r => r.url.includes(path) && r.at >= start).map(r => r.at);
     const waits = at.map((t, i) => t - (i ? at[i - 1] : start));
-    return { said: waits.join(', '), are: (...ms) => waits.length === ms.length && ms.every((m, i) => waits[i] >= m && waits[i] <= m + 100) };
+    return { said: waits.join(', '), are: (...ms) => waits.length === ms.length && ms.every((m, i) => waits[i] >= m - 2 && waits[i] <= m + 100) };
 }
 
 // How many times the page asked the server for its state (/Status).
