@@ -222,6 +222,14 @@
     "guid": "32e8a48d-49a8-4202-bf80-2a6b94545b6a",
     "versions": [
       {
+        "version": "1.0.6.0",
+        "changelog": "made-up reports can no longer do harm. While the probe was on, anyone signed in could send one, unlike any the probe sends, that stopped Jellyfin seconds later, lost every measurement at its next start, or left the settings page without results; many large ones could fill the server's memory (the measurements now take 64 MB at most). Save, pressed before the settings page had loaded its settings, no longer switches the probe off: it saves nothing and says so. The script each device loads while measuring is smaller: about 8 KB instead of 11 KB, before compression. Measuring is unchanged.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/homeloadprobe-1.0.6.0/homeloadprobe_1.0.6.0.zip",
+        "checksum": "97aec8119a54050fc6ad89c865a90305",
+        "timestamp": "2026-12-25T00:24:09Z"
+      },
+      {
         "version": "1.0.5.0",
         "changelog": "installing an older version over this one is safe. Jellyfin then loads both copies for one start: this one stands aside, so the server keeps answering and the settings and measurements are kept (before, every request failed and the settings file was emptied), and the server log says how to keep the older version, since Jellyfin deletes it at the next restart. While measuring, the web client's page still goes out compressed (about 1.5 KB with Brotli instead of 5.5 KB) and a reload of an unchanged page gets a 304. Settings saved at the same moment no longer leave the server and the settings file disagreeing. Measuring is unchanged.",
         "targetAbi": "12.0.0.0",
@@ -264,6 +272,14 @@
   {
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
+      {
+        "version": "0.29.0.0",
+        "changelog": "two new fixes, each with its own switch, on by default and checked after each Jellyfin upgrade. Every web player: Next pressed twice quickly while songs play now goes on by two songs, where Jellyfin went on by one; two presses at most are kept while a song loads. A film, episode or audiobook with a saved place, resumed and then stopped or left while it is still loading, now keeps that place, where Jellyfin put it back to the beginning; this happened when something else was playing before it, another film or the theme video of its own page. With theme songs on (Settings, Display), a film or song picked on a page with a theme now plays when you leave the page before it starts, where the Stop fix kept it from playing. With theme videos on, the same goes for a film, which Jellyfin lost. In both cases, Stop on the now-playing bar still stops it; a Stop from a remote or another device counts from the second press. Stop just after a change of quality, audio or subtitles is now saved at the place you had moved to since, not where the change was made. Neither of the two new fixes' bugs had been reported to Jellyfin. The script devices get is about 46 KB with Brotli; the plugin has 57 fixes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.29.0.0/webclientfixes_0.29.0.0.zip",
+        "checksum": "cb5cfa5e62b6b5a4900cf8ca03153689",
+        "timestamp": "2026-12-25T00:36:19Z"
+      },
       {
         "version": "0.28.0.0",
         "changelog": "three new fixes, each with its own switch, on by default. Every web player: Pause pressed while a song or video is still loading now holds, and it comes paused, where Jellyfin dropped the Pause and played it; not checked after Jellyfin upgrades. The server, so every app: after a song or video converted on the fly, the next item keeps showing as playing (on the dashboard and other devices' remote control), where the first one's late Stop cleared it for up to 10 seconds. Dashboard: installing or uninstalling a plugin no longer repeats or leaves plugin links in the menu until a reload; not checked after Jellyfin upgrades. Stop: pressed while the first song or video since opening Jellyfin loads, it now stops it (for a video, until its file starts loading), where Jellyfin lost it. A song converted on the fly and stopped while it loads after a film no longer plays on with nothing to stop it. Live TV: a channel stopped before it starts no longer keeps its stream open on the tuner until the server restarts; it plays, and Stop pressed again stops it. A film picked while music plays no longer leaves an empty video page when Stop comes as its file loads. Stopping a video while its new quality or audio track loads no longer leaves its sound playing outside the page (iPhone, iPad and Mac with Live TV) or its stream downloading. Picking another item during such a change no longer sets the old speed on it. Android app: after a film that fails to start, the next song has its player bar and notification again. The checks after upgrades are harder to fool: a fix is turned off only once the devices of an administrator, or of two users, report that Jellyfin fixed its bug, and the settings page says when that is still needed; the Android app's faster start is no longer checked and stays on. None of the three new fixes' bugs had been reported to Jellyfin. The script devices get is about 45 KB with Brotli; the plugin has 55 fixes.",

@@ -1,20 +1,23 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Storage;
+using MediaBrowser.Model.Session;
 
 namespace Jellyfin.Plugin.DogEar.Playback;
 
 /// <summary>
-/// Numbers the start and stop requests each device sends, as they reach Jellyfin, so that auto-resume's waiting seek or
-/// jump goes only if no newer start, and no stop of its own file, came from that device since its own start
-/// (dogear-bug-autoresume-wait-rewrite). Not the events: Jellyfin raises each on a task of its own
+/// Numbers the start and stop requests each device sends, and its app's openings, as they reach Jellyfin, so that
+/// auto-resume's waiting seek or jump goes only if no newer start, and no stop of its own file, came from that device
+/// since its own start (dogear-autoresume-wait-rewrite). Not the events: Jellyfin raises each on a task of its own
 /// (MediaBrowser.Common/Events/EventHelper.cs 12.4 lines 46-62), so they come in either order; and not its now-playing
 /// item, which a late report sets again (SessionManager.cs 12.4 line 430) and a transcoded play's Stop clears only once
 /// its transcode has ended (PlaystateController.cs 12.4 lines 251-258, TranscodingJob.cs line 315, TranscodeManager.cs
-/// lines 240-275: 1.5 s or more after it came).
+/// lines 240-275: 1.5 s or more after it came). It also tells whether a start is a move within the queue its device was
+/// playing from (Moved).
 /// </summary>
 /// <remarks>
 /// A device is Jellyfin's session key: client, device id and user (SessionManager.cs 12.4 GetSessionKey, lines 478-482),
@@ -33,6 +36,20 @@ public sealed class DeviceTurns
     // Each device's latest stop of an item, by "key|item".
     private readonly ExpiringCache<string, long> _stops = new(TimeSpan.FromHours(12), 1000, StringComparer.OrdinalIgnoreCase);
 
+    // The queue's entries each device's stops ended, by "key|item|name", for Moved. Kept as long as the next start can still
+    // be a move within the queue: jellyfin-web sends the stop as it moves, then the start once the new item plays
+    // (playbackmanager.js v12.4 lines 3617-3652, 2681-2768), on a slow connection much later. The names alone don't tell a
+    // move from a new play: a row of a Jellyfin playlist has the same one at each play (PlaylistsController.cs v12.4 line
+    // 559), and each page of a browser names its entries from the same first number (playqueuemanager.js v12.4 line 3).
+    // Limits: such a row, or the same queue in another tab, played within that time counts as a move; a move that takes
+    // longer doesn't, nor one whose stop is still being read as Moved is asked. An app opened while auto-resume was off isn't
+    // known: turned on again, a new play within that time counts as a move.
+    private readonly ExpiringCache<string, long> _ended = new(TimeSpan.FromMinutes(1), 1000, StringComparer.OrdinalIgnoreCase);
+
+    // Each device's latest openings of its app (its page loaded): a start after one doesn't move on from a
+    // play stopped before it. More than the latest, as another tab can open after the start.
+    private readonly ExpiringCache<string, long[]> _opened = new(TimeSpan.FromHours(12), 1000, StringComparer.OrdinalIgnoreCase);
+
     // The numbers whose lookup hasn't ended, and the sender of those whose sender is known (a stop whose body is read).
     private readonly SortedSet<long> _unknown = new();
     private readonly Dictionary<long, string> _senders = new();
@@ -48,6 +65,13 @@ public sealed class DeviceTurns
     /// <summary>Gets or sets how long a waiting check waits for lookups still running before it gives up.</summary>
     public static TimeSpan LookupLimit { get; set; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>Gets or sets how long after a stop a start can still be a move within the queue (_ended).</summary>
+    public TimeSpan MoveLimit
+    {
+        get => _ended.Lifetime;
+        set => _ended.Lifetime = value;
+    }
+
     /// <summary>The key Jellyfin gives the device's session.</summary>
     public static string KeyOf(string? client, string? deviceId, Guid userId) =>
         client + deviceId + userId.ToString("N", CultureInfo.InvariantCulture);
@@ -60,6 +84,15 @@ public sealed class DeviceTurns
             var number = ++_sequence;
             _unknown.Add(number);
             return number;
+        }
+    }
+
+    /// <summary>The next number, for an app's opening: no check waits for its sender, as it says nothing of whether a start is its device's latest.</summary>
+    public long Opening()
+    {
+        lock (_lock)
+        {
+            return ++_sequence;
         }
     }
 
@@ -83,14 +116,45 @@ public sealed class DeviceTurns
         }
     }
 
-    /// <summary>Records a numbered stop whose sender is known: of that item, or with none (it can't be read) of every item, as a start is.</summary>
-    public void RecordStop(string key, long number, Guid? item)
+    /// <summary>
+    /// Whether that start is a move within its queue from one of those items: one its device stopped just before, with no
+    /// opening of its app between the two, whose own entry is in the start's queue. False for a client that doesn't tell
+    /// its queue. Asked a moment after the start, as an earlier stop can be read later.
+    /// </summary>
+    public bool Moved(Turn turn, Func<Guid, bool> from)
+    {
+        lock (_lock)
+        {
+            var openings = _opened.TryGet(turn.Key, out var known) ? known : [];
+            return turn.Play?.NowPlayingQueue?.Any(entry => entry is not null
+                && _ended.TryGet(EntryKey(turn.Key, entry), out var ended) && ended < turn.Number
+                && !openings.Any(opened => opened > ended && opened < turn.Number)
+                && from(entry.Id)) == true;
+        }
+    }
+
+    /// <summary>Records a numbered opening of the app whose sender is known.</summary>
+    public void RecordOpening(string key, long number)
+    {
+        lock (_lock)
+        {
+            var had = _opened.TryGet(key, out var known) ? known : [];
+            _opened.Set(key, [.. had.TakeLast(9), number]); // ten: more tabs than open within MoveLimit
+        }
+    }
+
+    /// <summary>Records a numbered stop whose sender is known: of that item, or with none (it can't be read) of every item, as a start is; and its entry in the queue, when the client names it.</summary>
+    public void RecordStop(string key, long number, Guid? item, QueueItem? entry = null)
     {
         lock (_lock)
         {
             if (item is { } stopped)
             {
                 KeepLarger(_stops, StopKey(key, stopped), number);
+                if (entry is not null)
+                {
+                    KeepLarger(_ended, EntryKey(key, entry), number);
+                }
             }
             else
             {
@@ -211,6 +275,8 @@ public sealed class DeviceTurns
     }
 
     private static string StopKey(string key, Guid item) => key + "|" + item.ToString("N", CultureInfo.InvariantCulture);
+
+    private static string EntryKey(string key, QueueItem entry) => StopKey(key, entry.Id) + "|" + entry.PlaylistItemId;
 
     private static void KeepLarger(ExpiringCache<string, long> numbers, string key, long number)
     {

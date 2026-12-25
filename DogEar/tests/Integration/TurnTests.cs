@@ -50,6 +50,10 @@ static class TurnTests
             ("delete", $"/base/Users/{Listener.Id}/playingitems/{id}/", "Stop:id"),
             ("DELETE", "/PlayingItems/not-an-id", "Stop"),
             ("DELETE", $"/PlayingItems/{Guid.Empty}", "Stop"),
+            ("POST", "/Sessions/Capabilities", "Opening"),
+            ("POST", "/base/sessions/capabilities/FULL/", "Opening"),
+            ("GET", "/Sessions/Capabilities/Full", "None"),
+            ("POST", "/Capabilities/Full", "None"),
             ("POST", "/Sessions/Playing/Progress", "None"),
             ("POST", "/Sessions/Playing/Ping", "None"),
             ("POST", $"/PlayingItems/{id}/Progress", "None"),
@@ -59,9 +63,9 @@ static class TurnTests
             ("POST", "/", "None"),
         };
         var wrong = cases.Where(c => Of(c.Method, c.Path) != c.Want).Select(c => $"{c.Method} {c.Path}: {Of(c.Method, c.Path)}").ToList();
-        check("turns: the start and stop routes, by method, case, base URL and trailing slash; Progress and Ping not", wrong.Count == 0, string.Join(" | ", wrong));
+        check("turns: the start, stop and opening routes, by method, case, base URL and trailing slash; Progress and Ping not", wrong.Count == 0, string.Join(" | ", wrong));
 
-        var body = (string json) => DeviceTurnsFilter.ItemOfBody(Encoding.UTF8.GetBytes(json));
+        var body = (string json) => QueuedPlay.OfBody(Encoding.UTF8.GetBytes(json))?.Item;
         check("turns: a stop body's ItemId, its name in any case, with or without dashes",
             body($"{{\"ItemId\":\"{id}\"}}") == id && body($"{{\"itemid\":\"{id:N}\",\"PlaySessionId\":\"\"}}") == id && body($"{{\"PositionTicks\":5,\"ITEMID\":\"{id}\"}}") == id, null);
         check("turns: a stop body that isn't JSON, has no ItemId, or an empty or unreadable one: no item",
@@ -187,7 +191,7 @@ static class TurnTests
         var started = await pipe.Send("POST", "/Sessions/Playing", "{}");
         var turn = TurnIn(started);
         check("turns: a start is numbered under its device's key (client, device, user), stored as its latest and put in Items",
-            turn == new Turn(Key, 1) && turns.IfLive(new Turn(Key.ToUpperInvariant(), 1), Book) && pipe.Reached == 1 && Unknown(turns) == 0, turn?.ToString());
+            turn is { Number: 1 } && turn.Key == Key && turns.IfLive(new Turn(Key.ToUpperInvariant(), 1), Book) && pipe.Reached == 1 && Unknown(turns) == 0, turn?.ToString());
         answer = _ => Task.FromResult(Signed(client: "Jellyfin Android"));
         var otherClient = await new Pipe(turns, Auth).Send("POST", "/Sessions/Playing", "{}");
         answer = _ => Task.FromResult(Signed());
@@ -212,6 +216,104 @@ static class TurnTests
         check("turns: numbers follow arrival, taken before the lookup, each in the set being looked up until its lookup ends",
             TurnIn(firstContext)?.Number == 1 && TurnIn(second.Result)?.Number == 2 && whileLooking == 2 && afterOne == 1 && Unknown(turns) == 0
             && turns.IfLive(new Turn(Key, 2), Book) && !turns.IfLive(new Turn(Key, 1), Book), $"{whileLooking} {afterOne} {Unknown(turns)}");
+
+        // A move within the queue: the start's body names its entry and the queue, as jellyfin-web sends them, and is read
+        // whole after. `book` and `song`: the numbers the book's and the song's entries are named by.
+        string StartBody(Guid item, int entry, int book, int song) =>
+            $"{{\"PositionTicks\":0,\"PlaylistItemId\":\"p{entry}\",\"itemId\":\"{item:N}\",\"NowPlayingQueue\":[{{\"Id\":\"{Book:N}\",\"PlaylistItemId\":\"p{book}\"}},{{\"Id\":\"{Song:N}\",\"PlaylistItemId\":\"p{song}\"}}]}}";
+        async Task<bool> Moved(string second, string client = Client, string? openedBefore = null, string? openedAfter = null, TimeSpan? limit = null, string? stop = null)
+        {
+            var played = new DeviceTurns();
+            played.MoveLimit = limit ?? played.MoveLimit;
+            var moving = new Pipe(played, Auth);
+            await Open(openedBefore);
+
+            await moving.Send("POST", "/Sessions/Playing/Stopped", stop ?? StartBody(Song, 1, 0, 1)); // a stop says the same of its queue
+            await Open(openedAfter);
+            answer = _ => Task.FromResult(Signed(client: client));
+            var numbered = TurnIn(await moving.Send("POST", "/Sessions/Playing", second));
+            answer = _ => Task.FromResult(Signed());
+            return numbered is not null && moving.Bodies[^1] == second ? played.Moved(numbered, id => id == Song) : throw new InvalidOperationException("the start wasn't numbered, or its body wasn't read whole");
+
+            async Task Open(string? app)
+            {
+                if (app is not null)
+                {
+                    answer = _ => Task.FromResult(Signed(client: app));
+                    await moving.Send("POST", "/Sessions/Capabilities/Full", "{}");
+                    answer = _ => Task.FromResult(Signed());
+                }
+            }
+        }
+
+        var back = StartBody(Book, 0, 0, 1);
+        var moved = new[]
+        {
+            await Moved(back),
+            await Moved(back, openedAfter: "Jellyfin Android"),
+            await Moved(back, openedBefore: Client), // another tab, opened while this one plays
+            await Moved(back.Replace("}]}", "},null]}")),
+        };
+        var notMoved = new[]
+        {
+            await Moved(StartBody(Book, 2, 2, 3)), // a new queue
+            await Moved(back, openedAfter: Client),
+            await Moved(back, client: "Jellyfin Android"),
+            await Moved(back, limit: TimeSpan.Zero), // the same names as before, as a Jellyfin playlist's rows have at each play
+            await Moved(back, stop: $"{{\"ItemId\":\"{Song}\"}}"), // a client that doesn't name the entry
+            await Moved($"{{\"ItemId\":\"{Book}\"}}"),
+            await Moved("{\"ItemId\":\"nope\"}"),
+            await Moved("not json"),
+            await Moved(string.Empty),
+        };
+        check("turns: a start whose queue holds the entry its device stopped just before is a move from that item; not in a new queue, from another app, once its app was opened again, long after the stop, or with a body that doesn't say or can't be read",
+            moved.All(m => m) && !notMoved.Any(m => m), string.Join(" | ", moved) + " / " + string.Join(" | ", notMoved));
+        turns = new DeviceTurns();
+        var (songStops, bookStarts) = (Arrivals.InQueue(Song, 0, Book, Song), Arrivals.InQueue(Book, 0, Book, Song));
+        turns.RecordStop(Key, 3, Book, bookStarts.Entry);
+        turns.RecordStop(Key, 2, Song, songStops.Entry);
+        check("turns: by arrival, whatever order the stops are read in: moved from an item stopped before the start (not only the last one), not from one stopped after it; within a minute",
+            turns.Moved(new Turn(Key, 4, bookStarts), id => id == Song) && !turns.Moved(new Turn(Key, 1, bookStarts), id => id == Song)
+            && !turns.Moved(new Turn(Key, 4, bookStarts), id => id == Guid.Empty) && turns.MoveLimit == TimeSpan.FromMinutes(1), null);
+
+        turns = new DeviceTurns();
+        turns.RecordStop(Key, turns.Arrived(), Song, songStops.Entry);
+        var bookStart = new Turn(Key, turns.Arrived(), bookStarts);
+        turns.RecordOpening(Key, turns.Arrived());
+        check("turns: another tab opened just after the start leaves it a move", turns.Moved(bookStart, id => id == Song), null);
+
+        turns = new DeviceTurns();
+        turns.RecordStop(Key, turns.Arrived(), Song, songStops.Entry);
+        turns.RecordOpening(Key, turns.Arrived());
+        bookStart = new Turn(Key, turns.Arrived(), bookStarts);
+        turns.RecordOpening(Key, turns.Arrived());
+        check("turns: the app opened between the stop and the start, and another tab after it: not a move", !turns.Moved(bookStart, id => id == Song), null);
+
+        // The page's own opening, its lookup ended only after the start's.
+        turns = new DeviceTurns();
+        pipe = new Pipe(turns, Auth);
+        await pipe.Send("POST", "/Sessions/Playing/Stopped", StartBody(Song, 1, 0, 1));
+        var openingLookup = new TaskCompletionSource<AuthorizationInfo>();
+        answer = _ => openingLookup.Task;
+        var opening = pipe.Send("POST", "/Sessions/Capabilities/Full", "{}");
+        answer = _ => Task.FromResult(Signed());
+        var played = TurnIn(await pipe.Send("POST", "/Sessions/Playing", back))!;
+        openingLookup.SetResult(Signed());
+        await opening;
+        check("turns: the app opened before the start, but looked up after it: not a move", !turns.Moved(played, id => id == Song), null);
+
+        // An opening, whoever's, says nothing of whether a start is still its device's latest.
+        turns = new DeviceTurns();
+        pipe = new Pipe(turns, Auth);
+        var waiting = TurnIn(await pipe.Send("POST", "/Sessions/Playing", back))!;
+        var slowLookup = new TaskCompletionSource<AuthorizationInfo>();
+        answer = _ => slowLookup.Task;
+        var slowOpening = pipe.Send("POST", "/Sessions/Capabilities/Full", "{}");
+        answer = _ => Task.FromResult(Signed());
+        var live = turns.IsLiveAsync(waiting, Book);
+        check("turns: a waiting check doesn't wait for an app's opening still being looked up", live.IsCompletedSuccessfully && live.Result, live.Status.ToString());
+        slowLookup.SetResult(Signed(device: "phone"));
+        await slowOpening;
 
         // A stop's item, from each route's path and from the body, which the last step still reads whole.
         var stopBody = $"{{\"itemId\":\"{Book:N}\",\"PositionTicks\":10000000}}";
@@ -243,7 +345,7 @@ static class TurnTests
             await StopKills("DELETE", $"/PlayingItems/{Guid.Empty}"),
         };
         var thrown = await StopKills("POST", "/Sessions/Playing/Stopped", stream: throwing);
-        check("turns: a stop body that isn't JSON, names no item, an empty or unreadable one, is past 64 KB or whose read throws, and a path's unreadable or empty item: a stop of every item",
+        check("turns: a stop body that isn't JSON, names no item, an empty or unreadable one, is past 256 KB or whose read throws, and a path's unreadable or empty item: a stop of every item",
             unread.Append(thrown).All(p => !p.BookLive && !p.SongLive && p.Unknown == 0), string.Join(" | ", unread.Append(thrown)));
 
         // No token or a bad one (no user): no body read, nothing stored, nothing in Items, passed on.

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -16,11 +17,23 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 /// </summary>
 public sealed class SampleStore : IDisposable
 {
+    /// <summary>
+    /// The most a sample may take, written out: a report can grow sixfold as it is (\u003C for each "&lt;").
+    /// </summary>
+    public const int MaxSampleBytes = 64 * 1024;
+
+    /// <summary>
+    /// The most the samples take together, in memory and in the file, whatever number is kept: the oldest go first. The
+    /// default number, 1000, always fits.
+    /// </summary>
+    public const int MaxTotalBytes = 1024 * MaxSampleBytes;
+
     private readonly object _lock = new();
     private readonly object _writeLock = new();
     private readonly ILogger<SampleStore> _logger;
-    private readonly List<JsonObject> _samples;
+    private readonly Queue<byte[]> _samples; // each one's JSON, as the file has it
     private readonly Timer _timer;
+    private long _bytes;
     private bool _dirty;
     private long _version;
     private long _written;
@@ -35,7 +48,8 @@ public sealed class SampleStore : IDisposable
         _logger = logger;
         Directory.CreateDirectory(directory);
         FilePath = Path.Combine(directory, "samples.json");
-        _samples = Load();
+        _samples = new Queue<byte[]>(Load());
+        _bytes = _samples.Sum(s => (long)s.Length);
         _timer = new Timer(_ => Flush(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
@@ -52,15 +66,36 @@ public sealed class SampleStore : IDisposable
         }
     }
 
-    public void Add(JsonObject sample, int max)
+    /// <summary>
+    /// Keeps a sample, unless it is larger than <see cref="MaxSampleBytes"/> or can't be written (half of a surrogate
+    /// pair, "\ud800", parses, but throws as it is written). It is written out here, not as the store saves: on the
+    /// save's timer, a throw ended the whole server.
+    /// </summary>
+    /// <returns>Whether it was kept.</returns>
+    public bool Add(JsonObject sample, int max)
     {
+        byte[] json;
+        try
+        {
+            json = Encoding.UTF8.GetBytes(sample.ToJsonString());
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+
+        if (json.Length > MaxSampleBytes)
+        {
+            return false;
+        }
+
         lock (_lock)
         {
-            _samples.Add(sample);
-            var extra = _samples.Count - Math.Max(1, max);
-            if (extra > 0)
+            _samples.Enqueue(json);
+            _bytes += json.Length;
+            while (_samples.Count > Math.Max(1, max) || _bytes > MaxTotalBytes)
             {
-                _samples.RemoveRange(0, extra);
+                _bytes -= _samples.Dequeue().Length;
             }
 
             _dirty = true;
@@ -68,15 +103,21 @@ public sealed class SampleStore : IDisposable
         }
 
         _timer.Change(2000, Timeout.Infinite);
+        return true;
     }
 
     /// <summary>A snapshot of the samples as one JSON array.</summary>
     public string ToJson()
     {
+        byte[][] samples;
         lock (_lock)
         {
-            return new JsonArray(_samples.Select(s => (JsonNode)s.DeepClone()).ToArray()).ToJsonString();
+            samples = _samples.ToArray();
         }
+
+        using var json = new MemoryStream();
+        Write(json, samples);
+        return Encoding.UTF8.GetString(json.GetBuffer(), 0, (int)json.Length);
     }
 
     public void Clear()
@@ -84,6 +125,7 @@ public sealed class SampleStore : IDisposable
         lock (_lock)
         {
             _samples.Clear();
+            _bytes = 0;
             _dirty = true;
             _version++;
         }
@@ -94,7 +136,7 @@ public sealed class SampleStore : IDisposable
     // The timer and Clear can both save: one write at a time, and an older snapshot never lands after a newer one.
     public void Flush()
     {
-        string json;
+        byte[][] samples;
         long version;
         lock (_lock)
         {
@@ -103,7 +145,7 @@ public sealed class SampleStore : IDisposable
                 return;
             }
 
-            json = new JsonArray(_samples.Select(s => (JsonNode)s.DeepClone()).ToArray()).ToJsonString();
+            samples = _samples.ToArray();
             version = _version;
             _dirty = false;
         }
@@ -118,7 +160,11 @@ public sealed class SampleStore : IDisposable
             try
             {
                 var tmp = FilePath + ".tmp";
-                File.WriteAllText(tmp, json);
+                using (var file = File.Create(tmp))
+                {
+                    Write(file, samples);
+                }
+
                 File.Move(tmp, FilePath, true);
                 _written = version;
             }
@@ -139,20 +185,67 @@ public sealed class SampleStore : IDisposable
         Flush();
     }
 
-    private List<JsonObject> Load()
+    // The samples as one JSON array.
+    private static void Write(Stream to, byte[][] samples)
     {
+        to.WriteByte((byte)'[');
+        for (var i = 0; i < samples.Length; i++)
+        {
+            if (i > 0)
+            {
+                to.WriteByte((byte)',');
+            }
+
+            to.Write(samples[i]);
+        }
+
+        to.WriteByte((byte)']');
+    }
+
+    // Each sample's bytes are cut out of the file as they are. Parsed into a document instead, a sample full of small
+    // values took 29 times its size.
+    private List<byte[]> Load()
+    {
+        var samples = new List<byte[]>();
+        if (!File.Exists(FilePath))
+        {
+            return samples;
+        }
+
         try
         {
-            if (File.Exists(FilePath) && JsonNode.Parse(File.ReadAllText(FilePath)) is JsonArray array)
+            ReadOnlySpan<byte> json = File.ReadAllBytes(FilePath);
+            if (json is [0xEF or 0xFE or 0xFF, ..])
             {
-                return array.OfType<JsonObject>().Select(o => (JsonObject)o.DeepClone()).ToList();
+                json = Encoding.UTF8.GetBytes(File.ReadAllText(FilePath)); // a byte order mark: saved elsewhere
             }
+
+            // The file is one level deeper than its samples, each of which the parser took at up to 64 levels, its
+            // default: at that default here, one such sample made the whole file unreadable.
+            var reader = new Utf8JsonReader(json, new JsonReaderOptions { MaxDepth = 128 });
+            reader.Read();
+            if (reader.TokenType != JsonTokenType.StartArray)
+            {
+                return samples;
+            }
+
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+            {
+                var start = (int)reader.TokenStartIndex;
+                var isObject = reader.TokenType == JsonTokenType.StartObject;
+                reader.Skip();
+                if (isObject)
+                {
+                    samples.Add(json[start..(int)reader.BytesConsumed].ToArray());
+                }
+            }
+
+            return samples;
         }
         catch (Exception ex) when (ex is JsonException or IOException)
         {
             _logger.LogWarning(ex, "Home Load Probe: {Path} is unreadable; starting fresh", FilePath);
+            return new List<byte[]>();
         }
-
-        return new List<JsonObject>();
     }
 }

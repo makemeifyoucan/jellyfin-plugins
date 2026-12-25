@@ -113,6 +113,8 @@
             var pluginId = '32e8a48d-49a8-4202-bf80-2a6b94545b6a';
             var page = document.querySelector('#HomeLoadProbePage');
             var samples = [];
+            var loaded = false; // the settings are in the fields: Save writes what those hold, the probe off until then
+            var visits = 0; // an answer to an earlier visit fills nothing in: the settings may have changed since
 
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -124,14 +126,13 @@
             }
             function sec(ms) { return ms == null ? '–' : (ms / 1000).toFixed(2); }
             function clientLabel(s) {
-                var c = s.client || {};
+                var c = s.client;
                 var name = c.app ? (s.clientName || 'Android app') : (c.browser || s.clientName || 'Browser');
                 return name + (c.model ? ' · ' + c.model : c.os ? ' · ' + c.os : '') + (c.layout ? ' · ' + c.layout + ' layout' : '');
             }
             function reqTotal(s) {
                 var n = 0, kb = 0;
-                var req = s.req && typeof s.req === 'object' ? s.req : {};
-                Object.keys(req).forEach(function (k) { var r = req[k] || {}; n += +r.n || 0; kb += +r.kb || 0; });
+                Object.keys(s.req).forEach(function (k) { var r = s.req[k]; n += +r.n || 0; kb += +r.kb || 0; });
                 return { n: n, kb: kb };
             }
 
@@ -149,7 +150,7 @@
             function render() {
                 var groups = {}, order = [];
                 samples.forEach(function (s) {
-                    var key = clientLabel(s) + '|' + (s.audiobooks && s.audiobooks.active ? 'with' : 'without') + '|' + (s.cache || '?');
+                    var key = clientLabel(s) + '|' + (s.audiobooks.active ? 'with' : 'without') + '|' + (s.cache || '?');
                     if (!groups[key]) { groups[key] = []; order.push(key); }
                     groups[key].push(s);
                 });
@@ -195,9 +196,9 @@
                 q('hlpSummary').innerHTML = '<h4>Per device</h4>' +
                     table(['Device', 'DogEar', 'Cache', 'Loads', 'First paint', 'First row', 'Home complete', 'Largest paint', 'DogEar rows', 'Busy', 'Requests'], rows);
                 var recent = samples.slice(-25).reverse().map(function (s) {
-                    var abReq = (s.audiobooks && s.audiobooks.requests || []).filter(function (r) { return !/\.(js|css)\b/.test(r.path); })
+                    var abReq = s.audiobooks.requests.filter(function (r) { return !/\.(js|css)\b/.test(r.path); })
                         .map(function (r) { return esc(r.path.replace(/^\/Audiobooks\//, '').replace(/\?.*/, '')) + ' ' + sec(r.start) + '–' + sec(r.end); }).join(', ');
-                    var active = s.audiobooks && s.audiobooks.active;
+                    var active = s.audiobooks.active;
                     return [esc(new Date(s.received).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })),
                         esc(s.device || '') + '<br><small class="secondaryText">' + esc(clientLabel(s)) + '</small>',
                         active ? 'with' : 'without', esc(s.cache || ''),
@@ -207,36 +208,60 @@
                 q('hlpRecent').innerHTML = table(['When', 'Device', 'DogEar', 'Cache', 'First row', 'Home complete', 'DogEar rows', 'DogEar requests'], recent);
             }
 
+            // An object without the values in it that are objects themselves, its texts cut to 200 characters (the probe's own
+            // are shorter); anything else reads as empty.
+            function flat(o) {
+                var r = {};
+                if (o && typeof o === 'object') {
+                    Object.keys(o).forEach(function (k) {
+                        var v = o[k];
+                        if (v === null || typeof v !== 'object') { r[k] = typeof v === 'string' ? v.slice(0, 200) : v; }
+                    });
+                }
+                return r;
+            }
+
             function load() {
                 return ApiClient.getJSON(ApiClient.getUrl('HomeLoadProbe/Samples')).then(function (list) {
-                    // Reports kept from before the server checked their shape: missing parts read as empty.
+                    // Any device's sign-in can send a report, and the server checks little of its shape: missing parts read as
+                    // empty, and an object where a text or number belongs is left out, since it can throw as it becomes one.
                     samples = (list || []).filter(function (s) { return s && typeof s === 'object'; }).map(function (s) {
-                        s.t = s.t && typeof s.t === 'object' ? s.t : {};
-                        s.long = s.long && typeof s.long === 'object' ? s.long : {};
-                        s.audiobooks = s.audiobooks && typeof s.audiobooks === 'object' ? s.audiobooks : null;
-                        if (s.audiobooks) {
-                            var reqs = Array.isArray(s.audiobooks.requests) ? s.audiobooks.requests : [];
-                            s.audiobooks.requests = reqs.filter(function (r) { return r && typeof r.path === 'string'; });
-                        }
-                        return s;
+                        var r = flat(s);
+                        r.client = flat(s.client);
+                        r.t = flat(s.t);
+                        r.long = flat(s.long);
+                        r.req = {};
+                        Object.keys(s.req && typeof s.req === 'object' ? s.req : {}).forEach(function (k) { r.req[k] = flat(s.req[k]); });
+                        r.audiobooks = flat(s.audiobooks);
+                        var reqs = s.audiobooks && Array.isArray(s.audiobooks.requests) ? s.audiobooks.requests : [];
+                        r.audiobooks.requests = reqs.map(flat).filter(function (x) { return typeof x.path === 'string'; });
+                        return r;
                     });
                     render();
                 });
             }
 
             page.addEventListener('pageshow', function () {
+                var visit = ++visits;
+                loaded = false; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
                 Dashboard.showLoadingMsg();
-                Promise.all([ApiClient.getPluginConfiguration(pluginId), load()]).then(function (r) {
-                    var c = r[0];
+                // Filled in whatever becomes of the results.
+                var settings = ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    if (visit !== visits) { return; }
                     q('Enabled').checked = !!c.Enabled;
                     q('ShowResultOnDevice').checked = c.ShowResultOnDevice !== false;
                     q('MaxSamples').value = c.MaxSamples || 1000;
-                    Dashboard.hideLoadingMsg();
-                }, function () { Dashboard.hideLoadingMsg(); });
+                    loaded = true;
+                });
+                Promise.all([settings, load()]).then(Dashboard.hideLoadingMsg, Dashboard.hideLoadingMsg);
             });
 
             q('HomeLoadProbeForm').addEventListener('submit', function (e) {
                 e.preventDefault();
+                if (!loaded) {
+                    Dashboard.alert('The settings haven\'t loaded yet, so nothing was saved. Reload the page and try again.');
+                    return false;
+                }
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     c.Enabled = q('Enabled').checked;
