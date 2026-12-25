@@ -64,7 +64,7 @@ static class Services
         {
             // Started first and checked last: its wait (StorageWait, 10 s) runs while the other checks do, which hold
             // pool threads at times, so its upper bound is loose.
-            var storageTimeout = StorageTimeout(Path.Combine(root, "storage-timeout"));
+            var timeout = Timeout(Path.Combine(root, "timeout"));
             await StateChecks(check, Path.Combine(root, "state"));
             await PluginListChecks(check, Path.Combine(root, "plugins"));
             await HealthChecks(check, Path.Combine(root, "health"));
@@ -79,11 +79,15 @@ static class Services
             await RestartOnceChecks(check, Path.Combine(root, "restart-once"));
             await StoppingChecks(check, Path.Combine(root, "stopping"));
             await ShutdownChecks(check, Path.Combine(root, "shutdown"));
-            var (timedOut, waited) = await storageTimeout;
+            var (timedOut, waited) = await timeout;
             check("health: a storage check that doesn't answer within StorageWait: the look says so, without disks, and waits no longer",
                 timedOut.StorageTimedOut && timedOut.Disks.Count == 0 && timedOut.StorageError is null
-                && waited >= HealthService.StorageWait - TimeSpan.FromMilliseconds(500) && waited < HealthService.StorageWait + TimeSpan.FromSeconds(10),
+                && waited >= HealthService.StorageWait - TimeSpan.FromMilliseconds(500) && waited < HealthService.StorageWait + TimeSpan.FromSeconds(8),
                 $"timed out={timedOut.StorageTimedOut} disks={timedOut.Disks.Count} error={timedOut.StorageError} waited={waited.TotalSeconds:0.0} s");
+            check("health: a log that doesn't answer in that time either: the same look says it wasn't read, with no other word on it",
+                timedOut.LogTimedOut && timedOut.LogErrors.Count == 0 && timedOut.LogNewestUtc is null
+                && timedOut.Findings.Single(f => f.Area == "Log") is { Level: Level.Warning, Key: null } said && said.Text.StartsWith("The server's log wasn't read", StringComparison.Ordinal),
+                string.Join(" | ", timedOut.Findings.Select(f => f.Text)));
         }
         finally
         {
@@ -276,9 +280,9 @@ static class Services
             $"while changing: noted={notedWhileChanging} ready={readyWhileChanging}; then {string.Join(" | ", restart.History.Entries.Select(e => $"{e.Kind} {string.Join(",", e.FailedPlugins)} ready={e.ReadyUtc:O}"))}");
     }
 
-    // A drive or share that doesn't answer for longer than StorageWait: the look gives up on it then, and the storage
-    // check's thread is let go once the test is done.
-    private static async Task<(HealthReport Report, TimeSpan Waited)> StorageTimeout(string root)
+    // A drive or share that doesn't answer for longer than StorageWait, with Jellyfin's log on it too: the look gives up on
+    // both then, not on one after the other, and the threads they hold are let go once the test is done.
+    private static async Task<(HealthReport Report, TimeSpan Waited)> Timeout(string root)
     {
         // Not disposed: the storage check's thread may still be inside Wait when it is set.
         var answer = new ManualResetEventSlim();
@@ -292,10 +296,12 @@ static class Services
             answer.Wait(TimeSpan.FromSeconds(60));
             return Storage();
         });
+        var health = Health(LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60))), NoPlugins, hung);
+        health.LogWait = HealthService.StorageWait;
         var started = Stopwatch.StartNew();
         try
         {
-            var report = await Health(TwoCopies.PathsIn(root), NoPlugins, hung).CheckAsync(readLog: false);
+            var report = await health.CheckAsync();
             return (report, started.Elapsed);
         }
         finally
@@ -329,22 +335,38 @@ static class Services
         check("health: a look while the storage check still runs waits on that one rather than start another",
             calls == 1 && reports.All(r => !r.StorageTimedOut), $"storage checks={calls}");
 
+        // Not the log: a read that hangs may do so for good (its share mounted anew meanwhile), so each look reads it itself.
+        var reads = 0;
+        using var logAnswer = new ManualResetEventSlim();
+        using var logHangs = new ManualResetEventSlim();
+        var remounted = Health(LogAsked(root, () =>
+        {
+            if (Interlocked.Increment(ref reads) == 1)
+            {
+                logHangs.Set();
+                logAnswer.Wait(TimeSpan.FromSeconds(30));
+            }
+        }), NoPlugins, NoStorage);
+        var hanging = remounted.CheckAsync();
+        logHangs.Wait(TimeSpan.FromSeconds(30));
+        var afterwards = await remounted.CheckAsync();
+        check("health: a look while an earlier read of the log hangs reads the log itself", !afterwards.LogTimedOut && !hanging.IsCompleted, $"timed out={afterwards.LogTimedOut} the first look done={hanging.IsCompleted}");
+        logAnswer.Set();
+        await hanging;
+
         // The log read while the storage check runs: a slow drive or share doesn't add its wait to the log's. Each waits
-        // here for the other to have begun (only reading the log asks for its folder), so in either order, one after the
-        // other, the first one's wait runs out.
+        // here for the other to have begun, so in either order, one after the other, the
+        // first one's wait runs out.
         using var logAsked = new ManualResetEventSlim();
         using var storageAsked = new ManualResetEventSlim();
         bool logSawStorage = false, storageSawLog = false;
-        var plainPaths = TwoCopies.PathsIn(root);
-        var askingPaths = Fake<IApplicationPaths>.Of((m, a) =>
+        var askingPaths = LogAsked(root, () =>
         {
-            if (m.Name == "get_LogDirectoryPath" && !logAsked.IsSet)
+            if (!logAsked.IsSet)
             {
                 logAsked.Set();
                 logSawStorage = storageAsked.Wait(TimeSpan.FromSeconds(5));
             }
-
-            return m.Invoke(plainPaths, a);
         });
         var waitsForLog = Fake<ISystemManager>.Of((m, _) =>
         {
@@ -371,7 +393,6 @@ static class Services
         var logs = Path.Combine(root, "log");
         Directory.CreateDirectory(logs);
         var now = DateTime.UtcNow;
-        string Error(DateTime at, string level, string message) => $"[{at.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [{level}] [12] Some.Source: {message}\n";
         var day = TimeZoneInfo.ConvertTimeFromUtc(now, TimeZoneInfo.Local).ToString("yyyyMMdd", CultureInfo.InvariantCulture); // the files' date is the server's own
         File.WriteAllText(Path.Combine(logs, $"log_{day}.log"), Error(now.AddMinutes(-30), "ERR", "In the full part"));
         File.WriteAllText(Path.Combine(logs, $"log_{day}_001.log"), Error(now.AddMinutes(-2), "FTL", "Just before the roll"));
@@ -499,19 +520,8 @@ static class Services
         // /Status sends the dashboard's pages, and a look at the health page sets the same. Switched off: no check, and
         // /Status sends none.
         var withBroken = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { Broken } : null);
-        // The log's folder is asked for only to read the log: counted, what the check every few minutes reads shows.
-        var logLooks = 0;
-        var rootPaths = TwoCopies.PathsIn(root);
-        var countingPaths = Fake<IApplicationPaths>.Of((m, a) =>
-        {
-            if (m.Name == "get_LogDirectoryPath")
-            {
-                Interlocked.Increment(ref logLooks);
-            }
-
-            return m.Invoke(rootPaths, a);
-        });
-        var watcher = Health(countingPaths, withBroken, NoStorage);
+        var logLooks = 0; // what the check every few minutes reads of the log shows here
+        var watcher = Health(LogAsked(root, () => Interlocked.Increment(ref logLooks)), withBroken, NoStorage);
         var statusApi = new ServerControlController(Restart(TwoCopies.PathsIn(root), NoPlugins, false), Maintenance(TwoCopies.PathsIn(root)), watcher)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
@@ -903,62 +913,88 @@ static class Services
     // The restart plan's and maintenance mode's checks decide and act in one turn of their lock: a Cancel, a new plan or a
     // TurnOn that lands between the two finds the decision gone. Their timers' ticks are called by hand, by reflection
     // (here and in the two after).
-    // A plan replaced, then one cancelled, while the check reads who is playing: it looked at the plan before, and (in the
-    // old code) decided on it after. The fake's SendMessageCommand answers at once, so a warning is sent within the tick.
+    // A plan that waits for nobody to watch, replaced, then one cancelled, while the check reads who is playing: it looked at
+    // the plan before, and (in the old code) decided on it after.
     private static void PlanTickChecks(Action<string, bool, string?> check, string root)
     {
-        var warned = new List<string>();
         Action? whileReading = null;
-        var viewers = new[] { Playing("one") };
-        var sessions = Fake<ISessionManager>.Of((m, args) =>
+        var sessions = Fake<ISessionManager>.Of((m, _) =>
         {
-            switch (m.Name)
+            if (m.Name != "get_Sessions")
             {
-                case "get_Sessions":
-                    Interlocked.Exchange(ref whileReading, null)?.Invoke();
-                    return viewers;
-                case nameof(ISessionManager.SendMessageCommand):
-                    return Reach(warned, ((MessageCommand)args![2]!).Text, (CancellationToken)args[3]!);
-                default:
-                    return null;
+                return null;
             }
+
+            Interlocked.Exchange(ref whileReading, null)?.Invoke();
+            return Array.Empty<SessionInfo>();
         });
         var restart = Restart(TwoCopies.PathsIn(root), NoPlugins, true, sessions);
         var restartTick = Private(restart, "OnTick");
-        string Warned()
+
+        // Checks have found nobody for a minute, over IdleFor: the next one restarts.
+        RestartPlan IdleAMinute()
         {
-            lock (warned)
+            var now = DateTime.UtcNow;
+            var plan = RestartPlan.Idle(now.AddMinutes(-1), "admin");
+            for (var ago = 60; ago > 0; ago -= 5)
             {
-                return string.Join(" | ", warned);
+                plan.Next(now.AddSeconds(-ago), false, false);
             }
+
+            return plan;
         }
 
-        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it warns at its first check
-        whileReading = () => restart.Schedule(RestartPlan.Idle(DateTime.UtcNow, "another admin"));
+        var another = RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "another admin");
+        restart.Schedule(IdleAMinute());
+        whileReading = () => restart.Schedule(another);
         restartTick();
-        var afterReplaced = Warned();
-        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
+        var replacedBy = restart.Plan;
+        restart.Schedule(IdleAMinute());
         whileReading = () => restart.Cancel();
         restartTick();
-        var afterCancelled = Warned();
-        check("restart: a plan replaced, or cancelled, while a check runs sends no warning from the plan that is gone",
-            afterReplaced.Length == 0 && afterCancelled.Length == 0 && restart.Plan is null, $"replaced: {afterReplaced} / cancelled: {afterCancelled}");
-        lock (warned)
-        {
-            warned.Clear();
-        }
+        check("restart: a plan replaced, or cancelled, while a check runs: no restart from the plan that is gone",
+            ReferenceEquals(replacedBy, another) && restart.Plan is null && restart.Schedule(another), $"replaced by: {replacedBy?.Mode.ToString() ?? "none"}, plan after a cancel: {restart.Plan?.Mode.ToString() ?? "none"}");
 
-        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
+        // The computer asleep, or the read slow, as a check reads who is playing: what it read may be long past.
+        var idle = IdleAMinute();
+        var idleBefore = idle.IdleSinceUtc;
+        restart.CheckWithin = TimeSpan.FromMilliseconds(20);
+        restart.Schedule(idle);
+        whileReading = () => Thread.Sleep(50);
         restartTick();
-        check("restart: a check warns from the plan in place", Warned() == "Jellyfin restarts in 10 minutes.", Warned());
-        restart.Cancel();
+        check("restart: when nobody is watching: after a check that took long to read who is, the 30 seconds start again",
+            idleBefore is not null && ReferenceEquals(restart.Plan, idle) && idle.IdleSinceUtc is null, $"plan: {restart.Plan?.Mode.ToString() ?? "none"}, nobody since {idle.IdleSinceUtc:O}");
+
+        // One at a time waits for nobody, and reads nobody: a check that did, and slept meanwhile, would go by a time long past.
+        var readBefore = false;
+        restart.Schedule(RestartPlan.At(DateTime.UtcNow, DateTime.UtcNow.AddHours(1), string.Empty, "admin"));
+        whileReading = () => readBefore = true;
+        restartTick();
+        whileReading = null;
+        check("restart: a check of a plan with a time doesn't read who is playing first", !readBefore, null);
 
         // One whose time passed while the server slept: nobody was warned of a restart now.
         var slept = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
-        slept.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, "admin"));
-        Private(slept, "OnTick")();
+        string Told() => JsonSerializer.Serialize(slept.Snapshot().Plan);
+        void Miss()
+        {
+            slept.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, "admin"));
+            Private(slept, "OnTick")();
+        }
+
+        Miss();
+        var missed = Told();
+        slept.Schedule(RestartPlan.At(DateTime.UtcNow, DateTime.UtcNow.AddHours(1), string.Empty, "admin"));
+        var replaced = Told();
+        var kept = !slept.Cancel(missedOnly: true) && slept.Plan is not null;
+        check("restart: a plan whose time passed hours ago is told as missed, until another takes its place, which dismissing leaves",
+            missed.Contains("\"Missed\":true", StringComparison.Ordinal) && replaced.Contains("\"Missed\":false", StringComparison.Ordinal) && kept, $"{missed} / {replaced} / kept: {kept}");
+        Miss();
+        var dismissed = slept.Cancel(missedOnly: true) && slept.Plan is null;
+        Miss();
         var again = slept.RestartSoon("admin", "now"); // refused, had the plan's been taken
-        check("restart: a plan whose time passed hours ago is dropped, not done", slept.Plan is null && again, $"plan: {slept.Plan?.Mode.ToString() ?? "none"}, a restart now taken after it: {again}");
+        check("restart: a missed plan restarts nothing: it can be dismissed, and a restart now goes ahead", dismissed && again && slept.Plan is null,
+            $"dismissed: {dismissed}, a restart now taken after it: {again}, plan then: {Told()}");
     }
 
     // A Live TV recording under way, of Jellyfin's own: neither a stream nor a task, and a restart would cut it off. Another
@@ -1233,7 +1269,7 @@ static class Services
         return (system, () => calls().Split(',', StringSplitOptions.RemoveEmptyEntries).Count(c => c == nameof(ISystemManager.Restart)));
     }
 
-    // Jellyfin's session manager with one viewer playing, and the messages sent to it (at once: see PlanTickChecks).
+    // Jellyfin's session manager with one viewer playing, and the messages sent to it (it answers at once, so within the tick).
     private static (ISessionManager Sessions, Func<string> Warned) OneViewer()
     {
         var warned = new List<string>();
@@ -1328,6 +1364,24 @@ static class Services
         Restart(paths, plugins, false),
         maintenance ?? Maintenance(paths),
         NullLogger<HealthService>.Instance);
+
+    // The paths in root; `asked` runs each time the log's folder is asked for (only reading the log does).
+    private static IApplicationPaths LogAsked(string root, Action asked)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        return Fake<IApplicationPaths>.Of((m, a) =>
+        {
+            if (m.Name == "get_LogDirectoryPath")
+            {
+                asked();
+            }
+
+            return m.Invoke(paths, a);
+        });
+    }
+
+    // An entry as Jellyfin writes it to its log.
+    private static string Error(DateTime at, string level, string message) => $"[{at.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [{level}] [12] Some.Source: {message}\n";
 
     // No folders: the health check's storage part has nothing to measure.
     private static SystemStorageInfo Storage() => new()

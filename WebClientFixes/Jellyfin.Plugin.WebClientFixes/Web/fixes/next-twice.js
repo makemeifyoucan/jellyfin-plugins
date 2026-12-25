@@ -53,8 +53,8 @@ function isSong(item) {
 
 // Rules 1 and 2, at a nextTrack naming player or none: whether it is kept back.
 function nextTwiceAsk(pm, player) {
-    var p = player || pm.getCurrentPlayer(), stream = p && p.streamInfo;
-    if (pm.syncPlayEnabled || !queuedPlayer(p) || streamEnded(p)) {
+    var p = usersNext(pm, player), stream = p && p.streamInfo;
+    if (!p) {
         return false;
     }
     var queue = pm._playQueueManager, info = queue.getNextItemInfo(), next = info && info.item;
