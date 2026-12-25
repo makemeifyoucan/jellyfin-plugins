@@ -81,20 +81,17 @@ public static class SettingsFiles
         return (files, leftOut);
     }
 
-    /// <summary>
-    /// Where the settings files are: each folder with its files' prefix in a copy, how many names follow it, and their
-    /// extensions. One within another comes first.
-    /// </summary>
-    private static (string Prefix, string Folder, int Depth, string[] Extensions)[] Places(IServerApplicationPaths paths) =>
+    // One within another comes first.
+    private static readonly Place[] Places =
     [
         // Each task's triggers, JSON in a file named <task id>.js (12.4's ScheduledTaskWorker.cs:403-425).
-        (TasksPrefix, Path.Combine(paths.ConfigurationDirectoryPath, "ScheduledTasks"), 1, [".js"]),
-        (ConfigPrefix, paths.ConfigurationDirectoryPath, 1, [".xml", ".json"]),
+        new(TasksPrefix, paths => Path.Combine(paths.ConfigurationDirectoryPath, "ScheduledTasks"), 1, [".js"]),
+        new(ConfigPrefix, paths => paths.ConfigurationDirectoryPath, 1, [".xml", ".json"]),
 
         // A library is a folder: its options, a .mblink file for each of its media folders and an empty file naming its
         // type (12.4's LibraryManager.AddVirtualFolder).
-        (LibrariesPrefix, paths.DefaultUserViewsPath, 2, [".xml", ".mblink", ".collection"]),
-        (PluginsPrefix, paths.PluginConfigurationsPath, 1, [".xml"])
+        new(LibrariesPrefix, paths => paths.DefaultUserViewsPath, 2, [".xml", ".mblink", ".collection"]),
+        new(PluginsPrefix, paths => paths.PluginConfigurationsPath, 1, [".xml"])
     ];
 
     /// <summary>
@@ -102,9 +99,9 @@ public static class SettingsFiles
     /// look whole.
     /// </summary>
     private static IEnumerable<(string Name, string File)> Find(IServerApplicationPaths paths)
-        => Places(paths).SelectMany(place => place.Depth == 1
-            ? FilesIn(place.Folder, place.Extensions).Select(f => (place.Prefix + Path.GetFileName(f), f))
-            : Libraries(paths).SelectMany(l => FilesIn(Path.Combine(place.Folder, l), place.Extensions).Select(f => (place.Prefix + l + "/" + Path.GetFileName(f), f))));
+        => Places.SelectMany(place => place.Depth == 1
+            ? FilesIn(place.Folder(paths), place.Extensions).Select(f => (place.Prefix + Path.GetFileName(f), f))
+            : Libraries(paths).SelectMany(l => FilesIn(Path.Combine(place.Folder(paths), l), place.Extensions).Select(f => (place.Prefix + l + "/" + Path.GetFileName(f), f))));
 
     /// <summary>The libraries, by their folders' names.</summary>
     public static IEnumerable<string> Libraries(IServerApplicationPaths paths)
@@ -113,14 +110,24 @@ public static class SettingsFiles
     /// <summary>Where a copy's file goes on this server. Throws for a name no copy gives a file.</summary>
     public static string FileOf(IServerApplicationPaths paths, string name)
     {
-        var place = Array.Find(Places(paths), p => name.StartsWith(p.Prefix, StringComparison.Ordinal));
-        var rest = place.Prefix is null ? Array.Empty<string>() : name[place.Prefix.Length..].Split('/');
-        if (place.Prefix is null || rest.Length != place.Depth || rest.Any(r => r is "" or "." or ".." || Path.GetFileName(r) != r))
+        if (Split(name) is not var (place, names))
         {
             throw new ArgumentException("Not a settings file: " + name, nameof(name));
         }
 
-        return Path.Combine(rest.Prepend(place.Folder).ToArray());
+        return Path.Combine(names.Prepend(place.Folder(paths)).ToArray());
+    }
+
+    // The place a copy's name is in and the names in it, or null when it leads elsewhere.
+    private static (Place Place, string[] Names)? Split(string name)
+    {
+        if (Array.Find(Places, p => name.StartsWith(p.Prefix, StringComparison.Ordinal)) is not { } place)
+        {
+            return null;
+        }
+
+        var names = name[place.Prefix.Length..].Split('/');
+        return names.Length != place.Depth || names.Any(n => n is "" or "." or ".." || Path.GetFileName(n) != n) ? null : (place, names);
     }
 
     private static IEnumerable<string> FilesIn(string folder, params string[] extensions)
@@ -200,4 +207,11 @@ public static class SettingsFiles
             return false;
         }
     }
+
+    /// <summary>A place settings files are in.</summary>
+    /// <param name="Prefix">What its files' names in a copy start with.</param>
+    /// <param name="Folder">Where it is on a server.</param>
+    /// <param name="Depth">How many names follow the prefix.</param>
+    /// <param name="Extensions">Its files' extensions.</param>
+    private sealed record Place(string Prefix, Func<IServerApplicationPaths, string> Folder, int Depth, string[] Extensions);
 }
