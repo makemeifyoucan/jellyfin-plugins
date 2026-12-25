@@ -31,6 +31,12 @@ public sealed class HealthService : IHostedService, IDisposable
     /// <summary>The longest the storage check waits: a share that doesn't answer would otherwise hold the page.</summary>
     public static readonly TimeSpan StorageWait = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// Gets or sets the longest a look waits for the log to be read, or a share that doesn't answer would hold the page:
+    /// enough for <see cref="LogTotalBytes"/> at about half a megabyte a second. Set by tests alone.
+    /// </summary>
+    public TimeSpan LogWait { get; set; } = TimeSpan.FromSeconds(30);
+
     /// <summary>The most of each log file read, from its end.</summary>
     public const int LogTailBytes = 4 * 1024 * 1024;
 
@@ -284,6 +290,11 @@ public sealed class HealthService : IHostedService, IDisposable
             yield return new Finding { Level = Level.Error, Area = "Maintenance", Key = $"maintenance:unsaved:{r.MaintenanceSinceUtc?.Ticks}", Text = unsaved };
         }
 
+        if (r.LogTimedOut)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Log", Text = "The server's log wasn't read in time: the drive or share it is on may be slow, or not answering." };
+        }
+
         var fatal = r.LogFatal;
         if (fatal > 0)
         {
@@ -327,8 +338,10 @@ public sealed class HealthService : IHostedService, IDisposable
             FailedTasks = FailedTasks()
         };
 
-        // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer.
-        var log = readLog ? Task.Run(() => ReadLog(now)) : null;
+        // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer; its own
+        // wait runs from here too. Each look reads it itself: an earlier read may hang for good, the share mounted anew
+        // meanwhile.
+        var log = readLog ? Task.Run(() => ReadLog(now)).WaitAsync(LogWait) : null;
 
         // One storage check at a time: one on a drive or share that doesn't answer holds its thread until it does, and a
         // look while it hangs waits on the same check rather than hold another thread.
@@ -365,10 +378,17 @@ public sealed class HealthService : IHostedService, IDisposable
 
         if (log is not null)
         {
-            var read = await log.ConfigureAwait(false);
-            report.LogErrors = read.Groups.Take(50).ToList();
-            report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
-            report.LogNewestUtc = read.NewestUtc;
+            try
+            {
+                var read = await log.ConfigureAwait(false);
+                report.LogErrors = read.Groups.Take(50).ToList();
+                report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
+                report.LogNewestUtc = read.NewestUtc;
+            }
+            catch (TimeoutException)
+            {
+                report.LogTimedOut = true; // the read is left behind, with its thread
+            }
         }
 
         var plugins = Plugin.Installed(_plugins)?.Select(p => (p.Name, p.Version.ToString(), PluginLine.StatusOf(p))).ToList(); // null: an install was changing the list

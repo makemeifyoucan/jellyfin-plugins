@@ -21,12 +21,12 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// reason when a check runs out without it. Null for a fix checked by clean passes.
 /// </param>
 /// <param name="OnServer">
-/// Made on the server alone (no section in Web/fixes.js): the server counts it and checks it itself, so no device's
+/// Made on the server alone (no file in Web/fixes/): the server counts it and checks it itself, so no device's
 /// report of it is taken (any signed-in user can post one). playing-favorite had a web client part up to 0.17.0: a page
 /// still running that script has its reports of it refused too, on purpose.
 /// </param>
 /// <param name="CleanOnServer">
-/// Its clean passes are the server's to record (its section in Web/fixes.js sends the bug alone, as parental-refusal's):
+/// Its clean passes are the server's to record (its file in Web/fixes/ sends the bug alone, as parental-refusal's):
 /// a device's clean of it is refused, since any signed-in user can post one and enough of them switch the fix off.
 /// </param>
 public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null, string? Waiting = null, bool OnServer = false, bool CleanOnServer = false);
@@ -34,7 +34,7 @@ public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginC
 /// <summary>
 /// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
 /// device). Adding one: a switch in
-/// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js (or, made on the server alone, OnServer and a class in
+/// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes/ (or, made on the server alone, OnServer and a class in
 /// Web/, as playing-favorite's, late-stop's and app-script-cache's) and a checkbox in configPage.html.
 /// </summary>
 public static class FixCatalog
@@ -80,6 +80,7 @@ public static class FixCatalog
         new FixInfo("library-add-scan", "New library left empty when added during a scan (dashboard)", "asked again for the scan of a library added during a library scan, which Jellyfin had dropped", c => c.FixLibraryAddScan, Evidence, OnServer: true),
         new FixInfo("library-options", "Library settings wiped by an early OK (dashboard)", "dropped an OK in Manage library pressed before the library's saved settings were in the form, which jellyfin-web would have wiped (jellyfin-web #8955)", c => c.FixLibraryOptions, None),
         new FixInfo("home-rows", "Home rows not updated after watching", "fetched the home screen's rows fresh, which jellyfin-web 12.x kept cached after a watch-status change (jellyfin-web #8498)", c => c.FixHomeRows, Evidence),
+        new FixInfo("list-pick", "Another song playing than the one picked in a list", "started the item picked in a list, where jellyfin-web would have started another one or none (jellyfin-web #8419, #5374)", c => c.FixListPick, None),
         new FixInfo("shuffle-order", "Shuffle playing in order in filtered views", "shuffled a filtered view's queue, which jellyfin-web played in order (jellyfin-web #8617)", c => c.FixShuffleOrder, Evidence),
         new FixInfo("repeat-mode", "Repeat turned off by playing the queued album again", "put back the repeat mode that jellyfin-web turned off when the items already queued were played again (jellyfin-web #6908, #8595)", c => c.FixRepeatMode, Evidence),
         new FixInfo("library-flash", "Library showing in Name order for a moment", "kept a library from showing its items in Name order before its saved sort and filters (jellyfin-web #8489)", c => c.FixLibraryFlash, Evidence),
@@ -90,6 +91,7 @@ public static class FixCatalog
         new FixInfo("stream-stop", "Stop ignored during a quality, audio or subtitle change", "carried out a Stop that jellyfin-web set aside while a quality, audio or subtitle change (or a seek) reloaded the stream, instead of playing the new stream", c => c.FixStreamStop, Evidence),
         new FixInfo("stream-early", "A change made as playback starts forgotten", "kept the stream of a quality, audio or subtitle change (or a seek, or a retry) made before the first stream played, instead of going back to the first stream", c => c.FixStreamEarly, Evidence),
         new FixInfo("next-twice", "Next pressed twice quickly skipping only one song", "went on by a Next pressed while the song before it was still loading, instead of loading that song a second time", c => c.FixNextTwice, Evidence),
+        new FixInfo("skipped-load", "Skipped song or video playing anyway", "kept a song or video from playing once it had loaded, when another had been picked meanwhile", c => c.FixSkippedLoad, None),
         new FixInfo("next-stop", "Stop ignored as the next song or episode starts", "carried out a Stop pressed while jellyfin-web moved on to the next item in the queue, instead of playing that item", c => c.FixNextStop, Evidence),
         new FixInfo("loading-place", "Place lost when stopped while loading", "kept the place of a film or audiobook stopped or left while it was still loading, instead of letting it go back to the beginning", c => c.FixLoadingPlace, Evidence),
         new FixInfo("early-tracks", "Wrong audio or subtitles after a change as an item opens", "kept a change made as an item opened from asking for the previous item's audio and subtitle tracks", c => c.FixEarlyTracks, Evidence),

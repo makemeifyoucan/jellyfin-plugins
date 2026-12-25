@@ -12,7 +12,7 @@
 // query cache and React; clocks, timers, players and playbackManager), the fixtures two sections use (the Chromecast
 // world, the library page, jellyfin-web's playback: the shared fake Jellyfin, in place of a
 // playbackManager written for one section), then set-up, the reports, and a section per fix in the catalogue's order
-// (Fixes.cs, which fixes.js follows: its header maps the sections), playing-favorite's included; a set-up check holds
+// (Fixes.cs, which fixes.js follows), playing-favorite's included; a set-up check holds
 // this file to that order.
 
 // ================================================================ shared: the runner (the script, waits, test, check)
@@ -39,9 +39,11 @@ const { JSDOM } = require('jsdom');
 const { installFakeMedia, makeDeps, eventsOf, makePlaybackManager, makePluginManager } = require('../../../tools/fake-jellyfin');
 const { makeHtmlAudioPlayer, makeHtmlVideoPlayer } = require('../../../tools/fake-jellyfin-players');
 const { makeHls } = require('../../../tools/fake-hls');
+const { whole } = require('../../../tools/strip');
 const opened = new AsyncLocalStorage(); // the running block's windows
 
-const SCRIPT = fs.readFileSync(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
+// Whole, its parts in place (tools/strip.js).
+const SCRIPT = whole(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js')).text;
 const SCRIPT_FIXES = require('../../tools/live-start-init.js').fixIds(SCRIPT); // every fix with a section, in order
 // A wait of ms, after the timers already set with no delay (the script's, or jsdom's for a hashchange) and before
 // moving on, after every timer due by its end. Node runs a list of due timers whole before the next list, so while the
@@ -1046,14 +1048,14 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('wrapper guard: a function jellyfin-web calls often runs through one link at most (a table of handlers is one)', !crowded.length, crowded.join());
         const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
-        const player = 'player.play:7,player.getDeviceProfile:1';
+        const player = 'player.play:8,player.getDeviceProfile:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
-            'Storage.setItem:1,Events.trigger:1,playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
+            'Storage.setItem:1,Events.trigger:1,playbackManager.play:6,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
             'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
         const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:4,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
-        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:4,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
@@ -7281,6 +7283,129 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('0.15 home-rows: an answer whose Items isn\'t a list: Jellyfin\'s invalidateQueries returns, the row marked stale', !threw && h.resumeQuery().state.isInvalidated === true, String(threw));
     });
 
+    // ================================================================ list-pick (#8419, #5374)
+    // jellyfin-web's play of a list's ids (v12.4 playbackmanager.js 134-158 and 2115-2161, getItems.ts): 300 items at most
+    // asked for, 40 ids a request, through the page's ApiClient; the items the server has, put in the ids' order; the one
+    // at startIndex started (past the last: play throws). server: the ids it has; wait(n): the wait of request n.
+    const listPage = async (fixes, server, opts = {}) => {
+        const ev = jellyfinEvents(), started = [], requests = [];
+        const s = await setup(fixes, { events: ev });
+        const { w } = s;
+        const has = new Set(server);
+        const getItems = w.ApiClient.getItems = async (userId, query) => {
+            const ids = query.Ids.split(','), n = requests.push(ids);
+            await wait(opts.wait ? opts.wait(n) : 1);
+            if (opts.fails) { throw new Error('offline'); }
+            return { Items: [...new Set(ids)].filter(id => has.has(id)).reverse().map(Id => ({ Id: opts.dashes ? Id + '-' : Id })) };
+        };
+        const pm = fakePm(Object.assign({
+            async play(o) {
+                this.plays.push(o);
+                let items = o.items;
+                if (!items) {
+                    const ids = o.ids.slice(0, 300), asks = [];
+                    for (let i = 0; i < ids.length; i += 40) {
+                        asks.push(w.ApiClient.getItems('user', { Ids: ids.slice(i, i + 40).join(',') }));
+                    }
+                    items = [].concat(...(await Promise.all(asks)).map(r => r.Items));
+                    items.sort((a, b) => o.ids.indexOf(a.Id) - o.ids.indexOf(b.Id));
+                }
+                const start = o.startIndex || 0;
+                for (let i = 0; i < start; i++) {
+                    if (!items[i]) { throw new TypeError('Cannot read properties of undefined (reading \'length\')'); }
+                }
+                const at = items[start] ? start : 0;
+                started.push(items[at].Id);
+                return { items, at };
+            }
+        }, opts.pm));
+        w.Events.on(pm, 'playbackstart', () => {});
+        const pick = (ids, startIndex) => pm.play({ ids, serverId: 'srv', startIndex }).catch(e => String(e));
+        return Object.assign(s, { pm, pick, started, requests, untouched: () => w.ApiClient.getItems === getItems });
+    };
+    const listIds = n => Array.from({ length: n }, (_, i) => 's' + (i + 1));
+    test('list-pick', async check => {
+        const ids = listIds(10), t = await listPage(['list-pick'], ids.filter(id => !['s2', 's4', 's9'].includes(id))), { w, started } = t;
+        await t.pick(ids, 5);
+        check('list-pick: two rows before the picked one gone from the server: the picked one starts', started[0] === 's6', started.join());
+        check('list-pick: ...counted once, and ApiClient left as it was', appliedCount(w, 'list-pick') === 1 && t.untouched(), String(appliedCount(w, 'list-pick')));
+        check('list-pick: ...with no request but play\'s own', t.requests.length === 1, String(t.requests.length));
+        await t.pick(ids, 3);
+        check('list-pick: the picked row itself gone: the next one still there starts', started[1] === 's5', started.join());
+        await t.pick(ids.slice(0, 9), 8);
+        check('list-pick: ...and with none after it, the last one there', started[2] === 's8', started.join());
+        const before = appliedCount(w, 'list-pick');
+        await t.pick(ids, 0);
+        await t.pick(ids.slice(4), 2);
+        check('list-pick: nothing gone before the pick: as Jellyfin has it, not counted', started.slice(3).join() === 's1,s7' && appliedCount(w, 'list-pick') === before, started.join());
+    });
+    test('list-pick', async check => {
+        // More than one request (40 ids each), the first answered last.
+        const ids = listIds(120), t = await listPage(['list-pick'], ids.filter(id => !['s3', 's50', 's110'].includes(id)), { wait: n => 40 - n * 10 });
+        await t.pick(ids, 99);
+        check('list-pick: gone rows in several requests, answered in any order: the picked one starts', t.started[0] === 's100' && t.requests.length === 3, t.started + ' ' + t.requests.length);
+    });
+    test('list-pick', async check => {
+        const ids = listIds(1000), t = await listPage(['list-pick'], ids), { pm, started } = t;
+        await t.pick(ids, 700);
+        check('list-pick: a pick past the 300th starts', started[0] === 's701', started.join());
+        const asked = pm.plays[0].ids;
+        check('list-pick: ...with 50 before it and the rest after, 300 asked for as Jellyfin does', asked.length === 300 && asked[0] === 's651' && asked[299] === 's950', asked[0] + ' ' + asked.length);
+        await t.pick(ids, 995);
+        check('list-pick: near the end: the last 300', started[1] === 's996' && pm.plays[1].ids[0] === 's701' && pm.plays[1].ids.length === 300, started.join());
+        await t.pick(ids, 120);
+        await t.pick(ids, 299);
+        check('list-pick: a pick up to the 300th: the first 300, whichever is picked, as Jellyfin has it (so Repeat is kept: repeat-mode)', started.slice(2).join() === 's121,s300' &&
+            pm.plays.slice(2).every(o => o.ids.slice(0, 300).join() === ids.slice(0, 300).join()), started.join());
+        check('list-pick: the page\'s own list is left as it was', ids.length === 1000 && ids[0] === 's1');
+    });
+    test('list-pick', async check => {
+        const ids = listIds(400), t = await listPage(['list-pick'], ids.filter(id => id !== 's320'));
+        await t.pick(ids, 349);
+        check('list-pick: past the 300th and a row gone before it: the picked one starts', t.started[0] === 's350', t.started.join());
+        const edge = await listPage(['list-pick'], ids.filter(id => id !== 's300'));
+        await edge.pick(ids, 299);
+        check('list-pick: the 300th picked and gone, the last asked for: the one before it starts', edge.started[0] === 's299', edge.started.join());
+    });
+    test('list-pick', async check => {
+        // The same song twice in a list (a playlist another device plays here): the server answers it once.
+        const t = await listPage(['list-pick'], ['a', 'b', 'c']);
+        await t.pick(['a', 'b', 'c', 'a'], 3);
+        await t.pick(['a', 'b', 'a', 'c'], 2);
+        await t.pick(['a', 'b', 'a', 'c'], 3);
+        check('list-pick: a list with the same song twice: the picked one starts', t.started.join() === 'a,a,c', t.started.join());
+    });
+    test('list-pick', async check => {
+        const ids = listIds(10), t = await listPage(['list-pick'], ids.slice(1)), { pm } = t;
+        const items = ids.map(Id => ({ Id })), options = { items, startIndex: 3 };
+        await pm.play(options);
+        pm.syncPlayEnabled = true;
+        await t.pick(ids, 5);
+        check('list-pick: a list played as items, and a SyncPlay group: left alone', pm.plays[0] === options && t.started[0] === 's4' && t.started[1] === 's7', t.started.join());
+        pm.syncPlayEnabled = false;
+        pm.getCurrentPlayer = () => ({ isLocalPlayer: false });
+        const long = listIds(400);
+        await t.pick(long, 350);
+        check('list-pick: another device\'s player gets the list as it is', pm.plays[2].ids === long && pm.plays[2].startIndex === 350);
+        check('list-pick: ...none of them counted', !appliedCount(t.w, 'list-pick'));
+    });
+    test('list-pick', async check => {
+        const ids = listIds(10);
+        const failing = await listPage(['list-pick'], ids, { fails: true });
+        const said = await failing.pick(ids, 5);
+        check('list-pick: the server out of reach: play fails as it does without the fix', /offline/.test(said) && failing.untouched(), said);
+        const other = await listPage(['list-pick'], ids.slice(1), { dashes: true });
+        await other.pick(ids, 5);
+        check('list-pick: ids the server writes another way: the place is left as it was', other.pm.plays[0].startIndex === 5 && !appliedCount(other.w, 'list-pick'));
+        const bare = await listPage(['list-pick'], ids);
+        delete bare.w.ApiClient.getItems;
+        const answer = await bare.pick(ids, 5);
+        check('list-pick: an ApiClient without getItems: play runs all the same', bare.pm.plays.length === 1, answer);
+        const off = await listPage([], ids.slice(1));
+        await off.pick(ids, 5);
+        check('list-pick: off: the item after the picked one starts (the bug the fix is for)', off.started[0] === 's7' && !off.pm.play.__wcfListPick, off.started.join());
+    });
+
     // ================================================================ shuffle-order (#8617)
     // The library Shuffle button with a filter on: play({ items: <the view, in order>, autoplay, queryOptions: { SortBy:
     // ['Random'] } }), no shuffle: true. playbackManager is found when jellyfin-web subscribes to its events.
@@ -9606,6 +9731,274 @@ async function jellyfinPlayback(fixes, opts = {}) {
             appliedCount(all.w, 'next-twice') === 2 && !appliedCount(all.w, 'next-stop') && !appliedCount(all.w, 'early-pause') && quiet(all), all.detail());
     });
 
+    const THEME_PLAY = { aspectRatio: 'cover', fullscreen: false, enableRemotePlayers: false }; // themeMediaPlayer.js playThemeMedia's options
+    // ================================================================ skipped-load (not reported)
+    // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) in a browser where hls.js may play a stream: the
+    // audio player's HEAD request goes through the page's fetch. held.head: such a request waits for head(); held.file:
+    // an element's file waits for file(id). pick(item): playbackManager.play, as far as the player's play, or, with
+    // held.info, the server's PlaybackInfo (info(): the oldest let go). sounding(): the items heard, in the page or out
+    // of it. now(): what playbackManager has playing. opts.live: what the video player is handed is a channel's stream.
+    async function skips(fixes, opts = {}) {
+        const heads = [], held = { head: false, file: false, info: false }, seen = [];
+        let t = null;
+        t = await jellyfinPlayback(fixes, Object.assign({
+            hls: true,
+            before: win => {
+                const fetch = win.fetch;
+                win.fetch = function (url, init) {
+                    if (!init || init.method !== 'HEAD') { return fetch.apply(this, arguments); }
+                    const answer = { ok: true, status: 200, headers: { get: () => 'audio/mpeg' } };
+                    return held.head ? new Promise((resolve, reject) => heads.push(error => (error ? reject(error) : resolve(answer)))) : Promise.resolve(answer);
+                };
+            },
+            head: url => t.w.fetch(url, { method: 'HEAD' }).then(r => r.headers.get('Content-Type')),
+            registered: true
+        }, opts, {
+            players: p => {
+                const list = opts.players ? opts.players(p) : [p.audio, p.video];
+                list.forEach(player => {
+                    const play = player.play;
+                    player.play = function (s) { // under the fix's wrapper, put there as the player is registered
+                        seen.push((s.item || s.items[0]).Id);
+                        return play.apply(this, arguments);
+                    };
+                });
+                return list;
+            },
+            // A channel's stream, as the server's PlaybackInfo has it: over the fix's wrapper.
+            made: (pm, { video }) => {
+                if (!opts.live) { return; }
+                const play = video.play;
+                video.play = function (s) { s.liveStreamId = 'live1'; return play.apply(this, arguments); };
+            }
+        }));
+        if (opts.app) { t.hand(); await followed(); }
+        const itemOf = el => (/\/(song\w*|film\w*|theme\w*)\//.exec(el.getAttribute('src') || '') || [])[1];
+        const file = async id => { const el = t.loading().find(e => itemOf(e) === id); if (el) { t.media.metadata(el, 180); } await followed(); };
+        const pick = async (item, more) => {
+            t.media.defaultDuration = held.file ? undefined : 180;
+            const n = seen.length, waits = t.pm.held('playbackInfo');
+            if (held.info) { t.pm.hold('playbackInfo'); } else { t.pm.unhold('playbackInfo'); }
+            t.pm.play(Object.assign({ items: [Object.assign({}, item)], fullscreen: true }, more)).catch(() => {});
+            await until(() => (held.info ? t.pm.held('playbackInfo') > waits : seen.length > n), 9000);
+            await followed();
+        };
+        // pick, held at what (head, file or info) as it is made.
+        const pickHeld = async (what, item, more) => { held[what] = true; await pick(item, more); held[what] = false; };
+        return Object.assign(t, {
+            heldBack: held, pick, pickHeld, file,
+            head: async error => { const answer = heads.shift(); if (answer) { answer(error); } await followed(); await wait(50); },
+            info: async () => { t.pm.release('playbackInfo'); await followed(); await wait(50); },
+            sounding: () => t.elements().filter(el => el.getAttribute('src') && !el.paused && el.readyState > 0).map(itemOf).join(),
+            now: () => { const p = t.pm.getCurrentPlayer(); return p && p.streamInfo ? p.streamInfo.item.Id : null; },
+            counted: () => appliedCount(t.w, 'skipped-load'), failed: () => t.w.__webClientFixes.failed.join(),
+            detail: () => `sounding ${t.sounding()} now ${t.now()} current ${t.pm.getCurrentPlayer() && t.pm.getCurrentPlayer().id} starts ${t.startedItems()} stopped ${t.stoppedItems()} handed ${seen} counted ${t.counted()} failed ${t.failed()}`
+        });
+    }
+    const [song1, song2, song3, film1, film2] = [songItem('song1'), songItem('song2'), songItem('song3'), filmItem('film1'), filmItem('film2')];
+    // song1 plays, then song2, held as asked (head or file).
+    const overSong = async (t, what) => { await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed(); await t.pickHeld(what, song2); };
+    test('skipped-load', async check => {
+        // A song's HEAD request held, another song or a film picked, then the answer.
+        const run = async (fixes, item) => { const t = await skips(fixes); await overSong(t, 'head'); await t.pick(item); await until(() => t.now() === item.Id, 9000); await t.head(); return t; };
+        const [song, film, all, songOff, filmOff] = await Promise.all([run('f=skipped-load', song3), run('f=skipped-load', film1), run('f=skipped-load,next-stop,next-twice,early-pause,loading-place,stream-stop,stream-early', film1), run('f=', song3), run('f=', film1)]);
+        check('skipped-load: a song skipped before its HEAD request is answered: the song picked after it plays on, nothing else started, counted once', song.sounding() === 'song3' && song.now() === 'song3' && song.startedItems() === 'song1,song3' && song.counted() === 1 && !song.failed(), song.detail());
+        check('skipped-load: ...a film picked after it plays alone', film.sounding() === 'film1' && film.now() === 'film1' && film.startedItems() === 'song1,film1' && film.counted() === 1 && !film.failed(), film.detail());
+        check('skipped-load: ...the same beside the other fixes of a loading item, none of them stepping in', all.sounding() === 'film1' && all.now() === 'film1' && all.startedItems() === 'song1,film1' && all.counted() === 1 && !appliedCount(all.w, 'next-stop') && !all.failed(), all.detail());
+        check('skipped-load: off: the song skipped replaces the other, or plays over the film (the bug)', songOff.sounding() === 'song2' && songOff.now() === 'song2' && filmOff.sounding().split(',').sort().join() === 'film1,song2' && filmOff.now() === 'song2', songOff.detail() + ' | ' + filmOff.detail());
+    });
+    test('skipped-load', async check => {
+        // With nothing playing: a song, then a film, and the other way round; the first held at its HEAD or its file.
+        const run = async (fixes, first, second, what) => {
+            const t = await skips(fixes);
+            await t.pickHeld(what, first);
+            await t.pick(second); await until(() => t.now() === second.Id, 9000);
+            if (what === 'head') { await t.head(); } else { await t.file(first.Id); }
+            t.before = t.detail(); t.heard = t.sounding(); t.playing = t.now();
+            t.dropped = first.MediaType === second.MediaType || !(first.MediaType === 'Audio' ? t.audio : t.video).streamInfo; // its player's stream let go, as at a stop of Jellyfin's
+            await t.pm.stop(); await wait(1500);
+            return t;
+        };
+        const cases = [[song2, film1, 'head'], [song2, film1, 'file'], [film1, song2, 'file'], [song2, song3, 'head'], [film1, film2, 'file']];
+        const on = await Promise.all(cases.map(c => run('f=skipped-load', ...c))), off = await Promise.all(cases.slice(0, 3).map(c => run('f=', ...c)));
+        on.forEach((t, i) => {
+            const [first, second, what] = cases[i];
+            check(`skipped-load: nothing playing, ${first.Id} held at its ${what}, ${second.Id} picked: it alone plays, and a Stop ends it`, t.heard === second.Id && t.playing === second.Id && t.startedItems() === second.Id && t.counted() === 1 && t.dropped && !t.sounding() && !t.pm.getCurrentPlayer() && !t.failed(), t.before + ' | after the Stop ' + t.detail());
+        });
+        check('skipped-load: off: both play, and after a Stop one still does (the bug)', off.every(t => t.heard.split(',').length === 2 && t.sounding().split(',').filter(Boolean).length === 1), off.map(t => t.before + ' -> ' + t.sounding()).join(' | '));
+    });
+    test('skipped-load', async check => {
+        // The Android app: a song's file held, a film picked, which the app's own player takes; then another song.
+        // slow: the app's player given the film only that long after Jellyfin stopped the song.
+        const run = async (fixes, slow = 0) => {
+            const t = await skips(fixes, { app: true, players: p => [p.exo, p.audio, p.video] });
+            await overSong(t, 'file'); t.heldBack.info = !!slow; await t.pick(film1);
+            if (slow) { await wait(slow); await t.info(); t.heldBack.info = false; }
+            await wait(1500);
+            t.during = `${t.now()} ${t.startedItems()} ${t.pm.getCurrentPlayer() && t.pm.getCurrentPlayer().id}`;
+            await t.pick(song3); await until(() => t.now() === 'song3', 9000);
+            return t;
+        };
+        const [on, off, alone, slow] = await Promise.all([run('f=skipped-load,stale-player,next-stop'), run('f=stale-player,next-stop'), run('f=skipped-load'), run('f=skipped-load,stale-player', 1500)]);
+        check('skipped-load: Android app: a song still loading as a film goes to the app\'s player isn\'t shown as playing', on.exo.played.join() === 'film1' && on.during === 'null song1 null' && on.counted() === 1 && !on.failed(), on.during + ' | ' + on.detail());
+        check('skipped-load: ...and the next song picked plays', on.sounding() === 'song3' && on.startedItems() === 'song1,song3', on.detail());
+        check('skipped-load: ...the film reaching the app\'s player well after the song was stopped: the same', slow.during === on.during && slow.counted() === 1 && !slow.failed(), slow.during);
+        check('skipped-load: ...without stale-player, the audio player left current: the skipped song not started, and the next one picked plays', alone.during === 'song2 song1 htmlaudioplayer' && alone.sounding() === 'song3' && alone.counted() === 1 && !alone.failed(), alone.during + ' | ' + alone.detail());
+        check('skipped-load: off: the song is started and current during the film (the bug)', off.during === 'song2 song1,song2 htmlaudioplayer', off.during);
+    });
+    test('skipped-load', async check => {
+        // A converted song, its HEAD request answered: it waits for hls.js instead, on its way when next is picked.
+        // Nothing holds that wait back: hls.js comes once next plays (gap: before it reaches its player).
+        const run = async (fixes, next, gap) => {
+            const waiting = [];
+            const t = await skips(fixes, { head: url => Promise.resolve(/song2/.test(url) ? 'application/x-mpegurl' : 'audio/mpeg') });
+            const later = t.w.setTimeout;
+            t.w.setTimeout = function (fn) { if (/new Hls\(/.test(String(fn))) { waiting.push(fn); return 0; } return later.apply(this, arguments); };
+            const hls = async () => { t.waited = waiting.length; waiting.forEach(fn => fn()); await wait(500); };
+            await overSong(t, 'head');
+            if (gap) { await t.pickHeld('info', next); await wait(1500); await hls(); await t.info(); } else { await t.pick(next); }
+            await until(() => t.now() === next.Id, 9000); await followed();
+            if (!gap) { await hls(); }
+            t.before = t.detail(); t.heard = t.sounding(); t.shown = t.now();
+            await t.pm.stop(); await wait(1500);
+            return t;
+        };
+        const [on, off, early, song] = await Promise.all([run('f=skipped-load', film1), run('f=', film1), run('f=skipped-load', film1, true), run('f=skipped-load', song3)]);
+        const alone = t => t.waited === 1 && t.heard === 'film1' && !t.sounding() && !t.pm.getCurrentPlayer() && t.counted() === 1 && !t.audio._hlsPlayer && !t.failed();
+        check('skipped-load: a converted song skipped while hls.js is on its way: the film alone sounds, and a Stop ends it', alone(on), on.before + ' | after the Stop ' + on.detail());
+        check('skipped-load: ...hls.js come before the film reaches its player: the same', alone(early), early.before + ' | after the Stop ' + early.detail());
+        check('skipped-load: off: both sound (the bug)', off.heard.split(',').length === 2, off.before);
+        check('skipped-load: ...another song picked: the one skipped takes its element, as Jellyfin has it, and is the one shown', song.waited === 1 && song.heard === 'song2' && song.shown === 'song2' && !song.sounding() && !song.failed(), song.before);
+    });
+    test('skipped-load', async check => {
+        // The same song picked twice, the first press's HEAD request held: the second's is its own.
+        const again = await skips('f=skipped-load');
+        await overSong(again, 'head'); await again.pick(song2); await until(() => again.now() === 'song2', 9000); await again.head();
+        check('skipped-load: a song picked again while its HEAD request is held plays', again.sounding() === 'song2' && again.startedItems() === 'song1,song2' && !again.failed(), again.detail());
+        // A Stop as a film loads over another is next-stop's: with that fix off, Jellyfin has the film stopped shown.
+        const stop = await skips('f=skipped-load');
+        await stop.pick(film1); await until(() => stop.now() === 'film1', 9000); await followed();
+        await stop.pickHeld('file', film2); await stop.pm.stop(); await wait(500);
+        check('skipped-load: a Stop as a film loads is left to next-stop', !stop.counted() && stop.startedItems() === 'film1,film2', stop.detail());
+        // A third pick right after the second reaches its player, before that one starts, the first song's file held.
+        const third = async fixes => {
+            const t = await skips(fixes);
+            await overSong(t, 'file'); await t.pickHeld('file', film1);
+            await t.pick(song3); await until(() => t.now() === 'song3', 9000); await followed();
+            return t;
+        };
+        const [on, off] = await Promise.all([third('f=skipped-load'), third('f=')]);
+        check('skipped-load: a third pick while the second\'s file loads plays, as without the fix', on.sounding() === 'song3' && on.now() === 'song3' && off.now() === 'song3' && !on.failed(), on.detail() + ' | off ' + off.detail());
+    });
+    test('skipped-load', async check => {
+        // A photo or a book opened while a song loads: Jellyfin plays the song beside it (playOther, 2343).
+        const photo = { name: 'Photo Player', type: 'mediaplayer', id: 'photoplayer', isLocalPlayer: true, shown: 0, play() { this.shown++; return Promise.resolve(); }, stop: () => Promise.resolve(), canPlayMediaType: type => type === 'Photo' };
+        const t = await skips('f=skipped-load', { players: p => [p.audio, p.video, photo] });
+        await t.pickHeld('file', song2);
+        photo.play({ items: [{ Id: 'photo1', MediaType: 'Photo' }], startIndex: 0 }); await followed();
+        await t.file('song2'); await until(() => t.now() === 'song2', 9000); await followed();
+        check('skipped-load: a photo opened while a song loads: the song plays', photo.shown === 1 && t.sounding() === 'song2' && t.startedItems() === 'song2' && !t.counted() && !t.failed(), t.detail());
+    });
+    test('skipped-load', async check => {
+        // Theme media isn't the user's pick: it drops nothing of theirs, and theirs drops it.
+        const under = await skips('f=skipped-load');
+        await under.pickHeld('file', film1);
+        await under.pick(songItem('theme1'), THEME_PLAY); await under.file('film1'); await until(() => under.now() === 'film1', 9000);
+        check('skipped-load: a theme song played as a film loads drops nothing: the film plays', under.now() === 'film1' && /film1/.test(under.sounding()) && !under.counted(), under.detail());
+        // ...nor of a song over another, whose player playbackManager stops for the theme.
+        const song = await skips('f=skipped-load');
+        await overSong(song, 'head'); await song.pick(songItem('theme1'), THEME_PLAY); await until(() => song.now() === 'theme1', 9000); await followed();
+        await song.head(); await until(() => song.now() === 'song2', 9000); await followed();
+        check('skipped-load: a theme song played as a song loads over another: that song plays once it is there', song.sounding() === 'song2' && song.now() === 'song2' && !song.counted() && !song.failed(), song.detail());
+        const over = await skips('f=skipped-load');
+        await over.pickHeld('head', songItem('theme1'), THEME_PLAY);
+        await over.pick(film1); await until(() => over.now() === 'film1', 9000); await over.head();
+        check('skipped-load: a theme song still loading as a film is picked is dropped', over.sounding() === 'film1' && over.now() === 'film1' && over.counted() === 1, over.detail());
+    });
+    test('skipped-load', async check => {
+        // A third pick while the second is fetched, the first one's HEAD answered meanwhile: the player gets a stream
+        // back, or playbackManager couldn't stop it, and that pick would be lost.
+        const t = await skips('f=skipped-load');
+        await overSong(t, 'head');
+        t.heldBack.info = true; await t.pick(film1); await t.head();
+        const quietly = t.startedItems() === 'song1' && !t.sounding() && t.now() === 'song2';
+        t.heldBack.info = false; await t.pick(song3); await until(() => t.now() === 'song3', 9000);
+        check('skipped-load: a third pick while the second is fetched isn\'t lost, and the skipped song was never heard or announced', quietly && t.sounding() === 'song3' && t.startedItems() === 'song1,song3' && !t.failed(), t.detail());
+        // A HEAD request that fails, and one of an item still wanted.
+        const failing = await skips('f=skipped-load');
+        await overSong(failing, 'head'); await failing.pick(song3); await until(() => failing.now() === 'song3', 9000); await failing.head(new Error('offline'));
+        const wanted = await skips('f=skipped-load');
+        await overSong(wanted, 'head'); await wanted.head(); await until(() => wanted.now() === 'song2', 9000);
+        check('skipped-load: a skipped song\'s HEAD request failing changes nothing', failing.sounding() === 'song3' && failing.counted() === 1 && !failing.failed(), failing.detail());
+        check('skipped-load: a song still wanted plays as its HEAD request is answered', wanted.sounding() === 'song2' && wanted.startedItems() === 'song1,song2' && !wanted.counted(), wanted.detail());
+    });
+    test('skipped-load', async check => {
+        // A film passed before its element has its source (hls.js still on its way, say): its player's destroy takes the
+        // element out of the page, and it would play there. over: picked over another film.
+        const run = async (fixes, over) => {
+            let go = null;
+            const t = await skips(fixes, { updateVideoUrl: () => new Promise(resolve => { go = resolve; }) });
+            if (over) { t.pick(film2); await until(() => go, 9000); go(); go = null; await until(() => t.now() === 'film2', 9000); await followed(); }
+            await t.pick(film1); await t.pick(song2); await until(() => t.now() === 'song2', 9000);
+            go(); await wait(500);
+            return t;
+        };
+        const [on, off, second] = await Promise.all([run('f=skipped-load'), run('f='), run('f=skipped-load', true)]);
+        check('skipped-load: ...picked over another film: the same', second.sounding() === 'song2' && second.now() === 'song2' && second.counted() === 1 && !second.failed(), second.detail());
+        check('skipped-load: nothing playing, a film passed before its element has a source: never heard', on.sounding() === 'song2' && on.now() === 'song2' && on.counted() === 1 && !on.failed(), on.detail());
+        check('skipped-load: off: it plays with the song (the bug)', off.sounding().split(',').length === 2, off.detail());
+        // Another film, on an element of its own, played and stopped for a song before the first gets its source.
+        const gos = [], t = await skips('f=skipped-load', { updateVideoUrl: () => new Promise(resolve => { gos.push(resolve); }) });
+        await t.pick(film1); await t.pick(song2); await until(() => t.now() === 'song2', 9000); await followed();
+        t.pick(film2); await until(() => gos.length > 1, 9000); gos[1](); await until(() => t.now() === 'film2', 9000); await followed();
+        await t.pick(song3); await until(() => t.now() === 'song3', 9000); await followed();
+        gos[0](); await wait(500);
+        check('skipped-load: ...another film played and stopped meanwhile: the same', gos.length === 2 && t.sounding() === 'song3' && t.now() === 'song3' && t.counted() === 1 && !t.failed(), t.detail());
+    });
+    test('skipped-load', async check => {
+        // A film passed that never answers: torn down once, not again at each song after it.
+        let destroyed = 0;
+        const t = await skips('f=skipped-load', { players: p => {
+            const { play, destroy } = p.video;
+            p.video.play = function () { play.apply(this, arguments); return new Promise(() => {}); };
+            p.video.destroy = function () { destroyed++; return destroy.apply(this, arguments); };
+            return [p.audio, p.video];
+        } });
+        await t.pick(film1);
+        await t.pick(song2); await until(() => t.now() === 'song2', 9000); await followed();
+        const once = destroyed;
+        await t.pick(song3); await until(() => t.now() === 'song3', 9000);
+        check('skipped-load: a film passed is torn down once', once === 1 && destroyed === 1 && t.sounding() === 'song3' && t.counted() === 1, `${once} ${destroyed} ${t.detail()}`);
+    });
+    test('skipped-load', async check => {
+        // Left alone: a Live TV channel; a SyncPlay group; another plugin's player.
+        const live = await skips('f=skipped-load', { live: true });
+        await live.pickHeld('file', film1);
+        await live.pick(song2); await live.file('film1');
+        check('skipped-load: a channel still loading as a song is picked is left to Jellyfin (only a stop report closes its stream)', /film1/.test(live.sounding()) && !live.counted(), live.detail());
+        // A reload of the item that loads (a quality change) isn't another pick.
+        const reload = await skips('f=skipped-load');
+        await reload.pick(film1); await until(() => reload.now() === 'film1', 9000);
+        await reload.pickHeld('file', film2);
+        reload.media.defaultDuration = 180;
+        reload.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); await until(() => reload.now() === 'film2' && reload.sounding(), 9000); await followed();
+        check('skipped-load: a quality change while a film loads drops nothing', reload.now() === 'film2' && reload.startedItems() === 'film1,film2' && !reload.counted() && !reload.failed(), reload.detail());
+        const group = await skips('f=skipped-load');
+        group.pm.syncPlayEnabled = true; await overSong(group, 'head'); await group.pick(song3); await group.head();
+        check('skipped-load: a SyncPlay group is left alone', !group.counted() && group.now() === 'song2', group.detail());
+        const joined = await skips('f=skipped-load');
+        await overSong(joined, 'head'); joined.pm.syncPlayEnabled = true;
+        await joined.pick(song3); await until(() => joined.now() === 'song3', 9000); await joined.head();
+        check('skipped-load: a group joined while a song loads: the group\'s song plays on as that one\'s HEAD request is answered', joined.sounding() === 'song3' && joined.now() === 'song3' && !joined.failed(), joined.detail());
+        const other = await skips('f=skipped-load', { players: p => [p.another('otherplayer'), p.video] });
+        await overSong(other, 'head'); await other.pick(song3); await other.head();
+        // Its play tells nothing either: a song still loading as it takes a film, nothing playing, plays all the same.
+        const beside = await skips('f=skipped-load', { players: p => [p.audio, p.another('otherplayer', 'video')] });
+        await beside.pickHeld('file', song2);
+        await beside.pick(film1); await beside.file('song2');
+        check('skipped-load: ...and so is the song that loads as it takes a film', /song2/.test(beside.sounding()) && !beside.counted() && !beside.failed(), beside.detail());
+        check('skipped-load: another plugin\'s player is left alone', !other.counted() && other.now() === 'song2' && !other.failed(), other.detail());
+    });
     // ================================================================ next-stop (not reported)
     // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) as the queue moves on from an item playing.
     // kind: 'audio' (two songs), 'video' (two episodes), 'mix' (a film, then a song) or 'book' (a book in another
@@ -10061,7 +10454,6 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // player's play is under way until arrive(). fetched(): the server's answer before the player's play (the gate
     // playbackInfo, held from the start). startedItems(): the start reports' items. opts.converted: the songs are
     // converted ones, played through hls.js.
-    const THEME_PLAY = { aspectRatio: 'cover', fullscreen: false, enableRemotePlayers: false }; // themeMediaPlayer.js playThemeMedia's options
     async function firstStop(fixes, opts = {}) {
         const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made, updateVideoUrl: opts.updateVideoUrl }, opts.head ? { hls: true, head: opts.head } : {}, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {}));
         t.pm.hold('playbackInfo');
