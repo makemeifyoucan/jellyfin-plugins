@@ -1,7 +1,8 @@
 // Checks a plugin's shipped scripts against the organization rules in CLAUDE.md (Changing a plugin's code: Organization
 // and readability): node tools/check-organization.js <Folder>. build.sh runs it for each plugin it builds and tests.
 //
-// It reads every script under <Folder>/Jellyfin.Plugin.*/:
+// It reads every script under <Folder>/Jellyfin.Plugin.*/, and each part of one written in parts (whole() in
+// tools/strip.js) as a script of its own:
 // - Headers: a comment line of its own, "// ", then four or more "=" or "-", then a title. They rank by their rule:
 //   "=" above "-", and a longer rule above a shorter one (DogEar: "// ====" parts, long "// ----" sections, short
 //   "// ---- " sub-sections). A header belongs to the nearest header of a higher rank before it, and its section runs
@@ -50,7 +51,7 @@ function loadAcorn() {
 const acorn = loadAcorn();
 // The list of a plugin's scripts, after acorn (a copy of the tool alone stops above, as it says): tools/strip.js holds
 // it, so the build's strip, which loads no npm package, refuses what it leaves out.
-const { scripts } = require('./strip');
+const { sources } = require('./strip');
 
 // ---------------------------------------------------------------- reading a script
 
@@ -412,7 +413,7 @@ function main(args) {
     const results = new Map();
     try {
         list = loadList(listName);
-        for (const script of scripts(folder)) {
+        for (const script of sources(folder)) {
             const file = path.posix.join(folder, script);
             try {
                 results.set(script, check(fs.readFileSync(file, 'utf8')));
