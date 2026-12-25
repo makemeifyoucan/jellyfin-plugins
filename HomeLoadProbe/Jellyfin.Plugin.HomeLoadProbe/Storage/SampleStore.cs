@@ -18,16 +18,22 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 public sealed class SampleStore : IDisposable
 {
     /// <summary>
-    /// The most a sample may take, written out: with the number kept, what bounds the memory and the file, since a report
-    /// can grow sixfold as it is written (\u003C for each "&lt;").
+    /// The most a sample may take, written out: a report can grow sixfold as it is (\u003C for each "&lt;").
     /// </summary>
     public const int MaxSampleBytes = 64 * 1024;
+
+    /// <summary>
+    /// The most the samples take together, in memory and in the file, whatever number is kept: the oldest go first. The
+    /// default number, 1000, always fits.
+    /// </summary>
+    public const int MaxTotalBytes = 1024 * MaxSampleBytes;
 
     private readonly object _lock = new();
     private readonly object _writeLock = new();
     private readonly ILogger<SampleStore> _logger;
-    private readonly List<byte[]> _samples; // each one's JSON, as the file has it
+    private readonly Queue<byte[]> _samples; // each one's JSON, as the file has it
     private readonly Timer _timer;
+    private long _bytes;
     private bool _dirty;
     private long _version;
     private long _written;
@@ -42,7 +48,8 @@ public sealed class SampleStore : IDisposable
         _logger = logger;
         Directory.CreateDirectory(directory);
         FilePath = Path.Combine(directory, "samples.json");
-        _samples = Load();
+        _samples = new Queue<byte[]>(Load());
+        _bytes = _samples.Sum(s => (long)s.Length);
         _timer = new Timer(_ => Flush(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
@@ -70,7 +77,7 @@ public sealed class SampleStore : IDisposable
         byte[] json;
         try
         {
-            json = Written(sample);
+            json = Encoding.UTF8.GetBytes(sample.ToJsonString());
         }
         catch (InvalidOperationException)
         {
@@ -84,11 +91,11 @@ public sealed class SampleStore : IDisposable
 
         lock (_lock)
         {
-            _samples.Add(json);
-            var extra = _samples.Count - Math.Max(1, max);
-            if (extra > 0)
+            _samples.Enqueue(json);
+            _bytes += json.Length;
+            while (_samples.Count > Math.Max(1, max) || _bytes > MaxTotalBytes)
             {
-                _samples.RemoveRange(0, extra);
+                _bytes -= _samples.Dequeue().Length;
             }
 
             _dirty = true;
@@ -118,6 +125,7 @@ public sealed class SampleStore : IDisposable
         lock (_lock)
         {
             _samples.Clear();
+            _bytes = 0;
             _dirty = true;
             _version++;
         }
@@ -177,9 +185,7 @@ public sealed class SampleStore : IDisposable
         Flush();
     }
 
-    private static byte[] Written(JsonObject sample) => Encoding.UTF8.GetBytes(sample.ToJsonString());
-
-    // The samples as one JSON array, one by one: they may come to more than a string holds.
+    // The samples as one JSON array.
     private static void Write(Stream to, byte[][] samples)
     {
         to.WriteByte((byte)'[');
@@ -196,27 +202,50 @@ public sealed class SampleStore : IDisposable
         to.WriteByte((byte)']');
     }
 
+    // Each sample's bytes are cut out of the file as they are. Parsed into a document instead, a sample full of small
+    // values took 29 times its size.
     private List<byte[]> Load()
     {
-        try
+        var samples = new List<byte[]>();
+        if (!File.Exists(FilePath))
         {
-            // The file is one level deeper than its samples, each of which the parser took at up to 64 levels, its
-            // default: at that default here, one such sample made the whole file unreadable.
-            var deeper = new JsonDocumentOptions { MaxDepth = 128 };
-            if (File.Exists(FilePath))
-            {
-                using var file = File.OpenRead(FilePath);
-                if (JsonNode.Parse(file, documentOptions: deeper) is JsonArray array)
-                {
-                    return array.OfType<JsonObject>().Select(Written).ToList();
-                }
-            }
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or IOException)
-        {
-            _logger.LogWarning(ex, "Home Load Probe: {Path} is unreadable; starting fresh", FilePath);
+            return samples;
         }
 
-        return new List<byte[]>();
+        try
+        {
+            ReadOnlySpan<byte> json = File.ReadAllBytes(FilePath);
+            if (json.StartsWith(Encoding.UTF8.Preamble))
+            {
+                json = json[Encoding.UTF8.Preamble.Length..]; // an editor's: the reader takes none
+            }
+
+            // The file is one level deeper than its samples, each of which the parser took at up to 64 levels, its
+            // default: at that default here, one such sample made the whole file unreadable.
+            var reader = new Utf8JsonReader(json, new JsonReaderOptions { MaxDepth = 128 });
+            reader.Read();
+            if (reader.TokenType != JsonTokenType.StartArray)
+            {
+                return samples;
+            }
+
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+            {
+                var start = (int)reader.TokenStartIndex;
+                var isObject = reader.TokenType == JsonTokenType.StartObject;
+                reader.Skip();
+                if (isObject)
+                {
+                    samples.Add(json[start..(int)reader.BytesConsumed].ToArray());
+                }
+            }
+
+            return samples;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException)
+        {
+            _logger.LogWarning(ex, "Home Load Probe: {Path} is unreadable; starting fresh", FilePath);
+            return new List<byte[]>();
+        }
     }
 }

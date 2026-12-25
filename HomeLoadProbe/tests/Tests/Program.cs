@@ -93,13 +93,35 @@ await Task.Delay(2600);
 Check("store: written within ~2 s", File.Exists(timed.FilePath) && File.ReadAllText(timed.FilePath).Contains("\"x\":1"));
 timed.Dispose();
 // A sample that can't be written (half of a surrogate pair parses, but throws as it is written) is refused as it is
-// added: on the save's timer, that ended the whole server (seen live in 12.4). In the file, it makes it unreadable.
+// added: on the save's timer, that ended the whole server (seen live in 12.4). One already in the file does no harm.
 var unwritable = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
 unwritable.Add(new JsonObject { ["x"] = 1 }, 10);
 Check("1.0.6: a sample that can't be written is refused as it is added", !unwritable.Add(JsonNode.Parse("{\"x\":\"\\ud800\"}")!.AsObject(), 10) && unwritable.Count == 1);
 unwritable.Clear();
 File.WriteAllText(unwritable.FilePath, "[{\"x\":\"\\ud800\"}]");
-Check("1.0.6: a file with such a sample starts fresh", new SampleStore(Path.GetDirectoryName(unwritable.FilePath)!, NullLogger<SampleStore>.Instance).Count == 0);
+var hadOne = new SampleStore(Path.GetDirectoryName(unwritable.FilePath)!, NullLogger<SampleStore>.Instance);
+hadOne.Add(new JsonObject { ["x"] = 2 }, 10);
+hadOne.Flush();
+Check("1.0.6: a file with such a sample is read, and saved again", File.ReadAllText(hadOne.FilePath) == "[{\"x\":\"\\ud800\"},{\"x\":2}]", File.ReadAllText(hadOne.FilePath));
+
+// What the samples take is capped as a whole, whatever number is kept, and reading them back takes little more than the
+// file: a document of every value in it took 12 bytes for each, so 64 KB of zeros took 400.
+var full = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
+for (var i = 0; i < 1200; i++)
+{
+    full.Add(new JsonObject { ["n"] = i, ["x"] = new string('x', 60000) }, 10000);
+}
+
+Check("1.0.6: at most 64 MB are kept, the newest", full.Count * 60000L is > 60_000_000 and <= SampleStore.MaxTotalBytes
+    && JsonNode.Parse(full.ToJson())!.AsArray()[^1]!["n"]!.GetValue<int>() == 1199, full.Count + " kept");
+full.Clear();
+var zerosDir = TempFolder();
+var zeros = "{\"t\":{},\"x\":[0" + string.Concat(Enumerable.Repeat(",0", 32000)) + "]}";
+File.WriteAllText(Path.Combine(zerosDir, "samples.json"), "[" + string.Join(',', Enumerable.Repeat(zeros, 200)) + "]");
+var allocated = GC.GetAllocatedBytesForCurrentThread();
+var zerosRead = new SampleStore(zerosDir, NullLogger<SampleStore>.Instance).Count;
+allocated = (GC.GetAllocatedBytesForCurrentThread() - allocated) / new FileInfo(Path.Combine(zerosDir, "samples.json")).Length;
+Check("1.0.6: reading the samples back takes at most three times the file", zerosRead == 200 && allocated < 3, zerosRead + " read, " + allocated + " times");
 
 // ---------------- Controller
 ProbeController Controller(SampleStore s, string? body, long? length = null)
