@@ -16875,6 +16875,35 @@ run(async () => {
             w.close();
         }
 
+        // ---------------- review round 4
+        {
+            // Another book started over it, whose player has reported no place yet: both files are the first of their book.
+            const t = await at1205(), { w, doc, pm } = t, hold = e => e.stopImmediatePropagation();
+            pm.nextTrack();
+            await landed(t);
+            const shown = wayBack(doc);
+            ['timeupdate', 'seeking'].forEach(e => w.addEventListener(e, hold, true));
+            await addAudio(w, multiFiles[0].ItemId, 60);
+            await wait(1500);
+            check('way back: not over another book before its first place is reported', shown === 'Back to 12:05' && playingItem(t) === multiFiles[0].ItemId && wayBack(doc) === null, shown + ' ' + wayBack(doc));
+            w.close();
+        }
+        {
+            // Bedtime's timer, set so near a chapter's end that it ends with the next one.
+            const book = Object.assign({}, single, { Settings: { SleepTimer: 'chapter', BedtimeHour: new Date().getHours() } });
+            const t = await playingAt(A1, 9 * 60 + 40, { 'Audiobooks/Books/book1': book, __cfg: { SmartRewind: true } }), { w, doc, hub, a } = t;
+            await openQueue(w);
+            const label = doc.querySelector('.abp-player .abp-sleep-label').textContent;
+            await landed(t);
+            hub.seek(25 * MIN);
+            await landed(t);
+            tapBack(doc);
+            await landed(t);
+            const back = a.currentTime;
+            check('way back: bedtime\'s "End of chapter" ends with the chapter it was set for', label === 'End of ch.' && Math.abs(back - 9 * 60 - 45) < 1 && !await pausesBy(t, 10 * 60 + 5), label + ' ' + back + ' ' + a.currentTime);
+            w.close();
+        }
+
         // ---------------- where it is: a phone's player has it in the cover's box, still there once the page is built again
         for (const mobile of [true, false]) {
             const t = await at1205(mobile ? { __htmlClass: 'layout-mobile' } : {}), { w, doc, pm } = t;

@@ -95,7 +95,7 @@
     };
     var resolveCache = {};     // itemId -> bookId | false
     var detailCache = {};      // bookId -> {t, detail}
-    var sleep = null;          // {mode:'time', endAt | left + pausedAt} | {mode:'chapter', book, chapter}: the chapter it ends with
+    var sleep = null;          // {mode:'time', endAt | left + pausedAt} | {mode:'chapter', book, chapter, bedtime}: the chapter it ends with, whether bedtime set it
     // Continue Listening (top of home), Recently Added (above Jellyfin's "Latest" rows), New in Your Series and Listen
     // Again (after them), Audiobooks (Favorites tab)
     var shelves = { cl: null, ra: null, ns: null, la: null, fav: null };
@@ -3251,7 +3251,7 @@
             return null;
         }
         if (option === 'chapter') {
-            return { mode: 'chapter', book: state.detail.Book.Id, chapter: sleepChapter(bedtime) };
+            return { mode: 'chapter', book: state.detail.Book.Id, chapter: sleepChapter(bedtime), bedtime: bedtime };
         }
         var t = { mode: 'time', endAt: now + option * 60000 };
         return state.paused ? Object.assign(t, { left: option * 60000, pausedAt: now }) : t;
@@ -7975,8 +7975,8 @@
         var still = within(moved, JUMP_S) || within(moved - was.skipped, JUMP_S);
         // Back where it began: by the button, the slider or listening. Within a minute when a jump leads there.
         var back = !!jump && within(now - bookAt(jump.from), still ? 5 : JUMP_S);
-        if (back && !listened) {
-            retargetSleep(); // "End of chapter": with the chapter gone back to, as DogEar's own Next and Previous have it
+        if (back && !listened && sleep && sleep.mode === 'chapter' && currentChapter()) {
+            sleep.chapter = sleepChapter(sleep.bedtime); // "End of chapter": as if set there anew
         }
         if (back && (still || jump.heard < JUMP_S * TICKS)) {
             jump = null; // a jump back after more listening leaves a place of its own
@@ -8014,7 +8014,8 @@
     // Whether there is one to show: not while a file is on its way, the one of the way back too. It shows again if that
     // fails, for as long as it had left (a tap: its 10 s anew).
     function wayBackOpen() {
-        return !!jump && heardHere() && !planPending() && heardAt.file === fileIndexOf(playingId());
+        return !!jump && heardHere() && !planPending()
+            && heardAt.file === fileIndexOf(playingId()) && jump.from.book === normId(state.detail.Book.Id);
     }
 
     // Each second of a shown page.
