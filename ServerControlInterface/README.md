@@ -40,7 +40,8 @@ The dialog picks **Now** when nobody is watching and a warning first when someon
 the server, so you can close the page. While one is waiting, the dashboard shows it in the corner with **Cancel
 restart** and **Restart now…**, and the plugin's settings page lists it too. It is kept in memory: a restart for any
 other reason, a crash included, clears it. One the server couldn't do within 2 minutes of its time (the computer asleep,
-say) is dropped, with a warning in the log, rather than done late.
+say) is not done late: the corner card and the settings page say that it was missed, until an administrator presses
+**Dismiss**, schedules another restart, or Jellyfin restarts.
 
 The dashboard's **Shut down** button opens the dialog's shut-down form instead. It shows who is watching and which
 tasks are running, then what happens next. In a container (Docker, Podman), it says that Docker or Podman, or the
@@ -151,7 +152,8 @@ worst first, each with what to do about it; then the detail:
 - **Scheduled tasks that failed** the last time they ran, with the error.
 - **Errors in the server's log:** the last 24 hours of errors, alike ones together (names, paths and numbers set
   aside), how many times and when last, with the exception's first line. Fatal ones are a problem. It reads the end
-  of long logs only, and says how much, and when the newest entry it read was written.
+  of long logs only, and says how much, and when the newest entry it read was written. When that takes over 30
+  seconds, on a drive or share that is slow or doesn't answer, it says that the log wasn't read.
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 
