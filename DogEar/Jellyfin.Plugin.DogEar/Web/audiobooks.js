@@ -1311,6 +1311,11 @@
         return { file: i, pos: t - fileStart(i) };
     }
 
+    // ... and back: a place in a file ({file, pos}) as one in the book.
+    function bookAt(p) {
+        return fileStart(p.file) + p.pos;
+    }
+
     // A place in the playing book, kept short of its end (a seek to the very end would end it), where that is known: a file
     // Jellyfin hasn't measured counts for nothing in the book's length.
     function inBook(bookTicks) {
@@ -1341,7 +1346,7 @@
 
     function bookPos() {
         var at = place();
-        return fileStart(at.file) + at.pos;
+        return bookAt(at);
     }
 
     function currentChapter() {
@@ -2683,7 +2688,9 @@
         }
         var was = bookPos();
         seekBook(was + seconds * TICKS);
-        skippedBy += bookPos() - was; // no jump, however many in a row (noteHeard)
+        if (heardAt) {
+            heardAt.skipped += bookPos() - was; // no jump, however many in a row (noteHeard)
+        }
     }
 
     // ---- play and pause
@@ -6110,7 +6117,7 @@
             var c = d.Chapters[parseInt(mark.getAttribute('data-mark'), 10)];
             // A place only picked on the stopped player (seekBook) isn't heard: the server has the one before it.
             var before = state.pickedBook;
-            if (chapterHeard(c, heardTo(d, before && fileStart(before.file) + before.pos))) {
+            if (chapterHeard(c, heardTo(d, before && bookAt(before)))) {
                 toast('Already listened to ' + c.Title); // its place is kept: the chapter's menu can still go back there
             } else {
                 markListened(d.Book, c);
@@ -6864,7 +6871,7 @@
 
     function chapterMenu(d, c, anchor) {
         var playingThis = playingBook(d.Book.Id), at = placeToSend();
-        var here = at.pos, hereInBook = playingThis ? fileStart(at.file) + at.pos : 0, firstOfFile = !d.Chapters[c.Index - 1] || d.Chapters[c.Index - 1].FileIndex !== c.FileIndex;
+        var here = at.pos, hereInBook = playingThis ? bookAt(at) : 0, firstOfFile = !d.Chapters[c.Index - 1] || d.Chapters[c.Index - 1].FileIndex !== c.FileIndex;
         var items = [
             { id: 'play', name: L('Play', 'Play'), icon: 'play_arrow' },
             { id: 'mark', name: 'Mark listened up to here', icon: 'check' },
@@ -7918,7 +7925,7 @@
             return Promise.resolve();
         }
         var at = placeToSend(), c = currentChapter();
-        return saveBookmark(state.detail, at.file, at.pos, c ? c.Title + ' @ ' + fmt(fileStart(at.file) + at.pos - c.BookStartTicks) : '');
+        return saveBookmark(state.detail, at.file, at.pos, c ? c.Title + ' @ ' + fmt(bookAt(at) - c.BookStartTicks) : '');
     }
 
     // ------------------------------------------------------------------ the way back after a jump ("Back to 1:23:45")
@@ -7935,53 +7942,59 @@
     // with, and no command needs a wrapper of its own. A place is one in a file: where that is in the book changes as
     // Jellyfin measures the files before it.
     var JUMP_S = 60, BACK_SHOWN_S = 10;
-    // {book, file, pos}: the place last reported. Null where the next one is no jump, wherever it is: the next file after
-    // one played to its end (whose measured length can be wrong by minutes), a start at the place the server has, opening
-    // credits skipped, a step back after a pause set to more than a minute.
+    // The place last reported: {book, file, pos, skipped: how far DogEar's skip buttons were to move it since (one into
+    // another file can fail), credits: the pick of credits then, sleep and chapter: the sleep timer then, and where it
+    // ends}. Null where the next one is no jump, wherever it is: the next file after one played to its end (whose
+    // measured length can be wrong by minutes), a start at the place the server has, opening credits skipped, a step back
+    // after a pause set to more than a minute.
     var heardAt = null;
-    var skippedBy = 0; // how far DogEar's skip buttons were to move it since (skip): one into another file can fail
-    var jump = null;   // {book, from, heard, shown}: where it began, the ticks heard and the seconds seen since
+    var jump = null; // {from, heard, shown}: the place it began at, the ticks heard and the seconds seen since
 
     onPlayer('timeupdate seeking', noteHeard);
-
-    function bookAt(p) {
-        return fileStart(p.file) + p.pos;
-    }
 
     function noteHeard() {
         var i = cfg && state.playing ? fileIndexOf(playingId()) : -1;
         if (i < 0 || planPending()) {
             return; // between two files, or the old one while a start is on its way: the place gone to is told once it plays
         }
-        var was = heardAt, by = skippedBy, at = { book: state.detail.Book.Id, file: i, pos: filePos(i) };
+        var was = heardAt;
+        var at = { book: state.detail.Book.Id, file: i, pos: filePos(i), skipped: 0, credits: state.creditsAllowed, sleep: sleep, chapter: sleep && sleep.chapter };
         heardAt = heardHere() ? at : null;
-        skippedBy = 0;
         if (!heardAt || !was || was.book !== at.book) {
             return;
         }
-        var far = function (from, off) { return Math.abs(bookAt(at) - bookAt(from) - off) > JUMP_S * TICKS; };
-        if (!far(was, 0) || !far(was, by)) {
-            var moved = bookAt(at) - bookAt(was);
+        var moved = bookAt(at) - bookAt(was), first = jump && jump.from.book === at.book ? jump.from : null;
+        if (Math.min(Math.abs(moved), Math.abs(moved - was.skipped)) <= JUMP_S * TICKS) {
             if (jump && moved > 0 && moved < 5 * TICKS) {
                 jump.heard += moved;
             }
             return;
         }
-        // Jumps in a row, with less than 10 s heard between them, are one: from where the first began. So is the way back
-        // there, by the button or not, within a minute's listening; later it leaves a place of its own.
-        var more = jump && jump.book === at.book && jump.heard < (far(jump.from, 0) ? 10 : JUMP_S) * TICKS;
-        var from = more ? jump.from : was;
-        if (more && !far(from, 0)) {
-            jump = null;
-            retargetSleep(); // "End of chapter": the first jump took it along
+        var back = !!first && Math.abs(bookAt(at) - bookAt(first)) <= JUMP_S * TICKS;
+        if (back) {
+            chapterBack(first);
+        }
+        if (back && jump.heard < JUMP_S * TICKS) {
+            jump = null; // back where it began, by the button or not: after more listening that leaves a place of its own
+        } else if (first && jump.heard < 10 * TICKS) {
+            jump.heard = jump.shown = 0; // jumps in a row are one, from where the first began
         } else {
-            // None from a file's first 10 s: nothing is lost there, and a book Jellyfin starts at its beginning is there
-            // until the server moves it to the listener's place (auto-resume). None from a file of unknown length either,
-            // where no place in the book leads (seekBook).
-            jump = (more || was.pos >= 10 * TICKS) && placeAt(bookAt(from)).file === from.file
-                ? { book: at.book, from: from, heard: 0, shown: 0 } : null;
+            // None from a file's first 10 s: Previous leads back there, and a book Jellyfin starts at its beginning is
+            // there until the server moves it to the listener's place (auto-resume). None from a file of unknown length
+            // either, where no place in the book leads (seekBook).
+            jump = was.pos >= 10 * TICKS && placeAt(bookAt(was)).file === was.file ? { from: was, heard: 0, shown: 0 } : null;
         }
         showWayBack();
+    }
+
+    // Back at a place left by a jump: "End of chapter" ends where it did there (the jump may have taken it along), one set
+    // since with the chapter gone back to.
+    function chapterBack(to) {
+        if (sleep && sleep === to.sleep) {
+            sleep.chapter = to.chapter;
+        } else {
+            retargetSleep();
+        }
     }
 
     // Whether the book plays on this page's own player, outside a SyncPlay group.
@@ -8004,7 +8017,7 @@
 
     // Not while a start is on its way, the one of the way back into another file too: it shows again if that fails.
     function showWayBack() {
-        if (!jump || !playingBook(jump.book) || !heardHere() || planPending()) {
+        if (!jump || !playingBook(jump.from.book) || !heardHere() || planPending()) {
             fadeWayBack();
             return;
         }
@@ -8014,14 +8027,10 @@
         if (!backEl) {
             backEl = el('<div class="abp-back-to" role="status"><button type="button" class="raised emby-button">' + icon('undo') + '<span></span></button></div>');
             backEl.firstChild.addEventListener('click', function () {
-                if (!jump || !playingBook(jump.book)) {
-                    return;
+                if (jump && playingBook(jump.from.book)) {
+                    state.creditsAllowed = jump.from.credits || state.creditsAllowed; // picked then: not skipped now
+                    seekBook(bookAt(jump.from)); // the jump is over once the book is there (noteHeard)
                 }
-                var to = bookAt(jump.from), c = indexAt(chapters(), to);
-                if ((chapters()[c] || {}).IsCredits) {
-                    state.creditsAllowed = { book: jump.book, index: c }; // they played there: picked on purpose
-                }
-                seekBook(to); // the jump is over once the book is there (noteHeard)
             });
         }
         clearTimeout(backGone);
