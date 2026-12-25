@@ -12,7 +12,8 @@
        time, the rest that tools/check-served.js doesn't check: README says where a script belongs) or when two share a
        manifest name, which the compiler doesn't forbid (a language's copy, x.de.js, is named as x.js is, and
        LogicalName may differ): their stripped file would be one. _StripScripts writes the files, again only when a
-       script, strip.js, this file or the project file changes. _StrippedScripts then swaps each script for its stripped
+       script, a part of one, strip.js, this file or the project file changes (a part taken away changes its script, which
+       includes it). _StrippedScripts then swaps each script for its stripped
        file, keeping every metadata value (a CopyToOutputDirectory too, which then copies the stripped file), so the DLL
        holds it under its usual name (last in its list of resources); _GenerateCompileInputs passes the swapped items to
        the compiler, which takes the stripped files as inputs. -->
@@ -24,6 +25,8 @@
       <!-- Ignoring case: x.JS is one too, which strip.js refuses. -->
       <_ScriptToStrip Include="@(EmbeddedResource->WithMetadataValue('Extension', '.js'))"
                       Stripped="$(_StrippedDir)%(ManifestResourceName)" />
+      <!-- A script written in parts (whole() in strip.js): the .js files of the folder named as it, beside it. -->
+      <_ScriptPart Include="%(_ScriptToStrip.RootDir)%(_ScriptToStrip.Directory)%(_ScriptToStrip.Filename)/**/*.js" />
       <!-- Compared by ordinal: by culture, a folder named as the project's and a zero-width space would count as in
            it. -->
       <_StripOutside Include="@(_ScriptToStrip)"
@@ -36,7 +39,7 @@
            Text="The project embeds more than one script named @(_StripShared, ', ') (names compared ignoring case): their stripped file would be one" />
   </Target>
   <Target Name="_StripScripts" AfterTargets="_ScriptsToStrip" Condition="'@(_ScriptToStrip)' != ''"
-          Inputs="@(_ScriptToStrip);$(MSBuildThisFileDirectory)strip.js;$(MSBuildThisFileFullPath);$(MSBuildProjectFullPath)"
+          Inputs="@(_ScriptToStrip);@(_ScriptPart);$(MSBuildThisFileDirectory)strip.js;$(MSBuildThisFileFullPath);$(MSBuildProjectFullPath)"
           Outputs="@(_ScriptToStrip->'%(Stripped)')">
     <MakeDir Directories="$(_StrippedDir)" />
     <!-- The paths go through the environment, not the command line, which sh would read ($ and ` in a path). strip.js

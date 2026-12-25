@@ -9,15 +9,17 @@
 // \ at a line's end, a template literal over lines, or another /* */ comment over lines would come out changed, or
 // broken.
 //
-// For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
-// order mark it starts with left out first (as the build's strip does, and a plugin reading the script as text):
+// For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), its parts in
+// place (whole() in tools/strip.js) and a byte order mark it starts with left out first (as the build's strip does, and
+// a plugin reading the script as text):
 // - Spans: no token (a string, a template literal's text; its ${ } parts may span lines) holds a \n, and no comment
 //   does but the /* */ block the script opens with, in the lines strip() drops. Each is named by its lines.
 // - Same code: the script as strip() leaves it has the source's tokens, each with the same text, and a line break
 //   before each one (in the gap or in a comment there) exactly where the source has one.
 // - Stripped once: strip() of the stripped script is the stripped script (a script is sent as the build
 //   embedded it, never stripped again).
-// It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do), and a line for the plugin:
+// It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do; the part's own file and line, a
+// second line it names in the text counted in the whole script), and a line for the plugin:
 // its scripts' sizes, whole and stripped.
 // Exit 0: every script passes. Exit 1: a finding. Exit 2: can't check (no plugin folder, a script that doesn't parse,
 // the tool's own failure).
@@ -29,7 +31,7 @@ const path = require('path');
 const { acorn } = require('./check-organization');
 // The strip and the list of a plugin's scripts, after acorn: a copy of the tool without npm ci's packages stops above,
 // as it says.
-const { strip, kept, opening, withoutBom, scripts } = require('./strip');
+const { strip, kept, opening, withoutBom, scripts, whole } = require('./strip');
 
 // ---------------------------------------------------------------- the checks
 
@@ -163,10 +165,15 @@ function main(args) {
     const sizes = [];
     for (const script of scripts(folder)) {
         const file = path.posix.join(folder, script);
-        const src = fs.readFileSync(file, 'utf8');
-        let result;
+        let src, result;
         try {
-            result = check(src);
+            src = whole(file);
+        } catch (e) {
+            console.error(`can't read ${file}: ${e.message}`);
+            return 2;
+        }
+        try {
+            result = check(src.text);
         } catch (e) {
             if (!(e instanceof SyntaxError)) {
                 throw e; // the tool's own failure: its stack, exit 2
@@ -174,9 +181,12 @@ function main(args) {
             console.error(`can't parse ${file}: ${e.message}`);
             return 2;
         }
-        result.findings.forEach(f => console.log(`${file}:${f.line}: ${f.text}`));
+        result.findings.forEach(f => {
+            const { file: from, line } = src.at(f.line);
+            console.log(`${from}:${line}: ${f.text}`);
+        });
         found += result.findings.length;
-        sizes.push(`${path.posix.basename(script)} ${bytes(src)} B, ${bytes(result.stripped)} B stripped`);
+        sizes.push(`${path.posix.basename(script)} ${bytes(src.text)} B, ${bytes(result.stripped)} B stripped`);
     }
     const list = sizes.length ? sizes.join('; ') : 'no scripts';
     console.log(found ? `served: ${found} found (${list})` : `served: the same code stripped (${list})`);

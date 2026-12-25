@@ -5,6 +5,8 @@
 //   sheet byte for byte.
 // - An edit to a script, or to strip.js, strips again; a build with nothing changed doesn't, and keeps the
 //   stripped files and the stripped resources; dotnet clean removes the stripped files.
+// - A script written in parts is embedded whole, again after an edit to a part alone; a part nothing includes stops the
+//   build.
 // - A warning node would print on stderr while stripping neither fails the build nor shows in it.
 // - From a clean obj/, without node on the path, the build fails with MSB3073 for the node command (exit code 127)
 //   rather than embed a script with its comments.
@@ -167,6 +169,33 @@ r = build();
 check('an edit to the project file: the next build strips again', r.status === 0 && mtime(strippedA) !== unedited,
     { status: r.status, unedited, now: mtime(strippedA) });
 
+// A script written in parts (whole() in strip.js): embedded whole, and again after an edit to a part alone, or a part
+// added that nothing includes.
+fs.mkdirSync(path.join(web, 'b', 'deep'), { recursive: true });
+fs.writeFileSync(path.join(web, 'b', 'deep', 'p.js'), '// why\nvar p = 1;\n');
+fs.writeFileSync(path.join(web, 'b.js'), '(function () {\n    // @include b/deep/p.js\n})();\n');
+r = build();
+got = resources();
+check('a script cut into parts: embedded whole, stripped, its parts not embedded', r.status === 0
+    && got[NAME_B] === '(function () {\nvar p = 1;\n})();' && Object.keys(got).length === 3, { output: r.output.slice(-800), got });
+fs.writeFileSync(path.join(web, 'b', 'deep', 'p.js'), '// why\nvar p = 2;\n');
+r = build();
+got = resources();
+check('an edit to a part alone: the next build embeds it', r.status === 0 && got[NAME_B] === '(function () {\nvar p = 2;\n})();',
+    { output: r.output.slice(-800), got });
+fs.writeFileSync(path.join(web, 'b', 'q.js'), 'var q;\n');
+r = build();
+check('a part no line includes: the build stops, naming it', r.status !== 0
+    && r.output.includes('b.js: no line includes its part b/q.js'), r.output.slice(-800));
+r = spawnSync(process.execPath, [path.join(tools, 'strip.js')], { encoding: 'utf8',
+    env: { ...process.env, STRIP_IN: path.join(web, 'b', 'q.js'), STRIP_OUT: path.join(scratch, 'part.out') } });
+check('a part by itself: strip.js refuses it, and writes nothing', r.status === 1 && r.stderr.includes('no part of another script')
+    && !fs.existsSync(path.join(scratch, 'part.out')), r);
+fs.rmSync(path.join(web, 'b'), { recursive: true });
+fs.writeFileSync(path.join(web, 'b.js'), B);
+r = build();
+check('the script in one file again: the build passes', r.status === 0 && resources()[NAME_B] === strip(B), r.output.slice(-800));
+
 // strip.js run alone on <file>, writing beside the scratch folder's own files.
 const stripRun = (file, env = {}) => spawnSync(process.execPath, [path.join(tools, 'strip.js')], { encoding: 'utf8',
     env: { ...process.env, ...env, STRIP_IN: file, STRIP_OUT: path.join(scratch, 'run.out') } });
@@ -214,7 +243,8 @@ for (const [what, file] of refused) {
     run = stripRun(file);
     check(`a script ${what}: strip.js refuses it, saying why, and writes nothing`, run.status === 1
         && run.stderr === `tools/strip.js : error : ${file} isn't a script tools/check-served.js checks (a .js file under a `
-            + 'plugin\'s Jellyfin.Plugin.*/ folder, outside bin/, obj/ and node_modules/, found walking no link)\n'
+            + 'plugin\'s Jellyfin.Plugin.*/ folder, outside bin/, obj/ and node_modules/, no part of another '
+            + 'script, found walking no link)\n'
         && noOutput(), run);
 }
 // ...and a listed one, matched as the same file on disk rather than by name (as a filesystem that ignores case finds
