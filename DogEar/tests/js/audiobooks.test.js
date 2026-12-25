@@ -8254,6 +8254,18 @@ run(async () => {
         t.w.close();
     }
     {
+        // The same with the book paused at its skipped end credits, and Next pressed: the move waits for the queue then.
+        const t = await queuedDuring({ add: [multiFiles[0].ItemId], how: 'queueNext' });
+        t.pm.pause();
+        await seekTo(t.w, t.a, 28 * 60);
+        await wait(500);
+        const toldBefore = pickedIds(t).length;
+        t.pm.nextTrack();
+        await waitFor(() => followsBook2(t));
+        check('a book paused at its skipped end credits, Next to another book queued after it: the server isn\'t told it was picked', followsBook2(t) && pickedIds(t).length === toldBefore, pickedIds(t).join());
+        t.w.close();
+    }
+    {
         // Another book's file (Play next): DogEar's player plays it, and DogEar follows it.
         const t = await queuedDuring({ add: [multiFiles[0].ItemId], how: 'queueNext' });
         const followed = () => followsBook2(t), toldBefore = pickedIds(t).length;

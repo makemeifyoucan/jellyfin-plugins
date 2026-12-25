@@ -4397,14 +4397,15 @@ Check("a file picked in Jellyfin's own lists or queue is noted as picked, its pl
     PickAfter(playback.Picked(againFiles[1].Id), 1) is { Ticks: null }
     && playback.Picked(againFiles[1].Id) is Microsoft.AspNetCore.Mvc.NoContentResult && PickAfter(playback.Picked(relisten.Id), 1) is null
     && playback.Picked(Guid.NewGuid()) is Microsoft.AspNetCore.Mvc.NoContentResult);
-// A disc's folder plays from its first file, which so is picked; the book's own folder, or its first disc's, is a plain Play.
-var disc2 = new Folder { Id = Guid.NewGuid(), Path = Path.GetDirectoryName(ch[2].Path)!, Name = "Disc 2" };
+// A disc's folder plays from its first file, which so is picked; the book's own folder is a plain Play, also with files
+// straight in it beside the discs (Jellyfin may play one of those first).
+var disc2 = new Folder { Id = Guid.NewGuid(), Path = againFolder.Path + "/Disc 2", Name = "Disc 2" };
 folders.Add(disc2);
-var discBook = index.FindByAnyId(ch[2].Id)!;
-discBook.Files[2].ParentId = disc2.Id;
-Check("a disc's folder played in Jellyfin: its first file is noted as picked, unless it is the book's first",
-    playback.Picked(disc2.Id) is Microsoft.AspNetCore.Mvc.NoContentResult && svc.TakePick(user.Id, discBook, ch[2].Id, null) is { Ticks: null }
-    && playback.Picked(discBook.Id) is Microsoft.AspNetCore.Mvc.NoContentResult && svc.TakePick(user.Id, discBook, ch[0].Id, null) is null);
+relisten.Files[2].ParentId = disc2.Id;
+Check("a disc's folder played in Jellyfin: its first file is noted as picked", PickAfter(playback.Picked(disc2.Id), 2) is { Ticks: null });
+relisten.Files[2].ParentId = relisten.Id;
+Check("a book's own folder with a later file straight in it played: no pick", PickAfter(playback.Picked(relisten.Id), 2) is null);
+relisten.Files[2].ParentId = Guid.Empty;
 folders.Remove(disc2);
 foreach (var reached in new[] { true, false })
 {

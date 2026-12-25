@@ -3744,7 +3744,7 @@
                 && (!!audioEl() || planPending()); // its file, or DogEar's start of another on its way (none held between)
         };
         pm.setCurrentPlaylistItem = function (playlistItemId, player) {
-            var args = arguments;
+            var args = arguments, own = handingOver; // read now: a paused book's pick waits for the queue
             var picked = function (q) { return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0]; };
             var pass = function () {
                 queueMoved = true;
@@ -3752,7 +3752,7 @@
                 tellMove(pm, player, picked);
                 // Not for a device controlled from here, whose player hands its queue over once for each item, for Now
                 // Playing (`sessionPlayer/plugin.js` 12.4 lines 586-599), nor with the entry playing gone (above).
-                if (!handingOver && isHere(player || currentPlayer(pm))) {
+                if (!own && isHere(player || currentPlayer(pm))) {
                     queueOf(pm).then(function (q) {
                         tellPicked(pm, q && q.at >= 0 && picked(q));
                     });
