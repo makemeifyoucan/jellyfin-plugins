@@ -29,6 +29,9 @@ public sealed class HealthReport
 
     public List<TaskFailure> FailedTasks { get; set; } = new();
 
+    /// <summary>Gets or sets a value indicating whether the log wasn't read in time (its drive doesn't answer, or is slow).</summary>
+    public bool LogTimedOut { get; set; }
+
     public List<LogGroup> LogErrors { get; set; } = new();
 
     /// <summary>Gets or sets the fatal entries read of the log's last 24 hours, counted before LogErrors is cut to the latest groups.</summary>

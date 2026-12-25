@@ -28,7 +28,7 @@ namespace Jellyfin.Plugin.ServerControlInterface.Health;
 /// </summary>
 public sealed class HealthService : IHostedService, IDisposable
 {
-    /// <summary>The longest the storage check waits: a share that doesn't answer would otherwise hold the page.</summary>
+    /// <summary>The longest a look waits for the storage check and the log: a share that doesn't answer would otherwise hold the page.</summary>
     public static readonly TimeSpan StorageWait = TimeSpan.FromSeconds(10);
 
     /// <summary>The most of each log file read, from its end.</summary>
@@ -60,9 +60,9 @@ public sealed class HealthService : IHostedService, IDisposable
     private readonly RestartService _restart;
     private readonly MaintenanceService _maintenance;
     private readonly ILogger<HealthService> _logger;
-    private readonly object _storageLock = new();
     private readonly Dictionary<string, DateTime> _failingSince = new(); // by task id (HealthRules.FailedTasks); its own lock
-    private Task<List<FolderLine>>? _storage;
+    private readonly OneAtATime<List<FolderLine>> _storage;
+    private readonly OneAtATime<LogRead> _log;
     private volatile List<AlertLine>? _alerts; // none until the first check: a device takes a list as complete
     private int _watching; // 1 while the alerts' check runs
     private Timer? _timer;
@@ -89,6 +89,8 @@ public sealed class HealthService : IHostedService, IDisposable
         _restart = restart;
         _maintenance = maintenance;
         _logger = logger;
+        _storage = new(Folders);
+        _log = new(ReadLog);
     }
 
     /// <summary>
@@ -296,6 +298,11 @@ public sealed class HealthService : IHostedService, IDisposable
             yield return new Finding { Level = Level.Error, Area = "Maintenance", Key = $"maintenance:unsaved:{r.MaintenanceSinceUtc?.Ticks}", Text = unsaved };
         }
 
+        if (r.LogTimedOut)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Log", Text = $"The server's log wasn't read within {StorageWait.TotalSeconds:0} seconds: the drive or share it is on isn't answering, or is slow." };
+        }
+
         var fatal = r.LogFatal;
         if (fatal > 0)
         {
@@ -340,26 +347,13 @@ public sealed class HealthService : IHostedService, IDisposable
             FailedTasks = FailedTasks()
         };
 
-        // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer.
-        var log = readLog ? Task.Run(() => ReadLog(now)) : null;
-
-        // One storage check at a time: one on a drive or share that doesn't answer holds its thread until it does, and a
-        // look while it hangs waits on the same check rather than hold another thread.
-        Task<List<FolderLine>> storage;
-        lock (_storageLock)
-        {
-            if (_storage is null || _storage.IsCompleted)
-            {
-                _storage = Task.Run(Folders);
-            }
-
-            storage = _storage;
-        }
-
-        // WaitAsync stops its timer once the check answers, so a quick look leaves no 10 s timer behind. Neither the wait
-        // running out nor the check's own failure throws here: both are read below.
-        await ((Task)storage).WaitAsync(StorageWait).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        if (!storage.IsCompleted)
+        // Both begun, and both waits, before either is waited for: a drive that doesn't answer holds the look for one
+        // StorageWait at most, whichever it is.
+        var storage = _storage.Run();
+        var log = readLog ? _log.Run() : null;
+        var storageWait = AnswersAsync(storage);
+        var logWait = log is null ? null : AnswersAsync(log);
+        if (!await storageWait.ConfigureAwait(false))
         {
             report.StorageTimedOut = true;
         }
@@ -376,7 +370,11 @@ public sealed class HealthService : IHostedService, IDisposable
             report.Unmeasured = folders.Where(f => f.Found && f.FreeBytes < 0).ToList();
         }
 
-        if (log is not null)
+        if (logWait is not null && !await logWait.ConfigureAwait(false))
+        {
+            report.LogTimedOut = true;
+        }
+        else if (log is not null)
         {
             var read = await log.ConfigureAwait(false);
             report.LogErrors = read.Groups.Take(50).ToList();
@@ -393,6 +391,14 @@ public sealed class HealthService : IHostedService, IDisposable
         _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null) : null;
 
         return report;
+    }
+
+    // Whether it ended within StorageWait, a failure included: neither that nor the wait running out throws here. WaitAsync
+    // stops its timer once it ends, so a quick look leaves no 10 s timer behind.
+    private static async Task<bool> AnswersAsync(Task look)
+    {
+        await look.WaitAsync(StorageWait).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        return look.IsCompleted;
     }
 
     // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
@@ -478,8 +484,9 @@ public sealed class HealthService : IHostedService, IDisposable
     }
 
     // The newest 16 MB of the last 24 hours' logs, of each file at most its last 4 MB.
-    private LogRead ReadLog(DateTime nowUtc)
+    private LogRead ReadLog()
     {
+        var nowUtc = DateTime.UtcNow;
         var files = new List<LogFileLine>();
         try
         {
@@ -578,6 +585,22 @@ public sealed class HealthService : IHostedService, IDisposable
             stream?.Dispose();
             _logger.LogDebug(ex, "Server Control Interface: couldn't read {Path}", path);
             return null;
+        }
+    }
+
+    // Work on a drive or share, one run at a time: one that doesn't answer holds its thread until it does, and a look while
+    // it hangs waits on the same run rather than hold another thread.
+    private sealed class OneAtATime<T>(Func<T> work)
+    {
+        private readonly object _lock = new();
+        private Task<T>? _last;
+
+        public Task<T> Run()
+        {
+            lock (_lock)
+            {
+                return _last is { IsCompleted: false } running ? running : _last = Task.Run(work);
+            }
         }
     }
 

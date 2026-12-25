@@ -203,6 +203,10 @@
             }
 
             function drawLog() {
+                if (report.LogTimedOut) {
+                    q('sciLog').innerHTML = '<p><span class="sciDot"></span>The log wasn\'t read in time, so its errors aren\'t known.</p>';
+                    return;
+                }
                 var groups = list(report.LogErrors);
                 // Always the same words on what is looked at, and the newest entry's time: whether every error is here
                 // can't be told, as a log can end, go on elsewhere or change its format without a trace.
