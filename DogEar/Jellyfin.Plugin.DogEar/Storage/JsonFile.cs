@@ -22,10 +22,11 @@ namespace Jellyfin.Plugin.DogEar.Storage;
 /// (<see cref="Unread"/>), <see cref="Write"/> and <see cref="Delete"/> refuse, and the file is read again, 2 seconds
 /// later and then every 30, until it reads; its store's callback then swaps the file's data in. Before, such a read was
 /// taken as no file (File.Exists answers false on any error) or as a broken one, and the next save replaced everyone's
-/// places (dogear-store-read-failure). A Missing answer after an unread one is believed only at the second in a row, 30
-/// seconds later: a mount coming back can show an empty folder for a moment. A broken file that can't be moved aside
-/// stays unread too, and so does one in a copy of the plugin that stands aside (<see cref="Plugin.StandsAside"/>): that
-/// copy never moves a file aside or saves over one, since the running copy decides.
+/// places (dogear-bug-store-read-failure). A Missing answer after an unread one is believed only at the second in a
+/// row, 30 seconds later: a mount coming back can show an empty folder for a moment. A broken file that can't be moved
+/// aside stays unread too, and so does one in a copy of the plugin that stands aside
+/// (<see cref="Plugin.StandsAside"/>): that copy never moves a file aside or saves over one, since the running copy
+/// decides.
 /// </remarks>
 public sealed class JsonFile : IDisposable
 {
@@ -50,8 +51,8 @@ public sealed class JsonFile : IDisposable
         Path = System.IO.Path.Combine(Directory, name);
 
         // A folder that can't be made or reached at start (a file in its place, a mount gone) used to throw from every
-        // store's constructor, and with them Jellyfin's own start (dogear-data-folder-stops-start). Now the file starts
-        // unread, without being opened: a file in a folder that couldn't be checked mustn't be taken as missing.
+        // store's constructor, and with them Jellyfin's own start (dogear-bug-data-folder-stops-start). Now the file
+        // starts unread, without being opened: a file in a folder that couldn't be checked mustn't be taken as missing.
         if (!MakeFolder())
         {
             _answer = Answer.Unavailable;

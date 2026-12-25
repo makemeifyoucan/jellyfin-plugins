@@ -37,7 +37,7 @@ public sealed partial class BookIndex : IDisposable
     private volatile Libraries? _libraries;
     // When the list was last read and failed, in UTC ticks (0: the last read worked, or Invalidate came since). Reads
     // inside ListReadAgainAfter of it answer as that read did: a library scan raises thousands of events, each asking
-    // IsManagedPath (dogear-library-list-failure-cached). Logged at the first failure only, until a read works.
+    // IsManagedPath (dogear-bug-library-list-failure-cached). Logged at the first failure only, until a read works.
     private long _listFailedTicks; // under _listLock
     // Invalidate, and a read keeping what it read (the list, or its failure), one at a time: a read keeps it only when no
     // Invalidate came since it began (new settings saved meanwhile: what it read may be from the settings before).
@@ -394,7 +394,7 @@ public sealed partial class BookIndex : IDisposable
             var changes = Interlocked.Read(ref _changes);
             // A first build that failed on the library list is tried again as soon as the list reads (itself read at most
             // once per ListReadAgainAfter): until then a book's playback reports are lost as "not a book"
-            // (dogear-playback-before-first-index). A build that failed otherwise waits MinRebuildInterval.
+            // (dogear-bug-playback-before-first-index). A build that failed otherwise waits MinRebuildInterval.
             if (changes != _builtFrom
                 && (_forceRebuild || DateTime.UtcNow - _attemptUtc > MinRebuildInterval
                     || (_builtFrom == 0 && _listUnreadAtBuild && TryCurrentLibraries() is not null)))

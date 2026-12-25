@@ -96,7 +96,8 @@ public sealed class WatchState : IDisposable
 
     private HashSet<Guid>? Favorites(User user) => _favorites.TryGetValue(user.Id, out var set) ? set : LoadFavorites(user);
 
-    // Today's empty set kept on a failed query hid every favourite until a restart (dogear-favorites-cache-failure).
+    // Today's empty set kept on a failed query hid every favourite until a restart
+    // (dogear-bug-favorites-cache-failure).
     private HashSet<Guid>? LoadFavorites(User user)
     {
         var notes = new List<(Guid Item, bool On)>();

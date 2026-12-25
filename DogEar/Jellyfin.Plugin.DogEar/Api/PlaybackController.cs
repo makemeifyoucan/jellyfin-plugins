@@ -44,7 +44,39 @@ public sealed class PlaybackController : DogEarControllerBase
     }
 
     /// <summary>
-    /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart.
+    /// The listener picked this item in Jellyfin's own lists or queue, and this device is about to play it: a book's file, or
+    /// a disc's folder in it, which plays from its first file. The book's own folder is a plain Play. Nothing for an item of
+    /// no book: a page can't always tell.
+    /// </summary>
+    [HttpPost("Picked/{itemId}")]
+    public ActionResult Picked([FromRoute] Guid itemId)
+    {
+        if (!TryResolve(itemId, out var user, out var book, out var error))
+        {
+            return error is NotFoundResult ? NoContent() : error;
+        }
+
+        var file = book.IndexOf(itemId);
+        if (file < 0 && itemId != book.Id && book.Files.FirstOrDefault(f => f.ParentId == itemId) is { } first)
+        {
+            file = book.IndexOf(first.Id) is > 0 and var disc ? disc : -1;
+        }
+
+        if (file >= 0)
+        {
+            Books.NotePick(user.Id, book, file, null, DeviceId);
+        }
+        else
+        {
+            Books.DropPick(user.Id, book, DeviceId);
+        }
+
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart. pressed: Next,
+    /// Previous or the player itself came to that chapter, the listener didn't pick it (<see cref="BookService.NotePick"/>).
     /// </summary>
     [HttpPost("Books/{id}/Play")]
     public async Task<ActionResult<PlayPlanDto>> PlayAsync(
@@ -54,6 +86,7 @@ public sealed class PlaybackController : DogEarControllerBase
         [FromQuery] bool fromStart = false,
         [FromQuery] string? sessionId = null,
         [FromQuery] bool deliver = true,
+        [FromQuery] bool pressed = false,
         CancellationToken ct = default)
     {
         if (!TryResolve(id, out var user, out var book, out var error))
@@ -74,14 +107,29 @@ public sealed class PlaybackController : DogEarControllerBase
             return Ok(plan); // nothing to start: the page says why
         }
 
+        var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null) && plan.ItemIds.Length > 0;
+        // What the book's start on that device finds waiting. Before a send: the start can come back first.
+        void AwaitStart(string? device)
+        {
+            if (fromStart)
+            {
+                Books.AwaitStartOver(book, user, device);
+            }
+
+            if (picked)
+            {
+                Books.NotePick(user.Id, book, plan.StartIndex, plan.StartPositionTicks, device);
+            }
+            else
+            {
+                Books.DropPick(user.Id, book, device);
+            }
+        }
+
         if (!deliver)
         {
             // The page starts playback itself, in DogEar's player: only the plan is needed.
-            if (fromStart)
-            {
-                Books.AwaitStartOver(book, user, DeviceId);
-            }
-
+            AwaitStart(DeviceId);
             Books.RecordIntent(user.Id, plan);
             return Ok(plan);
         }
@@ -99,11 +147,7 @@ public sealed class PlaybackController : DogEarControllerBase
                 return Ok(plan);
             }
 
-            if (fromStart)
-            {
-                Books.AwaitStartOver(book, user, session.DeviceId); // before the send: the start can come back first
-            }
-
+            AwaitStart(session.DeviceId);
             await Books.SendPlanAsync(session, user.Id, plan, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -114,10 +158,11 @@ public sealed class PlaybackController : DogEarControllerBase
         finally
         {
             // Not delivered: a "Play from beginning" lapses now, so a later start of the book some other way (Jellyfin's
-            // own Resume, another device) doesn't clear the listener's place.
+            // own Resume, another device) doesn't clear the listener's place; nor is a pick one any more.
             if (!plan.Sent)
             {
                 Books.CancelStartOver(book, user);
+                Books.DropPick(user.Id, book, session?.DeviceId);
             }
         }
 
