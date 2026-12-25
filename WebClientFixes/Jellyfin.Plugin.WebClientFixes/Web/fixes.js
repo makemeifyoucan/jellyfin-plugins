@@ -7018,10 +7018,11 @@
     // Here the queue's next entry is the one after, while a user's Next runs (usersNext). Repeat One stays on, for that
     // entry. Hooked after next-twice, whose rules then see that entry as well (a Next it keeps back is counted here when
     // pressed and when carried out).
-    // Left alone: the queue's last entry, which Next starts again as Jellyfin has it; a Next in the moment between an
-    // item's end and its repeat; a trailer from the web (usersNext); a SyncPlay group, another plugin's player, a player
-    // with a queue of its own. Up Next's Start Now (upnextdialog.js 112) is a Next too: it moves on, though the dialog
-    // names the episode playing.
+    // Left alone: the queue's last entry, which Next starts again as Jellyfin has it; a Next as the item ends, which
+    // Jellyfin's own nextTrack can still repeat (just after the end; or just before, while the Next waits for the
+    // connection's hourly speed test, 2645); a trailer from the web (usersNext); a SyncPlay group, another plugin's
+    // player, a player with a queue of its own. Up Next's Start Now (upnextdialog.js 112) is a Next too: it moves on,
+    // though the dialog names the episode playing.
     // Not checked: a Jellyfin that has this right gives the same entry, so the fix changes nothing there until a plugin
     // release retires it (FixedIn).
 
