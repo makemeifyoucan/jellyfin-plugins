@@ -25,6 +25,12 @@ public sealed class RestartPlan
     /// <summary>How long the server must be idle before an idle restart, so a pause between two episodes doesn't count.</summary>
     public static readonly TimeSpan IdleFor = TimeSpan.FromSeconds(30);
 
+    /// <summary>How often a plan is checked.</summary>
+    public static readonly TimeSpan CheckEvery = TimeSpan.FromSeconds(5);
+
+    /// <summary>The longest between two checks of an idle server for the time between to count: over this the computer slept.</summary>
+    public static readonly TimeSpan IdleGap = 3 * CheckEvery;
+
     /// <summary>How long before a restart at a set time viewers are first warned.</summary>
     public static readonly TimeSpan WarnBefore = TimeSpan.FromMinutes(5);
 
@@ -35,6 +41,7 @@ public sealed class RestartPlan
     public static readonly TimeSpan LateFor = TimeSpan.FromMinutes(2);
 
     private readonly List<DateTime> _warnings;
+    private DateTime _foundIdleUtc; // the last check that found nobody
 
     private RestartPlan(PlanMode mode, DateTime createdUtc, DateTime? atUtc, string message, string? by)
     {
@@ -57,6 +64,12 @@ public sealed class RestartPlan
     }
 
     public PlanMode Mode { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether its time passed without it (<see cref="PlanStep.Missed"/>). It restarts nothing any
+    /// more: kept until it is dismissed or replaced, or Jellyfin restarts, to say so where it was shown.
+    /// </summary>
+    public bool Missed { get; private set; }
 
     public DateTime CreatedUtc { get; }
 
@@ -93,9 +106,14 @@ public sealed class RestartPlan
         return minutes == 1 ? "in 1 minute" : $"in {minutes} minutes";
     }
 
-    /// <summary>What to do at a check. A warning due is used up by the call that returns it.</summary>
+    /// <summary>What to do at a check. A warning due is used up by the call that returns it; nothing is left to do once it was missed.</summary>
     public PlanStep Next(DateTime nowUtc, bool anyonePlaying, bool taskRunning)
     {
+        if (Missed)
+        {
+            return PlanStep.Wait;
+        }
+
         if (Mode == PlanMode.Idle)
         {
             if (anyonePlaying || taskRunning)
@@ -104,13 +122,19 @@ public sealed class RestartPlan
                 return PlanStep.Wait;
             }
 
-            IdleSinceUtc ??= nowUtc;
+            if (IdleSinceUtc is null || nowUtc - _foundIdleUtc > IdleGap)
+            {
+                IdleSinceUtc = nowUtc;
+            }
+
+            _foundIdleUtc = nowUtc;
             return nowUtc - IdleSinceUtc >= IdleFor ? PlanStep.Restart : PlanStep.Wait;
         }
 
         if (nowUtc >= AtUtc)
         {
-            return nowUtc - AtUtc > LateFor ? PlanStep.Missed : PlanStep.Restart;
+            Missed = nowUtc - AtUtc > LateFor;
+            return Missed ? PlanStep.Missed : PlanStep.Restart;
         }
 
         // One warning for all those due: a late check doesn't send two.

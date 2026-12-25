@@ -154,6 +154,13 @@ run(async () => {
         close();
     }
     {
+        // The log's drive or share didn't answer: not read is not "none found".
+        const { doc, errors, close } = await open(Object.assign({}, fine, { LogTimedOut: true, LogNewestUtc: null }));
+        const log = doc.querySelector('#sciLog').textContent;
+        check('log: not read in time: says so, not that none was found', log === 'The log wasn\'t read in time: the drive or share it is on may be slow, or not answering.' && errors.length === 0, log);
+        close();
+    }
+    {
         const odd = { Findings: 'x', Disks: [{ FreeBytes: 'lots', Folders: null, Level: 'Weird' }, null].filter(Boolean), Missing: [{ Label: '<b>x</b>', Path: '<i>p</i>' }],
             FailedTasks: [{ Name: '<u>t</u>', EndUtc: 'never' }], LogErrors: [{ Message: '<script>alert(1)</script>', Count: 'many' }], StartedUtc: 'soon', ServerVersion: '<s>v</s>' };
         const { doc, errors, shown, close } = await open(odd);
