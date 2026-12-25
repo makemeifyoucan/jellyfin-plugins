@@ -8755,7 +8755,6 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // The quality changed, then a seek to 20 s on once the new stream has its first part (not playing yet), and a Stop:
         // where Jellyfin has the player, not where the new stream started.
         const t = await streamStops(['stream-stop']);
-        t.media.defaultDuration = undefined;
         await t.change(); await t.info(); await t.encodings();
         t.loading().forEach(v => t.media.metadata(v, 600, true)); await elementTurns();
         const waits = t.player.isChangingStream;
@@ -10635,6 +10634,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.el = t.loading().pop();
         t.stopped = () => t.pm.reports.filter(r => r.kind === 'stopped' && r.ItemId === 'second').map(r => r.PositionTicks).join();
         t.begin = async () => { t.media.metadata(t.el, 600); await until(() => t.startedItems() === 'first,second', 30000); await followed(); };
+        t.resumed = async (again, place) => { // over the first one, playing again
+            await t.pick(item('first')); await t.loads(); await t.arrive(); await until(() => /first$/.test(t.startedItems()), 30000);
+            await t.pick(again, { startPositionTicks: place }); await t.loads();
+        };
         t.fails = async () => {
             for (let tries = 0; tries < 5 && !t.stopped(); tries++) {
                 const el = t.loading().pop();
@@ -10715,9 +10718,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await again.begin(); await again.pm.stop(); await followed();
         const played = again.stopped(), item = again.pm.streamInfos[1].item;
         item.UserData = { PlaybackPositionTicks: 3600000000 };
-        await again.pick(filmItem('first')); await again.loads();
-        await again.arrive(); await until(() => /first$/.test(again.startedItems()), 30000);
-        await again.pick(item, { startPositionTicks: 3600000000 }); await again.loads();
+        await again.resumed(item, 3600000000);
         await again.pm.stop(); await followed();
         check('loading-place: an item resumed again from the page it was played from, stopped while it loads: at its new saved place', again.stopped() === `${played},3600000000` && appliedCount(again.w, 'loading-place') === 1, again.told());
         both.media.fail(both.el, 4); await followed();
@@ -10746,8 +10747,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await back.begin(); back.pm.streamInfos[1].item.UserData = { PlaybackPositionTicks: FIVE_MINUTES };
         back.pm.seek(0); await followed(); await back.pm.stop(); await followed();
         await twice.begin(); await twice.pm.stop(); await followed();
-        await twice.pick(filmItem('first')); await twice.loads(); await twice.arrive(); await until(() => /first$/.test(twice.startedItems()), 30000);
-        await twice.pick(item, { startPositionTicks: FIVE_MINUTES }); await twice.loads();
+        await twice.resumed(item, FIVE_MINUTES);
         await twice.pm.stop(); await followed();
         check('loading-place: an item that plays, its page given its UserData anew, gone back to its beginning: stopped at 0:00', back.stopped() === '0' && untold(back), back.told());
         check('loading-place: an item resumed again from a page with its old UserData, stopped while it loads: at that saved place', twice.stopped() === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(twice.w, 'loading-place') === 1, twice.told());
@@ -10782,7 +10782,6 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const t = await loadingAt('f=&c=loading-place'), item = t.pm.streamInfos[1].item;
         const asked = () => until(() => t.pm.held('playbackInfo') > 0, 30000), plays = async last => { t.media.metadata(t.loading().pop(), 600); await until(() => last.test(t.startedItems()), 30000); await followed(); };
         await t.begin(); await t.pm.stop(); await followed();
-        item.UserData = { PlaybackPositionTicks: FIVE_MINUTES };
         await t.pick(item, { items: [item, filmItem('third')], startPositionTicks: FIVE_MINUTES }); await t.loads(); await plays(/second$/);
         item.UserData = { PlaybackPositionTicks: FIVE_MINUTES }; // the server's message of its start
         t.media.finish(t.element()); await asked(); await t.loads(); await plays(/third$/);
