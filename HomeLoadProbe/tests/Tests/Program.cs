@@ -96,17 +96,7 @@ timed.Dispose();
 // added: on the save's timer, that ended the whole server (seen live in 12.4). In the file, it makes it unreadable.
 var unwritable = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
 unwritable.Add(new JsonObject { ["x"] = 1 }, 10);
-var refused = false;
-try
-{
-    unwritable.Add(JsonNode.Parse("{\"x\":\"\\ud800\"}")!.AsObject(), 10);
-}
-catch (InvalidOperationException)
-{
-    refused = true;
-}
-
-Check("1.0.6: a sample that can't be written is refused as it is added", refused && unwritable.Count == 1);
+Check("1.0.6: a sample that can't be written is refused as it is added", !unwritable.Add(JsonNode.Parse("{\"x\":\"\\ud800\"}")!.AsObject(), 10) && unwritable.Count == 1);
 unwritable.Clear();
 File.WriteAllText(unwritable.FilePath, "[{\"x\":\"\\ud800\"}]");
 Check("1.0.6: a file with such a sample starts fresh", new SampleStore(Path.GetDirectoryName(unwritable.FilePath)!, NullLogger<SampleStore>.Instance).Count == 0);
@@ -152,7 +142,8 @@ Check("1.0.1: not shaped like the probe's reports -> 400 (they would break the r
 Check("1.0.1: a full report with the plugin's requests is kept",
     await Controller(cs, "{\"t\":{\"homeDone\":900},\"audiobooks\":{\"active\":true,\"requests\":[{\"path\":\"/Audiobooks/Home\",\"start\":1,\"end\":2}]}}").AddSample() is NoContentResult && cs.Count == shapeBefore + 1);
 Check("1.0.1: the size limit is the server's own (chunked uploads too)", typeof(ProbeController).GetMethod(nameof(ProbeController.AddSample))!.GetCustomAttributes(typeof(RequestSizeLimitAttribute), false).Length == 1);
-// A report the store couldn't write gets a 400, wherever half of a surrogate pair is in it. One 64 levels deep, all the
+// A report the store couldn't write gets a 400, wherever half of a surrogate pair is in it, and so does one too large as
+// it is written. One 64 levels deep, all the
 // parser takes, is kept, and is there after a restart with the others: at the parser's default limit samples.json, one
 // level deeper, couldn't be read then, and every measurement was dropped (seen live in 12.4).
 async Task<string> Answer(SampleStore s, string body)
@@ -177,7 +168,8 @@ foreach (var (name, body) in new[]
     ("half of a surrogate pair in a name", "{\"t\":{},\"\\ud800\":1}"),
     ("half of a surrogate pair in a name further in", "{\"t\":{\"\\ud800\":1}}"),
     ("half of a surrogate pair in a request's path", "{\"t\":{},\"audiobooks\":{\"requests\":[{\"path\":\"\\ud800\"}]}}"),
-    ("a name given twice", "{\"t\":{},\"t\":{}}")
+    ("a name given twice", "{\"t\":{},\"t\":{}}"),
+    ("60 KB that take 360 KB as they are kept (\\u003C for each <)", "{\"t\":{},\"x\":\"" + new string('<', 60000) + "\"}")
 })
 {
     var answer = await Answer(hostile, body);

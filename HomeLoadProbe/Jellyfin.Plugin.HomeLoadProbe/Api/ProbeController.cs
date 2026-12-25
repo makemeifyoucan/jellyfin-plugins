@@ -24,7 +24,7 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Api;
 public sealed class ProbeController : ControllerBase
 {
     /// <summary>A report is a few kilobytes; anything far larger isn't one.</summary>
-    public const int MaxReportBytes = 64 * 1024;
+    public const int MaxReportBytes = SampleStore.MaxSampleBytes;
 
     /// <summary>A name given twice parses by default, and throws only as its object is read.</summary>
     private static readonly JsonDocumentOptions ReportJson = new() { AllowDuplicateProperties = false };
@@ -87,12 +87,11 @@ public sealed class ProbeController : ControllerBase
             sample["device"] = User.FindFirst("Jellyfin-Device")?.Value;
             sample["clientName"] = User.FindFirst("Jellyfin-Client")?.Value;
             sample["clientVersion"] = User.FindFirst("Jellyfin-Version")?.Value;
-            _store.Add(sample, Plugin.Config.MaxSamples);
-            return NoContent();
+            return _store.Add(sample, Plugin.Config.MaxSamples) ? NoContent() : BadRequest();
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            return BadRequest(); // not JSON, or half of a surrogate pair, which throws as it is read or kept
+            return BadRequest(); // not JSON, or half of a surrogate pair, which throws as it is read
         }
     }
 

@@ -31,7 +31,7 @@ async function open(samples, opts = {}) {
     };
     w.ApiClient = {
         getUrl: p => 'http://srv/' + p,
-        getJSON: () => Promise.resolve(JSON.parse(JSON.stringify(samples))),
+        getJSON: () => opts.resultsFail ? Promise.reject(new Error('500')) : Promise.resolve(JSON.parse(JSON.stringify(samples))),
         getPluginConfiguration: () => Promise.resolve({ Enabled: true, ShowResultOnDevice: true, MaxSamples: 500 }),
         updatePluginConfiguration: () => opts.saveFails ? Promise.reject(new Error('400')) : Promise.resolve({}),
         ajax: () => Promise.resolve()
@@ -80,6 +80,23 @@ run(async () => {
         check('malformed reports: good entries kept beside them', /Home 0\.10–0\.30/.test(recent.textContent));
         check('malformed reports: names escaped', !doc.querySelector('#hlpRecent b b') && /Desktop <b>/.test(recent.textContent));
         check('malformed reports: no errors, spinner gone', errors.length === 0 && shown.loading === 0, errors.join(' | '));
+    }
+    {
+        // A value the page shows, sent as an object that can't become text: one such report left the page empty and the
+        // settings not filled in, so that a Save switched the probe off.
+        const bad = { toString: 1, valueOf: 1 };
+        const base = { received: '2026-11-30T10:00:00Z', device: 'Hostile', t: {} };
+        for (const [name, part] of Object.entries({
+            browser: { client: { browser: bad } }, model: { client: { browser: 'x', model: bad } }, os: { client: { browser: 'x', os: bad } },
+            layout: { client: { browser: 'x', layout: bad } }, cache: { cache: bad }, timings: { t: { firstRow: bad, homeDone: bad } },
+            requests: { req: { api: { n: bad, kb: bad } } }, 'DogEar requests': { audiobooks: { active: true, requests: [{ path: '/Audiobooks/Home', start: bad, end: bad }] } }
+        })) {
+            const { doc, shown, errors } = await open([{ ...base, ...part }, good('Desktop', 900, true)]);
+            check(`1.0.6: an object for ${name}: the page draws both, settings filled in`, /Hostile/.test(doc.querySelector('#hlpRecent').textContent) && /Desktop/.test(doc.querySelector('#hlpRecent').textContent)
+                && doc.querySelector('#Enabled').checked && errors.length === 0 && shown.loading === 0, errors.join(' | '));
+        }
+        const { doc, shown } = await open([], { resultsFail: true });
+        check('1.0.6: results that don\'t load leave the settings filled in, spinner gone', doc.querySelector('#Enabled').checked && doc.querySelector('#MaxSamples').value === '500' && shown.loading === 0);
     }
     {
         const { doc, shown, errors } = await open([]);

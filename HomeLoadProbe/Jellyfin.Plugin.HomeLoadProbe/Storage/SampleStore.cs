@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -16,10 +17,16 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 /// </summary>
 public sealed class SampleStore : IDisposable
 {
+    /// <summary>
+    /// The most a sample may take, written out: what bounds the memory and the file, since a report can grow sixfold as
+    /// it is written (\u003C for each "&lt;").
+    /// </summary>
+    public const int MaxSampleBytes = 64 * 1024;
+
     private readonly object _lock = new();
     private readonly object _writeLock = new();
     private readonly ILogger<SampleStore> _logger;
-    private readonly List<string> _samples; // each one's JSON
+    private readonly List<byte[]> _samples; // each one's JSON, as the file has it
     private readonly Timer _timer;
     private bool _dirty;
     private long _version;
@@ -53,13 +60,28 @@ public sealed class SampleStore : IDisposable
     }
 
     /// <summary>
-    /// Keeps a sample. It is written out here, not as the store saves: one that can't be (half of a surrogate pair,
-    /// "\ud800", parses but isn't written) throws to its caller. On the save's timer that ended the whole server.
+    /// Keeps a sample, unless it is larger than <see cref="MaxSampleBytes"/> or can't be written (half of a surrogate
+    /// pair, "\ud800", parses, but throws as it is written). It is written out here, not as the store saves: on the
+    /// save's timer, a throw ended the whole server.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The sample can't be written as JSON.</exception>
-    public void Add(JsonObject sample, int max)
+    /// <returns>Whether it was kept.</returns>
+    public bool Add(JsonObject sample, int max)
     {
-        var json = sample.ToJsonString();
+        byte[] json;
+        try
+        {
+            json = Written(sample);
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+
+        if (json.Length > MaxSampleBytes)
+        {
+            return false;
+        }
+
         lock (_lock)
         {
             _samples.Add(json);
@@ -74,6 +96,7 @@ public sealed class SampleStore : IDisposable
         }
 
         _timer.Change(2000, Timeout.Infinite);
+        return true;
     }
 
     /// <summary>A snapshot of the samples as one JSON array.</summary>
@@ -81,7 +104,7 @@ public sealed class SampleStore : IDisposable
     {
         lock (_lock)
         {
-            return "[" + string.Join(',', _samples) + "]";
+            return "[" + string.Join(',', _samples.Select(Encoding.UTF8.GetString)) + "]";
         }
     }
 
@@ -100,7 +123,7 @@ public sealed class SampleStore : IDisposable
     // The timer and Clear can both save: one write at a time, and an older snapshot never lands after a newer one.
     public void Flush()
     {
-        string json;
+        byte[][] samples;
         long version;
         lock (_lock)
         {
@@ -109,7 +132,7 @@ public sealed class SampleStore : IDisposable
                 return;
             }
 
-            json = ToJson();
+            samples = _samples.ToArray();
             version = _version;
             _dirty = false;
         }
@@ -124,7 +147,22 @@ public sealed class SampleStore : IDisposable
             try
             {
                 var tmp = FilePath + ".tmp";
-                File.WriteAllText(tmp, json);
+                using (var file = File.Create(tmp))
+                {
+                    file.WriteByte((byte)'[');
+                    for (var i = 0; i < samples.Length; i++)
+                    {
+                        if (i > 0)
+                        {
+                            file.WriteByte((byte)',');
+                        }
+
+                        file.Write(samples[i]);
+                    }
+
+                    file.WriteByte((byte)']');
+                }
+
                 File.Move(tmp, FilePath, true);
                 _written = version;
             }
@@ -145,16 +183,22 @@ public sealed class SampleStore : IDisposable
         Flush();
     }
 
-    private List<string> Load()
+    private static byte[] Written(JsonObject sample) => Encoding.UTF8.GetBytes(sample.ToJsonString());
+
+    private List<byte[]> Load()
     {
         try
         {
             // The file is one level deeper than its samples, each of which the parser took at up to 64 levels, its
             // default: at that default here, one such sample made the whole file unreadable.
             var deeper = new JsonDocumentOptions { MaxDepth = 128 };
-            if (File.Exists(FilePath) && JsonNode.Parse(File.ReadAllText(FilePath), documentOptions: deeper) is JsonArray array)
+            if (File.Exists(FilePath))
             {
-                return array.OfType<JsonObject>().Select(o => o.ToJsonString()).ToList();
+                using var file = File.OpenRead(FilePath);
+                if (JsonNode.Parse(file, documentOptions: deeper) is JsonArray array)
+                {
+                    return array.OfType<JsonObject>().Select(Written).ToList();
+                }
             }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or IOException)
@@ -162,6 +206,6 @@ public sealed class SampleStore : IDisposable
             _logger.LogWarning(ex, "Home Load Probe: {Path} is unreadable; starting fresh", FilePath);
         }
 
-        return new List<string>();
+        return new List<byte[]>();
     }
 }
