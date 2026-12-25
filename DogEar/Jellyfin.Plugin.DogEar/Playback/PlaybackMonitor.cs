@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
@@ -217,7 +216,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 var pickedAt = _books.TakePick(u.Id, book, item.Id, e.Session.DeviceId);
                 picked |= pickedAt is not null;
-                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere) { Picked = pickedAt };
+                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, pickedAt);
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), startedAt, false));
@@ -305,12 +304,8 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var existing = _store.Get(user.Id, itemId);
-        var elsewhere = StillElsewhere(book, user, e.Item, pos, existing is not null, last);
-        if (elsewhere && TakesPlace(e, user, ref existing, last))
-        {
-            elsewhere = false;
-        }
-
+        var elsewhere = StillElsewhere(book, user, e.Item, pos, existing is not null, last)
+            && !TakesPlace(e, user, ref book, ref existing, last);
         if (jumpPending || elsewhere)
         {
             PutBackAwayFromPlace(user, e.Item, existing is not null, elsewhere, marked);
@@ -351,10 +346,10 @@ public sealed partial class PlaybackMonitor : IHostedService
     // recorded where they picked, wherever in the file the player is yet, or at the place kept further in it, which a play
     // from a file's start never wipes (Reported). Not once the book was changed since the start, by another device's play or
     // by hand: a phone asleep reports late.
-    private bool TakesPlace(PlaybackProgressEventArgs e, User user, ref TrackedPosition? record, LastPlace? last)
+    private bool TakesPlace(PlaybackProgressEventArgs e, User user, ref Book? book, ref TrackedPosition? record, LastPlace? last)
     {
-        if (last is not { Picked: { } picked } || e.Session is not { } session || _books.Index.FindByAnyId(e.Item.Id) is not { } book
-            || _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), last.Value.At, session.DeviceId, byHand: true))
+        if (last is not { Picked: { } picked } play || e.Session is not { } session
+            || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known || ChangedSince(play, user, known, session, byHand: true))
         {
             return false;
         }

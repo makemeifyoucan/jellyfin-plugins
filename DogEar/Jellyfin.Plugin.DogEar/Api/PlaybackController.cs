@@ -101,8 +101,14 @@ public sealed class PlaybackController : DogEarControllerBase
         }
 
         var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null) && plan.ItemIds.Length > 0;
-        void NotePick(string? device)
+        // What the book's start on that device finds waiting. Before a send: the start can come back first.
+        void AwaitStart(string? device)
         {
+            if (fromStart)
+            {
+                Books.AwaitStartOver(book, user, device);
+            }
+
             if (picked)
             {
                 Books.NotePick(user.Id, book, plan.StartIndex, plan.StartPositionTicks, device);
@@ -116,12 +122,7 @@ public sealed class PlaybackController : DogEarControllerBase
         if (!deliver)
         {
             // The page starts playback itself, in DogEar's player: only the plan is needed.
-            if (fromStart)
-            {
-                Books.AwaitStartOver(book, user, DeviceId);
-            }
-
-            NotePick(DeviceId);
+            AwaitStart(DeviceId);
             Books.RecordIntent(user.Id, plan);
             return Ok(plan);
         }
@@ -139,12 +140,7 @@ public sealed class PlaybackController : DogEarControllerBase
                 return Ok(plan);
             }
 
-            if (fromStart)
-            {
-                Books.AwaitStartOver(book, user, session.DeviceId); // before the send: the start can come back first
-            }
-
-            NotePick(session.DeviceId);
+            AwaitStart(session.DeviceId);
             await Books.SendPlanAsync(session, user.Id, plan, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

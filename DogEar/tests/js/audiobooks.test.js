@@ -12991,6 +12991,17 @@ run(async () => {
             plays.push(told === (want < 0 ? '' : MULTI_IDS[want]) || `${what}: ${told}`);
         }
         check('Jellyfin\'s own plays: the server is told of a file picked, and of no other play', plays.every(p => p === true), plays.filter(p => p !== true).join('; '));
+        // In the queue, while a song plays, with no book open: a file of a book is told there too, a song isn't.
+        pm.getPlaylist = () => Promise.resolve([songs[0], files[1], songs[2]].map((item, i) => Object.assign({ PlaylistItemId: 'entry' + i }, item)));
+        pm.getCurrentPlaylistIndex = () => 0;
+        const queueTold = [];
+        for (const entry of ['entry1', 'entry2']) {
+            t.calls.length = 0;
+            Promise.resolve(pm.setCurrentPlaylistItem(entry)).catch(() => {});
+            await wait(50);
+            queueTold.push(pickedIds(t).join());
+        }
+        check('a file of a book picked in the queue while a song plays: the server is told, of no song picked', queueTold[0] === MULTI_IDS[1] && !queueTold[1], queueTold.join('; '));
         t.w.close();
     }
     {

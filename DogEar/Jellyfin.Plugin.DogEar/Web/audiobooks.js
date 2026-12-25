@@ -3666,17 +3666,17 @@
     // The listener picked this item in Jellyfin's lists or queue, to play here: a file of a book so picked is the book's
     // place from its first seconds, which one Next or Previous comes to isn't (as a chapter picked: goChapter). Not in a
     // SyncPlay group, whose moves come as picks on every device (`syncPlay/core/QueueCore.js` 12.4 lines 70-91, 249-258).
-    // Untold, the file is the place 10 s on.
-    function tellPicked(pm, id) {
-        if (id && !pm.syncPlayEnabled) {
-            api.post('Picked/' + id).then(null, function () { /* untold, then */ });
+    // Untold, the file is the place 10 s on. item: an id alone when a play by ids doesn't tell its type; the server knows.
+    function tellPicked(pm, item) {
+        if (item && (!item.Id || item.Type === 'AudioBook') && !pm.syncPlayEnabled) {
+            api.post('Picked/' + (item.Id || item)).then(null, function () { /* untold, then */ });
         }
     }
 
     // A file picked in one of Jellyfin's lists, or played by itself from its page or card: a play of one item, or of a
     // list from the item picked (`shortcuts.js` 12.4 lines 20-72). Not a play that names more than that: a command to
     // this device (`serverNotifications.js` 152-160), DogEar's own (its aspectRatio), a theme song (`themeMediaPlayer.js`
-    // 41-46). Only for an item known to be a file of a book, or whose type the play doesn't tell.
+    // 41-46).
     function hookListPick(pm) {
         var play = pm.play;
         if (typeof play !== 'function') {
@@ -3685,9 +3685,8 @@
         pm.play = function (o) {
             var list = o && (o.items || o.ids), at = o && o.startIndex || 0;
             if (list && (at > 0 || list.length === 1) && !o.shuffle && !o.aspectRatio && o.enableRemotePlayers !== false
-                && !(o.ids && 'mediaSourceId' in o) && isHere(currentPlayer(pm))) {
-                var item = list[at];
-                tellPicked(pm, o.items ? item && item.Type === 'AudioBook' && item.Id : item);
+                && !(o.ids && 'mediaSourceId' in o) && playingHere()) {
+                tellPicked(pm, list[at]);
             }
             return play.apply(this, arguments);
         };
@@ -3740,30 +3739,26 @@
         pm.setCurrentPlaylistItem = function (playlistItemId, player) {
             var args = arguments;
             var picked = function (q) { return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0]; };
-            var fileIn = function (q) { // the book's file picked, -1 for none
-                var entry = q && q.at >= 0 && picked(q);
-                return entry ? fileIndexOf(normId(entry.Id)) : -1;
-            };
             var pass = function () {
                 queueMoved = true;
                 coming = null;
                 tellMove(pm, player, picked);
                 // Not for a device controlled from here, whose player hands its queue over once for each item, for Now
-                // Playing (`sessionPlayer/plugin.js` 12.4 lines 586-599).
-                (state.detail && isHere(player || currentPlayer(pm)) ? queueOf(pm) : Promise.resolve(null)).then(function (q) {
-                    var file = fileIn(q);
-                    if (file >= 0 && file !== state.fileIndex) {
-                        tellPicked(pm, state.detail.Files[file].ItemId);
-                    }
-                });
+                // Playing (`sessionPlayer/plugin.js` 12.4 lines 586-599), nor with the entry playing gone (above).
+                if (isHere(player || currentPlayer(pm))) {
+                    queueOf(pm).then(function (q) {
+                        tellPicked(pm, q && q.at >= 0 && picked(q));
+                    });
+                }
                 return orig.apply(pm, args);
             };
             if (!ours(player)) {
                 return pass();
             }
             return queueOf(pm).then(function (q) {
+                var entry = q && picked(q);
                 // ours read again once the queue is in: another plugin's getPlaylist may take its time
-                var file = ours(player) ? fileIn(q) : -1;
+                var file = q && q.at >= 0 && entry && ours(player) ? fileIndexOf(normId(entry.Id)) : -1;
                 if (file < 0) {
                     return pass();
                 }

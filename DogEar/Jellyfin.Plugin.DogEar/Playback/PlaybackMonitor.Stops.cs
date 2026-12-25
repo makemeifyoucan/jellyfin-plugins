@@ -134,12 +134,8 @@ public sealed partial class PlaybackMonitor
             var last = LastPlaceOf(e, user);
             var unmoved = last?.Ticks == ticks; // stopped where it started: jellyfin-web reports a file it couldn't load so (below)
             var prior = _store.Get(user.Id, e.Item.Id);
-            var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, prior is not null, last);
-            if (elsewhere && !unmoved && TakesPlace(e, user, ref prior, last))
-            {
-                elsewhere = false;
-            }
-
+            var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, prior is not null, last)
+                && (unmoved || !TakesPlace(e, user, ref book, ref prior, last));
             if (elsewhere || (!finished && jumpPending))
             {
                 // As at such a report (Reported): file 1 stopped at its start while its jump is on its way or held
@@ -199,8 +195,12 @@ public sealed partial class PlaybackMonitor
         }
 
         book ??= _books.Index.FindByAnyId(e.Item.Id);
-        return book is not null && _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), last.At, session.DeviceId, byHand);
+        return book is not null && ChangedSince(last, user, book, session, byHand);
     }
+
+    // Whether the book was changed since a play last gave its place, by another device's play or, with byHand, by hand.
+    private bool ChangedSince(LastPlace last, User user, Book book, SessionInfo session, bool byHand) =>
+        _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), last.At, session.DeviceId, byHand);
 
     // Whether a Stop is Jellyfin's idle check's for a play that never gave a place: its app started the file with none and
     // was gone before its first report. Jellyfin takes such a Stop for a completion (SessionManager.cs v12.4 lines
@@ -340,12 +340,9 @@ public sealed partial class PlaybackMonitor
 
     // MarkedAtStart: when this play started, if Jellyfin had the file marked played then (its start keeps the mark:
     // SessionManager.cs v12.4 lines 844-863). Elsewhere: whether the book's place was in another file then (PlaceElsewhere);
-    // null for a file with a record.
-    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere)
-    {
-        // Where in the file the listener picked, as a page told (BookService.NotePick), until the place is there (TakesPlace).
-        public long? Picked { get; init; }
-    }
+    // null for a file with a record. Picked: where in the file the listener picked, as a page told (BookService.NotePick),
+    // until the file has a place of its own (TakesPlace).
+    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere, long? Picked = null);
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
     private void NotePlayId((Guid User, string Session) key, string? id)
