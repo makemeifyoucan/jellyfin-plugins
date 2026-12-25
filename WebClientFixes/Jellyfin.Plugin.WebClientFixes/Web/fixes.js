@@ -6413,7 +6413,7 @@
                 whileSwapped(foundPm, 'getPlayerState', function (own) {
                     return function (p) {
                         var state = own.apply(this, arguments);
-                        if (p === player && state && state.PlayState) {
+                        if (p === player && state && state.PlayState && !(state.PlayState.PositionTicks > 0)) { // else read right, or loading-place's
                             state.PlayState.PositionTicks = start;
                         }
                         return state;
@@ -6881,7 +6881,7 @@
     var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
     var themes = false; // whether jellyfin-web has played theme songs or videos on this page load
     var themeItems = {}; // by Id, the items of its theme plays
-    var themeOwed = false; // jellyfin-web may owe its theme a stop: from a theme's play until something else starts (themeStopAnswered)
+    var themeOwed = false; // jellyfin-web may owe its theme a stop: from a theme's play until something else starts, or that stop comes (themeStopAnswered)
 
     // ------------------------------------------------------------------ next-stop: the gap, the move and the players
 
@@ -7000,7 +7000,7 @@
     // one in that item's gap. Nothing played, so nothing is handed to Jellyfin (no player to let go, no queue set yet).
     //
     // Left to Jellyfin, the Stop lost as without the fix:
-    // - A video whose player's play is under way: first, after an item in another player, or after a theme video
+    // - A video whose player's play is under way, first or after an item in another player
     //   (nextPlay). As it begins to play, its player asks for the video page (htmlVideoPlayer's onPlaying: showVideoOsd, before its play answers), which, shown with no player, goes Home or
     //   stays empty (playback/video/index.js v12.4 lines 581-586 and 1668-1714): withholding the play would leave the
     //   user there. A second Stop, once the video plays, stops it. A Stop before the video reaches its player is
@@ -7016,28 +7016,34 @@
     //   its songs, a film its intros), so the first move is the latest pick's, and a Stop holds one play, the next to
     //   reach a player: the other goes on as Jellyfin has it.
 
-    // jellyfin-web stops its theme media by itself, naming no player, as the theme's page is left
-    // (themeMediaPlayer.js v12.4 lines 54-60). It owes that stop from a theme play's answer until something that isn't
-    // a theme's starts (lines 46-48 and 135-141), or until it has made it, which can't be seen from here. So while it
-    // may (themeOwed: from a theme's play, its call or its answer, until a playbackstart of an item that isn't a
-    // theme's), a stop naming no player isn't held as the user's when what is coming isn't a theme's: in the gap of
-    // such an item, or in a move begun by a pick that isn't a theme's. Held, it kept the item picked from playing (seen
-    // live on 12.4: a film's Play clicked over its theme song, Home opened 0.1 to 2 s later, the film never played;
-    // with no plugin it plays from the fade-out's end on). Still held: one before another theme (Next within a theme's
-    // songs, the next page's theme picked over this one), which it is for too. Not held, the stop is passed on to
-    // Jellyfin, which stops the theme if it still plays and otherwise reaches a player holding nothing, except in two
-    // places, where it is answered with nothing done (the theme is being stopped, or has been, by the change itself):
+    // jellyfin-web stops its theme media by itself, naming no player, as the theme's page is left (themeMediaPlayer.js
+    // v12.4 lines 54-60). It owes that stop from a theme play's answer until something that isn't a theme's starts
+    // (lines 46-48 and 135-141), or until it has made it. So while it may (themeOwed: from a theme's play, its call or
+    // its answer, until a playbackstart of an item that isn't a theme's), the first stop naming no player isn't held as
+    // the user's when what is coming isn't a theme's: in the gap of such an item, or in a move begun by a pick that
+    // isn't a theme's. Held, it kept the item picked from playing (seen live on 12.4: a film's Play clicked over its
+    // theme song, Home opened 0.1 to 2 s later, the film never played; with no plugin it plays from the fade-out's end
+    // on). Still held: one before another theme (Next within a theme's songs, the next page's theme picked over this
+    // one), which it is for too. Not held, the stop is passed on to Jellyfin, which stops the theme if it still plays
+    // and otherwise reaches a player holding nothing, except in two places, where it is answered with nothing done (the
+    // theme is being stopped, or has been, by the change itself):
     // - while onPlaybackChanging's stop is under way (Jellyfin not listening to the current player's 'stopped': the
     //   theme song's 0.7 s fade-out for a film): passed on, it cuts the fade-out short and the change never goes on
     //   (above; seen live on 12.4 with no plugin, Home opened 0.1 to 0.5 s after Play: the film never played);
-    // - once the item coming loads in a player (the gap's play under way: a song in the theme song's player): passed
-    //   on, it reaches that load (seen live on 12.4 with no plugin, a song picked over a theme song, its file held:
-    //   reported started with nothing playing, or stopped).
-    // The user's own Stop naming no player there (a remote's, the media session's) can't be told from it, and is lost
-    // as without the fix; one naming the player (the now-playing bar's) is held as any.
-    // Whether such a stop, in gap or move h, is answered with nothing done; else it is passed on.
+    // - once the current player, the theme's, loads the item picked (its stream, set before its play: playbackmanager.js
+    //   v12.4 line 2768): passed on, the stop reaches that load, whose play answers all the same (seen live on 12.4 with
+    //   no plugin: a song picked over a theme song, its file held, reported started with nothing playing, or stopped; a
+    //   film over a theme video, the same, its saved place lost to the 0:00 it was reported at).
+    // A user's own Stop naming no player (a remote's, another device's) that comes first can't be told from it, and is
+    // answered the same: the item picked plays. When jellyfin-web's comes doesn't tell them apart: at once for a page
+    // with no item, after two requests for an item's page, even once something is picked there, and not at all for a
+    // page with the same theme (themeMediaPlayer.js v12.4 lines 80-133). Any later stop, and any naming the player (the
+    // now-playing bar's), is held as the user's.
+    // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open (none
+    // once a channel loads, or a film over a theme song: nextPlay).
     function themeStopAnswered(h, current) {
-        return h.underWay || (!!current && !listening(current, 'stopped'));
+        var loads = streamItem(current && current.streamInfo);
+        return (!!loads && themeItems[loads] !== true) || (!!h && !!current && !listening(current, 'stopped'));
     }
 
     // stop: playbackManager's stop under next-stop's step (the fixes hooked before it, then Jellyfin's).
@@ -7064,8 +7070,6 @@
         if (!gap || gap.item !== next) {
             gap = newGap(next, info.player);
             gap.other = other;
-            var was = info.state && info.state.NowPlayingItem;
-            gap.afterTheme = !!was && themeItems[was.Id] === true; // what stopped is jellyfin-web's theme media
         }
         wrapNextPlays(pm);
         if (m && m.stopped) {
@@ -7370,11 +7374,10 @@
             return play();
         }
         var paged = streamInfo.mediaType === 'Video' && streamInfo.fullscreen !== false; // asks for the video page
-        if ((paged && (player !== g.from || g.afterTheme)) || liveStream(streamInfo)) {
+        if ((paged && player !== g.from) || liveStream(streamInfo)) {
             // Under way from here, and left to Jellyfin, a Stop lost as without the fix (above; liveStream). A video
-            // after one in the same player (an episode after another) has its page up already: withheld, below. Not
-            // after a theme video, which plays in that player without the page (themeMediaPlayer.js v12.4 41-45),
-            // and so is itself withheld like a song (fullscreen false, on its stream: playbackmanager.js v12.4 2762).
+            // after one in the same player (an episode after another, a film after a theme video) is withheld, below: a
+            // Stop empties that player, which then never begins to play, nor asks for the page.
             gap = null;
             return play();
         }
@@ -7483,9 +7486,10 @@
                 var run = function () {
                     return stop.apply(self, args);
                 };
-                var current = h && currentPlayer(pm);
-                if (h && themeOwed && !player && (g ? themeItems[g.item] !== true : h.notTheme === true)) {
-                    return themeStopAnswered(h, current) ? Promise.resolve() : run(); // not the user's: jellyfin-web's own, of its theme
+                var current = (h || themeOwed) && currentPlayer(pm);
+                if (themeOwed && !player && (g ? themeItems[g.item] !== true : !h || h.notTheme === true)) {
+                    themeOwed = false; // taken for jellyfin-web's own, of its theme: it makes one
+                    return repairing('next-stop') && themeStopAnswered(h, current) ? Promise.resolve() : run();
                 }
                 if (!h || !usersStop(player, current, h)) {
                     return run();
@@ -7536,6 +7540,108 @@
 
     FIXES['next-stop'] = function () {
         withPlaybackManager(hookNextStops);
+    };
+
+    // ================================================================== fix: loading-place: not reported
+    //
+    // Every web player: a film or an audiobook opened at a place, and stopped or left while its file still loads, goes
+    // back to the beginning on the server. playbackManager's stop report takes its position from getPlayerState, which
+    // reads the player's currentTime() (playbackmanager.js v12.4 2272; onPlaybackStopped's at 3528, onPlaybackChanging's
+    // at 3614). That is 0 until the file's first part is there: the browser goes to the place in the address (#t=,
+    // htmlVideoPlayer/plugin.js 602) only then, and where it can't, the player seeks as the item plays
+    // (htmlMediaHelper.js 135). The server keeps the 0. Seen live on 12.4 with no plugin: a film opened at 5:00 over
+    // another film or a theme video, then Stop, Home or Back while its file loaded.
+    // Here an item that hasn't played yet keeps the place it had: until its player first says 'playing' for it, getPlayerState
+    // answers the item's saved place (UserData, fetched with it) where Jellyfin reads 0, whatever place it was opened at,
+    // sought to or retried from. So the start and progress reports made meanwhile say it too. The server has kept that
+    // place before, so reporting it again changes nothing there (UserDataManager.cs v12.4 UpdatePlayState).
+    // Left as Jellyfin reads it:
+    // - an item that has played (the mark is on the item, which a change of its stream keeps: playbackmanager.js v12.4
+    //   1725, and a new play of it takes off): its saved place is out of date by then, and a 0 may be the user's, gone
+    //   back to the beginning;
+    // - one opened at its beginning, or with no saved place;
+    // - one with several versions: the server books the stop on the version played, UserData may be another one's;
+    // - players that may not say 'playing' (LOADING_PLAYERS are those whose code does, jellyfin-web's and mpv's), and a
+    //   conversion whose stream starts at the place itself (transcodingOffsetTicks), which reads right.
+    // Judged and counted at a stop alone (a playbackstop whose state is one read so): Jellyfin having read 0 is the bug.
+    // A clean pass is Jellyfin having read a place with the player itself still at 0: one with the player there too may
+    // be the browser's doing, as today. Watching, the place is only told as lost, and kept from then on.
+    var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
+
+    // The saved place of the item player loads, to keep (above); else 0.
+    function unplayedPlace(player) {
+        var stream = player && LOADING_PLAYERS.indexOf(player.id) >= 0 && player.streamInfo, item = stream && stream.item;
+        if (!item || item.__wcfItemPlayed || !stream.playerStartPositionTicks || stream.transcodingOffsetTicks ||
+            (stream.mediaSource && stream.mediaSource.hasAlternateVersions)) {
+            return 0;
+        }
+        return (item.UserData && item.UserData.PlaybackPositionTicks) || 0;
+    }
+
+    function loadingState(state, player) {
+        var place = unplayedPlace(player), play = state && state.PlayState;
+        if (!place || !play) {
+            return;
+        }
+        if (play.PositionTicks > 0) {
+            if (!player.currentTime()) {
+                state.__wcfPlace = 'clean';
+            }
+        } else { // 0, or NaN from a player already torn down
+            state.__wcfPlace = place;
+            if (repairing('loading-place')) {
+                play.PositionTicks = place;
+            }
+        }
+    }
+
+    function loadingStop(e, info) {
+        var state = info && info.state, place = state && state.__wcfPlace;
+        if (!place) {
+            return;
+        }
+        delete state.__wcfPlace; // Jellyfin can announce one stop twice (3598)
+        if (place === 'clean') {
+            evidence('loading-place', 'clean', 'Jellyfin kept the place of an item stopped while it loaded');
+            return;
+        }
+        var kept = repairing('loading-place');
+        bug('loading-place', 'an item stopped while it loaded: Jellyfin read 0:00 instead of ' + clock(place));
+        if (kept) {
+            applied('loading-place', 'kept ' + clock(place) + ' for an item stopped while it loaded');
+        }
+    }
+
+    function hookLoadingPlace(pm) {
+        afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
+            loadingState(state, args[0] || currentPlayer(pm));
+        }, 'playbackManager.getPlayerState');
+        onPlaybackEvent(pm, 'playbackstop', loadingStop);
+    }
+
+    // A play that isn't a reload: its item hasn't played, whatever became of an earlier play of the same object (a
+    // details page gone back to hands it over again: itemDetails/index.js v12.4 1974 and 2141, its UserData new).
+    function loadingPlay(streamInfo, play) {
+        if (streamInfo && streamInfo.item && !isReload(streamInfo)) {
+            streamInfo.item.__wcfItemPlayed = false;
+        }
+        return play();
+    }
+
+    FIXES['loading-place'] = function () {
+        withPlaybackManager(hookLoadingPlace);
+        onEachPlayer(function (player) {
+            if (player && LOADING_PLAYERS.indexOf(player.id) >= 0) {
+                onPlay(player, '__wcfLoadingPlace', loadingPlay);
+            }
+        });
+        onTrigger('playing', function (player, args, dispatch) {
+            var item = player && player.streamInfo && player.streamInfo.item;
+            if (item) {
+                item.__wcfItemPlayed = true;
+            }
+            return dispatch();
+        });
     };
 
     // ================================================================== fix: early-tracks: not reported
