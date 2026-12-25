@@ -19,8 +19,7 @@ The repository's `CLAUDE.md` applies in full. This file adds Web Client Fixes' o
 - **Tests on the old code:** save the old script, its parts in place, with `node tools/join.js
   WebClientFixes/Jellyfin.Plugin.WebClientFixes/Web/fixes.js HEAD > <scratch>/old.js`, then run
   `WCF_SCRIPT=<scratch>/old.js node WebClientFixes/tests/js/fixes.test.js`. Each new test should fail there; the same
-  for a review's fixes. For the server tests, run the new test in a worktree at the parent commit, with only the test
-  file brought over.
+  for a review's fixes. For the server tests: the root's *Common commands*.
 - **Live** (root fix step 5): each of the fix's modes, on, checking, watching and off (where the bug shows). Keep the
   script in the scratchpad.
 - **Its ledger entry** (root *The bug ledger*): `chosen` while the fix is under way; a `web-<slug>` entry is folded
@@ -60,8 +59,6 @@ joining a chain, in the recorded list raises that budget: only on purpose, and s
 
 ## Things that have cost time
 
-- `tests/Tests` references the plugin DLL in `bin/Release`, and only `build.sh` rebuilds it: a bare `dotnet run` there
-  tests the last build. Use `./build.sh --plugin WebClientFixes`.
 - jsdom fires `DOMContentLoaded` within a microtask after the tests' `setup` returns: a hook meant to run later in the
   page goes in `setup`'s `opts.after`.
 - jsdom's `isTrusted` can't tell the fix's own copy of an event from the user's: keep a list of what the fix sent.
