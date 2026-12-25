@@ -112,6 +112,7 @@
     // @include fixes/stream-stop.js
     // @include fixes/stream-early.js
     // @include fixes/next-twice.js
+    // @include fixes/next-repeat.js
     // @include fixes/skipped-load.js
     // @include fixes/next-stop.js
     // @include fixes/loading-place.js
