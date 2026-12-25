@@ -104,6 +104,15 @@ function changedSince(w) {
     }).sort();
 }
 
+// The time from start to the first request to a path after it, then from each to the next, in ms: said as "3000, 1000" for
+// a check's detail, and whether they are the waits given, each up to 100 ms late (the virtual clock's switches; a busy
+// machine in real time).
+function waitsOf(server, path, start) {
+    const at = server.requests.filter(r => r.url.includes(path) && r.at >= start).map(r => r.at);
+    const waits = at.map((t, i) => t - (i ? at[i - 1] : start));
+    return { said: waits.join(', '), are: (...ms) => waits.length === ms.length && ms.every((m, i) => waits[i] >= m && waits[i] <= m + 100) };
+}
+
 // How many times the page asked the server for its state (/Status).
 function statusReads(server) {
     return server.requests.filter(r => /ServerControlInterface\/Status/.test(r.url)).length;
@@ -147,7 +156,7 @@ function fakeFetch(server) {
     return (input, init) => {
         const url = String(input);
         const method = (init && init.method) || 'GET';
-        server.requests.push({ method, url, body: init && init.body, auth: init && init.headers && init.headers.Authorization });
+        server.requests.push({ at: Date.now(), method, url, body: init && init.body, auth: init && init.headers && init.headers.Authorization });
         if (server.state === 'down') {
             return Promise.reject(new TypeError('Failed to fetch'));
         }
@@ -300,7 +309,9 @@ async function open(opts = {}) {
         url: 'http://srv/web/index.html' + (opts.hash === undefined ? '#/dashboard' : opts.hash),
         runScripts: 'dangerously', resources: new Loader(), pretendToBeVisual: true, virtualConsole: vc,
         beforeParse(w) {
-            w.SCI_TEST_TIMING = Object.assign({ poll: 20, reloadIn: 120, reportFor: 300, noRestartAfter: 300, lostCheck: 20, statusEvery: 100000, maintPoll: 30, answerIn: 1000 }, opts.timing);
+            // Short waits, but with ownWaits: the script's own, as devices get them.
+            w.SCI_TEST_TIMING = opts.ownWaits ? {}
+                : Object.assign({ poll: 20, reloadIn: 120, reportFor: 300, noRestartAfter: 300, lostCheck: 20, statusEvery: 100000, maintPoll: 30, answerIn: 1000 }, opts.timing);
             if (opts.session) {
                 w.sessionStorage.setItem('sci-restart', JSON.stringify(opts.session));
             }
@@ -778,6 +789,23 @@ run(async () => {
         check('lost: the same start answers: connected again, no reload', t.navigations.length === 0);
         await until(() => !t.card(), 4000);
         check('lost: then the card goes', !t.card());
+        await shut(t);
+    }
+    {
+        // How often it asks, with the script's own waits. The live connection closes often with the server still there (a
+        // page left, a moment without Wi-Fi): asked at once, it would say lost for each. Gone: asked every second.
+        const t = await open({ ownWaits: true });
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.state = 'down';
+        const closed = Date.now();
+        ws.dispatchEvent(new t.w.Event('close'));
+        await wait(2900);
+        const early = t.card();
+        await wait(3700);
+        // The look that finds it gone, the card's own first look at once, then one a second.
+        const looks = waitsOf(t.server, '/ServerControlInterface/Ping', closed);
+        check('lost: the server is asked 3 s after the connection closed, not before, then every second while it is followed',
+            !early && looks.are(3000, 0, 1000, 1000, 1000), looks.said);
         await shut(t);
     }
     {
@@ -2020,6 +2048,18 @@ run(async () => {
         t.click(t.card().querySelector('[data-sci="hide"]'));
         await wait(100);
         check('sign-in page: the notice can be hidden, and stays hidden', !t.card());
+        await shut(t);
+    }
+    {
+        // How often the notice asks whether maintenance is over, with the script's own wait.
+        const server = makeServer();
+        server.maint = maintOn;
+        const t = await open({ server, ownWaits: true, hash: '#/login', noToken: true, query: 'v=1&replace=1&card=1&reload=1&m=1' });
+        await until(() => t.card());
+        const first = server.requests.find(r => r.url.includes('/ServerControlInterface/Maintenance')).at;
+        await wait(20500);
+        const looks = waitsOf(server, '/ServerControlInterface/Maintenance', first);
+        check('sign-in page: the notice asks every 10 s whether maintenance is over', looks.are(0, 10000, 10000), looks.said);
         await shut(t);
     }
     {
