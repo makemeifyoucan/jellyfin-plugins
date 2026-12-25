@@ -5429,6 +5429,90 @@
         withQueryClient(hookHomeRows);
     };
 
+    // ================================================================== fix: list-pick: jellyfin-web #8419, #5374
+    //
+    // A row picked in a list of songs or episodes (an album's page, a library's Songs, Play all from here) is played as
+    // playbackManager.play({ ids: <every row's id>, startIndex: <the picked row's place> }) (jellyfin-web v12.4
+    // shortcuts.js 61-73, MoreCommandsButton.tsx 24-58). play fetches those items anew and starts the one at that place
+    // (playbackmanager.js 2134-2158). So an item the server leaves out of its answer (deleted since, on this page or
+    // elsewhere, the page keeping its row; a missing episode, ExcludeLocationTypes 154) shifts the place: the item after
+    // the picked one plays. And it asks for 300 items at most (150): from the 301st row on nothing plays (2152 throws).
+    // Seen live on 12.4. Here play is handed at most 300 ids, those around the picked one, and as the server's answers
+    // come, before play goes on, the place is counted again: that of the picked item among those it has, or, itself
+    // gone, of the one after it. play makes no other request than its own. Left alone: a list played as items (a
+    // playlist, a list page: fetched anew before play), another device's player and a SyncPlay group, whose queue the
+    // server puts together. Not checked: play being handed the right place doesn't show whether it still needs it.
+    var LIST_ASKED = 300; // the items play asks the server for
+    var LIST_BEFORE = 50; // of those, how many before the picked one: what Previous goes back through
+
+    // A play of a list's ids from a place past the first, in one of this device's players: its options, copied, with the
+    // ids to ask for and the picked one's place among them; null for any other play.
+    function pickedInList(pm, options) {
+        var ids = options && options.ids, at = options && options.startIndex, player = currentPlayer(pm);
+        if (!Array.isArray(ids) || options.items || !(at > 0 && at < ids.length) || pm.syncPlayEnabled || (player && !player.isLocalPlayer)) {
+            return null;
+        }
+        var from = Math.max(0, Math.min(at - LIST_BEFORE, ids.length - LIST_ASKED));
+        return copyOf(options, { ids: ids.slice(from, from + LIST_ASKED), startIndex: at - from });
+    }
+
+    // Counts the picked item's place again: places, each answered item's place among the ids asked for, the order play
+    // puts them in (sortItemsIfNeeded, 1843-1850).
+    function countPlace(options, places) {
+        var at = options.startIndex, before = places.filter(function (p) { return p < at; }).length;
+        if (places.indexOf(-1) >= 0) {
+            return; // ids written another way than the server's: play leaves the items in the server's order
+        }
+        options.startIndex = before < places.length ? before : Math.max(0, before - 1); // none left from there on: the last
+        if (options.startIndex !== at) {
+            applied('list-pick', 'started the item picked in a list ' + (at - options.startIndex) + ' places before its row\'s: others are gone from the server');
+        }
+    }
+
+    // ApiClient.getItems while play asks for the list's items, 40 ids a request (getItems.ts 8): each answer noted, the
+    // place counted again with the last, before play hears of it.
+    function noteAnswers(options, getItems) {
+        var asked = options.ids.length, places = [];
+        var note = function (ids, items) {
+            items.forEach(function (item) {
+                places.push(options.ids.indexOf(item.Id));
+            });
+            asked -= ids.split(',').length;
+            if (!asked) {
+                countPlace(options, places);
+            }
+        };
+        return function (userId, query) {
+            var ids = query && query.Ids, answer = getItems.apply(this, arguments);
+            return !ids ? answer : answer.then(function (result) {
+                attempt('ApiClient.getItems', note, [ids, result.Items]);
+                return result;
+            });
+        };
+    }
+
+    function hookListPicks(pm) {
+        chainMethod(pm, 'play', function (play) {
+            return function (options) {
+                var list = attempt('playbackManager.play', pickedInList, [pm, options]), api = window.ApiClient;
+                if (!list) {
+                    return play.apply(this, arguments);
+                }
+                if (options.startIndex >= LIST_ASKED) {
+                    applied('list-pick', 'started item ' + (options.startIndex + 1) + ' of a list of ' + options.ids.length);
+                }
+                var run = play.bind(this, list);
+                return !api || typeof api.getItems !== 'function' ? run() : whileSwapped(api, 'getItems', function (getItems) {
+                    return noteAnswers(list, getItems);
+                }, run); // play makes its requests before it returns
+            };
+        }, '__wcfListPick');
+    }
+
+    FIXES['list-pick'] = function () {
+        withPlaybackManager(hookListPicks);
+    };
+
     // ================================================================== fix: shuffle-order: jellyfin-web #8617
     //
     // With a filter on (only unplayed movies, favourite songs), a library's Shuffle button calls

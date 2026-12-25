@@ -1049,11 +1049,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const player = 'player.play:8,player.getDeviceProfile:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
-            'Storage.setItem:1,Events.trigger:1,playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
+            'Storage.setItem:1,Events.trigger:1,playbackManager.play:6,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
             'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
         const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:4,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
-        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:4,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
@@ -7279,6 +7279,115 @@ async function jellyfinPlayback(fixes, opts = {}) {
             threw = e;
         }
         check('0.15 home-rows: an answer whose Items isn\'t a list: Jellyfin\'s invalidateQueries returns, the row marked stale', !threw && h.resumeQuery().state.isInvalidated === true, String(threw));
+    });
+
+    // ================================================================ list-pick (#8419, #5374)
+    // jellyfin-web's play of a list's ids (v12.4 playbackmanager.js 134-158 and 2115-2161, getItems.ts): 300 items at most
+    // asked for, 40 ids a request, through the page's ApiClient; the items the server has, put in the ids' order; the one
+    // at startIndex started (past the last: play throws). server: the ids it has; wait(n): the wait of request n.
+    const listPage = async (fixes, server, opts = {}) => {
+        const ev = jellyfinEvents(), started = [], requests = [];
+        const s = await setup(fixes, { events: ev });
+        const { w } = s;
+        const has = new Set(server);
+        const getItems = w.ApiClient.getItems = async (userId, query) => {
+            const ids = query.Ids.split(','), n = requests.push(ids);
+            await wait(opts.wait ? opts.wait(n) : 1);
+            if (opts.fails) { throw new Error('offline'); }
+            return { Items: ids.filter(id => has.has(id)).reverse().map(Id => ({ Id: opts.dashes ? Id + '-' : Id })), TotalRecordCount: 1 };
+        };
+        const pm = fakePm(Object.assign({
+            async play(o) {
+                this.plays.push(o);
+                let items = o.items;
+                if (!items) {
+                    const ids = o.ids.slice(0, 300), asks = [];
+                    for (let i = 0; i < ids.length; i += 40) {
+                        asks.push(w.ApiClient.getItems('user', { Ids: ids.slice(i, i + 40).join(',') }));
+                    }
+                    items = [].concat(...(await Promise.all(asks)).map(r => r.Items));
+                    items.sort((a, b) => o.ids.indexOf(a.Id) - o.ids.indexOf(b.Id));
+                }
+                for (let i = 0; i < (o.startIndex || 0); i++) {
+                    if (!items[i]) { throw new TypeError('Cannot read properties of undefined (reading \'length\')'); }
+                }
+                const at = items[o.startIndex || 0] ? o.startIndex || 0 : 0;
+                started.push(items[at].Id);
+                return { items, at };
+            }
+        }, opts.pm));
+        w.Events.on(pm, 'playbackstart', () => {});
+        const pick = (ids, startIndex, extra) => pm.play(Object.assign({ ids, serverId: 'srv', startIndex }, extra)).catch(e => String(e));
+        return Object.assign(s, { pm, pick, started, requests, untouched: () => w.ApiClient.getItems === getItems });
+    };
+    const listIds = n => Array.from({ length: n }, (_, i) => 's' + (i + 1));
+    test('list-pick', async check => {
+        const ids = listIds(10), t = await listPage(['list-pick'], ids.filter(id => !['s2', 's4', 's9'].includes(id))), { w, started } = t;
+        await t.pick(ids, 5);
+        check('list-pick: two rows before the picked one gone from the server: the picked one starts', started[0] === 's6', started.join());
+        check('list-pick: ...counted once, and ApiClient left as it was', appliedCount(w, 'list-pick') === 1 && t.untouched(), String(appliedCount(w, 'list-pick')));
+        check('list-pick: ...with no request but play\'s own', t.requests.length === 1, String(t.requests.length));
+        await t.pick(ids, 3);
+        check('list-pick: the picked row itself gone: the next one still there starts', started[1] === 's5', started.join());
+        await t.pick(ids.slice(0, 9), 8);
+        check('list-pick: ...and with none after it, the last one there', started[2] === 's8', started.join());
+        const before = appliedCount(w, 'list-pick');
+        await t.pick(ids, 0);
+        await t.pick(ids.slice(4), 2);
+        check('list-pick: nothing gone before the pick: as Jellyfin has it, not counted', started.slice(3).join() === 's1,s7' && appliedCount(w, 'list-pick') === before, started.join());
+    });
+    test('list-pick', async check => {
+        // More than one request (40 ids each), the first answered last.
+        const ids = listIds(120), t = await listPage(['list-pick'], ids.filter(id => !['s3', 's50', 's110'].includes(id)), { wait: n => 40 - n * 10 });
+        await t.pick(ids, 99);
+        check('list-pick: gone rows in several requests, answered in any order: the picked one starts', t.started[0] === 's100' && t.requests.length === 3, t.started + ' ' + t.requests.length);
+    });
+    test('list-pick', async check => {
+        const ids = listIds(1000), t = await listPage(['list-pick'], ids), { pm, started } = t;
+        await t.pick(ids, 700);
+        check('list-pick: a pick past the 300th starts', started[0] === 's701', started.join());
+        const asked = pm.plays[0].ids;
+        check('list-pick: ...with 50 before it and the rest after, 300 asked for as Jellyfin does', asked.length === 300 && asked[0] === 's651' && asked[299] === 's950', asked[0] + ' ' + asked.length);
+        await t.pick(ids, 995);
+        check('list-pick: near the end: the last 300', started[1] === 's996' && pm.plays[1].ids[0] === 's701' && pm.plays[1].ids.length === 300, started.join());
+        await t.pick(ids, 20);
+        check('list-pick: near the start: the first 300', started[2] === 's21' && pm.plays[2].ids[0] === 's1' && pm.plays[2].ids.length === 300, started.join());
+        check('list-pick: the page\'s own list is left as it was', ids.length === 1000 && ids[0] === 's1');
+    });
+    test('list-pick', async check => {
+        const ids = listIds(400), t = await listPage(['list-pick'], ids.filter(id => id !== 's320'));
+        await t.pick(ids, 349);
+        check('list-pick: past the 300th and a row gone before it: the picked one starts', t.started[0] === 's350', t.started.join());
+    });
+    test('list-pick', async check => {
+        const ids = listIds(10), t = await listPage(['list-pick'], ids.slice(1)), { pm } = t;
+        const items = ids.map(Id => ({ Id })), options = { items, startIndex: 3 };
+        await pm.play(options);
+        pm.syncPlayEnabled = true;
+        await t.pick(ids, 5);
+        check('list-pick: a list played as items, and a SyncPlay group: left alone', pm.plays[0] === options && t.started[0] === 's4' && t.started[1] === 's7', t.started.join());
+        pm.syncPlayEnabled = false;
+        pm.getCurrentPlayer = () => ({ isLocalPlayer: false });
+        const long = listIds(400);
+        await t.pick(long, 350);
+        check('list-pick: another device\'s player gets the list as it is', pm.plays[2].ids === long && pm.plays[2].startIndex === 350);
+        check('list-pick: ...none of them counted', !appliedCount(t.w, 'list-pick'));
+    });
+    test('list-pick', async check => {
+        const ids = listIds(10);
+        const failing = await listPage(['list-pick'], ids, { fails: true });
+        const said = await failing.pick(ids, 5);
+        check('list-pick: the server out of reach: play fails as it does without the fix', /offline/.test(said) && failing.untouched(), said);
+        const other = await listPage(['list-pick'], ids.slice(1), { dashes: true });
+        await other.pick(ids, 5);
+        check('list-pick: ids the server writes another way: the place is left as it was', other.pm.plays[0].startIndex === 5 && !appliedCount(other.w, 'list-pick'));
+        const bare = await listPage(['list-pick'], ids);
+        delete bare.w.ApiClient.getItems;
+        const answer = await bare.pick(ids, 5, { items: undefined });
+        check('list-pick: an ApiClient without getItems: play runs all the same', bare.pm.plays.length === 1, answer);
+        const off = await listPage([], ids.slice(1));
+        await off.pick(ids, 5);
+        check('list-pick: off: the item after the picked one starts (the bug the fix is for)', off.started[0] === 's7' && !off.pm.play.__wcfListPick, off.started.join());
     });
 
     // ================================================================ shuffle-order (#8617)
