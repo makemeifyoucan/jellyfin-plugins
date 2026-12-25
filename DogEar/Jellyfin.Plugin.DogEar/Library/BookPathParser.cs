@@ -33,9 +33,8 @@ public static partial class BookPathParser
     private const string BookLabel = @"(?:(?:book|bk|vol(?:ume)?)\.?\s*|#)?";
 
     // "7 Harry Potter and the Deathly Hallows", "Book 3 Title", "#3 Title" - a number and a space. Only used inside a series
-    // folder. A half step has one decimal ("1.5 Novella"): "4.50 from Paddington" is a title. Not "Book 2 of 3" or
-    // "Book 1 & 2", nor "Book 3 [Stephen Fry]".
-    [GeneratedRegex(@"^\s*" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9])?)\s+(?<rest>(?!(?:of|and|to|&)\s*[0-9])[^0-9\s(\[].*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // folder. A half step has one decimal ("1.5 Novella"): "4.50 from Paddington" is a title. Not "Book 1 & 2".
+    [GeneratedRegex(@"^\s*" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9])?)\s+(?<rest>(?!(?:and|to|&)\s*[0-9])[^0-9\s].*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SpacedIndexRegex();
 
     // "Title - Book 3", "Title (Book 3)", "Title, Book 3". Taken off the title only inside a series folder, which keeps the
@@ -43,9 +42,9 @@ public static partial class BookPathParser
     [GeneratedRegex(@"^(?<rest>.+?)\s*(?:[-–—,]\s*|\(\s*|\[\s*)(?:book|bk|vol(?:ume)?|part|#)\.?\s*(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)\s*[)\]]?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex TrailingIndexRegex();
 
-    // Only a book's number, after its series' name or alone: "Discworld 10", "Discworld #10", "Book 10". The name stays the
-    // title.
-    [GeneratedRegex("^" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // Only a book's number, after its series' name or alone, with or without a note: "Discworld 10", "Book 10",
+    // "10 [Stephen Fry]", "Book 2 of 3". The name stays the title.
+    [GeneratedRegex("^" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)(?:\s*[(\[].*|\s+of\s.*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OnlyIndexRegex();
 
     // "(2004)" or "[2004]" anywhere, or a leading "2004 - "
@@ -147,7 +146,7 @@ public static partial class BookPathParser
             // What follows a repeated series name: "The Expanse 03 - Abaddon's Gate", "Mistborn - 1 - The Final Empire"
             var named = s.StartsWith(series, StringComparison.OrdinalIgnoreCase) && s.Length > series.Length && !char.IsLetter(s[series.Length]);
             var rest = named ? s[series.Length..].TrimStart(' ', '-', '–', '—', ':', ',', '.') : s;
-            if (OnlyIndexRegex().Match(rest) is { Success: true } only && (named || !char.IsDigit(s[0]))) // "300" alone can be a title
+            if (OnlyIndexRegex().Match(rest) is { Success: true } only && (named || !s.All(char.IsDigit))) // "300" alone can be a title
             {
                 seriesIndex = IndexOf(only);
                 title = s;
