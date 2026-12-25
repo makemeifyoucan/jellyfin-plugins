@@ -78,6 +78,9 @@ public sealed class RestartService : IHostedService, IDisposable
 
     public RestartHistory History { get; }
 
+    /// <summary>Gets or sets how long a check may take for what it read to count as nobody watching. Set by tests alone.</summary>
+    public TimeSpan CheckWithin { get; set; } = PlanTick;
+
     /// <summary>Gets the scheduled restart, one that was missed included (<see cref="RestartPlan.Missed"/>), or null.</summary>
     public RestartPlan? Plan
     {
@@ -323,7 +326,8 @@ public sealed class RestartService : IHostedService, IDisposable
             // Jellyfin's lists read outside the lock, then the step decided and taken in one turn of it: a Cancel or a new
             // plan that lands while they are read leaves nothing to do from this one, and a Cancel after it finds the
             // restart under way (or the warning on its way). Read only for a plan that waits for them: the computer can sleep
-            // through a read, and a plan with a time would then go by one long past.
+            // through a read, and a plan with a time would then go by one long past. One that waits for them takes a check
+            // that took long as one that found someone: what it read may be as old.
             var idle = plan.Mode == PlanMode.Idle;
             var anyonePlaying = idle && Playing().Any();
             var taskRunning = idle && Running().Count > 0;
@@ -336,7 +340,7 @@ public sealed class RestartService : IHostedService, IDisposable
                     return;
                 }
 
-                step = plan.Next(now, anyonePlaying, taskRunning);
+                step = plan.Next(now, anyonePlaying || DateTime.UtcNow - now > CheckWithin, taskRunning);
                 if (step == PlanStep.Restart && !TakeRestart())
                 {
                     return;

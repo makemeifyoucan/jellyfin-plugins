@@ -931,12 +931,16 @@ static class Services
         var restart = Restart(TwoCopies.PathsIn(root), NoPlugins, true, sessions);
         var restartTick = Private(restart, "OnTick");
 
-        // Nobody has watched for a minute, over IdleFor: the next check restarts.
+        // Checks have found nobody for a minute, over IdleFor: the next one restarts.
         RestartPlan IdleAMinute()
         {
-            var ago = DateTime.UtcNow.AddMinutes(-1);
-            var plan = RestartPlan.Idle(ago, "admin");
-            plan.Next(ago, false, false);
+            var now = DateTime.UtcNow;
+            var plan = RestartPlan.Idle(now.AddMinutes(-1), "admin");
+            for (var ago = 60; ago > 0; ago -= 5)
+            {
+                plan.Next(now.AddSeconds(-ago), false, false);
+            }
+
             return plan;
         }
 
@@ -951,16 +955,16 @@ static class Services
         check("restart: a plan replaced, or cancelled, while a check runs: no restart from the plan that is gone",
             ReferenceEquals(replacedBy, another) && restart.Plan is null && restart.Schedule(another), $"replaced by: {replacedBy?.Mode.ToString() ?? "none"}, plan after a cancel: {restart.Plan?.Mode.ToString() ?? "none"}");
 
-        // The computer asleep, or the read slow, as a check reads who is playing: that time doesn't count as nobody watching.
-        var reading = DateTime.MinValue;
-        restart.Schedule(RestartPlan.Idle(DateTime.UtcNow, "admin"));
-        whileReading = () =>
-        {
-            reading = DateTime.UtcNow;
-            Thread.Sleep(50);
-        };
+        // The computer asleep, or the read slow, as a check reads who is playing: what it read may be long past.
+        var idle = IdleAMinute();
+        var idleBefore = idle.IdleSinceUtc;
+        restart.CheckWithin = TimeSpan.FromMilliseconds(20);
+        restart.Schedule(idle);
+        whileReading = () => Thread.Sleep(50);
         restartTick();
-        check("restart: when nobody is watching: the time a check takes to read who is doesn't count", restart.Plan?.IdleSinceUtc <= reading, $"read at {reading:O}, nobody since {restart.Plan?.IdleSinceUtc:O}");
+        restart.CheckWithin = TimeSpan.FromSeconds(5);
+        check("restart: when nobody is watching: after a check that took long to read who is, the 30 seconds start again",
+            idleBefore is not null && ReferenceEquals(restart.Plan, idle) && idle.IdleSinceUtc is null, $"plan: {restart.Plan?.Mode.ToString() ?? "none"}, nobody since {idle.IdleSinceUtc:O}");
 
         // One at a time waits for nobody, and reads nobody: a check that did, and slept meanwhile, would go by a time long past.
         var readBefore = false;

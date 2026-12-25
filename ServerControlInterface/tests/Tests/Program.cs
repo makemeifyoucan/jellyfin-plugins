@@ -233,11 +233,26 @@ var idle = RestartPlan.Idle(t0, "admin");
 Check("idle: waits while someone watches", idle.Next(t0, true, false) == PlanStep.Wait && idle.IdleSinceUtc is null);
 Check("idle: waits while a task runs", idle.Next(t0.AddSeconds(5), false, true) == PlanStep.Wait && idle.IdleSinceUtc is null);
 Check("idle: idle starts the clock", idle.Next(t0.AddSeconds(10), false, false) == PlanStep.Wait && idle.IdleSinceUtc == t0.AddSeconds(10));
-Check("idle: a pause shorter than 30 s doesn't restart", idle.Next(t0.AddSeconds(35), false, false) == PlanStep.Wait);
+Check("idle: a pause shorter than 30 s doesn't restart", IdleSteps(idle, 15, 35) == PlanStep.Wait);
 Check("idle: playing again resets the clock", idle.Next(t0.AddSeconds(38), true, false) == PlanStep.Wait && idle.IdleSinceUtc is null);
-idle.Next(t0.AddSeconds(40), false, false);
+IdleSteps(idle, 40, 65);
 Check("idle: 30 s idle restarts", idle.Next(t0.AddSeconds(70), false, false) == PlanStep.Restart);
 Check("idle: never warns", idle.AtUtc is null);
+idle = RestartPlan.Idle(t0, "admin");
+IdleSteps(idle, 0, 25);
+Check("idle: the time the server slept between two checks doesn't count", idle.Next(t0.AddHours(5), false, false) == PlanStep.Wait && idle.IdleSinceUtc == t0.AddHours(5));
+
+// Checks that find nobody, 5 seconds apart, and the last one's step.
+PlanStep IdleSteps(RestartPlan plan, int from, int to)
+{
+    var step = PlanStep.Wait;
+    for (var s = from; s <= to; s += 5)
+    {
+        step = plan.Next(t0.AddSeconds(s), false, false);
+    }
+
+    return step;
+}
 
 // ---------------- RestartPlan: countdown
 var cd = RestartPlan.Countdown(t0, 5, "Back soon.", "admin");

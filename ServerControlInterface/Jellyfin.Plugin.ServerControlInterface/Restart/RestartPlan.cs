@@ -25,6 +25,12 @@ public sealed class RestartPlan
     /// <summary>How long the server must be idle before an idle restart, so a pause between two episodes doesn't count.</summary>
     public static readonly TimeSpan IdleFor = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// The longest between two checks of an idle server for the time between to count: they come every 5 seconds, and over
+    /// this the computer slept.
+    /// </summary>
+    public static readonly TimeSpan IdleGap = TimeSpan.FromSeconds(15);
+
     /// <summary>How long before a restart at a set time viewers are first warned.</summary>
     public static readonly TimeSpan WarnBefore = TimeSpan.FromMinutes(5);
 
@@ -35,6 +41,7 @@ public sealed class RestartPlan
     public static readonly TimeSpan LateFor = TimeSpan.FromMinutes(2);
 
     private readonly List<DateTime> _warnings;
+    private DateTime _foundIdleUtc; // the last check that found nobody
 
     private RestartPlan(PlanMode mode, DateTime createdUtc, DateTime? atUtc, string message, string? by)
     {
@@ -115,7 +122,12 @@ public sealed class RestartPlan
                 return PlanStep.Wait;
             }
 
-            IdleSinceUtc ??= nowUtc;
+            if (IdleSinceUtc is null || nowUtc - _foundIdleUtc > IdleGap)
+            {
+                IdleSinceUtc = nowUtc;
+            }
+
+            _foundIdleUtc = nowUtc;
             return nowUtc - IdleSinceUtc >= IdleFor ? PlanStep.Restart : PlanStep.Wait;
         }
 
