@@ -18,6 +18,7 @@
 //   before each one (in the gap or in a comment there) exactly where the source has one.
 // - Stripped once: strip() of the stripped script is the stripped script (a script is sent as the build
 //   embedded it, never stripped again).
+// - Parts: each statement ends in the file it begins in.
 // It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do; in the part's own
 // file, for one in a part), and a line for the plugin: its scripts' sizes, whole and stripped.
 // Exit 0: every script passes. Exit 1: a finding. Exit 2: can't check (no plugin folder, a script that doesn't parse,
@@ -149,6 +150,31 @@ function check(text, lineOf = line => line) {
     return { findings: findings.sort((a, b) => a.line - b.line), stripped };
 }
 
+// Where a statement begins in one file of a script in parts and ends in another, as whole()'s at() places them: one with
+// no semicolon goes on with what the next part starts with, a call say, though each part parses by itself. A finding for
+// each.
+function overrun(src, ast, script) {
+    const lineOf = lineFinder(src.text);
+    const found = [];
+    const visit = node => {
+        if (!node || typeof node !== 'object') {
+            return;
+        }
+        if (/(Statement|Declaration)$/.test(node.type)) {
+            const line = lineOf(node.start);
+            const from = src.at(line).file, to = src.at(lineOf(node.end - 1)).file;
+            if (from !== to) {
+                found.push({ line, text: `a statement goes on in ${path.posix.relative(path.dirname(script), to)}:`
+                    + ' end it with a semicolon' });
+                return;
+            }
+        }
+        Object.values(node).forEach(visit); // an array of nodes too
+    };
+    visit(ast);
+    return found;
+}
+
 // ---------------------------------------------------------------- running it
 
 function main(args) {
@@ -176,8 +202,9 @@ function main(args) {
         try {
             // Whole, as devices run it: check-organization.js parses each part by itself, which passes two that declare
             // one name.
-            acorn.parse(src.text, { ecmaVersion: 'latest' });
+            const ast = acorn.parse(src.text, { ecmaVersion: 'latest' });
             result = check(src.text, line => src.at(line).line);
+            result.findings.push(...overrun(src, ast, file));
         } catch (e) {
             if (!(e instanceof SyntaxError)) {
                 throw e; // the tool's own failure: its stack, exit 2

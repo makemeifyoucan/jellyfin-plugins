@@ -83,6 +83,7 @@ for (const [what, text, files, message] of [
     ['a part no line includes', 'var x;\n', { 'a.js': A }, 'no line includes its part x/a.js'],
     ['two of them', 'var x;\n', { 'a.js': A, 'b.js': B }, 'no line includes its parts x/a.js, x/b.js'],
     ['a line including no file', '// @include x/gone.js\n', { 'a.js': A }, 'line 1 includes x/gone.js, which isn\'t a .js file in the folder x/ beside it'],
+    ['a line including a part in a folder git ignores', '// @include x/bin/a.js\n', { 'bin/a.js': A }, 'line 1 includes x/bin/a.js, which isn\'t a .js file in the folder x/ beside it'],
     ['a line including a file from elsewhere', 'var x;\n// @include ../x.js\n', {}, 'line 2 includes ../x.js, which isn\'t a .js file in the folder x/ beside it'],
     ['a part included twice', '// @include x/a.js\n// @include x/a.js\n', { 'a.js': A }, 'line 2 includes x/a.js, which an earlier line includes'],
     ['a part including another', '// @include x/a.js\n', { 'a.js': 'var a;\n// @include x/b.js\n', 'b.js': B }, 'x/a.js is a part, and line 2 of it includes another'],
@@ -125,6 +126,14 @@ const node = (tool, folder) => {
         check(`check-served: ${what}: exit 2, at the part's own line`, r.status === 2 && r.err.startsWith(
             `can't parse ${path.basename(folder)}/Jellyfin.Plugin.P/Web/x/b.js:2: `), r);
     }
+}
+for (const [what, a, b, ok] of [['a call', 'var a = f()\n', '(function () {})();\n', false], ['an operator', 'a = 1\n', '-b;\n', false],
+    ['nothing: a semicolon the engine puts in', 'var a = f()\n', 'var b;\n', true]]) {
+    const { folder } = plugin('(function () {\n    // @include x/a.js\n    // @include x/b.js\n})();\n', { 'a.js': a, 'b.js': b });
+    const r = node('check-served.js', folder);
+    check(`check-served: a part whose last statement has no semicolon, the next one going on with ${what}: ${ok ? 'passes' : 'found'}`,
+        ok ? r.status === 0 : r.status === 1 && r.lines[0] === `${path.basename(folder)}/Jellyfin.Plugin.P/Web/x/a.js:1: `
+            + 'a statement goes on in x/b.js: end it with a semicolon', r);
 }
 {
     // A part is held to the rules on its own: whole statements, functions, stretches, and a map past 500 lines.

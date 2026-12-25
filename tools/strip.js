@@ -91,12 +91,13 @@ function withoutBom(text) {
 // /* */ block over lines (its map), as a script may: whole() leaves the block out.
 const INCLUDE = /^([ \t]*)\/\/ @include (\S+)$/;
 
-// The .js files under a folder, by their paths from it, links left out; none under a folder named in skip.
-function jsFiles(folder, skip = []) {
+// The .js files under a folder, by their paths from it, links left out, and the folders of a build's output or npm's
+// (which git ignores).
+function jsFiles(folder) {
     const walk = dir => fs.readdirSync(path.join(folder, dir), { withFileTypes: true }).flatMap(entry => {
         const rel = path.posix.join(dir, entry.name);
         if (entry.isDirectory()) {
-            return skip.includes(entry.name) ? [] : walk(rel);
+            return ['bin', 'obj', 'node_modules'].includes(entry.name) ? [] : walk(rel);
         }
         return entry.isFile() && entry.name.endsWith('.js') ? [rel] : [];
     });
@@ -174,7 +175,7 @@ function owner(file, files) {
 function sources(folder) {
     return fs.readdirSync(folder, { withFileTypes: true })
         .filter(entry => entry.isDirectory() && entry.name.startsWith('Jellyfin.Plugin.'))
-        .flatMap(({ name }) => jsFiles(path.join(folder, name), ['bin', 'obj', 'node_modules']).map(rel => `${name}/${rel}`))
+        .flatMap(({ name }) => jsFiles(path.join(folder, name)).map(rel => `${name}/${rel}`))
         .sort();
 }
 
