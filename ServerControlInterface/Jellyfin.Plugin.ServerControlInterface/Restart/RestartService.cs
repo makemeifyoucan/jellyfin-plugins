@@ -23,7 +23,6 @@ namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 public sealed class RestartService : IHostedService, IDisposable
 {
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan PlanTick = TimeSpan.FromSeconds(5);
 
     private readonly ISystemManager _system;
     private readonly IServerApplicationHost _host;
@@ -79,7 +78,7 @@ public sealed class RestartService : IHostedService, IDisposable
     public RestartHistory History { get; }
 
     /// <summary>Gets or sets how long a check may take for what it read to count as nobody watching. Set by tests alone.</summary>
-    public TimeSpan CheckWithin { get; set; } = PlanTick;
+    public TimeSpan CheckWithin { get; set; } = RestartPlan.CheckEvery;
 
     /// <summary>Gets the scheduled restart, one that was missed included (<see cref="RestartPlan.Missed"/>), or null.</summary>
     public RestartPlan? Plan
@@ -315,7 +314,7 @@ public sealed class RestartService : IHostedService, IDisposable
             lock (_lock)
             {
                 plan = _plan;
-                if (plan is null || plan.Missed || ReadyUtc is null || now - _lastPlanCheck < PlanTick)
+                if (plan is null || plan.Missed || ReadyUtc is null || now - _lastPlanCheck < RestartPlan.CheckEvery)
                 {
                     return;
                 }

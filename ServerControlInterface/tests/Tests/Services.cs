@@ -962,7 +962,6 @@ static class Services
         restart.Schedule(idle);
         whileReading = () => Thread.Sleep(50);
         restartTick();
-        restart.CheckWithin = TimeSpan.FromSeconds(5);
         check("restart: when nobody is watching: after a check that took long to read who is, the 30 seconds start again",
             idleBefore is not null && ReferenceEquals(restart.Plan, idle) && idle.IdleSinceUtc is null, $"plan: {restart.Plan?.Mode.ToString() ?? "none"}, nobody since {idle.IdleSinceUtc:O}");
 
