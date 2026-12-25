@@ -215,14 +215,13 @@ public sealed class RestartService : IHostedService, IDisposable
     {
         lock (_lock)
         {
-            var had = _plan is not null;
-            if (missedOnly && _plan is { Missed: false })
+            if (_plan is null || (missedOnly && !_plan.Missed))
             {
                 return false;
             }
 
             _plan = null;
-            return had;
+            return true;
         }
     }
 

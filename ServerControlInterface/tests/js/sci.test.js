@@ -2756,6 +2756,21 @@ run(async () => {
         await shut(t);
     }
     {
+        // A missed restart changes only when someone dismisses it: asked for every few minutes, the alerts off too.
+        const server = makeServer();
+        server.plan = { Mode: 'at', By: 'admin', AtUtc: new Date(Date.now() - 36e5).toISOString(), Missed: true };
+        const t = await open({ server, timing: { statusEvery: 20, alertsEvery: 200 } });
+        await until(() => t.card());
+        const before = statusReads(server);
+        await wait(700);
+        const looks = statusReads(server) - before;
+        check('card: a missed restart is looked at again every few minutes, not every 30 s', looks >= 2 && looks <= 4, looks + ' looks');
+        server.plan = null; // dismissed on another device
+        await until(() => !t.card(), 1000);
+        check('card: ...so one dismissed on another device goes', !t.card(), t.card() && t.card().textContent);
+        await shut(t);
+    }
+    {
         // A look that keeps failing (the plugin removed, the network down): made again every few minutes, not every 30 s.
         const server = makeServer();
         server.statusFails = 1000;

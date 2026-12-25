@@ -372,8 +372,8 @@ static class Services
         await hanging;
 
         // The log read while the storage check runs: a slow drive or share doesn't add its wait to the log's. Each waits
-        // here for the other to have begun, so in either order, one after the
-        // other, the first one's wait runs out.
+        // here for the other to have begun, so in either order, one after the other, the
+        // first one's wait runs out.
         using var logAsked = new ManualResetEventSlim();
         using var storageAsked = new ManualResetEventSlim();
         bool logSawStorage = false, storageSawLog = false;
@@ -982,20 +982,23 @@ static class Services
 
         // One whose time passed while the server slept: nobody was warned of a restart now.
         var slept = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
-        slept.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, "admin"));
-        Private(slept, "OnTick")();
         string Told() => JsonSerializer.Serialize(slept.Snapshot().Plan);
+        void Miss()
+        {
+            slept.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, "admin"));
+            Private(slept, "OnTick")();
+        }
+
+        Miss();
         var missed = Told();
         slept.Schedule(RestartPlan.At(DateTime.UtcNow, DateTime.UtcNow.AddHours(1), string.Empty, "admin"));
         var replaced = Told();
         var kept = !slept.Cancel(missedOnly: true) && slept.Plan is not null;
         check("restart: a plan whose time passed hours ago is told as missed, until another takes its place, which dismissing leaves",
             missed.Contains("\"Missed\":true", StringComparison.Ordinal) && replaced.Contains("\"Missed\":false", StringComparison.Ordinal) && kept, $"{missed} / {replaced} / kept: {kept}");
-        slept.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, "admin"));
-        Private(slept, "OnTick")();
+        Miss();
         var dismissed = slept.Cancel(missedOnly: true) && slept.Plan is null;
-        slept.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, "admin"));
-        Private(slept, "OnTick")();
+        Miss();
         var again = slept.RestartSoon("admin", "now"); // refused, had the plan's been taken
         check("restart: a missed plan restarts nothing: it can be dismissed, and a restart now goes ahead", dismissed && again && slept.Plan is null,
             $"dismissed: {dismissed}, a restart now taken after it: {again}, plan then: {Told()}");

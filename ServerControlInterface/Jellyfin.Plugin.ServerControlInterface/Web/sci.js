@@ -153,6 +153,9 @@
         if (!plan) {
             return '';
         }
+        if (plan.Missed) {
+            return 'Jellyfin didn\'t restart at ' + dayTime(new Date(plan.AtUtc)) + ': the server was asleep then, or its clock was changed.';
+        }
         s = s || status;
         if (plan.Mode === 'idle') {
             var watching = s && s.Streams ? s.Streams.length : 0;
@@ -1727,10 +1730,10 @@
                 '<div class="sciActions"><button type="button" class="sciButton sciPrimary" data-sci="maintOff">Turn off</button></div>';
         }
         if (plan) {
-            // One whose time passed without it stays on the server until it is dismissed (its Cancel) or replaced.
+            // A missed one stays on the server until it is dismissed (the same button as Cancel) or replaced.
             var missed = plan.Missed;
             html += '<div class="sciHead' + (m ? ' sciSecond' : '') + '"><span class="sciDot"></span><b>' + (missed ? 'Scheduled restart missed' : 'Restart scheduled') + '</b></div>' +
-                '<div class="sciDetail"><p>' + esc(missed ? 'Jellyfin didn\'t restart at ' + dayTime(new Date(plan.AtUtc)) + ': the server was asleep then, or its clock was changed.' : planWords(plan)) + '</p>' +
+                '<div class="sciDetail"><p>' + esc(planWords(plan)) + '</p>' +
                 (plan.By ? '<p class="sciMuted">Asked by ' + esc(plan.By) + '.' + (missed ? '' : ' The server keeps it; this page can close.') + '</p>' : '') + '</div>' +
                 '<div class="sciActions"><button type="button" class="sciButton" data-sci="cancelPlan">' + (missed ? 'Dismiss' : 'Cancel restart') + '</button>' +
                 '<button type="button" class="sciButton" data-sci="planNow">' + (missed ? 'Restart…' : 'Restart now…') + '</button></div>';
@@ -2471,10 +2474,12 @@
     }
     window.addEventListener('hashchange', moved);
     window.addEventListener('popstate', moved);
-    // A scheduled restart and maintenance mode change soon; the health alerts are checked every few minutes.
+    // A scheduled restart and maintenance mode change soon; the health alerts are checked every few minutes, and a missed
+    // restart only waits for someone to dismiss it.
     setInterval(function () {
+        var plan = status && status.Plan;
         if (!document.hidden && admin === true && onAdminPage() && !mon
-            && ((status && (status.Plan || maintenanceOn())) || (OPT.alerts && Date.now() - statusAt >= T.alertsEvery))) {
+            && (maintenanceOn() || (plan && !plan.Missed) || ((plan || OPT.alerts) && Date.now() - statusAt >= T.alertsEvery))) {
             loadStatus().catch(function () { /* next time */ });
         }
     }, T.statusEvery);

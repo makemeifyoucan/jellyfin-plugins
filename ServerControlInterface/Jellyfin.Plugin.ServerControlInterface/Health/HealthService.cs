@@ -374,8 +374,11 @@ public sealed class HealthService : IHostedService, IDisposable
             report.Unmeasured = folders.Where(f => f.Found && f.FreeBytes < 0).ToList();
         }
 
-        report.LogTimedOut = log is not null && !await EndsAsync(log, read).ConfigureAwait(false);
-        if (log is not null && !report.LogTimedOut)
+        if (log is not null && !await EndsAsync(log, read).ConfigureAwait(false))
+        {
+            report.LogTimedOut = true;
+        }
+        else if (log is not null)
         {
             var groups = await log.ConfigureAwait(false);
             report.LogErrors = groups.Take(50).ToList();
@@ -495,12 +498,11 @@ public sealed class HealthService : IHostedService, IDisposable
         var files = new List<LogFileLine>();
         try
         {
-            files = LogReader.Files(_paths.LogDirectoryPath, n =>
+            foreach (var file in LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server"))
             {
                 read.Answered();
-                return LogReader.KindOf(n) == "server";
-            }).ToList();
-            read.Answered(); // for the last file's size and time
+                files.Add(file);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -572,13 +574,6 @@ public sealed class HealthService : IHostedService, IDisposable
         StreamReader? reader = null;
         try
         {
-            var there = File.Exists(path);
-            read.Answered();
-            if (!there)
-            {
-                return null;
-            }
-
             stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
             read.Answered();
             var skip = Math.Max(0, stream.Length - most);
