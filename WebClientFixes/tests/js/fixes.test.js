@@ -10671,6 +10671,30 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: a third film picked while the server is asked for the second: it isn\'t lost', on.picks === off.picks && /film3/.test(on.picks), `${on.picks} | ${off.picks}`);
     });
     test('next-stop', async check => {
+        // A song picked as another one loads, whose late start has the queue at it; Previous, which has nowhere to go
+        // (Jellyfin does nothing), then Stop, while the server is asked for the song picked: it is still the one coming.
+        const t = await firstStop('f=next-stop', { slow: true });
+        await afterSong(t);
+        await t.pick(songItem('song1')); await t.fetched(); await until(() => t.loading().length > 0, 30000);
+        await t.pick(songItem('song2')); await followed();
+        const late = t.startedItems() === 'song0,song1';
+        t.pm.previousTrack(); await followed();
+        await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); if (t.pm.held('playbackInfo')) { await t.fetched(); }
+        check('next-stop: Previous with nothing before, then Stop, as a song picked over a loading one is fetched: not started, counted once', late && t.startedItems() === 'song0,song1' && !t.plays() && !t.pm.getCurrentPlayer() && appliedCount(t.w, 'next-stop') === 1, `late ${late} ${t.detail()}`);
+    });
+    test('next-stop', async check => {
+        // A remote's Stop taken for jellyfin-web's own as a film loads over a theme; another film picked, and the page left
+        // before Jellyfin stops the first one for it (its pre-play checks): nothing but the theme has started, so
+        // jellyfin-web still owes that stop, and it is not the user's.
+        const t = await firstStop('f=next-stop', { slow: true });
+        await filmOverTheme(t); await t.pm.stop();
+        t.pm.hold('precheck'); t.pm.play({ items: [filmItem('film2')] }).catch(() => {}); await until(() => t.pm.held('precheck') > 0, 30000);
+        await t.pm.stop(); await followed();
+        t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.fetched();
+        await until(() => t.loading().length > 0, 30000); const el = t.loading().pop(); if (el) { t.media.metadata(el, 180); await followed(); }
+        check('next-stop: a second film picked over a theme after a Stop was taken for the theme\'s, the page left before the first is stopped for it: it plays', /film2$/.test(t.startedItems()) && t.plays() && !appliedCount(t.w, 'next-stop'), t.detail());
+    });
+    test('next-stop', async check => {
         // A song picked twice over another, each held at the audio player's HEAD probe, then Stop; the probes answered last
         // first: the first pick's load, the last to answer, is torn down (the second's, begun since, was stopped too).
         const probes = [];

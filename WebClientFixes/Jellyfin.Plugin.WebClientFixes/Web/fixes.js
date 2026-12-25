@@ -6902,6 +6902,7 @@
     var themes = false; // whether jellyfin-web has played theme songs or videos on this page load
     var themeItems = {}; // by Id, the items of its theme plays
     var themeOwed = false; // jellyfin-web may owe its theme a stop: from a theme's play until something else starts, or that stop comes (themeStopAnswered)
+    var themeTaken = false; // a stop taken for that one as an item picked over the theme was coming
 
     // ------------------------------------------------------------------ next-stop: the gap, the move and the players
 
@@ -7061,7 +7062,8 @@
     // answered the same: the item picked plays. When jellyfin-web's comes doesn't tell them apart: at once for a page
     // with no item, after two requests for an item's page, even once something is picked there, and not at all for a
     // page with the same theme (themeMediaPlayer.js v12.4 lines 80-133). Any later stop, and any naming the player (the
-    // now-playing bar's), is held as the user's.
+    // now-playing bar's), is held as the user's, but for the first after another pick made while only the theme has
+    // started (themeTaken: the one taken may have been the user's).
     // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open (none
     // once a channel loads, or a film over a theme song: nextPlay).
     function themeStopAnswered(h, current) {
@@ -7539,7 +7541,8 @@
             wrapNextPlays(pm); // whether a move begins or not, for endedLoad
             themes = themes || theme; // before the move: a theme's own play is no first item to hold
             beginMove(pm, true);
-            themeOwed = themeOwed || theme;
+            // One taken may have been the user's, and jellyfin-web owes its own until something starts: again at each pick.
+            themeOwed = themeOwed || theme || themeTaken;
             if (move) {
                 move.notTheme = !theme; // what is coming isn't a theme's (themeStopAnswered)
             }
@@ -7589,6 +7592,7 @@
                 var current = (h || themeOwed) && currentPlayer(pm);
                 if (themeOwed && !player && (g ? themeItems[g.item] !== true : !h || h.notTheme === true)) {
                     themeOwed = false; // taken for jellyfin-web's own, of its theme: it makes one
+                    themeTaken = !!h;
                     return repairing('next-stop') && themeStopAnswered(h, current) ? Promise.resolve() : run();
                 }
                 if (!h || !usersStop(player, current, h)) {
@@ -7608,9 +7612,11 @@
         // gap that end opened: part of it. In a pick's (late: endedLoad) it is another press: a move of its own.
         ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
             beforeMethod(pm, name, function () {
-                if (!gap || gap.late) {
+                var late = gap && gap.late ? gap : null;
+                if (!gap || late) {
                     gap = null;
                     beginMove(pm);
+                    gap = move ? null : late; // no move (a player holding nothing): the item picked is still the one coming
                 }
             });
         });
@@ -7627,7 +7633,7 @@
                 gap = null;
             }
             if (!player || themeItems[streamItem(player.streamInfo)] !== true) {
-                themeOwed = false; // something that isn't a theme's has started (themeMediaPlayer.js v12.4 135-141)
+                themeOwed = themeTaken = false; // something that isn't a theme's has started, late or not (themeMediaPlayer.js v12.4 135-141)
             }
             if (move && !late) {
                 endMove(move);
