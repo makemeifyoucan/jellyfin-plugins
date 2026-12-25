@@ -292,10 +292,11 @@ public sealed partial class M4bCombiner
             var own = chapters.Where(c => c.FileIndex == i).ToList();
             var title = book.Files.Count == 1 ? null : own.Count == 1 ? own[0].Title : book.Files[i].Name ?? stem;
             var tags = Tags(book, format, title);
-            if (probes.Any(p => p.Codec == format.Codec) && book.Files[i].IndexNumber is { } track)
+            if (probes.Any(p => p.Codec == format.Codec))
             {
-                // Beside a file left as it is, its own numbers: the tags can be what orders the book (BookIndex.OrderFiles).
-                tags["track"] = track.ToString(CultureInfo.InvariantCulture);
+                // Beside a file left as it is, its own numbers, or none: the tags can be what orders the book, once every
+                // file has one (BookIndex.OrderFiles).
+                tags["track"] = book.Files[i].IndexNumber?.ToString(CultureInfo.InvariantCulture);
                 tags["disc"] = book.Files[i].ParentIndexNumber?.ToString(CultureInfo.InvariantCulture);
             }
             else if (book.Files.Count > 1)

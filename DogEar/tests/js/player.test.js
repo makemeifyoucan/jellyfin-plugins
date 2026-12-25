@@ -2053,6 +2053,13 @@ run(async () => {
         check('a place picked while paused: asked since then', el.paused === false && asked.length === 3 && asked[2] === picked && picked > asked[1], asked);
         t.pm.pause();
         await turns();
+        const paused = t.hub.leftAt();
+        t.clock(60000);
+        el.currentTime = 840; // the Plasma extension's slider moves the element alone
+        await turns();
+        check('... and one picked with KDE Plasma\'s slider', paused > 0 && t.hub.leftAt() === paused + 60000, { paused, now: t.hub.leftAt() });
+        t.pm.pause();
+        await turns();
         t.hub.playAsked = () => { throw new Error('playAsked broke'); };
         t.pm.unpause();
         await turns();

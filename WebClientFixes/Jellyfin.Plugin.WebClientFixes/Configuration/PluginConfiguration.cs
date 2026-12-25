@@ -51,6 +51,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the home screen's Continue Watching, Next Up and Recently Added rows are fetched fresh, which jellyfin-web 12.x keeps cached for a minute (and across reloads) after a watch-status change (jellyfin-web #8498, #8543).</summary>
     public bool FixHomeRows { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the song or episode picked in a list is the one that plays, when others in the list are gone from the server or the list has more than 300 (jellyfin-web #8419, #5374).</summary>
+    public bool FixListPick { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
     public bool FixShuffleOrder { get; set; } = true;
 
@@ -83,6 +86,9 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets a value indicating whether a Next pressed while a pressed Next's song still loads is kept back and carried out once that song has started, instead of loading the same song a second time and moving on by one song only (not reported).</summary>
     public bool FixNextTwice { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a song or video that something else was picked over while it still loaded is kept from playing once it arrives, instead of replacing the later pick or playing along with it (not reported).</summary>
+    public bool FixSkippedLoad { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether Stop pressed while jellyfin-web moves on to the next item in the queue (a song, chapter or episode ending with another after it, Next, or another item picked) stops playback, instead of being lost while the next item plays (not reported).</summary>
     public bool FixNextStop { get; set; } = true;
