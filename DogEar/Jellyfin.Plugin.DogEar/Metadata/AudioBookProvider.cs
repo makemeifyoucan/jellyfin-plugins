@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Combine;
 using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Providers;
@@ -28,14 +29,16 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     private readonly BookIndex _index;
     private readonly CoverDownloader _covers;
     private readonly ScanState _state;
+    private readonly M4bCombiner _combiner;
     private readonly ILogger<AudioBookProvider> _logger;
 
-    public AudioBookProvider(BookMetadataService metadata, BookIndex index, CoverDownloader covers, ScanState state, ILogger<AudioBookProvider> logger)
+    public AudioBookProvider(BookMetadataService metadata, BookIndex index, CoverDownloader covers, ScanState state, M4bCombiner combiner, ILogger<AudioBookProvider> logger)
     {
         _metadata = metadata;
         _index = index;
         _covers = covers;
         _state = state;
+        _combiner = combiner;
         _logger = logger;
     }
 
@@ -95,7 +98,32 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         // 188-191 and 902-906). So would a thinner one, such as the search's own copy of the match, erase what it lacks.
         // Limit: a match just picked in Jellyfin's Identify, whose ids are saved before this refresh, keeps the old match's
         // details until the next "replace all metadata" (dogear-limit-identify-outage-old-details).
-        var (c, answered) = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
+        var kept = info.ProviderIds?.ContainsKey(ProviderKeys.Match) == true ? null : _combiner.MatchFor(info.Path);
+        BookCandidate? c;
+        bool answered;
+        try
+        {
+            (c, answered) = await _metadata.FindBestAsync(title, author, kept ?? info.ProviderIds, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SourceUnavailableException ex) when (kept is not null)
+        {
+            // A combined or converted book's new file, which has nothing to erase: it gets the match's ids now, and
+            // BookProcessor its details, once the source answers.
+            _logger.LogDebug(ex, "The match '{Title}' had before its files were changed couldn't be asked", title);
+            result.Item = new AudioBook();
+            foreach (var (name, id) in kept)
+            {
+                result.Item.SetProviderId(name, id);
+            }
+
+            result.HasMetadata = true;
+            if (key is not null)
+            {
+                _state.MarkSearchFailed(key);
+            }
+
+            return result;
+        }
 
         // Nothing found, or a match whose own record couldn't be asked, with a source that didn't answer: Jellyfin takes the
         // book as looked up all the same, so BookProcessor asks again (for a match, its record: no better match is looked

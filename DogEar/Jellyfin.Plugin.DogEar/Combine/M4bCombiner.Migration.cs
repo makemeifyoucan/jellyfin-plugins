@@ -7,7 +7,9 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
+using Jellyfin.Plugin.DogEar.Metadata;
 using Jellyfin.Plugin.DogEar.Playback;
+using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.DogEar.Combine;
@@ -44,7 +46,8 @@ public sealed partial class M4bCombiner
             OldBookId = book.Id,
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
             OldKeys = book.FileKeys(),
-            OldStarts = Enumerable.Range(0, book.Files.Count).Select(startOf).ToList()
+            OldStarts = Enumerable.Range(0, book.Files.Count).Select(startOf).ToList(),
+            Match = MatchOf(_books.LiveItem(book.Representative)) // as it is now: the job can have taken hours
         };
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
@@ -98,6 +101,29 @@ public sealed partial class M4bCombiner
                 _pending.AddRange(replaced);
                 throw new InvalidOperationException("DogEar couldn't save everyone's places for the new files (see the server log), so nothing was changed.");
             }
+        }
+    }
+
+    // The ids DogEar finds the book's online details by, when it has any.
+    private static Dictionary<string, string> MatchOf(IHasProviderIds item) =>
+        (item.ProviderIds ?? new()).Where(p => p.Key is (ProviderKeys.Match or ProviderKeys.Audible or ProviderKeys.Isbn) && !string.IsNullOrWhiteSpace(p.Value))
+            .ToDictionary(p => p.Key, p => p.Value);
+
+    /// <summary>
+    /// The ids of the match a new file's book had before a job changed its files, or null. A new file is a new item to
+    /// Jellyfin, without them: looked up by its title, it could get the edition an admin replaced in Identify, or none
+    /// (dogear-bug-match-forgotten-by-convert).
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? MatchFor(string? path)
+    {
+        if (_pending.Count == 0 || string.IsNullOrEmpty(path))
+        {
+            return null;
+        }
+
+        lock (_pendingLock)
+        {
+            return _pending.FindLast(m => m.Match.Count > 0 && m.Paths.Contains(path))?.Match;
         }
     }
 
@@ -667,6 +693,9 @@ public sealed partial class M4bCombiner
 
         /// <summary>Gets or sets the users who had the book as a favourite (empty in entries written before they were kept).</summary>
         public HashSet<Guid> Favorites { get; set; } = new();
+
+        /// <summary>Gets or sets the ids of the book's match online (empty when it had none, and in entries written before they were kept).</summary>
+        public Dictionary<string, string> Match { get; set; } = new();
     }
 
     public sealed class PendingPosition

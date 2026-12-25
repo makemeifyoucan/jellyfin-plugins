@@ -4110,6 +4110,16 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (
         Check($"new files Jellyfin doesn't list at once ({how}): the places move after its scan, and the book plays again",
             waitMoved == 1 && Place(waitNow) == "file 2 at 20.0" && svc.BuildPlan(waitNow, user, null, null, false).Error is null, $"{waitMoved} {Place(waitNow)}");
     }
+
+    // The match picked in Identify goes on the new file, a new item to Jellyfin, as it is looked up
+    // (dogear-bug-match-forgotten-by-convert): one of another title here, which no search by the folder's name finds.
+    var matchBook = await ListedBook("Listed Match", (".mp3", mp3Tone), (".mp3", mp3Tone));
+    listRows.WithId(matchBook.Id)!.ProviderIds = new() { [ProviderKeys.Match] = "OpenLibrary:OL42W", ["Imdb"] = "tt1" };
+    IReadOnlyDictionary<string, string>? matchKept = null;
+    var matchFile = Path.Combine(matchBook.FolderPath!, "Listed Match.m4b"); // ! : a book with a folder of its own
+    var (matchStatus, _) = await Change(matchBook, true, () => matchKept = lister.MatchFor(matchFile));
+    Check("a book's match is kept for its new files until they are listed",
+        matchStatus.State == "done" && matchKept is { Count: 1 } && matchKept[ProviderKeys.Match] == "OpenLibrary:OL42W" && lister.MatchFor(matchFile) is null, $"{matchStatus.State} {matchKept?.Count}");
     await lister.StopAsync(default);
 }
 
@@ -6668,13 +6678,13 @@ Check("a stored match that can't be asked: the book keeps it, not the best of a 
     againFolder.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL42W" && againFolder.Overview == "Identified by hand.", $"{againFolder.GetProviderId(ProviderKeys.Match)} {againFolder.Overview}");
 // The same for a one-file book, through Jellyfin's refresh: the provider throws, as Jellyfin then keeps what the book
 // has, where an empty answer to "replace all metadata" erases it (MetadataService.cs v12.4 lines 902-906).
-var lookupProvider = new AudioBookProvider(lookupMeta, index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
+var lookupProvider = new AudioBookProvider(lookupMeta, index, covers, scanState, combiner, NullLogger<AudioBookProvider>.Instance);
 async Task<string> Asked<T>(Func<Task<T>> ask, Func<T, string> say)
 {
     try { return say(await ask()); } catch (Exception ex) { return "threw " + ex.GetType().Name; }
 }
 AudioBookProvider ProviderWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null) =>
-    new(MetaWith(openLibrary, audible), index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
+    new(MetaWith(openLibrary, audible), index, covers, scanState, combiner, NullLogger<AudioBookProvider>.Instance);
 // The covers the provider offers the book, by address.
 Task<string> CoversOffered(Dictionary<string, string> ids, System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null)
 {
@@ -6689,6 +6699,28 @@ var lookupAnswer = await Asked(() => lookupProvider.GetMetadata(lookupInfo, defa
 var lookupImages = await CoversOffered(lookupIds, lookupHttp);
 Check("a stored match that can't be asked: Jellyfin's refresh is told so, and offered no other edition's fields or cover",
     lookupAnswer.StartsWith("threw", StringComparison.Ordinal) && lookupImages.Length == 0, $"{lookupAnswer} | {lookupImages}");
+// The new file of a combined or converted book, a new item without the match its book had: looked up by that match, and
+// given its ids when it can't be asked, for BookProcessor to ask again (dogear-bug-match-forgotten-by-convert).
+var keptFile = againFolder.Path + "/Ancillary Justice.m4b";
+using (var keptCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { NewPath = keptFile, Match = { [ProviderKeys.Match] = "OpenLibrary:OL42W", [ProviderKeys.Audible] = "B0KEPT0001" } } })))))
+{
+    using var keptState = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance);
+    var keptProvider = new AudioBookProvider(lookupMeta, index, covers, keptState, keptCombiner, NullLogger<AudioBookProvider>.Instance);
+    Task<string> KeptLookup(string path, Dictionary<string, string> ids) => Asked(() => { ResponseCache.Clear(); return keptProvider.GetMetadata(new SongInfo { Path = path, Name = "Ancillary Justice", ProviderIds = ids }, default); },
+        r => $"{r.HasMetadata} {r.Item?.GetProviderId(ProviderKeys.Match)} {r.Item?.GetProviderId(ProviderKeys.Audible)} {r.Item?.Overview}");
+    recordDown = true;
+    var keptDown = await KeptLookup(keptFile, new());
+    var keptMarked = keptState.SearchFailed(againFolder.Path);
+    recordDown = false;
+    var keptUp = await KeptLookup(keptFile, new());
+    var keptOther = await KeptLookup(againFolder.Path + "/01 Part 1.mp3", new());
+    var keptOwn = await KeptLookup(keptFile, new() { [ProviderKeys.Match] = "OpenLibrary:OL7W" });
+    recordDown = true;
+    Check("a combined or converted book's new file is looked up by the match its book had",
+        keptUp == "True OpenLibrary:OL42W  The right edition." && keptOther == "True OpenLibrary:OL7W  Another edition." && keptOwn == keptOther, $"{keptUp} | {keptOther} | {keptOwn}");
+    Check("a combined or converted book's new file, the match it had not to be asked now: it has the match's ids, and is asked for again",
+        keptDown == "True OpenLibrary:OL42W B0KEPT0001 " && keptMarked, $"{keptDown} {keptMarked}");
+}
 
 // The search found the match itself: its cover is the book's own, and is offered (alone).
 var ownHttp = new AnswerHandler(u => u.AbsolutePath == "/search.json"
@@ -6812,7 +6844,7 @@ async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked =
     peopleOf[newOne.Id] = new List<PersonInfo> { new() { Name = "Leckie, Ann", Type = Jellyfin.Data.Enums.PersonKind.Author } };
     keepPeople.Add(newOne.Id);
     ResponseCache.Clear();
-    Task<MetadataResult<AudioBook>> Refresh() => new AudioBookProvider(service, index, covers, state, NullLogger<AudioBookProvider>.Instance)
+    Task<MetadataResult<AudioBook>> Refresh() => new AudioBookProvider(service, index, covers, state, combiner, NullLogger<AudioBookProvider>.Instance)
         .GetMetadata(new SongInfo { Path = newOne.Path, Name = newOne.Name, ProviderIds = new() }, default);
     var refreshed = await Refresh();
     if (duringRefresh != System.Net.HttpStatusCode.NotFound)
@@ -8515,7 +8547,7 @@ Check("Identify and a rename with a cover host that doesn't answer: given up at 
     identifyWaits.Count == 1 && renameWaits.Count == 1 && identifyWaits.Concat(renameWaits).All(s => s == pluginTimeout.TotalSeconds), $"{string.Join(",", identifyWaits)} | {string.Join(",", renameWaits)}");
 // Jellyfin's own image refresh of a single-file book downloads the covers the provider offers through it: made as
 // Jellyfin makes providers, from its services (ActivatorUtilities)
-var refreshServices = new ServiceCollection().AddSingleton(imageHttp).AddSingleton(covers).AddSingleton(scanState).AddSingleton(MetaWith(coverHttp)).AddSingleton(index).BuildServiceProvider();
+var refreshServices = new ServiceCollection().AddSingleton(imageHttp).AddSingleton(covers).AddSingleton(scanState).AddSingleton(MetaWith(coverHttp)).AddSingleton(index).AddSingleton(combiner).BuildServiceProvider();
 var refresh = (IRemoteImageProvider)ActivatorUtilities.CreateInstance(refreshServices, typeof(AudioBookProvider), NullLogger<AudioBookProvider>.Instance);
 using (var refreshAnswer = await refresh.GetImageResponse("https://example.org/refresh.jpg", default))
 {
@@ -9335,7 +9367,7 @@ allItems.Add(heldNewItem);
 index.Invalidate();
 Raise("ItemAdded", new ItemChangeEventArgs { Item = heldNewItem });
 var flushedWhileUnread = await holdWatcher.FlushAsync();
-var provider = new AudioBookProvider(holdMeta, index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
+var provider = new AudioBookProvider(holdMeta, index, covers, scanState, combiner, NullLogger<AudioBookProvider>.Instance);
 var providerMeta = await provider.GetMetadata(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
 var providerFound = await provider.GetSearchResults(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
 var providerImages = await provider.GetImages(phm, default);
@@ -10439,7 +10471,7 @@ var neverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 var neverIntegration = new LibraryIntegration(neverUsers, neverIndex, NullLogger<LibraryIntegration>.Instance);
 failVirtualFolders = true;
 var neverLookups = holdCounter.Count;
-var neverProvider = new AudioBookProvider(holdMeta, neverIndex, covers, scanState, NullLogger<AudioBookProvider>.Instance);
+var neverProvider = new AudioBookProvider(holdMeta, neverIndex, covers, scanState, combiner, NullLogger<AudioBookProvider>.Instance);
 var neverMeta = await neverProvider.GetMetadata(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
 var neverManaged = neverIndex.IsManagedPath($"{Root}/Someone/New Book/new.m4b");
 var neverBook = neverBooks.GetBook(phm.Id);
