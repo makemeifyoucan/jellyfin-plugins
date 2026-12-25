@@ -4008,7 +4008,7 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (
 // heard between the change and Jellyfin's scan a minute later was undone (dogear-bug-listening-before-rescan-undone)
 {
     var listRoot = Path.Combine(cvWork, "listed");
-    var listRows = new ListedRows();
+    var listRows = new ListedRows { Kept = otherRows.Add };
     var listLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch
     {
         "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Listed", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { listRoot } } },
@@ -4073,7 +4073,11 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (
     var oneBook = await ListedBook("Listed One", (".mp3", mp3Tone), (".mp3", mp3Tone));
     string? asked = null;
     var (oneStatus, oneNow) = await Change(oneBook, true,
-        () => asked = listIndex.FindListed(oneBook.Id) is { } found ? $"{found.Files.Count} files, {lister.Status(found).Message}" : "no book");
+        () =>
+        {
+            listIndex.Invalidate(); // an edit of another book, say
+            asked = listIndex.FindListed(oneBook.Id) is { } found ? $"{found.Files.Count} files, {lister.Status(found).Message}, current {listIndex.IsCurrent}" : "no book";
+        });
     var oneId = oneNow?.Id;
     listRows.Look(listRoot, recursive: true);
     listIndex.Invalidate();
@@ -4081,40 +4085,61 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (
         oneStatus.State == "done" && oneNow is { Files.Count: 1 } && Place(oneNow) == "file 1 at 140.0" && reported.Count == 0 && listIndex.GetBooks().Single(b => b.Title == "Listed One").Id == oneId,
         $"{oneStatus.State} {oneStatus.Message} {oneNow?.Files.Count} {Place(oneNow)} {reported.Count} {oneId}");
     Check("the book's page, asking while Jellyfin has the old files out and the new one not in yet, gets the book as it was, and its job",
-        asked == "2 files, Adding the new file to the library", asked);
+        asked == "2 files, Adding the new file to the library, current False" && listIndex.IsCurrent, asked);
     Check("a page open on the book's old id finds the combined book and its job",
-        oneNow is not null && oneNow.Id != oneBook.Id && listIndex.FindListed(oneBook.Id)?.Id == oneNow.Id && lister.Status(oneNow) is { State: "done" } && listIndex.FindByAnyId(oneBook.Id) is null, $"{listIndex.FindListed(oneBook.Id)?.Title}");
+        oneNow is not null && oneNow.Id != oneBook.Id && listIndex.FindListed(oneBook.Id, changed: true)?.Id == oneNow.Id && lister.Status(oneNow) is { State: "done" }, $"{listIndex.FindListed(oneBook.Id, changed: true)?.Title}");
+    Check("... which a request naming one of its old files by number doesn't", listIndex.FindListed(oneBook.Id) is null);
 
-    // Jellyfin can't list them at once (an error; the time it has is up): done all the same, moved once it has.
-    foreach (var how in new[] { "an error", "too slow" })
+    // Jellyfin can't list them at once: done all the same, moved once it has. An error; the time it has is up, Jellyfin not
+    // even seeing that it is (the look waits behind a library scan); up too, with the files listed but not measured.
+    foreach (var how in new[] { "an error", "too slow", "not measured" })
     {
         var waitBook = await ListedBook("Listed Late " + how, (".mp3", mp3Tone), (".m4a", aac));
         var limitBefore = FolderListing.Limit;
-        FolderListing.Limit = how == "too slow" ? TimeSpan.FromMilliseconds(300) : limitBefore;
-        listRows.Fails = how == "too slow" ? token => token.WaitHandle.WaitOne(20_000) : _ => throw new InvalidOperationException("database is locked");
+        FolderListing.Limit = how == "an error" ? limitBefore : TimeSpan.FromSeconds(-3); // and 2 s for each of its two files
+        listRows.Fails = how == "an error" ? () => throw new InvalidOperationException("database is locked") : () => Task.Delay(20_000);
+        listRows.Unmeasured = how == "not measured";
         var waitFor = System.Diagnostics.Stopwatch.StartNew();
-        var (waitStatus, _) = await Change(waitBook, false);
+        var (waitStatus, waitNow) = await Change(waitBook, false);
+        waitFor.Stop();
         (FolderListing.Limit, listRows.Fails) = (limitBefore, null);
-        var waitHeld = svc.BuildPlan(waitBook, user, null, null, false).Error;
-        Check($"new files Jellyfin doesn't list at once ({how}): the job is done, says so, tells Jellyfin of the folder, and DogEar doesn't play the old files",
-            waitStatus.State == "done" && waitStatus.Message!.Contains("hasn't listed", StringComparison.Ordinal) && reported.SequenceEqual(new[] { waitBook.FolderPath }) && waitHeld is not null,
-            $"{waitStatus.State} {waitStatus.Message} {reported.Count} {waitHeld} {waitFor.Elapsed.TotalSeconds:0.0} s");
+        var waitFiles = string.Join(",", waitNow!.Files.Select(f => Path.GetExtension(f.Path))); // ! : a book in the list, whichever its files
+        Check($"new files Jellyfin doesn't list at once ({how}): the job is done, says so, tells Jellyfin of the folder, and DogEar doesn't play the book",
+            waitStatus.State == "done" && waitStatus.Message!.Contains("hasn't listed", StringComparison.Ordinal) && reported.SequenceEqual(new[] { waitBook.FolderPath }) && waitFor.Elapsed.TotalSeconds < 15
+            && waitFiles == (how == "not measured" ? ".m4b,.m4a" : ".mp3,.m4a") && svc.FilesChanging(waitNow) && svc.BuildPlan(waitNow, user, null, null, false).Error is not null,
+            $"{waitStatus.State} {waitStatus.Message} {reported.Count} {waitFiles} {svc.FilesChanging(waitNow)} {waitFor.Elapsed.TotalSeconds:0.0} s");
+        listRows.Measure();
         listRows.Look(listRoot, recursive: true);
         listIndex.Invalidate();
         var waitMoved = await lister.ApplyPendingAsync(listIndex.GetBooks());
-        var waitNow = listIndex.GetBooks().Single(b => b.Title == waitBook.Title);
+        waitNow = listIndex.GetBooks().Single(b => b.Title == waitBook.Title);
         Check($"new files Jellyfin doesn't list at once ({how}): the places move after its scan, and the book plays again",
             waitMoved == 1 && Place(waitNow) == "file 2 at 20.0" && svc.BuildPlan(waitNow, user, null, null, false).Error is null, $"{waitMoved} {Place(waitNow)}");
     }
 
-    // The match picked in Identify goes on the new file, a new item to Jellyfin, before Jellyfin first looks it up
-    // (dogear-bug-match-forgotten-by-convert).
+    // The server restarted before Jellyfin had listed them: what it was told of the folder is lost, so it is told again.
+    var restartDir = Path.Combine(listRoot, "Author", "Listed Each");
+    var restartData = DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(restartDir, "01 New.m4b"), Path.Combine(restartDir, "02 New.m4b") }, OldBookId = Guid.NewGuid() } })));
+    reported.Clear();
+    using (var restarted = LateCombiner(restartData, of: listIndex))
+    {
+        await restarted.StartAsync(default);
+        Check("the server started again before Jellyfin listed a book's new files: Jellyfin is told of the folder", reported.SequenceEqual(new[] { restartDir }), string.Join(",", reported));
+        await restarted.StopAsync(default);
+    }
+
+    // The match picked in Identify goes on the new files, new items to Jellyfin, before Jellyfin first looks them up
+    // (dogear-bug-match-forgotten-by-convert). It is saved, as Jellyfin reads an item in a disc folder again before that. The
+    // book's item can't be read as its match is noted: the index's copy has it.
     var unmatched = await ListedBook("Listed Match", (".mp3", mp3Tone), (".mp3", mp3Tone));
     listRows.WithId(unmatched.Id)!.ProviderIds = new() { [ProviderKeys.Match] = "OpenLibrary:OL42W", ["Imdb"] = "tt1" };
     listIndex.Invalidate();
-    var (matchStatus, matchNow) = await Change(listIndex.GetBooks().Single(b => b.Id == unmatched.Id), true);
-    Check("a combined book's new file has the match its book had, and no other id",
-        matchStatus.State == "done" && matchNow?.Files is [{ ProviderIds: { Count: 1 } matchKept }] && matchKept[ProviderKeys.Match] == "OpenLibrary:OL42W", $"{matchStatus.State} {matchNow?.Files.Count} {matchNow?.Representative.ProviderIds?.Count}");
+    failRead = unmatched.Id;
+    var (matchStatus, matchNow) = await Change(listIndex.GetBooks().Single(b => b.Id == unmatched.Id), false);
+    failRead = null;
+    Check("a converted book's new files have the match their book had, and no other id",
+        matchStatus.State == "done" && matchNow is { Files.Count: 2 } && matchNow.Files.All(f => f.ProviderIds is { Count: 1 } ids && ids[ProviderKeys.Match] == "OpenLibrary:OL42W"),
+        $"{matchStatus.State} {matchStatus.Message} {string.Join(",", matchNow?.Files.Select(f => f.ProviderIds?.Count) ?? [])}");
     await lister.StopAsync(default);
 }
 
@@ -8006,6 +8031,11 @@ allItems.Remove(clearFile);
 index.Invalidate();
 
 var edits = new EditController(svc, users, meta) { ControllerContext = controller.ControllerContext };
+Func<Book, bool> changing = _ => true;
+svc.FilesHeld += changing;
+var matchHeld = await edits.ApplyMetadataAsync(index.GetBooks()[0].Id, new MatchRequest { Source = "openlibrary", Id = "OL1W" }, default);
+svc.FilesHeld -= changing;
+Check("Identify while the book's files are being changed: refused, as the new files get the match the book had", matchHeld is Microsoft.AspNetCore.Mvc.ObjectResult { StatusCode: 503 }, matchHeld.ToString());
 Check("chapter editor: the endpoint refuses a bad list", edits.SaveChapters(edBook.Id, new ChaptersEditRequest()) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult);
 Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or \"chapter\", and a bedtime past 23",
     controller.SaveSettings(edBook.Id, new BookSettingsRequest { SleepTimer = "soon" }) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult
@@ -10924,7 +10954,9 @@ public sealed class ListedRows
     private EventHandler<ItemChangeEventArgs>? _added, _removed;
 
     public Action? Between { get; set; } // runs once what is gone is out, and what is new not in yet
-    public Action<CancellationToken>? Fails { get; set; } // runs in the place of a look DogEar asks for
+    public Func<Task>? Fails { get; set; } // runs in the place of a look DogEar asks for (after it, with Unmeasured)
+    public bool Unmeasured { get; set; } // new files are listed without their length
+    public Action<BaseItem>? Kept { get; init; } // told of each new row, whose saves then reach it
 
     public List<BaseItem> Of(bool folders) => _rows.Values.Where(r => r is Folder == folders).Select(Stored.Read).ToList();
     public BaseItem? At(string path) => _rows.TryGetValue(path, out var row) ? Stored.Read(row) : null;
@@ -10970,7 +11002,7 @@ public sealed class ListedRows
             List(file, () => new AudioBook
             {
                 Id = Guid.NewGuid(), Path = file, Name = Path.GetFileNameWithoutExtension(file), IsInMixedFolder = mixed, Size = new FileInfo(file).Length,
-                RunTimeTicks = TimeSpan.FromSeconds(FfTools.ProbeAsync("ffprobe", file, default).GetAwaiter().GetResult()!.DurationSeconds).Ticks // ! : the test made it
+                RunTimeTicks = Unmeasured ? null : LengthOf(file)
             });
         }
 
@@ -10979,6 +11011,15 @@ public sealed class ListedRows
             if (recursive) { Look(sub, true); } else { List(sub, () => new LookedAt(this) { Id = Guid.NewGuid(), Path = sub, Name = Path.GetFileName(sub) }); }
         }
     }
+
+    public void Measure()
+    {
+        Unmeasured = false;
+        foreach (var file in _rows.Values.Where(r => r is AudioBook { RunTimeTicks: null })) { file.RunTimeTicks = LengthOf(file.Path); }
+    }
+
+    private static long LengthOf(string file) =>
+        TimeSpan.FromSeconds(FfTools.ProbeAsync("ffprobe", file, default).GetAwaiter().GetResult()!.DurationSeconds).Ticks; // ! : the test made it
 
     private static string? ParentOf(BaseItem row) => Path.GetDirectoryName(row is AudioBook { IsInMixedFolder: false } ? Path.GetDirectoryName(row.Path) : row.Path);
 
@@ -10989,17 +11030,17 @@ public sealed class ListedRows
         if (!_rows.ContainsKey(path))
         {
             var row = _rows[path] = make();
-            _added?.Invoke(this, new ItemChangeEventArgs { Item = row });
+            Kept?.Invoke(row);
+            _added?.Invoke(this, new ItemChangeEventArgs { Item = Stored.Read(row) });
         }
     }
 
     private sealed class LookedAt(ListedRows rows) : Folder
     {
-        protected override Task ValidateChildrenInternal(IProgress<double> progress, bool recursive, bool refreshChildMetadata, bool allowRemoveRoot, MetadataRefreshOptions refreshOptions, IDirectoryService directoryService, CancellationToken cancellationToken)
+        protected override async Task ValidateChildrenInternal(IProgress<double> progress, bool recursive, bool refreshChildMetadata, bool allowRemoveRoot, MetadataRefreshOptions refreshOptions, IDirectoryService directoryService, CancellationToken cancellationToken)
         {
-            if (rows.Fails is { } fails) { fails(cancellationToken); cancellationToken.ThrowIfCancellationRequested(); }
-            rows.Look(Path, recursive);
-            return Task.CompletedTask;
+            if (rows.Fails is null || rows.Unmeasured) { rows.Look(Path, recursive); }
+            if (rows.Fails is { } fails) { await fails(); }
         }
     }
 }

@@ -149,6 +149,11 @@ public sealed class EditController : DogEarControllerBase
             return error;
         }
 
+        if (Books.FilesChanging(book)) // the new files get the match the book had as they were changed
+        {
+            return Unavailable("The book's files are being changed. Try again in a moment.");
+        }
+
         DownHosts.AskAgain();
         var c = await _metadata.GetByMatchIdAsync(request.Source + ":" + request.Id, ct).ConfigureAwait(false);
         if (c is null)

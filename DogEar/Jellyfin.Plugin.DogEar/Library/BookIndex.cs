@@ -47,7 +47,7 @@ public sealed partial class BookIndex : IDisposable
     private long _invalidations; // counts Invalidate (under _listLock)
     // The ids books had before a job changed their files, with each book's folder (Follow). In memory: for pages open meanwhile.
     private readonly ConcurrentDictionary<Guid, string> _changedIds = new();
-    private int _holds; // HoldRebuildsAsync under way
+    private volatile Book? _kept; // KeepWhileAsync under way: this book stays in the index as it is
 
     /// <summary>
     /// Raised (on a worker thread) after the index has been rebuilt from the library.
@@ -136,8 +136,8 @@ public sealed partial class BookIndex : IDisposable
     /// </summary>
     public IReadOnlyList<Book> GetBooks(Guid? libraryId = null) => BooksIn(GetSnapshot(), libraryId);
 
-    /// <summary>Gets a value indicating whether the index holds every library change counted (its last build worked).</summary>
-    public bool IsCurrent => Interlocked.Read(ref _changes) == Interlocked.Read(ref _builtFrom);
+    /// <summary>Gets a value indicating whether the index holds every library change counted (its last build worked, and no book is kept as it was: <see cref="KeepWhileAsync"/>).</summary>
+    public bool IsCurrent => _kept is null && Interlocked.Read(ref _changes) == Interlocked.Read(ref _builtFrom);
 
     /// <summary>
     /// <see cref="GetBooks"/> for an answer that says which books there are: throws <see cref="LibrariesUnreadableException"/>
@@ -166,10 +166,13 @@ public sealed partial class BookIndex : IDisposable
     /// <see cref="FindByAnyId"/> for an answer that says whether an id is a book: on a miss, throws
     /// <see cref="LibrariesUnreadableException"/> while no index build has worked yet.
     /// </summary>
-    public Book? FindListed(Guid id)
+    /// <param name="id">The id.</param>
+    /// <param name="changed">Whether an id the book had before a job changed its files finds it too (<see cref="Follow"/>).
+    /// Not for a request that names a file by its number, or a place in one: the book has other files now.</param>
+    public Book? FindListed(Guid id, bool changed = false)
     {
         var snap = GetSnapshot();
-        var book = _changedIds.TryGetValue(id, out var folder) && snap.ByFolder.TryGetValue(folder, out var changed) ? changed : FindIn(snap, id);
+        var book = changed && _changedIds.TryGetValue(id, out var folder) && snap.ByFolder.TryGetValue(folder, out var now) ? now : FindIn(snap, id);
         if (book is null)
         {
             _ = Listed(snap); // a miss in an index never built says nothing
@@ -185,20 +188,24 @@ public sealed partial class BookIndex : IDisposable
     public void Follow(Guid id, string folder) => _changedIds[id] = folder;
 
     /// <summary>
-    /// Runs work that has Jellyfin list a book's new files. Until it ends, library changes don't rebuild the index, so the
-    /// book stays in it as it was: Jellyfin takes the old files out before it puts the new ones in, and a build in between
-    /// has no such book. The next read then rebuilds.
+    /// Runs work that has Jellyfin list a book's new files, the book staying in the index as it was until it ends. Jellyfin
+    /// takes the old files out before it puts the new ones in, and reads those one by one: a build in between would have no
+    /// such book, or one whose files have no length yet.
     /// </summary>
-    public async Task HoldRebuildsAsync(Func<Task> work)
+    public async Task KeepWhileAsync(Book book, Func<Task> work)
     {
-        Interlocked.Increment(ref _holds);
+        lock (_lock) // no build under way, which would not have it
+        {
+            _kept = book;
+        }
+
         try
         {
             await work().ConfigureAwait(false);
         }
         finally
         {
-            Interlocked.Decrement(ref _holds);
+            _kept = null;
             Invalidate();
         }
     }
@@ -412,7 +419,7 @@ public sealed partial class BookIndex : IDisposable
         {
             Monitor.Enter(_lock);
         }
-        else if (Volatile.Read(ref _holds) > 0 || !Monitor.TryEnter(_lock))
+        else if (!Monitor.TryEnter(_lock))
         {
             return _snapshot;
         }

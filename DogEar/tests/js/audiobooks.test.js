@@ -4546,10 +4546,13 @@ run(async () => {
         setHidden(doc, true);
         await wait(3000);
         routes['Audiobooks/Books/book2/Combine'] = Object.assign({}, running, { State: 'done', Message: 'Done', Percent: 100 });
+        const booksAsked = () => calls.filter(c => c.path === 'Audiobooks/Books/book2' && c.type !== 'POST').length;
+        const askedBefore = booksAsked();
         setHidden(doc, false);
         await wait(50);
         const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
         check('... and a job that ended meanwhile is told as the page shows', /Combined/.test(toasts) && /Done/.test(box.textContent), toasts);
+        check('... and the book\'s page under it asks for the book again, whose files are new', booksAsked() > askedBefore, `${askedBefore} ${booksAsked()}`);
         const ended = asks();
         setHidden(doc, true);
         setHidden(doc, false);

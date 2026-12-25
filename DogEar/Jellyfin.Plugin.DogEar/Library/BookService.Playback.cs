@@ -34,9 +34,9 @@ public sealed partial class BookService
     public PlayPlanDto BuildPlan(Book book, User user, int? chapterIndex, long? bookPositionTicks, bool fromStart)
     {
         var plan = NewPlan(book);
-        if (PlayHeld?.Invoke(book) is { } held)
+        if (FilesChanging(book)) // what is heard now would be undone as everyone's places move to the new files
         {
-            plan.Error = held;
+            plan.Error = "the book's files are being changed. Try again in a moment."; // after "Could not start playback: "
             return plan;
         }
 

@@ -42,8 +42,8 @@ public sealed class FolderListing
 
     /// <summary>
     /// Raised as Jellyfin lists a new item, before it first reads the item (LibraryManager.CreateItems, `LibraryManager.cs`
-    /// v12.4 lines 2504-2520; Folder.ValidateChildren refreshes the same object after that): ids put on it here are looked
-    /// up, and saved with it.
+    /// v12.4 lines 2504-2520). Ids put on it are looked up once they are saved: in a folder inside the book's, Jellyfin
+    /// reads the item from its database again before that (Folder.RefreshChildMetadata, `Folder.cs` v12.4 lines 865-868).
     /// </summary>
     public event EventHandler<ItemChangeEventArgs> Added
     {
@@ -65,8 +65,10 @@ public sealed class FolderListing
             // Only the book's own files are read again, not what else is beside them.
             var options = new MetadataRefreshOptions(new DirectoryService(_fileSystem)) { RefreshPaths = files.ToArray() };
 
+            // WaitAsync: while a library scan runs, the look waits its turn in one queue with it, and there Jellyfin sees that
+            // it was given up only as its turn comes (`LimitedConcurrencyLibraryScheduler.cs` v12.4, ProcessItem).
             Task LookAt(Folder at, bool recursive) =>
-                at.ValidateChildren(new Progress<double>(), options, recursive, allowRemoveRoot: false, limit.Token);
+                at.ValidateChildren(new Progress<double>(), options, recursive, allowRemoveRoot: false, limit.Token).WaitAsync(limit.Token);
 
             // A folder with one audio file is no folder to Jellyfin, but that file, listed in the folder above
             // (`AudioResolver.cs` v12.4 lines 170-184): found by looking there. Looked for in the book's own folder, listed

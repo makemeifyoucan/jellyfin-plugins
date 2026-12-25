@@ -132,6 +132,12 @@ public sealed partial class BookIndex
             }
         }
 
+        if (_kept is { FolderPath: { } folder } kept)
+        {
+            books.RemoveAll(b => b.Files.Any(f => f.Path.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.Ordinal)));
+            books.Add(kept);
+        }
+
         books.Sort(ByAuthorSeriesAndTitle);
         _logger.LogDebug("Indexed {Count} audiobooks", books.Count);
         return new Snapshot(books);

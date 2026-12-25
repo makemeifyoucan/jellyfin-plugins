@@ -111,7 +111,7 @@ public sealed class ToolsController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<CombineStatusDto>> GetCombineAsync([FromRoute] Guid id, CancellationToken ct)
     {
-        return TryResolve(id, out _, out var book, out var error) ? await InfoAsync(book, ct).ConfigureAwait(false) : error;
+        return TryResolve(id, out _, out var book, out var error, changed: true) ? await InfoAsync(book, ct).ConfigureAwait(false) : error;
     }
 
     private async Task<CombineStatusDto> InfoAsync(Book book, CancellationToken ct)
@@ -146,7 +146,7 @@ public sealed class ToolsController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult DeleteOriginals([FromRoute] Guid id)
     {
-        if (!TryResolveToChange(id, out _, out var book, out var error))
+        if (!TryResolveToChange(id, out _, out var book, out var error, changed: true))
         {
             return error;
         }

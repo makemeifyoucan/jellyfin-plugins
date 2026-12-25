@@ -8404,6 +8404,7 @@
                 watching = false;
                 if (s.State === 'done') {
                     toast(oneFile ? 'Combined' : 'Converted');
+                    bookChanged(book.Id); // the page behind shows its new files
                 }
             }
         };

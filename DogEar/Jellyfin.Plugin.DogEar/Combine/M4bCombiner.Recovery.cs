@@ -129,6 +129,7 @@ public sealed partial class M4bCombiner
         }
 
         CleanUpKilledJob(job);
+        ReportPending();
         _index.Rebuilt += OnRebuilt;
         _one.Release();
     }
@@ -152,6 +153,7 @@ public sealed partial class M4bCombiner
             if (!_runningFile.Unread)
             {
                 CleanUpKilledJob(job);
+                ReportPending();
                 break;
             }
 
@@ -187,7 +189,7 @@ public sealed partial class M4bCombiner
         _index.Rebuilt -= OnRebuilt;
         _books.FavoriteSaved -= OnFavoriteSaved;
         _books.ChaptersHeld -= ChaptersHeld;
-        _books.PlayHeld -= PlayHeld;
+        _books.FilesHeld -= FilesHeld;
         _listing.Added -= KeepMatch;
         Storage.DataHold.Waiting -= LateCleanUp;
     }

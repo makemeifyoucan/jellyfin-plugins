@@ -49,7 +49,7 @@ public sealed partial class M4bCombiner
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
             OldKeys = book.FileKeys(),
             OldStarts = Enumerable.Range(0, book.Files.Count).Select(startOf).ToList(),
-            Match = BookMetadataService.IdsOf(_books.LiveItem(book.Representative)) // as it is now: the job can have taken hours
+            Match = MatchOf(book)
         };
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
@@ -106,9 +106,24 @@ public sealed partial class M4bCombiner
         }
     }
 
+    // The ids of the book's match as it is now: the job can have taken hours. Jellyfin's database failing to be read isn't
+    // worth failing the job over, after its whole encode: then as the index has them.
+    private Dictionary<string, string> MatchOf(Book book)
+    {
+        try
+        {
+            return BookMetadataService.IdsOf(_books.LiveItem(book.Representative));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't read the match of '{Title}' again", book.Title);
+            return BookMetadataService.IdsOf(book.Representative);
+        }
+    }
+
     // A new file is a new item to Jellyfin, without the ids of the match its book had: looked up by its title, it could get
     // the edition an admin replaced in Identify, or none (dogear-bug-match-forgotten-by-convert). It gets them as it is
-    // listed. Runs for every item Jellyfin adds, and almost always nothing is pending.
+    // listed, saved (FolderListing.Added). Runs for every item Jellyfin adds, and almost always nothing is pending.
     private void KeepMatch(object? sender, ItemChangeEventArgs e)
     {
         if (_pending.Count == 0 || e.Item is not AudioBook { Path: { } path } item || item.HasProviderId(ProviderKeys.Match))
@@ -116,12 +131,21 @@ public sealed partial class M4bCombiner
             return;
         }
 
+        Dictionary<string, string>? match;
         lock (_pendingLock)
         {
-            foreach (var (name, id) in _pending.FindLast(m => m.Match.Count > 0 && m.Paths.Contains(path))?.Match ?? new())
+            match = _pending.FindLast(m => m.Match.Count > 0 && m.Paths.Contains(path))?.Match;
+        }
+
+        if (match is not null)
+        {
+            foreach (var (name, id) in match)
             {
                 item.SetProviderId(name, id);
             }
+
+            // Waited for: Jellyfin goes on to look the item up as this returns, and logs what is thrown.
+            item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).GetAwaiter().GetResult();
         }
     }
 
@@ -164,11 +188,11 @@ public sealed partial class M4bCombiner
 
     // The end of a job: Jellyfin lists the new files now, and everyone's places move to them, before the job says it is done.
     // Never throws, as the files have changed: when they aren't listed, or a move fails, Jellyfin is told of the folder, and
-    // the places move after its scan, as they do after a restart. Returns whether they have moved.
+    // the places move after its scan. Returns whether they have moved.
     private async Task<bool> MoveNowAsync(Book book, RunningJob job, CancellationToken ct)
     {
         _index.Follow(book.Id, job.Folder);
-        await _index.HoldRebuildsAsync(() => _listing.ListAsync(job.Folder, job.NewPaths, ct)).ConfigureAwait(false);
+        await _index.KeepWhileAsync(book, () => _listing.ListAsync(job.Folder, job.NewPaths, ct)).ConfigureAwait(false);
         try
         {
             await ApplyPendingAsync(_index.GetBooks()).ConfigureAwait(false);
@@ -188,6 +212,19 @@ public sealed partial class M4bCombiner
 
         _listing.Report(job.Folder);
         return false;
+    }
+
+    // At a start, Jellyfin is told of the new files that weren't listed yet as the server stopped: what it was told before
+    // was lost with that, and it would find them at its next library scan, hours away.
+    private void ReportPending()
+    {
+        List<string> folders;
+        lock (_pendingLock)
+        {
+            folders = _pending.SelectMany(m => m.Paths).Select(p => Path.GetDirectoryName(p) ?? string.Empty).Distinct().ToList();
+        }
+
+        folders.Where(Directory.Exists).ToList().ForEach(_listing.Report);
     }
 
     /// <summary>
@@ -333,7 +370,7 @@ public sealed partial class M4bCombiner
         // did before, and Jellyfin's date isn't set from it (WatchSync).
         // Whatever was heard or set in the book's files between the change and here is undone. That is a second or so
         // (MoveNowAsync), or up to 30 days (ApplyPendingAsync) when Jellyfin doesn't list the new files at once, one stays
-        // unmeasured or a move fails. DogEar doesn't play the book meanwhile (PlayHeld), but other players can, perhaps
+        // unmeasured or a move fails. DogEar doesn't play the book until they are listed and measured (FilesHeld), but other players can, perhaps
         // from the wrong place, as the file that has the right one isn't listed yet, and nothing tells that from a listener
         // who meant it. Known limit; a player still on the book sets its place again as it reports.
         MoveEach(m.Positions, p =>
@@ -425,16 +462,13 @@ public sealed partial class M4bCombiner
     // Why a book's chapters can't be edited now: its files are being changed, or are changed and not listed yet (the listed
     // ones are gone; put back by hand, they are the book again). The new ones have the chapters as they were when the job
     // started, and an edit made meanwhile would be of the old ones (FollowFiles).
-    private string? ChaptersHeld(Book book) => Busy(Status(book)) || OldFilesGone(book)
+    private string? ChaptersHeld(Book book) => Busy(Status(book)) || FilesHeld(book)
         ? "The book's files are being changed: edit its chapters once the new ones are here."
         : null;
 
-    // Why the book can't be played now: the files listed are gone, and what would be heard in one that stays (it was in the
-    // new format already) is undone as the places move. In the words that follow the page's "Could not start playback: ".
-    private string? PlayHeld(Book book) => OldFilesGone(book) ? "the book's files are being changed. Try again in a moment." : null;
-
-    // Whether these are the files a job has changed, or is just changing, the new ones not listed yet.
-    private bool OldFilesGone(Book book)
+    // Whether these are the files a job has changed, the new ones not listed yet, or the new ones, not all measured yet:
+    // everyone's places move to them only then (ApplyPendingAsync), and undo what is heard until then.
+    private bool FilesHeld(Book book)
     {
         if (_pending.Count == 0)
         {
@@ -443,6 +477,11 @@ public sealed partial class M4bCombiner
 
         lock (_pendingLock)
         {
+            if (book.Files.Any(f => f.RunTimeTicks is null or 0) && _pending.Any(m => m.Paths.ToHashSet().SetEquals(book.Files.Select(f => f.Path))))
+            {
+                return true;
+            }
+
             if (!_pending.Any(m => m.OldFileIds.ToHashSet().SetEquals(book.Files.Select(f => f.Id))))
             {
                 return false;
