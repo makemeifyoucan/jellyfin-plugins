@@ -7731,20 +7731,26 @@ run(async () => {
         check('detail pages: a non-book is looked up once', asked === 1, String(asked));
         w.close();
     }
-    for (const [how, own] of [['scan', false], ['scan', true], ['settings', false], ['settings', true]]) {
+    for (const [how, own] of [['scan', false], ['scan', true], ['settings', false], ['settings', true], ['scan as its answer comes', false], ['scan as its answer comes', true]]) {
         // ...and again once it may have become a book: after a scan, and after DogEar's settings (a library ticked)
         const id = 'fedc0000000000000000000000000009', subs = [];
-        const { w, calls, doc, routes } = await setup('#/details?id=' + id + '&serverId=s', { __cfg: { OpenLibrariesInBrowser: own },
+        const { w, calls, doc, routes } = await setup('#/home', { __cfg: { OpenLibrariesInBrowser: own },
             __api: () => ({ subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; } }) });
         const path = own ? 'Audiobooks/Locate/' + id : 'Audiobooks/Resolve/' + id;
+        const late = /answer/.test(how), getJSON = w.ApiClient.getJSON;
+        if (late) { // the first answer, that it is no book, comes after the scan's end
+            w.ApiClient.getJSON = url => { const r = getJSON(url); r.catch(() => {}); return url.includes(path) && !routes[path] ? wait(1500).then(() => r) : r; };
+        }
+        w.location.hash = '#/details?id=' + id + '&serverId=s';
         await wait(600);
         const before = calls.filter(c => c.path === path).length;
         routes[path] = own ? { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' } : multi.Book;
         w.location.hash = how === 'settings' ? '#/configurationpage?name=DogEar' : '#/home';
         await wait(300);
-        if (how === 'scan') {
+        if (/^scan/.test(how)) {
             subs.forEach(s => s.types.includes('LibraryChanged') && s.fn({}, { MessageType: 'LibraryChanged' }));
         }
+        await wait(late ? 2500 : 0);
         w.location.hash = '#/details?id=' + id + '&serverId=s';
         await wait(800);
         const shown = own ? !!doc.querySelector('.abp-book') : !!doc.querySelector('.abp-detail-btn');

@@ -8831,15 +8831,22 @@
     }
 
     // Items DogEar didn't know are asked about again: one may have become a book since, by a scan (LibraryChanged) or by a
-    // library ticked in DogEar's settings (onLocation).
+    // library ticked in DogEar's settings (onLocation). New caches, so that an older answer still on its way lands in the
+    // old ones.
     function forgetUnknown() {
-        [resolveCache, locateCache].forEach(function (cache) {
-            Object.keys(cache).forEach(function (id) {
-                if (cache[id] === false) {
-                    delete cache[id];
-                }
-            });
+        resolveCache = known(resolveCache);
+        resolvePending = {};
+        locateCache = known(locateCache);
+    }
+
+    function known(cache) {
+        var kept = {};
+        Object.keys(cache).forEach(function (id) {
+            if (cache[id] !== false) {
+                kept[id] = cache[id];
+            }
         });
+        return kept;
     }
 
     // ------------------------------------------------------------------ start-up and boot
