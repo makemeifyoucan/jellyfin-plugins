@@ -1516,6 +1516,129 @@ run(async () => {
             hidden && !!stay && t.navigations.length === 0 && !!t.card(), hidden + ' ' + !!stay + ' ' + t.navigations.length);
         await shut(t);
     }
+    // A reload held while something plays in the page (a restart doesn't stop players: they go on from what they have
+    // loaded). A player as jellyfin-web leaves it: a source while an item is loaded, playing or paused, none after a stop.
+    const playIn = (t, tag = 'audio') => {
+        const el = t.doc.createElement(tag);
+        el.setAttribute('src', 'http://srv/Audio/1/stream.mp3');
+        t.doc.body.appendChild(el);
+        return el;
+    };
+    const restartedWith = async (t, failed) => {
+        announce(t);
+        await until(() => t.card());
+        t.server.state = 'down';
+        await wait(60);
+        t.server.boot = t.server.boot === 'boot-2' ? 'boot-3' : 'boot-2';
+        t.server.failed = failed || [];
+        t.server.waiting = [];
+        t.server.history = [{ Seconds: 34, Kind: 'restart', ReadyUtc: nowUtc() }];
+        t.server.state = 'up';
+        await until(() => t.card() && /Restarted in 34 seconds/.test(t.card().textContent) && !/Checking/.test(t.card().textContent), 1000);
+    };
+    const held = { quietLook: 40 };
+    const HELD = /The page reloads once nothing plays here/;
+    {
+        // Held through the report's end and a song change, then the countdown with its Stay, then the reload.
+        const t = await open({ timing: held });
+        const el = playIn(t);
+        await restartedWith(t);
+        check('playing: the card says how the restart went, and that the reload waits', !!t.card() && HELD.test(t.card().textContent) &&
+            !/Reloading the page/.test(t.card().textContent) && !!t.card().querySelector('[data-sci="done"]'), t.card() && t.card().textContent);
+        await wait(500);
+        check('playing: no reload, and the report goes as it does without one', t.navigations.length === 0 && !t.card(), t.navigations.length + ' ' + (t.card() && t.card().textContent));
+        el.removeAttribute('src'); // the next song: nothing loaded for a moment
+        await wait(70);
+        el.setAttribute('src', 'http://srv/Audio/2/stream.mp3');
+        await wait(300);
+        check('playing: the moment between two songs isn\'t the end', t.navigations.length === 0 && !t.card(), t.navigations.length + ' ' + (t.card() && t.card().textContent));
+        el.removeAttribute('src');
+        const counted = await until(() => t.card() && /Reloading the page in/.test(t.card().textContent) && t.card().querySelector('[data-sci="stay"]'), 1000);
+        check('playing: stopped: the countdown, with Stay', counted, t.card() && t.card().textContent);
+        await until(() => t.navigations.length, 1000);
+        check('playing: ...then the page reloads', t.navigations.length === 1 && t.errors.length === 0, t.navigations.length + ' ' + t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // The video page counts by its address, whatever its player holds. Stopped while the report still shows: the
+        // report's own end doesn't take the countdown away.
+        const t = await open({ hash: '#/video', timing: { quietLook: 40, reloadIn: 400 } });
+        await restartedWith(t);
+        const waits = !!t.card() && HELD.test(t.card().textContent);
+        t.w.location.hash = '#/home';
+        const reloaded = await until(() => t.navigations.length, 1500);
+        check('playing: the video page holds the reload, and leaving it reloads', waits && reloaded, waits + ' ' + reloaded + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // Something played during the countdown: held then.
+        const t = await open({ timing: held });
+        await restartedWith(t);
+        const counting = !!t.card() && /Reloading the page in/.test(t.card().textContent);
+        playIn(t, 'video');
+        await wait(250);
+        check('playing: begun during the countdown: held', counting && t.navigations.length === 0 && !!t.card() && HELD.test(t.card().textContent),
+            counting + ' ' + t.navigations.length + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // Stay, at the countdown a held reload came to: no reload any more.
+        const t = await open({ timing: held });
+        const el = playIn(t);
+        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        const done = t.card().querySelector('[data-sci="done"]');
+        if (done) { t.click(done); }
+        const gone = !t.card();
+        el.removeAttribute('src');
+        await until(() => t.card() && t.card().querySelector('[data-sci="stay"]'), 1000);
+        const stay = t.card() && t.card().querySelector('[data-sci="stay"]');
+        if (stay) { t.click(stay); }
+        await wait(500);
+        check('playing: Done takes the report, not the reload; Stay then does', gone && !!stay && t.navigations.length === 0 && !!t.card() && !HELD.test(t.card().textContent),
+            gone + ' ' + !!stay + ' ' + t.navigations.length + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // Not under a dialog, nor in a hidden tab, and once for two restarts.
+        const t = await open({ timing: held });
+        const el = playIn(t);
+        await restartedWith(t);
+        await until(() => !t.card(), 1000);
+        await restartedWith(t);
+        await until(() => !t.card(), 1000);
+        t.w.ServerControlInterface.openRestartDialog();
+        const opened = !!t.dialog();
+        el.removeAttribute('src');
+        await wait(400);
+        const underDialog = t.navigations.length === 0 && !!t.dialog();
+        let hidden = true;
+        Object.defineProperty(t.doc, 'hidden', { configurable: true, get: () => hidden });
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        await wait(400);
+        const whileHidden = t.navigations.length === 0 && !t.card();
+        hidden = false;
+        await until(() => t.navigations.length, 1500);
+        await wait(400);
+        check('playing: the reload waits for a dialog and for the tab to show, and comes once for two restarts', opened && underDialog && whileHidden && t.navigations.length === 1,
+            [opened, underDialog, whileHidden, t.navigations.length].join());
+        delete t.doc.hidden;
+        await shut(t);
+    }
+    {
+        // Signed out, then in as a viewer: the restart isn't theirs, nor the plugins its card names.
+        const t = await open({ timing: held });
+        const el = playIn(t);
+        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        t.server.userId = 'u2';
+        t.server.token = 'tok2';
+        t.server.admin = false;
+        t.w.dispatchEvent(new t.w.Event('hashchange'));
+        await wait(60);
+        el.removeAttribute('src');
+        await wait(400);
+        check('playing: signed in as a viewer since: no card of a restart, no reload', !t.card() && t.navigations.length === 0, t.navigations.length + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
     {
         // The tab shown while a look is out sends another: only the latest look's answer counts, so the server back is
         // seen once (one report asked for, one sound), and an older answer can't undo it.
