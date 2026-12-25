@@ -131,8 +131,13 @@ public sealed partial class PlaybackMonitor
                 }
             }
 
-            // Not one that stopped where it started: jellyfin-web reports a file it couldn't load so (below).
-            var last = !finished && LastPlaceOf(e, user)?.Ticks != ticks ? AfterPick(e, user, book) : LastPlaceOf(e, user);
+            var last = LastPlaceOf(e, user);
+            var unmoved = last?.Ticks == ticks; // stopped where it started: jellyfin-web reports a file it couldn't load so (below)
+            if (!finished && !unmoved)
+            {
+                last = AfterPick(e, user, book);
+            }
+
             var prior = _store.Get(user.Id, e.Item.Id);
             var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, prior is not null, last);
             if (elsewhere || (!finished && jumpPending))
@@ -153,7 +158,7 @@ public sealed partial class PlaybackMonitor
             // Stopped at a file's beginning, where it started: nothing of it was heard. jellyfin-web reports a file it couldn't
             // load as started and, a moment on, stopped there (playbackmanager.js v12.4 lines 2768-2779). One without a place
             // yet gets none: the book stays where it was.
-            if (!finished && ticks < StartedAtBeginningTicks && prior is null && last?.Ticks == ticks)
+            if (!finished && ticks < StartedAtBeginningTicks && prior is null && unmoved)
             {
                 _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
                 continue;
@@ -339,7 +344,7 @@ public sealed partial class PlaybackMonitor
     private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere)
     {
         // Until the play's first report or its Stop (AfterPick): where in the file the listener picked, as DogEar's pages
-        // told (BookService.NotePlay).
+        // told (BookService.NotePlay). Never with NewQueue.
         public long? Picked { get; init; }
 
         // The start, when it tells its queue and no page of DogEar's asked for it: a play from that file, picked in Jellyfin's

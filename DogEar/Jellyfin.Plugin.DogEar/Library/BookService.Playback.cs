@@ -168,8 +168,7 @@ public sealed partial class BookService
     /// </summary>
     public bool TakePlay(Guid userId, Book book, Guid fileId, out long? pickedAt)
     {
-        (Guid File, long? PickedAt) noted = default;
-        var told = _plays.TryTake((userId, book.Id), p => (noted = p) == p) && noted.File == fileId;
+        var told = _plays.TryTake((userId, book.Id), out var noted) && noted.File == fileId;
         pickedAt = told ? noted.PickedAt : null;
         return told;
     }

@@ -359,8 +359,13 @@ public sealed partial class PlaybackMonitor : IHostedService
             return null;
         }
 
+        if (last is { Picked: null, NewQueue: null })
+        {
+            return last;
+        }
+
         var picked = last.Picked;
-        if (picked is null && last.NewQueue is { } turn && !_turns.Moved(turn, _ => true))
+        if (last.NewQueue is { } turn && !_turns.Moved(turn, _ => true))
         {
             // Played from Jellyfin's own list: from where it starts, but a place kept further in the file isn't lost.
             var started = last.Ticks ?? 0;

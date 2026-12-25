@@ -1385,6 +1385,8 @@ if (file1Data is null) { userData.Remove((user.Id, ch[0].Id)); } else { userData
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
+string FilePlace() { var at = svc.GetResume(mist, user); return $"{at.FileIndex + 1}@{TimeSpan.FromTicks(at.PositionTicks).TotalSeconds}"; }
+
 // A press of Next or Previous (dogear-bug-previous-press-takes-place): file 3's first seconds aren't the place while the
 // book's place is in file 2, whether file 3 has no record (Jellyfin dated it as it started) or one near its start.
 string PressedNext(double? before, params PlaybackProgressEventArgs[] then)
@@ -1397,7 +1399,7 @@ string PressedNext(double? before, params PlaybackProgressEventArgs[] then)
 
     svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
     var places = new List<string>();
-    void Note() { var at = svc.GetResume(mist, user); places.Add($"{at.FileIndex + 1}@{TimeSpan.FromTicks(at.PositionTicks).TotalSeconds}"); }
+    void Note() => places.Add(FilePlace());
     InJellyfin(ch[2], new UserItemData { Key = "file3", PlayCount = 1, LastPlayedDate = DateTime.UtcNow });
     Raise("PlaybackStart", StartOf(ch[2]));
     Note();
@@ -1553,8 +1555,7 @@ string Picked(long? picked = null, bool pressed = false, bool inQueue = false, b
     Raise("PlaybackStart", start, arrived: !inQueue);
     if (reported) { Raise("PlaybackProgress", Prog(ch[2], 0)); }
     Raise("PlaybackStopped", StopOf(ch[2], seconds, ""));
-    var at3 = svc.GetResume(mist, user);
-    return $"{at3.FileIndex + 1}@{TimeSpan.FromTicks(at3.PositionTicks).TotalSeconds}";
+    return FilePlace();
 }
 
 foreach (var (what, got, want) in new[]
