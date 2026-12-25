@@ -50,15 +50,13 @@ and `build.sh` runs them. A test prints each failed check on a line starting wit
 as its last line, and exits non-zero on a failure.
 
 A C# suite loads the plugin's DLL from `bin/Release`, and only a build of the plugin makes that anew: a bare
-`dotnet run` tests the last build. Use `./build.sh --plugin <Folder>`.
+`dotnet run` tests the last build.
 
 **A test on the old code** (where a fix's new test must fail) runs in a worktree at the old commit:
 1. `git worktree add --detach <dir> <commit>`, then `ln -s <main checkout>/node_modules <dir>/node_modules`.
 2. Copy the test file into it, with every file it loads that the commit lacks or has older (from `tests/` or `tools/`).
 3. In `<dir>`: `node <the test>` for a JS test, `./build.sh --plugin <Folder>` for a C# suite.
 4. `git worktree remove --force <dir>`.
-
-A plugin's `CLAUDE.md` adds only its shortcuts and which files its tests load.
 
 ## Jellyfin plugin conventions
 
