@@ -2281,6 +2281,9 @@ foreach (var (folder, wanted, held) in new (string, string, string[])[]
     ("Discworld - Ankh-Morpork City Watch", Watch, [Watch + "#1; Discworld#8", "Discworld#39", "Discworld#34"]),
     ("Discworld", "Discworld", [Watch + "#1; Discworld#8", Watch + "#5; Discworld#24"]),
     ("Discworld", "Discworld", [Watch + "#1; Discworld#8", Watch + "#5"]), // an edition listed in the sub-series alone
+    ("Discworld - City Watch", Watch, ["Discworld#15; " + Watch + "#2"]),
+    ("The Saga", "The Saga Trilogy", ["The Saga#1", "The Saga Trilogy#1", "The Saga Trilogy#2"]), // a wrong book in a series of that very name
+    ("The Farseer", Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2"]),
     ("Wax & Wayne", "Wax and Wayne", ["Wax and Wayne#1; The Cosmere#; The Mistborn Saga#4", "The Cosmere#; The Mistborn Saga#6; Wax and Wayne#3", "The Mistborn Saga#7; The Cosmere#; Wax and Wayne#4"]),
     ("The Realm of the Elderlings", Realm, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2", Farseer + "#3; " + Realm + "#3", "The Liveship Traders#1; " + Realm + "#4"]),
     ("The Saga", "none", [""]),

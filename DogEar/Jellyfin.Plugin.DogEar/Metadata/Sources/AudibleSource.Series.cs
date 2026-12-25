@@ -57,8 +57,8 @@ public sealed partial class AudibleSource
     // The series these books are in: by how many of them are in it with a number, and how close its title is to the folder's.
     // Audible gives a book every series it is in, in no order: a sub-series ("Discworld: Ankh-Morpork City Watch") and the
     // one around it hold the same books, bar an edition listed in one of them alone. So the name tells those two apart, and
-    // the count leaves out a book matched to a wrong one, another edition or a box set. The folder's exact name is worth
-    // more than half the books beyond a title only like it, as a sub-series' is ("Discworld: ...").
+    // the count leaves out a book matched to a wrong one, another edition or a box set. Of two that share a book, one of
+    // exactly the folder's name is the one: a wrong match's series shares none.
     private async Task<string?> SeriesAsinAsync(string catalog, IEnumerable<string> bookAsins, string? seriesName, CancellationToken ct)
     {
         // Asked for none, or for something that is no ASIN (typed as one), Audible answers with its newest releases.
@@ -68,13 +68,14 @@ public sealed partial class AudibleSource
             return null;
         }
 
-        double Closeness(string? title) => TextMatch.Similarity(seriesName, title) is var alike && alike < 1 ? Math.Min(alike, 0.4) : 1;
         using var doc = await GetJsonAsync($"{catalog}?asins={string.Join(',', asins.Select(Q))}&response_groups=series", ct).ConfigureAwait(false);
-        return doc?.RootElement.Arr("products").SelectMany(p => p.Arr("series"))
-            .Select(s => (Asin: s.Str("asin"), Closeness: Closeness(s.Str("title")), Numbered: !string.IsNullOrEmpty(s.Str("sequence"))))
+        var found = (doc?.RootElement.Arr("products") ?? [])
+            .SelectMany((p, book) => p.Arr("series").Select(s => (Asin: s.Str("asin"), Closeness: TextMatch.Similarity(seriesName, s.Str("title")), Numbered: !string.IsNullOrEmpty(s.Str("sequence")), Book: book)))
             .Where(s => !string.IsNullOrEmpty(s.Asin) && (s.Numbered || s.Closeness == 1))
-            .GroupBy(s => s.Asin)
-            .MaxBy(g => ((double)g.Count() / asins.Count) + g.First().Closeness)?.Key;
+            .GroupBy(s => s.Asin, (asin, of) => { var all = of.ToList(); return (Asin: asin, all[0].Closeness, Books: all.Select(s => s.Book).ToHashSet()); })
+            .OrderByDescending(s => ((double)s.Books.Count / asins.Count) + s.Closeness)
+            .ToList();
+        return found.FirstOrDefault(s => s.Closeness == 1 && s.Books.Overlaps(found[0].Books)).Asin ?? found.FirstOrDefault().Asin;
     }
 
     private async Task<List<(string Asin, string Sequence, int Sort, bool Placeholder)>> ChildrenAsync(string catalog, string seriesAsin, CancellationToken ct)
