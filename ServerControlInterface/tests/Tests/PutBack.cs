@@ -298,6 +298,9 @@ static class PutBack
         });
         check("put back: a name that leads elsewhere has no place on the server", thrown == 8 && SettingsFiles.FileOf(TwoCopies.PathsIn(root), Films) == Path.Combine(root, Films), thrown.ToString());
 
+        string[] places = ["config/system.xml", "config/logging.json", "config/ScheduledTasks/0a1b.js", "config/ScheduledTasks.xml", Films, "root/default/Films/Films.mblink", DogEar];
+        check("put back: each file a copy takes goes where it was, wherever its folder is", places.All(p => SettingsFiles.FileOf(TwoCopies.PathsIn(root), p) == Path.Combine(root, p)), null);
+
         async Task<bool> Damaged()
         {
             File.WriteAllText(Backups.Store(root).Find(id)!.File, "not a zip");
