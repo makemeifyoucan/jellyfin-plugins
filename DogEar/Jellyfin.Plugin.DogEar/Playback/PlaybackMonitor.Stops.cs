@@ -133,13 +133,13 @@ public sealed partial class PlaybackMonitor
 
             var last = LastPlaceOf(e, user);
             var unmoved = last?.Ticks == ticks; // stopped where it started: jellyfin-web reports a file it couldn't load so (below)
-            if (!finished && !unmoved)
-            {
-                last = AfterPick(e, user, book);
-            }
-
             var prior = _store.Get(user.Id, e.Item.Id);
             var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, prior is not null, last);
+            if (elsewhere && !unmoved && TakesPlace(e, user, ref prior, last))
+            {
+                elsewhere = false;
+            }
+
             if (elsewhere || (!finished && jumpPending))
             {
                 // As at such a report (Reported): file 1 stopped at its start while its jump is on its way or held
@@ -343,14 +343,8 @@ public sealed partial class PlaybackMonitor
     // null for a file with a record.
     private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere)
     {
-        // Until the play's first report or its Stop (AfterPick): where in the file the listener picked, as DogEar's pages
-        // told (BookService.NotePlay). Never with NewQueue.
+        // Where in the file the listener picked, as a page told (BookService.NotePick), until the place is there (TakesPlace).
         public long? Picked { get; init; }
-
-        // The start, when it tells its queue and no page of DogEar's asked for it: a play from that file, picked in Jellyfin's
-        // own list (shortcuts.js v12.4 lines 20-56) or on its page, unless it is a move within the queue
-        // (DeviceTurns.Moved). Not of the book's first file, where Play on its folder starts too.
-        public Turn? NewQueue { get; init; }
     }
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.

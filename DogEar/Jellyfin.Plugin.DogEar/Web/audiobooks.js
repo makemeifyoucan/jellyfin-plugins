@@ -3660,6 +3660,37 @@
             };
         });
         hookQueuePick(pm);
+        hookListPick(pm);
+    }
+
+    // The listener picked this item in Jellyfin's lists or queue, to play here: a file of a book so picked is the book's
+    // place from its first seconds, which one Next or Previous comes to isn't (as a chapter picked: goChapter). Not in a
+    // SyncPlay group, whose moves come as picks on every device (`syncPlay/core/QueueCore.js` 12.4 lines 70-91, 249-258).
+    // Untold, the file is the place 10 s on.
+    function tellPicked(pm, id) {
+        if (id && !pm.syncPlayEnabled) {
+            api.post('Picked/' + id).then(null, function () { /* untold, then */ });
+        }
+    }
+
+    // A file picked in one of Jellyfin's lists, or played by itself from its page or card: a play of one item, or of a
+    // list from the item picked (`shortcuts.js` 12.4 lines 20-72). Not a play that names more than that: a command to
+    // this device (`serverNotifications.js` 152-160), DogEar's own (its aspectRatio), a theme song (`themeMediaPlayer.js`
+    // 41-46). Only for an item known to be a file of a book, or whose type the play doesn't tell.
+    function hookListPick(pm) {
+        var play = pm.play;
+        if (typeof play !== 'function') {
+            return;
+        }
+        pm.play = function (o) {
+            var list = o && (o.items || o.ids), at = o && o.startIndex || 0;
+            if (list && (at > 0 || list.length === 1) && !o.shuffle && !o.aspectRatio && o.enableRemotePlayers !== false
+                && !(o.ids && 'mediaSourceId' in o) && isHere(currentPlayer(pm))) {
+                var item = list[at];
+                tellPicked(pm, o.items ? item && item.Type === 'AudioBook' && item.Id : item);
+            }
+            return play.apply(this, arguments);
+        };
     }
 
     // A move in Jellyfin's queue passed on to jellyfin-web is told to the player as a pick (hub.picked) when it goes to an
@@ -3721,8 +3752,8 @@
                 // Playing (`sessionPlayer/plugin.js` 12.4 lines 586-599).
                 (state.detail && isHere(player || currentPlayer(pm)) ? queueOf(pm) : Promise.resolve(null)).then(function (q) {
                     var file = fileIn(q);
-                    if (file >= 0 && file !== state.fileIndex) { // the book's place at once, as a chapter picked is (goChapter)
-                        api.post('Books/' + state.detail.Book.Id + '/Picked', { fileIndex: file }).then(null, function () { /* its place in 10 s, then */ });
+                    if (file >= 0 && file !== state.fileIndex) {
+                        tellPicked(pm, state.detail.Files[file].ItemId);
                     }
                 });
                 return orig.apply(pm, args);

@@ -23,7 +23,7 @@ public sealed partial class PlaybackMonitor
     // the held jump's start; playedTo: how far this play has reported). Only while that start is still its device's latest
     // (checked and armed in one step, so a late, older start can't replace a newer start's jump); a start with no number
     // arms nothing.
-    private void Resume(SessionInfo session, Book book, User user, AudioBook item, Turn? turn, bool released, long playedTo)
+    private void Resume(SessionInfo session, Book book, User user, AudioBook item, Turn? turn, bool released, long playedTo, bool picked = false)
     {
         if (turn is null)
         {
@@ -50,7 +50,7 @@ public sealed partial class PlaybackMonitor
 
             _ = SeekLaterAsync(session, item, turn, single, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
         }
-        else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
+        else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0 && !picked)
         {
             var jump = new PendingJump(user.Id, item.Id) { Turn = turn };
             if (!_turns.IfLive(turn, item.Id, () => _jumps.Set(session.Id, jump)))

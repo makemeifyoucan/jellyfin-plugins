@@ -548,6 +548,8 @@ async function pickInQueue(t, index) {
     const entry = (await t.pm.getPlaylist())[index];
     Promise.resolve(t.pm.setCurrentPlaylistItem(entry.PlaylistItemId)).catch(() => {});
 }
+// The items the server was told were picked in Jellyfin's lists or queue.
+function pickedIds(t) { return t.calls.map(c => /Audiobooks\/Picked\/([^/?]+)$/.exec(c.path || c.url || '')).filter(Boolean).map(m => m[1]); }
 // The chapter rows' ticks: 'x' for a chapter heard, '-' for one not.
 function doneMarks(rows) { return [...rows].map(r => r.classList.contains('abp-done') ? 'x' : '-').join(''); }
 // An action sheet item, by its data-id; the menu closes through the history like Jellyfin's.
@@ -6495,13 +6497,11 @@ run(async () => {
         w.close();
     }
     {
-        // audiobooks.js wraps neither: DogEar's player wraps Events.trigger once, as it is made, and playbackManager.play
-        // at its first play.
+        // audiobooks.js leaves it: DogEar's player wraps Events.trigger once, as it is made.
         const { w, pm } = await setup('#/home');
-        const play = pm.play;
         const trigger = w.Events.trigger;
         await wait(1500);
-        check('audiobooks.js leaves playbackManager.play and Events.trigger to player.js', pm.play === play && w.Events.trigger === trigger);
+        check('audiobooks.js leaves Events.trigger to player.js', w.Events.trigger === trigger);
         w.close();
     }
 
@@ -12962,8 +12962,45 @@ run(async () => {
         await move(t);
         await waitFor(() => playingItem(t) !== MULTI_IDS[0], 4000);
         await wait(300);
-        const told = posted(t.calls, 'Audiobooks/Books/book2/Picked').map(c => c.query.fileIndex).join();
+        const told = pickedIds(t).map(id => MULTI_IDS.indexOf(id)).join();
         check(`a playing book, another of its files ${what} in Jellyfin's queue: ${want ? 'the server is told it was picked' : 'no pick'}`, told === want && playingItem(t) !== MULTI_IDS[0], { told, item: playingItem(t) });
+        t.w.close();
+    }
+    // A file picked in Jellyfin's own lists, or played by itself, is told too; no other play is, nor any in a SyncPlay
+    // group, whose moves come to every device as picks in the queue.
+    {
+        const t = await setup('#/home'), files = MULTI_IDS.map(Id => ({ Id, Type: 'AudioBook' })), songs = MULTI_IDS.map(Id => ({ Id, Type: 'Audio' }));
+        const { pm } = t, plays = [];
+        await waitFor(() => pm.__abpHooked, 4000);
+        for (const [what, options, want] of [
+            ['a file tapped in a list', { items: files, startIndex: 2 }, 2],
+            ['a file tapped in a list given by ids', { ids: MULTI_IDS, serverId: 's', startIndex: 1 }, 1],
+            ['a file played from its page', { items: [files[1]], startPositionTicks: 0, mediaSourceId: 'm' }, 1],
+            ['a file played from its card', { ids: [MULTI_IDS[2]], startPositionTicks: 0, serverId: 's', queryOptions: {} }, 2],
+            ['Play on a list', { items: files }, -1],
+            ['a song tapped in a list', { items: songs, startIndex: 2 }, -1],
+            ['a command to this device', { ids: MULTI_IDS, startPositionTicks: 0, mediaSourceId: undefined, startIndex: 2, serverId: 's' }, -1],
+            ['DogEar\'s own play', { ids: MULTI_IDS, startIndex: 2, aspectRatio: 'dogear-1-1' }, -1],
+            ['Shuffle', { ids: [MULTI_IDS[0]], shuffle: true }, -1],
+            ['a theme song', { items: [files[0]], enableRemotePlayers: false }, -1]
+        ]) {
+            t.calls.length = 0;
+            try { Promise.resolve(pm.play(options)).catch(() => {}); } catch (e) { /* the fake has no such items: only what is told counts */ }
+            await wait(50);
+            const told = pickedIds(t).join();
+            plays.push(told === (want < 0 ? '' : MULTI_IDS[want]) || `${what}: ${told}`);
+        }
+        check('Jellyfin\'s own plays: the server is told of a file picked, and of no other play', plays.every(p => p === true), plays.filter(p => p !== true).join('; '));
+        t.w.close();
+    }
+    {
+        const t = await repeatStart({ play: placedPlay });
+        await addAudio(t.w, MULTI_IDS[0], 60);
+        await wait(1000);
+        t.pm.syncPlayEnabled = true;
+        await pickInQueue(t, 2);
+        await wait(300);
+        check('a move of a SyncPlay group, which comes as a pick in the queue: no pick', !pickedIds(t).length, pickedIds(t).join());
         t.w.close();
     }
     // Picked in the queue of a device controlled from here: its player hands its queue over only once for each item
@@ -12977,7 +13014,7 @@ run(async () => {
         t.pm.getPlaylist = function () { reads++; return getPlaylist.apply(this, arguments); };
         try { t.pm.setCurrentPlaylistItem(id, { name: 'Phone', isLocalPlayer: false }); } catch (e) { /* the fake refuses a player not in its list, once DogEar passed the pick on */ }
         await wait(300);
-        check('a file picked in the queue of a device controlled from here: DogEar leaves its queue unread', reads === 0 && !posted(t.calls, 'Audiobooks/Books/book2/Picked').length, { reads });
+        check('a file picked in the queue of a device controlled from here: DogEar leaves its queue unread', reads === 0 && !pickedIds(t).length, { reads });
         t.w.close();
     }
 
@@ -16320,6 +16357,8 @@ run(async () => {
             // notification)
             'audiobooks.js: playbackManager.seekPercent', 'audiobooks.js: playbackManager.seekMs',
             'audiobooks.js: playbackManager.nextTrack', 'audiobooks.js: playbackManager.previousTrack',
+            // a file picked in Jellyfin's own lists told to the server
+            'audiobooks.js: playbackManager.play',
             // and a file of the paused book picked in Now Playing's queue, a move that keeps the Pause
             'audiobooks.js: playbackManager.setCurrentPlaylistItem',
             'audiobooks.js: the now-playing bar\'s slider.getBubbleText', 'audiobooks.js: the now-playing bar\'s slider.setBufferedRanges',

@@ -43,27 +43,33 @@ public sealed class PlaybackController : DogEarControllerBase
             : error;
     }
 
-    /// <summary>A file of the book picked in Jellyfin's own queue, which now plays it from its start.</summary>
-    [HttpPost("Books/{id}/Picked")]
-    public ActionResult Picked([FromRoute] Guid id, [FromQuery] int fileIndex)
+    /// <summary>
+    /// The listener picked this item in Jellyfin's own lists or queue, and this device is about to play it. Nothing for one
+    /// that isn't a book's file: a page can't always tell.
+    /// </summary>
+    [HttpPost("Picked/{itemId}")]
+    public ActionResult Picked([FromRoute] Guid itemId)
     {
-        if (!TryResolve(id, out var user, out var book, out var error))
+        if (!TryResolve(itemId, out var user, out var book, out var error))
         {
-            return error;
+            return error is NotFoundResult ? NoContent() : error;
         }
 
-        if (fileIndex < 0 || fileIndex >= book.Files.Count)
+        if (book.IndexOf(itemId) is var file && file >= 0)
         {
-            return BadRequest("No such file");
+            Books.NotePick(user.Id, book, file, 0, DeviceId);
+        }
+        else
+        {
+            Books.DropPick(user.Id, book, DeviceId); // the book's folder: a plain Play
         }
 
-        Books.NotePlay(user.Id, book, fileIndex, 0);
         return NoContent();
     }
 
     /// <summary>
     /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart. pressed: Next,
-    /// Previous or the player itself came to that chapter, the listener didn't pick it (<see cref="BookService.NotePlay"/>).
+    /// Previous or the player itself came to that chapter, the listener didn't pick it (<see cref="BookService.NotePick"/>).
     /// </summary>
     [HttpPost("Books/{id}/Play")]
     public async Task<ActionResult<PlayPlanDto>> PlayAsync(
@@ -94,10 +100,17 @@ public sealed class PlaybackController : DogEarControllerBase
             return Ok(plan); // nothing to start: the page says why
         }
 
-        if (plan.ItemIds.Length > 0)
+        var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null) && plan.ItemIds.Length > 0;
+        void NotePick(string? device)
         {
-            var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null);
-            Books.NotePlay(user.Id, book, plan.StartIndex, picked ? plan.StartPositionTicks : null);
+            if (picked)
+            {
+                Books.NotePick(user.Id, book, plan.StartIndex, plan.StartPositionTicks, device);
+            }
+            else
+            {
+                Books.DropPick(user.Id, book, device);
+            }
         }
 
         if (!deliver)
@@ -108,6 +121,7 @@ public sealed class PlaybackController : DogEarControllerBase
                 Books.AwaitStartOver(book, user, DeviceId);
             }
 
+            NotePick(DeviceId);
             Books.RecordIntent(user.Id, plan);
             return Ok(plan);
         }
@@ -130,6 +144,7 @@ public sealed class PlaybackController : DogEarControllerBase
                 Books.AwaitStartOver(book, user, session.DeviceId); // before the send: the start can come back first
             }
 
+            NotePick(session.DeviceId);
             await Books.SendPlanAsync(session, user.Id, plan, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -140,10 +155,11 @@ public sealed class PlaybackController : DogEarControllerBase
         finally
         {
             // Not delivered: a "Play from beginning" lapses now, so a later start of the book some other way (Jellyfin's
-            // own Resume, another device) doesn't clear the listener's place.
+            // own Resume, another device) doesn't clear the listener's place; nor is a pick one any more.
             if (!plan.Sent)
             {
                 Books.CancelStartOver(book, user);
+                Books.DropPick(user.Id, book, session?.DeviceId);
             }
         }
 

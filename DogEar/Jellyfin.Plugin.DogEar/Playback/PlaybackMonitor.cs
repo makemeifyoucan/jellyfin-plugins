@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
@@ -188,7 +189,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var startedAt = e.PlaybackPositionTicks ?? 0;
-        var pickedHere = false;
+        var picked = false; // the listener picked this very file
 
         // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
         foreach (var u in e.Users)
@@ -214,13 +215,9 @@ public sealed partial class PlaybackMonitor : IHostedService
                     _books.PutBackJellyfinCopy(u, item);
                 }
 
-                var noted = _books.TakePlay(u.Id, book, item.Id, out var picked);
-                pickedHere |= picked is not null && u == e.Users[0];
-                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere)
-                {
-                    Picked = picked,
-                    NewQueue = !noted && book.IndexOf(item.Id) > 0 && turn?.Play?.NowPlayingQueue is not null ? turn : null,
-                };
+                var pickedAt = _books.TakePick(u.Id, book, item.Id, e.Session.DeviceId);
+                picked |= pickedAt is not null;
+                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere) { Picked = pickedAt };
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), startedAt, false));
@@ -238,17 +235,12 @@ public sealed partial class PlaybackMonitor : IHostedService
             return; // started by our own player at an exact point
         }
 
-        if (pickedHere)
-        {
-            return; // the listener picked this very file
-        }
-
         if (startedAt > StartedAtBeginningTicks)
         {
             return; // the client already resumed (e.g. native Resume button)
         }
 
-        Resume(e.Session, book, user, item, turn, false, startedAt);
+        Resume(e.Session, book, user, item, turn, false, startedAt, picked);
     }
 
     private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)
@@ -306,7 +298,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
-        var last = AfterPick(e, user, book);
+        var last = LastPlaceOf(e, user);
         if (session is not null && last is { } before)
         {
             _lastPlaces[(user.Id, session.Id, itemId)] = before with { Ticks = pos }; // recorded below or not: the app's Stop can come there
@@ -314,6 +306,11 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         var existing = _store.Get(user.Id, itemId);
         var elsewhere = StillElsewhere(book, user, e.Item, pos, existing is not null, last);
+        if (elsewhere && TakesPlace(e, user, ref existing, last))
+        {
+            elsewhere = false;
+        }
+
         if (jumpPending || elsewhere)
         {
             PutBackAwayFromPlace(user, e.Item, existing is not null, elsewhere, marked);
@@ -350,36 +347,22 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
     }
 
-    // A report or Stop of a file the listener picked (LastPlace), which so really plays: where they picked is the book's place
-    // from here on, wherever in the file the player is yet. Gives what is known of the play, the pick done with.
-    private LastPlace? AfterPick(PlaybackProgressEventArgs e, User user, Book? book)
+    // Whether a file in its first seconds, with the book's place in another, takes the place now, as the listener picked it:
+    // recorded where they picked, wherever in the file the player is yet, or at the place kept further in it, which a play
+    // from a file's start never wipes (Reported). Not once the book was changed since the start, by another device's play or
+    // by hand: a phone asleep reports late.
+    private bool TakesPlace(PlaybackProgressEventArgs e, User user, ref TrackedPosition? record, LastPlace? last)
     {
-        if (LastPlaceOf(e, user) is not { } last || e.Session is not { } session)
+        if (last is not { Picked: { } picked } || e.Session is not { } session || _books.Index.FindByAnyId(e.Item.Id) is not { } book
+            || _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), last.Value.At, session.DeviceId, byHand: true))
         {
-            return null;
+            return false;
         }
 
-        if (last is { Picked: null, NewQueue: null })
-        {
-            return last;
-        }
-
-        var picked = last.Picked;
-        if (last.NewQueue is { } turn && !_turns.Moved(turn, _ => true))
-        {
-            // Played from Jellyfin's own list: from where it starts, but a place kept further in the file isn't lost.
-            var started = last.Ticks ?? 0;
-            picked = started < StartedAtBeginningTicks && _store.Get(user.Id, e.Item.Id) is { F: false } kept ? Math.Max(started, kept.P) : started;
-        }
-
-        if (picked is { } place)
-        {
-            _books.SetFileProgress(book, user, e.Item.Id, place, false, session.DeviceId, DateTime.UtcNow);
-        }
-
-        last = last with { Picked = null, NewQueue = null };
-        _lastPlaces[(user.Id, session.Id, e.Item.Id)] = last;
-        return last;
+        var place = picked < StartedAtBeginningTicks && record is { F: false } ? Math.Max(picked, record.P) : picked;
+        _books.SetFileProgress(book, user, e.Item.Id, place, false, session.DeviceId, DateTime.UtcNow);
+        record = _store.Get(user.Id, e.Item.Id);
+        return true;
     }
 
     // Whether the listener's place is in another file of the book than the one playing. The next file, once the one before

@@ -1542,51 +1542,39 @@ ch[0].RunTimeTicks = file1Length;
 ResetLateStop();
 
 // Picked on purpose, the file is the place from its first seconds (dogear-limit-press-keeps-place, limit 1): the listener's
-// place is in file 2, file 3 plays from 0:00 and is stopped at `seconds`. picked: where DogEar's page said file 3 was
-// picked. pressed: it said Next came there. inQueue: the start tells its queue, the whole book; moved: file 2 was stopped
-// in that queue just before.
-string Picked(long? picked = null, bool pressed = false, bool inQueue = false, bool moved = false, double? before = null, double seconds = 4, bool reported = false)
+// place is in file 2, file 3 plays from 0:00 and is stopped at `seconds`. picked: where a page said file 3 was picked, on
+// `device`. then: what happens before the Stop.
+string Picked(long? picked = null, double? before = null, double seconds = 4, string? device = null, Action? then = null)
 {
     _ = PressedNext(before);
-    if (picked is not null || pressed) { svc.NotePlay(user.Id, mist, 2, picked); }
-    if (moved) { Arrivals.Begin(session, user).End(ch[1].Id, Arrivals.InQueue(ch[1].Id, 40, ch.Select(c => c.Id).ToArray()).Entry); }
-    var start = StartOf(ch[2]);
-    if (inQueue) { Arrivals.ArriveInQueue(session, user, start, ch, 40); }
-    Raise("PlaybackStart", start, arrived: !inQueue);
-    if (reported) { Raise("PlaybackProgress", Prog(ch[2], 0)); }
+    if (picked is { } at) { svc.NotePick(user.Id, mist, 2, at, device ?? session.DeviceId); }
+    Raise("PlaybackStart", StartOf(ch[2]));
+    then?.Invoke();
     Raise("PlaybackStopped", StopOf(ch[2], seconds, ""));
     return FilePlace();
 }
 
 foreach (var (what, got, want) in new[]
 {
-    ("a file never played, picked in DogEar", Picked(picked: 0), "3@4"),
-    ("a file left at 20:00, its start picked in DogEar", Picked(picked: 0, before: 20), "3@4"),
-    ("a chapter at 5:00 in it picked in DogEar, stopped before its player got there", Picked(picked: TimeSpan.FromMinutes(5).Ticks), "3@300"),
-    ("a file whose start was the place before, picked in DogEar again and stopped there after a report", Picked(picked: 0, before: 0, seconds: 0, reported: true), "3@0"),
-    ("a file picked in DogEar that didn't play (stopped where it started)", Picked(picked: 0, seconds: 0), "2@720"),
-    ("a file Next came to in DogEar's player, which starts a new queue", Picked(pressed: true, inQueue: true), "2@720"),
-    ("a file picked in Jellyfin's list of the book's files", Picked(inQueue: true), "3@4"),
-    ("a file left at 20:00, picked in that list", Picked(inQueue: true, before: 20), "3@1200"),
-    ("a file Jellyfin's Next came to in its queue", Picked(inQueue: true, moved: true), "2@720"),
+    ("a file never played, picked", Picked(picked: 0), "3@4"),
+    ("a file left at 20:00, picked: that place isn't lost", Picked(picked: 0, before: 20), "3@1200"),
+    ("a chapter at 5:00 in it picked, stopped before its player got there", Picked(picked: TimeSpan.FromMinutes(5).Ticks, before: 20), "3@300"),
+    ("a file whose start was the place before, picked again and stopped there after a report", Picked(picked: 0, before: 0, seconds: 0, then: () => Raise("PlaybackProgress", Prog(ch[2], 0))), "3@0"),
+    ("a file picked that didn't play (stopped where it started)", Picked(picked: 0, seconds: 0), "2@720"),
+    ("a file Next came to", Picked(), "2@720"),
+    ("a file picked on another device, Next to it here", Picked(picked: 0, device: "another"), "2@720"),
+    ("a file picked, the book played on another device since", Picked(picked: 0, then: () => svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(25).Ticks, false, "another")), "2@1500"),
 })
 {
     Check($"{what}, stopped in its first seconds: the place is {want}", got == want, got);
 }
 
-// Previous to the first file of a queue played from the middle of the book: the queue starts with it, but it wasn't picked.
-_ = PressedNext(null);
-store.Remove(user.Id, new[] { ch[1].Id });
-svc.SetFileProgress(mist, user, ch[2].Id, TimeSpan.FromMinutes(12).Ticks, false);
-Arrivals.Begin(session, user).End(ch[2].Id, Arrivals.InQueue(ch[2].Id, 50, ch[1].Id, ch[2].Id).Entry);
-var backToFirst = StartOf(ch[1]);
-Arrivals.ArriveInQueue(session, user, backToFirst, [ch[1], ch[2]], 50);
-Raise("PlaybackStart", backToFirst, arrived: false);
-Raise("PlaybackStopped", StopOf(ch[1], 4, ""));
-rp = svc.GetResume(mist, user);
-Check("Previous to the first file of a queue played from the middle of the book, stopped at 0:04: the place stays in file 3", rp.FileIndex == 2, $"{rp.FileIndex} {rp.PositionTicks}");
+// Mark played right after a pick: the book stays finished.
+_ = Picked(picked: 0, then: () => { svc.MarkFinished(mist, user); Raise("PlaybackProgress", Prog(ch[2], 0.05)); });
+Check("a file picked, then the book marked played before its first report: it stays finished", svc.GetResume(mist, user).IsFinished, FilePlace());
+store.Remove(user.Id, ch.Select(c => c.Id));
 // A pick is one start's: Next to the same file later isn't one.
-svc.NotePlay(user.Id, mist, 2, 0);
+svc.NotePick(user.Id, mist, 2, 0, session.DeviceId);
 Raise("PlaybackStart", StartOf(ch[1]));
 Raise("PlaybackStopped", StopOf(ch[1], 0, ""));
 var laterNext = Picked();
@@ -4380,15 +4368,25 @@ svc.AwaitStartOver(relisten, user, "dev1");
 var chapterCount = svc.GetChapters(relisten, out _).Count;
 var goneChapter = PlanOf(await playback.PlayAsync(relisten.Id, chapterCount, null, deliver: false));
 var goneBefore = PlanOf(await playback.PlayAsync(relisten.Id, -1, null, deliver: false));
-long? PickAfter(Microsoft.AspNetCore.Mvc.ActionResult? answer, int file) => answer is not null && svc.TakePlay(user.Id, relisten, againFiles[file].Id, out var pickedAt) ? pickedAt : null;
+long? PickAfter(Microsoft.AspNetCore.Mvc.ActionResult? answer, int file, string? device = null) => answer is null ? null : svc.TakePick(user.Id, relisten, againFiles[file].Id, device);
 var lastPart = svc.GetChapters(relisten, out _).Count(c => c.FileIndex < againFiles.Count - 1); // the last file's first chapter
 Check("play: a chapter picked on the page is noted as picked, where it starts; one Next or Previous came to isn't, nor a plain Play",
     PickAfter((await playback.PlayAsync(relisten.Id, lastPart, null, deliver: false)).Result, againFiles.Count - 1) == 0
     && PickAfter((await playback.PlayAsync(relisten.Id, null, TimeSpan.FromMinutes(3).Ticks, deliver: false)).Result, 0) == TimeSpan.FromMinutes(3).Ticks
     && PickAfter((await playback.PlayAsync(relisten.Id, lastPart, null, deliver: false, pressed: true)).Result, againFiles.Count - 1) is null
     && PickAfter((await playback.PlayAsync(relisten.Id, null, null, deliver: false)).Result, 0) is null);
-Check("a file picked in Jellyfin's queue is noted as picked, at its start; one the book hasn't is refused",
-    PickAfter(playback.Picked(relisten.Id, 1), 1) == 0 && playback.Picked(relisten.Id, 99) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult && playback.Picked(relisten.Id, -1) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult);
+Check("a file picked in Jellyfin's own lists or queue is noted as picked, at its start; the book's folder drops that, and what is no book is passed over",
+    PickAfter(playback.Picked(againFiles[1].Id), 1) == 0
+    && playback.Picked(againFiles[1].Id) is Microsoft.AspNetCore.Mvc.NoContentResult && PickAfter(playback.Picked(relisten.Id), 1) is null
+    && playback.Picked(Guid.NewGuid()) is Microsoft.AspNetCore.Mvc.NoContentResult);
+foreach (var reached in new[] { true, false })
+{
+    connected = reached;
+    var sent = await playback.PlayAsync(relisten.Id, lastPart, null, sessionId: session.Id);
+    Check($"play: a chapter picked for a device {(reached ? "is noted as picked there" : "that can't be reached isn't a pick any more")}", PickAfter(sent.Result, againFiles.Count - 1, session.DeviceId) is null == !reached, PlanOf(sent)?.Error);
+}
+
+connected = true;
 Check("play: a chapter the book no longer has is refused, not the book from its start", goneChapter is { Error: "chapters-changed", Sent: false } && goneBefore is { Error: "chapters-changed" }, goneChapter?.Error);
 Started(againFiles[0]);
 await Task.Delay(100);

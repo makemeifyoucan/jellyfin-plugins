@@ -19,9 +19,9 @@ public sealed partial class BookService
     // starts with among them. The sweep drops them 30 s on.
     private readonly Storage.ExpiringCache<(Guid User, Guid Item), bool> _intents = new(TimeSpan.FromSeconds(30), int.MaxValue);
 
-    // The play of each book a page asked for last, until one of its files starts (NotePlay). Long enough for a slow
-    // connection to load it.
-    private readonly Storage.ExpiringCache<(Guid User, Guid Book), (Guid File, long? PickedAt)> _plays = new(TimeSpan.FromMinutes(1), 1000);
+    // The file of each book picked last on a device, and where in it, until one of the book's files starts there
+    // (NotePick). Long enough for a slow connection to load it.
+    private readonly Storage.ExpiringCache<(Guid User, Guid Book, string Device), (Guid File, long Ticks)> _picks = new(TimeSpan.FromMinutes(1), 1000);
 
     // "Play from beginning" clears the listener's place once the book really starts on their device, not when they ask:
     // a device that can't be reached, or a start that fails, leaves their place as it was. The value is the device asked
@@ -155,23 +155,19 @@ public sealed partial class BookService
     public bool ConsumeIntent(Guid userId, Guid itemId) => _intents.TryTake((userId, itemId));
 
     /// <summary>
-    /// Notes that a page plays the book from this file, and where in it the listener picked: a chapter, a bookmark, a file.
-    /// That is the book's place once the file plays, from its first seconds on (<see cref="PlaybackMonitor"/>). Null for
-    /// where Next, Previous or a plain Play came. Only the latest one waits.
+    /// Notes the file of the book the listener picked on this device, and where in it, as a page says: a chapter, a bookmark,
+    /// a file in Jellyfin's lists or queue, not where Next, Previous or a plain Play goes. Once it plays there, that is the
+    /// book's place from its first seconds on (<see cref="PlaybackMonitor"/>). Only the latest one waits.
     /// </summary>
-    public void NotePlay(Guid userId, Book book, int fileIndex, long? pickedAt) =>
-        _plays.Set((userId, book.Id), (book.Files[fileIndex].Id, pickedAt));
+    public void NotePick(Guid userId, Book book, int fileIndex, long ticks, string? deviceId) =>
+        _picks.Set((userId, book.Id, deviceId ?? string.Empty), (book.Files[fileIndex].Id, ticks));
 
-    /// <summary>
-    /// A file of the book starts: whether a page noted that play, and where in the file the listener picked. The note is
-    /// done with either way.
-    /// </summary>
-    public bool TakePlay(Guid userId, Book book, Guid fileId, out long? pickedAt)
-    {
-        var told = _plays.TryTake((userId, book.Id), out var noted) && noted.File == fileId;
-        pickedAt = told ? noted.PickedAt : null;
-        return told;
-    }
+    /// <summary>Drops a pick still waiting there: another play of the book came after it, or it wasn't delivered.</summary>
+    public void DropPick(Guid userId, Book book, string? deviceId) => _picks.TryTake((userId, book.Id, deviceId ?? string.Empty));
+
+    /// <summary>A file of the book starts on this device: where in it the listener picked, or null. The pick is done with either way.</summary>
+    public long? TakePick(Guid userId, Book book, Guid fileId, string? deviceId) =>
+        _picks.TryTake((userId, book.Id, deviceId ?? string.Empty), out var picked) && picked.File == fileId ? picked.Ticks : null;
 
     /// <summary>
     /// Whether the server can reach the session right now. Jellyfin drops commands for a session without an open
