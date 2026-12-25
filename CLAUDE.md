@@ -4,6 +4,7 @@ Guidance for Claude Code in this repository of Jellyfin plugins. This file says 
 
 `README.md` has the detail. Before a task, read the sections it needs, not the whole file:
 - *Build*: when a build fails, or you change the build or how scripts are stripped.
+- *A script in parts*: before you change a script written as several files, or cut one up.
 - *Checking the plugins in a real Jellyfin*: before a live check.
 - *Checking against Jellyfin's next version*: for a release candidate, before releasing a plugin that starts using a
   jellyfin-web function or server interface, before retiring a fix, and when a Jellyfin change touches what the plugins
@@ -208,6 +209,8 @@ changes):
 **Organization and readability:**
 - One concern per section. A script over 500 lines opens with a map of its sections. A section over 300 lines gets
   sub-section headers.
+- A long script can be written in parts, one file each, that the build puts together (README *A script in parts*). Each
+  part is held to these rules by itself.
 - Headers are comment lines: `// `, four or more `=` or `-`, then a title.
 - No function over 80 lines (except a closure holding sections).
 - `tools/check-organization.js <Folder>` checks this in every build, on the scripts as written. The plugin's

@@ -9,16 +9,18 @@
 // \ at a line's end, a template literal over lines, or another /* */ comment over lines would come out changed, or
 // broken.
 //
-// For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
-// order mark it starts with left out first (as the build's strip does, and a plugin reading the script as text):
+// For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output, its parts in place (scripts() and whole() in
+// tools/strip.js), a byte order mark it starts with left out first (as the build's strip does, and a plugin reading the
+// script as text):
 // - Spans: no token (a string, a template literal's text; its ${ } parts may span lines) holds a \n, and no comment
 //   does but the /* */ block the script opens with, in the lines strip() drops. Each is named by its lines.
 // - Same code: the script as strip() leaves it has the source's tokens, each with the same text, and a line break
 //   before each one (in the gap or in a comment there) exactly where the source has one.
 // - Stripped once: strip() of the stripped script is the stripped script (a script is sent as the build
 //   embedded it, never stripped again).
-// It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do), and a line for the plugin:
-// its scripts' sizes, whole and stripped.
+// - Parts: no statement goes on past the edge of one.
+// It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do; in the part's own
+// file, for one in a part), and a line for the plugin: its scripts' sizes, whole and stripped.
 // Exit 0: every script passes. Exit 1: a finding. Exit 2: can't check (no plugin folder, a script that doesn't parse,
 // the tool's own failure).
 'use strict';
@@ -29,9 +31,12 @@ const path = require('path');
 const { acorn } = require('./check-organization');
 // The strip and the list of a plugin's scripts, after acorn: a copy of the tool without npm ci's packages stops above,
 // as it says.
-const { strip, kept, opening, withoutBom, scripts } = require('./strip');
+const { strip, kept, opening, withoutBom, scripts, whole } = require('./strip');
 
 // ---------------------------------------------------------------- the checks
+
+// What an error of acorn's says, without the place it ends with: acorn counts lines its own way (lineFinder).
+const reason = error => error.message.replace(/ \(\d+:\d+\)$/, '');
 
 // The tokens, each with its text, lines, and whether a line break (in the gap, or in a comment there: acorn counts
 // every line JavaScript ends) parts it from the one before; and the comments.
@@ -74,14 +79,14 @@ function lineFinder(src) {
 }
 
 // Tokens and comments that span lines, the comment the script opens with aside.
-function spans(src, { tokens, comments }) {
+function spans(src, { tokens, comments }, lineOf) {
     const found = [];
     for (const t of tokens) {
         // At \n, where the strip splits the script: a U+2028 in a string is served as it is. Only strings and template
         // literals' text can hold one (a regular expression with a line break in it doesn't parse).
         if (t.text.includes('\n')) {
             const kind = t.label === 'string' ? 'a string continued over lines' : 'a template literal over lines';
-            found.push({ line: t.from, text: `${kind} (lines ${t.from}-${t.to})` });
+            found.push({ line: t.from, text: `${kind} (lines ${lineOf(t.from)}-${lineOf(t.to)})` });
         }
     }
     // The comment the lines strip() drops hold whole: the opening block.
@@ -89,7 +94,7 @@ function spans(src, { tokens, comments }) {
     const dropped = lines.slice(0, opening(lines).dropped).join('\n').length;
     comments.forEach(c => {
         if (c.end > dropped && src.slice(c.start, c.end).includes('\n')) {
-            found.push({ line: c.from, text: `a /* */ comment over lines (lines ${c.from}-${c.to}): only the block the`
+            found.push({ line: c.from, text: `a /* */ comment over lines (lines ${lineOf(c.from)}-${lineOf(c.to)}): only the block the`
                 + ' script opens with, which the strip drops, may span lines' });
         }
     });
@@ -112,13 +117,14 @@ function sameCode(source, served) {
 }
 
 // Every finding for a script, by line, and its stripped text. Throws acorn's SyntaxError when the source doesn't
-// tokenize; a stripped script that doesn't is a finding.
-function check(whole) {
+// tokenize; a stripped script that doesn't is a finding. A finding's line is the text's; lineOf gives the one to print
+// where its own text names lines.
+function check(text, lineOf = line => line) {
     // As the build's strip takes it, and a plugin reading the script as text (a StreamReader).
-    const src = withoutBom(whole);
+    const src = withoutBom(text);
     const source = read(src);
     const stripped = strip(src);
-    const findings = spans(src, source);
+    const findings = spans(src, source, lineOf);
     // Sent as stripped once: a plugin's server sends what the build embedded, never stripping it again (README),
     // so that text must be what the rule leaves. One whose stripped text opens with a /* */ block loses more stripped
     // again: '/* a */\n/* b */\nc;' strips to '/* b */\nc;', and that to 'c;'.
@@ -137,13 +143,44 @@ function check(whole) {
         if (!(e instanceof SyntaxError)) {
             throw e;
         }
-        // Filed at the source line the stripped one came from; acorn's (line:column) left out of its message, as it
-        // counts lines its own way.
+        // Filed at the source line the stripped one came from.
         const at = kept(src)[lineFinder(stripped)(e.pos) - 1];
-        const message = e.message.replace(/ \(\d+:\d+\)$/, '');
-        findings.push({ line: at ? at.line : 1, text: `stripped, it doesn't parse: ${message}` });
+        findings.push({ line: at ? at.line : 1, text: `stripped, it doesn't parse: ${reason(e)}` });
     }
     return { findings: findings.sort((a, b) => a.line - b.line), stripped };
+}
+
+// Where a statement goes on past the edge of a part of the script: one with no semicolon goes on with what comes next, a
+// bracket as a call, though each file parses by itself. A part is whole statements when the innermost block around it (or
+// the script) has none that is both in it and out. src: whole()'s; a finding for each such statement.
+function overEdges(src, ast) {
+    const blocks = [];
+    const visit = node => {
+        if (node && typeof node === 'object') {
+            if (node.type === 'Program' || node.type === 'BlockStatement') {
+                blocks.push(node);
+            }
+            Object.values(node).forEach(visit); // an array of nodes too
+        }
+    };
+    visit(ast);
+    const parts = new Map(); // each part's file: where its lines start and end in the text
+    let start = 0;
+    src.text.split('\n').forEach((text, i) => {
+        const { file } = src.at(i + 1), end = start + text.length;
+        parts.set(file, { start: parts.has(file) ? parts.get(file).start : start, end });
+        start = end + 1;
+    });
+    parts.delete(src.script);
+    const found = new Map(); // by statement: past two edges, it is one finding
+    for (const [file, part] of parts) {
+        const around = blocks.filter(b => b.start <= part.start && b.end >= part.end).pop() || ast; // outer blocks first
+        around.body.filter(s => s.start < part.end && s.end > part.start && (s.start < part.start || s.end > part.end))
+            .filter(s => !found.has(s)).forEach(s => found.set(s, { line: lineFinder(src.text)(s.start), text: 'a statement'
+                + ` goes on past the edge of the part ${path.posix.relative(path.dirname(src.script), file)}: end it with a`
+                + ' semicolon' }));
+    }
+    return [...found.values()];
 }
 
 // ---------------------------------------------------------------- running it
@@ -163,20 +200,33 @@ function main(args) {
     const sizes = [];
     for (const script of scripts(folder)) {
         const file = path.posix.join(folder, script);
-        const src = fs.readFileSync(file, 'utf8');
-        let result;
+        let src, result;
         try {
-            result = check(src);
+            src = whole(file);
+        } catch (e) {
+            console.error(`can't read ${file}: ${e.message}`);
+            return 2;
+        }
+        try {
+            // Whole, as devices run it: check-organization.js parses each part by itself, which passes two that declare
+            // one name.
+            const ast = acorn.parse(src.text, { ecmaVersion: 'latest' });
+            result = check(src.text, line => src.at(line).line);
+            result.findings.push(...overEdges(src, ast));
         } catch (e) {
             if (!(e instanceof SyntaxError)) {
                 throw e; // the tool's own failure: its stack, exit 2
             }
-            console.error(`can't parse ${file}: ${e.message}`);
+            const at = src.at(lineFinder(src.text)(e.pos));
+            console.error(`can't parse ${at.file}:${at.line}: ${reason(e)}`);
             return 2;
         }
-        result.findings.forEach(f => console.log(`${file}:${f.line}: ${f.text}`));
+        result.findings.forEach(f => {
+            const { file: from, line } = src.at(f.line);
+            console.log(`${from}:${line}: ${f.text}`);
+        });
         found += result.findings.length;
-        sizes.push(`${path.posix.basename(script)} ${bytes(src)} B, ${bytes(result.stripped)} B stripped`);
+        sizes.push(`${path.posix.basename(script)} ${bytes(src.text)} B, ${bytes(result.stripped)} B stripped`);
     }
     const list = sizes.length ? sizes.join('; ') : 'no scripts';
     console.log(found ? `served: ${found} found (${list})` : `served: the same code stripped (${list})`);
