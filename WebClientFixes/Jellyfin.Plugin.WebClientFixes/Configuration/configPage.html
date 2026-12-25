@@ -843,6 +843,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="skipped-load">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixSkippedLoad"><span>Skipped song or video playing anyway</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">When you skip a song, or pick something else while a song or video is still loading, the first one can start all the same a moment later. It replaces what you picked, or both play at once and Stop ends only one of them.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin asks the server about a song before playing it, and doesn't drop that request when another song or video is picked: the skipped song plays as soon as the answer comes, which takes longer on a slow connection. With nothing playing yet, a song and a video picked one after the other both play. In the Android app, a song still loading when a video opens in the app's own player is shown as playing. The fix keeps what was picked last and drops what was loading before it; theme songs never count as a pick. Live TV channels and a SyncPlay group are left as they are. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="next-stop">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
