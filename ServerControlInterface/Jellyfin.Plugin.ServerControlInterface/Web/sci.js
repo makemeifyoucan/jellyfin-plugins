@@ -107,7 +107,8 @@
     var alertsShown = []; // the keys of the alerts the card shows: Dismiss marks those
     var mon = null; // the restart being followed
     var owed = null; // a restart whose reload waits until nothing plays in this page
-    var timer = null;
+    var timer = null; // the restart's: its next look at the server, its reload or its report's end
+    var quietTimer = null; // a held reload's next look
     var ticks = 0; // tick()'s looks so far
     var reloading = false;
     var cardHidden = false;
@@ -1006,16 +1007,13 @@
 
     // After the reload (or with reloading off): the report stays a while, longer if something needs a look.
     function showReport(which) {
+        clearTimeout(timer); // the countdown's, or an earlier report's
         which.phase = 'report';
         which.reloadAt = null;
         save();
         render();
         if (!which.without && !(which.failed && which.failed.length) && !(which.stillWaiting && which.stillWaiting.length)) {
-            setTimeout(function () {
-                if (which.phase === 'report') { // not once a held reload counts down
-                    dismissIf(which)();
-                }
-            }, T.reportFor);
+            timer = setTimeout(dismissIf(which), T.reportFor);
         }
     }
 
@@ -1073,25 +1071,18 @@
         if (!document.hidden && mon && ACTIVE[mon.phase]) {
             tick();
         }
+        reloadOnceQuiet(0);
     });
 
     // -------------------------------- a reload held
 
     // Players go on through a restart from what they have loaded, so the reload would be what stops them. Whether a
     // reload would stop something here: a player with an item loaded, playing or paused (jellyfin-web's own and DogEar's
-    // take their element's source away at a stop: 12.4's src/components/htmlMediaHelper.js:188-192), or its video page,
-    // whatever its player holds. Only looked at, never acted on.
+    // take their element's source away at a stop: 12.4's src/components/htmlMediaHelper.js:188-192; in Safari hls.js
+    // gives it as a source inside), or its video page, whatever its player holds. Only looked at, never acted on.
     function playsHere() {
-        if (/^#!?\/video\b/i.test(location.hash)) {
-            return true;
-        }
-        var players = document.querySelectorAll('audio, video');
-        for (var i = 0; i < players.length; i++) {
-            if (players[i].getAttribute('src') || players[i].querySelector('source')) { // hls.js gives Safari a source
-                return true;
-            }
-        }
-        return false;
+        return /^#!?\/video\b/i.test(location.hash) ||
+            !!document.querySelector('audio[src]:not([src=""]),video[src]:not([src=""]),audio source,video source');
     }
 
     // The countdown, or a hold when something plays, also when it began during the countdown.
@@ -1099,15 +1090,16 @@
         if (playsHere()) {
             owed = which;
             showReport(which);
-            reloadOnceQuiet(which, 0);
+            reloadOnceQuiet(0);
             return;
         }
         which.phase = 'back';
         which.reloadAt = Date.now() + T.reloadIn;
         save();
         render();
-        setTimeout(function () {
-            if (mon === which && which.reloadAt) {
+        clearTimeout(timer); // the report's end, which would take the countdown away
+        timer = setTimeout(function () {
+            if (mon === which) {
                 if (playsHere()) {
                     reloadSoon(which);
                 } else {
@@ -1119,22 +1111,27 @@
 
     // Nothing playing for three looks in a row: between two songs of a queue there is nothing for a moment either. Not
     // under a dialog, nor while the card is another's: a dropped connection's, or a later restart's, whose own reload
-    // then does for this one (back).
-    function reloadOnceQuiet(which, quiet) {
-        setTimeout(function () {
-            if (owed !== which) {
+    // then does for this one (back). Nor in a hidden tab: it looks again once shown.
+    function reloadOnceQuiet(quiet) {
+        clearTimeout(quietTimer);
+        if (!owed || document.hidden) {
+            return;
+        }
+        quietTimer = setTimeout(function () {
+            var which = owed;
+            if (!which) {
                 return;
             }
-            var busy = document.hidden || dialog || (mon && mon !== which) || playsHere();
-            if (busy || quiet < 2) {
-                reloadOnceQuiet(which, busy ? 0 : quiet + 1);
+            quiet = dialog || (mon && mon !== which) || playsHere() ? 0 : quiet + 1;
+            if (quiet < 3) {
+                reloadOnceQuiet(quiet);
                 return;
             }
             owed = null;
-            if (!mon) { // the report went meanwhile, and the page may be another
-                which.title = document.title;
-                mon = which;
+            if (!OUR_TITLE.test(document.title)) {
+                which.title = document.title; // the page may be another since
             }
+            mon = which; // the report may have gone
             reloadSoon(which);
         }, T.quietLook);
     }
@@ -1489,10 +1486,9 @@
         if (mon.stillWaiting && mon.stillWaiting.length) {
             html += '<p>Still waiting for another restart: ' + esc(mon.stillWaiting.join(', ')) + '.</p>';
         }
-        if (owed === mon) {
-            html += '<p class="sciMuted">The page reloads once nothing plays here, so it runs the server\'s current scripts.</p>';
-        } else if (mon.phase === 'back' && mon.reloadAt) {
-            html += '<p class="sciMuted">Reloading the page<span class="sciLeft" aria-hidden="true"></span>, so it runs the server\'s current scripts.</p>';
+        if (owed === mon || mon.reloadAt) {
+            html += '<p class="sciMuted">' + (owed === mon ? 'The page reloads once nothing plays here'
+                : 'Reloading the page<span class="sciLeft" aria-hidden="true"></span>') + ', so it runs the server\'s current scripts.</p>';
         }
         return html;
     }
