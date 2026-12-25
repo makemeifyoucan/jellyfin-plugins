@@ -215,9 +215,9 @@ public sealed class SampleStore : IDisposable
         try
         {
             ReadOnlySpan<byte> json = File.ReadAllBytes(FilePath);
-            if (json.StartsWith(Encoding.UTF8.Preamble))
+            if (json is [0xEF or 0xFE or 0xFF, ..])
             {
-                json = json[Encoding.UTF8.Preamble.Length..]; // an editor's: the reader takes none
+                json = Encoding.UTF8.GetBytes(File.ReadAllText(FilePath)); // a byte order mark: saved elsewhere
             }
 
             // The file is one level deeper than its samples, each of which the parser took at up to 64 levels, its

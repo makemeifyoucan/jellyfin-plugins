@@ -84,6 +84,12 @@ Check("store: saved and read back", reloaded.Count == 5 && reloaded.ToJson() == 
 Check("store: no temp file left", !File.Exists(store.FilePath + ".tmp"));
 reloaded.Clear();
 Check("store: clear empties the file", new SampleStore(dir, NullLogger<SampleStore>.Instance).Count == 0 && File.ReadAllText(store.FilePath) == "[]");
+foreach (var encoding in new Encoding[] { new UTF8Encoding(true), Encoding.Unicode, Encoding.BigEndianUnicode })
+{
+    File.WriteAllText(store.FilePath, "[{\"x\":1}]", encoding);
+    Check("store: a file saved elsewhere with a byte order mark is read (" + encoding.WebName + ")", new SampleStore(dir, NullLogger<SampleStore>.Instance).ToJson() == "[{\"x\":1}]");
+}
+
 File.WriteAllText(store.FilePath, "{not json");
 Check("store: unreadable file starts fresh", new SampleStore(dir, NullLogger<SampleStore>.Instance).Count == 0);
 var timed = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
