@@ -302,13 +302,21 @@ public sealed partial class BookService
     /// to unplayed would make WatchState drop a record set since. The record is read last, after Jellyfin's copy, so a Mark
     /// played or unplayed, or a place set, while that copy is read isn't written over. Known limit: one landing between the
     /// record's read and the save (no I/O there) is, until the next save.
+    /// With <paramref name="keepPlayed"/> (a report or Stop so near a file's start that Jellyfin moved neither its mark
+    /// nor its date: SessionManager.cs lines 852-855, 981-985), a file played in Jellyfin alone is left as it is: that date
+    /// tells which file was heard last. Known limit: with MinAudiobookResume set to 0, Jellyfin does move it.
     /// </summary>
-    public void PutBackJellyfinCopy(User user, BaseItem file, bool dropMark = false) =>
+    public void PutBackJellyfinCopy(User user, BaseItem file, bool dropMark = false, bool keepPlayed = false) =>
         SaveCopy(user, file, UserDataSaveReason.PlaybackProgress, ud =>
         {
             var record = _store.Get(user.Id, file.Id);
             var finished = record is { F: true };
             var cleared = record is null && _store.Cleared(user.Id, file.Id);
+            if (keepPlayed && record is null && ud.Played && !dropMark)
+            {
+                return false;
+            }
+
             ud.Played = finished || (ud.Played && !dropMark && !cleared);
             ud.PlaybackPositionTicks = finished || cleared ? 0 : record?.P ?? ud.PlaybackPositionTicks;
             ud.LastPlayedDate = ResumeCalculator.Known(record?.T);

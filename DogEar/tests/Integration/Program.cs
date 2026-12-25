@@ -1268,7 +1268,7 @@ Check("folder play paused during the wait: an idle Stop with no position doesn't
 Check("folder play paused during the wait: Play's report isn't written as the place", svc.GetResume(mist, user).FileIndex == 1, svc.GetResume(mist, user).FileIndex.ToString());
 
 // Jellyfin's own copy of a file's place, saved as Jellyfin saves one: with its event, which WatchState follows.
-void InJellyfin(BaseItem item, UserItemData data) => userDataMgr.SaveUserData(user, item, data, UserDataSaveReason.PlaybackStart, default);
+void InJellyfin(BaseItem item, UserItemData data, User? of = null) => userDataMgr.SaveUserData(of ?? user, item, data, UserDataSaveReason.PlaybackStart, default);
 // File 1 never heard with DogEar, the place set in file 2 alone: Jellyfin dates file 1 "last played" as it starts
 // (SessionManager.cs 12.4 lines 844-855), before the event DogEar resumes from. That date is the start itself, not a
 // place: the folder play still jumps to file 2 (dogear-bug-folder-jump-no-file1-record).
@@ -1425,30 +1425,49 @@ rp = svc.GetResume(mist, user);
 Check("the next file after the one before ended: its first seconds are the place", rp.FileIndex == 2 && rp.PositionTicks == TimeSpan.FromSeconds(3).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
 Raise("PlaybackStopped", StopOf(ch[2], 5, ""));
 
-// Previous to a file only Jellyfin has as played: its mark and date there are its own, from an earlier listen, and stay.
-// Without the date, a place left behind in an older file would be the latest.
-store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
-InJellyfin(ch[0], new UserItemData { Key = "file1", PlayCount = 1, PlaybackPositionTicks = TimeSpan.FromMinutes(6).Ticks, LastPlayedDate = DateTime.UtcNow.AddDays(-2) });
-InJellyfin(ch[1], new UserItemData { Key = "file2", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-1) });
-InJellyfin(ch[2], new UserItemData { Key = "file3" });
-var pressedPlayed = svc.GetResume(mist, user).FileIndex;
-Raise("PlaybackStart", StartOf(ch[1]));
-Raise("PlaybackProgress", Prog(ch[1], 0.05));
-Raise("PlaybackStopped", StopOf(ch[1], 4, ""));
-rp = svc.GetResume(mist, user);
+// Previous to a file only Jellyfin has as played, by a listener DogEar has nothing of: its mark and date there are its
+// own, from an earlier listen, and stay. Without the date, a place left behind in an older file would be the latest.
+var jfListener = new User("jf-listener", "Default", "Default");
+T By<T>(User who, T e) where T : PlaybackProgressEventArgs { e.Users = new List<User> { who }; return e; }
+InJellyfin(ch[0], new UserItemData { Key = "file1", PlayCount = 1, PlaybackPositionTicks = TimeSpan.FromMinutes(6).Ticks, LastPlayedDate = DateTime.UtcNow.AddDays(-2) }, jfListener);
+InJellyfin(ch[1], new UserItemData { Key = "file2", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-1) }, jfListener);
+var placeThen = svc.GetResume(mist, jfListener).FileIndex;
+Raise("PlaybackStart", By(jfListener, StartOf(ch[1])));
+Raise("PlaybackProgress", By(jfListener, Prog(ch[1], 0.05)));
+Raise("PlaybackStopped", By(jfListener, StopOf(ch[1], 4, "")));
+rp = svc.GetResume(mist, jfListener);
 Check("Previous to a file played in Jellyfin alone, stopped at 0:04: the place stays in file 3, not back in file 1",
-    pressedPlayed == 2 && rp.FileIndex == 2, $"{pressedPlayed} {rp.FileIndex} {rp.PositionTicks}");
+    placeThen == 2 && rp.FileIndex == 2, $"{placeThen} {rp.FileIndex} {rp.PositionTicks}");
 // Such a file under 5 minutes, a report handled before its start's event: Jellyfin marks none played this near the start
-// (UserDataManager.cs v12.4 lines 495-507), so the mark is an earlier listen's.
-var file2Length = ch[1].RunTimeTicks;
-ch[1].RunTimeTicks = TimeSpan.FromMinutes(4).Ticks;
-svc.SetFileProgress(mist, user, ch[2].Id, TimeSpan.FromMinutes(5).Ticks, false);
-InJellyfin(ch[1], new UserItemData { Key = "file2", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-1) });
-session.NowPlayingItem = null;
-Raise("PlaybackProgress", Prog(ch[1], 0.02));
-Check("Previous to a short file played in Jellyfin alone, its report before its start: still played there", userData[(user.Id, ch[1].Id)].Played, null);
-ch[1].RunTimeTicks = file2Length;
-Raise("PlaybackStopped", StopOf(ch[1], 2, ""));
+// (UserDataManager.cs v12.4 lines 491-507), so the mark is an earlier listen's.
+var (file1Length, file3Length) = (ch[0].RunTimeTicks, ch[2].RunTimeTicks);
+ch[0].RunTimeTicks = TimeSpan.FromMinutes(4).Ticks;
+InJellyfin(ch[0], new UserItemData { Key = "file1", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-2) }, jfListener);
+Raise("PlaybackProgress", By(jfListener, Prog(ch[0], 0.02)));
+Check("Previous to a short file played in Jellyfin alone, its report before its start: still played there", userData[(jfListener.Id, ch[0].Id)].Played, null);
+Raise("PlaybackStopped", By(jfListener, StopOf(ch[0], 2, "")));
+ch[0].RunTimeTicks = file1Length;
+
+// A file whose length Jellyfin doesn't know: Jellyfin marks it played, and dates it, at every report (lines 510-515).
+_ = PressedNext(null);
+ch[2].RunTimeTicks = null;
+InJellyfin(ch[2], new UserItemData { Key = "file3", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow });
+Raise("PlaybackProgress", Prog(ch[2], 0.05));
+rp = svc.GetResume(mist, user);
+Check("Next to a file of unknown length: neither its place nor played, though Jellyfin just marked it",
+    rp.FileIndex == 1 && !userData[(user.Id, ch[2].Id)].Played, $"{rp.FileIndex} {rp.PositionTicks} {userData[(user.Id, ch[2].Id)].Played}");
+ch[2].RunTimeTicks = file3Length;
+
+// Next to the book's last file, which Jellyfin alone has as played from an earlier listen: older than the place.
+InJellyfin(ch[0], new UserItemData { Key = "file1", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-3) }, jfListener);
+InJellyfin(ch[1], new UserItemData { Key = "file2", PlayCount = 1, PlaybackPositionTicks = TimeSpan.FromMinutes(6).Ticks, LastPlayedDate = DateTime.UtcNow.AddDays(-1) }, jfListener);
+InJellyfin(ch[2], new UserItemData { Key = "file3", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-2) }, jfListener);
+Raise("PlaybackStart", By(jfListener, StartOf(ch[2])));
+Raise("PlaybackProgress", By(jfListener, Prog(ch[2], 0.05)));
+Raise("PlaybackStopped", By(jfListener, StopOf(ch[2], 4, "")));
+rp = svc.GetResume(mist, jfListener);
+Check("Next to the last file, played in Jellyfin alone, stopped at 0:04: the place stays in file 2, file 3 still played",
+    rp.FileIndex == 1 && userData[(jfListener.Id, ch[2].Id)].Played, $"{rp.FileIndex} {rp.PositionTicks} {userData[(jfListener.Id, ch[2].Id)].Played}");
 if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
 store.Remove(user.Id, new[] { ch[1].Id }); // written anew, last: the same place again keeps its old time
 ResetPlaces();

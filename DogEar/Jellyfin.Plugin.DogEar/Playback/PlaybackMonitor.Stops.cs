@@ -131,11 +131,12 @@ public sealed partial class PlaybackMonitor
             }
 
             var prior = _store.Get(user.Id, e.Item.Id);
-            if (!finished && (jumpPending || PlaceElsewhere(book, user, e.Item.Id, ticks)))
+            var marked = MarkedNow(e, user);
+            if (!finished && (jumpPending || PlaceElsewhere(book, user, e.Item, ticks, marked)))
             {
                 // As at such a report (Reported): file 1 stopped at its start while its jump is on its way or held
                 // (Jellyfin's idle Stop), or a file stopped in its first seconds with the place in another.
-                PutBackPlaceElsewhere(user, e.Item, prior is not null, MarkedNow(e, user));
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked, keepPlayed: true);
                 continue;
             }
 
@@ -151,7 +152,7 @@ public sealed partial class PlaybackMonitor
             // yet gets none: the book stays where it was.
             if (!finished && ticks < StartedAtBeginningTicks && prior is null && LastPlaceOf(e, user)?.Ticks == ticks)
             {
-                _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedNow(e, user));
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
                 continue;
             }
 
@@ -210,11 +211,12 @@ public sealed partial class PlaybackMonitor
     private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion && !MarkedBefore(e, user);
 
     // Whether Jellyfin's played mark on a file is this very report's: it marks a file played at one in its last
-    // MaxAudiobookResume minutes (5 unless changed in its settings), but none in its first MinAudiobookResume (UserDataManager.cs
-    // v12.4 lines 491-507).
+    // MaxAudiobookResume minutes (5 unless changed in its settings), but none in its first MinAudiobookResume, and one whose
+    // length it doesn't know at every report (UserDataManager.cs v12.4 lines 491-515).
     private bool MarkedByReport(PlaybackProgressEventArgs e, User user, long pos, long runtime) =>
-        TimeSpan.FromTicks(pos).TotalMinutes >= _serverConfig.Configuration.MinAudiobookResume
-        && (pos >= runtime || TimeSpan.FromTicks(runtime - pos).TotalMinutes < _serverConfig.Configuration.MaxAudiobookResume) && !MarkedBefore(e, user);
+        (runtime <= 0 || (TimeSpan.FromTicks(pos).TotalMinutes >= _serverConfig.Configuration.MinAudiobookResume
+            && (pos >= runtime || TimeSpan.FromTicks(runtime - pos).TotalMinutes < _serverConfig.Configuration.MaxAudiobookResume)))
+        && !MarkedBefore(e, user);
 
     // Whether the file was marked played as its play started, by an earlier listen, and hasn't been changed by hand since,
     // as every way to take the mark off is.

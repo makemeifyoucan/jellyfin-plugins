@@ -181,13 +181,14 @@ public sealed partial class BookService
     /// 1193-1201). So the started file's Jellyfin date never counts (decided 21 Dec): with no record of DogEar's, its place in
     /// Jellyfin counts as heard just after the latest activity in the files before it (just after a file played with no date
     /// when there is none: ResumeCalculator.StartedWithoutDate): a book is heard in order. The book's other paths (its
-    /// page, DogEar's Play, the home rows) have no started file and keep Jellyfin's date: a limit.
+    /// page, DogEar's Play, the home rows) have no started file and keep Jellyfin's date: a limit. With
+    /// <paramref name="markedNow"/>, its played mark is this play's own too, and doesn't count.
     /// </summary>
-    public ResumePoint GetResume(Book book, User user, Guid startedId, long playedTo) =>
-        ResumeCalculator.Calculate(FileInputs(book, user, (startedId, playedTo)));
+    public ResumePoint GetResume(Book book, User user, Guid startedId, long playedTo, bool markedNow = false) =>
+        ResumeCalculator.Calculate(FileInputs(book, user, (startedId, playedTo, markedNow)));
 
     /// <summary>What is known of the user's progress in each of the book's files, in order: what ResumeCalculator works from.</summary>
-    public List<FileProgressInput> FileInputs(Book book, User user, (Guid Id, long PlayedTo)? started = null)
+    public List<FileProgressInput> FileInputs(Book book, User user, (Guid Id, long PlayedTo, bool MarkedNow)? started = null)
     {
         var inputs = new List<FileProgressInput>(book.Files.Count);
         var positions = _store.Get(user.Id, book.Files.Select(f => f.Id).ToList());
@@ -203,7 +204,8 @@ public sealed partial class BookService
             {
                 // Not played and with no place worth resuming past this play's own reach (Jellyfin may keep that, with
                 // MinAudiobookResume set to 0), the file isn't heard: the start alone isn't a place.
-                var ownReach = started!.Value.PlayedTo; // started is set: f.Id matched it
+                var (_, ownReach, markedNow) = started!.Value; // started is set: f.Id matched it
+                jf = jf with { Played = jf.Played && !markedNow };
                 var heard = jf.Played || jf.PositionTicks > Math.Max(PlaybackMonitor.MinimumWorthResumingTicks, ownReach);
                 jf = jf with { LastPlayedUtc = !heard ? null : latest?.AddTicks(1) ?? ResumeCalculator.StartedWithoutDate };
             }
