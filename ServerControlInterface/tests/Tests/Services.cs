@@ -62,10 +62,9 @@ static class Services
         var root = Directory.CreateTempSubdirectory("sci-services-").FullName;
         try
         {
-            // Started first and checked last: their waits (over StorageWait, 10 s) run while the other checks do, which hold
-            // pool threads at times, so the upper bound is loose.
+            // Started first and checked last: its wait (StorageWait, 10 s) runs while the other checks do, which hold
+            // pool threads at times, so its upper bound is loose.
             var timeout = Timeout(Path.Combine(root, "timeout"));
-            var slowLog = SlowLog(Path.Combine(root, "slow-log"));
             await StateChecks(check, Path.Combine(root, "state"));
             await PluginListChecks(check, Path.Combine(root, "plugins"));
             await HealthChecks(check, Path.Combine(root, "health"));
@@ -89,9 +88,6 @@ static class Services
                 timedOut.LogTimedOut && timedOut.LogErrors.Count == 0 && timedOut.LogNewestUtc is null
                 && timedOut.Findings.Single(f => f.Area == "Log") is { Level: Level.Warning, Key: null } said && said.Text.StartsWith("The server's log wasn't read", StringComparison.Ordinal),
                 string.Join(" | ", timedOut.Findings.Select(f => f.Text)));
-            var (slow, slowWaited) = await slowLog;
-            check("health: a log that is slow, but answers, is read to its end, however long that takes",
-                !slow.LogTimedOut && slow.LogErrors.Sum(g => g.Count) == 3 && slowWaited > HealthService.StorageWait, $"timed out={slow.LogTimedOut} errors={slow.LogErrors.Sum(g => g.Count)} waited={slowWaited.TotalSeconds:0.0} s");
         }
         finally
         {
@@ -300,31 +296,17 @@ static class Services
             answer.Wait(TimeSpan.FromSeconds(60));
             return Storage();
         });
-        var paths = LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60)));
+        var health = Health(LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60))), NoPlugins, hung, logWait: HealthService.StorageWait);
         var started = Stopwatch.StartNew();
         try
         {
-            var report = await Health(paths, NoPlugins, hung).CheckAsync();
+            var report = await health.CheckAsync();
             return (report, started.Elapsed);
         }
         finally
         {
             answer.Set();
         }
-    }
-
-    // Jellyfin's log on a slow drive or share: listing it and each of its three files take 3 seconds.
-    private static async Task<(HealthReport Report, TimeSpan Waited)> SlowLog(string root)
-    {
-        Directory.CreateDirectory(Path.Combine(root, "log"));
-        for (var i = 0; i < 3; i++)
-        {
-            File.WriteAllText(Path.Combine(root, "log", $"slow-{i}.log"), Error(DateTime.UtcNow.AddMinutes(-1), "ERR", "Failed"));
-        }
-
-        var started = Stopwatch.StartNew();
-        var report = await Health(LogAsked(root, () => Thread.Sleep(3000)), NoPlugins, NoStorage).CheckAsync();
-        return (report, started.Elapsed);
     }
 
     private static async Task HealthChecks(Action<string, bool, string?> check, string root)
@@ -975,6 +957,12 @@ static class Services
             warned.Clear();
         }
 
+        // A check that began before the computer slept, going on after one that began on waking: the plan was missed.
+        var overtaken = RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin");
+        restart.Schedule(overtaken);
+        whileReading = () => overtaken.Next(DateTime.UtcNow.AddHours(5), false, false);
+        restartTick();
+        check("restart: a plan found missed while an earlier check runs: that check does nothing from it", Warned().Length == 0 && overtaken.Missed, $"warned: {Warned()}, missed: {overtaken.Missed}");
         restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
         restartTick();
         check("restart: a check warns from the plan in place", Warned() == "Jellyfin restarts in 10 minutes.", Warned());
@@ -1360,7 +1348,7 @@ static class Services
         NullLogger<RestartService>.Instance);
 
     // Jellyfin started (core startup completed) unless said otherwise.
-    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null) => new(
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null, TimeSpan? logWait = null) => new(
         system,
         Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
         plugins,
@@ -1370,7 +1358,7 @@ static class Services
         paths,
         Restart(paths, plugins, false),
         maintenance ?? Maintenance(paths),
-        NullLogger<HealthService>.Instance);
+        NullLogger<HealthService>.Instance) { LogWait = logWait ?? TimeSpan.FromSeconds(30) };
 
     // The paths in root; `asked` runs each time the log's folder is asked for (only reading the log does).
     private static IApplicationPaths LogAsked(string root, Action asked)

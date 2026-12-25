@@ -116,8 +116,13 @@ public sealed class RestartPlan
 
         if (nowUtc >= AtUtc)
         {
-            Missed = nowUtc - AtUtc > LateFor;
-            return Missed ? PlanStep.Missed : PlanStep.Restart;
+            if (nowUtc - AtUtc <= LateFor)
+            {
+                return PlanStep.Restart;
+            }
+
+            Missed = true;
+            return PlanStep.Missed;
         }
 
         // One warning for all those due: a late check doesn't send two.

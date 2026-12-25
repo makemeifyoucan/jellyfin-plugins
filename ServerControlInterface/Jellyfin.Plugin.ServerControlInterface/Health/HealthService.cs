@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -29,11 +28,14 @@ namespace Jellyfin.Plugin.ServerControlInterface.Health;
 /// </summary>
 public sealed class HealthService : IHostedService, IDisposable
 {
-    /// <summary>
-    /// The longest the storage check waits, and the longest the log's read may go without an answer: a share that doesn't
-    /// answer would otherwise hold the page.
-    /// </summary>
+    /// <summary>The longest the storage check waits: a share that doesn't answer would otherwise hold the page.</summary>
     public static readonly TimeSpan StorageWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Gets the longest a look waits for the log to be read, for the same reason: 16 MB at most, which a drive that reads
+    /// half a megabyte a second does in this time.
+    /// </summary>
+    public TimeSpan LogWait { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>The most of each log file read, from its end.</summary>
     public const int LogTailBytes = 4 * 1024 * 1024;
@@ -290,7 +292,7 @@ public sealed class HealthService : IHostedService, IDisposable
 
         if (r.LogTimedOut)
         {
-            yield return new Finding { Level = Level.Warning, Area = "Log", Text = $"The server's log wasn't read: the drive or share it is on gave no answer for {StorageWait.TotalSeconds:0} seconds." };
+            yield return new Finding { Level = Level.Warning, Area = "Log", Text = "The server's log wasn't read in time: the drive or share it is on may be slow, or not answering." };
         }
 
         var fatal = r.LogFatal;
@@ -336,10 +338,10 @@ public sealed class HealthService : IHostedService, IDisposable
             FailedTasks = FailedTasks()
         };
 
-        // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer. Each look
-        // reads it itself: an earlier read may hang for good, the share mounted anew meanwhile.
-        var read = new LogRead();
-        var log = readLog ? Task.Run(() => ReadLog(read, now)) : null;
+        // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer; its own
+        // wait runs from here too. Each look reads it itself: an earlier read may hang for good, the share mounted anew
+        // meanwhile.
+        var log = readLog ? Task.Run(() => ReadLog(now)).WaitAsync(LogWait) : null;
 
         // One storage check at a time: one on a drive or share that doesn't answer holds its thread until it does, and a
         // look while it hangs waits on the same check rather than hold another thread.
@@ -374,16 +376,19 @@ public sealed class HealthService : IHostedService, IDisposable
             report.Unmeasured = folders.Where(f => f.Found && f.FreeBytes < 0).ToList();
         }
 
-        if (log is not null && !await EndsAsync(log, read).ConfigureAwait(false))
+        if (log is not null)
         {
-            report.LogTimedOut = true;
-        }
-        else if (log is not null)
-        {
-            var groups = await log.ConfigureAwait(false);
-            report.LogErrors = groups.Take(50).ToList();
-            report.LogFatal = groups.Sum(g => g.FatalCount); // counted before the list is cut
-            report.LogNewestUtc = read.NewestUtc;
+            try
+            {
+                var read = await log.ConfigureAwait(false);
+                report.LogErrors = read.Groups.Take(50).ToList();
+                report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
+                report.LogNewestUtc = read.NewestUtc;
+            }
+            catch (TimeoutException)
+            {
+                report.LogTimedOut = true; // the read is left behind, with its thread
+            }
         }
 
         var plugins = Plugin.Installed(_plugins)?.Select(p => (p.Name, p.Version.ToString(), PluginLine.StatusOf(p))).ToList(); // null: an install was changing the list
@@ -395,19 +400,6 @@ public sealed class HealthService : IHostedService, IDisposable
         _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null) : null;
 
         return report;
-    }
-
-    // True once the log's read has ended, in failure too: a slow drive that answers is waited for. False when it has given no
-    // answer for StorageWait: the read is left behind, with its thread.
-    private static async Task<bool> EndsAsync(Task log, LogRead read)
-    {
-        TimeSpan left;
-        while (!log.IsCompleted && (left = StorageWait - read.SinceAnswer) > TimeSpan.Zero)
-        {
-            await log.WaitAsync(left).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-
-        return log.IsCompleted;
     }
 
     // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
@@ -492,17 +484,13 @@ public sealed class HealthService : IHostedService, IDisposable
         return list;
     }
 
-    // The errors in the newest 16 MB of the last 24 hours' logs, of each file at most its last 4 MB, the latest group first.
-    private List<LogGroup> ReadLog(LogRead read, DateTime nowUtc)
+    // The newest 16 MB of the last 24 hours' logs, of each file at most its last 4 MB.
+    private LogRead ReadLog(DateTime nowUtc)
     {
         var files = new List<LogFileLine>();
         try
         {
-            foreach (var file in LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server"))
-            {
-                read.Answered();
-                files.Add(file);
-            }
+            files = LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server").ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -522,7 +510,9 @@ public sealed class HealthService : IHostedService, IDisposable
             left -= Math.Min(LogTailBytes, file.Size);
         }
 
-        return HealthRules.ScanLog(LogLines(chosen, read), nowUtc.AddHours(-24));
+        var read = new LogRead();
+        read.Groups = HealthRules.ScanLog(LogLines(chosen, read), nowUtc.AddHours(-24));
+        return read;
     }
 
     // The files' lines, the oldest file first, read as the scan asks for them, not kept. The newest entry's time is noted in
@@ -532,7 +522,7 @@ public sealed class HealthService : IHostedService, IDisposable
         foreach (var (name, most) in Enumerable.Reverse(files))
         {
             var path = Path.Combine(_paths.LogDirectoryPath, name);
-            using var reader = OpenTail(path, most, read);
+            using var reader = OpenTail(path, most);
             if (reader is null)
             {
                 continue;
@@ -556,7 +546,6 @@ public sealed class HealthService : IHostedService, IDisposable
                     break;
                 }
 
-                read.Answered();
                 if (LogReader.TimeOf(line) is { } at && !(read.NewestUtc >= at))
                 {
                     read.NewestUtc = at;
@@ -568,14 +557,18 @@ public sealed class HealthService : IHostedService, IDisposable
     }
 
     // Jellyfin keeps writing the file: read it shared, only its end. Null when it's gone or can't be read.
-    private StreamReader? OpenTail(string path, long most, LogRead read)
+    private StreamReader? OpenTail(string path, long most)
     {
         FileStream? stream = null;
         StreamReader? reader = null;
         try
         {
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
             stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
-            read.Answered();
             var skip = Math.Max(0, stream.Length - most);
             stream.Seek(skip, SeekOrigin.Begin);
             reader = new StreamReader(stream, Encoding.UTF8, true, 65536);
@@ -595,15 +588,11 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // The log as it is read: when the newest entry so far was written, and how long since its drive or share last answered.
+    // The log's errors of the last 24 hours, the latest group first, and when the newest entry read was written.
     private sealed class LogRead
     {
-        private long _answeredAt = Stopwatch.GetTimestamp();
+        public List<LogGroup> Groups { get; set; } = new();
 
         public DateTime? NewestUtc { get; set; }
-
-        public TimeSpan SinceAnswer => Stopwatch.GetElapsedTime(Volatile.Read(ref _answeredAt));
-
-        public void Answered() => Volatile.Write(ref _answeredAt, Stopwatch.GetTimestamp());
     }
 }

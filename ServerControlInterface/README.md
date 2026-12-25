@@ -152,8 +152,8 @@ worst first, each with what to do about it; then the detail:
 - **Scheduled tasks that failed** the last time they ran, with the error.
 - **Errors in the server's log:** the last 24 hours of errors, alike ones together (names, paths and numbers set
   aside), how many times and when last, with the exception's first line. Fatal ones are a problem. It reads the end
-  of long logs only, and says how much, and when the newest entry it read was written. When the log's drive or share
-  gives no answer for 10 seconds, it says that the log wasn't read.
+  of long logs only, and says how much, and when the newest entry it read was written. When that takes over 30
+  seconds, on a drive or share that is slow or doesn't answer, it says that the log wasn't read.
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 

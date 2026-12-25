@@ -1588,9 +1588,9 @@
             } else {
                 dismiss();
             }
-        } else if (what === 'cancelPlan') {
+        } else if (what === 'cancelPlan' || what === 'dropMissed') {
             b.disabled = true;
-            var missed = !!(status && status.Plan && status.Plan.Missed);
+            var missed = what === 'dropMissed'; // as the card said: the status may hold another plan by now
             cancelPlan(missed).then(function () {
                 // A look sent before this answer may have been read before the cancel (the server takes requests in
                 // any order): one sent now is the latest, so none of those is kept, and it shows what came since
@@ -1730,12 +1730,12 @@
                 '<div class="sciActions"><button type="button" class="sciButton sciPrimary" data-sci="maintOff">Turn off</button></div>';
         }
         if (plan) {
-            // A missed one stays on the server until it is dismissed (the same button as Cancel) or replaced.
+            // A missed one stays on the server until it is dismissed or replaced.
             var missed = plan.Missed;
             html += '<div class="sciHead' + (m ? ' sciSecond' : '') + '"><span class="sciDot"></span><b>' + (missed ? 'Scheduled restart missed' : 'Restart scheduled') + '</b></div>' +
                 '<div class="sciDetail"><p>' + esc(planWords(plan)) + '</p>' +
                 (plan.By ? '<p class="sciMuted">Asked by ' + esc(plan.By) + '.' + (missed ? '' : ' The server keeps it; this page can close.') + '</p>' : '') + '</div>' +
-                '<div class="sciActions"><button type="button" class="sciButton" data-sci="cancelPlan">' + (missed ? 'Dismiss' : 'Cancel restart') + '</button>' +
+                '<div class="sciActions"><button type="button" class="sciButton" data-sci="' + (missed ? 'dropMissed">Dismiss' : 'cancelPlan">Cancel restart') + '</button>' +
                 '<button type="button" class="sciButton" data-sci="planNow">' + (missed ? 'Restart…' : 'Restart now…') + '</button></div>';
         }
         var el = cardEl();

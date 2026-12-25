@@ -204,7 +204,7 @@
 
             function drawLog() {
                 if (report.LogTimedOut) {
-                    q('sciLog').innerHTML = '<p>' + marked(1, 'The log wasn\'t read: its drive or share didn\'t answer.') + '</p>';
+                    q('sciLog').innerHTML = '<p>' + marked(1, 'The log wasn\'t read in time: the drive or share it is on may be slow, or not answering.') + '</p>';
                     return;
                 }
                 var groups = list(report.LogErrors);

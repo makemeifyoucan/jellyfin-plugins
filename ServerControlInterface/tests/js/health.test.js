@@ -157,7 +157,7 @@ run(async () => {
         // The log's drive or share didn't answer: not read is not "none found".
         const { doc, errors, close } = await open(Object.assign({}, fine, { LogTimedOut: true, LogNewestUtc: null }));
         const log = doc.querySelector('#sciLog').textContent;
-        check('log: not read: says so, not that none was found', log === 'The log wasn\'t read: its drive or share didn\'t answer.' && errors.length === 0, log);
+        check('log: not read in time: says so, not that none was found', log === 'The log wasn\'t read in time: the drive or share it is on may be slow, or not answering.' && errors.length === 0, log);
         close();
     }
     {
