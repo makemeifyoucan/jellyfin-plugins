@@ -626,7 +626,7 @@ Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp
 // book again (dogear-bug-autoresume-seek-after-early-stop). The stops a jump outlives come only once it is held or
 // sent.
 sentPlay.Clear();
-svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
+svc.ConsumeIntent(user.Id, ch[0].Id, true); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
 await Task.Delay(500);
@@ -634,7 +634,7 @@ Check("folder play stopped by the listener during the wait: no jump", sentPlay.C
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false); // the stop at 0:01 isn't the place
 // The earlier play of file 1's stop event after the new folder play's start: the jump still goes.
 sentPlay.Clear();
-svc.ConsumeIntent(user.Id, ch[0].Id);
+svc.ConsumeIntent(user.Id, ch[0].Id, true);
 Arrivals.ArriveStop(session, user, ch[0].Id); // the earlier play's stop came first
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(2).Ticks, Session = session }, arrived: false);
@@ -646,7 +646,7 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false)
 // Folder plays (dogear-bug-autoresume-wait-rewrite's pins): the jumps sent within the wait and well past it, each
 // folder play a new one (the last jump's plan marked file 1 as its own for 30 s).
 async Task<int> JumpsSent() { await Task.Delay(500); lock (sentLock) { return sentPlay.Count; } }
-void NewFolderPlay() { sentPlay.Clear(); svc.ConsumeIntent(user.Id, ch[0].Id); }
+void NewFolderPlay() { sentPlay.Clear(); svc.ConsumeIntent(user.Id, ch[0].Id, true); }
 // A song stopped before the folder starts doesn't hold back its jump.
 NewFolderPlay();
 Raise("PlaybackStart", StartOf(song));
@@ -660,7 +660,6 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false)
 // entries have new names; from a page loaded again they have the same ones, but the app was opened since.
 async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, bool opened = false, bool stopped = true, bool stopReadLate = false, bool again = false)
 {
-    void AppOpened() => Arrivals.Open(session, user);
     NewFolderPlay();
     AppOpened(); // the case before this one is forgotten
     var (before, now) = (StartOf(from), StartOf(ch[0]));
@@ -726,6 +725,80 @@ rp = svc.GetResume(mist, user);
 Check("moved to file 1 and listened on: the place is file 1's", rp.FileIndex == 0 && rp.PositionTicks == TimeSpan.FromMinutes(0.5).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
 store.Remove(user.Id, new[] { ch[0].Id, ch[1].Id }); // both written anew, file 2 last: the same place again keeps its old time
 ResetPlaces();
+// DogEar starts the book in file 2, the listener stops it and plays its folder, all within 30 s: a new play of file 1,
+// which jumps. A client that doesn't tell its queue: that may be Previous, so file 1 plays on.
+void AppOpened() => Arrivals.Open(session, user);
+void Planned(int file) => svc.RecordIntent(user.Id, svc.PlanAt(mist, new ResumePoint { IsStarted = true, FileIndex = file }));
+void StartIn(BaseItem[]? queue, BaseItem file, double minutes, int firstName)
+{
+    var start = StartOf(file, minutes);
+    if (queue is null)
+    {
+        Raise("PlaybackStart", start);
+        return;
+    }
+
+    Arrivals.ArriveInQueue(session, user, start, queue, firstName);
+    Raise("PlaybackStart", start, arrived: false);
+}
+
+async Task<int> FolderPlaySoonAfter(BaseItem[]? queue)
+{
+    NewFolderPlay();
+    AppOpened(); // the case before this one is forgotten
+    Planned(1);
+    StartIn(queue, ch[1], 12, 0);
+    Raise("PlaybackStopped", StopOf(ch[1], 12 * 60 + 2, ""));
+    StartIn(queue, ch[0], 0, 3); // a new queue: its entries have new names
+    var jumps = await JumpsSent();
+    Raise("PlaybackStopped", StopOf(ch[0], 1, ""));
+    ResetPlaces();
+    return jumps;
+}
+
+var soonAfterStart = await FolderPlaySoonAfter(ch);
+Check("folder play soon after DogEar's own start of the book in file 2: jumps", soonAfterStart == 1, soonAfterStart.ToString());
+var soonNoQueue = await FolderPlaySoonAfter(null);
+Check("file 1 soon after DogEar's own start of file 2, on a client that doesn't tell its queue: plays on", soonNoQueue == 0, soonNoQueue.ToString());
+// Previous pressed while DogEar's own start of file 2 loads: file 1 starts first. Pressed twice in DogEar, from file 3:
+// file 2's start, then file 1's, each planned before either.
+async Task<int> MovedWhileLoading(int[] planned, int[] started)
+{
+    NewFolderPlay();
+    AppOpened();
+    foreach (var file in planned)
+    {
+        Planned(file);
+    }
+
+    foreach (var file in started)
+    {
+        StartIn(ch, ch[file], 0, file * 3);
+    }
+
+    var jumps = await JumpsSent();
+    Raise("PlaybackStopped", StopOf(ch[started[^1]], 1, ""));
+    ResetPlaces();
+    return jumps;
+}
+
+var whileLoading = await MovedWhileLoading([1], [0]);
+Check("Previous pressed while DogEar's own start of file 2 loads: file 1 plays on, no jump back", whileLoading == 0, whileLoading.ToString());
+var pressedInDogEar = await MovedWhileLoading([1, 0], [1, 0]);
+Check("DogEar's Previous pressed twice, both starts planned before the first came: file 1 plays on, no jump back", pressedInDogEar == 0, pressedInDogEar.ToString());
+// A chapter picked in file 1 while file 2 has an older place, then Next: file 2 plays from its start, no seek to that place.
+NewFolderPlay();
+sentState.Clear();
+svc.NotePick(user.Id, mist, 0, 0, session.DeviceId);
+svc.RecordIntent(user.Id, svc.BuildPlan(mist, user, 0, null, false));
+StartIn(ch, ch[0], 0, 0);
+Raise("PlaybackStopped", StopOf(ch[0], 5, ""));
+StartIn(ch, ch[1], 0, 0);
+var afterNext = await SeeksSent();
+Check("Next soon after a chapter picked in file 1: file 2 plays from its start", afterNext == 0, afterNext.ToString());
+Raise("PlaybackStopped", StopOf(ch[1], 1, ""));
+store.Remove(user.Id, new[] { ch[0].Id, ch[1].Id }); // both written anew, file 2 last: the same place again keeps its old time
+ResetPlaces();
 // Stopped and played again from 0:00, the two start events raised the other way round: one jump.
 NewFolderPlay();
 var (firstPlay, replay) = (StartOf(ch[0]), StartOf(ch[0]));
@@ -758,7 +831,7 @@ sentPlay.Clear();
 async Task<bool> PausedDuringWait()
 {
     sentPlay.Clear(); sentState.Clear();
-    svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
+    svc.ConsumeIntent(user.Id, ch[0].Id, true); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
     Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
     session.PlayState.IsPaused = true;
     Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
@@ -887,7 +960,7 @@ Check("folder play paused during the wait: Jellyfin's automated report isn't Pla
 // The client's own paused report counts, not the session's state, which Jellyfin's automated report from before the
 // Pause can set back to playing (SessionInfo.OnProgressTimerCallback, 12.4).
 sentPlay.Clear(); sentState.Clear();
-svc.ConsumeIntent(user.Id, ch[0].Id);
+svc.ConsumeIntent(user.Id, ch[0].Id, true);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 session.PlayState.IsPaused = false; // as the automated tick left it
 Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
@@ -1341,7 +1414,7 @@ Check("folder play from file 1 with only this play's few seconds in Jellyfin: th
 store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
 InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, LastPlayedDate = DateTime.UtcNow });
 sentPlay.Clear(); sentState.Clear();
-svc.ConsumeIntent(user.Id, ch[0].Id);
+svc.ConsumeIntent(user.Id, ch[0].Id, true);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 session.PlayState.IsPaused = true;
 Raise("PlaybackProgress", Prog(ch[0], 9.0 / 60, paused: true));
@@ -1369,7 +1442,7 @@ InJellyfin(ch[1], new UserItemData { Key = ch[1].Id.ToString("N"), Played = true
 InJellyfin(ch[2], new UserItemData { Key = ch[2].Id.ToString("N"), PlaybackPositionTicks = TimeSpan.FromMinutes(20).Ticks, PlayCount = 1, LastPlayedDate = DateTime.UtcNow });
 ResetLateStop();
 sentPlay.Clear(); sentState.Clear();
-svc.ConsumeIntent(user.Id, ch[2].Id); // the last jump's plan marked file 3 as its own for 30 s
+svc.ConsumeIntent(user.Id, ch[2].Id, true); // the last jump's plan marked file 3 as its own for 30 s
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 var seekedMulti = Sent(() => sentState.Count > 0);
 Check("a book of several files heard before DogEar: the started file's own date doesn't hide its place, auto-resume seeks there",
@@ -1582,7 +1655,7 @@ foreach (long? at in new long?[] { 0, null })
 {
     _ = PressedNext(null);
     sentState.Clear();
-    svc.ConsumeIntent(user.Id, ch[1].Id);
+    svc.ConsumeIntent(user.Id, ch[1].Id, true);
     svc.NotePick(user.Id, mist, 1, at, session.DeviceId);
     Raise("PlaybackStart", StartOf(ch[1]));
     await Task.Delay(400);
@@ -1614,7 +1687,7 @@ session.NowPlayingItem = null;
 
 // natural advance to the next file shouldn't trigger anything
 sentPlay.Clear(); sentState.Clear();
-svc.ConsumeIntent(user.Id, ch[2].Id); // the jump's plan marked file 3 as its own for 30 s: a file's length later, gone
+svc.ConsumeIntent(user.Id, ch[2].Id, true); // the jump's plan marked file 3 as its own for 30 s: a file's length later, gone
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(30).Ticks, PlayedToCompletion = true, Session = session });
 await Task.Delay(20);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
@@ -5814,7 +5887,7 @@ Check("a stop in the last 30 s is the end", store.Get(user.Id, longOne.Id)!.F);
 Raise("PlaybackStopped", Stop(parts[1], 28.5, completed: true));
 var bigPlan = new PlayPlanDto { ItemIds = Enumerable.Range(0, 1200).Select(_ => Guid.NewGuid()).ToArray(), StartIndex = 0 };
 svc.RecordIntent(user.Id, bigPlan);
-Check("a plan of 1,200 files: the start of its first is still the plugin's own", svc.ConsumeIntent(user.Id, bigPlan.ItemIds[0]) && svc.ConsumeIntent(user.Id, bigPlan.ItemIds[^1]));
+Check("a plan of 1,200 files: the start of its first is still the plugin's own", svc.ConsumeIntent(user.Id, bigPlan.ItemIds[0], true));
 svc.RecordIntent(user.Id, svc.BuildPlan(spaceborn, user, 2, null, false));
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = parts[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 await Task.Delay(100);

@@ -229,7 +229,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             return;
         }
 
-        if (_books.ConsumeIntent(user.Id, item.Id) || pick?.Ticks is not null)
+        if (_books.ConsumeIntent(user.Id, item.Id, turn?.Play?.NowPlayingQueue is { Count: > 0 }) || pick?.Ticks is not null)
         {
             return; // started by our own player at an exact point
         }
