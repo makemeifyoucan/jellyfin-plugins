@@ -1128,10 +1128,14 @@
 
     // The player a nextTrack naming player, or none, is a user's Next for: one of Jellyfin's own whose queue
     // playbackManager runs, its item not ended (Jellyfin's own nextTrack comes after an item's end, 3599), outside
-    // SyncPlay; null for any other nextTrack.
+    // SyncPlay; null for any other nextTrack, and for an item with no Id (a trailer from the web), whose end Jellyfin
+    // doesn't mark (3563).
     function usersNext(pm, player) {
         var p = player || pm.getCurrentPlayer();
-        return !pm.syncPlayEnabled && queuedPlayer(p) && !streamEnded(p) ? p : null;
+        if (pm.syncPlayEnabled || !queuedPlayer(p) || streamEnded(p) || (p.streamInfo && !streamItem(p.streamInfo))) {
+            return null;
+        }
+        return p;
     }
 
     // The item a stream plays (its Id), if it has one.
@@ -7015,8 +7019,9 @@
     // entry. Hooked after next-twice, whose rules then see that entry as well (a Next it keeps back is counted here when
     // pressed and when carried out).
     // Left alone: the queue's last entry, which Next starts again as Jellyfin has it; a Next in the moment between an
-    // item's end and its repeat; a SyncPlay group, another plugin's player, a player with a queue of its own. Up Next's
-    // Start Now (upnextdialog.js 112) is a Next too: it moves on, though the dialog names the episode playing.
+    // item's end and its repeat; a trailer from the web (usersNext); a SyncPlay group, another plugin's player, a player
+    // with a queue of its own. Up Next's Start Now (upnextdialog.js 112) is a Next too: it moves on, though the dialog
+    // names the episode playing.
     // Not checked: a Jellyfin that has this right gives the same entry, so the fix changes nothing there until a plugin
     // release retires it (FixedIn).
 

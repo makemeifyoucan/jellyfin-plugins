@@ -9776,6 +9776,13 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const other = await repeating('f=next-repeat', { other: true });
         other.next(); await other.settle();
         check('next-repeat: another plugin\'s player is left alone', left(other, 0), other.detail());
+        // A trailer from the web (playTrailers, playbackmanager.js v12.4 4040-4048): with no Id, its end isn't marked
+        // (3563-3569), so Jellyfin's own nextTrack then looks like a user's. The fake plays no such item and marks by its
+        // server: the one playing loses both.
+        const online = await repeating('f=next-repeat');
+        online.audio.streamInfo.item = Object.assign({}, online.audio.streamInfo.item, { Id: undefined, ServerId: undefined });
+        await online.ends(); await online.settle();
+        check('next-repeat: an online trailer (no Id) ending by itself is repeated', left(online, 0) && online.starts.join() === 'song1,song1', online.detail());
         const idle = await nextTwices('f=next-repeat');
         idle.pm.nextTrack();
         check('next-repeat: a Next with nothing playing is left alone', !appliedCount(idle.w, 'next-repeat') && quiet(idle), idle.detail());
