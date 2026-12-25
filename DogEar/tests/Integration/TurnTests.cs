@@ -187,7 +187,7 @@ static class TurnTests
         var started = await pipe.Send("POST", "/Sessions/Playing", "{}");
         var turn = TurnIn(started);
         check("turns: a start is numbered under its device's key (client, device, user), stored as its latest and put in Items",
-            turn == new Turn(Key, 1) && turns.IfLive(new Turn(Key.ToUpperInvariant(), 1), Book) && pipe.Reached == 1 && Unknown(turns) == 0, turn?.ToString());
+            turn is { Number: 1 } && turn.Key == Key && turns.IfLive(new Turn(Key.ToUpperInvariant(), 1), Book) && pipe.Reached == 1 && Unknown(turns) == 0, turn?.ToString());
         answer = _ => Task.FromResult(Signed(client: "Jellyfin Android"));
         var otherClient = await new Pipe(turns, Auth).Send("POST", "/Sessions/Playing", "{}");
         answer = _ => Task.FromResult(Signed());
@@ -234,7 +234,7 @@ static class TurnTests
             }
 
             answer = _ => Task.FromResult(Signed(client: client));
-            var from = TurnIn(await moving.Send("POST", "/Sessions/Playing", second))?.MovedFrom;
+            var from = TurnIn(await moving.Send("POST", "/Sessions/Playing", second)) is { } numbered ? played.MovedFrom(numbered) : null;
             answer = _ => Task.FromResult(Signed());
             return moving.Bodies[^1] == second ? from : throw new InvalidOperationException("the body wasn't read whole");
         }
@@ -265,8 +265,8 @@ static class TurnTests
         var (songStops, bookStarts) = (Arrivals.InQueue(Song, 0, Book, Song), Arrivals.InQueue(Book, 0, Book, Song));
         turns.RecordStop(Key, 2, Song, songStops.Entry);
         turns.RecordStop(Key, 1, Book, bookStarts.Entry);
-        check("turns: by arrival, whatever order the bodies are read in: a start before the stop isn't a move, one after it is, from the latest stop; within 15 s",
-            turns.MovedFrom(Key, 1, bookStarts) is null && turns.MovedFrom(Key, 3, bookStarts) == Song && turns.MoveLimit == TimeSpan.FromSeconds(15), null);
+        check("turns: moved from the latest stop, by arrival, whatever order the bodies are read in; within a minute",
+            turns.MovedFrom(new Turn(Key, 3, bookStarts)) == Song && turns.MoveLimit == TimeSpan.FromMinutes(1), null);
 
         // A stop's item, from each route's path and from the body, which the last step still reads whole.
         var stopBody = $"{{\"itemId\":\"{Book:N}\",\"PositionTicks\":10000000}}";

@@ -87,7 +87,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Report> _reports = new(ListeningCounter.MaxGap * 2, 2000);
 
     // A folder's jump on its way (JumpAsync), held while the listener has paused file 1 (HoldWhilePaused, OnJumpReport),
-    // or just sent, by session (Covers); or never to be sent, for a move to file 1 (Resume). It leaves at the next start's
+    // or just sent, by session (Covers); or never to be sent, for a move to file 1 (JumpAsync). It leaves at the next start's
     // event, at its release, or when it dies or fails.
     private readonly ExpiringCache<string, PendingJump> _jumps = new(TimeSpan.FromHours(12), 1000);
 

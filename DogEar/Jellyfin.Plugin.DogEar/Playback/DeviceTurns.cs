@@ -38,11 +38,12 @@ public sealed class DeviceTurns
 
     // The queue's entry each device's latest stop ended, for the next start's MovedFrom; none when its app was opened since.
     // Kept as long as that start can still be a move within the queue: jellyfin-web sends the stop as it moves, then the
-    // start once the new item plays (playbackmanager.js v12.4 lines 3617-3652), on a slow connection some seconds later.
+    // start once the new item plays (playbackmanager.js v12.4 lines 3617-3652, 2681-2768), on a slow connection much later.
     // The entry's name alone doesn't tell a move from a new play: a row of a Jellyfin playlist has the same one at each
     // play (PlaylistsController.cs v12.4 line 559), and each page of a browser names its entries from the same first number
-    // (playqueuemanager.js v12.4 line 3). So a playlist played again within that time counts as a move (a limit).
-    private readonly ExpiringCache<string, (long Number, QueueItem? Entry)> _ended = new(TimeSpan.FromSeconds(15), 1000, StringComparer.OrdinalIgnoreCase);
+    // (playqueuemanager.js v12.4 line 3). So a playlist's row played again within that time counts as a move, and a move
+    // that takes longer doesn't (limits).
+    private readonly ExpiringCache<string, (long Number, QueueItem? Entry)> _ended = new(TimeSpan.FromMinutes(1), 1000, StringComparer.OrdinalIgnoreCase);
 
     // The numbers whose lookup hasn't ended, and the sender of those whose sender is known (a stop whose body is read).
     private readonly SortedSet<long> _unknown = new();
@@ -102,15 +103,16 @@ public sealed class DeviceTurns
     }
 
     /// <summary>
-    /// The item a numbered start moved from: the one its device stopped just before it, when that play's entry is in this
-    /// one's queue. Null for any other start, and for a client that doesn't tell its queue.
+    /// The item a start moved from: the one its device stopped last, when that play's entry is in the start's queue. Null
+    /// for any other start, and for a client that doesn't tell its queue. Asked a moment after the start, as the stop can be
+    /// slower to come or to be read.
     /// </summary>
-    public Guid? MovedFrom(string key, long number, QueuedPlay? play)
+    public Guid? MovedFrom(Turn turn)
     {
         lock (_lock)
         {
-            return _ended.TryGet(key, out var ended) && ended.Number < number && ended.Entry is { } entry
-                && play?.NowPlayingQueue?.Contains(entry) == true ? entry.Id : null;
+            return _ended.TryGet(turn.Key, out var ended) && ended.Entry is { } entry
+                && turn.Play?.NowPlayingQueue?.Contains(entry) == true ? entry.Id : null;
         }
     }
 

@@ -658,23 +658,30 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false)
 // Previous, or file 1 picked in Jellyfin's queue, from another file of the book: file 1 plays, as the listener asked
 // (dogear-bug-native-app-previous-jumps-back). A new play of the folder still jumps: from the same page its queue's
 // entries have new names; from a page loaded again they have the same ones, but the app was opened since.
-async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, bool opened = false, bool stopped = true)
+async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, bool opened = false, bool stopped = true, bool stopLate = false)
 {
+    void AppOpened() => Raise("CapabilitiesChanged", new SessionEventArgs { SessionInfo = session });
     NewFolderPlay();
+    AppOpened(); // the case before this one is forgotten
     var (before, now) = (StartOf(from), StartOf(ch[0]));
     Raise("PlaybackStart", before);
-    if (stopped)
+    if (stopped && !stopLate)
     {
         Arrivals.ArriveStopInQueue(session, user, from.Id, queue);
     }
 
     if (opened)
     {
-        Raise("CapabilitiesChanged", new SessionEventArgs { SessionInfo = session });
+        AppOpened();
     }
 
     Arrivals.ArriveInQueue(session, user, now, queue, firstNow);
     Raise("PlaybackStart", now, arrived: false);
+    if (stopLate)
+    {
+        Arrivals.ArriveStopInQueue(session, user, from.Id, queue);
+    }
+
     var jumps = await JumpsSent();
     svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
     return jumps;
@@ -682,6 +689,8 @@ async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, 
 
 var previous = await MovedToFile1(ch[1], ch);
 Check("Previous from file 2 to file 1 in the same queue: file 1 plays on, no jump back", previous == 0, previous.ToString());
+var lateStop = await MovedToFile1(ch[1], ch, stopLate: true);
+Check("Previous from file 2 to file 1, file 2's stop read after file 1's start: no jump back", lateStop == 0, lateStop.ToString());
 var newQueue = await MovedToFile1(ch[1], ch, firstNow: 3);
 Check("folder play after file 2, in a new queue: jumps", newQueue == 1, newQueue.ToString());
 var reopened = await MovedToFile1(ch[1], ch, opened: true);

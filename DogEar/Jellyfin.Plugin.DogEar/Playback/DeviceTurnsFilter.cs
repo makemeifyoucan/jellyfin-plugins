@@ -133,8 +133,7 @@ public sealed class DeviceTurnsFilter : IStartupFilter
                 {
                     _turns.RecordStart(key, number);
                     _turns.Known(number, key);
-                    var play = await BodyAsync(context.Request).ConfigureAwait(false);
-                    context.Items[ItemsKey] = new Turn(key, number, _turns.MovedFrom(key, number, play));
+                    context.Items[ItemsKey] = new Turn(key, number, await BodyAsync(context.Request).ConfigureAwait(false));
                 }
                 else if (route == Route.StopWithBody)
                 {

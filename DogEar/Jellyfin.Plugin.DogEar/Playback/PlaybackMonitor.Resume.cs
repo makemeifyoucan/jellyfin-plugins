@@ -58,17 +58,9 @@ public sealed partial class PlaybackMonitor
                 return;
             }
 
-            // Previous, or file 1 picked in Jellyfin's queue, from a later file of the book: file 1 is what the listener
-            // asked for (dogear-bug-native-app-previous-jumps-back). The jump stays, unsent, until the next start: file 1's
-            // first 10 s aren't the place yet (Covers), so a mistaken press loses nothing.
-            if (turn.MovedFrom is { } from && book.IndexOf(from) > 0)
-            {
-                return;
-            }
-
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
             var plan = _books.PlanAt(book, rp);
-            _ = JumpAsync(session, jump, plan, book.Title, released ? TimeSpan.Zero : ReplanDelay);
+            _ = JumpAsync(session, jump, plan, book, released ? TimeSpan.Zero : ReplanDelay);
         }
     }
 
@@ -126,8 +118,9 @@ public sealed partial class PlaybackMonitor
         return true;
     }
 
-    private async Task JumpAsync(SessionInfo session, PendingJump jump, Api.PlayPlanDto plan, string title, TimeSpan delay)
+    private async Task JumpAsync(SessionInfo session, PendingJump jump, Api.PlayPlanDto plan, Book book, TimeSpan delay)
     {
+        var title = book.Title;
         try
         {
             await Task.Delay(delay).ConfigureAwait(false); // the player's moment to load, at a start
@@ -138,6 +131,15 @@ public sealed partial class PlaybackMonitor
                 || !_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump))
             {
                 _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Title}' before its jump", DeviceOf(session), title);
+                return;
+            }
+
+            // Previous, or file 1 picked in Jellyfin's queue, from a later file of the book: file 1 is what the listener
+            // asked for (dogear-bug-native-app-previous-jumps-back). The jump stays, unsent, until the next start: file 1's
+            // first 10 s aren't the place yet (Covers), so a mistaken press loses nothing.
+            if (_turns.MovedFrom(turn) is { } from && book.IndexOf(from) > 0)
+            {
+                jump.Unsent = true;
                 return;
             }
 
@@ -167,7 +169,7 @@ public sealed partial class PlaybackMonitor
         }
         finally
         {
-            if (!jump.Held && jump.SentAt == 0)
+            if (!jump.Held && !jump.Unsent && jump.SentAt == 0)
             {
                 _jumps.TryTake(session.Id, j => ReferenceEquals(j, jump));
             }
@@ -248,9 +250,9 @@ public sealed partial class PlaybackMonitor
     private static string? DeviceOf(SessionInfo session) => Api.LogText.Clean(session.DeviceName, 100);
 
     // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
-    // paused (-1: not paused), whether it is held, when it was sent (ticks, 0: not yet, or never: a move to file 1), and
-    // its start's number (null: put in with none, by the tests: older than any start). Changed in place, so the entry in
-    // _jumps stays the same object.
+    // paused (-1: not paused), whether it is held, when it was sent (ticks, 0: not yet), whether it never
+    // will be (a move to file 1), and its start's number (null: put in with none, by the tests: older than any start).
+    // Changed in place, so the entry in _jumps stays the same object.
     private sealed class PendingJump(Guid userId, Guid itemId)
     {
         private long _pausedAt = -1;
@@ -262,6 +264,8 @@ public sealed partial class PlaybackMonitor
         public Guid ItemId { get; } = itemId;
 
         public Turn? Turn { get; init; }
+
+        public bool Unsent { get; set; } // JumpAsync's own
 
         public long PausedAt
         {

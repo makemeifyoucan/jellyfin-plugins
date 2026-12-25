@@ -24,7 +24,7 @@ static class Arrivals
         var number = Shared.Arrived();
         Shared.RecordStart(key, number);
         Shared.Ended(number);
-        Shared.Tie(start, new Turn(key, number, Shared.MovedFrom(key, number, play)));
+        Shared.Tie(start, new Turn(key, number, play));
     }
 
     /// <summary>A start request that tells its queue, as jellyfin-web does: its entries named from <paramref name="first"/> on.</summary>
@@ -32,12 +32,8 @@ static class Arrivals
         Arrive(session, user, start, InQueue(start.Item!.Id, first, queue.Select(i => i.Id).ToArray()));
 
     /// <summary>The stop request of that item, playing in such a queue: as jellyfin-web moves on, or as the listener stops.</summary>
-    public static void ArriveStopInQueue(SessionInfo session, User user, Guid item, IEnumerable<BaseItem> queue)
-    {
-        var number = Shared.Arrived();
-        Shared.RecordStop(KeyOf(session, user), number, item, InQueue(item, 0, queue.Select(i => i.Id).ToArray()).Entry);
-        Shared.Ended(number);
-    }
+    public static void ArriveStopInQueue(SessionInfo session, User user, Guid item, IEnumerable<BaseItem> queue) =>
+        Begin(session, user).End(item, InQueue(item, 0, queue.Select(i => i.Id).ToArray()).Entry);
 
     /// <summary>What a start or a stop of that item says of such a queue.</summary>
     public static QueuedPlay InQueue(Guid item, int first, params Guid[] queue)
@@ -70,9 +66,9 @@ static class Arrivals
     public sealed class Lookup(string key, long number)
     {
         /// <summary>The lookup ends: a stop of that item (null: of every item).</summary>
-        public void End(Guid? itemId)
+        public void End(Guid? itemId, QueueItem? entry = null)
         {
-            Shared.RecordStop(key, number, itemId);
+            Shared.RecordStop(key, number, itemId, entry);
             Shared.Ended(number);
         }
     }
