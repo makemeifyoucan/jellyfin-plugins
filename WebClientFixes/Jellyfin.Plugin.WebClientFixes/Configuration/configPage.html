@@ -686,6 +686,23 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="list-pick">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixListPick"><span>Another song plays than the one picked in a list</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After a song or episode is deleted, picking a later one on the same page plays the one after it. In a list of more than 300, picking one past the 300th plays nothing.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin fetches the list again by its items' ids, 300 at most, and starts the one at the picked row's place, which has moved when an item before it is gone. The fix finds the picked item's place among those the server still has, and past the 300th asks for the 300 around it. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8419" target="_blank" rel="noopener">jellyfin-web #8419</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5374" target="_blank" rel="noopener">jellyfin-web #5374</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="shuffle-order">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
