@@ -27,7 +27,7 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// </para>
 /// <para>
 /// Only when the item before or the next one is a book: Web Client Fixes has a fix for every item. What it can't tell
-/// apart stays as Jellyfin leaves it, such as the same item played twice in a row (dogear-late-stop-limits).
+/// apart stays as Jellyfin leaves it, such as the same item played twice in a row (dogear-limit-late-stop).
 /// </para>
 /// </remarks>
 public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEventConsumer<PlaybackProgressEventArgs>, IEventConsumer<PlaybackStopEventArgs>

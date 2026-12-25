@@ -170,7 +170,7 @@ public sealed class EditController : DogEarControllerBase
     }
 
     // An edit DogEar couldn't write to disk applies until the server restarts, and is then lost: the page says it wasn't
-    // saved rather than Saved (dogear-edit-save-ignored). The store tries the write again meanwhile.
+    // saved rather than Saved (dogear-bug-edit-save-ignored). The store tries the write again meanwhile.
     private ActionResult Saved() => Books.EditsUnsaved
         ? StatusCode(500, "DogEar couldn't save the book's edits to disk (see the server log); they apply until the server restarts")
         : NoContent();

@@ -2324,7 +2324,8 @@
     // reset's RepeatNone, whatever happened since, so a newer start's own put-back leaves the mode already back. A mode
     // set since the start read it (the stream's load: before the reset, which tells nobody, `playqueuemanager.js:42`
     // at 12.4, while setRepeatMode tells the player, `playbackmanager.js:4258`) is the one put back, Repeat off
-    // included (dogear-repeat-set-during-start-lost). setBefore: the last mode set (repeatSet) as the start read it.
+    // included (dogear-bug-repeat-set-during-start-lost). setBefore: the last mode set (repeatSet) as the start read
+    // it.
     function putBackRepeat(pm, files, mode, setBefore) {
         return queueOf(pm).then(function (q) {
             var latest = repeatSet !== setBefore ? repeatSet.mode : mode; // once the queue is in: one set during its read too
@@ -2626,7 +2627,8 @@
     // (creditsEnd marks it finished, and the other book plays: bookEnded).
     function startMove(opts) {
         if (otherStart()) {
-            return; // it would replace that start, and the other book never play (dogear-next-during-other-start-replaces-it)
+            // It would replace that start, and the other book never play (dogear-bug-next-during-other-start-replaces-it).
+            return;
         }
         playKeepingPause(state.detail.Book.Id, opts);
     }
@@ -2713,9 +2715,9 @@
 
     // Jellyfin's own Pause or Play between two files (its bar, the lock screen, a headset) reaches only the player, which
     // keeps it for the next file and fires its pause or unpause event (player.js betweenFiles); no element event follows
-    // to wake look, so the button and the sleep timer would wait for the next file (dogear-pause-between-button). Taken
-    // here while no element holds a file and a change is under way, from the player's state (it fires pause on every
-    // element pause too, which look follows), and kept for a start of DogEar's on its way, as pauseBetween's.
+    // to wake look, so the button and the sleep timer would wait for the next file (dogear-bug-pause-between-button).
+    // Taken here while no element holds a file and a change is under way, from the player's state (it fires pause on
+    // every element pause too, which look follows), and kept for a start of DogEar's on its way, as pauseBetween's.
     function watchPauseBetween(player) {
         onEvents(player, ['pause', 'unpause'], function () {
             if (audioEl() || !switching()) {
@@ -2920,7 +2922,7 @@
             // The end credits, skipped: the book ends there. On a device controlled from here DogEar ends it as the
             // seek to their start lands, before any of them plays (the look that each landing brings, onSeeked). A
             // paused book goes to their start and stays paused, to end at Play (the next book would start playing:
-            // dogear-paused-move-into-credits-plays-next), or at Next again from there: on a device controlled from
+            // dogear-bug-paused-move-into-credits-plays-next), or at Next again from there: on a device controlled from
             // here that Next is passed on as one (a seek to where it waits would leave it waiting), once it is at
             // their start (the place it reports can come a tick short of it: currentChapter's allowance): from the
             // second before them it is still the seek to their start.
@@ -3085,7 +3087,7 @@
             return;
         }
         // With no file in the player (a stopped book's player page, between two streams) the speed is kept for the
-        // book, and by the player for the file that comes (dogear-speed-without-file-dropped: it was dropped, the
+        // book, and by the player for the file that comes (dogear-bug-speed-without-file-dropped: it was dropped, the
         // menu still at 1×). Not while Jellyfin plays on a device DogEar can't control: nothing would play at it.
         if (!audioEl() && !playingHere()) {
             return;
@@ -3689,9 +3691,9 @@
     // (its NoActivePlayer keeps this function as its local one, `syncPlay/ui/players/NoActivePlayer.js` 47), with the
     // queue's entry playing still in it: removeFromPlaylist, the entry playing removed, picks the queue's first
     // (line 3133), jellyfin-web's own as with no plugin. While the book plays, or for an entry of no file of the book (a
-    // song queued after it), jellyfin-web's own too (dogear-paused-queue-pick-plays). A pick while DogEar's paused start
-    // of the book is on its way goes on from it, still paused (pausedShown counts the Pause kept for it), as Next does,
-    // also once jellyfin-web has stopped the old file for it and the player holds none.
+    // song queued after it), jellyfin-web's own too (dogear-bug-paused-queue-pick-plays). A pick while DogEar's paused
+    // start of the book is on its way goes on from it, still paused (pausedShown counts the Pause kept for it), as Next
+    // does, also once jellyfin-web has stopped the old file for it and the player holds none.
     function hookQueuePick(pm) {
         var orig = pm.setCurrentPlaylistItem;
         if (typeof orig !== 'function') {

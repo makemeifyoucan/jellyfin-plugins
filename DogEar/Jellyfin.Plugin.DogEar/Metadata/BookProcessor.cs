@@ -282,7 +282,7 @@ public sealed class BookProcessor
         {
             // Nothing to save. Imports are on record only since 0.10.0.0: chapters an earlier version saw beside a
             // side-car that equals them are likely its import, so a correction of the side-car is read. They may also be
-            // the file's own markers, so nothing else replaces them (dogear-earlier-imports-limits).
+            // the file's own markers, so nothing else replaces them (dogear-limit-earlier-imports).
             if (readByEarlier)
             {
                 _state.MarkChaptersLikeSidecar(file.Id, stored);

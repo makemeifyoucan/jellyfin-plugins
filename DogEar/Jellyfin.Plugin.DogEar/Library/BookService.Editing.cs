@@ -358,9 +358,9 @@ public sealed partial class BookService
         // Onto the record as it is now: its other fields changed since the edit's read (an Identify's ForgetItemEdits, a
         // cover) stay. The chapters are this list's, built on that read, so they are saved only if the record's chapters
         // are still the ones read: another admin's chapter save, or a convert's migration moving them to the new
-        // files, landing in between was replaced, keyed to the old files (dogear-chapter-save-races). The record and
-        // Jellyfin's chapters are saved in one hold of BookOverrides.ChapterSaves, so two saves reach Jellyfin in the
-        // record's order, and a scan's put-back or import doesn't land in between (BookProcessor).
+        // files, landing in between was replaced, keyed to the old files (dogear-bug-chapter-save-races). The record
+        // and Jellyfin's chapters are saved in one hold of BookOverrides.ChapterSaves, so two saves reach Jellyfin in
+        // the record's order, and a scan's put-back or import doesn't land in between (BookProcessor).
         lock (_overrides.ChapterSaves)
         {
             var changed = false;

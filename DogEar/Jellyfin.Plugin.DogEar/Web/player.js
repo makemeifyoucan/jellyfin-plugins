@@ -1647,9 +1647,9 @@
         // A start of another item replacing a file's start still on its way (from idle, a wrong tap put right): that
         // file's play(), aborted by the new source, is left unanswered as one that gave way. Answered, jellyfin-web
         // would report the first book's start and progress (lines 2770-2773) at the second book's place, and the server
-        // would save it there (dogear-second-start-reports-first). With a player current, jellyfin-web has stopped that
-        // start first (onPlaybackChanging). Another start of the same item (a double tap) leaves it be: jellyfin-web
-        // holds the first one's stream as it builds a change of stream (`playbackmanager.js` 12.4 line 1725).
+        // would save it there (dogear-bug-second-start-reports-first). With a player current, jellyfin-web has stopped
+        // that start first (onPlaybackChanging). Another start of the same item (a double tap) leaves it be:
+        // jellyfin-web holds the first one's stream as it builds a change of stream (`playbackmanager.js:1725`, 12.4).
         function replaced(streamInfo) {
             var was = opts && opts.item, item = streamInfo.item;
             if (failStart && !streamChange(opts) && was && item && was.Id !== item.Id) {
@@ -1813,7 +1813,7 @@
 
         // A play a Stop overtook on its way (a change of the stream playing is "a stop during a stream change"'s), or one
         // whose load ended for another start (gaveWay). Its play() is left unanswered whether the emptied element rejects
-        // it or resolves it (Chromium, for one that had just become ready: dogear-stop-overtaken-play-resolved).
+        // it or resolves it (Chromium, for one that had just become ready: dogear-bug-stop-overtaken-play-resolved).
         function overtaken(streamInfo) {
             return gaveWay === streamInfo || (!streamChange(streamInfo) && !!fileOf(streamInfo.item).stopped);
         }

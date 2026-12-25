@@ -176,7 +176,7 @@ public sealed partial class PlaybackMonitor
     // Whether a report only repeats the place its play last gave, and another device played the book since: it was left
     // paused here, where jellyfin-web goes on reporting every 10 s (playbackmanager.js v12.4 lines 3343-3351). Unlike a
     // Stop, such a report still undoes a change made by hand: Mark played on a book open here is undone by its next reports
-    // (the user's decision, dogear-mark-played-playing-undone).
+    // (the user's decision, dogear-limit-mark-played-playing-undone).
     private bool PlayedElsewhereSince(PlaybackProgressEventArgs e, User user, ref Book? book) => RepeatsChanged(e, user, ref book, byHand: false);
 
     // Whether a report or Stop is at the very place its device's play last gave, or gives none as it did, and the book was
