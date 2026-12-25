@@ -5437,14 +5437,14 @@
     // (playbackmanager.js 2134-2158). So an item the server leaves out of its answer (deleted since, on this page or
     // elsewhere, the page keeping its row; a missing episode, ExcludeLocationTypes 154) shifts the place: the item after
     // the picked one plays. And it asks for 300 items at most (150): from the 301st row on nothing plays (2152 throws).
-    // Seen live on 12.4. Here play is handed the 300 ids around the picked one, and the place is counted again from the
-    // server's answers to play's own requests, before play goes on. Not by fetching the items first and handing play
-    // those: what else steps into play (stale-player, DogEar) would hear of the pick a round trip late.
+    // Seen live on 12.4. Here, for a pick past the 300th, play is handed the 300 ids around it; and the place is counted
+    // again from the server's answers to play's own requests, before play goes on. Not by fetching the items first and
+    // handing play those: what else steps into play (stale-player, DogEar) would hear of the pick a round trip late.
     // Left alone: a list played as items (a playlist, a list page: fetched anew before play), another device's player
     // and a SyncPlay group, whose queue the server puts together. Not checked: play handed the right place doesn't show
     // whether it still needs it.
     var LIST_ASKED = 300; // the items play asks the server for
-    var LIST_BEFORE = 50; // of those, how many before the picked one: what Previous goes back through
+    var LIST_BEFORE = 50; // for a pick past them, how many before it are asked for: what Previous goes back through
 
     // A play of a list's ids from a place past the first, in one of this device's players: its options, copied, with the
     // ids to ask for and the picked one's place among them; null for any other play.
@@ -5453,7 +5453,8 @@
         if (!Array.isArray(ids) || options.items || !(at > 0 && at < ids.length) || pm.syncPlayEnabled || (player && !player.isLocalPlayer)) {
             return null;
         }
-        var from = Math.max(0, Math.min(at - LIST_BEFORE, ids.length - LIST_ASKED));
+        // The first 300 for a pick among them, whichever it is: the same queue, which keeps Repeat (repeat-mode).
+        var from = at < LIST_ASKED ? 0 : Math.min(at - LIST_BEFORE, ids.length - LIST_ASKED);
         return copyOf(options, { ids: ids.slice(from, from + LIST_ASKED), startIndex: at - from });
     }
 

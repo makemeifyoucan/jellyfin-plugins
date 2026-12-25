@@ -7351,8 +7351,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('list-pick: ...with 50 before it and the rest after, 300 asked for as Jellyfin does', asked.length === 300 && asked[0] === 's651' && asked[299] === 's950', asked[0] + ' ' + asked.length);
         await t.pick(ids, 995);
         check('list-pick: near the end: the last 300', started[1] === 's996' && pm.plays[1].ids[0] === 's701' && pm.plays[1].ids.length === 300, started.join());
-        await t.pick(ids, 20);
-        check('list-pick: near the start: the first 300', started[2] === 's21' && pm.plays[2].ids[0] === 's1' && pm.plays[2].ids.length === 300, started.join());
+        await t.pick(ids, 120);
+        await t.pick(ids, 299);
+        check('list-pick: a pick up to the 300th: the first 300, whichever is picked, as Jellyfin has it (so Repeat is kept: repeat-mode)', started.slice(2).join() === 's121,s300' &&
+            pm.plays.slice(2).every(o => o.ids.slice(0, 300).join() === ids.slice(0, 300).join()), started.join());
         check('list-pick: the page\'s own list is left as it was', ids.length === 1000 && ids[0] === 's1');
     });
     test('list-pick', async check => {
