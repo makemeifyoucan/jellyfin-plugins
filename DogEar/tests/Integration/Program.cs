@@ -786,17 +786,40 @@ var whileLoading = await MovedWhileLoading([1], [0]);
 Check("Previous pressed while DogEar's own start of file 2 loads: file 1 plays on, no jump back", whileLoading == 0, whileLoading.ToString());
 var pressedInDogEar = await MovedWhileLoading([1, 0], [1, 0]);
 Check("DogEar's Previous pressed twice, both starts planned before the first came: file 1 plays on, no jump back", pressedInDogEar == 0, pressedInDogEar.ToString());
-// A chapter picked in file 1 while file 2 has an older place, then Next: file 2 plays from its start, no seek to that place.
-NewFolderPlay();
-sentState.Clear();
-svc.NotePick(user.Id, mist, 0, 0, session.DeviceId);
-svc.RecordIntent(user.Id, svc.BuildPlan(mist, user, 0, null, false));
-StartIn(ch, ch[0], 0, 0);
-Raise("PlaybackStopped", StopOf(ch[0], 5, ""));
-StartIn(ch, ch[1], 0, 0);
-var afterNext = await SeeksSent();
+// A chapter picked in a file, then Next: the next file plays from its start, no seek to the place it has in DogEar or only
+// in Jellyfin (listened to before DogEar).
+async Task<int> NextSoonAfterPick(int picked)
+{
+    NewFolderPlay();
+    sentState.Clear();
+    AppOpened();
+    svc.NotePick(user.Id, mist, picked, 0, session.DeviceId);
+    svc.RecordIntent(user.Id, svc.BuildPlan(mist, user, picked, null, false));
+    StartIn(ch, ch[picked], 0, 0);
+    Raise("PlaybackStopped", StopOf(ch[picked], 5, ""));
+    StartIn(ch, ch[picked + 1], 0, 0);
+    var seeks = await SeeksSent();
+    Raise("PlaybackStopped", StopOf(ch[picked + 1], 1, ""));
+    return seeks;
+}
+
+var afterNext = await NextSoonAfterPick(0);
 Check("Next soon after a chapter picked in file 1: file 2 plays from its start", afterNext == 0, afterNext.ToString());
-Raise("PlaybackStopped", StopOf(ch[1], 1, ""));
+store.Remove(user.Id, new[] { ch[2].Id });
+var file3InJellyfin = userData.GetValueOrDefault((user.Id, ch[2].Id));
+InJellyfin(ch[2], new UserItemData { Key = ch[2].Id.ToString("N"), PlayCount = 1, PlaybackPositionTicks = TimeSpan.FromMinutes(20).Ticks, LastPlayedDate = DateTime.UtcNow.AddDays(-30) });
+afterNext = await NextSoonAfterPick(1);
+Check("...file 3 too, with a place in Jellyfin alone", afterNext == 0, afterNext.ToString());
+store.Remove(user.Id, new[] { ch[2].Id });
+if (file3InJellyfin is null)
+{
+    userData.Remove((user.Id, ch[2].Id));
+}
+else
+{
+    userData[(user.Id, ch[2].Id)] = file3InJellyfin;
+}
+
 store.Remove(user.Id, new[] { ch[0].Id, ch[1].Id }); // both written anew, file 2 last: the same place again keeps its old time
 ResetPlaces();
 // Stopped and played again from 0:00, the two start events raised the other way round: one jump.
