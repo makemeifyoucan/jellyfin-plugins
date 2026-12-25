@@ -296,7 +296,8 @@ static class Services
             answer.Wait(TimeSpan.FromSeconds(60));
             return Storage();
         });
-        var health = Health(LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60))), NoPlugins, hung, logWait: HealthService.StorageWait);
+        var health = Health(LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60))), NoPlugins, hung);
+        health.LogWait = HealthService.StorageWait;
         var started = Stopwatch.StartNew();
         try
         {
@@ -1348,7 +1349,7 @@ static class Services
         NullLogger<RestartService>.Instance);
 
     // Jellyfin started (core startup completed) unless said otherwise.
-    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null, TimeSpan? logWait = null) => new(
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null) => new(
         system,
         Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
         plugins,
@@ -1358,7 +1359,7 @@ static class Services
         paths,
         Restart(paths, plugins, false),
         maintenance ?? Maintenance(paths),
-        NullLogger<HealthService>.Instance) { LogWait = logWait ?? TimeSpan.FromSeconds(30) };
+        NullLogger<HealthService>.Instance);
 
     // The paths in root; `asked` runs each time the log's folder is asked for (only reading the log does).
     private static IApplicationPaths LogAsked(string root, Action asked)

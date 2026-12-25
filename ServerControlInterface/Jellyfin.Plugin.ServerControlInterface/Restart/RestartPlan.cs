@@ -99,9 +99,14 @@ public sealed class RestartPlan
         return minutes == 1 ? "in 1 minute" : $"in {minutes} minutes";
     }
 
-    /// <summary>What to do at a check. A warning due is used up by the call that returns it.</summary>
+    /// <summary>What to do at a check. A warning due is used up by the call that returns it; nothing is left to do once it was missed.</summary>
     public PlanStep Next(DateTime nowUtc, bool anyonePlaying, bool taskRunning)
     {
+        if (Missed)
+        {
+            return PlanStep.Wait;
+        }
+
         if (Mode == PlanMode.Idle)
         {
             if (anyonePlaying || taskRunning)
@@ -116,13 +121,8 @@ public sealed class RestartPlan
 
         if (nowUtc >= AtUtc)
         {
-            if (nowUtc - AtUtc <= LateFor)
-            {
-                return PlanStep.Restart;
-            }
-
-            Missed = true;
-            return PlanStep.Missed;
+            Missed = nowUtc - AtUtc > LateFor;
+            return Missed ? PlanStep.Missed : PlanStep.Restart;
         }
 
         // One warning for all those due: a late check doesn't send two.

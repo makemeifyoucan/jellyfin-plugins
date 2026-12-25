@@ -32,10 +32,10 @@ public sealed class HealthService : IHostedService, IDisposable
     public static readonly TimeSpan StorageWait = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// Gets the longest a look waits for the log to be read, for the same reason: 16 MB at most, which a drive that reads
-    /// half a megabyte a second does in this time.
+    /// Gets or sets the longest a look waits for the log to be read, or a share that doesn't answer would hold the page:
+    /// enough for <see cref="LogTotalBytes"/> at about half a megabyte a second. Set by tests alone.
     /// </summary>
-    public TimeSpan LogWait { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan LogWait { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>The most of each log file read, from its end.</summary>
     public const int LogTailBytes = 4 * 1024 * 1024;

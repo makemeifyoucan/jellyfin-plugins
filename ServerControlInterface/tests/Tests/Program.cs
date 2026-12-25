@@ -261,6 +261,7 @@ Check("at: and 1 minute before", at.Next(t0.AddMinutes(119), true, false) == Pla
 Check("at: restarts at the time", at.Next(t0.AddHours(2), false, false) == PlanStep.Restart);
 var slept = RestartPlan.At(t0, t0.AddHours(2), "", null);
 Check("at: checked first hours after its time (the server slept): missed, not restarted then", slept.Next(t0.AddHours(17), true, false) == PlanStep.Missed);
+Check("at: once missed, a check that began before does nothing more", slept.Next(t0.AddHours(2), false, false) == PlanStep.Wait && slept.Missed);
 Check("at: a check a little late still restarts", RestartPlan.At(t0, t0.AddHours(2), "", null).Next(t0.AddHours(2).AddMinutes(1), false, false) == PlanStep.Restart);
 var soon = RestartPlan.At(t0, t0.AddMinutes(3), "", null);
 Check("at: under 5 minutes ahead warns at once", soon.Next(t0, false, false) == PlanStep.Warn);

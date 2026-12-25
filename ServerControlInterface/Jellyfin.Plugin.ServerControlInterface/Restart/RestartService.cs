@@ -329,7 +329,7 @@ public sealed class RestartService : IHostedService, IDisposable
             PlanStep step;
             lock (_lock)
             {
-                if (!ReferenceEquals(_plan, plan) || plan.Missed) // found missed by a check that overlapped this one
+                if (!ReferenceEquals(_plan, plan))
                 {
                     return;
                 }
