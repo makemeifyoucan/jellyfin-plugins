@@ -46,6 +46,9 @@ public sealed class Book
     /// <summary>Gets the title as derived from the folder, before any edit.</summary>
     public string FolderTitle { get; init; } = string.Empty;
 
+    /// <summary>Gets the title to search the metadata sources by: one edited in DogEar as it is.</summary>
+    public string SearchTitle => Title == FolderTitle && !SeriesFromFolders ? BookPathParser.SearchTitle(Title) : Title;
+
     /// <summary>Gets the author as the folders (or the files' tags) give it, before any edit.</summary>
     public string? FolderAuthor { get; init; }
 

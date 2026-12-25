@@ -162,7 +162,7 @@ public sealed class BookProcessor
     {
         try
         {
-            return await _metadata.FindBestAsync(book.Title, book.Author, book.Representative.ProviderIds, ct).ConfigureAwait(false);
+            return await _metadata.FindBestAsync(book.SearchTitle, book.Author, book.Representative.ProviderIds, ct).ConfigureAwait(false);
         }
         catch (SourceUnavailableException ex)
         {
