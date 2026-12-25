@@ -38,7 +38,6 @@ public sealed class RestartService : IHostedService, IDisposable
     private Timer? _timer;
     private DateTime _lastPlanCheck;
     private RestartPlan? _plan;
-    private DateTime? _missed;
     private StopRecord? _asked; // set once its call is made: until then a stop is someone else's (sci-bug-restart-skip-asked)
     private RestartEntry? _unnoted;
     private bool _restarting;
@@ -79,6 +78,7 @@ public sealed class RestartService : IHostedService, IDisposable
 
     public RestartHistory History { get; }
 
+    /// <summary>Gets the scheduled restart, one that was missed included (<see cref="RestartPlan.Missed"/>), or null.</summary>
     public RestartPlan? Plan
     {
         get
@@ -86,21 +86,6 @@ public sealed class RestartService : IHostedService, IDisposable
             lock (_lock)
             {
                 return _plan;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Gets the time of the last scheduled restart when it was missed (<see cref="PlanStep.Missed"/>), until another is
-    /// scheduled; null otherwise. Kept in memory, like the plan: any restart since does what it was for.
-    /// </summary>
-    public DateTime? MissedUtc
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _missed;
             }
         }
     }
@@ -215,7 +200,6 @@ public sealed class RestartService : IHostedService, IDisposable
             }
 
             _plan = plan;
-            _missed = null;
             _lastPlanCheck = DateTime.MinValue; // its first warning goes out at the next tick
         }
 
@@ -223,11 +207,20 @@ public sealed class RestartService : IHostedService, IDisposable
         return true;
     }
 
-    public bool Cancel()
+    /// <summary>
+    /// Cancels the scheduled restart, or dismisses one that was missed; false when there is none. With
+    /// <paramref name="missedOnly"/>, a restart scheduled since the missed one was shown stays, and it answers false.
+    /// </summary>
+    public bool Cancel(bool missedOnly = false)
     {
         lock (_lock)
         {
             var had = _plan is not null;
+            if (missedOnly && _plan is { Missed: false })
+            {
+                return false;
+            }
+
             _plan = null;
             return had;
         }
@@ -320,7 +313,7 @@ public sealed class RestartService : IHostedService, IDisposable
             lock (_lock)
             {
                 plan = _plan;
-                if (plan is null || ReadyUtc is null || now - _lastPlanCheck < PlanTick)
+                if (plan is null || plan.Missed || ReadyUtc is null || now - _lastPlanCheck < PlanTick)
                 {
                     return;
                 }
@@ -346,12 +339,6 @@ public sealed class RestartService : IHostedService, IDisposable
                 if (step == PlanStep.Restart && !TakeRestart())
                 {
                     return;
-                }
-
-                if (step == PlanStep.Missed)
-                {
-                    _plan = null;
-                    _missed = plan.AtUtc;
                 }
             }
 

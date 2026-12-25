@@ -50,11 +50,6 @@ public sealed class HealthService : IHostedService, IDisposable
     private const string PluginKey = "plugin:";
     private const string Earlier = " (From an earlier check.)";
 
-    // Without its time: the server's clock and the reader's can be in different zones. Not the dashboard's Restart button,
-    // which is Jellyfin's own with ReplaceRestartButton off.
-    private const string MissedRestart = "A scheduled restart didn't happen: the server was asleep at its time, or its clock was changed. " +
-        "Restart… in Dashboard › Server Control Interface schedules it again.";
-
     private readonly ISystemManager _system;
     private readonly IServerApplicationHost _host;
     private readonly IPluginManager _plugins;
@@ -103,12 +98,7 @@ public sealed class HealthService : IHostedService, IDisposable
     /// alerts, so the card still tells them, and a device keeps a dismissed key while the list holds it, and forgets it
     /// after a day without it (<see cref="Publish"/>).
     /// </summary>
-    public List<AlertLine>? Alerts =>
-        // A missed restart as it is now, not as of the last check: its plan leaves the card at the same moment, and a restart
-        // scheduled again answers it. First, though no problem: the card shows three, and showed the plan until then.
-        _alerts is { } found && _restart.MissedUtc is { } at
-            ? [new AlertLine { Key = $"missed:{at.Ticks}", Text = MissedRestart }, .. found]
-            : _alerts;
+    public List<AlertLine>? Alerts => _alerts;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -257,7 +247,7 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // Tasks, ffmpeg, unclean starts, a missed restart, maintenance mode and the log.
+    // Tasks, ffmpeg, unclean starts, maintenance mode and the log.
     private static IEnumerable<Finding> ServerFindings(HealthReport r)
     {
         foreach (var t in r.FailedTasks)
@@ -280,11 +270,6 @@ public sealed class HealthService : IHostedService, IDisposable
                 Text = (r.UncleanStarts == 1 ? "Jellyfin started once" : $"Jellyfin started {r.UncleanStarts} times") +
                     " without stopping cleanly in the last 30 days: a crash, a power cut, or the container being killed."
             };
-        }
-
-        if (r.RestartMissed)
-        {
-            yield return new Finding { Level = Level.Warning, Area = "Restarts", Text = MissedRestart }; // no key: Alerts tells it itself
         }
 
         if (r.MaintenanceSinceUtc is { } since)
@@ -346,13 +331,13 @@ public sealed class HealthService : IHostedService, IDisposable
             StartedUtc = _restart.StartedUtc,
             UncleanStarts = unclean.Count,
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
-            RestartMissed = _restart.MissedUtc is not null,
             MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
             MaintenanceUnsaved = maintenance.Unsaved,
             FailedTasks = FailedTasks()
         };
 
-        // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer.
+        // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer. Each look
+        // reads it itself: an earlier read may hang for good, the share mounted anew meanwhile.
         var read = new LogRead();
         var log = readLog ? Task.Run(() => ReadLog(read, now)) : null;
 
@@ -389,15 +374,12 @@ public sealed class HealthService : IHostedService, IDisposable
             report.Unmeasured = folders.Where(f => f.Found && f.FreeBytes < 0).ToList();
         }
 
-        if (log is not null && !await EndsAsync(log, read).ConfigureAwait(false))
+        report.LogTimedOut = log is not null && !await EndsAsync(log, read).ConfigureAwait(false);
+        if (log is not null && !report.LogTimedOut)
         {
-            report.LogTimedOut = true;
-        }
-        else if (log is not null)
-        {
-            await log.ConfigureAwait(false);
-            report.LogErrors = read.Groups.Take(50).ToList();
-            report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
+            var groups = await log.ConfigureAwait(false);
+            report.LogErrors = groups.Take(50).ToList();
+            report.LogFatal = groups.Sum(g => g.FatalCount); // counted before the list is cut
             report.LogNewestUtc = read.NewestUtc;
         }
 
@@ -412,23 +394,17 @@ public sealed class HealthService : IHostedService, IDisposable
         return report;
     }
 
-    // Whether the log's read ends, in failure too (nothing throws here): one that is slow, but gets answers, is waited for;
-    // one without any for StorageWait is left behind, with its thread. No look waits on another's read: one that hangs may
-    // do so for good, the share mounted anew meanwhile.
+    // True once the log's read has ended, in failure too: a slow drive that answers is waited for. False when it has given no
+    // answer for StorageWait: the read is left behind, with its thread.
     private static async Task<bool> EndsAsync(Task log, LogRead read)
     {
-        while (!log.IsCompleted)
+        TimeSpan left;
+        while (!log.IsCompleted && (left = StorageWait - read.SinceAnswer) > TimeSpan.Zero)
         {
-            var left = StorageWait - read.SinceAnswer;
-            if (left <= TimeSpan.Zero)
-            {
-                return false;
-            }
-
             await log.WaitAsync(left).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
 
-        return true;
+        return log.IsCompleted;
     }
 
     // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
@@ -513,8 +489,8 @@ public sealed class HealthService : IHostedService, IDisposable
         return list;
     }
 
-    // The newest 16 MB of the last 24 hours' logs, of each file at most its last 4 MB.
-    private void ReadLog(LogRead read, DateTime nowUtc)
+    // The errors in the newest 16 MB of the last 24 hours' logs, of each file at most its last 4 MB, the latest group first.
+    private List<LogGroup> ReadLog(LogRead read, DateTime nowUtc)
     {
         var files = new List<LogFileLine>();
         try
@@ -524,6 +500,7 @@ public sealed class HealthService : IHostedService, IDisposable
                 read.Answered();
                 return LogReader.KindOf(n) == "server";
             }).ToList();
+            read.Answered(); // for the last file's size and time
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -543,7 +520,7 @@ public sealed class HealthService : IHostedService, IDisposable
             left -= Math.Min(LogTailBytes, file.Size);
         }
 
-        read.Groups = HealthRules.ScanLog(LogLines(chosen, read), nowUtc.AddHours(-24));
+        return HealthRules.ScanLog(LogLines(chosen, read), nowUtc.AddHours(-24));
     }
 
     // The files' lines, the oldest file first, read as the scan asks for them, not kept. The newest entry's time is noted in
@@ -553,8 +530,7 @@ public sealed class HealthService : IHostedService, IDisposable
         foreach (var (name, most) in Enumerable.Reverse(files))
         {
             var path = Path.Combine(_paths.LogDirectoryPath, name);
-            using var reader = OpenTail(path, most);
-            read.Answered();
+            using var reader = OpenTail(path, most, read);
             if (reader is null)
             {
                 continue;
@@ -590,18 +566,21 @@ public sealed class HealthService : IHostedService, IDisposable
     }
 
     // Jellyfin keeps writing the file: read it shared, only its end. Null when it's gone or can't be read.
-    private StreamReader? OpenTail(string path, long most)
+    private StreamReader? OpenTail(string path, long most, LogRead read)
     {
         FileStream? stream = null;
         StreamReader? reader = null;
         try
         {
-            if (!File.Exists(path))
+            var there = File.Exists(path);
+            read.Answered();
+            if (!there)
             {
                 return null;
             }
 
             stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
+            read.Answered();
             var skip = Math.Max(0, stream.Length - most);
             stream.Seek(skip, SeekOrigin.Begin);
             reader = new StreamReader(stream, Encoding.UTF8, true, 65536);
@@ -621,13 +600,10 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // The log's errors of the last 24 hours, the latest group first, and when the newest entry read was written; as it is
-    // read, how long since the drive or share last answered.
+    // The log as it is read: when the newest entry so far was written, and how long since its drive or share last answered.
     private sealed class LogRead
     {
         private long _answeredAt = Stopwatch.GetTimestamp();
-
-        public List<LogGroup> Groups { get; set; } = new();
 
         public DateTime? NewestUtc { get; set; }
 

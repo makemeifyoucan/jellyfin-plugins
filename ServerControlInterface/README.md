@@ -40,8 +40,8 @@ The dialog picks **Now** when nobody is watching and a warning first when someon
 the server, so you can close the page. While one is waiting, the dashboard shows it in the corner with **Cancel
 restart** and **Restart now…**, and the plugin's settings page lists it too. It is kept in memory: a restart for any
 other reason, a crash included, clears it. One the server couldn't do within 2 minutes of its time (the computer asleep,
-say) is dropped rather than done late. The corner card and Server health then say that it didn't happen, until a restart
-is scheduled again or Jellyfin restarts (the card only with the health alerts on, below).
+say) is not done late: the corner card and the settings page say that it was missed, until an administrator presses
+**Dismiss**, schedules another restart, or Jellyfin restarts.
 
 The dashboard's **Shut down** button opens the dialog's shut-down form instead. It shows who is watching and which
 tasks are running, then what happens next. In a container (Docker, Podman), it says that Docker or Podman, or the
@@ -162,7 +162,6 @@ Opened while Jellyfin is changing its plugins, it says that they weren't checked
 **Health alerts.** While Jellyfin runs, the server also checks the quick parts every 5 minutes, from a minute after it
 starts (on a start that takes longer, from the next check): the disks, the library folders, the plugins that failed to
 load, the scheduled tasks that failed, ffmpeg and the starts without a clean stop; not the log, which can be tens of MB.
-A scheduled restart that didn't happen is told as soon as the server drops it.
 When something is found, the dashboard's pages say so to administrators, in a card in the corner: *Server health: 1
 problem*, the first three findings, **Dismiss** (those shown; the rest come up) and **Open Server health**. Dismissed, a
 finding stays quiet on that device until it changes (a disk from low to full, a task that fails again after it

@@ -58,6 +58,12 @@ public sealed class RestartPlan
 
     public PlanMode Mode { get; }
 
+    /// <summary>
+    /// Gets a value indicating whether its time passed without it (<see cref="PlanStep.Missed"/>). It restarts nothing any
+    /// more: kept until it is dismissed or replaced, or Jellyfin restarts, to say so where it was shown.
+    /// </summary>
+    public bool Missed { get; private set; }
+
     public DateTime CreatedUtc { get; }
 
     /// <summary>Gets the time of the restart, or null for an idle restart.</summary>
@@ -110,7 +116,8 @@ public sealed class RestartPlan
 
         if (nowUtc >= AtUtc)
         {
-            return nowUtc - AtUtc > LateFor ? PlanStep.Missed : PlanStep.Restart;
+            Missed = nowUtc - AtUtc > LateFor;
+            return Missed ? PlanStep.Missed : PlanStep.Restart;
         }
 
         // One warning for all those due: a late check doesn't send two.

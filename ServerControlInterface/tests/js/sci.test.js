@@ -261,6 +261,9 @@ function fakeFetch(server) {
             if (server.cancelStatus) {
                 return respond(server.cancelStatus, {});
             }
+            if (/[?&]missed=true/.test(url) && !(server.plan && server.plan.Missed)) {
+                return respond(404, {}); // another plan since, or none: only a missed one is dismissed
+            }
             const answer = () => {
                 server.plan = null;
                 return respond(204, null);
@@ -2432,6 +2435,39 @@ run(async () => {
         await wait(50);
         const b = t.card() && t.card().querySelector('[data-sci="maintOff"]');
         check('card: Turn off with the server not answering: the button says it didn\'t, and can be tried again', !!b && !b.disabled && /Didn't turn off/.test(b.textContent), b && b.textContent);
+        await shut(t);
+    }
+    {
+        // A scheduled restart whose time passed without it (the server slept): said in the plan's place, the health alerts
+        // off too, until it is dismissed.
+        const server = makeServer();
+        const at = Date.now() - 36e5;
+        const missedPlan = () => ({ Mode: 'at', By: 'admin', AtUtc: new Date(at).toISOString(), Missed: true });
+        server.plan = missedPlan();
+        const t = await open({ server });
+        await until(() => t.card() && t.card().querySelector('[data-sci="cancelPlan"]'));
+        const words = t.card() ? t.card().textContent : '';
+        const hour = new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        check('card: a missed restart: says so, with its time, and offers Dismiss and Restart…', words.includes('Scheduled restart missed') && words.includes('Jellyfin didn\'t restart at ' + hour) &&
+            /asleep then, or its clock was changed\.Asked by admin\.DismissRestart…$/.test(words) && !/Restart scheduled|Cancel restart/.test(words), words);
+        t.click(t.card().querySelector('[data-sci="planNow"]'));
+        await until(() => t.dialog() && /Nobody is watching/.test(t.dialog().textContent), 500);
+        check('dialog: a missed restart isn\'t said to be scheduled', !!t.dialog() && !/Already scheduled/.test(t.dialog().textContent), t.dialog() && t.dialog().textContent.slice(0, 300));
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        server.cancelStatus = 403;
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await wait(50);
+        check('card: Dismiss refused: it says so, and stays', /Didn't dismiss\. Try again/.test(t.card().textContent) && /Scheduled restart missed/.test(t.card().textContent), t.card().textContent);
+        server.cancelStatus = 0;
+        server.plan = { Mode: 'idle', By: 'Sam' }; // another administrator's, planned since this card was drawn
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await until(() => t.card() && /Restart scheduled/.test(t.card().textContent), 500);
+        check('card: Dismiss with another restart planned meanwhile: that one stays, and is shown', !!server.plan && !!t.card() && /Restart scheduled/.test(t.card().textContent) && /Asked by Sam/.test(t.card().textContent), t.card() && t.card().textContent);
+        server.plan = missedPlan();
+        await t.w.ServerControlInterface.refresh();
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await until(() => !t.card(), 500);
+        check('card: Dismiss: gone, on the server too', !t.card() && !server.plan, t.card() && t.card().textContent);
         await shut(t);
     }
     {

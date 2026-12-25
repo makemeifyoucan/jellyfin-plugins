@@ -317,11 +317,9 @@ static class Services
     private static async Task<(HealthReport Report, TimeSpan Waited)> SlowLog(string root)
     {
         Directory.CreateDirectory(Path.Combine(root, "log"));
-        var now = DateTime.UtcNow;
-        var day = TimeZoneInfo.ConvertTimeFromUtc(now, TimeZoneInfo.Local).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-        foreach (var part in new[] { string.Empty, "_001", "_002" })
+        for (var i = 0; i < 3; i++)
         {
-            File.WriteAllText(Path.Combine(root, "log", $"log_{day}{part}.log"), $"[{now.AddMinutes(-1).ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [ERR] [12] Some.Source: Failed\n");
+            File.WriteAllText(Path.Combine(root, "log", $"slow-{i}.log"), Error(DateTime.UtcNow.AddMinutes(-1), "ERR", "Failed"));
         }
 
         var started = Stopwatch.StartNew();
@@ -412,7 +410,6 @@ static class Services
         var logs = Path.Combine(root, "log");
         Directory.CreateDirectory(logs);
         var now = DateTime.UtcNow;
-        string Error(DateTime at, string level, string message) => $"[{at.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [{level}] [12] Some.Source: {message}\n";
         var day = TimeZoneInfo.ConvertTimeFromUtc(now, TimeZoneInfo.Local).ToString("yyyyMMdd", CultureInfo.InvariantCulture); // the files' date is the server's own
         File.WriteAllText(Path.Combine(logs, $"log_{day}.log"), Error(now.AddMinutes(-30), "ERR", "In the full part"));
         File.WriteAllText(Path.Combine(logs, $"log_{day}_001.log"), Error(now.AddMinutes(-2), "FTL", "Just before the roll"));
@@ -562,7 +559,6 @@ static class Services
         check("alerts: a look at the health page reads the log too, and sets the same alerts",
             logLooks > 0 && full.LogErrors.Any(g => g.Fatal) && string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}")) == watched, string.Join(" | ", full.LogErrors.Select(g => g.Message)));
         check("alerts: /Status sends them", statusApi.Status().Value?.Alerts is { Count: 2 } sent && sent.SequenceEqual(watcher.Alerts!), null);
-        await MissedRestartChecks(check, TwoCopies.PathsIn(root), withBroken);
         // The storage check failing (Jellyfin's list of libraries can throw): said, and the rest of the check still tells.
         var failing = Health(TwoCopies.PathsIn(root), withBroken, Fake<ISystemManager>.Of((m, _) =>
             m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? throw new InvalidOperationException("libraries changing") : null));
@@ -988,45 +984,21 @@ static class Services
         var slept = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
         slept.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, "admin"));
         Private(slept, "OnTick")();
+        string Told() => JsonSerializer.Serialize(slept.Snapshot().Plan);
+        var missed = Told();
+        slept.Schedule(RestartPlan.At(DateTime.UtcNow, DateTime.UtcNow.AddHours(1), string.Empty, "admin"));
+        var replaced = Told();
+        var kept = !slept.Cancel(missedOnly: true) && slept.Plan is not null;
+        check("restart: a plan whose time passed hours ago is told as missed, until another takes its place, which dismissing leaves",
+            missed.Contains("\"Missed\":true", StringComparison.Ordinal) && replaced.Contains("\"Missed\":false", StringComparison.Ordinal) && kept, $"{missed} / {replaced} / kept: {kept}");
+        slept.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, "admin"));
+        Private(slept, "OnTick")();
+        var dismissed = slept.Cancel(missedOnly: true) && slept.Plan is null;
+        slept.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, "admin"));
+        Private(slept, "OnTick")();
         var again = slept.RestartSoon("admin", "now"); // refused, had the plan's been taken
-        check("restart: a plan whose time passed hours ago is dropped, not done", slept.Plan is null && again, $"plan: {slept.Plan?.Mode.ToString() ?? "none"}, a restart now taken after it: {again}");
-    }
-
-    // A planned restart that was missed is told on the dashboard as soon as the plan is gone, not at the alerts' next check:
-    // the card that showed the plan would otherwise just go.
-    private static async Task MissedRestartChecks(Action<string, bool, string?> check, IApplicationPaths paths, IPluginManager withBroken)
-    {
-        var restart = Restart(paths, NoPlugins, true);
-        var health = Health(paths, withBroken, NoStorage, restart: restart);
-        string[] Told() => (health.Alerts ?? new()).Select(a => a.Key).Where(k => k.StartsWith("missed:", StringComparison.Ordinal)).ToArray();
-        void Miss(double hoursAgo)
-        {
-            restart.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-hoursAgo - 1), DateTime.UtcNow.AddHours(-hoursAgo), string.Empty, "admin"));
-            Private(restart, "OnTick")();
-        }
-
-        Miss(15);
-        check("alerts: a missed restart alone isn't sent before the first check (a device takes a list as whole)", health.Alerts is null, string.Join(" ", Told()));
-        restart.Schedule(RestartPlan.At(DateTime.UtcNow, DateTime.UtcNow.AddHours(1), string.Empty, "admin"));
-        await health.CheckAsync(false);
-        check("alerts: a restart planned, not missed: nothing told of it", health.Alerts is { Count: > 0 } && Told().Length == 0, string.Join(" ", Told()));
-        Miss(15);
-        var first = Told();
-        var line = health.Alerts?.SingleOrDefault(a => a.Key == first.SingleOrDefault());
-        check("alerts: a missed restart is told at once, as something to look at, and first: the card shows three, and showed the plan until then",
-            line is { Problem: false } && line.Text.StartsWith("A scheduled restart didn't happen", StringComparison.Ordinal) && health.Alerts![0].Key == line.Key, string.Join(" | ", (health.Alerts ?? new()).Select(a => a.Key)));
-        check("alerts: a missed restart's text names the button that always schedules, not the dashboard's, which may be Jellyfin's own (a setting)",
-            line?.Text.Contains("Dashboard › Server Control Interface", StringComparison.Ordinal) == true, line?.Text);
-        var report = await health.CheckAsync(false);
-        check("health: the missed restart is among the findings, and told once on the card, with the same key",
-            report.Findings.Count(f => f.Area == "Restarts" && f.Level == Level.Warning && f.Text == line?.Text) == 1 && Told().SequenceEqual(first), string.Join(" | ", report.Findings.Select(f => f.Text)));
-        restart.Schedule(RestartPlan.At(DateTime.UtcNow, DateTime.UtcNow.AddHours(1), string.Empty, "admin"));
-        var planned = Told();
-        restart.Cancel();
-        check("alerts: once a restart is planned again, the missed one isn't told any more, nor after that one is cancelled",
-            planned.Length == 0 && Told().Length == 0, $"{string.Join(" ", planned)} / {string.Join(" ", Told())}");
-        Miss(3);
-        check("alerts: another missed restart is told again (a key of its own)", Told() is [var second] && first is [var before] && second != before, string.Join(" ", first.Concat(Told())));
+        check("restart: a missed plan restarts nothing: it can be dismissed, and a restart now goes ahead", dismissed && again && slept.Plan is null,
+            $"dismissed: {dismissed}, a restart now taken after it: {again}, plan then: {Told()}");
     }
 
     // A Live TV recording under way, of Jellyfin's own: neither a stream nor a task, and a restart would cut it off. Another
@@ -1385,7 +1357,7 @@ static class Services
         NullLogger<RestartService>.Instance);
 
     // Jellyfin started (core startup completed) unless said otherwise.
-    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null, RestartService? restart = null) => new(
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null) => new(
         system,
         Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
         plugins,
@@ -1393,7 +1365,7 @@ static class Services
         Fake<IMediaEncoder>.Of((_, _) => null),
         Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new EncodingOptions() : null),
         paths,
-        restart ?? Restart(paths, plugins, false),
+        Restart(paths, plugins, false),
         maintenance ?? Maintenance(paths),
         NullLogger<HealthService>.Instance);
 
@@ -1411,6 +1383,9 @@ static class Services
             return m.Invoke(paths, a);
         });
     }
+
+    // An entry as Jellyfin writes it to its log.
+    private static string Error(DateTime at, string level, string message) => $"[{at.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [{level}] [12] Some.Source: {message}\n";
 
     // No folders: the health check's storage part has nothing to measure.
     private static SystemStorageInfo Storage() => new()
