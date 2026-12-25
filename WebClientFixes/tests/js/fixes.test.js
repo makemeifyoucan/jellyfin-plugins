@@ -1046,7 +1046,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('wrapper guard: a function jellyfin-web calls often runs through one link at most (a table of handlers is one)', !crowded.length, crowded.join());
         const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
-        const player = 'player.play:6,player.getDeviceProfile:1';
+        const player = 'player.play:7,player.getDeviceProfile:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
             'Storage.setItem:1,Events.trigger:1,playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
@@ -10793,6 +10793,18 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const read = t.pm.getPlayerState(t.video).PlayState.PositionTicks;
         await t.pm.stop(t.video); await followed();
         check('loading-place: ...the first stream playing on meanwhile: stopped where it is', read === FIVE_MINUTES + 200000000 && t.stopped() === String(read), `read ${read} ${t.told()}`);
+    });
+    test('loading-place', async check => {
+        // Resume pressed again as the first press's stream loads, which plays while Jellyfin measures the bitrate for the
+        // second. Stopped as the second's loads.
+        const t = await loadingAt('f=loading-place'), item = t.pm.streamInfos[1].item;
+        t.pm.hold('precheck');
+        t.pm.play({ items: [item], startPositionTicks: FIVE_MINUTES }).catch(() => {});
+        await until(() => t.pm.held('precheck') > 0, 30000);
+        await t.begin();
+        t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000);
+        await t.loads(); await t.pm.stop(); await followed();
+        check('loading-place: an item resumed twice, the first stream playing before the second is asked for, stopped while the second loads: at its saved place', t.stopped() === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(t.w, 'loading-place') === 1, t.told());
     });
     test('loading-place', async check => {
         // Queued first, resumed at 5:00 and played to its end (its place on the server cleared), then picked again from the
