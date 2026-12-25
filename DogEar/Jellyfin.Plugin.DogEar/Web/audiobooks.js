@@ -3717,7 +3717,9 @@
                 queueMoved = true;
                 coming = null;
                 tellMove(pm, player, picked);
-                queueOf(pm).then(function (q) {
+                // Not for a device controlled from here, whose player hands its queue over once for each item, for Now
+                // Playing (`sessionPlayer/plugin.js` 12.4 lines 586-599).
+                (state.detail && isHere(player || currentPlayer(pm)) ? queueOf(pm) : Promise.resolve(null)).then(function (q) {
                     var file = fileIn(q);
                     if (file >= 0 && file !== state.fileIndex) { // the book's place at once, as a chapter picked is (goChapter)
                         api.post('Books/' + state.detail.Book.Id + '/Picked', { fileIndex: file }).then(null, function () { /* its place in 10 s, then */ });

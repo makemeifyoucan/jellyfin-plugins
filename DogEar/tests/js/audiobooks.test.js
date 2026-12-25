@@ -12966,6 +12966,20 @@ run(async () => {
         check(`a playing book, another of its files ${what} in Jellyfin's queue: ${want ? 'the server is told it was picked' : 'no pick'}`, told === want && playingItem(t) !== MULTI_IDS[0], { told, item: playingItem(t) });
         t.w.close();
     }
+    // Picked in the queue of a device controlled from here: its player hands its queue over only once for each item
+    // (sessionPlayer/plugin.js 12.4 lines 586-599), for Now Playing, so DogEar doesn't read it.
+    {
+        const t = await repeatStart({ play: placedPlay });
+        await addAudio(t.w, MULTI_IDS[0], 60);
+        await wait(1000);
+        const getPlaylist = t.pm.getPlaylist, id = t.pm.playlist[2].PlaylistItemId;
+        let reads = 0;
+        t.pm.getPlaylist = function () { reads++; return getPlaylist.apply(this, arguments); };
+        try { t.pm.setCurrentPlaylistItem(id, { name: 'Phone', isLocalPlayer: false }); } catch (e) { /* the fake refuses a player not in its list, once DogEar passed the pick on */ }
+        await wait(300);
+        check('a file picked in the queue of a device controlled from here: DogEar leaves its queue unread', reads === 0 && !posted(t.calls, 'Audiobooks/Books/book2/Picked').length, { reads });
+        t.w.close();
+    }
 
     // A paused book, then another of its files picked in Now Playing's queue (jellyfin-web's setCurrentPlaylistItem):
     // it goes there and stays paused, as Jellyfin's Next does while it is paused (dogear-bug-paused-queue-pick-plays;
