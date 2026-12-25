@@ -339,12 +339,13 @@ public sealed partial class PlaybackMonitor
     private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere)
     {
         // Until the play's first report or its Stop (AfterPick): where in the file the listener picked, as DogEar's pages
-        // told (BookService.NotePick).
+        // told (BookService.NotePlay).
         public long? Picked { get; init; }
 
-        // The start whose queue begins with this file, not the book's first: the file was played from Jellyfin's own list, or
-        // by itself, unless the start is a move within that queue (DeviceTurns.Moved).
-        public Turn? LeadsQueue { get; init; }
+        // The start, when it tells its queue and no page of DogEar's asked for it: a play from that file, picked in Jellyfin's
+        // own list (shortcuts.js v12.4 lines 20-56) or on its page, unless it is a move within the queue
+        // (DeviceTurns.Moved). Not of the book's first file, where Play on its folder starts too.
+        public Turn? NewQueue { get; init; }
     }
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.

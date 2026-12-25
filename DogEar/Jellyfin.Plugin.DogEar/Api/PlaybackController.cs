@@ -57,13 +57,13 @@ public sealed class PlaybackController : DogEarControllerBase
             return BadRequest("No such file");
         }
 
-        Books.NotePick(user.Id, book, fileIndex, 0);
+        Books.NotePlay(user.Id, book, fileIndex, 0);
         return NoContent();
     }
 
     /// <summary>
     /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart. pressed: Next,
-    /// Previous or the player itself came to that chapter, the listener didn't pick it (<see cref="BookService.NotePick"/>).
+    /// Previous or the player itself came to that chapter, the listener didn't pick it (<see cref="BookService.NotePlay"/>).
     /// </summary>
     [HttpPost("Books/{id}/Play")]
     public async Task<ActionResult<PlayPlanDto>> PlayAsync(
@@ -94,13 +94,10 @@ public sealed class PlaybackController : DogEarControllerBase
             return Ok(plan); // nothing to start: the page says why
         }
 
-        if (!pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null) && plan.ItemIds.Length > 0)
+        if (plan.ItemIds.Length > 0)
         {
-            Books.NotePick(user.Id, book, plan.StartIndex, plan.StartPositionTicks);
-        }
-        else
-        {
-            Books.DropPick(user.Id, book);
+            var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null);
+            Books.NotePlay(user.Id, book, plan.StartIndex, picked ? plan.StartPositionTicks : null);
         }
 
         if (!deliver)

@@ -1541,14 +1541,16 @@ ResetLateStop();
 
 // Picked on purpose, the file is the place from its first seconds (dogear-limit-press-keeps-place, limit 1): the listener's
 // place is in file 2, file 3 plays from 0:00 and is stopped at `seconds`. picked: where DogEar's page said file 3 was
-// picked. queue: what the start says of its queue.
-string Picked(long? picked = null, BaseItem[]? queue = null, double? before = null, double seconds = 4, bool reported = false)
+// picked. pressed: it said Next came there. inQueue: the start tells its queue, the whole book; moved: file 2 was stopped
+// in that queue just before.
+string Picked(long? picked = null, bool pressed = false, bool inQueue = false, bool moved = false, double? before = null, double seconds = 4, bool reported = false)
 {
     _ = PressedNext(before);
-    if (picked is { } at) { svc.NotePick(user.Id, mist, 2, at); }
+    if (picked is not null || pressed) { svc.NotePlay(user.Id, mist, 2, picked); }
+    if (moved) { Arrivals.Begin(session, user).End(ch[1].Id, Arrivals.InQueue(ch[1].Id, 40, ch.Select(c => c.Id).ToArray()).Entry); }
     var start = StartOf(ch[2]);
-    if (queue is not null) { Arrivals.ArriveInQueue(session, user, start, queue); }
-    Raise("PlaybackStart", start, arrived: queue is null);
+    if (inQueue) { Arrivals.ArriveInQueue(session, user, start, ch, 40); }
+    Raise("PlaybackStart", start, arrived: !inQueue);
     if (reported) { Raise("PlaybackProgress", Prog(ch[2], 0)); }
     Raise("PlaybackStopped", StopOf(ch[2], seconds, ""));
     var at3 = svc.GetResume(mist, user);
@@ -1562,9 +1564,10 @@ foreach (var (what, got, want) in new[]
     ("a chapter at 5:00 in it picked in DogEar, stopped before its player got there", Picked(picked: TimeSpan.FromMinutes(5).Ticks), "3@300"),
     ("a file whose start was the place before, picked in DogEar again and stopped there after a report", Picked(picked: 0, before: 0, seconds: 0, reported: true), "3@0"),
     ("a file picked in DogEar that didn't play (stopped where it started)", Picked(picked: 0, seconds: 0), "2@720"),
-    ("a file played by itself from Jellyfin's page", Picked(queue: [ch[2]]), "3@4"),
-    ("a file left at 20:00, played from Jellyfin's list with those after it", Picked(queue: [ch[2], song], before: 20), "3@1200"),
-    ("Next to it in the book's queue", Picked(queue: ch), "2@720"),
+    ("a file Next came to in DogEar's player, which starts a new queue", Picked(pressed: true, inQueue: true), "2@720"),
+    ("a file picked in Jellyfin's list of the book's files", Picked(inQueue: true), "3@4"),
+    ("a file left at 20:00, picked in that list", Picked(inQueue: true, before: 20), "3@1200"),
+    ("a file Jellyfin's Next came to in its queue", Picked(inQueue: true, moved: true), "2@720"),
 })
 {
     Check($"{what}, stopped in its first seconds: the place is {want}", got == want, got);
@@ -1574,15 +1577,15 @@ foreach (var (what, got, want) in new[]
 _ = PressedNext(null);
 store.Remove(user.Id, new[] { ch[1].Id });
 svc.SetFileProgress(mist, user, ch[2].Id, TimeSpan.FromMinutes(12).Ticks, false);
-Arrivals.Begin(session, user).End(ch[2].Id, Arrivals.InQueue(ch[2].Id, 0, ch[1].Id, ch[2].Id).Entry);
+Arrivals.Begin(session, user).End(ch[2].Id, Arrivals.InQueue(ch[2].Id, 50, ch[1].Id, ch[2].Id).Entry);
 var backToFirst = StartOf(ch[1]);
-Arrivals.ArriveInQueue(session, user, backToFirst, [ch[1], ch[2]]);
+Arrivals.ArriveInQueue(session, user, backToFirst, [ch[1], ch[2]], 50);
 Raise("PlaybackStart", backToFirst, arrived: false);
 Raise("PlaybackStopped", StopOf(ch[1], 4, ""));
 rp = svc.GetResume(mist, user);
 Check("Previous to the first file of a queue played from the middle of the book, stopped at 0:04: the place stays in file 3", rp.FileIndex == 2, $"{rp.FileIndex} {rp.PositionTicks}");
 // A pick is one start's: Next to the same file later isn't one.
-svc.NotePick(user.Id, mist, 2, 0);
+svc.NotePlay(user.Id, mist, 2, 0);
 Raise("PlaybackStart", StartOf(ch[1]));
 Raise("PlaybackStopped", StopOf(ch[1], 0, ""));
 var laterNext = Picked();
@@ -4376,7 +4379,7 @@ svc.AwaitStartOver(relisten, user, "dev1");
 var chapterCount = svc.GetChapters(relisten, out _).Count;
 var goneChapter = PlanOf(await playback.PlayAsync(relisten.Id, chapterCount, null, deliver: false));
 var goneBefore = PlanOf(await playback.PlayAsync(relisten.Id, -1, null, deliver: false));
-long? PickAfter(Microsoft.AspNetCore.Mvc.ActionResult? answer, int file) => answer is null ? null : svc.TakePick(user.Id, relisten, againFiles[file].Id);
+long? PickAfter(Microsoft.AspNetCore.Mvc.ActionResult? answer, int file) => answer is not null && svc.TakePlay(user.Id, relisten, againFiles[file].Id, out var pickedAt) ? pickedAt : null;
 var lastPart = svc.GetChapters(relisten, out _).Count(c => c.FileIndex < againFiles.Count - 1); // the last file's first chapter
 Check("play: a chapter picked on the page is noted as picked, where it starts; one Next or Previous came to isn't, nor a plain Play",
     PickAfter((await playback.PlayAsync(relisten.Id, lastPart, null, deliver: false)).Result, againFiles.Count - 1) == 0

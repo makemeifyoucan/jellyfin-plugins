@@ -214,12 +214,12 @@ public sealed partial class PlaybackMonitor : IHostedService
                     _books.PutBackJellyfinCopy(u, item);
                 }
 
-                var picked = _books.TakePick(u.Id, book, item.Id);
+                var noted = _books.TakePlay(u.Id, book, item.Id, out var picked);
                 pickedHere |= picked is not null && u == e.Users[0];
                 _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere)
                 {
                     Picked = picked,
-                    LeadsQueue = book.IndexOf(item.Id) > 0 && turn?.Play?.NowPlayingQueue is [{ } first, ..] && first.Id == item.Id ? turn : null,
+                    NewQueue = !noted && book.IndexOf(item.Id) > 0 && turn?.Play?.NowPlayingQueue is not null ? turn : null,
                 };
             }
 
@@ -360,7 +360,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var picked = last.Picked;
-        if (picked is null && last.LeadsQueue is { } turn && !_turns.Moved(turn, _ => true))
+        if (picked is null && last.NewQueue is { } turn && !_turns.Moved(turn, _ => true))
         {
             // Played from Jellyfin's own list: from where it starts, but a place kept further in the file isn't lost.
             var started = last.Ticks ?? 0;
@@ -372,7 +372,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             _books.SetFileProgress(book, user, e.Item.Id, place, false, session.DeviceId, DateTime.UtcNow);
         }
 
-        last = last with { Picked = null, LeadsQueue = null };
+        last = last with { Picked = null, NewQueue = null };
         _lastPlaces[(user.Id, session.Id, e.Item.Id)] = last;
         return last;
     }

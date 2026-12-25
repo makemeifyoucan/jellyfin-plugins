@@ -19,8 +19,9 @@ public sealed partial class BookService
     // starts with among them. The sweep drops them 30 s on.
     private readonly Storage.ExpiringCache<(Guid User, Guid Item), bool> _intents = new(TimeSpan.FromSeconds(30), int.MaxValue);
 
-    // The place picked in each book, until one of its files starts (NotePick). Long enough for a slow connection to load it.
-    private readonly Storage.ExpiringCache<(Guid User, Guid Book), (Guid File, long Ticks)> _picks = new(TimeSpan.FromMinutes(1), 1000);
+    // The play of each book a page asked for last, until one of its files starts (NotePlay). Long enough for a slow
+    // connection to load it.
+    private readonly Storage.ExpiringCache<(Guid User, Guid Book), (Guid File, long? PickedAt)> _plays = new(TimeSpan.FromMinutes(1), 1000);
 
     // "Play from beginning" clears the listener's place once the book really starts on their device, not when they ask:
     // a device that can't be reached, or a start that fails, leaves their place as it was. The value is the device asked
@@ -154,21 +155,23 @@ public sealed partial class BookService
     public bool ConsumeIntent(Guid userId, Guid itemId) => _intents.TryTake((userId, itemId));
 
     /// <summary>
-    /// Notes the place in the book the listener picked: a chapter, a bookmark, a file, not one Next or Previous came to.
-    /// It is the book's place once its file plays, from its first seconds on (<see cref="PlaybackMonitor"/>). Only the
-    /// latest one waits.
+    /// Notes that a page plays the book from this file, and where in it the listener picked: a chapter, a bookmark, a file.
+    /// That is the book's place once the file plays, from its first seconds on (<see cref="PlaybackMonitor"/>). Null for
+    /// where Next, Previous or a plain Play came. Only the latest one waits.
     /// </summary>
-    public void NotePick(Guid userId, Book book, int fileIndex, long positionTicks) =>
-        _picks.Set((userId, book.Id), (book.Files[fileIndex].Id, positionTicks));
+    public void NotePlay(Guid userId, Book book, int fileIndex, long? pickedAt) =>
+        _plays.Set((userId, book.Id), (book.Files[fileIndex].Id, pickedAt));
 
-    /// <summary>Drops a pick still waiting: Next or Previous, or any other play of the book, came after it.</summary>
-    public void DropPick(Guid userId, Book book) => _picks.TryTake((userId, book.Id));
-
-    /// <summary>A file of the book starts: where in it the listener picked, or null. The pick is done with either way.</summary>
-    public long? TakePick(Guid userId, Book book, Guid fileId)
+    /// <summary>
+    /// A file of the book starts: whether a page noted that play, and where in the file the listener picked. The note is
+    /// done with either way.
+    /// </summary>
+    public bool TakePlay(Guid userId, Book book, Guid fileId, out long? pickedAt)
     {
-        (Guid File, long Ticks) picked = default;
-        return _picks.TryTake((userId, book.Id), p => (picked = p) == p) && picked.File == fileId ? picked.Ticks : null;
+        (Guid File, long? PickedAt) noted = default;
+        var told = _plays.TryTake((userId, book.Id), p => (noted = p) == p) && noted.File == fileId;
+        pickedAt = told ? noted.PickedAt : null;
+        return told;
     }
 
     /// <summary>
