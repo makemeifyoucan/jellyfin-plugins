@@ -261,8 +261,8 @@ with why. A task or a plugin that saves its settings even later writes over them
   again.
 - **Networking** can change the server's address or port: make sure you can still reach it.
 - **Never:** the database engine's settings, which must match the database, General settings from before Jellyfin's
-  first setup was finished, which would open the setup again to anyone, a file Jellyfin can't read (with a control character
-  pasted into a setting, say) and would replace with its defaults, and a file of Jellyfin's or a plugin's under a name in
+  first setup was finished, which would open the setup again to anyone, a file with a control character in it (pasted
+  into a setting, say) or General settings Jellyfin can't read, which it would replace with its defaults, and a file of Jellyfin's or a plugin's under a name in
   other capitals (`Encoding.xml` for `encoding.xml`), which only Windows takes for it (a plugin's goes back where the
   server has it under that name too).
 - **Not the folders you chose** for Jellyfin's cache and metadata (in General) and for transcoding, nor the ffmpeg set in

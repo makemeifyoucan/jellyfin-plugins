@@ -170,7 +170,12 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Unread;
         }
 
-        return path != General ? null : SetupFinished(bytes) switch
+        if (path != General)
+        {
+            return null;
+        }
+
+        return SetupFinished(bytes) switch
         {
             null => SettingsBackupChoice.Unread,
             false => SettingsBackupChoice.BeforeSetup,

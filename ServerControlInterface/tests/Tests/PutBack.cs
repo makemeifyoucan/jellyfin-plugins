@@ -114,7 +114,7 @@ static class PutBack
         }
 
         // Whole XML that says the setup was finished, and Jellyfin starts from its defaults all the same (ConfigurationHelper.cs:27-37), where it wasn't.
-        foreach (var other in new[] { Backups.System12.Replace("ServerConfiguration", "A", StringComparison.Ordinal), Backups.System12.Replace("<ServerName>", "<CachePath/><LogFileRetentionDays>x</LogFileRetentionDays><ServerName>", StringComparison.Ordinal),
+        foreach (var other in new[] { Backups.System12.Replace("ServerConfiguration", "A", StringComparison.Ordinal), Naming("LogFileRetentionDays", "x"),
             "<ServerConfiguration xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:nil=\"true\"/>" })
         {
             then[General] = Bytes(other);
