@@ -47,7 +47,8 @@ async function open(status, config) {
         s.q('WebClientFixesForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
         await wait(20);
     };
-    w.document.querySelector('#WebClientFixesPage').dispatchEvent(new w.Event('pageshow'));
+    s.show = () => w.document.querySelector('#WebClientFixesPage').dispatchEvent(new w.Event('pageshow'));
+    s.show();
     await wait(20);
     return s;
 }
@@ -163,48 +164,38 @@ run(async () => {
         s.q('FixPauseKey').checked = false;
         s.change('FixPauseKey');
         s.w.ApiClient.getPluginConfiguration = () => Promise.reject(new Error('500'));
-        s.w.document.querySelector('#WebClientFixesPage').dispatchEvent(new s.w.Event('pageshow'));
+        s.show();
         await wait(20);
         await s.save();
         check('0.18 page: shown again, Save waits for this visit\'s settings, not the last one\'s', s.saved.length === 0 && s.alerts.length === 1 && !/when you save/.test(s.status()), s.alerts.join());
         s.w.close();
     }
     {
-        // Shown twice, the settings answered out of order: an earlier visit's, arriving last, fill nothing in, and Save
-        // waits for this visit's.
+        // Shown three times, the settings answered out of order: only the last visit's fill the switches in.
         const s = await open('ok', 'ok');
-        const answers = [], OLD = { FixPauseKey: true, FixAudioFade: true }, NEW = { FixPauseKey: false, FixAudioFade: true };
-        const stored = s.w.ApiClient.getPluginConfiguration;
-        const show = () => s.w.document.querySelector('#WebClientFixesPage').dispatchEvent(new s.w.Event('pageshow'));
-        s.w.ApiClient.getPluginConfiguration = () => new Promise(r => answers.push(r));
-        show(); show();
-        answers[0]({ ...OLD });
+        const answers = [], held = () => new Promise(r => answers.push(r));
+        s.w.ApiClient.getPluginConfiguration = held;
+        s.show(); s.show(); s.show();
+        await wait(5);
+        answers[0]({});
         await wait(5);
         await s.save();
         check('page: an earlier visit\'s settings, arriving first, don\'t let Save write', s.saved.length === 0 && s.alerts.length === 1, s.alerts.join());
-        show();
-        const [, second, third] = answers;
-        third({ ...NEW });
+        answers[2]({ FixPauseKey: false });
         await wait(5);
-        second({ ...OLD });
+        answers[1]({});
         await wait(5);
         check('page: ...arriving last, they don\'t put back what this visit\'s show', !s.q('FixPauseKey').checked);
-        // Saved while a visit's settings are on their way: they are older than what was saved.
+        // Saved on a slow connection, the page left and shown again before the save is through: it asks for the settings only then.
         s.q('FixAudioFade').checked = false;
         s.change('FixAudioFade');
-        s.w.ApiClient.getPluginConfiguration = () => Promise.resolve({ ...NEW });
-        const update = s.w.ApiClient.updatePluginConfiguration;
-        let written;
-        s.w.ApiClient.updatePluginConfiguration = (id, c) => update(id, c).then(() => new Promise(r => { written = r; }));
         await s.save();
-        s.w.ApiClient.getPluginConfiguration = () => new Promise(r => answers.push(r));
-        show();
-        written({});
+        s.show();
         await wait(5);
-        answers.pop()({ ...NEW });
+        const asked = answers.length;
+        answers[3]({ Other: 'kept' });
         await wait(5);
-        check('page: settings read before a save landed don\'t put back what it changed', s.saved.length === 1 && s.saved[0].FixAudioFade === false && !s.q('FixAudioFade').checked && !/when you save/.test(s.status()), s.cell('audio-fade', 'wcfState'));
-        s.w.ApiClient.getPluginConfiguration = stored;
+        check('page: shown again while a save is under way, the page asks for the settings once it is through', asked === 4 && answers.length === 5 && s.saved.length === 1 && s.saved[0].FixAudioFade === false, `asked ${asked} then ${answers.length}`);
         s.w.close();
     }
     {

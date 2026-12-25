@@ -1150,7 +1150,8 @@
 
             var status = {};    // the fixes' status as the server last gave it, by fix id
             var stored = null;  // the settings as last loaded or saved
-            var visits = 0;     // showing the page and a finished save each count: an answer asked for before them is old, and fills nothing in
+            var visits = 0;     // an answer to an earlier visit fills nothing in: the settings may have changed since
+            var saving = Promise.resolve(); // the last save: a visit asks for the settings once it is done, so never gets older ones
             var HEADS = Array.prototype.map.call(q('wcfFixes').tHead.rows[0].cells, function (th) { return th.textContent; });
 
             // A switch changed since the settings were loaded or saved says so.
@@ -1225,7 +1226,7 @@
                 renderAll();
                 Dashboard.showLoadingMsg();
                 loadStatus(); // on its own: the settings don't wait for it, or fail with it
-                ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                saving.then(function () { return ApiClient.getPluginConfiguration(pluginId); }).then(function (c) {
                     if (visit !== visits) { return; }
                     SWITCHES.forEach(function (id) { q(id).checked = on(c, id); });
                     stored = c;
@@ -1242,10 +1243,9 @@
                     return false;
                 }
                 Dashboard.showLoadingMsg();
-                ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                saving = ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     SWITCHES.forEach(function (id) { c[id] = q(id).checked; });
                     return ApiClient.updatePluginConfiguration(pluginId, c).then(function (result) {
-                        visits++;
                         stored = c;
                         renderAll(); // saved: the rows stop saying they change, before the status comes back
                         return result;

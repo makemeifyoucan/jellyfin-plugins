@@ -10638,6 +10638,17 @@ async function jellyfinPlayback(fixes, opts = {}) {
             await t.pick(item('first')); await t.loads(); await t.arrive(); await until(() => /first$/.test(t.startedItems()), 30000);
             await t.pick(again, { startPositionTicks: place }); await t.loads();
         };
+        // The second item resumed again from its page, held as Jellyfin measures the bitrate for it; then let on, and
+        // stopped as its file loads.
+        t.resumedAgain = async () => {
+            t.pm.hold('precheck');
+            t.pm.play({ items: [t.pm.streamInfos[1].item], startPositionTicks: FIVE_MINUTES }).catch(() => {});
+            await until(() => t.pm.held('precheck') > 0, 30000);
+        };
+        t.stoppedAgain = async () => {
+            t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000);
+            await t.loads(); await t.pm.stop(); await followed();
+        };
         t.fails = async () => {
             for (let tries = 0; tries < 5 && !t.stopped(); tries++) {
                 const el = t.loading().pop();
@@ -10758,16 +10769,12 @@ async function jellyfinPlayback(fixes, opts = {}) {
         // back: the old stream gone back to its beginning, and stopped there, before the new one is asked for.
         const [t, back] = await Promise.all([loadingAt('f=loading-place'), loadingAt('f=&c=loading-place')]);
         for (const p of [t, back]) {
-            await p.begin();
-            p.pm.hold('precheck');
-            p.pm.play({ items: [p.pm.streamInfos[1].item], startPositionTicks: FIVE_MINUTES }).catch(() => {});
-            await until(() => p.pm.held('precheck') > 0, 30000);
+            await p.begin(); await p.resumedAgain();
             p.el.dispatchEvent(new p.w.Event('playing')); await followed();
         }
         back.pm.seek(0); await followed(); await back.pm.stop(back.video); await followed();
         check('loading-place: ...the old stream gone back to its beginning and stopped meanwhile: at 0:00', back.stopped() === '0' && untold(back), back.told());
-        t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000);
-        await t.loads(); await t.pm.stop(); await followed();
+        await t.stoppedAgain();
         check('loading-place: an item resumed from its page while it plays, going on after a stall meanwhile, stopped while it loads: at its saved place', t.stopped() === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(t.w, 'loading-place') === 1, t.told());
     });
     test('loading-place', async check => {
@@ -10797,13 +10804,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
     test('loading-place', async check => {
         // Resume pressed again as the first press's stream loads, which plays while Jellyfin measures the bitrate for the
         // second. Stopped as the second's loads.
-        const t = await loadingAt('f=loading-place'), item = t.pm.streamInfos[1].item;
-        t.pm.hold('precheck');
-        t.pm.play({ items: [item], startPositionTicks: FIVE_MINUTES }).catch(() => {});
-        await until(() => t.pm.held('precheck') > 0, 30000);
-        await t.begin();
-        t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000);
-        await t.loads(); await t.pm.stop(); await followed();
+        const t = await loadingAt('f=loading-place');
+        await t.resumedAgain(); await t.begin(); await t.stoppedAgain();
         check('loading-place: an item resumed twice, the first stream playing before the second is asked for, stopped while the second loads: at its saved place', t.stopped() === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(t.w, 'loading-place') === 1, t.told());
     });
     test('loading-place', async check => {
