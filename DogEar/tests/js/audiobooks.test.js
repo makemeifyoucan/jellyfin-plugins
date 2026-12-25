@@ -5038,7 +5038,7 @@ run(async () => {
         q('[data-act="play"]').click();
         await wait(50);
         m = sent().pop();
-        check('cast: pause', m.op === 'playpause' && paused());
+        check('cast: pause', m.op === 'playpause' && m.paused === true && paused(), JSON.stringify(m));
         q('[data-act="speed"]').click();
         await wait(30);
         await pick(doc, '2');
@@ -5252,7 +5252,21 @@ run(async () => {
         check('cast there: a seek made here is reported (the position jumped)', reports().length === n + 1 && Math.abs(r.pos - 25 * MIN) < TICKS, (reports().length - n) + ' ' + JSON.stringify(r));
         send('playpause');
         await wait(500);
-        check('cast there: pause', a.paused && reports().pop().paused === true);
+        check('cast there: pause (an older DogEar\'s, which says only play/pause)', a.paused && reports().pop().paused === true);
+        // Pressed there as the book was paused here (a headset): it stays paused; the same for a Play.
+        n = reports().length;
+        send('playpause', { paused: true });
+        await wait(500);
+        check('cast there: a Pause for a book paused here already leaves it paused, and is answered', a.paused && reports().length === n + 1 && reports().pop().paused === true, a.paused + ' ' + (reports().length - n));
+        send('playpause', { paused: false });
+        await wait(500);
+        check('cast there: a Play', !a.paused && reports().pop().paused === false, a.paused);
+        send('playpause', { paused: false });
+        await wait(500);
+        check('cast there: a Play for a book that plays already leaves it playing', !a.paused && reports().pop().paused === false, a.paused);
+        send('playpause', { paused: true });
+        await wait(500);
+        check('cast there: a Pause', a.paused && reports().pop().paused === true, a.paused);
         // No heartbeat: nothing changes for a minute, nothing is sent (the player is looked at meanwhile: an element event).
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() + 60000;
