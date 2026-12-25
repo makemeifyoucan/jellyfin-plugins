@@ -62,9 +62,10 @@ static class Services
         var root = Directory.CreateTempSubdirectory("sci-services-").FullName;
         try
         {
-            // Started first and checked last: its wait (StorageWait, 10 s) runs while the other checks do, which hold
-            // pool threads at times, so its upper bound is loose.
+            // Started first and checked last: their waits (over StorageWait, 10 s) run while the other checks do, which hold
+            // pool threads at times, so the upper bound is loose.
             var timeout = Timeout(Path.Combine(root, "timeout"));
+            var slowLog = SlowLog(Path.Combine(root, "slow-log"));
             await StateChecks(check, Path.Combine(root, "state"));
             await PluginListChecks(check, Path.Combine(root, "plugins"));
             await HealthChecks(check, Path.Combine(root, "health"));
@@ -86,8 +87,11 @@ static class Services
                 $"timed out={timedOut.StorageTimedOut} disks={timedOut.Disks.Count} error={timedOut.StorageError} waited={waited.TotalSeconds:0.0} s");
             check("health: a log that doesn't answer in that time either: the same look says it wasn't read, with no other word on it",
                 timedOut.LogTimedOut && timedOut.LogErrors.Count == 0 && timedOut.LogNewestUtc is null
-                && timedOut.Findings.Single(f => f.Area == "Log") is { Level: Level.Warning, Key: null } said && said.Text.Contains("wasn't read within 10 seconds", StringComparison.Ordinal),
+                && timedOut.Findings.Single(f => f.Area == "Log") is { Level: Level.Warning, Key: null } said && said.Text.StartsWith("The server's log wasn't read", StringComparison.Ordinal),
                 string.Join(" | ", timedOut.Findings.Select(f => f.Text)));
+            var (slow, slowWaited) = await slowLog;
+            check("health: a log that is slow, but answers, is read to its end, however long that takes",
+                !slow.LogTimedOut && slow.LogErrors.Sum(g => g.Count) == 3 && slowWaited > HealthService.StorageWait, $"timed out={slow.LogTimedOut} errors={slow.LogErrors.Sum(g => g.Count)} waited={slowWaited.TotalSeconds:0.0} s");
         }
         finally
         {
@@ -309,6 +313,22 @@ static class Services
         }
     }
 
+    // Jellyfin's log on a slow drive or share: listing it and each of its three files take 3 seconds.
+    private static async Task<(HealthReport Report, TimeSpan Waited)> SlowLog(string root)
+    {
+        Directory.CreateDirectory(Path.Combine(root, "log"));
+        var now = DateTime.UtcNow;
+        var day = TimeZoneInfo.ConvertTimeFromUtc(now, TimeZoneInfo.Local).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        foreach (var part in new[] { string.Empty, "_001", "_002" })
+        {
+            File.WriteAllText(Path.Combine(root, "log", $"log_{day}{part}.log"), $"[{now.AddMinutes(-1).ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [ERR] [12] Some.Source: Failed\n");
+        }
+
+        var started = Stopwatch.StartNew();
+        var report = await Health(LogAsked(root, () => Thread.Sleep(3000)), NoPlugins, NoStorage).CheckAsync();
+        return (report, started.Elapsed);
+    }
+
     private static async Task HealthChecks(Action<string, bool, string?> check, string root)
     {
         // A drive or share that doesn't answer: two looks while the first check hangs share it, rather than each hold a
@@ -334,19 +354,24 @@ static class Services
         check("health: a look while the storage check still runs waits on that one rather than start another",
             calls == 1 && reports.All(r => !r.StorageTimedOut), $"storage checks={calls}");
 
-        // The log's drive or share likewise. A read asks for the log's folder once here, as it holds no file yet.
+        // Not the log: a read that hangs may do so for good (its share mounted anew meanwhile), so each look reads it itself.
         var reads = 0;
         using var logAnswer = new ManualResetEventSlim();
-        var hungLog = Health(LogAsked(root, () =>
+        using var logHangs = new ManualResetEventSlim();
+        var remounted = Health(LogAsked(root, () =>
         {
-            Interlocked.Increment(ref reads);
-            logAnswer.Wait(TimeSpan.FromSeconds(30));
+            if (Interlocked.Increment(ref reads) == 1)
+            {
+                logHangs.Set();
+                logAnswer.Wait(TimeSpan.FromSeconds(30));
+            }
         }), NoPlugins, NoStorage);
-        var looks = new[] { hungLog.CheckAsync(), hungLog.CheckAsync() };
+        var hanging = remounted.CheckAsync();
+        logHangs.Wait(TimeSpan.FromSeconds(30));
+        var afterwards = await remounted.CheckAsync();
+        check("health: a look while an earlier read of the log hangs reads the log itself", !afterwards.LogTimedOut && !hanging.IsCompleted, $"timed out={afterwards.LogTimedOut} the first look done={hanging.IsCompleted}");
         logAnswer.Set();
-        var joined = await Task.WhenAll(looks);
-        check("health: a look while the log is still being read waits on that read rather than start another",
-            reads == 1 && joined.All(r => !r.LogTimedOut), $"reads={reads}");
+        await hanging;
 
         // The log read while the storage check runs: a slow drive or share doesn't add its wait to the log's. Each waits
         // here for the other to have begun, so in either order, one after the
@@ -988,8 +1013,10 @@ static class Services
         Miss(15);
         var first = Told();
         var line = health.Alerts?.SingleOrDefault(a => a.Key == first.SingleOrDefault());
-        check("alerts: a missed restart is told at once, after the problems, as something to look at",
-            line is { Problem: false } && line.Text.StartsWith("A scheduled restart didn't happen", StringComparison.Ordinal) && health.Alerts![0].Problem, string.Join(" | ", (health.Alerts ?? new()).Select(a => a.Key)));
+        check("alerts: a missed restart is told at once, as something to look at, and first: the card shows three, and showed the plan until then",
+            line is { Problem: false } && line.Text.StartsWith("A scheduled restart didn't happen", StringComparison.Ordinal) && health.Alerts![0].Key == line.Key, string.Join(" | ", (health.Alerts ?? new()).Select(a => a.Key)));
+        check("alerts: a missed restart's text names the button that always schedules, not the dashboard's, which may be Jellyfin's own (a setting)",
+            line?.Text.Contains("Dashboard › Server Control Interface", StringComparison.Ordinal) == true, line?.Text);
         var report = await health.CheckAsync(false);
         check("health: the missed restart is among the findings, and told once on the card, with the same key",
             report.Findings.Count(f => f.Area == "Restarts" && f.Level == Level.Warning && f.Text == line?.Text) == 1 && Told().SequenceEqual(first), string.Join(" | ", report.Findings.Select(f => f.Text)));
