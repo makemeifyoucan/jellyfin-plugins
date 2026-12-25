@@ -5575,12 +5575,12 @@ var evenBook = index.GetBook(evenFolder.Id)!; // ! : just added
 Check("chapters of a book of equal parts edited", svc.EditChapters(evenBook, new[] { "One", "Two", "Three", "Four" }.Select((t, i) => Ce(i, 0, t)).ToList()) is null);
 evenParts.Take(3).ToList().ForEach(p => p.Size -= 1);
 index.Invalidate();
-string EvenTitles() => string.Join(",", svc.GetChapters(index.GetBook(evenFolder.Id)!, out _).Select(c => c.Title)); // ! : in the library
-_ = EvenTitles(); // the book's page is open: its chapters are read before the pass, and kept 10 min
+string TitlesOf(Folder folder) => string.Join(",", svc.GetChapters(index.GetBook(folder.Id)!, out _).Select(c => c.Title)); // ! : in the library
+_ = TitlesOf(evenFolder); // the book's page is open: its chapters are read before the pass, and kept 10 min
 await renames.MigrateAsync();
 Check("tags changed in all but one of a book's equal parts: a bookmark stays on its own file", store.GetBookmarks(user.Id, evenFolder.Id) is [{ FileIndex: 1 }],
     string.Join(",", store.GetBookmarks(user.Id, evenFolder.Id).Select(b => b.FileIndex)));
-Check("tags changed in a book's files: its edited chapters stay", EvenTitles() == "One,Two,Three,Four", EvenTitles());
+Check("tags changed in a book's files: its edited chapters stay", TitlesOf(evenFolder) == "One,Two,Three,Four", TitlesOf(evenFolder));
 evenParts[1].Size -= 2;
 evenParts[2].Size -= 3; // each its own size
 index.Invalidate();
@@ -5588,12 +5588,12 @@ await renames.MigrateAsync();
 (evenParts[2].Size, evenParts[3].Size) = (evenParts[3].Size, evenParts[2].Size); // the tags of two exchanged
 index.Invalidate();
 await renames.MigrateAsync();
-Check("... and when two files have each other's size now", EvenTitles() == "One,Two,Three,Four", EvenTitles());
+Check("... and when two files have each other's size now", TitlesOf(evenFolder) == "One,Two,Three,Four", TitlesOf(evenFolder));
 evenParts[0].Size += 40_000;
 evenParts[0].RunTimeTicks += TimeSpan.FromMinutes(1).Ticks;
 index.Invalidate();
 await renames.MigrateAsync();
-Check("one of a book's files replaced by another, longer: its edited chapters no longer apply", EvenTitles() != "One,Two,Three,Four", EvenTitles());
+Check("one of a book's files replaced by another, longer: its edited chapters no longer apply", TitlesOf(evenFolder) != "One,Two,Three,Four", TitlesOf(evenFolder));
 folders.Remove(evenFolder);
 allItems.RemoveAll(evenParts.Contains);
 
@@ -5610,7 +5610,7 @@ Check("chapters of a book in its tags' order edited", svc.EditChapters(index.Get
 catchParts.ToList().ForEach(p => p.Size += 1);
 index.Invalidate();
 await renames.MigrateAsync();
-var catchTitles = string.Join(",", svc.GetChapters(index.GetBook(catchFolder.Id)!, out _).Select(c => c.Title));
+var catchTitles = TitlesOf(catchFolder);
 Check("... its track numbers corrected, two files change places: each keeps its edited chapters", catchTitles == "One,Three,Two", catchTitles);
 // A pass that couldn't ask Jellyfin about another book's old item isn't whole, but has given the edit the new keys.
 failRead = Guid.NewGuid();
@@ -5622,7 +5622,7 @@ foreach (var changed in catchParts.Take(2))
     await renames.MigrateAsync();
 }
 
-catchTitles = string.Join(",", svc.GetChapters(index.GetBook(catchFolder.Id)!, out _).Select(c => c.Title));
+catchTitles = TitlesOf(catchFolder);
 Check("... the tags of one file, then of another, changed while Jellyfin's database is busy: they stay", catchTitles == "One,Three,Two", catchTitles);
 failRead = null;
 folders.Remove(catchFolder);

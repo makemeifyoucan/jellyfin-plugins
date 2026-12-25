@@ -211,10 +211,10 @@ public sealed class RenameTracker : IHostedService
     // files: one replaced by another encode keeps its item, not its length.
     private List<int>? PlacesNow(Book book, IReadOnlyList<FileKey?> stored)
     {
+        var keys = book.FileKeys();
         var then = book.Files.Select((f, i) => _lastKeys.TryGetValue(f.Id, out var last) && last.Length is { } was && f.RunTimeTicks is { } now
-            && Math.Abs(was - now) < TimeSpan.TicksPerSecond ? last.Key : book.KeyAt(i)).ToList();
-        var now = book.FileKeys();
-        var at = stored.Select(k => k is null ? -1 : then.IndexOf(k) is >= 0 and var i ? i : now.IndexOf(k)).ToList();
+            && Math.Abs(was - now) < TimeSpan.TicksPerSecond ? last.Key : keys[i]).ToList();
+        var at = stored.Select(k => k is null ? -1 : then.IndexOf(k) is >= 0 and var i ? i : keys.IndexOf(k)).ToList();
         if (at.Count == then.Count && !at.Contains(-1) && at.Distinct().Count() == at.Count)
         {
             return at;

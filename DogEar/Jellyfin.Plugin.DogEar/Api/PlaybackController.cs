@@ -57,10 +57,10 @@ public sealed class PlaybackController : DogEarControllerBase
         }
 
         var file = book.IndexOf(itemId);
-        if (file < 0 && itemId != book.Id && book.Files.Any(f => f.ParentId != itemId)
-            && book.Files.FirstOrDefault(f => f.ParentId == itemId) is { } first)
+        var inside = book.Files.Where(f => f.ParentId == itemId).ToList();
+        if (file < 0 && itemId != book.Id && inside.Count > 0 && inside.Count < book.Files.Count)
         {
-            file = book.IndexOf(first.Id);
+            file = book.IndexOf(inside[0].Id);
         }
 
         if (file >= 0)

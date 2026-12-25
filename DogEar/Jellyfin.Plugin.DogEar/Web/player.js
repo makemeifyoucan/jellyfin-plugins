@@ -291,8 +291,7 @@
                 fire('unpause');
             });
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
-                rewinds = rewinds && startSeek; // moved while paused: the listener picked the place, and just now
-                leftAt = startSeek ? leftAt : leftAt && Date.now();
+                if (!startSeek) { rewinds = false; leftAt = leftAt && Date.now(); } // as in seeking
                 startSeek = false;
             });
             el.addEventListener('seeked', function () {
@@ -687,6 +686,7 @@
             cutShort = brokenOff = null; // the file started again, wherever it broke off before
             startAskedAt = Date.now();
             startsAsked++;
+            startNumber = streamInfo.dogearStart;
             heldOver = false;
             afterOther = !!leftBehind(watchedPm);
         }
@@ -1685,9 +1685,9 @@
             if (m.givenUp) {
                 log('a start given up on came: not played', { item: streamInfo.item && streamInfo.item.Id });
                 m.settle();
-            } else if (!streamChange(streamInfo)) {
+            } else {
                 hub.giveUp(m.start - 1);
-                startNumber = m.start;
+                streamInfo.dogearStart = m.start;
             }
             return !!m.givenUp;
         }
