@@ -21,12 +21,12 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// reason when a check runs out without it. Null for a fix checked by clean passes.
 /// </param>
 /// <param name="OnServer">
-/// Made on the server alone (no section in Web/fixes.js): the server counts it and checks it itself, so no device's
+/// Made on the server alone (no file in Web/fixes/): the server counts it and checks it itself, so no device's
 /// report of it is taken (any signed-in user can post one). playing-favorite had a web client part up to 0.17.0: a page
 /// still running that script has its reports of it refused too, on purpose.
 /// </param>
 /// <param name="CleanOnServer">
-/// Its clean passes are the server's to record (its section in Web/fixes.js sends the bug alone, as parental-refusal's):
+/// Its clean passes are the server's to record (its file in Web/fixes/ sends the bug alone, as parental-refusal's):
 /// a device's clean of it is refused, since any signed-in user can post one and enough of them switch the fix off.
 /// </param>
 public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null, string? Waiting = null, bool OnServer = false, bool CleanOnServer = false);
@@ -34,7 +34,7 @@ public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginC
 /// <summary>
 /// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
 /// device). Adding one: a switch in
-/// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js (or, made on the server alone, OnServer and a class in
+/// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes/ (or, made on the server alone, OnServer and a class in
 /// Web/, as playing-favorite's, late-stop's and app-script-cache's) and a checkbox in configPage.html.
 /// </summary>
 public static class FixCatalog

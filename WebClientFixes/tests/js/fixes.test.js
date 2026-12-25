@@ -12,7 +12,7 @@
 // query cache and React; clocks, timers, players and playbackManager), the fixtures two sections use (the Chromecast
 // world, the library page, jellyfin-web's playback: the shared fake Jellyfin, in place of a
 // playbackManager written for one section), then set-up, the reports, and a section per fix in the catalogue's order
-// (Fixes.cs, which fixes.js follows: its header maps the sections), playing-favorite's included; a set-up check holds
+// (Fixes.cs, which fixes.js follows), playing-favorite's included; a set-up check holds
 // this file to that order.
 
 // ================================================================ shared: the runner (the script, waits, test, check)
@@ -39,9 +39,11 @@ const { JSDOM } = require('jsdom');
 const { installFakeMedia, makeDeps, eventsOf, makePlaybackManager, makePluginManager } = require('../../../tools/fake-jellyfin');
 const { makeHtmlAudioPlayer, makeHtmlVideoPlayer } = require('../../../tools/fake-jellyfin-players');
 const { makeHls } = require('../../../tools/fake-hls');
+const { whole } = require('../../../tools/strip');
 const opened = new AsyncLocalStorage(); // the running block's windows
 
-const SCRIPT = fs.readFileSync(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
+// Whole, its parts in place (tools/strip.js).
+const SCRIPT = whole(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js')).text;
 const SCRIPT_FIXES = require('../../tools/live-start-init.js').fixIds(SCRIPT); // every fix with a section, in order
 // A wait of ms, after the timers already set with no delay (the script's, or jsdom's for a hashchange) and before
 // moving on, after every timer due by its end. Node runs a list of due timers whole before the next list, so while the

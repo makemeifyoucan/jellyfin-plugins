@@ -513,9 +513,9 @@ what it waits for) into the row whose `data-fix` is the fix's id, and turns a fi
 
 The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, what a check one look
 settles waits for, the Jellyfin release that fixed it), in the settings page's order (Android, phones, TVs, computers,
-every device); the switches, the server log, the settings page and retirement all read it. `Web/fixes.js` has shared
-helpers, then one section per fix in the same order, each ending with `FIXES['<id>']`, the function that installs its
-hooks; the comment that opens it maps the sections. `evidence` sends what a check saw: a clean pass at most once an hour
+every device); the switches, the server log, the settings page and retirement all read it. `Web/fixes.js` puts together
+shared helpers (`Web/fixes/shared/`), then a file per fix (`Web/fixes/<id>.js`) in the same order, each ending with
+`FIXES['<id>']`, the function that installs its hooks (top README, *A script in parts*). `evidence` sends what a check saw: a clean pass at most once an hour
 per fix (the server counts no more), anything else once a page, for each user of the page; the bug also brings a watched
 fix back on this device (`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin
 handles the bug) has the fix stand down on this page (the server retires it once enough people say so). Comments are for
@@ -687,13 +687,14 @@ What it leaves:
 
 1. **Confirm it in Jellyfin's source.** Check the release being built against (`release-12.z` today) and `master`,
    and note the file, function and line. Search jellyfin-web's issues for an existing report.
-2. **Write the fix in `Web/fixes.js`** as its own section, in its group (the settings page's order, as in `Fixes.cs`).
+2. **Write the fix in `Web/fixes/<id>.js`**, and include it in `Web/fixes.js` in its group (the settings page's order,
+   as in `Fixes.cs`).
    A fix only the server can make goes in `Web/` instead, as a class of its own registered in `PluginServiceRegistrator`
    that counts its steps and records its checks itself (`playing-favorite`'s `PlayingFavorite.cs`, `late-stop`'s `LateStop.cs`), and its catalogue
-   entry gets `OnServer: true` (devices' reports of it are refused). A fix with a section whose clean passes only the
-   server can see (`parental-refusal`) gets `CleanOnServer: true` (a device's clean of it is refused). In a section:
+   entry gets `OnServer: true` (devices' reports of it are refused). A fix with a file there whose clean passes only the
+   server can see (`parental-refusal`) gets `CleanOnServer: true` (a device's clean of it is refused). In the file:
    - a comment with the symptom, the cause (file and function), and the issue link if one exists
-   - a short id such as `queue-shuffle`, and at the end of the section `FIXES['<id>'] = function () { ... }`, which
+   - a short id such as `queue-shuffle`, and at the end of the file `FIXES['<id>'] = function () { ... }`, which
      installs the fix's hooks (it runs once at start-up when the fix is on: switched on, checked or watched); install
      only what the fix needs, only where its bug can happen, and nothing on a timer
    - a call to `applied('<id>', detail)` each time it steps in
@@ -709,8 +710,8 @@ What it leaves:
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
      acting, so the fix does nothing once Jellyfin has fixed the bug; wait for globals with `whenSet`, not polling
    - never patch jellyfin-web's files themselves
-   - keep the section removable whole (step 6): a helper another fix uses goes in a shared section, and anything the
-     section does even with its fix off is pushed to `AFTER_START`
+   - keep the file removable whole (step 6): a helper another fix uses goes in `Web/fixes/shared/`, and anything the
+     file does even with its fix off is pushed to `AFTER_START`
 3. **Add a switch:**
    - `PluginConfiguration`: a `bool` property, default `true`
    - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
@@ -735,13 +736,12 @@ What it leaves:
    root: it builds every plugin, runs every test suite and writes the release zips to `artifacts/`; `./build.sh --manifest`
    then lists the new version for release (top README, "Releasing").
 6. **When Jellyfin's fix ships**, set the fix's `FixedIn` to that Jellyfin version in `FixCatalog.All`, so servers
-   on it retire the fix without checks. Once no supported Jellyfin needs it, remove its section and switch, and say so
+   on it retire the fix without checks. Once no supported Jellyfin needs it, remove its file, its line in `fixes.js` and its switch, and say so
    in the changelog.
 
 ## Build and test
 
-A build that strips `fixes.js` needs Node.js: the first in a configuration (or after a clean), and one after a change to
-`fixes.js`, `tools/strip.js`, `tools/strip-scripts.targets` or the csproj.
+Every build strips `fixes.js` as it embeds it, which needs Node.js (top README, *Build*).
 
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release                       # NuGet Jellyfin.Controller 12.*
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls   # offline
