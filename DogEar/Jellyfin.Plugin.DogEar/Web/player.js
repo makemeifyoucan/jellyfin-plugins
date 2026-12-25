@@ -291,7 +291,7 @@
                 fire('unpause');
             });
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
-                rewinds = rewinds && startSeek; // moved while paused: the listener picked the place
+                if (!startSeek) { rewinds = false; leftAt = leftAt && Date.now(); } // as in seeking
                 startSeek = false;
             });
             el.addEventListener('seeked', function () {
@@ -686,6 +686,7 @@
             cutShort = brokenOff = null; // the file started again, wherever it broke off before
             startAskedAt = Date.now();
             startsAsked++;
+            startNumber = streamInfo.dogearStart;
             heldOver = false;
             afterOther = !!leftBehind(watchedPm);
         }
@@ -745,7 +746,7 @@
                 if (opts === streamInfo) {
                     errorsLive = true;
                     failStart = null;
-                    hub.giveUp(streamInfo.dogearStart); // see "a start given up on"
+                    hub.giveUp(startNumber); // see "a start given up on"
                 }
             };
             // A seek on its way, or a late one, lands with jellyfin-web's new stream from there, once that is set up
@@ -1676,6 +1677,7 @@
         // start's play() has come, earlier ones' are left unanswered; once it plays, or DogEar has said it didn't start
         // (hub.giveUp), its own others too. Not one whose stop has ended what played: nothing would play.
         var marked = {}; // by mark, the moves (start, givenUp) of DogEar's plays yet to come
+        var startNumber; // the start of the file here, kept through its changes of stream (a retry's has no mark); or none
 
         function lateStart(streamInfo) {
             var m = marked[streamInfo.aspectRatio] || {};
