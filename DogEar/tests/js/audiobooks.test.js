@@ -11485,6 +11485,25 @@ run(async () => {
         t.w.close();
     }
     {
+        // ... and when the first of the two comes, its file refused, and jellyfin-web's own second try of it (a transcode,
+        // which has no start's number) plays, the second doesn't start the book over
+        const t = await heldStart(true);
+        t.media.fails = url => (/[?&]static=true/i.test(url) ? 4 : undefined);
+        t.pm.unhold('playbackInfo');
+        t.pm.release('playbackInfo');
+        await wait(1000);
+        t.media.advance(t.hub.element(), 10);
+        await wait(300);
+        const at = t.hub.position() / TICKS, method = t.pm.streamInfos[t.pm.streamInfos.length - 1].playMethod, late = t.pm.held('playbackInfo');
+        t.media.fails = {};
+        answer(t, 'playbackInfo');
+        await wait(2000);
+        check('a start sent again, the first come and playing as a transcode after its file was refused: the book plays on, started once',
+            method === 'Transcode' && late === 1 && at === 10 && t.hub.position() / TICKS === 10 && !t.hub.element().paused,
+            { method, late, at, then: t.hub.position() / TICKS, starts: startsOf(t.pm, B1) });
+        t.w.close();
+    }
+    {
         // ... but a chapter picked while Play's own start is on its way plays, though Play's comes first (round 4)
         const t = await setup('#/home', { __own: true, __play: atChapter(single) });
         t.pm.hold('playbackInfo');
