@@ -6935,8 +6935,8 @@
     // 5. A player still current with no stream as its load is dropped is given that load's, as its late start gave it:
     //    playbackManager can't stop a player with none for the next pick, and that pick is lost (3617).
     // The item that reaches a player last wins, not the one picked last: nothing ties a stream to its pick. With nothing
-    // playing, a film's request can answer after the song picked over it: it takes the place of the song still loading, or
-    // plays with one that has started, as Jellyfin has it.
+    // playing, a film's request can answer after the song picked over it. Jellyfin then plays both; here the film takes
+    // the place of a song still loading, and one that has started plays on with it.
     // jellyfin-web's theme media passes over nothing but theme media: it isn't the user's pick. Left alone: a stream's
     // reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each start; a Live TV channel,
     // whose stream on the server only a stop report closes (liveStream); photos and books, which play beside a song;
@@ -7002,11 +7002,14 @@
 
     // The play of one of Jellyfin's players of songs or videos (onPlay).
     function skipPlay(stream, play, player) {
-        if (isReload(stream) || !foundPm || foundPm.syncPlayEnabled) {
+        if (isReload(stream)) {
+            return play();
+        }
+        var load = player.__wcfLastLoad = { stream: stream, player: player }; // a group's too: dropLoad leaves it playing
+        if (!foundPm || foundPm.syncPlayEnabled) {
             return play();
         }
         passLoads(player, themeStream(stream));
-        var load = player.__wcfLastLoad = { stream: stream, player: player };
         if (!webPlayer(player) || liveStream(stream)) {
             return play();
         }

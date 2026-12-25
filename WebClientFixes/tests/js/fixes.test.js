@@ -9851,6 +9851,10 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const group = await skips('f=skipped-load');
         group.pm.syncPlayEnabled = true; await overSong(group, 'head'); await group.pick(song3); await group.head();
         check('skipped-load: a SyncPlay group is left alone', !group.counted() && group.now() === 'song2', group.detail());
+        const joined = await skips('f=skipped-load');
+        await overSong(joined, 'head'); joined.pm.syncPlayEnabled = true;
+        await joined.pick(song3); await until(() => joined.now() === 'song3', 9000); await joined.head();
+        check('skipped-load: a group joined while a song loads: the group\'s song plays on as that one\'s HEAD request is answered', joined.sounding() === 'song3' && joined.now() === 'song3' && !joined.failed(), joined.detail());
         const other = await skips('f=skipped-load', { players: p => [p.another('otherplayer'), p.video] });
         await overSong(other, 'head'); await other.pick(song3); await other.head();
         // Its play tells nothing either: a song still loading as it takes a film, nothing playing, plays all the same.
