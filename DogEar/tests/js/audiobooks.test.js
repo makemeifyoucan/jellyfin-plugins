@@ -16535,6 +16535,13 @@ run(async () => {
             pm.nextTrack();
             await landed(t);
             check('... and a Next right after it goes back to the place it moved to', wayBack(doc) === 'Back to 12:05', wayBack(doc));
+            // The same with another book playing before it, and no Stop between.
+            t.a = await addAudio(w, multiFiles[0].ItemId, 0);
+            await wait(1300);
+            playTo(w, t.a, 1.5);
+            hub.seek(3 * MIN);
+            await landed(t);
+            check('way back: none as it moves one started over another book', playingItem(t) === multiFiles[0].ItemId && t.a.currentTime > 3 * 60 && wayBack(doc) === null, wayBack(doc));
             w.close();
         }
         {
@@ -16631,6 +16638,7 @@ run(async () => {
             const t = await at1205(), { w, doc, hub, a } = t;
             await openQueue(w);
             await setSleep(doc, 'chapter');
+            playTo(w, t.a, t.a.currentTime + 0.2);
             setHidden(doc, true);
             doc.querySelector('.abp-player [data-act="next"]').click();
             await turns();
@@ -16654,6 +16662,7 @@ run(async () => {
             const t = await at1205(), { w, doc, a } = t;
             await openQueue(w);
             await setSleep(doc, 'chapter');
+            playTo(w, t.a, t.a.currentTime + 0.2);
             doc.querySelector('.abp-player [data-act="next"]').click();
             await landed(t);
             tapBack(doc);
@@ -16668,6 +16677,7 @@ run(async () => {
             const t = await playingAt(A1, 25 * 60), { w, doc, hub, a } = t;
             await openQueue(w);
             await setSleep(doc, 'chapter');
+            playTo(w, t.a, t.a.currentTime + 0.2);
             hub.seek(2 * MIN);
             await landed(t);
             await wait(12000);
@@ -16716,6 +16726,94 @@ run(async () => {
             pm.syncPlayEnabled = true;
             await wait(1100);
             check('way back: gone as a SyncPlay group is joined', shown !== null && wayBack(doc) === null, shown + ' ' + wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- review round 2
+        {
+            // A jump of just over a minute, and some listening: the way back is under a minute.
+            const t = await playingAt(A1, 11 * 60), { w, doc, pm } = t;
+            pm.previousTrack();
+            await landed(t);
+            playTo(w, t.a, 10 * 60 + 6);
+            const shown = wayBack(doc);
+            tapBack(doc);
+            await landed(t);
+            check('way back: gone at a tap that moves the book less than a minute', shown === 'Back to 11:05' && t.a.currentTime > 11 * 60 && wayBack(doc) === null, shown + ' ' + t.a.currentTime + ' ' + wayBack(doc));
+            w.close();
+        }
+        for (const fails of [false, true]) {
+            // Tapped in its last second, and the file to go back to slow to come.
+            const t = await playingAt(multiFiles[0].ItemId, 100, { __play: (plan, q) => wait(3500).then(() => (fails ? Promise.reject(new TypeError('Failed to fetch')) : byPlace(multi)(plan, q))) }), { w, doc, pm } = t;
+            pm.nextTrack();
+            await wait(1000);
+            await landed(t);
+            playTo(w, t.a, 15);
+            await wait(8500);
+            const shown = wayBack(doc);
+            tapBack(doc);
+            await wait(5000);
+            await landed(t);
+            check('way back: tapped in its last second, into a file slow to ' + (fails ? 'fail: there for another try' : 'come: gone, with none back to the mistake'),
+                shown === 'Back to 1:45' && playingItem(t) === multiFiles[fails ? 1 : 0].ItemId && wayBack(doc) === (fails ? shown : null), shown + ' ' + playingItem(t) + ' ' + wayBack(doc));
+            w.close();
+        }
+        {
+            // "End of chapter", a chapter picked by mistake 10 s before its end, then the next one, which starts there.
+            const t = await playingAt(multiFiles[0].ItemId, 4 * 60 + 45, { __play: byPlace(multi) }), { w, doc } = t;
+            await openQueue(w);
+            await setSleep(doc, 'chapter');
+            playTo(w, t.a, t.a.currentTime + 0.2);
+            for (const c of [2, 1]) {
+                pickChapter(t, c);
+                await wait(1500);
+                await landed(t);
+            }
+            check('way back: "End of chapter" doesn\'t pause a chapter picked just past the place left', playingItem(t) === multiFiles[1].ItemId && !await pausesBy(t, 10), playingItem(t) + ' ' + t.a.currentTime);
+            w.close();
+        }
+        {
+            // "End of chapter", and the files before measured between the jump and the way back.
+            const t = await playingAt(multiFiles[1].ItemId, 100, { 'Audiobooks/Books/book2': unmeasured(), __play: byPlace(multi) }), { w, doc, routes } = t;
+            await openQueue(w);
+            await setSleep(doc, 'chapter');
+            playTo(w, t.a, t.a.currentTime + 0.2);
+            routes['Audiobooks/Books/book2'] = multi;
+            pickChapter(t, 2);
+            await wait(1500);
+            await landed(t);
+            const shown = wayBack(doc);
+            tapBack(doc);
+            await wait(1500);
+            await landed(t);
+            check('way back: "End of chapter" doesn\'t pause it as the files before were measured meanwhile', shown === 'Back to 6:45' && playingItem(t) === multiFiles[1].ItemId && !await pausesBy(t, 120), shown + ' ' + playingItem(t) + ' ' + t.a.currentTime);
+            w.close();
+        }
+        {
+            // 5 s into a file reached by listening: which file it was is lost with a chapter picked.
+            const t = await playingAt(multiFiles[0].ItemId, 4 * 60, { __play: byPlace(multi) }), { w, doc } = t;
+            await openQueue(w);
+            await playToEnd(w, t.a);
+            playTo(w, t.a, 5);
+            pickChapter(t, 2);
+            await wait(1500);
+            await landed(t);
+            check('way back: from the first seconds of a file reached by listening', playingItem(t) === multiFiles[2].ItemId && wayBack(doc) === 'Back to 5:05', playingItem(t) + ' ' + wayBack(doc));
+            w.close();
+        }
+        {
+            // The same in one that DogEar started there.
+            const t = await playingAt(multiFiles[0].ItemId, 4 * 60, { __play: byPlace(multi) }), { w, doc } = t;
+            await openQueue(w);
+            t.pm.stop();
+            await wait(500);
+            pickChapter(t, 1);
+            await wait(1500);
+            playTo(w, t.a = t.hub.element(), 5);
+            pickChapter(t, 2);
+            await wait(1500);
+            await landed(t);
+            check('way back: from the first seconds of a file DogEar started', playingItem(t) === multiFiles[2].ItemId && wayBack(doc) === 'Back to 5:05', playingItem(t) + ' ' + wayBack(doc));
             w.close();
         }
 
