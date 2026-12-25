@@ -334,6 +334,7 @@ public sealed class RestartService : IHostedService, IDisposable
                     return;
                 }
 
+                now = DateTime.UtcNow; // the computer may have slept while they were read
                 step = plan.Next(now, anyonePlaying, taskRunning);
                 if (step == PlanStep.Restart && !TakeRestart())
                 {

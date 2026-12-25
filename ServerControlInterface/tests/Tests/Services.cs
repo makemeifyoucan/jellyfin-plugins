@@ -969,6 +969,15 @@ static class Services
         check("restart: a check warns from the plan in place", Warned() == "Jellyfin restarts in 10 minutes.", Warned());
         restart.Cancel();
 
+        // The computer asleep during the check itself, as it reads who is playing: the plan's time is a little under
+        // LateFor ago as the check begins, and over it once it has read.
+        var (system, restarts) = CountingRestarts();
+        var sleptIn = Restart(TwoCopies.PathsIn(root), NoPlugins, true, sessions, system);
+        sleptIn.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-1), DateTime.UtcNow - RestartPlan.LateFor + TimeSpan.FromMilliseconds(400), string.Empty, "admin"));
+        whileReading = () => Thread.Sleep(600);
+        Private(sleptIn, "OnTick")();
+        check("restart: a check the computer slept through goes by the time it is after that: the plan was missed", sleptIn.Plan is { Missed: true } && restarts() == 0, $"plan: {JsonSerializer.Serialize(sleptIn.Snapshot().Plan)}");
+
         // One whose time passed while the server slept: nobody was warned of a restart now.
         var slept = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
         string Told() => JsonSerializer.Serialize(slept.Snapshot().Plan);
