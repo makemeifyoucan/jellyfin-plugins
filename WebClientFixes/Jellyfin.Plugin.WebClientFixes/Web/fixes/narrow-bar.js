@@ -5,10 +5,10 @@
 // title, 83), and the play/pause at the right end, which is for the mobile layout, in every desktop window (178-181).
 // Seen live on 12.4 with no plugin. Here the buttons in the middle show there too, set between the title, which gives
 // them room, and the right end: one style rule.
-// Checking: each time the bar comes to show in such a window, or the window gets that narrow, a 1 ms style animation of
-// this script's says so (animationstart). Jellyfin's own layout is then looked at, with the rule taken off for a moment:
-// no play/pause in the bar is the bug, one showing is a clean pass. Watching (off): the bug is reported, and the rule is
-// on from then. With the fix simply on nothing is looked at: each such time counts as stepping in.
+// Checking: each time the bar comes to show in such a window, or the window gets that narrow, it is looked at
+// (onShown), Jellyfin's own layout with the rule taken off for a moment: no play/pause in the bar is the bug, one
+// showing is a clean pass. Watching (off): the bug is reported, and the rule is on from then. With the fix simply
+// on nothing is looked at: each such time counts as stepping in.
 var NARROW_BAR = 'wcf-narrow-bar', NARROW_BAR_SHOWN = 'wcf-narrow-bar-shown';
 
 // Whether Jellyfin shows a play/pause in the bar by itself: one laid out, neither it nor what it's in hidden.
@@ -20,11 +20,8 @@ function jellyfinPlayPause(bar) {
     });
 }
 
-function narrowBarShown(e) {
-    if (e.animationName !== NARROW_BAR_SHOWN) {
-        return;
-    }
-    if (!fixing('narrow-bar') && jellyfinPlayPause(e.target)) {
+function narrowBarShown(bar) {
+    if (!fixing('narrow-bar') && jellyfinPlayPause(bar)) {
         evidence('narrow-bar', 'clean', 'Jellyfin showed play/pause in the playing bar of a narrow window');
     } else if (bug('narrow-bar', 'the playing bar of a narrow window had no play/pause') && ruleOn('narrow-bar')) {
         applied('narrow-bar', 'showed the playing bar\'s buttons in a window ' + window.innerWidth + ' px wide');
@@ -34,8 +31,7 @@ function narrowBarShown(e) {
 FIXES['narrow-bar'] = function () {
     addStyle('@media all and (max-width: 56em) {\n' + // jellyfin-web's own width
         '.' + NARROW_BAR + '.layout-desktop .nowPlayingBarCenter { display: flex !important; position: static; flex: none; }\n' +
-        '.layout-desktop .nowPlayingBar { animation: ' + NARROW_BAR_SHOWN + ' 1ms; }\n}\n' +
-        '@keyframes ' + NARROW_BAR_SHOWN + ' { from { opacity: 1; } to { opacity: 1; } }');
+        '.layout-desktop .nowPlayingBar { animation: ' + NARROW_BAR_SHOWN + ' 1ms; }\n}');
     ruleOn('narrow-bar');
-    document.addEventListener('animationstart', narrowBarShown, true);
+    onShown(NARROW_BAR_SHOWN, narrowBarShown);
 };

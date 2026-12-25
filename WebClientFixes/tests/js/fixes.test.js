@@ -120,6 +120,12 @@ const appliedCount = (w, fix) => w.__webClientFixes.applied[fix] || 0;
 // What a fix said each time it stepped in on a page, oldest first.
 const appliedDetails = (w, fix) => w.__webClientFixes.log.filter(l => l.fix === fix).map(l => l.detail);
 const fixStyles = doc => [...doc.querySelectorAll('style[data-web-client-fixes]')].map(el => el.textContent);
+// An element's style starting an animation, as a browser says it (jsdom runs none): what onShown hears.
+const animationStart = (w, el, name) => {
+    const e = new w.Event('animationstart', { bubbles: true });
+    Object.defineProperty(e, 'animationName', { value: name });
+    el.dispatchEvent(e);
+};
 
 // ================================================================ shared: the page (setup), events, media, requests
 const UA = {
@@ -4851,9 +4857,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         Object.defineProperty(paper, 'clientHeight', { get: () => paper.getBoundingClientRect().height });
         const show = (name = 'wcf-letter-bar-shown') => {
             if (!box.isConnected) { doc.body.appendChild(box); }
-            const e = new w.Event('animationstart', { bubbles: true });
-            Object.defineProperty(e, 'animationName', { value: name });
-            box.dispatchEvent(e);
+            animationStart(w, box, name);
         };
         const inside = () => { const b = box.getBoundingClientRect(), p = paper.getBoundingClientRect(); return p.top >= b.top && p.bottom <= b.bottom; };
         const styles = () => fixStyles(doc);
@@ -5033,9 +5037,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         middle.getClientRects = () => (ruled() ? [{}] : []);
         right.getClientRects = () => (opts.fixed ? [{}] : []);
         const show = (name = 'wcf-narrow-bar-shown') => {
-            const e = new w.Event('animationstart', { bubbles: true });
-            Object.defineProperty(e, 'animationName', { value: name });
-            bar.dispatchEvent(e);
+            animationStart(w, bar, name);
         };
         return Object.assign(s, { ruled, show, count: () => appliedCount(w, 'narrow-bar') });
     };
@@ -12969,9 +12971,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             const rules = [...fixStyles(doc).join('\n').matchAll(/^([^{}\n]+) \{ animation: ([\w-]+) 1ms; \}$/gm)];
             const rule = rules.find(r => card.matches(r[1]));
             if (rule) {
-                const e = new w.Event('animationstart', { bubbles: true });
-                Object.defineProperty(e, 'animationName', { value: rule[2] });
-                card.dispatchEvent(e);
+                animationStart(w, card, rule[2]);
             }
         };
         const draw = async (shape, ratios, o = {}) => {
