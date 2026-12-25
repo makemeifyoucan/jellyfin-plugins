@@ -109,8 +109,9 @@ abstract class Shop : IDisposable
         return (new Book { Key = dir, Id = rep.Id, LibraryId = Library, Representative = rep, Files = items, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = items.Select(_ => (FileKey?)null).ToList() }, paths);
     }
 
-    // One of a book's made-up files: each a tone of its own.
-    protected static int ToneHz(int file) => 400 + (300 * file);
+    // One of a book's made-up files: each a tone of its own. Not from 400 Hz: ffmpeg before 8.0 can take a plain mp3 of
+    // that tone for raw VVC video (FFmpeg ticket 11496), and the build in some cloud containers does.
+    protected static int ToneHz(int file) => 440 + (300 * file);
 
     // Where each of MixedBook's tones is in one of a file's channels: its start, its length and its level (0.125 as made), in
     // steps of 20 ms.
