@@ -34,7 +34,7 @@ public static partial class BookPathParser
 
     // "7 Harry Potter and the Deathly Hallows", "Book 3 Title", "#3 Title" - a number and a space. Only used inside a series
     // folder. A half step has one decimal ("1.5 Novella"): "4.50 from Paddington" is a title. Not "Book 1 & 2".
-    [GeneratedRegex(@"^\s*" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9])?)\s+(?<rest>(?!(?:and|to|&)\s*[0-9])[^0-9\s].*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9])?)\s+(?<rest>(?!(?:and|to|&)\s*[0-9])[^0-9\s(\[].*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SpacedIndexRegex();
 
     // "Title - Book 3", "Title (Book 3)", "Title, Book 3". Taken off the title only inside a series folder, which keeps the
@@ -43,8 +43,8 @@ public static partial class BookPathParser
     private static partial Regex TrailingIndexRegex();
 
     // Only a book's number, after its series' name or alone, with or without a note: "Discworld 10", "Book 10",
-    // "10 [Stephen Fry]", "Book 2 of 3". The name stays the title.
-    [GeneratedRegex("^" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)(?:\s*[(\[].*|\s+of\s.*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // "10 [Stephen Fry]", "Book 2 of 3". The name stays the title. Not "13 (Book 2)" nor "2 Of Mice and Men".
+    [GeneratedRegex("^" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)(?:\s*[(\[](?!\s*(?:book|bk|vol|part|#)).*|\s+(?-i:of)\s.*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OnlyIndexRegex();
 
     // "(2004)" or "[2004]" anywhere, or a leading "2004 - "
