@@ -16313,6 +16313,15 @@ run(async () => {
             check('... and a Next after it goes back to where it went', wayBack(doc) === 'Back to 7:05', wayBack(doc));
             w.close();
         }
+        {
+            const t = await at1205({ __cfg: { SkipBackSeconds: 300 } }), { w, doc, pm } = t;
+            await openQueue(w);
+            doc.querySelector('.abp-player [data-act="back"]').click();
+            pm.nextTrack();
+            await landed(t);
+            check('way back: a Next right after a skip, no place reported between them, goes back to where the skip went', wayBack(doc) === 'Back to 7:05', wayBack(doc));
+            w.close();
+        }
 
         // ---------------- a long skip into another file, the old one still playing until that one comes
         {
@@ -16443,6 +16452,20 @@ run(async () => {
             await landed(t);
             check('way back: none after the opening credits are skipped', t.a.currentTime >= 3 * 60 && wayBack(doc) === null, t.a.currentTime + ' ' + wayBack(doc));
             w.close();
+
+            // The same with a place in them reported first: moved back into them while paused, they are skipped at Play.
+            const u = await setup('#/home', Object.assign({}, CRED_ROUTES, { 'Audiobooks/Books/book5': long }));
+            const a = await addAudio(u.w, CRED, 10);
+            u.pm.pause();
+            await wait(1300);
+            playTo(u.w, a, 11);
+            const before = a.currentTime;
+            await wait(12000); // the button for that move has gone
+            u.pm.unpause();
+            await wait(1300);
+            playTo(u.w, a, a.currentTime + 0.2);
+            check('... nor when a place in them was reported first', before === 11 && a.currentTime >= 3 * 60 && wayBack(u.doc) === null, before + ' ' + a.currentTime + ' ' + wayBack(u.doc));
+            u.w.close();
         }
 
         // ---------------- no jump: the step back after a pause, set to 2 minutes
@@ -16455,6 +16478,10 @@ run(async () => {
             await wait(2000);
             await landed(t);
             check('way back: none after the step back of a resume', t.a.currentTime < 11 * 60 && wayBack(doc) === null, t.a.currentTime + ' ' + wayBack(doc));
+            const left = t.a.currentTime;
+            t.hub.seek((left + 90) * TICKS);
+            await landed(t);
+            check('... and a seek of 90 s still shows it with that step set', wayBack(doc) !== null, left + ' ' + t.a.currentTime);
             w.close();
         }
 
@@ -16493,6 +16520,23 @@ run(async () => {
             await openQueue(w);
             const inBox = () => { const b = doc.querySelector('.abp-back-to'); return !!b && !!b.closest('.abp-player .nowPlayingPageImageContainer'); };
             check('way back: ' + (mobile ? 'in the cover\'s box on a phone\'s player' : 'over the page on a computer\'s player'), wayBack(doc) !== null && inBox() === mobile);
+            w.close();
+        }
+
+        // ---------------- TV layout: the focus a remote had on it goes to the page showing as it fades
+        for (const player of [false, true]) {
+            const t = await at1205({ __htmlClass: 'layout-tv' }), { w, doc, pm } = t;
+            if (player) {
+                await openQueue(w);
+            }
+            pm.nextTrack();
+            await landed(t);
+            doc.querySelector('.abp-back-to button').focus();
+            const had = doc.activeElement === doc.querySelector('.abp-back-to button');
+            await wait(12000);
+            const on = doc.activeElement;
+            check('way back: on a TV its focus goes on to ' + (player ? 'the player' : 'the page') + ' as it fades', had && wayBack(doc) === null && on !== doc.body && !on.closest('.abp-back-to')
+                && !!on.closest(player ? '.abp-player' : '.page'), had + ' ' + on.outerHTML.slice(0, 120));
             w.close();
         }
 

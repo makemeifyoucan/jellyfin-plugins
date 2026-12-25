@@ -557,7 +557,11 @@
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
             // none in unheard end credits: it isn't a move back into the book (backFromEnd)
-            return cfg && state.detail && fileIndexOf(playingId()) >= 0 && !creditsUnheard() ? rewindSeconds(awayMs) : 0;
+            var back = cfg && state.detail && fileIndexOf(playingId()) >= 0 && !creditsUnheard() ? rewindSeconds(awayMs) : 0;
+            if (back > JUMP_S) {
+                heardAt = null; // no jump (noteHeard)
+            }
+            return back;
         };
         hub.playAsked = playAsked;
         hub.pauseAsked = pauseAsked;
@@ -1399,7 +1403,7 @@
 
     function onFileEnded(info) {
         fileEnded = true;
-        forgetHeard();
+        heardAt = null;
         playedOut = normId(info.itemId);
         queueMoved = false; // it went nowhere: what comes now follows this file's end
         var d = state.detail, i = fileIndexOf(playedOut), f = d && d.Files[i];
@@ -1650,6 +1654,7 @@
         var to = skipCreditsTo(chapters());
         if (c && c.Index < to && !(allowed && allowed.index === c.Index)) {
             if (skipNow(d, c)) {
+                heardAt = null; // no jump (noteHeard)
                 goChapter(to, 'auto'); // opening credits: on to the first real chapter
                 skipTried.plan = state.planned;
             }
@@ -2146,7 +2151,7 @@
     // (before), if that one had moved it too and wasn't answered.
     function showPicked(planned, there, before) {
         if (!there) {
-            forgetHeard();
+            heardAt = null;
             return;
         }
         planned.from = before && before.from && before.book === planned.book && !before.file ? before.from
@@ -2676,7 +2681,9 @@
         }
         var was = bookPos();
         seekBook(was + seconds * TICKS);
-        skippedBy += bookPos() - was; // no jump, however many in a row (noteHeard)
+        if (heardAt) {
+            heardAt.pos += bookPos() - was; // no jump, however many in a row (noteHeard)
+        }
     }
 
     // ---- play and pause
@@ -7927,9 +7934,11 @@
     // apart than listening goes between them. Nothing else tells it: no clock, speed or pause is reckoned with, and no
     // command needs a wrapper of its own.
     var JUMP_S = 60, BACK_SHOWN_S = 10;
-    var heardAt = null; // {book, pos}: the place last reported
-    var skippedBy = 0;  // how far DogEar's skip buttons have moved it since (skip)
-    var jump = null;    // {book, from, heard, shown}: where it began, the ticks heard and the seconds seen since
+    // {book, pos}: the place last reported, moved along by DogEar's skip buttons (skip). Null where the next place is no
+    // jump, wherever it is: the next file after one played to its end (whose measured length can be wrong by minutes), a
+    // start at the place the server has, opening credits skipped, a step back after a pause set to more than a minute.
+    var heardAt = null;
+    var jump = null; // {book, from, heard, shown}: where it began, the ticks heard and the seconds seen since
 
     onPlayer('timeupdate', noteHeard);
 
@@ -7940,17 +7949,16 @@
         }
         var pm = localPlayer();
         if (!pm || !forOurPlayer(pm) || remoteDogEar()) {
-            forgetHeard();
+            heardAt = null;
             return;
         }
-        var was = heardAt, by = skippedBy, id = state.detail.Book.Id, pos = fileStart(i) + filePos(i);
-        forgetHeard();
+        var was = heardAt, id = state.detail.Book.Id, pos = fileStart(i) + filePos(i);
         heardAt = { book: id, pos: pos };
         if (!was || was.book !== id) {
             return;
         }
         var moved = pos - was.pos;
-        if (Math.abs(moved - by) <= jumpTicks()) {
+        if (Math.abs(moved) <= JUMP_S * TICKS) {
             if (jump && moved > 0 && moved < 5 * TICKS) {
                 jump.heard += moved;
             }
@@ -7958,20 +7966,8 @@
         }
         // Jumps in a row, with less than 10 s heard between them, are one: from where the first began.
         var from = jump && jump.book === id && jump.heard < 10 * TICKS ? jump.from : was.pos;
-        jump = Math.abs(pos - from) > jumpTicks() ? { book: id, from: from, heard: 0, shown: 0 } : null; // back by itself
+        jump = Math.abs(pos - from) > JUMP_S * TICKS ? { book: id, from: from, heard: 0, shown: 0 } : null; // back by itself
         showWayBack();
-    }
-
-    // The least jump: a minute, or more than the step back after a pause where that is set longer (at most two minutes).
-    function jumpTicks() {
-        return Math.max(JUMP_S, cfg.SmartRewind ? 0 : cfg.ResumeRewindSeconds || 0) * TICKS;
-    }
-
-    // The next place reported is no jump, wherever it is: the next file after one played to its end (whose measured length
-    // can be wrong by minutes), or a start at the place the server has.
-    function forgetHeard() {
-        heardAt = null;
-        skippedBy = 0;
     }
 
     // ---- the button
@@ -7988,7 +7984,7 @@
 
     // The book stopped: Play starts it at the place it was stopped at.
     function noWayBack() {
-        forgetHeard();
+        heardAt = null;
         jump = null;
         showWayBack();
     }
@@ -8041,9 +8037,9 @@
         if (!backEl || backGone) {
             return;
         }
-        var s = playerScreen();
-        if (s && s.parts && backEl.contains(document.activeElement)) {
-            focusFirst([s.parts.playBtn]); // a remote's OK on it would leave the focus nowhere
+        if (backEl.contains(document.activeElement)) {
+            releaseFocus();
+            focusShowing();
         }
         backEl.classList.add('abp-back-gone');
         backGone = setTimeout(function () {
