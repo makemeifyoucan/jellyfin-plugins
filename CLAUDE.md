@@ -163,7 +163,8 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 **Check claims.** A claim from an item, the ledger, another plugin, a peer or an example is checked against Jellyfin's
 code, this repository's code, or a probe before anything builds on it. Correct a wrong one where you found it.
 
-**Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's review changes):
+**Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's `/simplify` or review
+changes):
 - As each job starts (a fix: once the bug is seen), research example code on the internet: how other projects solve the
   same problem. Never for a list of jobs ahead.
 - Use the examples as evidence for or against a patch, a rewrite, or leaving the code as it is. Link the ones that
