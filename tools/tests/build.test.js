@@ -335,45 +335,47 @@ check('a plugin named twice: built and tested once', r.status === 0 && r.calls.f
 // ---- a build that is stopped ends the suites it runs ----
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const until = async (is) => { for (let i = 0; i < 100 && !is(); i++) await new Promise((done) => setTimeout(done, 50)); return is(); };
-// A build in the background: what it printed so far, and whether it has ended.
-function start(suites, jobs) {
+const until = async (is) => { for (let i = 0; i < 200 && !is(); i++) await new Promise((done) => setTimeout(done, 50)); return is(); };
+// A build in the background, its logs in the folder given: what it printed so far, and whether it has ended.
+function start(suites, jobs, logs) {
     const run = spawn('bash', ['build.sh', '--plugin', 'Fake', '--jobs', jobs],
-        { cwd: repo(suites), stdio: ['ignore', 'pipe', 'pipe'], env: buildEnv() });
+        { cwd: repo(suites), stdio: ['ignore', 'pipe', 'pipe'], env: buildEnv({ TMPDIR: logs }) });
     const now = { out: '', run, ended: () => run.exitCode !== null || run.signalCode !== null };
     for (const from of [run.stdout, run.stderr]) from.on('data', (text) => { now.out += text; });
     return now;
 }
 run(async () => {
     const go = path.join(scratch, 'go-on');
-    let b = start({
+    const b = start({
         'Fake/tests/js/a.test.js': suite('quick', ['fine']),
         'Fake/tests/js/b.test.js': timed('slow', `for (let i = 0; i < 100 && !fs.existsSync(${JSON.stringify(go)}); i++) sleep(100);`),
         'Fake/tests/js/c.test.js': suite('last', []),
-    }, '1');
+    }, '1', logs);
     check('while a suite runs: the results before it are shown, and its name', await until(() => /quick: 1 passed[^]*b\.test\.js\n$/.test(b.out)), b.out);
     fs.writeFileSync(go, '');
     check('then its own, and the rest', await until(b.ended) && b.run.exitCode === 0 &&
         /b\.test\.js\nslow: 1 passed[^]*c\.test\.js\nlast: 0 passed/.test(b.out), b.out);
 
-    for (const [what, stop] of [
+    // All at once, each with a folder of its own for the logs: every one waits seconds for a build to end.
+    await Promise.all([
         ['SIGINT', (build) => build.kill('SIGINT')], ['SIGHUP', (build) => build.kill('SIGHUP')],
         ['SIGTERM', (build) => build.kill('SIGTERM')],
         ['SIGTERM twice', (build) => { build.kill('SIGTERM'); setTimeout(() => build.kill('SIGTERM'), 300); }],
         ['SIGKILL', (build) => build.kill('SIGKILL')],
         ['Ctrl+C with its output in a pipe, whose reader ends too', (build) => { build.stdout.destroy(); build.stderr.destroy(); build.kill('SIGINT'); }],
-    ]) {
-        const had = fs.readdirSync(logs);
+    ].map(async ([what, stop]) => {
+        const own = path.join(scratch, what);
+        fs.mkdirSync(own);
         const files = ['a', 'b'].map((n) => path.join(scratch, `${what}-${n}`));
         // After a SIGTERM the second goes on, as a .NET program with a web host does (which the build waits 2 s for).
         const goesOn = !['SIGINT', 'SIGHUP'].includes(what);
         const suites = files.map((file, i) => [`Fake/tests/js/${i}.test.js`, timed('hangs', `
             if (${i && goesOn}) process.on('SIGTERM', () => {});
             fs.writeFileSync(${JSON.stringify(file)}, String(process.pid));
-            ${i ? 'setTimeout(() => {}, 20000);' : 'sleep(20000);'}`)]);
+            ${i ? 'setTimeout(() => {}, 30000);' : 'sleep(30000);'}`)]);
         const pids = () => files.filter((f) => fs.existsSync(f)).map((f) => Number(fs.readFileSync(f, 'utf8'))).filter(Boolean);
-        b = start({ ...Object.fromEntries(suites), 'Fake/tests/js/2.test.js': suite('fails', ['FAIL a check']) }, '3');
-        const kept = () => fs.readdirSync(logs).filter((d) => !had.includes(d)).map((d) => path.join(logs, d));
+        const b = start({ ...Object.fromEntries(suites), 'Fake/tests/js/2.test.js': suite('fails', ['FAIL a check']) }, '3', own);
+        const kept = () => fs.readdirSync(own).map((d) => path.join(own, d));
         const failed = () => kept().some((d) => { try { return fs.readFileSync(path.join(d, 'Fake_tests_js_2.test.js.log.status'), 'utf8'); } catch { return false; } });
         const started = await until(() => pids().length === 2 && failed());
         stop(b.run);
@@ -388,5 +390,5 @@ run(async () => {
                 /:\n {2}Fake\/tests\/js\/0\.test\.js\n {2}Fake\/tests\/js\/1\.test\.js\n {2}Fake\/tests\/js\/2\.test\.js\n$/.test(b.out), b.out);
         }
         for (const pid of left) process.kill(pid, 'SIGKILL');
-    }
+    }));
 });
