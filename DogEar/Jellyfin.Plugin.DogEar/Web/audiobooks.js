@@ -1647,7 +1647,7 @@
         var to = skipCreditsTo(chapters());
         if (c && c.Index < to && !(allowed && allowed.index === c.Index)) {
             if (skipNow(d, c)) {
-                goChapter(to, true); // opening credits: on to the first real chapter
+                goChapter(to, 'auto'); // opening credits: on to the first real chapter
                 skipTried.plan = state.planned;
             }
         } else if (credits && pos >= m.finish) {
@@ -1889,6 +1889,7 @@
     // way (after its interceptors and bitrate check: onPlaybackChanging, `playbackmanager.js:2646` at 12.4), and cancels
     // playback should that start fail (onPlaybackRejection, cancelPlayback 2419-2427). The book's files still to come
     // leave the queue: Play next puts the item ahead of them, and the credits' own file would play after it.
+    var handingOver = false;
     function handOver(pm, entry) {
         if (hub.player && !hub.player.paused()) {
             hub.player.pause();
@@ -1903,7 +1904,12 @@
                 }));
             }
         }).then(null, function () { /* the queue as it is */ }).then(function () {
-            pm.setCurrentPlaylistItem(entry.PlaylistItemId);
+            handingOver = true; // not the listener's pick (hookQueuePick)
+            try {
+                pm.setCurrentPlaylistItem(entry.PlaylistItemId);
+            } finally {
+                handingOver = false;
+            }
         });
     }
 
@@ -2043,6 +2049,9 @@
         }
         if (opts.fromStart) {
             q.fromStart = true;
+        }
+        if (opts.pressed) {
+            q.pressed = true;
         }
         if (here) {
             q.deliver = false; // we start it here; the server only works out where
@@ -2871,18 +2880,20 @@
 
     // ---- chapters and stop
 
-    // auto: a skip made by the player itself (credits); otherwise the listener chose this chapter.
-    function goChapter(index, auto) {
+    // how: 'auto', a skip made by the player itself (credits), or 'pressed', by Next or Previous, which can be a mistake: for
+    // the first seconds of another file, the server keeps the book's place where it was then. Neither for a chapter the
+    // listener picked.
+    function goChapter(index, how) {
         var list = chapters();
         if (!state.detail || index < 0 || index >= list.length) {
             return;
         }
         var c = list[index];
-        if (!auto && c.IsCredits) {
+        if (how !== 'auto' && c.IsCredits) {
             state.creditsAllowed = { book: state.detail.Book.Id, index: index };
         }
         if (remoteDogEar()) {
-            remoteDo('chapter', { n: index }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
+            remoteDo('chapter', { n: index, pressed: !!how }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
             return;
         }
         var inFile = c.FileIndex === place().file;
@@ -2890,12 +2901,12 @@
             seekInFile(c.StartTicks);
             retargetSleep();
         } else {
-            startMove({ chapterIndex: index });
+            startMove({ chapterIndex: index, pressed: !!how });
         }
     }
 
     function prevChapter() {
-        goChapter(prevTarget());
+        goChapter(prevTarget(), 'pressed');
     }
 
     // Where Previous goes (a chapter's index, -1 for none): the chapter's start, or the chapter before near its start.
@@ -2934,7 +2945,7 @@
                 creditsEnd(d);
             }
         } else if (next) {
-            goChapter(next.Index);
+            goChapter(next.Index, 'pressed');
         }
     }
 
@@ -3649,7 +3660,7 @@
                         }
                         var at = currentChapter().Index, goes = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
                         return inQueueOrder(pm, next, goes).then(function (ours) {
-                            return !ours ? pass() : next ? nextChapter() : goChapter(goes);
+                            return !ours ? pass() : next ? nextChapter() : goChapter(goes, 'pressed');
                         });
                     }
                 }
@@ -3657,6 +3668,37 @@
             };
         });
         hookQueuePick(pm);
+        hookListPick(pm);
+    }
+
+    // The listener picked this item in Jellyfin's lists or queue, to play here: a file of a book so picked is the book's
+    // place from its first seconds, which one Next or Previous comes to isn't (as a chapter picked: goChapter). Not in a
+    // SyncPlay group, whose moves come as picks on every device (`syncPlay/core/QueueCore.js` 12.4 lines 70-91, 249-258).
+    // Untold, the file is the place 10 s on. item: an id alone when a play by ids doesn't tell its type.
+    function tellPicked(pm, item) {
+        if (item && (!item.Id || item.Type === 'AudioBook' || item.IsFolder) && !pm.syncPlayEnabled) {
+            api.post('Picked/' + (item.Id || item)).then(null, function () { /* untold, then */ });
+        }
+    }
+
+    // A file picked in one of Jellyfin's lists, or played by itself from its page or card: a play of one item, or of a
+    // list from the item picked, which alone names a startIndex (`shortcuts.js` 12.4 lines 20-72). A folder's play is told
+    // too: the server knows a disc's from the book's, whose Play ends a pick that never started. Not a play that names more than that: a command to
+    // this device (`serverNotifications.js` 152-160), DogEar's own (its aspectRatio), a theme song (`themeMediaPlayer.js`
+    // 41-46).
+    function hookListPick(pm) {
+        var play = pm.play;
+        if (typeof play !== 'function') {
+            return;
+        }
+        pm.play = function (o) {
+            var list = o && (o.items || o.ids), at = o && o.startIndex || 0;
+            if (list && (o.startIndex != null || list.length === 1) && !o.aspectRatio && o.enableRemotePlayers !== false
+                && !(o.ids && 'mediaSourceId' in o) && playingHere()) {
+                tellPicked(pm, list[at]);
+            }
+            return play.apply(this, arguments);
+        };
     }
 
     // A move in Jellyfin's queue passed on to jellyfin-web is told to the player as a pick (hub.picked) when it goes to an
@@ -3704,12 +3746,19 @@
                 && (!!audioEl() || planPending()); // its file, or DogEar's start of another on its way (none held between)
         };
         pm.setCurrentPlaylistItem = function (playlistItemId, player) {
-            var args = arguments;
+            var args = arguments, own = handingOver; // read now: a paused book's pick waits for the queue
             var picked = function (q) { return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0]; };
             var pass = function () {
                 queueMoved = true;
                 coming = null;
                 tellMove(pm, player, picked);
+                // Not for a device controlled from here, whose player hands its queue over once for each item, for Now
+                // Playing (`sessionPlayer/plugin.js` 12.4 lines 586-599), nor with the entry playing gone (above).
+                if (!own && isHere(player || currentPlayer(pm))) {
+                    queueOf(pm).then(function (q) {
+                        tellPicked(pm, q && q.at >= 0 && picked(q));
+                    });
+                }
                 return orig.apply(pm, args);
             };
             if (!ours(player)) {
@@ -4100,7 +4149,7 @@
             switch (op) {
                 case 'seek': if (isFinite(n)) { seekBook(n); } break;
                 case 'skip': if (isFinite(n)) { skip(n); } break;
-                case 'chapter': if (isFinite(n)) { goChapter(n); } break;
+                case 'chapter': if (isFinite(n)) { goChapter(n, d.pressed === true && 'pressed'); } break;
                 case 'next': nextChapter(); break;
                 case 'playpause': togglePlay(); break;
                 case 'stop': stop(); break;

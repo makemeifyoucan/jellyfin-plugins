@@ -25,9 +25,10 @@ public sealed partial class BookService
     /// <summary>
     /// Records where the user is in one file of a book (playback, a stop, the queue moving on): a new listen of a finished
     /// book when the file wasn't in progress (see <see cref="ListeningAgain"/>), and the book's finish when this file
-    /// turning finished finishes the book. <paramref name="playedOn"/>: the device that played it.
+    /// turning finished finishes the book. <paramref name="playedOn"/>: the device that played it. <paramref name="heardUtc"/>:
+    /// when, also for the same place again, which otherwise keeps its time.
     /// </summary>
-    public void SetFileProgress(Book? book, User user, Guid fileId, long ticks, bool finished, string? playedOn = null)
+    public void SetFileProgress(Book? book, User user, Guid fileId, long ticks, bool finished, string? playedOn = null, DateTime? heardUtc = null)
     {
         var key = book is not null ? book.KeyAt(book.IndexOf(fileId)) : _index.KeyOf(fileId);
         var prior = _store.Get(user.Id, fileId);
@@ -38,7 +39,7 @@ public sealed partial class BookService
 
         var turnedFinished = finished && prior is not { F: true } ? book : null;
         var wasFinished = turnedFinished is not null && GetResume(turnedFinished, user).IsFinished;
-        _store.Set(user.Id, fileId, ticks, finished, key, playedOn: playedOn);
+        _store.Set(user.Id, fileId, ticks, finished, key, heardUtc, playedOn);
         if (turnedFinished is not null)
         {
             NoteFinished(turnedFinished, user, wasFinished);
@@ -302,13 +303,21 @@ public sealed partial class BookService
     /// to unplayed would make WatchState drop a record set since. The record is read last, after Jellyfin's copy, so a Mark
     /// played or unplayed, or a place set, while that copy is read isn't written over. Known limit: one landing between the
     /// record's read and the save (no I/O there) is, until the next save.
+    /// With <paramref name="keepPlayed"/> (a report or Stop so near a file's start that Jellyfin moved neither its mark
+    /// nor its date: SessionManager.cs lines 852-855, 981-985), a file played in Jellyfin alone is left as it is: that date
+    /// tells which file was heard last. Known limit: with MinAudiobookResume set to 0, Jellyfin does move it.
     /// </summary>
-    public void PutBackJellyfinCopy(User user, BaseItem file, bool dropMark = false) =>
+    public void PutBackJellyfinCopy(User user, BaseItem file, bool dropMark = false, bool keepPlayed = false) =>
         SaveCopy(user, file, UserDataSaveReason.PlaybackProgress, ud =>
         {
             var record = _store.Get(user.Id, file.Id);
             var finished = record is { F: true };
             var cleared = record is null && _store.Cleared(user.Id, file.Id);
+            if (keepPlayed && record is null && !cleared && ud.Played && !dropMark)
+            {
+                return false;
+            }
+
             ud.Played = finished || (ud.Played && !dropMark && !cleared);
             ud.PlaybackPositionTicks = finished || cleared ? 0 : record?.P ?? ud.PlaybackPositionTicks;
             ud.LastPlayedDate = ResumeCalculator.Known(record?.T);
