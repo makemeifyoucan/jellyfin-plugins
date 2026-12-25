@@ -33,7 +33,7 @@ public sealed partial class PlaybackMonitor
         var config = Plugin.Config;
         var startedIndex = book.IndexOf(item.Id);
         // Jellyfin's date of the started file is this start's own, and its position up to playedTo this play's own: not a
-        // place (dogear-folder-jump-no-file1-record).
+        // place (dogear-bug-folder-jump-no-file1-record).
         var rp = _books.GetResume(book, user, item.Id, playedTo);
         if (!rp.IsStarted || rp.IsFinished || startedIndex < 0)
         {
@@ -66,8 +66,9 @@ public sealed partial class PlaybackMonitor
 
     // The seek waits for the player to load. Sent once the listener stopped, it would throw in jellyfin-web (its Seek
     // names no player and none plays: seen live on 12.4); sent after another start, it would move that play
-    // (dogear-autoresume-seek-after-early-stop). So it goes only while its start is its device's latest, with no stop of
-    // the file since, by the requests' arrival (DeviceTurns says why not by the events or the now-playing item).
+    // (dogear-bug-autoresume-seek-after-early-stop). So it goes only while its start is its device's latest, with no
+    // stop of the file since, by the requests' arrival (DeviceTurns says why not by the events or the now-playing
+    // item).
     private async Task SeekLaterAsync(SessionInfo session, AudioBook item, Turn turn, bool singleFile, long ticks)
     {
         try
@@ -97,11 +98,11 @@ public sealed partial class PlaybackMonitor
     }
 
     // The jump is a new play: jellyfin-web plays it (scripts/serverNotifications.js onPlay, playbackManager.play), which
-    // undid a Pause pressed during the wait (dogear-autoresume-replan-drops-pause, seen live on 12.4). Held while the
-    // client's own latest report of file 1 says paused (OnJumpReport): not the session's PlayState, which Jellyfin's
-    // automated report from before the Pause can set back to playing (MediaBrowser.Controller/Session/SessionInfo.cs
-    // 12.4, OnProgressTimerCallback). Worked out again once it plays: the listener may have listened elsewhere
-    // meanwhile, or turned auto-resume off.
+    // undid a Pause pressed during the wait (dogear-bug-autoresume-replan-drops-pause, seen live on 12.4). Held while
+    // the client's own latest report of file 1 says paused (OnJumpReport): not the session's PlayState, which
+    // Jellyfin's automated report from before the Pause can set back to playing
+    // (MediaBrowser.Controller/Session/SessionInfo.cs 12.4, OnProgressTimerCallback). Worked out again once it plays:
+    // the listener may have listened elsewhere meanwhile, or turned auto-resume off.
     private bool HoldWhilePaused(SessionInfo session, PendingJump jump, string title)
     {
         lock (jump)

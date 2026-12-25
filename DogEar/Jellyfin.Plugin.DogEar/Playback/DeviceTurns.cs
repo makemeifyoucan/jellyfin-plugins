@@ -12,7 +12,7 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// <summary>
 /// Numbers the start and stop requests each device sends, and its app's openings, as they reach Jellyfin, so that
 /// auto-resume's waiting seek or jump goes only if no newer start, and no stop of its own file, came from that device
-/// since its own start (dogear-autoresume-wait-rewrite). Not the events: Jellyfin raises each on a task of its own
+/// since its own start (dogear-bug-autoresume-wait-rewrite). Not the events: Jellyfin raises each on a task of its own
 /// (MediaBrowser.Common/Events/EventHelper.cs 12.4 lines 46-62), so they come in either order; and not its now-playing
 /// item, which a late report sets again (SessionManager.cs 12.4 line 430) and a transcoded play's Stop clears only once
 /// its transcode has ended (PlaystateController.cs 12.4 lines 251-258, TranscodingJob.cs line 315, TranscodeManager.cs
