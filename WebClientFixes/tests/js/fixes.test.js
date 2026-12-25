@@ -10432,9 +10432,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
         for (const [t, what] of [[again, 'a second one'], [named, 'one naming the player (the bar\'s)']]) {
             check(`next-stop: ...${what} while the film still loads: the user's, the film stopped, counted once`, !!t.el && !t.el.isConnected && stoppedFilm(t), t.detail());
         }
-        for (const [t, what] of [[off, 'off'], [watched, 'only watching for the bug']]) {
-            check(`next-stop: ...${what}: the film reported started, its element out of the page (Jellyfin's bug)`, !!t.el && t.startedItems() === 'themevideo,film1' && !t.el.isConnected && !t.plays(), t.detail());
-        }
+        check('next-stop: ...off: the film reported started, its element out of the page (Jellyfin\'s bug)', !!off.el && off.startedItems() === 'themevideo,film1' && !off.el.isConnected && !off.plays(), off.detail());
+        check('next-stop: ...only watching for the bug: that stop Jellyfin\'s, the film not reported playing after it, the bug reported', !!watched.el && stoppedFilm(watched) && checksOf(watched) === 'next-stop:bug', watched.detail());
     });
     test('next-stop', async check => {
         // A remote's Stop as a film loads over a theme video is taken for jellyfin-web's own (answered, the film loads on);
@@ -10560,6 +10559,79 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await t.pm.stop();
         t.media.metadata(el, 180); await followed();
         check('next-stop: a film picked while a film plays, Stop while its file loads: withheld (not reported playing), counted once', t.startedItems() === 'film0' && appliedCount(t.w, 'next-stop') === 1, t.detail());
+    });
+    // Picked twice: item (a film, or a song) picked, and picked again as the first pick's file loads, over over (an item
+    // that plays; none: nothing playing), then held as the server is asked for the second's stream. loads2(): that one
+    // answered, its file asked for. ghost(): whether Jellyfin has an item playing with nothing loaded.
+    const pickedTwice = async (fixes, over, item = filmItem('film1'), opts = {}) => {
+        const t = await firstStop(fixes, Object.assign({ slow: true }, opts));
+        if (over) { await afterSong(t, over); }
+        const before = t.pm.reports.filter(r => r.kind === 'start').length;
+        await t.pick(item); await t.fetched(); await until(() => t.loading().length > 0, 30000);
+        t.first = t.loading().pop();
+        await t.pick(item); await followed();
+        t.loads2 = async () => { const n = t.media.loads.length; await t.fetched(); await until(() => t.media.loads.length > n && t.loading().length > 0, 30000); };
+        t.newStarts = () => t.pm.reports.filter(r => r.kind === 'start').length - before;
+        t.ghost = () => !!t.pm.getCurrentPlayer() && !t.element();
+        t.quiet = () => !t.pm.getCurrentPlayer() && !t.element() && !t.w.__webClientFixes.failed.length;
+        t.twice = () => `new starts ${t.newStarts()} ghost ${t.ghost()} element ${!!t.element()} ${t.detail()}`;
+        return t;
+    };
+    test('next-stop', async check => {
+        // Resume pressed twice, then Stop while the second press's file loads: the load the Stop ended answers as if it
+        // had started (playWithPromise swallows its AbortError), and Jellyfin has the film playing with nothing loaded.
+        const film0 = filmItem('film0'), song = songItem('song1');
+        const runs = await Promise.all([pickedTwice('f=next-stop', film0), pickedTwice('f=', film0), pickedTwice('f=&c=next-stop', film0), pickedTwice('f=&c=&w=next-stop', film0),
+            pickedTwice('f=next-stop', null), pickedTwice('f=', null), pickedTwice('f=next-stop', songItem('song0'), song), pickedTwice('f=&c=&w=next-stop', null)]);
+        const [on, off, checked, watched, fresh, freshOff, songs, freshWatched] = runs;
+        for (const t of runs) {
+            await t.loads2(); t.atStop = t.newStarts();
+            await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); await wait(1500);
+        }
+        check('next-stop: a film picked twice over another, Stop while the second loads: stopped, nothing reported playing, counted once', on.quiet() && on.newStarts() === 0 && appliedCount(on.w, 'next-stop') === 1, on.twice());
+        check('next-stop: ...off: reported playing after the Stop, nothing loaded (Jellyfin\'s bug)', off.ghost() && off.newStarts() > off.atStop, off.twice());
+        check('next-stop: ...checking: the bug, and repaired', checked.quiet() && checksOf(checked) === 'next-stop:bug', checked.twice());
+        check('next-stop: ...watching: the bug reported, and repaired', watched.quiet() && checksOf(watched) === 'next-stop:bug' && modeOf(watched.w, 'next-stop') === 'fix', watched.twice());
+        check('next-stop: ...with nothing playing before: stopped, nothing reported playing after it, counted once', fresh.quiet() && fresh.newStarts() === fresh.atStop && appliedCount(fresh.w, 'next-stop') === 1, fresh.twice());
+        check('next-stop: ...off: reported playing after the Stop', freshOff.ghost() && freshOff.newStarts() > freshOff.atStop, freshOff.twice());
+        check('next-stop: ...watching: the bug reported, and repaired', freshWatched.quiet() && checksOf(freshWatched) === 'next-stop:bug' && modeOf(freshWatched.w, 'next-stop') === 'fix', freshWatched.twice());
+        check('next-stop: ...a song picked twice over another: stopped, nothing reported playing, counted once', songs.quiet() && songs.newStarts() === 0 && appliedCount(songs.w, 'next-stop') === 1, songs.twice());
+    });
+    test('next-stop', async check => {
+        // The Stop while the server is asked for the second press's stream: the first press's load, ended by the second,
+        // is no start (one ended the gap, and the Stop was lost: the film played after it). And with no Stop: the film
+        // starts once, as the second loads, and nothing is counted or judged.
+        const film0 = filmItem('film0');
+        const [asked, off, played, fresh] = await Promise.all([pickedTwice('f=next-stop', film0), pickedTwice('f=', film0), pickedTwice('f=&c=next-stop', film0), pickedTwice('f=&c=next-stop', null)]);
+        for (const t of [asked, off]) {
+            await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); await t.fetched(); await followed();
+            const el = t.element(); if (el) { t.media.metadata(el, 180); await followed(); }
+        }
+        check('next-stop: a film picked twice, Stop while the server is asked for the second: not started, counted once', asked.quiet() && asked.newStarts() === 0 && appliedCount(asked.w, 'next-stop') === 1, asked.twice());
+        check('next-stop: ...off: it plays after the Stop (Jellyfin\'s bug)', off.plays(), off.twice());
+        for (const t of [played, fresh]) { await t.loads2(); await t.arrive(); await until(() => t.plays(), 30000); }
+        check('next-stop: a film picked twice, no Stop: it plays, reported started once, nothing counted or judged', played.leftAlone() && played.newStarts() === 1 && !!played.pm.getCurrentPlayer(), played.twice());
+        check('next-stop: ...with nothing playing before: it plays, nothing counted or judged', fresh.leftAlone() && !!fresh.pm.getCurrentPlayer(), fresh.twice());
+    });
+    test('next-stop', async check => {
+        // A SyncPlay group waits for each member's start: an ended load's answer is left to Jellyfin.
+        const t = await pickedTwice('f=&c=next-stop', filmItem('film0'), undefined, { made: pm => { pm.syncPlayEnabled = true; } });
+        check('next-stop: a film picked twice in a SyncPlay group: the first load\'s answer left to Jellyfin', t.newStarts() === 1 && !appliedCount(t.w, 'next-stop') && !checksOf(t), t.twice());
+    });
+    test('next-stop', async check => {
+        // The Stop before the second press's <video> has its source (updateVideoUrl's request: a live conversion on iOS
+        // and macOS): the player's destroy takes the element out of the page, and the play gives it its source after.
+        let answer = null, wait2 = false;
+        const t = await pickedTwice('f=next-stop', null, undefined, { updateVideoUrl: () => (wait2 ? new Promise(resolve => { answer = resolve; }) : Promise.resolve()) });
+        wait2 = true;
+        await t.fetched(); await until(() => !!answer, 30000);
+        // the first press's load is still on: its start makes the player current
+        t.media.metadata(t.first, 180); await followed();
+        await t.pm.stop(t.pm.getCurrentPlayer()); await followed();
+        answer(); await followed();
+        const orphan = t.elements().filter(el => el.getAttribute('src'));
+        orphan.forEach(el => t.media.metadata(el, 180)); await followed();
+        check('next-stop: ...a Stop before the second\'s element has its source: nothing reported playing after it, no video playing out of the page', t.quiet() && !t.elements().some(el => el.getAttribute('src') && !el.paused), `${t.twice()} orphans ${orphan.length}`);
     });
     test('next-stop', async check => {
         // Not a first item (a song plays): a film picked, Stop once its player's play is under way. Left to Jellyfin as

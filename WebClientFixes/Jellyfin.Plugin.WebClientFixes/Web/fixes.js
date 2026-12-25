@@ -19,9 +19,9 @@
  * (// ---): shared: playback (playbackManager and its events; Jellyfin's players and media elements; hooks into plays
  * and events), dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows (rows marked stale
  * and their fetches; watch-status changes; the hooks), stream-stop (a load a stop ended) and next-stop (the gap, the
- * move and the players; a Stop in a gap or a move; the Stop carried out; the next item's plays; the hooks). Then the
- * start, which calls those for the fixes
- * that are on, each on its own so one failing can't stop the others.
+ * move and the players; a Stop in a gap or a move; the Stop carried out; the next item's plays; a load a stop ended; the
+ * hooks). Then the start, which calls those for the fixes that are on, each on its own so one failing can't stop the
+ * others.
  *
  * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one
  * report), to the server.
@@ -6881,6 +6881,7 @@
     var themes = false; // whether jellyfin-web has played theme songs or videos on this page load
     var themeItems = {}; // by Id, the items of its theme plays
     var themeOwed = false; // jellyfin-web may owe its theme a stop: from a theme's play until something else starts, or that stop comes (themeStopAnswered)
+    var themeTaken = false; // a stop taken for that one as an item picked over the theme was coming
 
     // ------------------------------------------------------------------ next-stop: the gap, the move and the players
 
@@ -6951,6 +6952,9 @@
         pm.getPlayers().forEach(function (player) {
             if (queuedPlayer(player)) {
                 onPlay(player, '__wcfNextPlay', nextPlay);
+                if (WEB_PLAYERS.indexOf(player.id) >= 0) {
+                    onPlay(player, '__wcfEndedLoad', endedLoad); // around nextPlay, whose answer it takes
+                }
             } else if (jellyfinPlayer(player)) {
                 onPlay(player, '__wcfNextPlay', ownQueuePlay);
             }
@@ -7272,10 +7276,15 @@
             player.streamInfo = player.__wcfPlaying || null;
         }
         if (!g.picked) {
-            try {
-                window.Loading.hide(); // jellyfin-web's loading spinner (loading.ts sets window.Loading)
-            } catch (e) { /* none shown */ }
+            hideSpinner();
         }
+    }
+
+    // jellyfin-web's loading spinner (loading.ts sets window.Loading).
+    function hideSpinner() {
+        try {
+            window.Loading.hide();
+        } catch (e) { /* none shown */ }
     }
 
     // A held item's play, coming after the Stop (g's): not started (its answer never comes), unless the fix only watches
@@ -7422,6 +7431,96 @@
         });
     }
 
+    // ------------------------------------------------------------------ next-stop: a load a stop ended
+
+    // A player's play whose load a stop ended answers as if it had started: the browser refuses the element's play()
+    // with an AbortError, which playWithPromise swallows (htmlMediaHelper.js v12.4 lines 204-211), and playbackManager
+    // reports a start for a play refused some other way too (playbackmanager.js v12.4 lines 2774-2777). Seen live on
+    // 12.4, a film's Resume pressed twice:
+    // - Stop as the second press's file loads: that load answers just after the Stop, and Jellyfin and the server have
+    //   the film playing, with nothing loaded;
+    // - over another item, onPlaybackChanging's stop for the second press ends the first press's load, which answers
+    //   just after its playbackstop: that start ended the second press's gap, so a Stop from there on wasn't one in it
+    //   (before the file is asked for, the film played after the Stop).
+    // So a load is noted as its player is handed it, and a 'stopped' from that player before it answers ends it: its
+    // answer is withheld, whoever stopped the player. (Shaka Player does the same: an operation answers only while its
+    // number is the player's latest, lib/player.js operationId_.) Outside nextPlay, which has the answer first: a Stop
+    // in the item's gap is counted there. A load another one replaces with no 'stopped' (a film picked twice with
+    // nothing playing before) isn't ended by a stop: left to Jellyfin.
+    // Ended by the user's Stop, it is the bug, repaired and counted. Ended by Jellyfin's own, for something picked over
+    // it, nothing is told or counted: nobody pressed Stop; Watching, that answer goes to Jellyfin.
+    // Only jellyfin-web's own audio and video players: their 'stopped' comes as the element is emptied
+    // (onEndedInternal), never late from the item before. Not in a SyncPlay group, which waits for each start.
+    var WEB_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer'];
+
+    // 'stopped' from a player: its loads not answered yet are over, and the element they load on is kept, as the player's
+    // destroy, after this, lets go of it.
+    function endLoads(player) {
+        var loads = player && player.__wcfLoads;
+        if (loads && loads.length) {
+            var el = document.querySelector(player.id === 'htmlvideoplayer' ? '.videoPlayerContainer video' : '.mediaPlayerAudio');
+            loads.forEach(function (load) {
+                load.ended = true;
+                load.el = el;
+            });
+            player.__wcfLoads = [];
+        }
+    }
+
+    // The play of one of those players (onPlay), nextPlay's part in it.
+    function endedLoad(streamInfo, play, player) {
+        if (isReload(streamInfo)) {
+            return play(); // stream-stop's
+        }
+        var load = { ended: false, el: null }, stops = stopsWithoutNext;
+        player.__wcfLoads = (player.__wcfLoads || []).concat(load);
+        var result = play(), last = player.__wcfLastPlay;
+        if (!result || typeof result.then !== 'function') {
+            return result;
+        }
+        var withheld = function () {
+            player.__wcfLoads = player.__wcfLoads.filter(function (l) {
+                return l !== load;
+            });
+            if (!load.ended || !repairing('next-stop') && stopsWithoutNext === stops || foundPm.syncPlayEnabled) {
+                return false;
+            }
+            var stopped = stopsWithoutNext > stops, latest = player.__wcfLastPlay === last;
+            if (stopped && !bug('next-stop', 'Stop pressed while an item loaded: Jellyfin was about to have it playing')) {
+                return false;
+            }
+            attempt('a player\'s play', letLoadGo, [player, load.el, latest, stopped]); // failing, withheld all the same
+            return true;
+        };
+        return result.then(function (v) {
+            return withheld() ? new Promise(noop) : v;
+        }, function (e) {
+            if (withheld()) {
+                return new Promise(noop);
+            }
+            throw e;
+        });
+    }
+
+    // An ended load, its answer withheld. Its element emptied by the stop, unless its source was set after that (the play
+    // was waiting for it): silenced if the stop took it out of the page, else torn down, unless a later play has it
+    // (latest: none begun since).
+    function letLoadGo(player, el, latest, stopped) {
+        if (el && hasSource(el)) {
+            if (!el.isConnected) {
+                silence(el, player);
+            } else if (latest) {
+                tearDown(player);
+            }
+        }
+        if (stopped) {
+            if (latest) {
+                hideSpinner(); // the answer would have
+            }
+            applied('next-stop', 'kept an item, loading at a Stop, from being shown as playing');
+        }
+    }
+
     // ------------------------------------------------------------------ next-stop: the hooks
 
     // playbackManager's play: something picked.
@@ -7438,7 +7537,9 @@
             var theme = themePlay(options);
             themes = themes || theme; // before the move: a theme's own play is no first item to hold
             beginMove(pm, true);
-            themeOwed = themeOwed || theme;
+            // One taken may have been the user's, and jellyfin-web owes its own until something starts: again at each pick.
+            themeOwed = themeOwed || theme || themeTaken;
+            themeTaken = false;
             if (move) {
                 move.notTheme = !theme; // what is coming isn't a theme's (themeStopAnswered)
             }
@@ -7488,6 +7589,7 @@
                 var current = (h || themeOwed) && currentPlayer(pm);
                 if (themeOwed && !player && (g ? themeItems[g.item] !== true : !h || h.notTheme === true)) {
                     themeOwed = false; // taken for jellyfin-web's own, of its theme: it makes one
+                    themeTaken = !!h;
                     return repairing('next-stop') && themeStopAnswered(h, current) ? Promise.resolve() : run();
                 }
                 if (!h || !usersStop(player, current, h)) {
@@ -7518,7 +7620,7 @@
         onPlaybackEvent(pm, 'playbackstart', function (e, player) {
             gap = null;
             if (!player || themeItems[streamItem(player.streamInfo)] !== true) {
-                themeOwed = false; // something that isn't a theme's has started (themeMediaPlayer.js v12.4 135-141)
+                themeOwed = themeTaken = false; // something that isn't a theme's has started (themeMediaPlayer.js v12.4 135-141)
             }
             if (move) {
                 endMove(move);
@@ -7539,6 +7641,10 @@
 
     FIXES['next-stop'] = function () {
         withPlaybackManager(hookNextStops);
+        onTrigger('stopped', function (player, args, dispatch) {
+            endLoads(player);
+            return dispatch();
+        });
     };
 
     // ================================================================== fix: loading-place: not reported
