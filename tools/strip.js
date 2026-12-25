@@ -91,15 +91,14 @@ function withoutBom(text) {
 // /* */ block over lines (its map), as a script may: whole() leaves the block out.
 const INCLUDE = /^([ \t]*)\/\/ @include (\S+)$/;
 
-// The .js files under a folder, by their paths from it, links left out, and the folders of a build's output or npm's
-// (which git ignores).
+// Whether a path is in a folder of a build's output or npm's, which git ignores: no script or part is.
+const IGNORED = /(^|\/)(bin|obj|node_modules)\//;
+
+// The .js files under a folder, by their paths from it, links left out.
 function jsFiles(folder) {
     const walk = dir => fs.readdirSync(path.join(folder, dir), { withFileTypes: true }).flatMap(entry => {
         const rel = path.posix.join(dir, entry.name);
-        if (entry.isDirectory()) {
-            return ['bin', 'obj', 'node_modules'].includes(entry.name) ? [] : walk(rel);
-        }
-        return entry.isFile() && entry.name.endsWith('.js') ? [rel] : [];
+        return entry.isDirectory() ? walk(rel) : entry.isFile() && entry.name.endsWith('.js') ? [rel] : [];
     });
     return walk('');
 }
@@ -117,12 +116,17 @@ const DISK = {
     list: folder => (fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() ? jsFiles(folder) : []),
 };
 
-// A script's text, its parts in place: { text, at }, at(line) giving the file and the line in it that a line of the
-// text (both counted at \n, from 1) comes from: { file, line }, file as script is given. Throws when an include line
-// names no part, or one again, when a part holds an include line, and when a part is never included.
+// A script's text, its parts in place: { script, text, at }, script as given, and at(line) the file and the line in it,
+// { file, line }, that a line of the text comes from (both counted at \n, from 1; file as script is given). Throws when
+// an include line names no part, or one again, and when a part holds an include line, is never included or is in a
+// folder git ignores.
 function whole(script, files = DISK) {
     const folder = path.dirname(script), own = path.basename(script, '.js');
     const parts = files.list(path.join(folder, own)).map(rel => `${own}/${rel}`).sort();
+    const lost = parts.find(part => IGNORED.test(part));
+    if (lost) {
+        throw new Error(`its part ${lost} is in a folder git ignores: move it to another`);
+    }
     const left = new Set(parts);
     const out = [], from = [];
     withoutBom(files.read(script)).split('\n').forEach((line, i) => {
@@ -149,7 +153,7 @@ function whole(script, files = DISK) {
     if (left.size) {
         throw new Error(`no line includes its part${left.size > 1 ? 's' : ''} ${[...left].join(', ')}`);
     }
-    return { text: out.join('\n'), at: line => from[line - 1] };
+    return { script, text: out.join('\n'), at: line => from[line - 1] };
 }
 
 // Whether a path is in a plugin's Jellyfin.Plugin.*/ folder: only a shipped script is written in parts, and a test, say,
@@ -176,7 +180,7 @@ function sources(folder) {
     return fs.readdirSync(folder, { withFileTypes: true })
         .filter(entry => entry.isDirectory() && entry.name.startsWith('Jellyfin.Plugin.'))
         .flatMap(({ name }) => jsFiles(path.join(folder, name)).map(rel => `${name}/${rel}`))
-        .sort();
+        .filter(file => !IGNORED.test(file)).sort();
 }
 
 // The scripts themselves: sources() but the parts.
