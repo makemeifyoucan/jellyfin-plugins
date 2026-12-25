@@ -30,8 +30,8 @@ root's.
 
 The JS tests take `DOGEAR_WEB=<folder>`, a folder with another version's scripts: `git archive <commit>
 DogEar/Jellyfin.Plugin.DogEar/Web | tar -x --strip-components=3 -C <folder>`, then
-`DOGEAR_WEB=<folder> node DogEar/tests/js/player.test.js` (or `audiobooks.test.js`). For the C#, run the new test in a
-worktree at the parent commit, with only the test file brought over.
+`DOGEAR_WEB=<folder> node DogEar/tests/js/player.test.js` (or `audiobooks.test.js`). For the C#: the root's *Common
+commands*.
 
 ### Tests on a virtual clock
 
