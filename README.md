@@ -63,7 +63,8 @@ plugin's README has the details.
 
 It builds every plugin (each top-level folder with a `build.yaml`), or only the one `--plugin` names, runs their tests
 (DogEar's include a real `ffmpeg` combine), and writes one release zip per plugin to `artifacts/`. Up to four test
-suites run at once (`--jobs N` sets how many; 1 when a test fails only beside others), each shown in its usual place.
+suites run at once (`--jobs N` sets how many, and how many tests at most one of them runs at once itself; 1 when a test
+fails only beside others), each shown in its usual place.
 Rebuilding an unchanged version gives the same zip and checksum. What needs no build comes first, so a failure there
 stops it at once: it installs the npm packages again if `node_modules` isn't what `package-lock.json` names
 (`tools/npm-install.sh`; offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest
@@ -90,11 +91,11 @@ project's `obj/<configuration>/net10.0/[<runtime identifier>/]stripped/`. A comp
 in a plugin's own project, an unused using included, fails its build, `build.sh`'s or a plain `dotnet build`
 (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet build` of the plugin's
 project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch). The test projects
-compile without .NET's code analyzers, one of which took over 5 minutes on DogEar's largest suite. With `--refdir`,
-every plugin project and test project compiles against the same Jellyfin DLLs from that folder, those of
-`Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a folder without
-`MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this way against a
-development build.
+compile without .NET's code analyzers, one of which took over 5 minutes on DogEar's largest suite, and without the
+compiler's null checks, 19 of the 24 seconds that suite's compile took. With `--refdir`, every plugin project and test
+project compiles against the same Jellyfin DLLs from that folder, those of `Jellyfin.Controller`'s NuGet graph
+(`Directory.Build.targets`), whatever its own project lists; a folder without `MediaBrowser.Controller.dll` stops the
+build, naming it. `tools/dev-check.sh` compiles each plugin this way against a development build.
 
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;

@@ -30,12 +30,19 @@
     <CoreCompileCache Include="TreatWarningsAsErrors=$(TreatWarningsAsErrors)" />
   </ItemGroup>
   <!-- Every other project (the test programs) compiles without .NET's code analyzers. build.sh never shows what
-       they say there, and one of them (CA1416, the platform check) follows every call through the 9,600 lines of
-       DogEar's Integration suite: over 5 minutes of a compile that takes 25 to 30 seconds without it, at every change
-       to the plugin. The compiler's own warnings stay. -->
+       they say there, and one of them (CA1416, the platform check) follows every call through the one long
+       method of DogEar's Integration suite: over 5 minutes, at every change to the plugin. The compiler's own warnings
+       stay, but for those of its null checks, which follow every value through it: 19 of the 24 seconds left. string?
+       and the like still compile (annotations); -p:Nullable=enable on the command line brings the checks back, but for
+       those a project's NoWarn names. -->
   <PropertyGroup Condition="'$(_JellyfinPluginProject)' != 'true'">
     <RunAnalyzers>false</RunAnalyzers>
+    <Nullable Condition="'$(Nullable)' == 'enable'">annotations</Nullable>
   </PropertyGroup>
+  <ItemGroup Condition="'$(_JellyfinPluginProject)' != 'true'">
+    <!-- As above: without it, a project already built is up to date with the switch too, and no check runs. -->
+    <CoreCompileCache Include="Nullable=$(Nullable)" />
+  </ItemGroup>
   <!-- -p:JellyfinRefDir=<folder of Jellyfin's DLLs> (build.sh refdir mode, tools/dev-check.sh): every plugin project
        and every test project compiles against the same Jellyfin DLLs from that folder, instead of NuGet's. Each project
        used to list its own, and the lists drifted (three to seven DLLs): Server Control Interface, which uses
