@@ -261,6 +261,9 @@ function fakeFetch(server) {
             if (server.cancelStatus) {
                 return respond(server.cancelStatus, {});
             }
+            if (/[?&]missed=true/.test(url) && !(server.plan && server.plan.Missed)) {
+                return respond(404, {}); // another plan since, or none: only a missed one is dismissed
+            }
             const answer = () => {
                 server.plan = null;
                 return respond(204, null);
@@ -2558,6 +2561,53 @@ run(async () => {
         await shut(t);
     }
     {
+        // A scheduled restart whose time passed without it (the server slept): said in the plan's place, the health alerts
+        // off too, until it is dismissed.
+        const server = makeServer();
+        const at = Date.now() - 36e5;
+        const missedPlan = () => ({ Mode: 'at', By: 'admin', AtUtc: new Date(at).toISOString(), Missed: true });
+        server.plan = missedPlan();
+        const t = await open({ server });
+        await until(() => t.card() && t.card().querySelector('[data-sci="dropMissed"]'));
+        const words = t.card() ? t.card().textContent : '';
+        const hour = new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        check('card: a missed restart: says so, with its time, and offers Dismiss and Restart…', words.includes('Scheduled restart missed') && words.includes('Jellyfin didn\'t restart at ' + hour) &&
+            /asleep then, or its clock was changed\.Asked by admin\.DismissRestart…$/.test(words) && !/Restart scheduled|Cancel restart/.test(words), words);
+        t.click(t.card().querySelector('[data-sci="planNow"]'));
+        await until(() => t.dialog() && /Nobody is watching/.test(t.dialog().textContent), 500);
+        check('dialog: a missed restart isn\'t said to be scheduled', !!t.dialog() && !/Already scheduled/.test(t.dialog().textContent), t.dialog() && t.dialog().textContent.slice(0, 300));
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        server.cancelStatus = 403;
+        t.click(t.card().querySelector('[data-sci="dropMissed"]'));
+        await wait(50);
+        check('card: Dismiss refused: it says so, and stays', /Didn't dismiss\. Try again/.test(t.card().textContent) && /Scheduled restart missed/.test(t.card().textContent), t.card().textContent);
+        server.cancelStatus = 0;
+        server.plan = { Mode: 'idle', By: 'Sam' }; // another administrator's, planned since this card was drawn
+        t.click(t.card().querySelector('[data-sci="dropMissed"]'));
+        await until(() => t.card() && /Restart scheduled/.test(t.card().textContent), 500);
+        check('card: Dismiss with another restart planned meanwhile: that one stays, and is shown', !!server.plan && !!t.card() && /Restart scheduled/.test(t.card().textContent) && /Asked by Sam/.test(t.card().textContent), t.card() && t.card().textContent);
+        // Dismiss pressed on the card after the dialog planned another, the look that redraws the card still out.
+        server.plan = missedPlan();
+        await t.w.ServerControlInterface.refresh();
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && /Nobody is watching/.test(t.dialog().textContent), 500);
+        t.click(t.dialog().querySelector('[data-mode="idle"]'));
+        server.statusDelay = 200;
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => !t.dialog() && server.plan && !server.plan.Missed, 500);
+        const stale = t.card().querySelector('[data-sci="dropMissed"]');
+        if (stale) { t.click(stale); }
+        await wait(700); // its look on the 404, and the one after "Didn't dismiss"
+        check('card: Dismiss pressed on the card from before a restart was planned: that restart stays', !!stale && !!server.plan && /Restart scheduled/.test(t.card() ? t.card().textContent : ''), (t.card() ? t.card().textContent : 'no card') + ' / ' + JSON.stringify(server.plan));
+        server.statusDelay = 0;
+        server.plan = missedPlan();
+        await t.w.ServerControlInterface.refresh();
+        t.click(t.card().querySelector('[data-sci="dropMissed"]'));
+        await until(() => !t.card(), 500);
+        check('card: Dismiss: gone, on the server too', !t.card() && !server.plan, t.card() && t.card().textContent);
+        await shut(t);
+    }
+    {
         // Cancel restart refused by the server: the plan stays, and the button says so and can be tried again. So with a
         // proxy's 404, Jellyfin's route gone for a moment. The plugin's own, the plan already gone, counts as cancelled.
         const server = makeServer();
@@ -2840,6 +2890,21 @@ run(async () => {
         server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
         const t = await open({ server, query: 'v=1&replace=1&card=1&reload=1&alerts=1', timing: { statusEvery: 20, alertsEvery: 100 } });
         check('alerts: a first look that failed is made again', await until(() => t.card() && /Server health/.test(t.card().textContent), 2000), statusReads(server) + ' looks');
+        await shut(t);
+    }
+    {
+        // A missed restart changes only when someone dismisses it: asked for every few minutes, the alerts off too.
+        const server = makeServer();
+        server.plan = { Mode: 'at', By: 'admin', AtUtc: new Date(Date.now() - 36e5).toISOString(), Missed: true };
+        const t = await open({ server, timing: { statusEvery: 20, alertsEvery: 200 } });
+        await until(() => t.card());
+        const before = statusReads(server);
+        await wait(700);
+        const looks = statusReads(server) - before;
+        check('card: a missed restart is looked at again every few minutes, not every 30 s', looks >= 2 && looks <= 4, looks + ' looks');
+        server.plan = null; // dismissed on another device
+        await until(() => !t.card(), 1000);
+        check('card: ...so one dismissed on another device goes', !t.card(), t.card() && t.card().textContent);
         await shut(t);
     }
     {

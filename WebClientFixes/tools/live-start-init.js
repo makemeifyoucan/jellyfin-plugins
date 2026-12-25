@@ -7,8 +7,8 @@
 // and a throw at load (failing the run) when one didn't come on, something failed at the start (W.failed) or the script
 // didn't time its start. README *Build and test* says why.
 'use strict';
-const fs = require('fs');
 const path = require('path');
+const { whole } = require('../../tools/strip'); // the script, its parts in place
 
 module.exports = {
     page: function (FIXES) {
@@ -39,7 +39,7 @@ module.exports = {
         });
     },
     arg: function () {
-        return fixIds(fs.readFileSync(path.join(__dirname, '../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8'));
+        return fixIds(whole(path.join(__dirname, '../Jellyfin.Plugin.WebClientFixes/Web/fixes.js')).text);
     },
     fixIds
 };

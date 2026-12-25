@@ -214,6 +214,9 @@
             }
 
             function planText(plan) {
+                if (plan.Missed) {
+                    return 'Missed: Jellyfin didn\'t restart on ' + when(plan.AtUtc) + '. The server was asleep then, or its clock was changed.';
+                }
                 if (plan.Mode === 'idle') {
                     var s = list(status.Streams).length, t = list(status.Tasks).length, w = [];
                     if (s) { w.push(plural(s, 'stream', 'streams')); }
@@ -230,6 +233,7 @@
                 var plan = status && status.Plan;
                 // Jellyfin's own class: its button styles override the hidden attribute.
                 q('sciCancel').classList.toggle('hide', !plan);
+                q('sciCancel').firstElementChild.textContent = plan && plan.Missed ? 'Dismiss' : 'Cancel restart';
                 if (!status) {
                     q('sciPlan').innerHTML = '<p class="sciError">Couldn\'t load the server\'s state.</p>';
                     q('sciHistory').innerHTML = '';
@@ -511,7 +515,9 @@
             });
 
             q('sciCancel').addEventListener('click', function () {
-                act({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart') }, function () { return !status.Plan; }, 'The scheduled restart wasn\'t cancelled. Try again.');
+                var missed = !!(status && status.Plan && status.Plan.Missed);
+                act({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart' + (missed ? '?missed=true' : '')) }, function () { return !status.Plan || (missed && !status.Plan.Missed); },
+                    missed ? 'The missed restart wasn\'t dismissed. Try again.' : 'The scheduled restart wasn\'t cancelled. Try again.');
             });
         })();
     </script>

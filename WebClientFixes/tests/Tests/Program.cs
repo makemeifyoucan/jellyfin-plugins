@@ -725,11 +725,11 @@ var brScript = br.GetScript() as FileContentResult;
 Check("0.15 api: Brotli when the device takes br, the same script inside, smaller than gzip", brScript is not null && br.Response.Headers.ContentEncoding == "br" && br.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Unbrotli(brScript.FileContents) == text && brScript.FileContents.Length < gzScript!.FileContents.Length, $"{brScript?.FileContents.Length} vs gzip {gzScript?.FileContents.Length}");
 Check("0.15 api: br read properly (by name only: \"*\" gets gzip)", FixesController.AcceptsBrotli("gzip, deflate, br") && FixesController.AcceptsBrotli("BR;q=0.5") && !FixesController.AcceptsBrotli("br;q=0, gzip") && !FixesController.AcceptsBrotli("*") && !FixesController.AcceptsBrotli("gzip") && !FixesController.AcceptsBrotli(""));
 string Resource(string name) => ReadAll(typeof(Plugin).Assembly.GetManifestResourceStream(name)!);
-// fixes.js as written, from the repository (the checks below read its indentation and comments), and its path.
+// fixes.js as written, its parts in place, from the repository (the checks below read its indentation and comments).
 var repo = RepoRoot();
 var sourceFile = repo is null ? null : Path.Combine(repo, "WebClientFixes", "Jellyfin.Plugin.WebClientFixes", "Web", "fixes.js");
-var source = sourceFile is not null && File.Exists(sourceFile) ? File.ReadAllText(sourceFile) : string.Empty;
-Check("api: Web/fixes.js read from the repository holding the suite", source.Length > 0, sourceFile ?? $"no build.sh above {AppContext.BaseDirectory}");
+var (_, source, sourceErrors) = sourceFile is null ? (null, string.Empty, $"no build.sh above {AppContext.BaseDirectory}") : RunNode([Path.Combine(repo!, "tools", "join.js"), sourceFile]); // repo: where sourceFile is
+Check("api: Web/fixes.js read whole from the repository holding the suite", source.Length > 0, sourceErrors);
 var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPage.html");
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
@@ -803,7 +803,7 @@ var nodeFiles = Directory.CreateTempSubdirectory();
 // it too.
 var sentFile = Path.Combine(nodeFiles.FullName, "fixes.sent.js");
 File.WriteAllBytes(sentFile, script?.FileContents ?? []);
-var (checkExit, checkErrors) = RunNode(["--check", sentFile]);
+var (checkExit, _, checkErrors) = RunNode(["--check", sentFile]);
 Check("0.15 api: the script as sent parses (node --check)", script is not null && checkExit == 0, checkErrors);
 nodeFiles.Delete(true);
 
@@ -820,9 +820,9 @@ string? RepoRoot()
     return up?.FullName;
 }
 
-// node with these arguments: its exit code (null when it didn't run or end within a minute) and what it
-// printed on stderr, or why.
-(int? Exit, string Errors) RunNode(string[] args)
+// node with these arguments: its exit code (null when it didn't run or end within a minute), what it printed on stdout,
+// and what it printed on stderr, or why it didn't run.
+(int? Exit, string Output, string Errors) RunNode(string[] args)
 {
     var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
     try
@@ -830,18 +830,18 @@ string? RepoRoot()
         using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
         // Both read asynchronously, so the timeout below holds while node hangs with its streams open.
         var errors = run.StandardError.ReadToEndAsync();
-        _ = run.StandardOutput.ReadToEndAsync();
+        var output = run.StandardOutput.ReadToEndAsync();
         if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
         {
             run.Kill(true);
-            return (null, "node didn't end within a minute");
+            return (null, string.Empty, "node didn't end within a minute");
         }
 
-        return (run.ExitCode, errors.Result.Trim());
+        return (run.ExitCode, output.Result, errors.Result.Trim());
     }
     catch (System.ComponentModel.Win32Exception ex)
     {
-        return (null, "node didn't run: " + ex.Message);
+        return (null, string.Empty, "node didn't run: " + ex.Message);
     }
 }
 

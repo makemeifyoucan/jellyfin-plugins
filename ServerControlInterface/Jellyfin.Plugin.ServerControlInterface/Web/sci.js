@@ -155,6 +155,9 @@
         if (!plan) {
             return '';
         }
+        if (plan.Missed) {
+            return 'Jellyfin didn\'t restart at ' + dayTime(new Date(plan.AtUtc)) + ': the server was asleep then, or its clock was changed.';
+        }
         s = s || status;
         if (plan.Mode === 'idle') {
             var watching = s && s.Streams ? s.Streams.length : 0;
@@ -1602,9 +1605,10 @@
     }
 
     // Cancels the planned restart. Fails when it may still come. A 404 is the plugin's (no plan left to cancel) or a proxy's:
-    // the plan itself says which, or the plugin being gone, and its plans with it.
-    function cancelPlan() {
-        return api('ServerControlInterface/Restart', { method: 'DELETE' }).then(function (r) {
+    // the plan itself says which, or the plugin being gone, and its plans with it. Dismissing a missed one leaves another
+    // planned since.
+    function cancelPlan(missed) {
+        return api('ServerControlInterface/Restart' + (missed ? '?missed=true' : ''), { method: 'DELETE' }).then(function (r) {
             return r.ok ? null : r.status !== 404 ? { Plan: true } : loadStatus().catch(function () {
                 return look().then(function (answer) {
                     return { Plan: !(answer && answer.without) };
@@ -1651,9 +1655,10 @@
             } else {
                 dismiss();
             }
-        } else if (what === 'cancelPlan') {
+        } else if (what === 'cancelPlan' || what === 'dropMissed') {
             b.disabled = true;
-            cancelPlan().then(function () {
+            var missed = what === 'dropMissed'; // as the card said: the status may hold another plan by now
+            cancelPlan(missed).then(function () {
                 // A look sent before this answer may have been read before the cancel (the server takes requests in
                 // any order): one sent now is the latest, so none of those is kept, and it shows what came since
                 // (another administrator's plan, say), as for a plan made from the dialog.
@@ -1661,7 +1666,7 @@
                 renderPlan();
                 keepFocus(b);
                 loadStatus().catch(function () { /* the next look */ });
-            }).catch(failed('Didn\'t cancel. Try again'));
+            }).catch(failed('Didn\'t ' + (missed ? 'dismiss' : 'cancel') + '. Try again'));
         } else if (what === 'planNow') {
             tryOpenDialog('now');
         } else if (what === 'alertsOpen') {
@@ -1792,11 +1797,13 @@
                 '<div class="sciActions"><button type="button" class="sciButton sciPrimary" data-sci="maintOff">Turn off</button></div>';
         }
         if (plan) {
-            html += '<div class="sciHead' + (m ? ' sciSecond' : '') + '"><span class="sciDot"></span><b>Restart scheduled</b></div>' +
+            // A missed one stays on the server until it is dismissed or replaced.
+            var missed = plan.Missed;
+            html += '<div class="sciHead' + (m ? ' sciSecond' : '') + '"><span class="sciDot"></span><b>' + (missed ? 'Scheduled restart missed' : 'Restart scheduled') + '</b></div>' +
                 '<div class="sciDetail"><p>' + esc(planWords(plan)) + '</p>' +
-                (plan.By ? '<p class="sciMuted">Asked by ' + esc(plan.By) + '. The server keeps it; this page can close.</p>' : '') + '</div>' +
-                '<div class="sciActions"><button type="button" class="sciButton" data-sci="cancelPlan">Cancel restart</button>' +
-                '<button type="button" class="sciButton" data-sci="planNow">Restart now…</button></div>';
+                (plan.By ? '<p class="sciMuted">Asked by ' + esc(plan.By) + '.' + (missed ? '' : ' The server keeps it; this page can close.') + '</p>' : '') + '</div>' +
+                '<div class="sciActions"><button type="button" class="sciButton" data-sci="' + (missed ? 'dropMissed">Dismiss' : 'cancelPlan">Cancel restart') + '</button>' +
+                '<button type="button" class="sciButton" data-sci="planNow">' + (missed ? 'Restart…' : 'Restart now…') + '</button></div>';
         }
         var el = cardEl();
         el.removeAttribute('data-notice');
@@ -1861,7 +1868,7 @@
         } else if (s.PendingRestart) {
             html += '<p>Jellyfin says a restart is needed to apply changes' + (shutdown ? ': they apply when it next starts.' : '.') + '</p>';
         }
-        if (s.Plan) {
+        if (s.Plan && !s.Plan.Missed) {
             html += '<p>Already scheduled: ' + esc(planWords(s.Plan, s)) + (shutdown ? '. Shutting down drops it.</p>' : '. This replaces it.</p>');
         }
         var m = s.Maintenance;
@@ -2534,10 +2541,12 @@
     }
     window.addEventListener('hashchange', moved);
     window.addEventListener('popstate', moved);
-    // A scheduled restart and maintenance mode change soon; the health alerts are checked every few minutes.
+    // A scheduled restart and maintenance mode change soon; the health alerts are checked every few minutes, and a missed
+    // restart only waits for someone to dismiss it.
     setInterval(function () {
+        var plan = status && status.Plan;
         if (!document.hidden && admin === true && onAdminPage() && !mon
-            && ((status && (status.Plan || maintenanceOn())) || (OPT.alerts && Date.now() - statusAt >= T.alertsEvery))) {
+            && (maintenanceOn() || (plan && !plan.Missed) || ((plan || OPT.alerts) && Date.now() - statusAt >= T.alertsEvery))) {
             loadStatus().catch(function () { /* next time */ });
         }
     }, T.statusEvery);
