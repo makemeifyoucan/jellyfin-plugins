@@ -6925,7 +6925,7 @@
 
     // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
     function newGap(item, from) {
-        return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false, played: false, underWay: false, late: false, queued: [] };
+        return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false, played: false, underWay: false, queued: [] };
     }
 
     // A playbackManager.stop naming a player that isn't the current one is left to Jellyfin: every Stop the user presses
@@ -7038,7 +7038,8 @@
     // - A Live TV channel, first or not (liveStream).
     // - Two items picked while neither has started. A player's play can't be matched to its pick (an album becomes
     //   its songs, a film its intros), so the first move is the latest pick's, and a Stop holds one play, the next to
-    //   reach a player: the other goes on as Jellyfin has it.
+    //   reach a player: the other goes on as Jellyfin has it. The same for Next pressed while an item picked is
+    //   fetched: a Stop then holds the item picked, not the one Next asked for.
 
     // jellyfin-web stops its theme media by itself, naming no player, as the theme's page is left (themeMediaPlayer.js
     // v12.4 lines 54-60). It owes that stop from a theme play's answer until something that isn't a theme's starts
@@ -7609,14 +7610,11 @@
         });
         hookPicks(pm);
         // Jellyfin's own nextTrack at an item's end (and setCurrentPlaylistItem, wrapping round the queue) comes in the
-        // gap that end opened: part of it. In a pick's (late: endedLoad) it is another press: a move of its own.
+        // gap that end opened: part of it.
         ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
             beforeMethod(pm, name, function () {
-                var late = gap && gap.late ? gap : null;
-                if (!gap || late) {
-                    gap = null;
+                if (!gap) {
                     beginMove(pm);
-                    gap = move ? null : late; // no move (a player holding nothing): the item picked is still the one coming
                 }
             });
         });
@@ -7625,11 +7623,7 @@
         });
         onPlaybackEvent(pm, 'playbackstart', function (e, player) {
             var late = !!player && !!player.streamInfo && player.streamInfo.__wcfLate === true; // endedLoad's
-            if (late) {
-                if (gap) {
-                    gap.late = true;
-                }
-            } else {
+            if (!late) {
                 gap = null;
             }
             if (!player || themeItems[streamItem(player.streamInfo)] !== true) {
