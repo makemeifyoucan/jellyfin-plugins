@@ -15,7 +15,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'build-lock-test-')));
 const holders = [];
 process.on('exit', () => {
-    for (const h of holders) h.kill('SIGKILL');
+    for (const h of holders) end(h);
     fs.rmSync(scratch, { recursive: true, force: true });
 });
 
@@ -60,26 +60,58 @@ function bash(script, opts = {}) {
     return { status: r.status, out: (r.stdout || '').trim(), err: r.stderr || '' };
 }
 function run(args, opts = {}) {
-    const start = Date.now();
     const r = spawnSync(args[0], args.slice(1), { cwd: opts.cwd || repo, encoding: 'utf8', env: { ...env, ...opts.env },
-        timeout: 20000 });
-    return { status: r.status, out: r.stdout, err: r.stderr, ms: Date.now() - start };
+        timeout: opts.timeout || 20000 });
+    return { status: r.status, out: r.stdout, err: r.stderr };
 }
 // A command run as another conversation would, through an outer flock of the lock.
 const underLock = (args, opts) => run(['flock', '-o', LOCK, ...args], opts);
-// Another conversation holding the lock, from a process that isn't the caller's parent: returned once it holds it.
+// Another conversation holding the lock, from a process that isn't the caller's parent, in a process group of its own:
+// returned once it holds it. It holds it until release(), never for a set time: beside other suites, a script can take
+// seconds to get as far as the lock (the 60 s only end one this test left behind).
+const lockFree = () => spawnSync('flock', ['-n', LOCK, 'true']).status === 0;
 function hold(cmd, args, opts) {
-    const h = spawn(cmd, args, { stdio: 'ignore', ...opts });
+    const h = spawn(cmd, args, { stdio: 'ignore', detached: true, ...opts });
     holders.push(h);
-    for (let i = 0; i < 200 && spawnSync('flock', ['-n', LOCK, 'true']).status === 0; i++) sleepMs(10);
+    for (let i = 0; i < 1000 && lockFree(); i++) sleepMs(10);
     return h;
 }
-const holdFor = (ms) => hold('flock', ['-o', LOCK, 'sleep', String(ms / 1000)]);
-// Ends a holder (its whole group, for one spawned detached), and returns once the lock is free, so that the next
-// holder taken is the one a check expects.
-function release(h, group) {
-    try { process.kill(group ? -h.pid : h.pid, 'SIGKILL'); } catch { /* gone already */ }
-    for (let i = 0; i < 300 && spawnSync('flock', ['-n', LOCK, 'true']).status !== 0; i++) sleepMs(10);
+const holdLock = () => hold('flock', ['-o', LOCK, 'sleep', '60']);
+// Ends a process this test started, with its whole group.
+function end(h) {
+    try { process.kill(-h.pid, 'SIGKILL'); } catch { /* gone already */ }
+}
+// Ends a holder, and returns once the lock is free, so that the next holder taken is the one a check expects.
+function release(h) {
+    end(h);
+    for (let i = 0; i < 1000 && !lockFree(); i++) sleepMs(10);
+}
+// Runs a command that should wait for a holder: the holder lets go only once the command has said that it waits (or has
+// ended, or after 15 s), and a little later. `waiting`: the command still ran then. The rest as run() gives it.
+function runBehind(args, opts = {}) {
+    const h = holdLock();
+    const err = path.join(scratch, 'behind.err');
+    const r = run(['bash', '-c', `"$@" 2> "${err}" & pid=$!
+        for ((i = 0; i < 1500; i++)); do
+            grep -q '^waiting for the build lock' "${err}" || ! kill -0 $pid 2> /dev/null && break
+            sleep 0.01
+        done
+        sleep 0.2
+        kill -0 $pid 2> /dev/null && echo STILL-WAITING
+        kill -KILL -- -${h.pid}
+        wait $pid`, 'bash', ...args], { ...opts, timeout: 60000 });
+    release(h);
+    const waiting = r.out.startsWith('STILL-WAITING\n');
+    return { status: r.status, out: r.out.replace(/^STILL-WAITING\n/, ''), err: fs.readFileSync(err, 'utf8'), waiting,
+        holder: h.pid };
+}
+// Runs a command that shouldn't wait, while another holds the lock. `held`: the lock was still held when it ended.
+function runBeside(args, opts) {
+    const h = holdLock();
+    const r = run(args, opts);
+    r.held = !lockFree();
+    release(h);
+    return r;
 }
 // How many holders the waiting message names.
 const namedCount = (r) => (r.err.match(/held by pid/g) || []).length;
@@ -141,7 +173,7 @@ r = underLock(['bash', '-c', `. "${helper}"; build_lock_held "${LOCK}" && echo h
 check('held: under an outer flock -o', r.out.trim() === 'held', r);
 r = underLock(['bash', '-c', `bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'`]);
 check('held: two processes below the holder', r.out.trim() === 'held', r);
-let h = holdFor(5000);
+let h = holdLock();
 r = bash(`build_lock_held "${LOCK}" && echo held || echo free`);
 check('held: not by a process this one doesn\'t run under', r.out === 'free', r);
 release(h);
@@ -151,17 +183,15 @@ check('held: by a parent shell that took it through a descriptor', r.out.trim() 
 // A parent with the file open that doesn't hold it: unlocked, or refused by flock -n while another holds it.
 r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock 9; flock -u 9; flock -o "${LOCK}" sleep 1 & sleep 0.3; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'; wait`]);
 check('held: not by a parent that has the file open but unlocked it', r.out.trim() === 'free', r);
-h = holdFor(1500);
+h = holdLock();
 r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock -n 9; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'`]);
 check('held: not by a parent whose flock -n was refused', r.out.trim() === 'free', r);
 release(h);
 // The waiting message names the holder: flock(1), under flock -o.
-h = holdFor(1500);
 // By its path alone: no /proc/locks key to fall back on.
-r = bash(`build_lock_key() { return 1; }; build_lock_take "${LOCK}" true`);
+r = runBehind(['bash', ...sourced(`build_lock_key() { return 1; }; build_lock_take "${LOCK}" true`)]);
 check('take: names the holder by its path, flock(1) under flock -o',
-    waited(r) && r.err.includes(`held by pid ${h.pid} in `), r);
-release(h);
+    waited(r) && r.err.includes(`held by pid ${r.holder} in `), r);
 // With no holder to name (another user's, say): it says it waits, without one. A stand-in flock -n finds the lock taken
 // (exec runs the real one, on a lock that is free).
 const taken = 'flock() { return 1; }; ';
@@ -172,7 +202,7 @@ check('take, no holder found: says it waits, without one', r.err === `waiting fo
 // with wait, so bash stays their parent (it would exec a last sleep). It holds the lock well past the check, however
 // slow the start: the waiter is stopped once it has said who holds it, then the holder's whole group.
 h = hold('bash', ['-c', `exec 9>>"${LOCK}"; flock 9; exec 3>&9; sleep 20 & sleep 20 & wait`],
-    { cwd: scratch, detached: true });
+    { cwd: scratch });
 // Its children, from each process's PPid (no pgrep needed).
 const ppid = (pid) => {
     try { return /^PPid:\s+(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, 'utf8'))[1]; } catch { return ''; }
@@ -185,28 +215,28 @@ const shared = children() >= 2;
 const errFile = path.join(scratch, 'waiter.err');
 const errFd = fs.openSync(errFile, 'w');
 const w = spawn('bash', sourced(`build_lock_take "${LOCK}" true`),
-    { cwd: repo, env, stdio: ['ignore', 'ignore', errFd] });
+    { cwd: repo, env, stdio: ['ignore', 'ignore', errFd], detached: true });
 fs.closeSync(errFd);
 holders.push(w);
 const comm = () => { try { return fs.readFileSync(`/proc/${w.pid}/comm`, 'utf8').trim(); } catch { return ''; } };
 for (let i = 0; i < 1000 && comm() !== 'flock'; i++) sleepMs(10);
 r = { err: fs.readFileSync(errFile, 'utf8') };
 w.kill('SIGKILL');
-release(h, true);
+release(h);
 check('take, held by a shell\'s two descriptors: names the shell alone, once, with its folder and command',
     shared && namedCount(r) === 1 && r.err.includes(`held by pid ${h.pid} in ${scratch}: bash -c exec 9>>`) &&
     !r.err.includes('No such file'), { shared, ...r });
 // When the path finds none (another user's holder, root's under sudo, a find without -printf: a stand-in find), the
 // holder is found through /proc/locks, where its device matches stat's (not on btrfs subvolumes or overlayfs).
 // Where this folder is on one of those, /proc/locks names nobody either, and the bare waiting line is expected.
-h = holdFor(1500);
 const key = bash(`build_lock_key "${LOCK}"`).out;
+h = holdLock();
 const keyed = fs.readFileSync('/proc/locks', 'utf8').split('\n').some((l) => l.trim().split(/\s+/)[5] === key);
-r = bash(`find() { :; }; build_lock_take "${LOCK}" true`);
-check('take, none found by path: names the holder /proc/locks names', keyed
-    ? waited(r) && r.err.includes(`held by pid ${h.pid} in `) : r.err === `waiting for the build lock (${LOCK})\n`,
-{ keyed, ...r });
 release(h);
+r = runBehind(['bash', ...sourced(`find() { :; }; build_lock_take "${LOCK}" true`)]);
+check('take, none found by path: names the holder /proc/locks names', keyed
+    ? waited(r) && r.err.includes(`held by pid ${r.holder} in `) : r.err === `waiting for the build lock (${LOCK})\n`,
+{ keyed, ...r });
 // Another user's holder (root's under sudo, say) is named with its command, without the folder this user can't read:
 // a stand-in readlink can't read it either.
 r = bash(`${taken}build_lock_held() { return 1; }; build_lock_holders() { echo ${process.pid}; }; ` +
@@ -223,14 +253,11 @@ check('take, a holder gone since: not named', r.err === `waiting for the build l
 r = run(['bash', 'build.sh', '--plugin', 'Missing']);
 check('build.sh: takes a free lock and goes on', r.status === 2 && r.err.includes('no plugin folder Missing') &&
     !waited(r), r);
-h = holdFor(1500);
-r = run(['bash', 'build.sh', '--plugin', 'Missing']);
-check('build.sh: waits for another holder, saying who, then goes on', r.status === 2 && waited(r) && r.ms >= 1000 &&
+r = runBehind(['bash', 'build.sh', '--plugin', 'Missing']);
+check('build.sh: waits for another holder, saying who, then goes on', r.status === 2 && waited(r) && r.waiting &&
     r.err.includes('no plugin folder Missing'), r);
-h = holdFor(1500);
-r = run(['bash', 'build.sh', '--plugin', 'Missing'], { env: { JELLYFIN_PLUGINS_BUILD_LOCK: path.join(scratch, 'other.lock') } });
-check('build.sh: JELLYFIN_PLUGINS_BUILD_LOCK\'s lock instead', r.status === 2 && !waited(r) && r.ms < 1000, r);
-release(h);
+r = runBeside(['bash', 'build.sh', '--plugin', 'Missing'], { env: { JELLYFIN_PLUGINS_BUILD_LOCK: path.join(scratch, 'other.lock') } });
+check('build.sh: JELLYFIN_PLUGINS_BUILD_LOCK\'s lock instead', r.status === 2 && !waited(r) && r.held, r);
 r = underLock(['bash', 'build.sh', '--plugin', 'Missing']);
 check('build.sh: under an outer flock -o, doesn\'t wait for itself', r.status === 2 && !waited(r) &&
     r.err.includes('no plugin folder Missing'), r);
@@ -241,12 +268,11 @@ check('build.sh: run by a relative path from elsewhere', r.status === 2 && r.err
 // ---- dev-check.sh ----
 
 // For "unstable", it starts the server first: the made-up repository's live-server.sh finds no zip for Alpha (exit 1).
-h = holdFor(1500);
-r = run(['bash', 'tools/dev-check.sh', '13.0']);
+r = runBeside(['bash', 'tools/dev-check.sh', '13.0']);
 check('dev-check.sh: a wrong argument gets its usage at once, without waiting', r.status === 2 && !waited(r) &&
-    r.ms < 1000 && r.out.includes('usage:'), r);
-r = run(['bash', 'tools/dev-check.sh', 'unstable']);
-check('dev-check.sh: waits for another holder, then goes on', r.status === 1 && waited(r) && r.ms >= 1000 &&
+    r.held && r.out.includes('usage:'), r);
+r = runBehind(['bash', 'tools/dev-check.sh', 'unstable']);
+check('dev-check.sh: waits for another holder, then goes on', r.status === 1 && waited(r) && r.waiting &&
     r.out.includes('FAIL the server starts') && r.out.includes('missing'), r);
 r = underLock(['bash', 'tools/dev-check.sh', 'unstable']);
 check('dev-check.sh: under an outer flock -o, doesn\'t wait for itself', r.status === 1 && !waited(r) &&
@@ -283,9 +309,8 @@ r = underLock(['bash', 'tools/live-server.sh'], { env: { JELLYFIN_LIVE_PLUGINS: 
 check('live-server.sh: a start under the lock goes on', r.status === 1 && r.err.includes('"Bogus" isn\'t a plugin folder') &&
     !r.err.includes('build lock'), r);
 fs.rmSync(pgrepLog, { force: true });
-h = holdFor(1500);
-r = run(['bash', 'tools/live-server.sh', 'stop']);
-check('live-server.sh: stop waits for another holder, then stops', r.status === 0 && waited(r) && r.ms >= 1000 &&
+r = runBehind(['bash', 'tools/live-server.sh', 'stop']);
+check('live-server.sh: stop waits for another holder, then stops', r.status === 0 && waited(r) && r.waiting &&
     fs.existsSync(pgrepLog), r);
 fs.rmSync(pgrepLog, { force: true });
 r = underLock(['bash', 'tools/live-server.sh', 'stop']);
