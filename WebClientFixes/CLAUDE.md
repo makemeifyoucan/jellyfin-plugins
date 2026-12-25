@@ -77,7 +77,8 @@ joining a chain, in the recorded list raises that budget: only on purpose, and s
 
 ## Agents
 
-Most of Web Client Fixes is one file, so its lanes are an exception to the root's *Lanes only where files don't
-overlap*: parallel fix agents each take one fix's section of `fixes.js` and of `tests/js/fixes.test.js`, nothing else.
-The conversation writes the parts every fix touches (`Fixes.cs`, `PluginConfiguration`, README's table and its *After a
-Jellyfin upgrade*, the shared helpers) itself, before or after the agents, and cherry-picks their commits.
+Parallel fix agents each take one fix: its file, `Web/fixes/<id>.js`, and its section of `tests/js/fixes.test.js`, an
+exception to the root's *Lanes only where files don't overlap* as every fix's tests are in that one file. The
+conversation writes the parts every fix touches (`Fixes.cs`, `PluginConfiguration`, `Web/fixes.js`, `Web/fixes/shared/`,
+the tests' shared helpers, README's table and its *After a Jellyfin upgrade*) itself, before or after the agents, and
+cherry-picks their commits.
