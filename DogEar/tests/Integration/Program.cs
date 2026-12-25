@@ -2253,46 +2253,45 @@ var seriesSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Creat
 var entries = await seriesSrc.GetSeriesAsync(["B002V0QCYU"], "The Mistborn Saga", default);
 Check("series: one entry per number, numbered only", entries.Select(e => e.Sequence).SequenceEqual(new[] { "1", "2", "3.5", "8" }), string.Join(",", entries.Select(e => e.Sequence)));
 Check("series: titles and placeholders", entries[1].Title == "The Well of Ascension" && entries[0].Asin == "B002V0QCYU" && entries[3].Upcoming && !entries[1].Upcoming);
-// Which series: the one most of the books are in, of its name, or else the first with a number in it. One book matched to a
-// box set (no series), another edition or a wrong book doesn't choose, whichever is asked for first; nor does the series
-// around a sub-series, which holds all of its books.
-var votes = new Dictionary<string, string>();
-foreach (var (asin, series) in new[] { ("B0VOTEBOX0", ""), ("B0VOTEBAD1", """{"asin":"B0WRONG","sequence":"4","title":"Other Saga"}"""),
-    ("B0VOTEOLD2", """{"asin":"B0ABRIDGED","sequence":"1","title":"The Saga (abridged)"}"""),
-    ("B0VOTENEW3", """{"asin":"B0SAGA","sequence":"1","title":"The Saga"}"""), ("B0VOTENEW4", """{"asin":"B0SAGA","sequence":"2","title":"The Saga"}"""),
-    ("B0VOTESUB5", """{"asin":"B0SUB","sequence":"1","title":"World: The Watch"},{"asin":"B0WORLD","sequence":"8","title":"World"}"""),
-    ("B0VOTESUB6", """{"asin":"B0SUB","sequence":"2","title":"World: The Watch"},{"asin":"B0WORLD","sequence":"15","title":"World"}"""),
-    ("B0VOTESUB7", """{"asin":"B0WORLD","sequence":"34","title":"World"}""") })
+// Which series the books are in. Each book: its series and its number there, as Audible gives them ("" a box set: in none).
+async Task<string> SeriesOf(string? folder, params string[] held)
 {
-    votes["/1.0/catalog/products/" + asin] = $$$"""{"product":{"asin":"{{{asin}}}","series":[{{{series}}}]}}""";
-}
-
-foreach (var series in new[] { "B0WRONG", "B0ABRIDGED", "B0SAGA", "B0SUB", "B0WORLD" })
-{
-    votes["/1.0/catalog/products/" + series] = $$$"""{"product":{"relationships":[{"asin":"{{{series}}}-1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"1"}]}}""";
-}
-
-votes["/1.0/catalog/products"] = """{"products":[]}""";
-var voteSrc = new AudibleSource(Http(new RouteHandler(votes)), NullLogger<AudibleSource>.Instance);
-async Task<string> SeriesOf(string? name, params string[] asins)
-{
+    var titles = held.SelectMany(b => b.Split("; ", StringSplitOptions.RemoveEmptyEntries)).Select(s => s.Split('#')[0]).Distinct().ToList();
+    var answers = held.Select((b, i) => "{\"product\":{\"asin\":\"B0BOOK000" + i + "\",\"series\":[" + string.Join(",", b.Split("; ", StringSplitOptions.RemoveEmptyEntries).Select(s => (s + "#").Split('#'))
+        .Select(s => $$"""{"asin":"B0SERIES0{{titles.IndexOf(s[0])}}","title":"{{s[0]}}","sequence":"{{s[1]}}"}""")) + "]}}").ToList();
     ResponseCache.Clear();
-    return string.Join(",", (await voteSrc.GetSeriesAsync(asins, name, default)).Select(e => e.Asin));
+    var source = new AudibleSource(Http(new AnswerHandler(u => (System.Net.HttpStatusCode.OK, SeriesRecords.Of(u, asin => answers[asin[^1] - '0'])
+        ?? (u.AbsolutePath.Contains("/B0SERIES0", StringComparison.Ordinal) // the listing asked for: one book, its ASIN the series' own
+            ? $$$"""{"product":{"relationships":[{"asin":"{{{u.AbsolutePath[^1]}}}","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"1"}]}}"""
+            : """{"products":[]}""")))), NullLogger<AudibleSource>.Instance);
+    var listed = await source.GetSeriesAsync(held.Select((b, i) => b == "," ? b : "B0BOOK000" + i).ToList(), folder, default);
+    return listed.Count == 0 ? "none" : titles[listed[0].Asin[0] - '0'];
 }
 
-var votedFor = new[]
+const string Watch = "Discworld: Ankh-Morpork City Watch", Farseer = "The Farseer Trilogy", Realm = "Realm of the Elderlings";
+foreach (var (folder, wanted, held) in new (string, string, string[])[]
 {
-    await SeriesOf("The Saga", "B0VOTEBOX0", "B0VOTENEW3"),
-    await SeriesOf("The Saga", "B0VOTEBAD1", "B0VOTENEW3"),
-    await SeriesOf("Saga Books", "B0VOTEBAD1", "B0VOTENEW3", "B0VOTENEW4"), // no series of the folder's name: the most books
-    await SeriesOf("Saga Books", "B0VOTEOLD2", "B0VOTENEW3", "B0VOTENEW4"),
-    await SeriesOf("Other Saga", "B0VOTEBAD1", "B0VOTENEW3", "B0VOTENEW4"), // one alone of the folder's name
-    await SeriesOf("The Watch", "B0VOTESUB7", "B0VOTESUB5", "B0VOTESUB6"),
-    await SeriesOf("World", "B0VOTESUB5", "B0VOTESUB6"),
-    await SeriesOf("The Saga", "B0VOTEBOX0"),
-    await SeriesOf("The Saga", ","), // typed as an ASIN: not asked for
-};
-Check("series: the one most of the books are in, whichever book is asked for first", votedFor.SequenceEqual(new[] { "B0SAGA-1", "B0SAGA-1", "B0SAGA-1", "B0SAGA-1", "B0SAGA-1", "B0SUB-1", "B0WORLD-1", "", "" }), string.Join(" | ", votedFor));
+    ("The Saga", "The Saga", ["", "The Saga#1"]), // the first matched to a box set
+    ("The Saga", "The Saga", ["Other#4", "The Saga#1"]), // ...or to a wrong book
+    ("Saga Books", "The Saga", ["Other#4", "The Saga#1", "The Saga#2"]),
+    ("The Saga", "Saga Chronicles", ["The Saga#1", .. Enumerable.Range(1, 6).Select(n => "Saga Chronicles#" + n)]), // a wrong book in a series of that very name
+    ("The Saga", "The Saga", ["The Saga (abridged)#1", "The Saga#1", "The Saga#2"]),
+    // Audible's own answers, 25 Dec 2026
+    ("City Watch", Watch, [Watch + "#1; Discworld#8", "Discworld#15; " + Watch + "#2", "Discworld#19; " + Watch + "#3", "Discworld#21; " + Watch + "#4", Watch + "#5; Discworld#24",
+        Watch + "#6; Discworld#29", "Discworld#34; " + Watch + "#7", "Discworld#39; " + Watch + "#8"]),
+    ("City Watch", Watch, [Watch + "#1; Discworld#8", "Discworld#15; " + Watch + "#2", "Discworld#19; " + Watch + "#3", "Discworld#21; " + Watch + "#4", Watch + "#5; Discworld#24", "Discworld#34"]),
+    ("Discworld - Ankh-Morpork City Watch", Watch, [Watch + "#1; Discworld#8", "Discworld#39", "Discworld#34"]),
+    ("Discworld", "Discworld", [Watch + "#1; Discworld#8", Watch + "#5; Discworld#24"]),
+    ("Wax & Wayne", "Wax and Wayne", ["Wax and Wayne#1; The Cosmere#; The Mistborn Saga#4", "The Cosmere#; The Mistborn Saga#6; Wax and Wayne#3", "The Mistborn Saga#7; The Cosmere#; Wax and Wayne#4"]),
+    ("The Realm of the Elderlings", Realm, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2", Farseer + "#3; " + Realm + "#3", "The Liveship Traders#1; " + Realm + "#4"]),
+    ("The Saga", "none", [""]),
+    ("The Saga", "none", [","]), // typed as an ASIN: not asked for
+})
+{
+    var got = await SeriesOf(folder, held);
+    Check($"series of the folder '{folder}' with {held.Length} books: {wanted}", got == wanted, got);
+}
+
 Check("series: one number is a place, a range isn't", AudibleSource.Number("Book 2") == 2 && AudibleSource.Number("3.5") == 3.5m && AudibleSource.Number(".5") == 0.5m && AudibleSource.Number("1-3") is null && AudibleSource.Number("") is null);
 var boxHttp = new RouteHandler(new Dictionary<string, string>
 {
