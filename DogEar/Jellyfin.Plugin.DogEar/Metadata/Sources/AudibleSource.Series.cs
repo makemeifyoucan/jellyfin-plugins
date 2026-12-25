@@ -54,22 +54,27 @@ public sealed partial class AudibleSource
             .ToList();
     }
 
-    // The series most of these books are in: of this name, or else with a number in it. One of them matched to a wrong book,
-    // a box set or another edition says another series, or none. On a tie, the first Audible gives.
+    // The series most of these books are in. Each counts for one: of this name, or else the first Audible gives with a number
+    // in it (a sub-series comes before the one around it). One matched to a wrong book, a box set or another edition says
+    // another, or none. On a tie, the one of this name, then the first.
     private async Task<string?> SeriesAsinAsync(string catalog, IEnumerable<string> bookAsins, string? seriesName, CancellationToken ct)
     {
-        using var doc = await GetJsonAsync($"{catalog}?asins={string.Join(',', bookAsins.Take(BatchSize).Select(Q))}&response_groups=series", ct).ConfigureAwait(false);
-        if (doc is null)
+        // Asked for none, or for something that is no ASIN (typed as one), Audible answers with its newest releases.
+        var asins = bookAsins.Where(a => AsinRegex().IsMatch(a)).Take(BatchSize).ToList();
+        if (asins.Count == 0)
         {
             return null;
         }
 
-        var all = doc.RootElement.Arr("products").SelectMany(p => p.Arr("series")).Where(s => !string.IsNullOrEmpty(s.Str("asin"))).ToList();
+        using var doc = await GetJsonAsync($"{catalog}?asins={string.Join(',', asins.Select(Q))}&response_groups=series", ct).ConfigureAwait(false);
         var wanted = TextMatch.Normalise(seriesName ?? string.Empty);
-        var named = all.Where(s => wanted.Length > 0 && TextMatch.Normalise(s.Str("title") ?? string.Empty) == wanted).ToList();
-        return (named.Count > 0 ? named : all.Where(s => !string.IsNullOrEmpty(s.Str("sequence"))))
+        bool Named(JsonElement s) => wanted.Length > 0 && TextMatch.Normalise(s.Str("title") ?? string.Empty) == wanted;
+        return doc?.RootElement.Arr("products")
+            .Select(p => p.Arr("series").Where(s => !string.IsNullOrEmpty(s.Str("asin")) && (Named(s) || !string.IsNullOrEmpty(s.Str("sequence")))).OrderByDescending(Named).FirstOrDefault())
+            .Where(s => s.ValueKind == JsonValueKind.Object)
             .GroupBy(s => s.Str("asin"))
-            .MaxBy(g => g.Count())?.Key; // the first of the largest groups
+            .OrderByDescending(g => g.Count()).ThenByDescending(g => Named(g.First()))
+            .FirstOrDefault()?.Key;
     }
 
     private async Task<List<(string Asin, string Sequence, int Sort, bool Placeholder)>> ChildrenAsync(string catalog, string seriesAsin, CancellationToken ct)

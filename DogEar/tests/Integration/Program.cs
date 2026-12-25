@@ -2253,17 +2253,21 @@ var seriesSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Creat
 var entries = await seriesSrc.GetSeriesAsync(["B002V0QCYU"], "The Mistborn Saga", default);
 Check("series: one entry per number, numbered only", entries.Select(e => e.Sequence).SequenceEqual(new[] { "1", "2", "3.5", "8" }), string.Join(",", entries.Select(e => e.Sequence)));
 Check("series: titles and placeholders", entries[1].Title == "The Well of Ascension" && entries[0].Asin == "B002V0QCYU" && entries[3].Upcoming && !entries[1].Upcoming);
-// Which series: the one most of the books are in, by its name, or else by a number in it. One book matched to a box set (no
-// series), another edition or a wrong book doesn't choose, whichever is asked for first.
+// Which series: the one most of the books are in, of its name, or else the first with a number in it. One book matched to a
+// box set (no series), another edition or a wrong book doesn't choose, whichever is asked for first; nor does the series
+// around a sub-series, which holds all of its books.
 var votes = new Dictionary<string, string>();
 foreach (var (asin, series) in new[] { ("B0VOTEBOX0", ""), ("B0VOTEBAD1", """{"asin":"B0WRONG","sequence":"4","title":"Other Saga"}"""),
     ("B0VOTEOLD2", """{"asin":"B0ABRIDGED","sequence":"1","title":"The Saga (abridged)"}"""),
-    ("B0VOTENEW3", """{"asin":"B0SAGA","sequence":"1","title":"The Saga"}"""), ("B0VOTENEW4", """{"asin":"B0SAGA","sequence":"2","title":"The Saga"}""") })
+    ("B0VOTENEW3", """{"asin":"B0SAGA","sequence":"1","title":"The Saga"}"""), ("B0VOTENEW4", """{"asin":"B0SAGA","sequence":"2","title":"The Saga"}"""),
+    ("B0VOTESUB5", """{"asin":"B0SUB","sequence":"1","title":"World: The Watch"},{"asin":"B0WORLD","sequence":"8","title":"World"}"""),
+    ("B0VOTESUB6", """{"asin":"B0SUB","sequence":"2","title":"World: The Watch"},{"asin":"B0WORLD","sequence":"15","title":"World"}"""),
+    ("B0VOTESUB7", """{"asin":"B0WORLD","sequence":"34","title":"World"}""") })
 {
     votes["/1.0/catalog/products/" + asin] = $$$"""{"product":{"asin":"{{{asin}}}","series":[{{{series}}}]}}""";
 }
 
-foreach (var series in new[] { "B0WRONG", "B0ABRIDGED", "B0SAGA" })
+foreach (var series in new[] { "B0WRONG", "B0ABRIDGED", "B0SAGA", "B0SUB", "B0WORLD" })
 {
     votes["/1.0/catalog/products/" + series] = $$$"""{"product":{"relationships":[{"asin":"{{{series}}}-1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"1"}]}}""";
 }
@@ -2282,9 +2286,13 @@ var votedFor = new[]
     await SeriesOf("The Saga", "B0VOTEBAD1", "B0VOTENEW3"),
     await SeriesOf("Saga Books", "B0VOTEBAD1", "B0VOTENEW3", "B0VOTENEW4"), // no series of the folder's name: the most books
     await SeriesOf("Saga Books", "B0VOTEOLD2", "B0VOTENEW3", "B0VOTENEW4"),
+    await SeriesOf("Other Saga", "B0VOTEBAD1", "B0VOTENEW3", "B0VOTENEW4"), // one alone of the folder's name
+    await SeriesOf("The Watch", "B0VOTESUB7", "B0VOTESUB5", "B0VOTESUB6"),
+    await SeriesOf("World", "B0VOTESUB5", "B0VOTESUB6"),
     await SeriesOf("The Saga", "B0VOTEBOX0"),
+    await SeriesOf("The Saga", ","), // typed as an ASIN: not asked for
 };
-Check("series: the one most of the books are in, whichever book is asked for first", votedFor.SequenceEqual(new[] { "B0SAGA-1", "B0SAGA-1", "B0SAGA-1", "B0SAGA-1", "" }), string.Join(" | ", votedFor));
+Check("series: the one most of the books are in, whichever book is asked for first", votedFor.SequenceEqual(new[] { "B0SAGA-1", "B0SAGA-1", "B0SAGA-1", "B0SAGA-1", "B0SAGA-1", "B0SUB-1", "B0WORLD-1", "", "" }), string.Join(" | ", votedFor));
 Check("series: one number is a place, a range isn't", AudibleSource.Number("Book 2") == 2 && AudibleSource.Number("3.5") == 3.5m && AudibleSource.Number(".5") == 0.5m && AudibleSource.Number("1-3") is null && AudibleSource.Number("") is null);
 var boxHttp = new RouteHandler(new Dictionary<string, string>
 {
@@ -10723,6 +10731,11 @@ public static class SeriesRecords
         if (query["response_groups"] != "series" || query["asins"] is not { } asins)
         {
             return null;
+        }
+
+        if (asins.Trim(',', ' ').Length == 0)
+        {
+            return """{"products":[{"asin":"B0NEWEST01","series":[{"asin":"B0SAGA","sequence":"1","title":"In Death"}]}]}"""; // as Audible: its newest
         }
 
         var products = asins.Split(',').Select(bookAnswer).OfType<string>().Select(b => System.Text.Json.Nodes.JsonNode.Parse(b)!["product"]!.ToJsonString()).ToList();
