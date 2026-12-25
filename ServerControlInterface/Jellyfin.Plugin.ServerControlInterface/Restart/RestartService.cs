@@ -322,9 +322,11 @@ public sealed class RestartService : IHostedService, IDisposable
 
             // Jellyfin's lists read outside the lock, then the step decided and taken in one turn of it: a Cancel or a new
             // plan that lands while they are read leaves nothing to do from this one, and a Cancel after it finds the
-            // restart under way (or the warning on its way).
-            var anyonePlaying = Playing().Any();
-            var taskRunning = Running().Count > 0;
+            // restart under way (or the warning on its way). Read only for a plan that waits for them: the computer can sleep
+            // through a read, and a plan with a time would then go by one long past.
+            var idle = plan.Mode == PlanMode.Idle;
+            var anyonePlaying = idle && Playing().Any();
+            var taskRunning = idle && Running().Count > 0;
             var how = plan.Mode.ToString().ToLowerInvariant();
             PlanStep step;
             lock (_lock)
@@ -334,7 +336,6 @@ public sealed class RestartService : IHostedService, IDisposable
                     return;
                 }
 
-                now = DateTime.UtcNow; // the computer may have slept while they were read
                 step = plan.Next(now, anyonePlaying, taskRunning);
                 if (step == PlanStep.Restart && !TakeRestart())
                 {

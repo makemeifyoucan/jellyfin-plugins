@@ -913,13 +913,14 @@ static class Services
     // The restart plan's and maintenance mode's checks decide and act in one turn of their lock: a Cancel, a new plan or a
     // TurnOn that lands between the two finds the decision gone. Their timers' ticks are called by hand, by reflection
     // (here and in the two after).
-    // A plan replaced, then one cancelled, while the check reads who is playing: it looked at the plan before, and (in the
-    // old code) decided on it after. The fake's SendMessageCommand answers at once, so a warning is sent within the tick.
+    // A plan that waits for nobody to watch, replaced, then one cancelled, while the check reads who is playing: it looked at
+    // the plan before, and (in the old code) decided on it after. The fake's SendMessageCommand answers at once, so a
+    // warning is sent within the tick.
     private static void PlanTickChecks(Action<string, bool, string?> check, string root)
     {
         var warned = new List<string>();
         Action? whileReading = null;
-        var viewers = new[] { Playing("one") };
+        SessionInfo[] viewers = [];
         var sessions = Fake<ISessionManager>.Of((m, args) =>
         {
             switch (m.Name)
@@ -943,40 +944,43 @@ static class Services
             }
         }
 
-        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it warns at its first check
-        whileReading = () => restart.Schedule(RestartPlan.Idle(DateTime.UtcNow, "another admin"));
-        restartTick();
-        var afterReplaced = Warned();
-        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
-        whileReading = () => restart.Cancel();
-        restartTick();
-        var afterCancelled = Warned();
-        check("restart: a plan replaced, or cancelled, while a check runs sends no warning from the plan that is gone",
-            afterReplaced.Length == 0 && afterCancelled.Length == 0 && restart.Plan is null, $"replaced: {afterReplaced} / cancelled: {afterCancelled}");
-        lock (warned)
+        // Nobody has watched for the time given: 30 seconds (IdleFor) or over, and the next check restarts.
+        RestartPlan IdleSince(TimeSpan ago)
         {
-            warned.Clear();
+            var plan = RestartPlan.Idle(DateTime.UtcNow - ago, "admin");
+            plan.Next(DateTime.UtcNow - ago, false, false);
+            return plan;
         }
 
-        // A check that began before the computer slept, going on after one that began on waking: the plan was missed.
-        var overtaken = RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin");
-        restart.Schedule(overtaken);
-        whileReading = () => overtaken.Next(DateTime.UtcNow.AddHours(5), false, false);
+        var another = RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "another admin");
+        restart.Schedule(IdleSince(TimeSpan.FromMinutes(1)));
+        whileReading = () => restart.Schedule(another);
         restartTick();
-        check("restart: a plan found missed while an earlier check runs: that check does nothing from it", Warned().Length == 0 && overtaken.Missed, $"warned: {Warned()}, missed: {overtaken.Missed}");
+        var replacedBy = restart.Plan;
+        restart.Schedule(IdleSince(TimeSpan.FromMinutes(1)));
+        whileReading = () => restart.Cancel();
+        restartTick();
+        check("restart: a plan replaced, or cancelled, while a check runs: no restart from the plan that is gone",
+            ReferenceEquals(replacedBy, another) && restart.Plan is null && restart.Schedule(another), $"replaced by: {replacedBy?.Mode.ToString() ?? "none"}, plan after a cancel: {restart.Plan?.Mode.ToString() ?? "none"}");
+
+        // The computer asleep, or the read slow, as a check reads who is playing: that time doesn't count as nobody watching.
+        restart.Schedule(IdleSince(RestartPlan.IdleFor - TimeSpan.FromMilliseconds(400)));
+        whileReading = () => Thread.Sleep(600);
+        restartTick();
+        check("restart: when nobody is watching: the time a check takes to read who is doesn't count", restart.Plan is { Mode: PlanMode.Idle }, $"plan: {restart.Plan?.Mode.ToString() ?? "none"}");
+
+        // One at a time waits for nobody, and reads nobody: a check that did, and slept meanwhile, would go by a time long past.
+        viewers = [Playing("one")];
+        var readBefore = false;
+        restart.Schedule(RestartPlan.At(DateTime.UtcNow, DateTime.UtcNow.AddHours(1), string.Empty, "admin"));
+        whileReading = () => readBefore = true;
+        restartTick();
+        whileReading = null;
+        check("restart: a check of a plan with a time doesn't read who is playing first", !readBefore, null);
         restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
         restartTick();
         check("restart: a check warns from the plan in place", Warned() == "Jellyfin restarts in 10 minutes.", Warned());
         restart.Cancel();
-
-        // The computer asleep during the check itself, as it reads who is playing: the plan's time is a little under
-        // LateFor ago as the check begins, and over it once it has read.
-        var (system, restarts) = CountingRestarts();
-        var sleptIn = Restart(TwoCopies.PathsIn(root), NoPlugins, true, sessions, system);
-        sleptIn.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-1), DateTime.UtcNow - RestartPlan.LateFor + TimeSpan.FromMilliseconds(400), string.Empty, "admin"));
-        whileReading = () => Thread.Sleep(600);
-        Private(sleptIn, "OnTick")();
-        check("restart: a check the computer slept through goes by the time it is after that: the plan was missed", sleptIn.Plan is { Missed: true } && restarts() == 0, $"plan: {JsonSerializer.Serialize(sleptIn.Snapshot().Plan)}");
 
         // One whose time passed while the server slept: nobody was warned of a restart now.
         var slept = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
