@@ -6916,8 +6916,8 @@
     // - Android app, a song's file loading, a video picked for the app's player: the stop ends the song's load, whose
     //   play answers as if it had started (htmlMediaHelper.js v12.4 204-211), and the song is shown as playing during
     //   the video and after it.
-    // Here, as other players do (Shaka Player's lib/player.js operationId_, librespot's play_request_id): the item picked
-    // last is the one that plays, and what was loading for an earlier one is dropped.
+    // Here the item picked last is the one that plays, and what was loading for an earlier one is dropped (as librespot's
+    // play_request_id has it, and Shaka Player's operationId_).
     // 1. Each item playbackManager hands jellyfin-web's audio or video player is a load, until its play answers.
     // 2. A load is over once playbackManager has stopped its player for another item (the playbackstop naming one), and
     //    passed once one of Jellyfin's players is handed another. Another player's: this one is torn down, unless it is
@@ -6929,17 +6929,18 @@
     //    the app's player: stale-player). Else it goes on: that start moves the queue's place, and gives the player a
     //    stream (next-stop, "a load a stop ended").
     // 5. With nothing playing, the pick made first can reach its player last (a video's takes a request more than a
-    //    song's). So such picks are numbered, and one coming after a later one isn't started. The number goes along in the
-    //    play's aspectRatio, which playbackManager only copies, from the pick to the stream (663, 2761) or to the first
-    //    item's playOptions (2353, for the app's player), and which gets its own value back before the player has it.
-    //    (Intros go before a film without its number, so they take their turn unnumbered.)
+    //    song's). So such picks are numbered, and one coming after a later one isn't started. Unless playbackManager has
+    //    stopped the later one for it (it was held up before that, by the bitrate test, say): then nothing would play.
+    //    The number goes along in the play's aspectRatio, which playbackManager only copies, from the pick to the stream
+    //    (663, 2761) or to the first item's playOptions (2353, for the app's player), and which gets its own value back
+    //    before the player has it. A film's intros carry none, and take their turn as they come.
     // jellyfin-web's theme media passes over nothing but theme media: it isn't the user's pick. Left alone: a stream's
     // reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each start; a Live TV channel,
     // whose stream on the server only a stop report closes (next-stop, liveStream); another plugin's player. A Stop
     // while an item loads is next-stop's.
     // Not checked after an upgrade: a load dropped here never gets to show whether Jellyfin would have dropped it.
     // Retired by a plugin release (FixedIn).
-    var openLoads = []; // the loads: { stream, player, theme, el, over, passed, told }
+    var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told (droppedLoad), el (its <video>)
     var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
     var picks = 0, latestPick = 0; // the last number given (rule 5), and the highest to have reached a player
 
@@ -6976,7 +6977,7 @@
     function passLoads(next, theme) {
         openLoads.forEach(function (load) {
             var player = load.player;
-            if (theme && !load.theme) {
+            if (load.passed || (theme && !themeStream(load.stream))) {
                 return;
             }
             load.over = load.passed = true;
@@ -6993,13 +6994,15 @@
 
     // The play of one of Jellyfin's players (onPlay).
     function skipPlay(stream, play, player) {
-        var pick = takePick(stream), theme = themeStream(stream), live = liveStream(stream);
+        var pick = takePick(stream), theme = themeStream(stream), live = liveStream(stream), handed = player.__wcfHanded;
+        player.__wcfHanded = stream;
         if (isReload(stream) || !foundPm || foundPm.syncPlayEnabled) {
             return play();
         }
         if (pick && pick < latestPick && !live) { // rule 5
+            player.__wcfHanded = handed;
             if (player.streamInfo === stream) {
-                player.streamInfo = player.__wcfHanded || null;
+                player.streamInfo = handed || null;
             }
             droppedLoad({});
             return new Promise(noop);
@@ -7008,15 +7011,14 @@
         if (!theme) {
             latestPick = Math.max(latestPick, pick);
         }
-        player.__wcfHanded = stream;
         if (!webPlayer(player) || live) {
             return play();
         }
-        var load = { stream: stream, player: player, theme: theme, el: null, over: false, passed: false, told: false };
+        var load = { stream: stream, player: player };
         openLoads = openLoads.concat(load).slice(-OPEN_LOADS_AT_MOST);
         return answerUnless(play(), function () { // rule 4
             closeLoad(load);
-            if (!load.passed && !(load.over && player !== currentPlayer(foundPm))) {
+            if (!(load.passed || (load.over && player !== currentPlayer(foundPm)))) {
                 return false;
             }
             droppedLoad(load);
@@ -7057,8 +7059,14 @@
         });
         onPlaybackEvent(pm, 'playbackstop', function (e, info) { // rule 2
             if (info && info.nextItem) {
+                var options = info.nextItem.playOptions, mark = options && options.aspectRatio;
+                if (mark && mark.wcfPick) {
+                    latestPick = mark.wcfPick; // rule 5: the later pick is stopped for this one
+                }
                 openLoads.forEach(function (load) {
-                    load.over = load.over || load.player === info.player;
+                    if (load.player === info.player) {
+                        load.over = true;
+                    }
                 });
             }
         });
@@ -7360,7 +7368,7 @@
 
     // Whether a play is jellyfin-web's theme media (themeMediaPlayer.js playThemeMedia's options).
     function themePlay(options) {
-        return !!options && !!options.items && options.aspectRatio === 'cover' && options.fullscreen === false && options.enableRemotePlayers === false;
+        return !!options && !!options.items && options.enableRemotePlayers === false && themeStream(options);
     }
 
     // The move over (its new item started, failed or was cancelled, another begun, or its time up): a Stop still waiting
