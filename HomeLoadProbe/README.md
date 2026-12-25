@@ -55,7 +55,7 @@ The results page groups the loads by device, with/without DogEar, and warm/cold 
 Each measurement also records the device and client from its sign-in (user, device name, app), the browser or
 WebView version, system, phone model, screen size, layout, and whether DogEar was active. Nothing about your media
 is recorded. Measurements stay on your server in `plugins/configurations/HomeLoadProbe/samples.json` (the newest
-1000 by default).
+1000 by default, and never more than 64 MB).
 
 ## Cost
 
