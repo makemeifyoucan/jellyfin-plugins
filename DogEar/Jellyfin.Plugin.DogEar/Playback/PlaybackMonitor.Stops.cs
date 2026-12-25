@@ -213,6 +213,8 @@ public sealed partial class PlaybackMonitor
     // Whether Jellyfin's played mark on a file is this very report's: it marks a file played at one in its last
     // MaxAudiobookResume minutes (5 unless changed in its settings), but none in its first MinAudiobookResume, and one whose
     // length it doesn't know at every report (UserDataManager.cs v12.4 lines 491-515).
+    // Known limit: for a file of unknown length whose first report is handled before its start's event, an earlier listen's
+    // mark can't be told from this one's, and is dropped: kept, the book's place could move there.
     private bool MarkedByReport(PlaybackProgressEventArgs e, User user, long pos, long runtime) =>
         (runtime <= 0 || (TimeSpan.FromTicks(pos).TotalMinutes >= _serverConfig.Configuration.MinAudiobookResume
             && (pos >= runtime || TimeSpan.FromTicks(runtime - pos).TotalMinutes < _serverConfig.Configuration.MaxAudiobookResume)))
