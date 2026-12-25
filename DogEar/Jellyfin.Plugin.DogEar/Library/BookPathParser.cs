@@ -21,17 +21,21 @@ public static partial class BookPathParser
 
     // "Book 3 - Title", "Vol. 2 - Title", "#4 - Title", "03 - Title", "3. Title", "1.5 - Title". A dot followed by digits
     // is part of a number, not a separator: "4.50 from Paddington" is not book 4.
-    [GeneratedRegex(@"^\s*(?<label>(?:book|bk|vol(?:ume)?|part|no)\.?\s*|#)?(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)(?<sep>\s*(?:[-–—:_)]|\.(?!\s*[0-9]))\s*)(?<rest>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*(?:(?:book|bk|vol(?:ume)?|part|no)\.?\s*|#)?(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)\s*(?:[-–—:_)]|\.(?!\s*[0-9]))\s*(?<rest>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LeadingIndexRegex();
 
-    // One to three digits first, and more of them after another dash ("22-63" of "11-22-63").
-    [GeneratedRegex(@"^[0-9]{1,3}(?![0-9])(?<more>-[0-9])?", RegexOptions.CultureInvariant)]
-    private static partial Regex ShortNumberRegex();
+    // A dash between two short numbers: "11-22-63", "9-11 Commission Report". Not after a zero in front ("01-12 Rules for
+    // Life").
+    [GeneratedRegex(@"^[1-9][0-9]{0,2}-[0-9]{1,3}(?![0-9])(?<more>-[0-9])?", RegexOptions.CultureInvariant)]
+    private static partial Regex DashedNumberRegex();
+
+    // Not "part" or "no", which can belong to the title: "No. 1 Ladies' Detective Agency".
+    private const string BookLabel = @"(?:(?:book|bk|vol(?:ume)?)\.?\s*|#)?";
 
     // "7 Harry Potter and the Deathly Hallows", "Book 3 Title", "#3 Title" - a number and a space. Only used inside a series
     // folder. A half step has one decimal ("1.5 Novella"): "4.50 from Paddington" is a title. Not "Book 2 of 3" or
     // "Book 1 & 2", nor "Book 3 [Stephen Fry]".
-    [GeneratedRegex(@"^\s*(?:(?:book|bk|vol(?:ume)?)\.?\s*|#)?(?<idx>[0-9]{1,3}(?:\.[0-9])?)\s+(?<rest>(?!(?:of|and|to|&)\s*[0-9])[^0-9\s(\[].*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9])?)\s+(?<rest>(?!(?:of|and|to|&)\s*[0-9])[^0-9\s(\[].*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SpacedIndexRegex();
 
     // "Title - Book 3", "Title (Book 3)", "Title, Book 3". Taken off the title only inside a series folder, which keeps the
@@ -41,7 +45,7 @@ public static partial class BookPathParser
 
     // Only a book's number, after its series' name or alone: "Discworld 10", "Discworld #10", "Book 10". The name stays the
     // title.
-    [GeneratedRegex(@"^(?:(?:book|bk|vol(?:ume)?)\.?\s*|#)?(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OnlyIndexRegex();
 
     // "(2004)" or "[2004]" anywhere, or a leading "2004 - "
@@ -150,28 +154,16 @@ public static partial class BookPathParser
                 return;
             }
 
-            if (named && !rest.All(char.IsDigit)
-                && (char.IsDigit(rest[0]) || rest[0] == '#' || rest.StartsWith("book", StringComparison.OrdinalIgnoreCase) || LeadingIndexRegex().IsMatch(rest)))
+            if (named && (LeadingIndexRegex().IsMatch(rest) || SpacedIndexRegex().IsMatch(rest)))
             {
                 s = rest;
             }
         }
 
-        var lm = LeadingIndexRegex().Match(s);
-        if (lm.Success && (HasLetters(lm) || lm.Groups["rest"].Value.Count(char.IsDigit) >= 3) && !DashInTitle(lm, series is not null))
+        if (NumberIn(s, series is not null) is { } numbered)
         {
-            seriesIndex = IndexOf(lm);
-            s = lm.Groups["rest"].Value.Trim();
-        }
-        else if (series is not null && SpacedIndexRegex().Match(s) is { Success: true } spaced)
-        {
-            seriesIndex = IndexOf(spaced);
-            s = spaced.Groups["rest"].Value.Trim();
-        }
-        else if (series is not null && TrailingIndexRegex().Match(s) is { Success: true } tm)
-        {
-            seriesIndex = IndexOf(tm);
-            s = tm.Groups["rest"].Value.Trim();
+            seriesIndex = IndexOf(numbered);
+            s = numbered.Groups["rest"].Value.Trim();
         }
 
         s = MultiSpaceRegex().Replace(s.Trim(' ', '-', '–', '—', '.', ','), " ");
@@ -184,19 +176,32 @@ public static partial class BookPathParser
     // number, a title of three digits or more is one too ("Book 2 - 2010", "3 - 2061", "1 - 11.22.63").
     private static bool HasLetters(Match m) => m.Groups["rest"].Value.Any(char.IsLetter);
 
+    // The number a name starts with, or in a series folder ends with too, and the title without it; null: none.
+    private static Match? NumberIn(string s, bool inSeriesFolder)
+    {
+        var leading = LeadingIndexRegex().Match(s);
+        if (leading.Success && (HasLetters(leading) || leading.Groups["rest"].Value.Count(char.IsDigit) >= 3) && !DashInTitle(s, inSeriesFolder))
+        {
+            return leading;
+        }
+
+        return !inSeriesFolder ? null
+            : SpacedIndexRegex().Match(s) is { Success: true } spaced ? spaced
+            : TrailingIndexRegex().Match(s) is { Success: true } trailing ? trailing
+            : null;
+    }
+
     // Whether the dash after a leading number is the title's own: "11-22-63", "1-2-3 Magic", and outside a series folder
-    // "9-11 Commission Report" too (in one, "14-61 Hours" is book 14). Not one with a space beside it, nor after "Book 2" or
-    // a number with a zero in front ("01-12 Rules for Life").
-    private static bool DashInTitle(Match m, bool inSeriesFolder) =>
-        m.Groups["sep"].Value == "-" && !m.Groups["label"].Success && m.Groups["idx"].Value[0] != '0'
-        && ShortNumberRegex().Match(m.Groups["rest"].Value) is { Success: true } number && (!inSeriesFolder || number.Groups["more"].Success);
+    // "9-11 Commission Report" too (in one, "14-61 Hours" is book 14).
+    private static bool DashInTitle(string s, bool inSeriesFolder) =>
+        DashedNumberRegex().Match(s) is { Success: true } dashed && (!inSeriesFolder || dashed.Groups["more"].Success);
 
     /// <summary>
-    /// The title to search the metadata sources by, for a book outside a series folder: without the number its folder's
-    /// title kept, as the sources name the book without it.
+    /// The title to search the metadata sources by: outside a series folder, without the number the folder's title kept, as
+    /// the sources name the book without it.
     /// </summary>
-    public static string SearchTitle(string title) =>
-        TrailingIndexRegex().Match(title) is { Success: true } m ? m.Groups["rest"].Value.Trim() : title;
+    public static string SearchTitle(string title, bool inSeriesFolder) =>
+        !inSeriesFolder && TrailingIndexRegex().Match(title) is { Success: true } m ? m.Groups["rest"].Value.Trim() : title;
 
     /// <summary>
     /// Light clean-up for author and series folder names.

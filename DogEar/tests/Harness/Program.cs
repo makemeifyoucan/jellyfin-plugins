@@ -152,6 +152,8 @@ foreach (var (folder, title, number) in new[]
     ("Author/Series/Book 2 of 3", "Book 2 of 3", ""),
     ("Author/Series/Book 3 [Stephen Fry]", "Book 3 [Stephen Fry]", ""),
     ("Stephen King/It/It, Part 2", "It", "2"),
+    ("Author/Discworld/Discworld Vol. 3 Title", "Title", "3"),
+    ("Author/Discworld/Discworld Bookends", "Discworld Bookends", ""),
     ("Tad Williams/Memory, Sorrow and Thorn/Book 3 To Green Angel Tower", "To Green Angel Tower", "3"),
     ("Agatha Christie/Poirot/#2 And Then There Were None", "And Then There Were None", "2"),
     ("Stephen King/Novels/Book 2 'Salem's Lot", "'Salem's Lot", "2"),
@@ -162,9 +164,9 @@ foreach (var (folder, title, number) in new[]
     Eq($"folder '{folder}'", $"'{title}' {number}", FormattableString.Invariant($"'{loc.Title}' {loc.SeriesIndex}"));
 }
 
-Eq("the title to search by has no part number", "It", BookPathParser.SearchTitle("It, Part 2"));
-Eq("...nor a book number", "The Well of Ascension", BookPathParser.SearchTitle("The Well of Ascension (Book 2)"));
-Eq("...and a title that is a number stays", "11-22-63", BookPathParser.SearchTitle("11-22-63"));
+Eq("the title to search by has no part number", "It", BookPathParser.SearchTitle("It, Part 2", false));
+Eq("...nor a book number", "The Well of Ascension", BookPathParser.SearchTitle("The Well of Ascension (Book 2)", false));
+Eq("...and a title that is a number stays", "11-22-63", BookPathParser.SearchTitle("11-22-63", false));
 var odyssey = BookPathParser.Parse(R, $"{R}/Arthur C. Clarke/Space Odyssey/Book 2 - 2010/x.m4b");
 Check("a book number before a title that is a number: both kept", odyssey.Title == "2010" && odyssey.SeriesIndex == 2m, $"{odyssey.Title} {odyssey.SeriesIndex}");
 // .NET's \d takes any Unicode digit, but int.Parse and decimal.Parse with InvariantCulture take ASCII ones alone: a

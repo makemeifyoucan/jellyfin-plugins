@@ -213,10 +213,10 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         if (!string.IsNullOrEmpty(path) && _index.RootOf(path) is { } root)
         {
             var loc = BookPathParser.Parse(root, path);
-            return (loc.Series is null ? BookPathParser.SearchTitle(loc.Title) : loc.Title, loc.Author ?? tagAuthor, loc.Key);
+            return (BookPathParser.SearchTitle(loc.Title, !string.IsNullOrEmpty(loc.Series)), loc.Author ?? tagAuthor, loc.Key);
         }
 
         BookPathParser.ParseTitle(name ?? string.Empty, null, out var t, out _, out _);
-        return (BookPathParser.SearchTitle(t), tagAuthor, null);
+        return (BookPathParser.SearchTitle(t, false), tagAuthor, null);
     }
 }
