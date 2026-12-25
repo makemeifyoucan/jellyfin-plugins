@@ -2250,9 +2250,41 @@ var seriesHttp = new RouteHandler(new Dictionary<string, string>
 });
 ResponseCache.Clear();
 var seriesSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(seriesHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance);
-var entries = await seriesSrc.GetSeriesAsync("B002V0QCYU", "The Mistborn Saga", default);
+var entries = await seriesSrc.GetSeriesAsync(["B002V0QCYU"], "The Mistborn Saga", default);
 Check("series: one entry per number, numbered only", entries.Select(e => e.Sequence).SequenceEqual(new[] { "1", "2", "3.5", "8" }), string.Join(",", entries.Select(e => e.Sequence)));
 Check("series: titles and placeholders", entries[1].Title == "The Well of Ascension" && entries[0].Asin == "B002V0QCYU" && entries[3].Upcoming && !entries[1].Upcoming);
+// Which series: the one most of the books are in, by its name, or else by a number in it. One book matched to a box set (no
+// series), another edition or a wrong book doesn't choose, whichever is asked for first.
+var votes = new Dictionary<string, string>();
+foreach (var (asin, series) in new[] { ("B0VOTEBOX0", ""), ("B0VOTEBAD1", """{"asin":"B0WRONG","sequence":"4","title":"Other Saga"}"""),
+    ("B0VOTEOLD2", """{"asin":"B0ABRIDGED","sequence":"1","title":"The Saga (abridged)"}"""),
+    ("B0VOTENEW3", """{"asin":"B0SAGA","sequence":"1","title":"The Saga"}"""), ("B0VOTENEW4", """{"asin":"B0SAGA","sequence":"2","title":"The Saga"}""") })
+{
+    votes["/1.0/catalog/products/" + asin] = $$$"""{"product":{"asin":"{{{asin}}}","series":[{{{series}}}]}}""";
+}
+
+foreach (var series in new[] { "B0WRONG", "B0ABRIDGED", "B0SAGA" })
+{
+    votes["/1.0/catalog/products/" + series] = $$$"""{"product":{"relationships":[{"asin":"{{{series}}}-1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"1"}]}}""";
+}
+
+votes["/1.0/catalog/products"] = """{"products":[]}""";
+var voteSrc = new AudibleSource(Http(new RouteHandler(votes)), NullLogger<AudibleSource>.Instance);
+async Task<string> SeriesOf(string? name, params string[] asins)
+{
+    ResponseCache.Clear();
+    return string.Join(",", (await voteSrc.GetSeriesAsync(asins, name, default)).Select(e => e.Asin));
+}
+
+var votedFor = new[]
+{
+    await SeriesOf("The Saga", "B0VOTEBOX0", "B0VOTENEW3"),
+    await SeriesOf("The Saga", "B0VOTEBAD1", "B0VOTENEW3"),
+    await SeriesOf("Saga Books", "B0VOTEBAD1", "B0VOTENEW3", "B0VOTENEW4"), // no series of the folder's name: the most books
+    await SeriesOf("Saga Books", "B0VOTEOLD2", "B0VOTENEW3", "B0VOTENEW4"),
+    await SeriesOf("The Saga", "B0VOTEBOX0"),
+};
+Check("series: the one most of the books are in, whichever book is asked for first", votedFor.SequenceEqual(new[] { "B0SAGA-1", "B0SAGA-1", "B0SAGA-1", "B0SAGA-1", "" }), string.Join(" | ", votedFor));
 Check("series: one number is a place, a range isn't", AudibleSource.Number("Book 2") == 2 && AudibleSource.Number("3.5") == 3.5m && AudibleSource.Number(".5") == 0.5m && AudibleSource.Number("1-3") is null && AudibleSource.Number("") is null);
 var boxHttp = new RouteHandler(new Dictionary<string, string>
 {
@@ -2261,7 +2293,7 @@ var boxHttp = new RouteHandler(new Dictionary<string, string>
     ["/1.0/catalog/products"] = """{"products":[{"asin":"B0BOXSET13","title":"Boxed: Books 1-3","release_date":"2020-01-01"},{"asin":"B0BOXBOOK1","title":"Boxed One","release_date":"2018-01-01"}]}"""
 });
 ResponseCache.Clear();
-var boxed = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(boxHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+var boxed = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(boxHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync(["B0BOXBOOK1"], "Boxed", default);
 Check("series: a box set keeps its own place beside book 1", boxed.Select(e => e.NumberKey).SequenceEqual(new[] { "1", "1-3" }) && boxed[0].Asin == "B0BOXBOOK1",
     string.Join(",", boxed.Select(e => e.NumberKey + "=" + e.Asin)));
 // The books' own lookup (?asins=) failing (a timeout, a 5xx): no listing, not every book as released and titled "Book N"
@@ -2272,7 +2304,7 @@ var noBatchHttp = new RouteHandler(new Dictionary<string, string>
     ["/1.0/catalog/products/B0BOXSERIE"] = """{"product":{"relationships":[{"asin":"B0BOXBOOK1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"2"}]}}""",
 });
 ResponseCache.Clear();
-var unlisted = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(noBatchHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+var unlisted = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(noBatchHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync(["B0BOXBOOK1"], "Boxed", default);
 Check("series: the books' lookup failing gives no listing, not books taken for released", unlisted.Count == 0, string.Join(",", unlisted.Select(e => e.Title)));
 // The region changed in the settings between two of its requests: the listing is one region's, not two's.
 var regionHosts = new List<string>();
@@ -2280,14 +2312,14 @@ var regionHttp = new AnswerHandler(u =>
 {
     regionHosts.Add(u.Host);
     Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "uk";
-    return (System.Net.HttpStatusCode.OK, u.AbsolutePath.EndsWith("B0BOXBOOK1", StringComparison.Ordinal)
-        ? """{"product":{"asin":"B0BOXBOOK1","series":[{"asin":"B0BOXSERIE","sequence":"1","title":"Boxed"}]}}"""
+    return (System.Net.HttpStatusCode.OK, SeriesRecords.Of(u, _ => """{"product":{"asin":"B0BOXBOOK1","series":[{"asin":"B0BOXSERIE","sequence":"1","title":"Boxed"}]}}""") is { } record
+        ? record
         : u.AbsolutePath.EndsWith("B0BOXSERIE", StringComparison.Ordinal)
         ? """{"product":{"relationships":[{"asin":"B0BOXBOOK1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"2"}]}}"""
         : """{"products":[{"asin":"B0BOXBOOK1","title":"Boxed One","release_date":"2018-01-01"}]}""");
 });
 ResponseCache.Clear();
-await new AudibleSource(Http(regionHttp), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+await new AudibleSource(Http(regionHttp), NullLogger<AudibleSource>.Instance).GetSeriesAsync(["B0BOXBOOK1"], "Boxed", default);
 Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "us";
 ResponseCache.Clear();
 Check("series: the region changed between two requests: one region's listing", regionHosts.Count == 3 && regionHosts.All(h => h == "api.audible.com"), string.Join(",", regionHosts));
@@ -8820,17 +8852,21 @@ using (var cutNews = new CancellationTokenSource())
     var cutSeries = new HashSet<string>();
     var cutAudible = new AnswerHandler(u =>
     {
-        // Each series is asked for by its own book, whatever order they come in: the second one asked for cuts it off.
-        if (u.AbsolutePath.Split('/')[^1] is var asked && asked.StartsWith("B0C", StringComparison.Ordinal) && !asked.EndsWith("SERIES", StringComparison.Ordinal) && cutSeries.Add(asked) && cutSeries.Count == 2)
+        // Each series is asked for by its own books, whatever order they come in: the second one asked for cuts it off.
+        var asked = u.AbsolutePath.Split('/')[^1];
+        if (SeriesRecords.Of(u, asin => $$$"""{"product":{"asin":"{{{asin}}}","series":[{"asin":"B0CXSERIES","sequence":"1","title":"Series of {{{asin}}}"}]}}""") is { } record)
         {
-            cutNews.Cancel();
-            throw new OperationCanceledException(cutNews.Token);
+            if (cutSeries.Add(record) && cutSeries.Count == 2)
+            {
+                cutNews.Cancel();
+                throw new OperationCanceledException(cutNews.Token);
+            }
+
+            return (System.Net.HttpStatusCode.OK, record);
         }
 
-        var name = asked == "B0CTIME001" ? "Children of Time" : asked == "B0CHILLS01" ? "Singing Hills" : "Saga";
         return (System.Net.HttpStatusCode.OK, asked == "products" ? "{\"products\":[" + Product("B0CTIME001", "Book One", "2016-06-02") + "]}"
-            : asked.EndsWith("SERIES", StringComparison.Ordinal) ? "{\"product\":{\"relationships\":[" + Child("B0CTIME001", "1", "BK_A", 1) + "]}}"
-            : $$$"""{"product":{"asin":"{{{asked}}}","series":[{"asin":"B0CXSERIES","sequence":"1","title":"{{{name}}}"}]}}""");
+            : "{\"product\":{\"relationships\":[" + Child("B0CTIME001", "1", "BK_A", 1) + "]}}");
     });
     ResponseCache.Clear();
     var cutLookup = new SeriesLookup(new AudibleSource(Http(cutAudible), NullLogger<AudibleSource>.Instance), svc, NullLogger<SeriesLookup>.Instance);
@@ -10670,9 +10706,27 @@ public class RouteHandler : System.Net.Http.HttpMessageHandler
     protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Calls++;
-        return Task.FromResult(_routes.TryGetValue(request.RequestUri!.AbsolutePath, out var body)
+        var url = request.RequestUri!;
+        return Task.FromResult((SeriesRecords.Of(url, asin => _routes.GetValueOrDefault(url.AbsolutePath + "/" + asin)) ?? _routes.GetValueOrDefault(url.AbsolutePath)) is { } body
             ? new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StringContent(body) }
             : new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+    }
+}
+
+// Audible's answer to the series of several books asked for at once (?asins=...&response_groups=series), from each book's
+// own answer (null: Audible doesn't know the book). Null for any other request, and when it knows none of them.
+public static class SeriesRecords
+{
+    public static string? Of(Uri url, Func<string, string?> bookAnswer)
+    {
+        var query = System.Web.HttpUtility.ParseQueryString(url.Query);
+        if (query["response_groups"] != "series" || query["asins"] is not { } asins)
+        {
+            return null;
+        }
+
+        var products = asins.Split(',').Select(bookAnswer).OfType<string>().Select(b => System.Text.Json.Nodes.JsonNode.Parse(b)!["product"]!.ToJsonString()).ToList();
+        return products.Count == 0 ? null : "{\"products\":[" + string.Join(",", products) + "]}";
     }
 }
 
