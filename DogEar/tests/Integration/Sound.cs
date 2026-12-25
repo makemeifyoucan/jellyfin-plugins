@@ -1,0 +1,45 @@
+// Sound files made and read by the tests, with real ffmpeg and ffprobe. Shared with ../Combining.
+using System.Globalization;
+using System.Text.Json;
+using Jellyfin.Plugin.DogEar.Combine;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.MediaEncoding;
+using static Fakes;
+
+static class Sound
+{
+    // Jellyfin's encoder, with an ffmpeg of the test's.
+    public static IMediaEncoder EncoderAt(string ffmpeg, string ffprobe = "ffprobe") => Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? ffmpeg : m.Name == "get_ProbePath" ? ffprobe : m.Name == "SupportsEncoder" ? true : Nothing(m, a));
+
+    // Runs ffmpeg on a made-up source (its lavfi filters).
+    public static async Task Make(string file, string source, params string[] output)
+    {
+        var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", source }.Concat(output).Append(file), null, default);
+        if (code != 0) { Console.WriteLine(err); }
+    }
+
+    public static async Task<JsonElement> ProbeAll(string file)
+    {
+        var (_, json, _) = await FfTools.RunAsync("ffprobe", new[] { "-v", "error", "-show_entries", "stream=codec_type,codec_name,sample_rate,channels:stream_disposition=attached_pic:format=duration:format_tags", "-show_chapters", "-of", "json", file }, null, default);
+        return JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json).RootElement.Clone();
+    }
+
+    public static string Tag(JsonElement p, string name) => p.TryGetProperty("format", out var f) && f.TryGetProperty("tags", out var t)
+        ? t.EnumerateObject().Where(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)).Select(x => x.Value.GetString()).FirstOrDefault() ?? "" : "";
+    public static string Audio(JsonElement p) => p.TryGetProperty("streams", out var s)
+        ? string.Join(" ", s.EnumerateArray().Where(x => x.GetProperty("codec_type").GetString() == "audio").Select(x => $"{x.GetProperty("codec_name").GetString()} {x.GetProperty("sample_rate").GetString()} {x.GetProperty("channels").GetInt32()}")) : "";
+    public static bool Cover(JsonElement p) => p.TryGetProperty("streams", out var s) && s.EnumerateArray().Any(x => x.GetProperty("codec_type").GetString() == "video" && x.GetProperty("disposition").GetProperty("attached_pic").GetInt32() == 1);
+    public static string Chapters(JsonElement p) => p.TryGetProperty("chapters", out var c) ? string.Join("|", c.EnumerateArray().Select(x => x.TryGetProperty("tags", out var t) && t.TryGetProperty("title", out var n) ? n.GetString() : "")) : "";
+    public static List<double> ChapterStarts(JsonElement p) => p.TryGetProperty("chapters", out var c) ? c.EnumerateArray().Select(x => double.Parse(x.GetProperty("start_time").GetString()!, CultureInfo.InvariantCulture)).ToList() : new();
+    public static double Seconds(JsonElement p) => p.TryGetProperty("format", out var f) && double.TryParse(f.GetProperty("duration").GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0;
+
+    public static string ListOf(params string[] files) => FfTools.ConcatList(files.Select(f => (f, (double?)null)));
+
+    public static async Task<string> PacketHash(params string[] input)
+    {
+        var (_, hash, _) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error" }.Concat(input).Concat(new[] { "-map", "0:a", "-c", "copy", "-f", "streamhash", "-hash", "md5", "-" }), null, default);
+        return hash.Trim();
+    }
+
+    public static AudioBook FileItem(string path, double seconds, string? name = null) => new AudioBook { Id = Guid.NewGuid(), Path = path, Name = name ?? Path.GetFileNameWithoutExtension(path), RunTimeTicks = TimeSpan.FromSeconds(seconds).Ticks, IsInMixedFolder = name is null };
+}
