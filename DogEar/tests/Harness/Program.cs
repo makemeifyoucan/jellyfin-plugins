@@ -265,6 +265,29 @@ Check("sim marked subtitle", TextMatch.Similarity("Leviathan Wakes", "Leviathan 
 Check("sim long titles compared fairly", TextMatch.Similarity(new string('x', 250), new string('y', 250)) < 0.05);
 Check("author flip", TextMatch.AuthorSimilarity("Weir, Andy", new[] { "Andy Weir" }) == 1);
 Check("author: a short first name still matches", TextMatch.AuthorSimilarity("Matt Dinniman", new[] { "Matthew Dinniman" }) > 0.75, TextMatch.AuthorSimilarity("Matt Dinniman", new[] { "Matthew Dinniman" }).ToString("0.000"));
+// An automatic match is by the book's author: the title alone reaches the threshold for most pairs of authors.
+void By(bool expected, string? wanted, params string[] authors) =>
+    Check($"author: '{wanted}' {(expected ? "can be" : "isn't")} '{string.Join(", ", authors)}'", TextMatch.CanBeBy(wanted, authors) == expected, TextMatch.AuthorSimilarity(wanted, authors).ToString("0.00"));
+By(false, "Danielle Steel", "Cecelia Ahern");
+By(false, "Stephen King", "Joe Hill");
+By(false, "King, Stephen", "Hill, Joe");
+By(false, "Andy Weir", "Neil Gaiman", "Terry Pratchett");
+By(true, "Cecelia Ahern", "Cecelia Ahern");
+By(true, "Orwell, George", "George Orwell");
+By(true, "JK Rowling", "J.K. Rowling");
+By(true, "C.S. Lewis", "Clive Staples Lewis");
+By(true, "P. D. James", "Phyllis Dorothy James");
+By(true, "James, P. D.", "Phyllis Dorothy James");
+By(true, "Tolkien", "J.R.R. Tolkien");
+By(true, "Leo Tolstoy", "Lev Tolstoi");
+By(true, "Fyodor Dostoevsky", "Fiodor Dostoïevski");
+By(true, "Liu Cixin", "Cixin Liu");
+By(true, "Neil Gaiman", "Terry Pratchett", "Neil Gaiman");
+By(true, "Douglas Preston, Lincoln Child, John Doe", "Douglas Preston");
+By(true, null, "Cecelia Ahern"); // not known: nothing says otherwise
+By(true, "Danielle Steel");
+By(true, "Various Authors", "Neil Gaiman");
+By(true, "Unknown", "Neil Gaiman");
 var good = TextMatch.Score("The Final Empire", "Brandon Sanderson", "The Final Empire", "Mistborn, Book 1", new[] { "Brandon Sanderson" });
 var bad = TextMatch.Score("The Final Empire", "Brandon Sanderson", "The Well of Ascension", null, new[] { "Brandon Sanderson" });
 Check("score ranks", good > 0.9 && bad < good - 0.2, $"{good} {bad}");
