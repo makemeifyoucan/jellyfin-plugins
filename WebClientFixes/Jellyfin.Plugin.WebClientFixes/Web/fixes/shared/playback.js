@@ -202,6 +202,18 @@ function streamEnded(player) {
     return !!player && !!player.streamInfo && !!player.streamInfo.ended;
 }
 
+// The player a nextTrack naming player, or none, is a user's Next for: one of Jellyfin's own whose queue
+// playbackManager runs, its item not ended (Jellyfin's own nextTrack comes after an item's end, 3599), outside
+// SyncPlay; null for any other nextTrack, and for an item with no Id (a trailer from the web), whose end Jellyfin
+// doesn't mark (3563).
+function usersNext(pm, player) {
+    var p = player || pm.getCurrentPlayer();
+    if (pm.syncPlayEnabled || !queuedPlayer(p) || streamEnded(p) || (p.streamInfo && !streamItem(p.streamInfo))) {
+        return null;
+    }
+    return p;
+}
+
 // The item a stream plays (its Id), if it has one.
 function streamItem(streamInfo) {
     return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
