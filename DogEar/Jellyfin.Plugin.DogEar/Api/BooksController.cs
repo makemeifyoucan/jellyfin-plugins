@@ -243,8 +243,8 @@ public sealed class BooksController : DogEarControllerBase
                 }
 
                 // The names come from a book under the folder that the user may see: a hidden one's (library access, a
-                // parental rating) could carry an edit's names (dogear-locate-ignores-access). Its path is checked first,
-                // as the visibility check is the expensive part.
+                // parental rating) could carry an edit's names (dogear-bug-locate-ignores-access). Its path is checked
+                // first, as the visibility check is the expensive part.
                 Book? SeenUnder(string folder) => Books.Index.GetBooks(id).FirstOrDefault(b =>
                     b.FolderPath is not null && PathUtil.IsUnder(b.FolderPath, folder) && Books.CanList(b, user, libraryIds));
                 if (book is not null && SeenUnder(item.Path) is null)

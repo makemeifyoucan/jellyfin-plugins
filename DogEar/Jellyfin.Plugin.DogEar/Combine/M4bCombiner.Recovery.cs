@@ -10,9 +10,9 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <summary>
 /// A job cut off by the server being killed (the OOM killer, a crash, a power cut, a stop that timed out): its
 /// partial files, its work folder and its ffmpeg were left behind, and one cut off in its commit left the book without
-/// its originals (dogear-convert-killed-leftovers). The running job is on record (combine-running.json, written before
-/// its first file and again before its commit), and the next start cleans up after it: a commit that finished is kept,
-/// one that didn't is undone, the book left as it was.
+/// its originals (dogear-bug-convert-killed-leftovers). The running job is on record (combine-running.json, written
+/// before its first file and again before its commit), and the next start cleans up after it: a commit that finished is
+/// kept, one that didn't is undone, the book left as it was.
 /// </summary>
 public sealed partial class M4bCombiner
 {

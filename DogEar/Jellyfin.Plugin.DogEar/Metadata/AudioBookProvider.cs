@@ -94,7 +94,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         // its next refresh, where an empty answer to "replace all metadata" erases it (MetadataService.cs v12.4 lines
         // 188-191 and 902-906). So would a thinner one, such as the search's own copy of the match, erase what it lacks.
         // Limit: a match just picked in Jellyfin's Identify, whose ids are saved before this refresh, keeps the old match's
-        // details until the next "replace all metadata" (dogear-identify-outage-old-details).
+        // details until the next "replace all metadata" (dogear-limit-identify-outage-old-details).
         var (c, answered) = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
 
         // Nothing found, or a match whose own record couldn't be asked, with a source that didn't answer: Jellyfin takes the
