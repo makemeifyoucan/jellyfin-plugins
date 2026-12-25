@@ -9,8 +9,10 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
 using Jellyfin.Plugin.DogEar.Playback;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
+using AudioBook = MediaBrowser.Controller.Entities.AudioBook;
 
 namespace Jellyfin.Plugin.DogEar.Combine;
 
@@ -47,7 +49,7 @@ public sealed partial class M4bCombiner
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
             OldKeys = book.FileKeys(),
             OldStarts = Enumerable.Range(0, book.Files.Count).Select(startOf).ToList(),
-            Match = MatchOf(_books.LiveItem(book.Representative)) // as it is now: the job can have taken hours
+            Match = BookMetadataService.IdsOf(_books.LiveItem(book.Representative)) // as it is now: the job can have taken hours
         };
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
@@ -104,26 +106,22 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // The ids DogEar finds the book's online details by, when it has any.
-    private static Dictionary<string, string> MatchOf(IHasProviderIds item) =>
-        (item.ProviderIds ?? new()).Where(p => p.Key is (ProviderKeys.Match or ProviderKeys.Audible or ProviderKeys.Isbn) && !string.IsNullOrWhiteSpace(p.Value))
-            .ToDictionary(p => p.Key, p => p.Value);
-
-    /// <summary>
-    /// The ids of the match a new file's book had before a job changed its files, or null. A new file is a new item to
-    /// Jellyfin, without them: looked up by its title, it could get the edition an admin replaced in Identify, or none
-    /// (dogear-bug-match-forgotten-by-convert).
-    /// </summary>
-    public IReadOnlyDictionary<string, string>? MatchFor(string? path)
+    // A new file is a new item to Jellyfin, without the ids of the match its book had: looked up by its title, it could get
+    // the edition an admin replaced in Identify, or none (dogear-bug-match-forgotten-by-convert). It gets them as it is
+    // listed. Runs for every item Jellyfin adds, and almost always nothing is pending.
+    private void KeepMatch(object? sender, ItemChangeEventArgs e)
     {
-        if (_pending.Count == 0 || string.IsNullOrEmpty(path))
+        if (_pending.Count == 0 || e.Item is not AudioBook { Path: { } path } item || item.HasProviderId(ProviderKeys.Match))
         {
-            return null;
+            return;
         }
 
         lock (_pendingLock)
         {
-            return _pending.FindLast(m => m.Match.Count > 0 && m.Paths.Contains(path))?.Match;
+            foreach (var (name, id) in _pending.FindLast(m => m.Match.Count > 0 && m.Paths.Contains(path))?.Match ?? new())
+            {
+                item.SetProviderId(name, id);
+            }
         }
     }
 
@@ -167,17 +165,17 @@ public sealed partial class M4bCombiner
     // The end of a job: Jellyfin lists the new files now, and everyone's places move to them, before the job says it is done.
     // Never throws, as the files have changed: when they aren't listed, or a move fails, Jellyfin is told of the folder, and
     // the places move after its scan, as they do after a restart. Returns whether they have moved.
-    private async Task<bool> MoveNowAsync(string folder, RunningJob job, CancellationToken ct)
+    private async Task<bool> MoveNowAsync(Book book, RunningJob job, CancellationToken ct)
     {
-        await _listing.ListAsync(folder, job.NewPaths, ct).ConfigureAwait(false);
+        _index.Follow(book.Id, job.Folder);
+        await _index.HoldRebuildsAsync(() => _listing.ListAsync(job.Folder, job.NewPaths, ct)).ConfigureAwait(false);
         try
         {
-            _index.Invalidate();
             await ApplyPendingAsync(_index.GetBooks()).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "DogEar couldn't move everyone's places to the new files of {Folder} at once", folder);
+            _logger.LogWarning(ex, "DogEar couldn't move everyone's places to the new files of {Folder} at once", job.Folder);
         }
 
         lock (_pendingLock)
@@ -188,7 +186,7 @@ public sealed partial class M4bCombiner
             }
         }
 
-        _listing.Report(folder);
+        _listing.Report(job.Folder);
         return false;
     }
 
@@ -263,7 +261,6 @@ public sealed partial class M4bCombiner
         try
         {
             await MoveToNewFilesAsync(m, book).ConfigureAwait(false);
-            Follow(m.OldBookId, book.Id);
             moved = true;
             _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
         }
@@ -284,21 +281,6 @@ public sealed partial class M4bCombiner
         }
 
         return moved;
-    }
-
-    // The book has another id once its files are one, or its one file another: a page open on the old one, the job's own
-    // screen first of all, goes on with the book, and finds its job.
-    private void Follow(Guid old, Guid now)
-    {
-        if (old != now)
-        {
-            if (_jobs.TryGetValue(old, out var job))
-            {
-                _jobs[now] = job;
-            }
-
-            _index.Follow(old, now);
-        }
     }
 
     // Each recorded entry leaves the list once moved: a later run doesn't undo what its listener did since. A record's
@@ -350,9 +332,10 @@ public sealed partial class M4bCombiner
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
         // Whatever was heard or set in the book's files between the change and here is undone. That is a second or so
-        // (MoveNowAsync), but longer (30 days at most: ApplyPendingAsync) when Jellyfin doesn't list the new files at once,
-        // one stays unmeasured or a move fails: DogEar plays the book again only then (PlayHeld), other players can. It can be a start from the wrong place, with the file that has the right one not listed yet, and nothing
-        // tells that from a listener who meant it. Known limit; a player still on the book sets its place again as it reports.
+        // (MoveNowAsync), or up to 30 days (ApplyPendingAsync) when Jellyfin doesn't list the new files at once, one stays
+        // unmeasured or a move fails. DogEar doesn't play the book meanwhile (PlayHeld), but other players can, perhaps
+        // from the wrong place, as the file that has the right one isn't listed yet, and nothing tells that from a listener
+        // who meant it. Known limit; a player still on the book sets its place again as it reports.
         MoveEach(m.Positions, p =>
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
@@ -442,7 +425,7 @@ public sealed partial class M4bCombiner
     // Why a book's chapters can't be edited now: its files are being changed, or are changed and not listed yet (the listed
     // ones are gone; put back by hand, they are the book again). The new ones have the chapters as they were when the job
     // started, and an edit made meanwhile would be of the old ones (FollowFiles).
-    private string? ChaptersHeld(Book book) => Busy(Status(book.Id)) || OldFilesGone(book)
+    private string? ChaptersHeld(Book book) => Busy(Status(book)) || OldFilesGone(book)
         ? "The book's files are being changed: edit its chapters once the new ones are here."
         : null;
 
@@ -539,7 +522,7 @@ public sealed partial class M4bCombiner
         return saved;
     }
 
-    // The book page lists the old files until the rescan (MoveBookmarks): a favourite added or taken off there meanwhile.
+    // The book page lists the old files until the index holds the new ones (MoveBookmarks): a favourite added or taken off there meanwhile.
     // Runs at every save of a book's user data, playback's included, and almost always nothing is pending.
     private void OnFavoriteSaved(Guid userId, Guid itemId, bool on)
     {

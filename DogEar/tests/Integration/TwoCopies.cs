@@ -183,7 +183,7 @@ static class TwoCopies
             check($"copies ({order}): the API description has each of the plugin's routes once (the copy standing aside left out)",
                 described.Count > 0 && described.Count == described.Distinct().Count() && described.Contains("GET Audiobooks/Client/player.js"), string.Join(" | ", described));
             check($"copies ({order}): the acting copy's services listen to playback, new files and Mark played",
-                both.Listeners(copyA) == "ItemAdded:BookIndex,ItemAdded:NewBookWatcher,ItemRemoved:BookIndex,ItemUpdated:BookIndex,PlaybackProgress:PlaybackMonitor,PlaybackStart:PlaybackMonitor,PlaybackStopped:PlaybackMonitor,UserDataSaved:WatchState",
+                both.Listeners(copyA) == "ItemAdded:BookIndex,ItemAdded:M4bCombiner,ItemAdded:NewBookWatcher,ItemRemoved:BookIndex,ItemUpdated:BookIndex,PlaybackProgress:PlaybackMonitor,PlaybackStart:PlaybackMonitor,PlaybackStopped:PlaybackMonitor,UserDataSaved:WatchState",
                 both.Listeners(copyA));
             check($"copies ({order}): the other copy's only the library's changes its index counts and the saves it ignores (no playback, no new files)",
                 both.Listeners(copyB) == "ItemAdded:BookIndex,ItemRemoved:BookIndex,ItemUpdated:BookIndex,UserDataSaved:WatchState", both.Listeners(copyB));

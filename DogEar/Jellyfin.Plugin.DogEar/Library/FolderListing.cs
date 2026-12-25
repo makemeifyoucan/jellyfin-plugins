@@ -41,6 +41,17 @@ public sealed class FolderListing
     public static TimeSpan Limit { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>
+    /// Raised as Jellyfin lists a new item, before it first reads the item (LibraryManager.CreateItems, `LibraryManager.cs`
+    /// v12.4 lines 2504-2520; Folder.ValidateChildren refreshes the same object after that): ids put on it here are looked
+    /// up, and saved with it.
+    /// </summary>
+    public event EventHandler<ItemChangeEventArgs> Added
+    {
+        add => _library.ItemAdded += value;
+        remove => _library.ItemAdded -= value;
+    }
+
+    /// <summary>
     /// Has Jellyfin look at the book's folder now, as its own scan does (Folder.ValidateChildren): the files gone from it are
     /// taken out of the library, and the new ones (<paramref name="files"/>: all the book has) added and read. Returns once
     /// that is done, has failed or has taken too long (<see cref="Limit"/>): whether they are listed is the caller's to see.
@@ -54,17 +65,20 @@ public sealed class FolderListing
             // Only the book's own files are read again, not what else is beside them.
             var options = new MetadataRefreshOptions(new DirectoryService(_fileSystem)) { RefreshPaths = files.ToArray() };
 
+            Task LookAt(Folder at, bool recursive) =>
+                at.ValidateChildren(new Progress<double>(), options, recursive, allowRemoveRoot: false, limit.Token);
+
             // A folder with one audio file is no folder to Jellyfin, but that file, listed in the folder above
             // (`AudioResolver.cs` v12.4 lines 170-184): found by looking there. Looked for in the book's own folder, listed
             // until then for the several files it had, it would be deleted with that folder at the next scan, and added anew.
             if (files.Count == 1 && PathUtil.Same(Path.GetDirectoryName(files[0]) ?? string.Empty, folder) && FolderAt(Path.GetDirectoryName(folder)) is { } above)
             {
-                await above.ValidateChildren(new Progress<double>(), options, recursive: false, allowRemoveRoot: false, limit.Token).ConfigureAwait(false);
+                await LookAt(above, recursive: false).ConfigureAwait(false);
             }
 
             if (FolderAt(folder) is { } own)
             {
-                await own.ValidateChildren(new Progress<double>(), options, recursive: true, allowRemoveRoot: false, limit.Token).ConfigureAwait(false);
+                await LookAt(own, recursive: true).ConfigureAwait(false);
             }
         }
         catch (Exception ex)

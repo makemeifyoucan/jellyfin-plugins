@@ -2372,7 +2372,9 @@ listening.Finish(user.Id, combBook.Id, DateTime.UtcNow.AddDays(-3));
 var encoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "ffprobe" : m.Name == "SupportsEncoder" ? true : Common(m, a));
 var reported = new List<string>();
 var libMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportFileSystemChanged") { reported.Add((string)a![0]!); } return Common(m, a); });
-FolderListing ListingWith(ILibraryMonitor monitor) => new(library, monitor, Fake<MediaBrowser.Model.IO.IFileSystem>.Create(Common), NullLogger<FolderListing>.Instance);
+// Its listeners aren't the main fake's, which keeps one for each event (the last).
+var listedIn = Fake<ILibraryManager>.Create((m, a) => m.Name.StartsWith("add_", StringComparison.Ordinal) || m.Name.StartsWith("remove_", StringComparison.Ordinal) ? null : m.Invoke(library, a));
+FolderListing ListingWith(ILibraryMonitor monitor, ILibraryManager? of = null) => new(of ?? listedIn, monitor, Fake<MediaBrowser.Model.IO.IFileSystem>.Create(Common), NullLogger<FolderListing>.Instance);
 var libListing = ListingWith(libMonitor);
 var usersAll = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a));
 var combiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libListing, sessions, paths, NullLogger<M4bCombiner>.Instance);
@@ -2414,7 +2416,7 @@ foreach (var (kind, format, expect, files) in new (string, AudioFormat, string, 
 {
     var (mixBook, mixFiles) = await MixedBook("Mixed " + kind, files);
     var mixRefused = await combiner.StartAsync(mixBook, true, format, default);
-    var mixStatus = await Done(mixBook.Id);
+    var mixStatus = await Done(mixBook);
     var mixOut = Path.Combine(mixBook.FolderPath!, mixBook.Title + format.Extension);
     var mixProbe = await ProbeAll(mixOut);
     Check($"combine: {kind}: combined", mixRefused is null && mixStatus.State == "done" && Audio(mixProbe) == expect && !mixFiles.Any(File.Exists),
@@ -2458,7 +2460,7 @@ bool Untouched(Book b, string[] files) => Directory.EnumerateFileSystemEntries(b
     var (trimBook, trimFiles) = await MixedBook("Mixed cut short", new[] { (".m4a", aac), (".mp3", mp3Tone) }, 20);
     File.WriteAllBytes(trimFiles[1], File.ReadAllBytes(trimFiles[1])[..60_000]);
     var trimRefused = await combiner.StartAsync(trimBook, true, AudioFormat.Aac, default);
-    var trimStatus = await Done(trimBook.Id);
+    var trimStatus = await Done(trimBook);
     Check("combine: mixed, a file cut short: stopped, the file named", trimRefused is null && trimStatus.State == "failed" && trimStatus.Message!.StartsWith("02 Two.mp3 plays only 7 of its 20 seconds", StringComparison.Ordinal), trimRefused + trimStatus.Message);
     Check("combine: mixed, a file cut short: nothing changed, nothing left", Untouched(trimBook, trimFiles), string.Join(" ", Directory.EnumerateFileSystemEntries(trimBook.FolderPath!)));
 }
@@ -2472,7 +2474,7 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
     await Make(guessFiles[0], Misguessed(opening), "-c:a", "aac", "-b:a", "64k");
     var guess = await MarkSecond(guessBook);
     var guessRefused = await combiner.StartAsync(guessBook, true, AudioFormat.Aac, default);
-    var guessStatus = await Done(guessBook.Id);
+    var guessStatus = await Done(guessBook);
     var guessOut = Path.Combine(guessBook.FolderPath!, guessBook.Title + ".m4b");
     var guessMade = File.Exists(guessOut) ? await FfTools.ProbeAsync("ffprobe", guessOut, default) : null;
     Check($"combine: mixed, a file whose length ffprobe guesses {kind}: combined in full, at its own bit rate",
@@ -2501,7 +2503,7 @@ foreach (var (ext, encode, format, copy) in new[]
     // An .aac file's header on each packet goes when it is copied to an m4b.
     var unsaidSound = copy ? await PacketHash(new[] { "-f", "concat", "-safe", "0", "-i", unsaidList }.Concat(ext == ".aac" ? new[] { "-bsf:a", "aac_adtstoasc" } : Array.Empty<string>()).ToArray()) : string.Empty;
     var unsaidRefused = await combiner.StartAsync(unsaidBook, true, format, default);
-    var unsaidStatus = await Done(unsaidBook.Id);
+    var unsaidStatus = await Done(unsaidBook);
     var unsaidOut = Path.Combine(unsaidBook.FolderPath!, unsaidBook.Title + format.Extension);
     var unsaidProbe = await ProbeAll(unsaidOut);
     var unsaidTone = (await Tones(unsaidOut, 2))[1];
@@ -2523,7 +2525,7 @@ foreach (var (ext, encode, format, copy) in new[]
     await Make(eachFiles[0], Misguessed(0), mp3NoLength);
     await MarkSecond(eachBook);
     var eachRefused = await combiner.StartAsync(eachBook, false, AudioFormat.Opus, default);
-    var eachStatus = await Done(eachBook.Id);
+    var eachStatus = await Done(eachBook);
     var eachLengths = new List<double>();
     foreach (var f in eachFiles) { eachLengths.Add(Seconds(await ProbeAll(Path.ChangeExtension(f, ".m4b")))); }
     Check("convert: a file that states no length", eachRefused is null && eachStatus.State == "done" && eachLengths.All(s => Math.Abs(s - 30) < 0.2), $"{eachRefused} {eachStatus.State} {eachStatus.Message} {string.Join(" ", eachLengths)}");
@@ -2542,7 +2544,7 @@ foreach (var oneFile in new[] { false, true })
     await MarkSecond(shortBook);
     chapters[shortBook.Files[0].Id] = Enumerable.Range(0, 6).Select(n => new ChapterInfo { Name = "Part " + n, StartPositionTicks = TimeSpan.FromSeconds(5 * n).Ticks }).ToList();
     var shortRefused = await combiner.StartAsync(shortBook, oneFile, AudioFormat.Opus, default);
-    var shortStatus = await Done(shortBook.Id);
+    var shortStatus = await Done(shortBook);
     var shortStarts = ChapterStarts(await ProbeAll(oneFile ? Path.Combine(shortBook.FolderPath!, shortBook.Title + ".m4b") : Path.ChangeExtension(shortFiles[0], ".m4b")));
     Check($"{(oneFile ? "combine" : "convert")}: a file whose length is guessed too short keeps its last chapters",
         shortBook.Files[0].RunTimeTicks < TimeSpan.FromSeconds(24).Ticks && shortStarts.Take(6).Select(x => Math.Round(x)).SequenceEqual(new double[] { 0, 5, 10, 15, 20, 25 }),
@@ -2573,7 +2575,7 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
     }
 
     var refused = await combiner.StartAsync(book, false, AudioFormat.Opus, default);
-    var status = await Done(book.Id);
+    var status = await Done(book);
     return (Directory.EnumerateFiles(book.FolderPath!, "*.m4b").Select(f => Path.GetFileNameWithoutExtension(f)).Order(StringComparer.Ordinal).ToList(), $"{refused} {status.State} {status.Message} ");
 }
 
@@ -2587,7 +2589,7 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         var (book, files) = await MixedBook(title, mixed, seconds);
         await change(files[0]);
         var refused = await combiner.StartAsync(book, oneFile, AudioFormat.Aac, default);
-        var status = await Done(book.Id);
+        var status = await Done(book);
         var made = oneFile ? Path.Combine(book.FolderPath!, title + ".m4b") : Path.ChangeExtension(files[0], ".m4b");
         return (refused + status.Message, status.State, File.Exists(made) ? await FfTools.ProbeAsync("ffprobe", made, default) : null, made, Untouched(book, files));
     }
@@ -2828,7 +2830,7 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         using var dying = LateCombiner(DataDirWith(), EncoderAt(dies));
         var (diesBook, diesFiles) = await MixedBook("Mixed, ffmpeg dies", new[] { (".mp3", mp3Tone), (".m4a", aac) }, 30);
         await dying.StartAsync(diesBook, true, AudioFormat.Aac, default);
-        var diesStatus = await Done(diesBook.Id, dying);
+        var diesStatus = await Done(diesBook, dying);
         Check("combine: mixed, ffmpeg ends part way through a file: its own reason, nothing changed", diesStatus is { State: "failed", Message: "ffmpeg could not decode 01 One.mp3: out of memory" } && Untouched(diesBook, diesFiles), $"{diesStatus.State} {diesStatus.Message}");
     }
 
@@ -2889,7 +2891,7 @@ async Task<(List<string> Names, string Said)> ConvertedNames(string title, strin
         var (talkBook, talkFiles) = await MixedBook("Mixed with an error about chapters", new[] { (".mka", aac), (".mp3", mp3Tone) }, 3);
         await Remade(talkFiles[0], new[] { "-f", "lavfi", "-i", "color=size=16x16:rate=5:duration=5" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "mpeg4");
         await talked.StartAsync(talkBook, true, AudioFormat.Aac, default);
-        var talkStatus = await Done(talkBook.Id, talked);
+        var talkStatus = await Done(talkBook, talked);
         Check("combine: mixed, an error of ffmpeg's about something else isn't damage", talkStatus.State == "done", talkStatus.Message);
         Directory.Delete(talking, true);
     }
@@ -2982,7 +2984,7 @@ if (!OperatingSystem.IsWindows())
         """);
     var (percentBook, _) = await MixedBook("Mixed percent", new[] { (".m4a", aac), (".mp3", mp3Tone) });
     await breakCombiner.StartAsync(percentBook, true, AudioFormat.Aac, default);
-    var (percents, percentStatus) = (new List<double>(), breakCombiner.Status(percentBook.Id));
+    var (percents, percentStatus) = (new List<double>(), breakCombiner.Status(percentBook));
     for (var w = 0; w < 3000 && percentStatus.State is "queued" or "running" or "verifying"; w++) { percents.Add(percentStatus.Percent); await Task.Delay(10); }
     Check("combine: the percentage doesn't fall back at the end", percentStatus.State == "done" && percents.Max() > 50 && percents.SequenceEqual(percents.Order()), $"{percentStatus.State} {string.Join(" ", percents.Distinct())}");
     // Decodes as ffmpeg does; as the encoder it takes a little, writes a little, then fails or waits.
@@ -2997,14 +2999,14 @@ if (!OperatingSystem.IsWindows())
         """);
     File.WriteAllText(mode, "fail");
     await breakCombiner.StartAsync(breakBook, true, AudioFormat.Aac, default);
-    var breakStatus = await Done(breakBook.Id, breakCombiner);
+    var breakStatus = await Done(breakBook, breakCombiner);
     Check("combine: mixed, the encoder fails part way: its own reason, nothing left", breakStatus is { State: "failed", Message: "ffmpeg failed: No space left on device" } && Untouched(breakBook, breakFiles), breakStatus.State + " " + breakStatus.Message);
     File.WriteAllText(mode, "wait");
     await breakCombiner.StartAsync(breakBook, true, AudioFormat.Aac, default);
     Soon(() => int.TryParse(File.ReadAllText(mode), out _), 10_000);
     var encoderPid = File.ReadAllText(mode).Trim();
     await breakCombiner.StopAsync(default);
-    var stopStatus = await Done(breakBook.Id, breakCombiner);
+    var stopStatus = await Done(breakBook, breakCombiner);
     Check("combine: mixed, the server stops part way: nothing left, no ffmpeg running", stopStatus is { State: "failed", Message: "Cancelled." } && Untouched(breakBook, breakFiles) && int.TryParse(encoderPid, out _) && !Directory.Exists("/proc/" + encoderPid), $"{stopStatus.State} {stopStatus.Message} {encoderPid}");
     Directory.Delete(fakeDir, true);
 }
@@ -3020,12 +3022,12 @@ var plainItems = plainFiles.Select(f => FileItem(f, 3)).ToList();
 var plainRep = new Folder { Id = Guid.NewGuid(), Path = plainDir, Name = "Plain" };
 var plainBook = new Book { Key = plainDir, Id = plainRep.Id, LibraryId = libId, Representative = plainRep, Files = plainItems, Title = "Plain", FolderTitle = "Plain", Author = "Author", FolderPath = plainDir, DateAdded = DateTime.UtcNow, Keys = plainItems.Select(_ => (FileKey?)null).ToList() };
 var plainRefused = await combiner.StartAsync(plainBook, true, AudioFormat.Aac, default);
-var plainStatus = await Done(plainBook.Id);
+var plainStatus = await Done(plainBook);
 Check("combine: Vorbis files whose headers name no bit rate: joined", plainRefused is null && plainStatus.State == "done", plainRefused ?? plainStatus.State + " " + plainStatus.Message);
 
 Check("combine: starts", await combiner.StartAsync(combBook, true, AudioFormat.Aac, default) is null);
-for (var w = 0; w < 120 && combiner.Status(combBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
-var cs = combiner.Status(combBook.Id);
+for (var w = 0; w < 120 && combiner.Status(combBook).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
+var cs = combiner.Status(combBook);
 var outFile = Path.Combine(bookDir, "Combine Me.m4b");
 Check("combine: done", cs.State == "done" && File.Exists(outFile), cs.State + " " + cs.Message);
 var outProbe = await FfTools.ProbeAsync("ffprobe", outFile, default);
@@ -3091,8 +3093,8 @@ var failItems = failFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path 
 var failRep = new Folder { Id = Guid.NewGuid(), Path = failDir, Name = "Fail Me" };
 var failBook = new Book { Key = failDir, Id = failRep.Id, LibraryId = libId, Representative = failRep, Files = failItems, Title = "Fail Me", FolderTitle = "Fail Me", Author = "Author", FolderPath = failDir, DateAdded = DateTime.UtcNow, Keys = failItems.Select(_ => (FileKey?)null).ToList() };
 Check("combine failure: starts", await combiner.StartAsync(failBook, true, AudioFormat.Aac, default) is null);
-for (var w = 0; w < 120 && combiner.Status(failBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
-var failStatus = combiner.Status(failBook.Id);
+for (var w = 0; w < 120 && combiner.Status(failBook).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
+var failStatus = combiner.Status(failBook);
 Check("combine failure: reported", failStatus.State == "failed", failStatus.State + " " + failStatus.Message);
 Check("combine failure: every original back in place", failFiles.All(File.Exists), string.Join(",", Directory.EnumerateFiles(failDir, "*", SearchOption.AllDirectories)));
 Check("combine failure: no new file, no partial, no originals folder", !Directory.EnumerateFiles(failDir, "*.m4b").Any() && !Directory.EnumerateFiles(failDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(failDir, M4bCombiner.OriginalsFolder)));
@@ -3133,7 +3135,7 @@ WriteOnce(latePaths, "combine-pending.json", JsonSerializer.Serialize(new[] { la
 using (var lateCombiner = new M4bCombiner(index, svc, store, overrides, lateUsers, userDataMgr, encoder, libListing, sessions, latePaths, NullLogger<M4bCombiner>.Instance))
 {
     Check("combine, a listener during the record: starts", await lateCombiner.StartAsync(lateBook, false, AudioFormat.Aac, default) is null);
-    var lateStatus = await Done(lateBook.Id, lateCombiner);
+    var lateStatus = await Done(lateBook, lateCombiner);
     var latePending = Path.Combine(work + "-late", "Audiobooks", "combine-pending.json");
     Check("combine, a listener during the record: failed with the listening message, every original in place, no new file or originals folder, nothing left to carry over but the earlier migration it replaced",
         lateRecorded && lateStatus.State == "failed" && lateStatus.Message.StartsWith("Someone started listening", StringComparison.Ordinal) && lateFiles.All(File.Exists)
@@ -3168,7 +3170,7 @@ Directory.CreateDirectory(pendingBlock);
 using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a)), userDataMgr, encoder, libListing, sessions, unsavedCombinePaths, NullLogger<M4bCombiner>.Instance))
 {
     Check("combine, its record not saved: starts", await unsavedCombiner.StartAsync(unsavedBook, false, AudioFormat.Aac, default) is null);
-    var unsavedStatus = await Done(unsavedBook.Id, unsavedCombiner);
+    var unsavedStatus = await Done(unsavedBook, unsavedCombiner);
     Check("combine, its record not saved: failed saying so, every original in place, no new file or originals folder",
         unsavedStatus.State == "failed" && unsavedStatus.Message.StartsWith("DogEar couldn't save everyone's places", StringComparison.Ordinal) && unsavedFiles.All(File.Exists)
         && !Directory.EnumerateFiles(unsavedBookDir, "*.m4b").Any() && !Directory.EnumerateFiles(unsavedBookDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(unsavedBookDir, M4bCombiner.OriginalsFolder)),
@@ -3184,7 +3186,7 @@ using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<
     Directory.CreateDirectory(progressBlock);
     store.Set(user.Id, Guid.NewGuid(), 1, false);
     var unsavedAgain = await unsavedCombiner.StartAsync(unsavedBook, false, AudioFormat.Aac, default);
-    unsavedStatus = await Done(unsavedBook.Id, unsavedCombiner);
+    unsavedStatus = await Done(unsavedBook, unsavedCombiner);
     Check("combine, everyone's progress not saved: failed saying so, every original in place",
         unsavedAgain is null && unsavedStatus.State == "failed" && unsavedStatus.Message.StartsWith("DogEar couldn't save everyone's places", StringComparison.Ordinal) && unsavedFiles.All(File.Exists),
         $"{unsavedAgain} {unsavedStatus.State} {unsavedStatus.Message}");
@@ -3378,7 +3380,7 @@ using (var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr,
 {
     await c.StartAsync(default); // as a server's start: the undo is tried again, and still can't be done
     var refusedAtOnce = await c.StartAsync(otherBook, false, AudioFormat.Opus, default); // another book: no change starts
-    stuckJob = refusedAtOnce is null ? await Done(otherBook.Id, c) : new CombineStatusDto { State = "failed", Message = refusedAtOnce };
+    stuckJob = refusedAtOnce is null ? await Done(otherBook, c) : new CombineStatusDto { State = "failed", Message = refusedAtOnce };
     stuckWhy = c.CannotDeleteOriginals(stuckBook); // Delete originals' reason (ToolsController.DeleteOriginals)
     stuckDeleted = c.DeleteOriginals(stuckBook) is null;
     stuckShown = c.Stuck(); // the book page's reason (ToolsController.InfoAsync)
@@ -3481,11 +3483,11 @@ async Task Make(string file, string source, params string[] output)
     var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", source }.Concat(output).Append(file), null, default);
     if (code != 0) { Console.WriteLine(err); }
 }
-async Task<CombineStatusDto> Done(Guid bookId, M4bCombiner? by = null)
+async Task<CombineStatusDto> Done(Book book, M4bCombiner? by = null)
 {
     var c = by ?? combiner;
-    for (var w = 0; w < 160 && c.Status(bookId).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
-    return c.Status(bookId);
+    for (var w = 0; w < 160 && c.Status(book).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
+    return c.Status(book);
 }
 async Task<JsonElement> ProbeAll(string file)
 {
@@ -3588,7 +3590,7 @@ Check("convert: the files' codecs", string.Join(",", (await combiner.FormatsAsyn
 Check("convert: a one-file book isn't combined", await combiner.StartAsync(sbBook, true, AudioFormat.Opus, default) == "The book is already one file.");
 Check("convert: nothing to do in its own format", await combiner.StartAsync(sbBook, false, AudioFormat.Aac, default) == "The book is already AAC.");
 Check("convert: to Opus starts", await combiner.StartAsync(sbBook, false, AudioFormat.Opus, default) is null);
-var sbStatus = await Done(sbBook.Id);
+var sbStatus = await Done(sbBook);
 var sbOut = Path.Combine(sbDir, "Single Book (Opus).m4b"); // Single Book.m4b is the original's name: Jellyfin would take a new file there for the old item
 Check("convert: done, under a name of its own", sbStatus.State == "done" && File.Exists(sbOut) && !File.Exists(sbFile) && sbStatus.Message!.Contains("Single Book (Opus).m4b"), sbStatus.State + " " + sbStatus.Message);
 var sbProbe = await ProbeAll(sbOut);
@@ -3618,7 +3620,7 @@ Check("convert: a book made a favourite before the rescan is one on its new file
 
 // ---------- and on to MP3: chapters as ID3 chapters, the format's name dropped from the file name
 Check("convert: Opus to MP3 starts", await combiner.StartAsync(sbNew, false, AudioFormat.Mp3, default) is null);
-var mp3Status = await Done(sbNew.Id);
+var mp3Status = await Done(sbNew);
 var sbMp3 = Path.Combine(sbDir, "Single Book.mp3");
 Check("convert: MP3 done", mp3Status.State == "done" && File.Exists(sbMp3) && !File.Exists(sbOut), mp3Status.State + " " + mp3Status.Message);
 var mp3Probe = await ProbeAll(sbMp3);
@@ -3660,7 +3662,7 @@ SetFavorite(user, mcItems[0], false);
 userData[(user.Id, mcRep.Id)] = new UserItemData { Key = mcRep.Id.ToString(), IsFavorite = true };
 folders.Add(mcRep);
 Check("combine to Opus: starts", await combiner.StartAsync(mcBook, true, AudioFormat.Opus, default) is null);
-var mcStatus = await Done(mcBook.Id);
+var mcStatus = await Done(mcBook);
 folders.Remove(mcRep);
 var mcOut = Path.Combine(mcDir, "Many Parts.m4b");
 var mcProbe = await ProbeAll(mcOut);
@@ -3698,7 +3700,7 @@ Check("convert each: chapters renamed", svc.EditChapters(mxBook, new[] { Ce(0, 0
 Check("convert each: the files' codecs", string.Join(",", (await combiner.FormatsAsync(mxBook, default)).Codecs) == "aac,mp3");
 SetFavorite(user, mxRep, true);
 Check("convert each: starts", await combiner.StartAsync(mxBook, false, AudioFormat.Mp3, default) is null);
-var mxStatus = await Done(mxBook.Id);
+var mxStatus = await Done(mxBook);
 var mxNewFiles = new[] { Path.Combine(mxDir, "01 One.mp3"), Path.Combine(mxDir, "Disc 2", "02 Two.mp3") };
 Check("convert each: a new file for each one converted, in its place", mxStatus.State == "done" && mxNewFiles.All(File.Exists) && !File.Exists(mxFiles[0]) && !File.Exists(mxFiles[1])
     && mxStatus.Message!.StartsWith("Converted 2 files to MP3", StringComparison.Ordinal), mxStatus.State + " " + mxStatus.Message);
@@ -3807,7 +3809,7 @@ M4bCombiner.FollowFiles(ffBefore, new M4bCombiner.PendingMigration { NewPaths = 
 Check("follow files: an edit not set on the old files, or a migration from before the keys were kept, left alone",
     ffNotOld.Chapters!.Marks!.ContainsKey(1) && ffNotOld.Chapters.Files[0] == Fk(5, "b.mp3") && ffBefore.Chapters!.Files.SequenceEqual(ffOld) && ffBefore.Chapters.Titles![0] == "A");
 Check("convert each: originals of a book still in several files deleted", combiner.Status(mxNew).State == "done" && combiner.DeleteOriginals(mxNew) is null && !Directory.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder)));
-Check("convert each: after that, its screen offers the choices again, not the old result (the book kept its id)", combiner.Status(mxNew).State == "none" && combiner.Status(mxRep.Id).State == "none");
+Check("convert each: after that, its screen offers the choices again, not the old result (the book kept its id)", combiner.Status(mxNew).State == "none");
 
 // ---------- a book Jellyfin marks played without a date (imported), converted: when it was heard stays not known, so it
 // sorts last as before rather than becoming the latest finish, and Jellyfin's new file gets the played mark with no date
@@ -3819,7 +3821,7 @@ var ndItem = FileItem(ndFile, 3, "No Date");
 var ndBook = OneFileBook(ndItem, ndDir, "No Date");
 userData[(user.Id, ndItem.Id)] = new UserItemData { Key = "nd", Played = true };
 Check("convert: a book played in Jellyfin without a date starts", await combiner.StartAsync(ndBook, false, AudioFormat.Mp3, default) is null);
-var ndStatus = await Done(ndBook.Id);
+var ndStatus = await Done(ndBook);
 var ndNewItem = FileItem(Path.Combine(ndDir, "No Date.mp3"), 3, "No Date");
 var ndApplied = ndStatus.State == "done" ? await combiner.ApplyPendingAsync(new[] { OneFileBook(ndNewItem, ndDir, "No Date") }) : 0;
 var ndResume = ndApplied == 1 ? svc.GetResume(OneFileBook(ndNewItem, ndDir, "No Date"), user) : null;
@@ -3864,7 +3866,7 @@ var opRep = new Folder { Id = Guid.NewGuid(), Path = opDir, Name = "Already Opus
 var opBook = new Book { Key = opDir, Id = opRep.Id, LibraryId = libId, Representative = opRep, Files = opItems, Title = "Already Opus", FolderTitle = "Already Opus", Author = "Author", FolderPath = opDir, DateAdded = DateTime.UtcNow, Keys = opItems.Select(_ => (FileKey?)null).ToList() };
 Check("already Opus: nothing to convert", await combiner.StartAsync(opBook, false, AudioFormat.Opus, default) == "The book's files are already Opus.");
 Check("already Opus: combine starts", await combiner.StartAsync(opBook, true, AudioFormat.Opus, default) is null);
-var opStatus = await Done(opBook.Id);
+var opStatus = await Done(opBook);
 var opOut = Path.Combine(opDir, "Already Opus.m4b");
 var opProbe = await ProbeAll(opOut);
 Check("already Opus: one m4b with chapters", opStatus.State == "done" && Audio(opProbe) == "opus 48000 1" && Chapters(opProbe) == "01 A|02 B", $"{opStatus.State} {opStatus.Message} {Audio(opProbe)} {Chapters(opProbe)}");
@@ -3882,7 +3884,7 @@ var fsBook = OneFileBook(fsItem, fsDir, "Fail Single");
 store.Set(user.Id, fsItem.Id, TimeSpan.FromSeconds(1).Ticks, false);
 Directory.CreateDirectory(Path.Combine(fsDir, M4bCombiner.OriginalsFolder, "Fail Single.mp3")); // where the original would go
 Check("convert failure: starts", await combiner.StartAsync(fsBook, false, AudioFormat.Opus, default) is null);
-var fsStatus = await Done(fsBook.Id);
+var fsStatus = await Done(fsBook);
 Check("convert failure: reported", fsStatus.State == "failed" && !string.IsNullOrEmpty(fsStatus.Message), fsStatus.State + " " + fsStatus.Message);
 Check("convert failure: the original back in place, nothing new left", File.Exists(fsFile) && new FileInfo(fsFile).Length == fsSize && !Directory.EnumerateFiles(fsDir, "*.m4b").Any()
     && !Directory.EnumerateFiles(fsDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(fsDir, M4bCombiner.OriginalsFolder)), string.Join(",", Directory.EnumerateFileSystemEntries(fsDir, "*", SearchOption.AllDirectories)));
@@ -3910,7 +3912,7 @@ using (var badProbeCombiner = new M4bCombiner(index, svc, store, overrides, user
         }
 
         Check($"convert with ffprobe \"{probe}\": a message, nothing started", answer?.StartsWith("Could not read the book's files: ", StringComparison.Ordinal) == true
-            && badProbeCombiner.Status(fsBook.Id).State == "none", answer);
+            && badProbeCombiner.Status(fsBook).State == "none", answer);
     }
 }
 
@@ -3922,13 +3924,13 @@ if (!OperatingSystem.IsWindows())
         : m.Name == "SupportsEncoder" ? (object)((string)a![0]! != "libopus") : Common(m, a));
     using var noOpusCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, noOpusEncoder, libListing, sessions, paths, NullLogger<M4bCombiner>.Instance);
     Check("no Opus encoder: starts", await noOpusCombiner.StartAsync(fsBook, false, AudioFormat.Opus, default) is null);
-    for (var w = 0; w < 120 && noOpusCombiner.Status(fsBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(100); }
-    var noOpusStatus = noOpusCombiner.Status(fsBook.Id);
+    for (var w = 0; w < 120 && noOpusCombiner.Status(fsBook).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(100); }
+    var noOpusStatus = noOpusCombiner.Status(fsBook);
     Check("no Opus encoder: says so", noOpusStatus.State == "failed" && noOpusStatus.Message!.StartsWith("This server's ffmpeg can't encode Opus", StringComparison.Ordinal), noOpusStatus.Message);
     Check("no Opus encoder: nothing changed", File.Exists(fsFile) && !Directory.EnumerateFiles(fsDir, "*", SearchOption.AllDirectories).Any(f => f != fsFile));
     Check("no Opus encoder: AAC still possible", await noOpusCombiner.StartAsync(fsBook, false, AudioFormat.Aac, default) is null);
-    for (var w = 0; w < 300 && noOpusCombiner.Status(fsBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(100); }
-    Check("no Opus encoder: AAC made", noOpusCombiner.Status(fsBook.Id).State == "done", noOpusCombiner.Status(fsBook.Id).Message);
+    for (var w = 0; w < 300 && noOpusCombiner.Status(fsBook).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(100); }
+    Check("no Opus encoder: AAC made", noOpusCombiner.Status(fsBook).State == "done", noOpusCombiner.Status(fsBook).Message);
 }
 
 // ---------- whole-plugin review before 0.10.1.0, round 1
@@ -3948,7 +3950,7 @@ foreach (var into in new[] { AudioFormat.Opus, AudioFormat.Mp3 })
     File.WriteAllBytes(holedFile, holedBytes);
     var holedBook = OneFileBook(FileItem(holedFile, 60, "Holed"), holedDir, "Holed");
     await combiner.StartAsync(holedBook, false, into, default);
-    var holedStatus = await Done(holedBook.Id);
+    var holedStatus = await Done(holedBook);
     Check($"convert to {into.Name}: a damaged file, whose damaged part would be missing from the new one, isn't replaced",
         holedStatus.State == "failed" && Directory.GetFileSystemEntries(holedDir).SequenceEqual(new[] { holedFile }) && (!into.Mp4 || holedStatus.Message!.Contains("may be damaged", StringComparison.Ordinal)),
         $"{holedStatus.State} {holedStatus.Message}");
@@ -3965,7 +3967,7 @@ nickedBytes.AsSpan(nickedBytes.Length / 2, nickedBytes.Length * 5 / 1440).Clear(
 File.WriteAllBytes(nickedFile, nickedBytes);
 var nickedBook = OneFileBook(FileItem(nickedFile, 1440, "Nicked"), nickedDir, "Nicked");
 await combiner.StartAsync(nickedBook, false, AudioFormat.Opus, default);
-var nickedStatus = await Done(nickedBook.Id);
+var nickedStatus = await Done(nickedBook);
 Check("convert: 5 damaged seconds of a long file, which ffmpeg complained of, aren't let by", nickedStatus.State == "failed" && File.Exists(nickedFile) && nickedStatus.Message!.Contains("missing from the new file", StringComparison.Ordinal),
     $"{nickedStatus.State} {nickedStatus.Message}");
 
@@ -3974,7 +3976,7 @@ var aacWhole = (".m4a", new[] { "-ac", "1", "-c:a", "aac", "-b:a", "64k", "-movf
 var (partBook, partFiles) = await MixedBook("Cut part", new[] { aacWhole, aacWhole, aacWhole }, 30);
 File.WriteAllBytes(partFiles[1], File.ReadAllBytes(partFiles[1])[..^(int)(new FileInfo(partFiles[1]).Length / 2)]);
 await combiner.StartAsync(partBook, true, AudioFormat.Aac, default);
-var partStatus = await Done(partBook.Id);
+var partStatus = await Done(partBook);
 Check("combine: files joined as they are, one cut off part way: refused, not made with a hole", partStatus.State == "failed" && partFiles.All(File.Exists), $"{partStatus.State} {partStatus.Message}");
 
 // Jellyfin has no length for one of the files: ffprobe's counts, and the places after it stay right.
@@ -3982,7 +3984,7 @@ var (noLenBook, noLenFiles) = await MixedBook("No length", new[] { aacWhole, aac
 noLenBook.Files[1].RunTimeTicks = null;
 store.Set(user.Id, noLenBook.Files[2].Id, TimeSpan.FromSeconds(2).Ticks, false);
 await combiner.StartAsync(noLenBook, true, AudioFormat.Aac, default);
-var noLenStatus = await Done(noLenBook.Id);
+var noLenStatus = await Done(noLenBook);
 var noLenItem = FileItem(noLenStatus.OutputPath ?? noLenFiles[0], 30, "No length");
 await combiner.ApplyPendingAsync(new[] { OneFileBook(noLenItem, noLenBook.FolderPath!, "No length") }); // ! : MixedBook gives it a folder
 Check("combine: a place after a file Jellyfin has no length for stays at the same sound", noLenStatus.State == "done" && Math.Abs((store.Get(user.Id, noLenItem.Id)?.P ?? 0) - TimeSpan.FromSeconds(22).Ticks) < TimeSpan.FromSeconds(0.5).Ticks,
@@ -3997,7 +3999,7 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (
 {
     var grownBook = new Book { Key = nickedDir, Id = grownId, LibraryId = libId, Representative = nickedBook.Representative, Files = grownFiles, Title = "Grown", FolderTitle = "Grown", FolderPath = nickedDir, DateAdded = DateTime.UtcNow, Keys = nickedBook.Keys };
     var grownWhy = await combiner.StartAsync(grownBook, false, AudioFormat.Mp3, default);
-    var grownStatus = grownWhy is null ? await Done(grownBook.Id) : combiner.Status(grownBook.Id);
+    var grownStatus = grownWhy is null ? await Done(grownBook) : combiner.Status(grownBook);
     Check($"a book whose files have changed since its job was started isn't changed ({(grownId == grownFile.Id ? "one file" : "its folder")})", grownStatus.State == "failed" && grownStatus.Message!.Contains("have changed since", StringComparison.Ordinal) && Directory.GetFiles(nickedDir).Length == 1,
         $"{grownWhy} {grownStatus.State} {grownStatus.Message}");
 }
@@ -4013,14 +4015,11 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (
         "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => listRows.Of(folders: q.IncludeItemTypes.Contains(BaseItemKind.Folder)),
         "FindByPath" => listRows.At((string)a![0]!),
         "GetItemById" when a!.Length == 1 && a[0] is Guid g => listRows.WithId(g),
-        _ when m.Name.StartsWith("add_") || m.Name.StartsWith("remove_") => null, // the library's own events stay the main fake's
-        _ => Common(m, a)
+        _ => listRows.Listens(m.Name, a) ? null : Common(m, a)
     });
     using var listIndex = new BookIndex(listLibrary, overrides, NullLogger<BookIndex>.Instance);
-    var listReported = new List<string>();
-    var listMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportFileSystemChanged") { listReported.Add((string)a![0]!); } return Common(m, a); });
-    var listListing = new FolderListing(listLibrary, listMonitor, Fake<MediaBrowser.Model.IO.IFileSystem>.Create(Common), NullLogger<FolderListing>.Instance);
-    using var lister = new M4bCombiner(listIndex, svc, store, overrides, usersAll, userDataMgr, encoder, listListing, sessions, PathsAt(DataDirWith()), NullLogger<M4bCombiner>.Instance);
+    using var lister = LateCombiner(DataDirWith(), of: listIndex, listing: ListingWith(libMonitor, listLibrary));
+    await lister.StartAsync(default);
 
     // A book Jellyfin lists; the listener's place is 20 s into its last file, with a bookmark at 40 s there.
     async Task<Book> ListedBook(string title, params (string Ext, string[] Args)[] files)
@@ -4037,28 +4036,29 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (
     }
     // Where the listener was last, as DogEar keeps it.
     string Place(Book? b) => b is null ? "no book" : b.Files.Select((f, i) => (File: i + 1, At: store.Get(user.Id, f.Id))).Where(x => x.At is not null).MaxBy(x => x.At!.T) is { At: { } at } last ? $"file {last.File} at {at.P / 1e7:0.0}" : "none";
-    async Task<(CombineStatusDto Status, Book? Now)> Change(Book book, bool oneFile, Action? asListed = null)
+    async Task<(CombineStatusDto Status, Book? Now)> Change(Book book, bool oneFile, Action? between = null)
     {
-        listReported.Clear();
-        listRows.Looking = asListed;
+        reported.Clear();
+        var interval = BookIndex.MinRebuildInterval;
+        (listRows.Between, BookIndex.MinRebuildInterval) = (between, TimeSpan.Zero);
         var refused = await lister.StartAsync(book, oneFile, AudioFormat.Aac, default);
-        var status = refused is null ? await Done(book.Id, lister) : new CombineStatusDto { State = "refused", Message = refused };
-        listRows.Looking = null;
+        var status = refused is null ? await Done(book, lister) : new CombineStatusDto { State = "refused", Message = refused };
+        (listRows.Between, BookIndex.MinRebuildInterval) = (null, interval);
         return (status, listIndex.GetBooks().SingleOrDefault(b => b.Title == book.Title));
     }
 
     // Two of three files converted, the last one kept as it was. It is played on right after the job said done.
     var eachBook = await ListedBook("Listed Each", (".mp3", mp3Tone), (".mp3", mp3Tone), (".m4a", aac));
-    string? heldPlay = null, heldChapters = null;
+    string? heldPlay = null, stateMeanwhile = null;
     var (eachStatus, eachNow) = await Change(eachBook, false, () =>
     {
         heldPlay = svc.BuildPlan(eachBook, user, null, null, false).Error;
-        heldChapters = lister.Status(eachBook.Id).State;
+        stateMeanwhile = lister.Status(eachBook).State;
     });
     var eachFiles = eachNow is null ? "" : string.Join(",", eachNow.Files.Select(f => Path.GetExtension(f.Path)));
     Check("a converted book's new files are listed, and everyone's place and bookmarks in them, when the job says done",
         eachStatus.State == "done" && eachFiles == ".m4b,.m4b,.m4a" && Place(eachNow) == "file 3 at 20.0" && store.GetBookmarks(user.Id, eachBook.Id) is [{ FileIndex: 2 }]
-        && !eachStatus.Message!.Contains("hasn't listed", StringComparison.Ordinal) && listReported.Count == 0, $"{eachStatus.State} {eachStatus.Message} {eachFiles} {Place(eachNow)} {listReported.Count}");
+        && !eachStatus.Message!.Contains("hasn't listed", StringComparison.Ordinal) && reported.Count == 0, $"{eachStatus.State} {eachStatus.Message} {eachFiles} {Place(eachNow)} {reported.Count}");
     store.Set(user.Id, eachBook.Files[0].Id, 0, false); // gone: what a late report leaves doesn't matter
     store.Set(user.Id, eachBook.Files[2].Id, TimeSpan.FromSeconds(50).Ticks, false);
     listRows.Look(listRoot, recursive: true);
@@ -4066,26 +4066,22 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (
     var eachAgain = await lister.ApplyPendingAsync(listIndex.GetBooks()); // Jellyfin's scan, a minute later
     Check("what is heard after a convert, in a file it kept, isn't undone by Jellyfin's scan", Place(listIndex.GetBooks().Single(b => b.Title == "Listed Each")) == "file 3 at 50.0", $"{eachAgain} {Place(eachNow)}");
     Check("Play while the new files are being listed says so, and the job isn't done yet",
-        heldPlay?.Contains("being changed", StringComparison.Ordinal) == true && heldChapters == "verifying" && eachNow is not null && svc.BuildPlan(eachNow, user, null, null, false).Error is null, $"{heldPlay} {heldChapters}");
+        heldPlay?.Contains("being changed", StringComparison.Ordinal) == true && stateMeanwhile == "verifying" && eachNow is not null && svc.BuildPlan(eachNow, user, null, null, false).Error is null, $"{heldPlay} {stateMeanwhile}");
 
-    // Made one file: the book is another item, listed where Jellyfin's next scan leaves it. Its screen asks for the job while
-    // the old files are out of the library and the new one isn't in the index yet.
+    // Made one file: the book is another item, listed where Jellyfin's next scan leaves it. Its page asks for it while the
+    // old files are out of the library and the new one isn't in yet.
     var oneBook = await ListedBook("Listed One", (".mp3", mp3Tone), (".mp3", mp3Tone));
-    var screen = new ToolsController(svc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, lister, users) { ControllerContext = controller.ControllerContext };
     string? asked = null;
-    var (oneStatus, oneNow) = await Change(oneBook, true, () =>
-    {
-        var answer = screen.GetCombineAsync(oneBook.Id, default).GetAwaiter().GetResult();
-        asked = $"{answer.Result} {answer.Value?.State}: {answer.Value?.Message}";
-    });
+    var (oneStatus, oneNow) = await Change(oneBook, true,
+        () => asked = listIndex.FindListed(oneBook.Id) is { } found ? $"{found.Files.Count} files, {lister.Status(found).Message}" : "no book");
     var oneId = oneNow?.Id;
     listRows.Look(listRoot, recursive: true);
     listIndex.Invalidate();
     Check("a combined book's new file is listed, with everyone's place, when the job says done, and is the same item after Jellyfin's next scan",
-        oneStatus.State == "done" && oneNow is { Files.Count: 1 } && Place(oneNow) == "file 1 at 140.0" && listReported.Count == 0 && listIndex.GetBooks().Single(b => b.Title == "Listed One").Id == oneId,
-        $"{oneStatus.State} {oneStatus.Message} {oneNow?.Files.Count} {Place(oneNow)} {listReported.Count} {oneId}");
-    Check("the job's screen, asking while Jellyfin has the old files out and the new one not in yet, gets the job, not a 404",
-        asked == " verifying: Adding the new file to the library", asked);
+        oneStatus.State == "done" && oneNow is { Files.Count: 1 } && Place(oneNow) == "file 1 at 140.0" && reported.Count == 0 && listIndex.GetBooks().Single(b => b.Title == "Listed One").Id == oneId,
+        $"{oneStatus.State} {oneStatus.Message} {oneNow?.Files.Count} {Place(oneNow)} {reported.Count} {oneId}");
+    Check("the book's page, asking while Jellyfin has the old files out and the new one not in yet, gets the book as it was, and its job",
+        asked == "2 files, Adding the new file to the library", asked);
     Check("a page open on the book's old id finds the combined book and its job",
         oneNow is not null && oneNow.Id != oneBook.Id && listIndex.FindListed(oneBook.Id)?.Id == oneNow.Id && lister.Status(oneNow) is { State: "done" } && listIndex.FindByAnyId(oneBook.Id) is null, $"{listIndex.FindListed(oneBook.Id)?.Title}");
 
@@ -4101,8 +4097,8 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (
         (FolderListing.Limit, listRows.Fails) = (limitBefore, null);
         var waitHeld = svc.BuildPlan(waitBook, user, null, null, false).Error;
         Check($"new files Jellyfin doesn't list at once ({how}): the job is done, says so, tells Jellyfin of the folder, and DogEar doesn't play the old files",
-            waitStatus.State == "done" && waitStatus.Message!.Contains("hasn't listed", StringComparison.Ordinal) && listReported.SequenceEqual(new[] { waitBook.FolderPath }) && waitHeld is not null,
-            $"{waitStatus.State} {waitStatus.Message} {listReported.Count} {waitHeld} {waitFor.Elapsed.TotalSeconds:0.0} s");
+            waitStatus.State == "done" && waitStatus.Message!.Contains("hasn't listed", StringComparison.Ordinal) && reported.SequenceEqual(new[] { waitBook.FolderPath }) && waitHeld is not null,
+            $"{waitStatus.State} {waitStatus.Message} {reported.Count} {waitHeld} {waitFor.Elapsed.TotalSeconds:0.0} s");
         listRows.Look(listRoot, recursive: true);
         listIndex.Invalidate();
         var waitMoved = await lister.ApplyPendingAsync(listIndex.GetBooks());
@@ -4111,15 +4107,14 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, nickedBook.Files), (
             waitMoved == 1 && Place(waitNow) == "file 2 at 20.0" && svc.BuildPlan(waitNow, user, null, null, false).Error is null, $"{waitMoved} {Place(waitNow)}");
     }
 
-    // The match picked in Identify goes on the new file, a new item to Jellyfin, as it is looked up
-    // (dogear-bug-match-forgotten-by-convert): one of another title here, which no search by the folder's name finds.
-    var matchBook = await ListedBook("Listed Match", (".mp3", mp3Tone), (".mp3", mp3Tone));
-    listRows.WithId(matchBook.Id)!.ProviderIds = new() { [ProviderKeys.Match] = "OpenLibrary:OL42W", ["Imdb"] = "tt1" };
-    IReadOnlyDictionary<string, string>? matchKept = null;
-    var matchFile = Path.Combine(matchBook.FolderPath!, "Listed Match.m4b"); // ! : a book with a folder of its own
-    var (matchStatus, _) = await Change(matchBook, true, () => matchKept = lister.MatchFor(matchFile));
-    Check("a book's match is kept for its new files until they are listed",
-        matchStatus.State == "done" && matchKept is { Count: 1 } && matchKept[ProviderKeys.Match] == "OpenLibrary:OL42W" && lister.MatchFor(matchFile) is null, $"{matchStatus.State} {matchKept?.Count}");
+    // The match picked in Identify goes on the new file, a new item to Jellyfin, before Jellyfin first looks it up
+    // (dogear-bug-match-forgotten-by-convert).
+    var unmatched = await ListedBook("Listed Match", (".mp3", mp3Tone), (".mp3", mp3Tone));
+    listRows.WithId(unmatched.Id)!.ProviderIds = new() { [ProviderKeys.Match] = "OpenLibrary:OL42W", ["Imdb"] = "tt1" };
+    listIndex.Invalidate();
+    var (matchStatus, matchNow) = await Change(listIndex.GetBooks().Single(b => b.Id == unmatched.Id), true);
+    Check("a combined book's new file has the match its book had, and no other id",
+        matchStatus.State == "done" && matchNow?.Files is [{ ProviderIds: { Count: 1 } matchKept }] && matchKept[ProviderKeys.Match] == "OpenLibrary:OL42W", $"{matchStatus.State} {matchNow?.Files.Count} {matchNow?.Representative.ProviderIds?.Count}");
     await lister.StopAsync(default);
 }
 
@@ -4146,7 +4141,7 @@ using (var awayIndex = new BookIndex(awayLibrary, overrides, NullLogger<BookInde
     var awayData = DataDirWith(("combine-running.json", JsonSerializer.Serialize(awayJob)));
     Directory.Move(awayRoot, awayRoot + "-drive");
     Directory.CreateDirectory(awayRoot);
-    using var awayCombiner = new M4bCombiner(awayIndex, svc, store, overrides, usersAll, userDataMgr, encoder, libListing, sessions, PathsAt(awayData), NullLogger<M4bCombiner>.Instance);
+    using var awayCombiner = LateCombiner(awayData, of: awayIndex);
     await awayCombiner.StartAsync(default);
     var awayStuck = awayCombiner.Stuck();
     var awayOnFile = ReadOnce<M4bCombiner.RunningJob>(PathsAt(awayData), "combine-running.json")?.Folder;
@@ -4167,7 +4162,7 @@ using (var awayIndex = new BookIndex(awayLibrary, overrides, NullLogger<BookInde
     {
         Folder = awayBook, Committing = true, Undoing = true, Originals = { new M4bCombiner.RunningMove { From = Path.Combine(awayBook, "01 One.mp3"), To = Path.Combine(awayAside, "01 One.mp3") } }
     })));
-    using var undoCombiner = new M4bCombiner(awayIndex, svc, store, overrides, usersAll, userDataMgr, encoder, libListing, sessions, PathsAt(undoData), NullLogger<M4bCombiner>.Instance);
+    using var undoCombiner = LateCombiner(undoData, of: awayIndex);
     await undoCombiner.StartAsync(default);
     var undoStuck = undoCombiner.Stuck() is not null;
     Directory.Move(awayRoot, awayRoot + "-drive");
@@ -6678,13 +6673,13 @@ Check("a stored match that can't be asked: the book keeps it, not the best of a 
     againFolder.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL42W" && againFolder.Overview == "Identified by hand.", $"{againFolder.GetProviderId(ProviderKeys.Match)} {againFolder.Overview}");
 // The same for a one-file book, through Jellyfin's refresh: the provider throws, as Jellyfin then keeps what the book
 // has, where an empty answer to "replace all metadata" erases it (MetadataService.cs v12.4 lines 902-906).
-var lookupProvider = new AudioBookProvider(lookupMeta, index, covers, scanState, combiner, NullLogger<AudioBookProvider>.Instance);
+var lookupProvider = new AudioBookProvider(lookupMeta, index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
 async Task<string> Asked<T>(Func<Task<T>> ask, Func<T, string> say)
 {
     try { return say(await ask()); } catch (Exception ex) { return "threw " + ex.GetType().Name; }
 }
 AudioBookProvider ProviderWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null) =>
-    new(MetaWith(openLibrary, audible), index, covers, scanState, combiner, NullLogger<AudioBookProvider>.Instance);
+    new(MetaWith(openLibrary, audible), index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
 // The covers the provider offers the book, by address.
 Task<string> CoversOffered(Dictionary<string, string> ids, System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null)
 {
@@ -6699,28 +6694,6 @@ var lookupAnswer = await Asked(() => lookupProvider.GetMetadata(lookupInfo, defa
 var lookupImages = await CoversOffered(lookupIds, lookupHttp);
 Check("a stored match that can't be asked: Jellyfin's refresh is told so, and offered no other edition's fields or cover",
     lookupAnswer.StartsWith("threw", StringComparison.Ordinal) && lookupImages.Length == 0, $"{lookupAnswer} | {lookupImages}");
-// The new file of a combined or converted book, a new item without the match its book had: looked up by that match, and
-// given its ids when it can't be asked, for BookProcessor to ask again (dogear-bug-match-forgotten-by-convert).
-var keptFile = againFolder.Path + "/Ancillary Justice.m4b";
-using (var keptCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { NewPath = keptFile, Match = { [ProviderKeys.Match] = "OpenLibrary:OL42W", [ProviderKeys.Audible] = "B0KEPT0001" } } })))))
-{
-    using var keptState = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance);
-    var keptProvider = new AudioBookProvider(lookupMeta, index, covers, keptState, keptCombiner, NullLogger<AudioBookProvider>.Instance);
-    Task<string> KeptLookup(string path, Dictionary<string, string> ids) => Asked(() => { ResponseCache.Clear(); return keptProvider.GetMetadata(new SongInfo { Path = path, Name = "Ancillary Justice", ProviderIds = ids }, default); },
-        r => $"{r.HasMetadata} {r.Item?.GetProviderId(ProviderKeys.Match)} {r.Item?.GetProviderId(ProviderKeys.Audible)} {r.Item?.Overview}");
-    recordDown = true;
-    var keptDown = await KeptLookup(keptFile, new());
-    var keptMarked = keptState.SearchFailed(againFolder.Path);
-    recordDown = false;
-    var keptUp = await KeptLookup(keptFile, new());
-    var keptOther = await KeptLookup(againFolder.Path + "/01 Part 1.mp3", new());
-    var keptOwn = await KeptLookup(keptFile, new() { [ProviderKeys.Match] = "OpenLibrary:OL7W" });
-    recordDown = true;
-    Check("a combined or converted book's new file is looked up by the match its book had",
-        keptUp == "True OpenLibrary:OL42W  The right edition." && keptOther == "True OpenLibrary:OL7W  Another edition." && keptOwn == keptOther, $"{keptUp} | {keptOther} | {keptOwn}");
-    Check("a combined or converted book's new file, the match it had not to be asked now: it has the match's ids, and is asked for again",
-        keptDown == "True OpenLibrary:OL42W B0KEPT0001 " && keptMarked, $"{keptDown} {keptMarked}");
-}
 
 // The search found the match itself: its cover is the book's own, and is offered (alone).
 var ownHttp = new AnswerHandler(u => u.AbsolutePath == "/search.json"
@@ -6844,7 +6817,7 @@ async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked =
     peopleOf[newOne.Id] = new List<PersonInfo> { new() { Name = "Leckie, Ann", Type = Jellyfin.Data.Enums.PersonKind.Author } };
     keepPeople.Add(newOne.Id);
     ResponseCache.Clear();
-    Task<MetadataResult<AudioBook>> Refresh() => new AudioBookProvider(service, index, covers, state, combiner, NullLogger<AudioBookProvider>.Instance)
+    Task<MetadataResult<AudioBook>> Refresh() => new AudioBookProvider(service, index, covers, state, NullLogger<AudioBookProvider>.Instance)
         .GetMetadata(new SongInfo { Path = newOne.Path, Name = newOne.Name, ProviderIds = new() }, default);
     var refreshed = await Refresh();
     if (duringRefresh != System.Net.HttpStatusCode.NotFound)
@@ -8547,7 +8520,7 @@ Check("Identify and a rename with a cover host that doesn't answer: given up at 
     identifyWaits.Count == 1 && renameWaits.Count == 1 && identifyWaits.Concat(renameWaits).All(s => s == pluginTimeout.TotalSeconds), $"{string.Join(",", identifyWaits)} | {string.Join(",", renameWaits)}");
 // Jellyfin's own image refresh of a single-file book downloads the covers the provider offers through it: made as
 // Jellyfin makes providers, from its services (ActivatorUtilities)
-var refreshServices = new ServiceCollection().AddSingleton(imageHttp).AddSingleton(covers).AddSingleton(scanState).AddSingleton(MetaWith(coverHttp)).AddSingleton(index).AddSingleton(combiner).BuildServiceProvider();
+var refreshServices = new ServiceCollection().AddSingleton(imageHttp).AddSingleton(covers).AddSingleton(scanState).AddSingleton(MetaWith(coverHttp)).AddSingleton(index).BuildServiceProvider();
 var refresh = (IRemoteImageProvider)ActivatorUtilities.CreateInstance(refreshServices, typeof(AudioBookProvider), NullLogger<AudioBookProvider>.Instance);
 using (var refreshAnswer = await refresh.GetImageResponse("https://example.org/refresh.jpg", default))
 {
@@ -9367,7 +9340,7 @@ allItems.Add(heldNewItem);
 index.Invalidate();
 Raise("ItemAdded", new ItemChangeEventArgs { Item = heldNewItem });
 var flushedWhileUnread = await holdWatcher.FlushAsync();
-var provider = new AudioBookProvider(holdMeta, index, covers, scanState, combiner, NullLogger<AudioBookProvider>.Instance);
+var provider = new AudioBookProvider(holdMeta, index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
 var providerMeta = await provider.GetMetadata(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
 var providerFound = await provider.GetSearchResults(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
 var providerImages = await provider.GetImages(phm, default);
@@ -9445,8 +9418,8 @@ var holdEnds = 0; // hold's ends whose handlers have all run (Ended is raised la
 Action countEnd = () => Interlocked.Increment(ref holdEnds);
 Jellyfin.Plugin.DogEar.Storage.DataHold.Ended += countEnd;
 var failingProbe = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "/bin/false" : m.Name == "SupportsEncoder" ? true : Common(m, a));
-M4bCombiner LateCombiner(string dir, MediaBrowser.Controller.MediaEncoding.IMediaEncoder? with = null, BookIndex? of = null) =>
-    new(of ?? index, svc, store, overrides, usersAll, userDataMgr, with ?? encoder, libListing, sessions, PathsAt(dir), NullLogger<M4bCombiner>.Instance);
+M4bCombiner LateCombiner(string dir, MediaBrowser.Controller.MediaEncoding.IMediaEncoder? with = null, BookIndex? of = null, FolderListing? listing = null) =>
+    new(of ?? index, svc, store, overrides, usersAll, userDataMgr, with ?? encoder, listing ?? libListing, sessions, PathsAt(dir), NullLogger<M4bCombiner>.Instance);
 T Inside<T>(object o, string field) => (T)o.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(o)!;
 int JobLock(M4bCombiner c) => Inside<SemaphoreSlim>(c, "_one").CurrentCount;
 bool RunningUnread(M4bCombiner c) => Inside<Jellyfin.Plugin.DogEar.Storage.JsonFile>(c, "_runningFile").Unread;
@@ -9525,7 +9498,7 @@ var jobStarted = await jobCombiner.StartAsync(jobBook, true, AudioFormat.Aac, de
 var jobTools = new ToolsController(svc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, jobCombiner, users) { ControllerContext = controller.ControllerContext };
 var duringJob = jobTools.DeleteOriginals(holdBook.Id);
 File.WriteAllText(Path.Combine(slowProbeDir, "go"), string.Empty);
-Soon(() => jobCombiner.Status(jobBook.Id).State == "failed", 5000);
+Soon(() => jobCombiner.Status(jobBook).State == "failed", 5000);
 Check("combine files: Delete originals of one book during another book's change answers 503 with its own reason",
     jobStarted && Code(duringJob) == 503 && MessageOf(duringJob) == ChangeUnderWay, $"{jobStarted} {Code(duringJob)} {MessageOf(duringJob)}");
 await jobCombiner.StopAsync(default);
@@ -9641,9 +9614,9 @@ var nothingLet = Soon(() => JobLock(nothingCombiner) == 1 && Listens(index, "Reb
 var nothingBookFiles = KilledBook("Late Nothing To Clean");
 var nothingBook = BookOf(nothingBookFiles.Dir, nothingBookFiles.Originals);
 await nothingCombiner.StartAsync(nothingBook, true, AudioFormat.Aac, default);
-var nothingRan = Soon(() => nothingCombiner.Status(nothingBook.Id).State == "failed", 5000);
+var nothingRan = Soon(() => nothingCombiner.Status(nothingBook).State == "failed", 5000);
 Check("combine files: combine-pending.json held with no record: once it reads, the cleanup finds nothing, lets go of the job lock, and a combine runs",
-    nothingHeld && nothingLet && nothingRan, $"{nothingHeld} {nothingLet} {nothingCombiner.Status(nothingBook.Id).State}");
+    nothingHeld && nothingLet && nothingRan, $"{nothingHeld} {nothingLet} {nothingCombiner.Status(nothingBook).State}");
 await nothingCombiner.StopAsync(default);
 Release(nothingCombiner);
 
@@ -9724,7 +9697,7 @@ var twiceGoneApplied = Soon(() => store.Get(twiceGoneListener.Id, twiceGoneItem.
 var twiceGoneBookFiles = KilledBook("Late Missing Twice Next");
 var twiceGoneBook = BookOf(twiceGoneBookFiles.Dir, twiceGoneBookFiles.Originals);
 await twiceGoneCombiner.StartAsync(twiceGoneBook, true, AudioFormat.Aac, default);
-var twiceGoneRan = Soon(() => twiceGoneCombiner.Status(twiceGoneBook.Id).State == "failed", 5000);
+var twiceGoneRan = Soon(() => twiceGoneCombiner.Status(twiceGoneBook).State == "failed", 5000);
 Check("combine files: a record believed missing (twice in a row) cleans nothing up, then a combine runs and a pending migration applies",
     twiceGoneLet && !PutBack(twiceGone) && twiceGoneApplied && twiceGoneRan, $"{twiceGoneLet} {PutBack(twiceGone)} {twiceGoneApplied} {twiceGoneRan}");
 await twiceGoneCombiner.StopAsync(default);
@@ -10471,7 +10444,7 @@ var neverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 var neverIntegration = new LibraryIntegration(neverUsers, neverIndex, NullLogger<LibraryIntegration>.Instance);
 failVirtualFolders = true;
 var neverLookups = holdCounter.Count;
-var neverProvider = new AudioBookProvider(holdMeta, neverIndex, covers, scanState, combiner, NullLogger<AudioBookProvider>.Instance);
+var neverProvider = new AudioBookProvider(holdMeta, neverIndex, covers, scanState, NullLogger<AudioBookProvider>.Instance);
 var neverMeta = await neverProvider.GetMetadata(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
 var neverManaged = neverIndex.IsManagedPath($"{Root}/Someone/New Book/new.m4b");
 var neverBook = neverBooks.GetBook(phm.Id);
@@ -10944,49 +10917,80 @@ public class NotFoundHandler : System.Net.Http.HttpMessageHandler
 
 // Jellyfin's rows of a library on the disk, as its scan keeps them (Folder.ValidateChildren, `AudioResolver.cs` v12.4 lines
 // 170-184): a folder with one audio file is that file, listed in the folder above; one with several is a folder of them.
-// A file that is there keeps its row, a new one gets one, and one that is gone loses its.
+// A file that is there keeps its row; one that is gone loses its, and then a new one gets one, told as Jellyfin tells it.
 public sealed class ListedRows
 {
     private readonly Dictionary<string, BaseItem> _rows = new(StringComparer.Ordinal);
+    private EventHandler<ItemChangeEventArgs>? _added, _removed;
 
-    public Action? Looking { get; set; } // runs as DogEar has a folder looked at
-    public Action<CancellationToken>? Fails { get; set; } // the same, in the place of the look
+    public Action? Between { get; set; } // runs once what is gone is out, and what is new not in yet
+    public Action<CancellationToken>? Fails { get; set; } // runs in the place of a look DogEar asks for
 
-    public List<BaseItem> Of(bool folders) => _rows.Values.Where(r => r is Folder == folders).ToList();
-    public BaseItem? At(string path) => _rows.GetValueOrDefault(path);
+    public List<BaseItem> Of(bool folders) => _rows.Values.Where(r => r is Folder == folders).Select(Stored.Read).ToList();
+    public BaseItem? At(string path) => _rows.TryGetValue(path, out var row) ? Stored.Read(row) : null;
     public BaseItem? WithId(Guid id) => _rows.Values.FirstOrDefault(r => r.Id == id);
 
-    public void Look(string dir, bool recursive)
+    // Whether this is a listener of the library's events, coming or going.
+    public bool Listens(string method, object?[]? args)
     {
-        _rows.TryAdd(dir, new LookedAt(this) { Id = Guid.NewGuid(), Path = dir, Name = Path.GetFileName(dir) });
-        var here = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var file in AudioIn(dir)) { here.Add(file); Add(file, mixed: true); }
-        foreach (var sub in Directory.GetDirectories(dir).Where(d => !Path.GetFileName(d).StartsWith('.')))
+        var handler = args is [EventHandler<ItemChangeEventArgs> h] ? h : null;
+        switch (method)
         {
-            if (AudioIn(sub) is [var only]) { here.Add(only); Add(only, mixed: false); continue; }
-            here.Add(sub);
-            if (recursive) { Look(sub, true); }
-            else { _rows.TryAdd(sub, new LookedAt(this) { Id = Guid.NewGuid(), Path = sub, Name = Path.GetFileName(sub) }); }
-        }
-
-        // What was listed in this folder and is in it no more goes, a folder with all that was in it.
-        foreach (var (path, row) in _rows.Where(r => r.Key != dir && r.Key.StartsWith(dir + "/", StringComparison.Ordinal)).ToList())
-        {
-            var direct = Path.GetDirectoryName(path) == dir || (row is AudioBook { IsInMixedFolder: false } && Path.GetDirectoryName(Path.GetDirectoryName(path)) == dir);
-            if (direct && !here.Contains(path))
-            {
-                foreach (var gone in _rows.Keys.Where(k => k == path || (k.StartsWith(path + "/", StringComparison.Ordinal) && !here.Contains(k))).ToList()) { _rows.Remove(gone); }
-            }
+            case "add_ItemAdded": _added += handler; return true;
+            case "remove_ItemAdded": _added -= handler; return true;
+            case "add_ItemRemoved": _removed += handler; return true;
+            case "remove_ItemRemoved": _removed -= handler; return true;
+            default: return method.StartsWith("add_", StringComparison.Ordinal) || method.StartsWith("remove_", StringComparison.Ordinal);
         }
     }
 
+    public void Look(string dir, bool recursive)
+    {
+        List(dir, () => new LookedAt(this) { Id = Guid.NewGuid(), Path = dir, Name = Path.GetFileName(dir) });
+        var files = AudioIn(dir).Select(f => (File: f, Mixed: true)).ToList();
+        var subs = new List<string>();
+        foreach (var sub in Directory.GetDirectories(dir).Where(d => !Path.GetFileName(d).StartsWith('.')))
+        {
+            if (AudioIn(sub) is [var only]) { files.Add((only, false)); } else { subs.Add(sub); }
+        }
+
+        // What was listed in this folder and is in it no more goes, a folder with all that was in it.
+        var here = files.Select(f => f.File).Concat(subs).ToHashSet(StringComparer.Ordinal);
+        var gone = _rows.Where(r => r.Key != dir && !here.Contains(r.Key) && ParentOf(r.Value) == dir).Select(r => r.Key).ToList();
+        foreach (var path in _rows.Keys.Where(k => gone.Any(g => k == g || k.StartsWith(g + "/", StringComparison.Ordinal))).ToList())
+        {
+            _rows.Remove(path, out var row);
+            _removed?.Invoke(this, new ItemChangeEventArgs { Item = row! }); // ! : a key of the rows
+        }
+
+        if (gone.Count > 0) { Between?.Invoke(); }
+        foreach (var (file, mixed) in files)
+        {
+            if (_rows.GetValueOrDefault(file) is AudioBook { IsInMixedFolder: var was } && was != mixed) { _rows.Remove(file); }
+            List(file, () => new AudioBook
+            {
+                Id = Guid.NewGuid(), Path = file, Name = Path.GetFileNameWithoutExtension(file), IsInMixedFolder = mixed, Size = new FileInfo(file).Length,
+                RunTimeTicks = TimeSpan.FromSeconds(FfTools.ProbeAsync("ffprobe", file, default).GetAwaiter().GetResult()!.DurationSeconds).Ticks // ! : the test made it
+            });
+        }
+
+        foreach (var sub in subs)
+        {
+            if (recursive) { Look(sub, true); } else { List(sub, () => new LookedAt(this) { Id = Guid.NewGuid(), Path = sub, Name = Path.GetFileName(sub) }); }
+        }
+    }
+
+    private static string? ParentOf(BaseItem row) => Path.GetDirectoryName(row is AudioBook { IsInMixedFolder: false } ? Path.GetDirectoryName(row.Path) : row.Path);
+
     private static string[] AudioIn(string dir) => Directory.GetFiles(dir).Where(f => Path.GetExtension(f) is ".mp3" or ".m4a" or ".m4b").Order(StringComparer.Ordinal).ToArray();
 
-    private void Add(string file, bool mixed)
+    private void List(string path, Func<BaseItem> make)
     {
-        if (_rows.GetValueOrDefault(file) is AudioBook { IsInMixedFolder: var was } && was == mixed) { return; }
-        var probe = FfTools.ProbeAsync("ffprobe", file, default).GetAwaiter().GetResult()!; // ! : the test made it
-        _rows[file] = new AudioBook { Id = Guid.NewGuid(), Path = file, Name = Path.GetFileNameWithoutExtension(file), RunTimeTicks = TimeSpan.FromSeconds(probe.DurationSeconds).Ticks, IsInMixedFolder = mixed, Size = new FileInfo(file).Length };
+        if (!_rows.ContainsKey(path))
+        {
+            var row = _rows[path] = make();
+            _added?.Invoke(this, new ItemChangeEventArgs { Item = row });
+        }
     }
 
     private sealed class LookedAt(ListedRows rows) : Folder
@@ -10995,7 +10999,6 @@ public sealed class ListedRows
         {
             if (rows.Fails is { } fails) { fails(cancellationToken); cancellationToken.ThrowIfCancellationRequested(); }
             rows.Look(Path, recursive);
-            rows.Looking?.Invoke();
             return Task.CompletedTask;
         }
     }

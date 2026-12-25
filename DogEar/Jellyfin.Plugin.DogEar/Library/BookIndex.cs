@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
@@ -44,8 +45,9 @@ public sealed partial class BookIndex : IDisposable
     // Invalidate came since it began (new settings saved meanwhile: what it read may be from the settings before).
     private readonly object _listLock = new();
     private long _invalidations; // counts Invalidate (under _listLock)
-    // The ids of books whose files a job changed, with the id each has now (Follow). In memory: for pages open meanwhile.
-    private readonly ConcurrentDictionary<Guid, Guid> _changedIds = new();
+    // The ids books had before a job changed their files, with each book's folder (Follow). In memory: for pages open meanwhile.
+    private readonly ConcurrentDictionary<Guid, string> _changedIds = new();
+    private int _holds; // HoldRebuildsAsync under way
 
     /// <summary>
     /// Raised (on a worker thread) after the index has been rebuilt from the library.
@@ -167,7 +169,7 @@ public sealed partial class BookIndex : IDisposable
     public Book? FindListed(Guid id)
     {
         var snap = GetSnapshot();
-        var book = FindIn(snap, id) ?? (_changedIds.TryGetValue(id, out var now) ? FindIn(snap, now) : null);
+        var book = _changedIds.TryGetValue(id, out var folder) && snap.ByFolder.TryGetValue(folder, out var changed) ? changed : FindIn(snap, id);
         if (book is null)
         {
             _ = Listed(snap); // a miss in an index never built says nothing
@@ -176,15 +178,29 @@ public sealed partial class BookIndex : IDisposable
         return book;
     }
 
-    /// <summary>The book with this id has another now: requests for the old one find it (<see cref="FindListed"/>).</summary>
-    public void Follow(Guid old, Guid now)
-    {
-        foreach (var earlier in _changedIds.Where(c => c.Value == old))
-        {
-            _changedIds[earlier.Key] = now;
-        }
+    /// <summary>
+    /// The files of the book in this folder are changed, and it can have another id for it: requests for the one it had
+    /// (<paramref name="id"/>) find it all the same (<see cref="FindListed"/>).
+    /// </summary>
+    public void Follow(Guid id, string folder) => _changedIds[id] = folder;
 
-        _changedIds[old] = now;
+    /// <summary>
+    /// Runs work that has Jellyfin list a book's new files. Until it ends, library changes don't rebuild the index, so the
+    /// book stays in it as it was: Jellyfin takes the old files out before it puts the new ones in, and a build in between
+    /// has no such book. The next read then rebuilds.
+    /// </summary>
+    public async Task HoldRebuildsAsync(Func<Task> work)
+    {
+        Interlocked.Increment(ref _holds);
+        try
+        {
+            await work().ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _holds);
+            Invalidate();
+        }
     }
 
     /// <summary>
@@ -396,7 +412,7 @@ public sealed partial class BookIndex : IDisposable
         {
             Monitor.Enter(_lock);
         }
-        else if (!Monitor.TryEnter(_lock))
+        else if (Volatile.Read(ref _holds) > 0 || !Monitor.TryEnter(_lock))
         {
             return _snapshot;
         }

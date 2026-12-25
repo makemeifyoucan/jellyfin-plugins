@@ -61,7 +61,7 @@ public sealed partial class M4bCombiner
             outputs.ForEach(o => ToDisk(o.Partial));
             Commit(book, folder, oneFile, outputs, startOf, job, ref keepRecord);
             status.Message = outputs.Count > 1 ? "Adding the new files to the library" : "Adding the new file to the library";
-            var listed = await MoveNowAsync(folder, job, ct).ConfigureAwait(false);
+            var listed = await MoveNowAsync(book, job, ct).ConfigureAwait(false);
             status.State = "done";
             status.Percent = 100;
             status.OutputPath = outputs[0].Final;

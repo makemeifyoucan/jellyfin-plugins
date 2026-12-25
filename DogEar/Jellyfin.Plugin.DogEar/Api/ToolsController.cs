@@ -111,13 +111,7 @@ public sealed class ToolsController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<CombineStatusDto>> GetCombineAsync([FromRoute] Guid id, CancellationToken ct)
     {
-        if (TryResolve(id, out _, out var book, out var error))
-        {
-            return await InfoAsync(book, ct).ConfigureAwait(false);
-        }
-
-        // While its job has the new files listed, Jellyfin has taken the old ones out: for a moment there is no such book.
-        return error is NotFoundResult && _combiner.Status(id) is { State: "queued" or "running" or "verifying" } job ? job : error;
+        return TryResolve(id, out _, out var book, out var error) ? await InfoAsync(book, ct).ConfigureAwait(false) : error;
     }
 
     private async Task<CombineStatusDto> InfoAsync(Book book, CancellationToken ct)

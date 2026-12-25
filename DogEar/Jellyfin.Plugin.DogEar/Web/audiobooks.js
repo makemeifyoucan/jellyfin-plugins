@@ -8409,7 +8409,7 @@
         };
         var ask = function () {
             api.get('Books/' + book.Id + '/Combine').then(show, function (err) {
-                if (!d.closed && watching) { // a 404: over, how isn't known (the new file is another item, say)
+                if (!d.closed && watching) { // a 404: over, how isn't known (the server restarted meanwhile, say)
                     return notFound(err) ? show({ CannotConvert: 'The files have changed. Open the book again from your library.' }) : poll.soon();
                 }
             });

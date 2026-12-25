@@ -27,7 +27,7 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <item>A new file never takes the name of a file it replaces (Jellyfin would take it for the same item), and the
 /// originals are moved into <c>.audiobooks-originals</c> inside the book folder, with an empty <c>.ignore</c> file so
 /// Jellyfin skips them. They are only deleted when an admin asks.</item>
-/// <item>Everyone's position, finished state and bookmarks are carried to the new files as soon as Jellyfin has listed them, which the job sees to.</item>
+/// <item>The job has Jellyfin list the new files, and carries everyone's position, finished state and bookmarks to them.</item>
 /// </list>
 /// Sources already in the chosen codec are copied without re-encoding; the others are encoded (see <see cref="AudioFormat.Kbps"/>),
 /// and so is all of a book whose files, in different formats, become one.
@@ -55,7 +55,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     private readonly object _stuckLock = new();
     private RunningJob? _stuck; // see KeepUndo; under _stuckLock
     private readonly SemaphoreSlim _one = new(1, 1);
-    private readonly ConcurrentDictionary<Guid, CombineStatusDto> _jobs = new();
+    private readonly ConcurrentDictionary<string, CombineStatusDto> _jobs = new(); // by the book's folder: its id can change with its files
     private readonly object _startLock = new();
     private readonly CancellationTokenSource _stopping = new();
     private readonly List<PendingMigration> _pending;
@@ -131,6 +131,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it carries the progress
         }
 
+        _listing.Added += KeepMatch; // until Stop
         StartCleanUp();
         return Task.CompletedTask;
     }
@@ -206,19 +207,21 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     /// <summary>As <see cref="CannotCombine(Book)"/>, with <see cref="CannotConvert(Book)"/>'s answer known.</summary>
     public static string? CannotCombine(Book book, string? cannotConvert) => book.Files.Count < 2 ? "The book is already one file." : cannotConvert;
 
-    public CombineStatusDto Status(Guid bookId) => _jobs.TryGetValue(bookId, out var s) ? s : new CombineStatusDto();
-
     /// <summary>
     /// The book's last job, as its screen shows it: a finished one only while its originals are kept. Once they are
-    /// deleted (or the folder is replaced) the book can be changed again, and a book converted file by file keeps its id.
+    /// deleted (or the folder is replaced) the book can be changed again.
     /// <paramref name="originalFiles"/>: the number of originals kept, when known (<see cref="Originals"/>).
     /// </summary>
     public CombineStatusDto Status(Book book, int? originalFiles = null)
     {
-        var s = Status(book.Id);
+        if (book.FolderPath is not { } folder || !_jobs.TryGetValue(folder, out var s))
+        {
+            return new CombineStatusDto(); // a book without a folder of its own has no job (CannotConvert)
+        }
+
         if (s.State == "done" && (originalFiles ?? Originals(book).Files) == 0)
         {
-            _jobs.TryRemove(KeyValuePair.Create(book.Id, s));
+            _jobs.TryRemove(KeyValuePair.Create(folder, s));
             return new CombineStatusDto();
         }
 
@@ -290,7 +293,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         }
 
         // A running change has moved the book's files already: its reason, not the missing files'.
-        if (Busy(Status(book.Id)))
+        if (Busy(Status(book)))
         {
             return "A change of this book is running: try again when it ends.";
         }
@@ -395,7 +398,8 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         var status = new CombineStatusDto { State = "queued", Message = "Waiting for another book to finish" };
         lock (_startLock) // two requests at once (a retry) start one job
         {
-            if (_jobs.TryGetValue(book.Id, out var existing) && Busy(existing))
+            // ! : CannotConvert refuses a book without its own folder
+            if (_jobs.TryGetValue(book.FolderPath!, out var existing) && Busy(existing))
             {
                 return null;
             }
@@ -405,7 +409,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
                 return "Someone is listening to this book. Stop playback first.";
             }
 
-            _jobs[book.Id] = status;
+            _jobs[book.FolderPath!] = status;
         }
 
         _ = Task.Run(() => RunAsync(book, oneFile, format, status, _stopping.Token));

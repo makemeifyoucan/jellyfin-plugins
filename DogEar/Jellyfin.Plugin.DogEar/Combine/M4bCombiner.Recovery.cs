@@ -188,6 +188,7 @@ public sealed partial class M4bCombiner
         _books.FavoriteSaved -= OnFavoriteSaved;
         _books.ChaptersHeld -= ChaptersHeld;
         _books.PlayHeld -= PlayHeld;
+        _listing.Added -= KeepMatch;
         Storage.DataHold.Waiting -= LateCleanUp;
     }
 
@@ -265,7 +266,7 @@ public sealed partial class M4bCombiner
         }
         else if (placed.Count == job.Finals.Count && job.Originals.All(m => File.Exists(m.To) && !File.Exists(m.From)))
         {
-            _listing.Report(job.Folder); // the job's own report may have been lost with the server
+            _listing.Report(job.Folder); // the server may have stopped before the new files were listed
             what = "the change had finished, and is kept";
         }
         else if (job.Originals.All(m => File.Exists(m.To) || File.Exists(m.From)))
