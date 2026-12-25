@@ -42,7 +42,8 @@ public sealed class DeviceTurns
     // move from a new play: a row of a Jellyfin playlist has the same one at each play (PlaylistsController.cs v12.4 line
     // 559), and each page of a browser names its entries from the same first number (playqueuemanager.js v12.4 line 3).
     // Limits: such a row, or the same queue in another tab, played within that time counts as a move; a move that takes
-    // longer doesn't, nor one whose stop is still being read as Moved is asked.
+    // longer doesn't, nor one whose stop is still being read as Moved is asked. An app opened while auto-resume was off isn't
+    // known: turned on again, a new play within that time counts as a move.
     private readonly ExpiringCache<string, long> _ended = new(TimeSpan.FromMinutes(1), 1000, StringComparer.OrdinalIgnoreCase);
 
     // Each device's latest openings of its app (its page loaded): a start after one doesn't move on from a
@@ -83,6 +84,15 @@ public sealed class DeviceTurns
             var number = ++_sequence;
             _unknown.Add(number);
             return number;
+        }
+    }
+
+    /// <summary>The next number, for an app's opening: no check waits for its sender, as it says nothing of whether a start is its device's latest.</summary>
+    public long Opening()
+    {
+        lock (_lock)
+        {
+            return ++_sequence;
         }
     }
 

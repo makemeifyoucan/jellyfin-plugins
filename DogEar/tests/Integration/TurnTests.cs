@@ -302,6 +302,19 @@ static class TurnTests
         await opening;
         check("turns: the app opened before the start, but looked up after it: not a move", !turns.Moved(played, id => id == Song), null);
 
+        // An opening, whoever's, says nothing of whether a start is still its device's latest.
+        turns = new DeviceTurns();
+        pipe = new Pipe(turns, Auth);
+        var waiting = TurnIn(await pipe.Send("POST", "/Sessions/Playing", back))!;
+        var slowLookup = new TaskCompletionSource<AuthorizationInfo>();
+        answer = _ => slowLookup.Task;
+        var slowOpening = pipe.Send("POST", "/Sessions/Capabilities/Full", "{}");
+        answer = _ => Task.FromResult(Signed());
+        var live = turns.IsLiveAsync(waiting, Book);
+        check("turns: a waiting check doesn't wait for an app's opening still being looked up", live.IsCompletedSuccessfully && live.Result, live.Status.ToString());
+        slowLookup.SetResult(Signed(device: "phone"));
+        await slowOpening;
+
         // A stop's item, from each route's path and from the body, which the last step still reads whole.
         var stopBody = $"{{\"itemId\":\"{Book:N}\",\"PositionTicks\":10000000}}";
         var bodyPipe = new Pipe(new DeviceTurns(), Auth);

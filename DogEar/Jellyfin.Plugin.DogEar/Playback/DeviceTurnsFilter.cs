@@ -128,7 +128,7 @@ public sealed class DeviceTurnsFilter : IStartupFilter
 
     private async Task NumberThenAsync(HttpContext context, RequestDelegate next, IAuthorizationContext auth, Route route, Guid? pathItem)
     {
-        var number = _turns.Arrived(); // before any await: numbers follow arrival
+        var number = route == Route.Opening ? _turns.Opening() : _turns.Arrived(); // before any await: numbers follow arrival
         try
         {
             // The HttpRequest overload, as Jellyfin's own authentication uses (AuthService.cs 12.4 line 23): it writes
