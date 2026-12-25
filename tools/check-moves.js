@@ -1,5 +1,10 @@
-// Checks that two versions of a script differ only in where function declarations sit, and in comments and layout:
-// node tools/check-moves.js <old.js> <new.js>
+// Checks that two versions of the scripts that changed differ only in where function declarations sit, and in comments
+// and layout, as tools/check-moves.sh runs it, from the repository's root:
+//
+//   node tools/check-moves.js <base> [<head>] < changed     (no <head>: the working tree)
+//
+// changed: git diff --name-status -M's lines for them. A script written in parts (tools/strip.js) is compared whole,
+// once, so code can move between it and its parts; a renamed one against its old name.
 //
 // Function declarations hoist, so one can move anywhere within its scope without changing what runs. Everything else
 // (var initializers, top-level calls, listener registrations) runs in order, so in every scope (the program, an
@@ -10,6 +15,8 @@
 // Exit 0: the same program. Exit 1: it differs (each difference is printed). Exit 2: can't check.
 'use strict';
 const fs = require('fs');
+const { DISK, whole, owner, shipped } = require('./strip');
+const { git, atCommit } = require('./join');
 
 function loadAcorn() {
     try {
@@ -22,19 +29,31 @@ function loadAcorn() {
 }
 const acorn = loadAcorn();
 
-// A script first; a module (import, export, top-level await) when it doesn't parse as one.
-function load(file) {
-    const src = fs.readFileSync(file, 'utf8');
-    let error;
-    for (const sourceType of ['script', 'module']) {
-        const options = { ecmaVersion: 'latest', sourceType, locations: true, allowHashBang: true };
-        try {
-            return { file, src, options, body: acorn.parse(src, options).body };
-        } catch (e) {
-            error = error || e;
+// One version of a script, name how it's shown and files where it's read from (whole()'s). A script first; a module
+// (import, export, top-level await) when it doesn't parse as one.
+function load(script, files, name) {
+    try {
+        const { text: src, at } = shipped(script) ? whole(script, files)
+            : { text: files.read(script), at: line => ({ file: script, line }) };
+        let error;
+        for (const sourceType of ['script', 'module']) {
+            const options = { ecmaVersion: 'latest', sourceType, allowHashBang: true };
+            try {
+                return { name, src, at, options, body: acorn.parse(src, options).body };
+            } catch (e) {
+                error = error || e;
+            }
         }
+        const { file, line } = place({ src, at }, error.pos);
+        throw new Error(`${file}:${line}: ${error.message.replace(/ \(\d+:\d+\)$/, '')}`);
+    } catch (e) {
+        throw new Error(`${name(script)}: ${e.message}`);
     }
-    throw error;
+}
+
+// The file and the line in it that a position of a version is at. By \n: acorn's own lines end at a U+2028 too.
+function place(v, position) {
+    return v.at(v.src.slice(0, position).split('\n').length);
 }
 
 // The tokens of a piece of the source: what the engine sees, without comments or layout.
@@ -61,12 +80,16 @@ function iife(stmt) {
     return callee.type === 'ArrowFunctionExpression' && callee.body.type === 'BlockStatement' ? callee : null;
 }
 
-let differences = 0, scopes = 0, statements = 0, functions = 0;
+let differences, scopes, statements, functions; // of the script being compared
 
 function differ(where, what, a, b, na, nb) {
     differences++;
     if (differences > 30) return;
-    const line = (v, n) => n ? v.file + ':' + n.loc.start.line + '  ' + v.src.slice(n.start, n.end).split('\n')[0].slice(0, 90) : '(none)';
+    const line = (v, n) => {
+        if (!n) return '(none)';
+        const { file, line: own } = place(v, n.start);
+        return v.name(file) + ':' + own + '  ' + v.src.slice(n.start, n.end).split('\n')[0].slice(0, 90);
+    };
     console.log('DIFFERENT in ' + where + ': ' + what + '\n  old ' + line(a, na) + '\n  new ' + line(b, nb));
 }
 
@@ -167,20 +190,72 @@ function compareScope(a, b, bodyA, bodyB, where) {
     }
 }
 
-if (process.argv.length !== 4) {
-    console.error('usage: node tools/check-moves.js <old.js> <new.js>');
+// Compares two versions of a script, and says whether they are the same program.
+function compare(a, b, title) {
+    differences = scopes = statements = functions = 0;
+    compareScope(a, b, a.body, b.body, 'the program');
+    if (differences > 30) console.log('… and ' + (differences - 30) + ' more');
+    console.log((differences ? 'DIFFERENT' : 'OK') + ': ' + title + ' (' + scopes + ' scopes, ' + statements
+        + ' statements, ' + functions + ' functions)');
+    return !differences;
+}
+
+// ---------------------------------------------------------------- the changed scripts
+
+// The files of a commit, or of the working tree: git's own, and new ones.
+function filesOf(commit) {
+    const names = commit ? git(['ls-tree', '-r', '-z', '--name-only', commit])
+        : git(['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+    return new Set(names.toString('utf8').split('\0').filter(file => file.endsWith('.js') && (commit || fs.existsSync(file))));
+}
+
+// The scripts to compare, as [old, new] paths, one null when only one version has the script: for each changed file, the
+// script it is, or is a part of, in each version.
+function pairs(changed, from, to) {
+    const found = new Map();
+    const add = (old, now) => found.set(`${old}\t${now}`, [old, now]);
+    for (const [, oldFile, newFile = oldFile] of changed) {
+        const old = from.has(oldFile) ? owner(oldFile, from) : null, now = to.has(newFile) ? owner(newFile, to) : null;
+        if (old && now && !to.has(old) && !from.has(now)) {
+            add(old, now); // renamed
+            continue;
+        }
+        if (old) add(old, to.has(old) ? old : null);
+        if (now) add(from.has(now) ? now : null, now);
+    }
+    // A renamed script's other parts, gone and new by themselves, are compared with it.
+    const all = [...found.values()], renamed = all.filter(([old, now]) => old && now && old !== now);
+    return all.filter(([old, now]) => (old && now) || !renamed.some(r => (old ? r[0] === old : r[1] === now)));
+}
+
+function main([base, head]) {
+    const changed = fs.readFileSync(0, 'utf8').split('\n').filter(Boolean).map(line => line.split('\t'));
+    let code = 0;
+    for (const [old, now] of pairs(changed, filesOf(base), filesOf(head))) {
+        if (!old || !now) {
+            console.log(`DIFFERENT: ${old || now} is ${old ? 'gone' : 'new'}`);
+            code = Math.max(code, 1);
+            continue;
+        }
+        try {
+            const a = load(old, atCommit(base), file => `${file} (base)`);
+            const b = load(now, head ? atCommit(head) : DISK, file => file);
+            code = Math.max(code, compare(a, b, old === now ? now : `${now} (renamed from ${old})`) ? 0 : 1);
+        } catch (e) {
+            console.error('check-moves.js: ' + e.message); // the others are still compared
+            code = 2;
+        }
+    }
+    return code;
+}
+
+if (process.argv.length < 3 || process.argv.length > 4) {
+    console.error('usage: node tools/check-moves.js <base> [<head>] < changed');
     process.exit(2);
 }
-let a, b;
 try {
-    a = load(process.argv[2]);
-    b = load(process.argv[3]);
+    process.exitCode = main(process.argv.slice(2));
 } catch (e) {
     console.error('check-moves.js: ' + e.message);
-    process.exit(2);
+    process.exitCode = 2;
 }
-compareScope(a, b, a.body, b.body, 'the program');
-if (differences > 30) console.log('… and ' + (differences - 30) + ' more');
-console.log((differences ? 'DIFFERENT' : 'OK') + ': ' + b.file + ' (' + scopes + ' scopes, ' + statements + ' statements, '
-    + functions + ' functions)');
-process.exit(differences ? 1 : 0);
