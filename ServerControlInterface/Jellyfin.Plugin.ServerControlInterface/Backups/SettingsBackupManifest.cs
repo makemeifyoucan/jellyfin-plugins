@@ -83,12 +83,8 @@ public sealed class SettingsBackupPlugin
     };
 
     /// <summary>Whether a file in plugins/configurations is its settings file, as far as it is known.</summary>
-    public bool Reads(string file) => Reads(file, StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>Whether that is its settings file only on a drive that ignores case: it reads it by a name in other capitals.</summary>
-    public bool ReadsRecased(string file) => Reads(file) && !Reads(file, StringComparer.Ordinal);
-
-    private bool Reads(string file, StringComparer names) => names.Equals(File, file) || Guesses.Contains(file, names);
+    public bool Reads(string file)
+        => string.Equals(File, file, StringComparison.OrdinalIgnoreCase) || Guesses.Contains(file, StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>A file in the copy.</summary>

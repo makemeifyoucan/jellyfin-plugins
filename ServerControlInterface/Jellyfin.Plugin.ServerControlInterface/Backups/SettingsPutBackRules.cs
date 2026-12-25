@@ -133,9 +133,10 @@ public static class SettingsPutBackRules
     public static string? Blocked(string path, SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
     {
         // Exact names alone, on Windows too, where any other case is the same file: the rules below go by them, and elsewhere
-        // nothing would read what was put back.
+        // nothing would read what was put back. A plugin that is turned off doesn't say its file's name: the copy may.
         var plugin = IsPlugin(path) ? Installed(path, copy, now) : null;
-        if (SettingsParts.IsRecased(path) || (plugin is not null && plugin.ReadsRecased(path[SettingsFiles.PluginsPrefix.Length..])))
+        var read = plugin is null ? null : plugin.File ?? Ran(path, copy)?.File;
+        if (SettingsParts.IsRecased(path) || (read is not null && SettingsFiles.PluginsPrefix + read != path))
         {
             return SettingsBackupChoice.Recased;
         }

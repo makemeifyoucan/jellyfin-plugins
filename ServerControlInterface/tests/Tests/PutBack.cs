@@ -205,11 +205,11 @@ static class PutBack
             told == "General!case, Branding!case, Transcoding!case, Transcoding=, Networking!case, Database engine!case, Logging!case, MIGRATIONS.xml!case, Mine.xml~", told);
 
         // A plugin's file goes by the name the plugin reads now, once it says which.
-        then = new[] { "Dogear.xml", "DogEar.xml", "off.xml", "traKt.xml" }.ToDictionary(p => SettingsFiles.PluginsPrefix + p, _ => Bytes("<A/>"));
-        copy = new SettingsBackupManifest { Plugins = [new() { Id = Guid.NewGuid(), Name = "Off", Version = "1.0", File = "off.xml" }], Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
-        List<SettingsBackupPlugin> plugins = [new() { Id = Guid.NewGuid(), Name = "DogEar", Version = "1.0", File = "DogEar.xml" }, new() { Id = copy.Plugins[0].Id, Name = "Off", Version = "1.0" }, new() { Id = Guid.NewGuid(), Name = "Trakt", Version = "1.0", Guesses = ["Trakt.xml"] }];
+        then = new[] { "Dogear.xml", "DogEar.xml", "off.xml", "Older.xml", "traKt.xml" }.ToDictionary(p => SettingsFiles.PluginsPrefix + p, _ => Bytes("<A/>"));
+        copy = new SettingsBackupManifest { Plugins = [new() { Id = Guid.NewGuid(), Name = "Off", Version = "1.0", File = "off.xml" }, new() { Id = Guid.NewGuid(), Name = "Older", Version = "1.0", File = "older.xml" }], Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
+        List<SettingsBackupPlugin> plugins = [new() { Id = Guid.NewGuid(), Name = "DogEar", Version = "1.0", File = "DogEar.xml" }, new() { Id = copy.Plugins[0].Id, Name = "Off", Version = "1.0", Guesses = ["Off.xml"] }, new() { Id = copy.Plugins[1].Id, Name = "Older", Version = "1.0", Guesses = ["Older.xml"] }, new() { Id = Guid.NewGuid(), Name = "Trakt", Version = "1.0", Guesses = ["Trakt.xml"] }];
         told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, [], new())));
-        check("put back: nor a plugin's, which it wouldn't read on a drive that minds case, nor one's turned off, when it is known", told == "DogEar!case, DogEar~, Off~, Trakt!case", told);
+        check("put back: nor a plugin's, which it wouldn't read on a drive that minds case, nor one's turned off, by the name the copy says it read; one that neither says stays a guess", told == "DogEar!case, DogEar~, Off~, Older!case, Trakt~", told);
 
         // Its own file so named on the disk (Windows: a plugin's program renamed since it was first saved): one rule everywhere.
         told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, [], new() { ["plugins/configurations/Dogear.xml"] = Bytes("<B/>") })));
