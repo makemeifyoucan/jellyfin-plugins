@@ -4,10 +4,11 @@
 #   tools/check-moves.sh --plugin <Folder> <base> [<head>] [--dll]   (no <head>: the working tree, new files included)
 #
 # Each changed script in the repository goes through check-moves.js (the same statements in the same order in every
-# scope; a renamed one against its old name), and the plugin's C# (the folder of <Folder>/Jellyfin.Plugin.*/*.csproj)
-# through check-moves-cs.py (the same members, each whole, serialized member order and static initializers). Every other
-# changed file (CSS, HTML, the project file, tests' C#, README, other plugins' C#) is listed as not checked: read those
-# yourself. Without --plugin, all C# is listed as not checked.
+# scope; a renamed one against its old name; one written in parts whole, so code may move between its files), and the
+# plugin's C# (the folder of <Folder>/Jellyfin.Plugin.*/*.csproj) through check-moves-cs.py (the same members, each
+# whole, serialized member order and static initializers). Every other changed file (CSS, HTML, the project file, tests'
+# C#, README, other plugins' C#) is listed as not checked: read those yourself. Without --plugin, all C# is listed as
+# not checked.
 #
 # --dll also builds the plugin's two versions without a PDB and expects the same DLL, byte for byte. That holds when only
 # usings, comments or layout changed; moving a member changes the metadata order, so a reorganization that moves members
@@ -53,30 +54,21 @@ else
 fi
 [ -n "$CHANGED" ] || { echo "OK: nothing changed"; exit 0; }
 
-show() {   # one version of a file, or nothing when it isn't there
-    if [ -n "$1" ]; then git show "$1:$2" 2>/dev/null; else cat "$2" 2>/dev/null; fi
-}
-
-STATUS=0 UNCHECKED=() CS=0
+STATUS=0 UNCHECKED=() JS="" CS=0
 while IFS=$'\t' read -r status old new; do
     [ -n "$new" ] || new=$old
     case "$new" in
         node_modules/*|*/node_modules/*) UNCHECKED+=("$new") ;;
-        *.js)
-            if [ "${status:0:1}" = A ]; then echo "DIFFERENT: $new is new"; STATUS=1; continue; fi
-            if [ "${status:0:1}" = D ]; then echo "DIFFERENT: $new is gone"; STATUS=1; continue; fi
-            show "$BASE" "$old" > "$TMP/old.js"
-            show "$HEAD" "$new" > "$TMP/new.js"
-            label=$new; [ "$old" = "$new" ] || label="$new (renamed from $old)"
-            out=$(node tools/check-moves.js "$TMP/old.js" "$TMP/new.js"); rc=$?
-            printf '%s\n' "$out" | sed "s|$TMP/new.js|$label|g; s|$TMP/old.js|$old (base)|g"
-            [ $rc = 0 ] || STATUS=$(( rc > STATUS ? rc : STATUS ))
-            ;;
+        *.js) JS+="$status"$'\t'"$old"$'\t'"$new"$'\n' ;;
         *.cs) if [ -n "$SRC" ] && [ "${new#"$SRC"/}" != "$new" ]; then CS=1; else UNCHECKED+=("$new"); fi ;;
         *) if [ "$old" = "$new" ]; then UNCHECKED+=("$new"); else UNCHECKED+=("$new (renamed from $old)"); fi ;;
     esac
 done <<< "$CHANGED"
 
+if [ -n "$JS" ]; then
+    printf '%s' "$JS" | node tools/check-moves.js "$BASE" ${HEAD:+"$HEAD"}; rc=$?
+    [ $rc = 0 ] || STATUS=$(( rc > STATUS ? rc : STATUS ))
+fi
 if [ $CS = 1 ]; then
     python3 tools/check-moves-cs.py --plugin "$PLUGIN" "$BASE" ${HEAD:+"$HEAD"}; rc=$?
     [ $rc = 0 ] || STATUS=$(( rc > STATUS ? rc : STATUS ))
