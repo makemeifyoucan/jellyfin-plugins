@@ -6928,10 +6928,12 @@
     //    passed once one of Jellyfin's players, the apps' included, is handed another song or video. Passed, and in another
     //    player than that one and the current one (which playbackManager has stopped itself), it is torn down.
     // 3. The answer to an over load's HEAD request never comes, so its player never gets the source.
-    // 4. Nor does the answer of a passed load's play, or of an over one's whose player is no longer current (let go for the
-    //    app's player: stale-player). What it has begun to play all the same (hls.js was still on its way, say) is
-    //    silenced. An over load's else goes on to Jellyfin: that late start moves the queue's place (next-stop, "a load a
-    //    stop ended").
+    // 4. An over load's play answers all the same: aborted, or playing (it waited for something else: hls.js, on its way
+    //    the first time a page needs it, 179-196). dropLoad (withheld), when
+    //    - it plays, its player handed nothing since: silenced;
+    //    - or it was passed, or its player is no longer current (let go for the app's player: stale-player).
+    //    Else on to Jellyfin: a late start that moves the queue's place (next-stop, "a load a stop ended"), or a load that
+    //    has taken the element from the item its player was handed after it, which Jellyfin then shows and can stop.
     // 5. A player still current with no stream as its load is dropped is given that load's, as its late start gave it:
     //    playbackManager can't stop a player with none for the next pick, and that pick is lost (3617).
     // The item that reaches a player last wins, not the one picked last: nothing ties a stream to its pick. With nothing
@@ -6986,13 +6988,30 @@
         });
     }
 
-    // Rules 4 and 5: a load's answer withheld.
+    // Whether a load's player has it in its element, given nothing else since.
+    function loadPlays(load) {
+        var el = loadElement(load.player);
+        return load.player.__wcfLastLoad === load && !!el && hasSource(el);
+    }
+
+    // Whether a load's hls.js, come late, has the element of the item its player was handed after it.
+    function tookElement(load) {
+        var player = load.player;
+        return player.__wcfLastLoad !== load && !!player._hlsPlayer && String(player.currentSrc()).split('#')[0] === load.stream.url;
+    }
+
+    // Rule 4: whether a load's answer is withheld.
+    function dropsAnswer(load) {
+        return !!load.over && !tookElement(load) && (loadPlays(load) || !!load.passed || load.player !== currentPlayer(foundPm));
+    }
+
+    // Rules 3 to 5: a load's answer withheld.
     function dropLoad(load) {
-        var player = load.player, el = loadElement(player);
+        var player = load.player;
         closeLoad(load);
         tellDropped(load);
         silenceOrphan(player, load);
-        if (player.__wcfLastLoad === load && el && hasSource(el)) {
+        if (loadPlays(load)) {
             tearDown(player);
         }
         if (!player.streamInfo && player === currentPlayer(foundPm)) {
@@ -7015,7 +7034,7 @@
         }
         openLoads = openLoads.concat(load).slice(-OPEN_LOADS_AT_MOST);
         return answerUnless(play(), function () { // rule 4
-            var drop = load.passed || (load.over && player !== currentPlayer(foundPm));
+            var drop = dropsAnswer(load);
             attempt('a player\'s play', drop ? dropLoad : closeLoad, [load]);
             return drop;
         });
@@ -7039,8 +7058,9 @@
     function hookSkippedLoads(pm) {
         onPlaybackEvent(pm, 'playbackstop', function (e, info) { // rule 2
             if (info && info.nextItem) {
+                var theme = themeStream(info.nextItem.playOptions || {});
                 openLoads.forEach(function (load) {
-                    load.over = load.over || load.player === info.player;
+                    load.over = load.over || (load.player === info.player && (!theme || themeStream(load.stream)));
                 });
             }
         });

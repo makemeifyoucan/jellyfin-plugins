@@ -9722,23 +9722,29 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('skipped-load: off: the song is started and current during the film (the bug)', off.during === 'song2 song1,song2 htmlaudioplayer', off.during);
     });
     test('skipped-load', async check => {
-        // A converted song, its HEAD request answered: it waits for hls.js instead, on its way when a film is picked.
-        // Nothing holds that wait back: the song is ended as it begins to play, while a Stop could no longer reach it.
-        const run = async fixes => {
+        // A converted song, its HEAD request answered: it waits for hls.js instead, on its way when next is picked.
+        // Nothing holds that wait back: hls.js comes once next plays (gap: before it reaches its player).
+        const run = async (fixes, next, gap) => {
             const waiting = [];
             const t = await skips(fixes, { head: url => Promise.resolve(/song2/.test(url) ? 'application/x-mpegurl' : 'audio/mpeg') });
             const later = t.w.setTimeout;
             t.w.setTimeout = function (fn) { if (/new Hls\(/.test(String(fn))) { waiting.push(fn); return 0; } return later.apply(this, arguments); };
+            const hls = async () => { t.waited = waiting.length; waiting.forEach(fn => fn()); await wait(500); };
             await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed();
-            await t.pick(song2); await t.pick(film1); await until(() => t.now() === 'film1', 9000); await followed();
-            t.waited = waiting.length; waiting.forEach(fn => fn()); await wait(500);
-            t.before = t.detail(); t.heard = t.sounding();
+            await t.pick(song2);
+            if (gap) { await t.pickHeld('info', next); await wait(1500); await hls(); await t.info(); } else { await t.pick(next); }
+            await until(() => t.now() === next.Id, 9000); await followed();
+            if (!gap) { await hls(); }
+            t.before = t.detail(); t.heard = t.sounding(); t.shown = t.now();
             await t.pm.stop(); await wait(1500);
             return t;
         };
-        const [on, off] = await Promise.all([run('f=skipped-load'), run('f=')]);
-        check('skipped-load: a converted song skipped while hls.js is on its way: the film alone sounds, and a Stop ends it', on.waited === 1 && on.heard === 'film1' && !on.sounding() && !on.pm.getCurrentPlayer() && on.counted() === 1 && !on.audio._hlsPlayer && !on.failed(), on.before + ' | after the Stop ' + on.detail());
+        const [on, off, early, song] = await Promise.all([run('f=skipped-load', film1), run('f=', film1), run('f=skipped-load', film1, true), run('f=skipped-load', song3)]);
+        const alone = t => t.waited === 1 && t.heard === 'film1' && !t.sounding() && !t.pm.getCurrentPlayer() && t.counted() === 1 && !t.audio._hlsPlayer && !t.failed();
+        check('skipped-load: a converted song skipped while hls.js is on its way: the film alone sounds, and a Stop ends it', alone(on), on.before + ' | after the Stop ' + on.detail());
+        check('skipped-load: ...hls.js come before the film reaches its player: the same', alone(early), early.before + ' | after the Stop ' + early.detail());
         check('skipped-load: off: both sound (the bug)', off.heard.split(',').length === 2, off.before);
+        check('skipped-load: ...another song picked: the one skipped takes its element, as Jellyfin has it, and is the one shown', song.waited === 1 && song.heard === 'song2' && song.shown === 'song2' && !song.sounding() && !song.failed(), song.before);
     });
     test('skipped-load', async check => {
         // The same song picked twice, the first press's HEAD request held: the second's is its own.
@@ -9775,6 +9781,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await under.pickHeld('file', film1);
         await under.pick(songItem('theme1'), THEME_PLAY); await under.file('film1'); await until(() => under.now() === 'film1', 9000);
         check('skipped-load: a theme song played as a film loads drops nothing: the film plays', under.now() === 'film1' && /film1/.test(under.sounding()) && !under.counted(), under.detail());
+        // ...nor of a song over another, whose player playbackManager stops for the theme.
+        const song = await skips('f=skipped-load');
+        await overSong(song, 'head'); await song.pick(songItem('theme1'), THEME_PLAY); await until(() => song.now() === 'theme1', 9000); await followed();
+        await song.head(); await until(() => song.now() === 'song2', 9000); await followed();
+        check('skipped-load: a theme song played as a song loads over another: that song plays once it is there', song.sounding() === 'song2' && song.now() === 'song2' && !song.counted() && !song.failed(), song.detail());
         const over = await skips('f=skipped-load');
         await over.pickHeld('head', songItem('theme1'), THEME_PLAY);
         await over.pick(film1); await until(() => over.now() === 'film1', 9000); await over.head();
