@@ -6167,31 +6167,29 @@
             return;
         }
         onPlay(player, '__wcfPosition', positionPlay);
-        var now = readPosition(pm, player);
-        if (!now) {
-            return;
-        }
-        var p = pendingFor(player, now.item);
+        // The position as the change takes it: getPlayerState's may be loading-place's.
+        var item = streamItem(player.streamInfo), ticks = pm.getCurrentTicks(player) || 0;
+        var p = pendingFor(player, item);
         if (!p) {
             // The current stream plays: Jellyfin's position is right. Kept for a change during the reload.
-            reloadPending = { player: player, item: now.item, ticks: now.ticks, reloading: false, since: Date.now(), expected: 1 };
+            reloadPending = { player: player, item: item, ticks: ticks, reloading: false, since: Date.now(), expected: 1 };
             return;
         }
         p.since = Date.now();
         p.expected++;
         if (!p.reloading) {
-            p.ticks = now.ticks; // a stream plays (none of the reloads has started yet, or an earlier one plays): right too
+            p.ticks = ticks; // a stream plays (none of the reloads has started yet, or an earlier one plays): right too
             return;
         }
         if (p.answerMs !== undefined) {
             return; // answered from the kept position already in this reload: Jellyfin reads that again
         }
-        if (Math.abs(now.ticks - p.ticks) <= 10 * 10000000) {
+        if (Math.abs(ticks - p.ticks) <= 10 * 10000000) {
             evidence('stream-position', 'clean', 'Jellyfin kept the position through a change during a reload');
             return;
         }
-        if (bug('stream-position', name + ' during a reload: Jellyfin read ' + clock(now.ticks) + ' instead of ' + clock(p.ticks)) && answerPosition(player, p, now.ticks)) {
-            applied('stream-position', name + ': kept ' + clock(p.ticks) + ' (Jellyfin read ' + clock(now.ticks) + ')');
+        if (bug('stream-position', name + ' during a reload: Jellyfin read ' + clock(ticks) + ' instead of ' + clock(p.ticks)) && answerPosition(player, p, ticks)) {
+            applied('stream-position', name + ': kept ' + clock(p.ticks) + ' (Jellyfin read ' + clock(ticks) + ')');
         }
     }
 
@@ -6345,11 +6343,12 @@
     // player itself: getPlayerData returns the player), it was set aside. The flag is cleared and that 'stopped' handed to
     // Jellyfin again, still within its dispatch: the player isn't torn down yet (its stop destroys it after), so
     // onPlaybackStopped reads it as at any stop, and stops it: the stop report, playbackstop, the cleared queue. While the
-    // new stream loads, the report is at where it starts (playerStartPositionTicks: Jellyfin reads 0 for an HLS one, which
-    // the server would keep as the resume point), that play's answer is withheld from Jellyfin, and the player's own
-    // destroy tears it down if it plays after all. The video player's destroy can't when the stop came before its play
-    // gave the <video> its source: play() holds the element (htmlVideoPlayer/plugin.js v12.4 516), then waits
-    // (updateVideoUrl, 519: a request on iOS and macOS for a live HLS transcode; getIncludeCorsCredentials, 565 and
+    // new stream loads and Jellyfin reads 0, the report is at where it starts (playerStartPositionTicks): the server would
+    // keep the 0 as the resume point. A position above 0 stands: a seek made since, the old stream playing on until the
+    // element has the new one, or the saved place loading-place answers. That play's answer is withheld from Jellyfin, and
+    // the player's own destroy tears it down if it plays after all. The video player's destroy can't when the stop came
+    // before its play gave the <video> its source: play() holds the element (htmlVideoPlayer/plugin.js v12.4 516), then
+    // waits (updateVideoUrl, 519: a request on iOS and macOS for a live HLS transcode; getIncludeCorsCredentials, 565 and
     // 654) before the source goes in (577, 660). The stop's destroy takes the element out of the page and off the player
     // (963-1006), play() carries on with it, and it plays outside the page, heard and out of anyone's reach. So the
     // <video> the player had as the reload began is kept, and silenced if the ended load answers with it out of the page.
@@ -7556,10 +7555,12 @@
     // sought to or retried from. So the start and progress reports made meanwhile say it too. The server has kept that
     // place before, so reporting it again changes nothing there (UserDataManager.cs v12.4 UpdatePlayState).
     // Left as Jellyfin reads it:
-    // - an item that has played (the mark is on the item, which a change of its stream keeps: playbackmanager.js v12.4
-    //   1725, and a new play of it takes off): its saved place is out of date by then, and a 0 may be the user's, gone
-    //   back to the beginning;
-    // - one opened at its beginning, or with no saved place;
+    // - an item that has played since it was opened (a new stream of it, a change's, is no new opening): its saved place
+    //   is out of date by then, and a 0 may be the user's, gone back to the beginning. An opening is the item's
+    //   playOptions, made anew at each play it is picked for (playbackmanager.js v12.4 2353), so the mark is on them; an
+    //   item picked again from the queue keeps those of its first opening (3100, 3222), and so stays marked;
+    // - one opened at its beginning (its playOptions' start, not its stream's: a change made before anything loaded has
+    //   its stream start at 0 wherever the item was opened), or with no saved place;
     // - one with several versions: the server books the stop on the version played, UserData may be another one's;
     // - players that may not say 'playing' (LOADING_PLAYERS are those whose code does, jellyfin-web's and mpv's), and a
     //   conversion whose stream starts at the place itself (transcodingOffsetTicks), which reads right.
@@ -7568,14 +7569,20 @@
     // be the browser's doing, as today. Watching, the place is only told as lost, and kept from then on.
     var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
 
+    // The opening stream plays for (above): its item's playOptions, kept on it from its first 'playing' on, as the item can
+    // be picked again, with new ones, while it plays.
+    function openingOf(stream) {
+        return stream.__wcfOpened || (stream.item && stream.item.playOptions);
+    }
+
     // The saved place of the item player loads, to keep (above); else 0.
     function unplayedPlace(player) {
-        var stream = player && LOADING_PLAYERS.indexOf(player.id) >= 0 && player.streamInfo, item = stream && stream.item;
-        if (!item || item.__wcfItemPlayed || !stream.playerStartPositionTicks || stream.transcodingOffsetTicks ||
+        var stream = player && LOADING_PLAYERS.indexOf(player.id) >= 0 && player.streamInfo, opened = stream && openingOf(stream);
+        if (!opened || opened.__wcfPlayed || !opened.startPositionTicks || stream.transcodingOffsetTicks ||
             (stream.mediaSource && stream.mediaSource.hasAlternateVersions)) {
             return 0;
         }
-        return (item.UserData && item.UserData.PlaybackPositionTicks) || 0;
+        return (stream.item.UserData && stream.item.UserData.PlaybackPositionTicks) || 0;
     }
 
     function loadingState(state, player) {
@@ -7619,26 +7626,13 @@
         onPlaybackEvent(pm, 'playbackstop', loadingStop);
     }
 
-    // A play that isn't a reload: its item hasn't played, whatever became of an earlier play of the same object (a
-    // details page gone back to hands it over again: itemDetails/index.js v12.4 1974 and 2141, its UserData new).
-    function loadingPlay(streamInfo, play) {
-        if (streamInfo && streamInfo.item && !isReload(streamInfo)) {
-            streamInfo.item.__wcfItemPlayed = false;
-        }
-        return play();
-    }
-
     FIXES['loading-place'] = function () {
         withPlaybackManager(hookLoadingPlace);
-        onEachPlayer(function (player) {
-            if (player && LOADING_PLAYERS.indexOf(player.id) >= 0) {
-                onPlay(player, '__wcfLoadingPlace', loadingPlay);
-            }
-        });
         onTrigger('playing', function (player, args, dispatch) {
-            var item = player && player.streamInfo && player.streamInfo.item;
-            if (item) {
-                item.__wcfItemPlayed = true;
+            var stream = player && player.streamInfo, opened = stream && openingOf(stream);
+            if (opened) {
+                stream.__wcfOpened = opened;
+                opened.__wcfPlayed = true;
             }
             return dispatch();
         });

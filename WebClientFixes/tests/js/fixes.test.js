@@ -1046,7 +1046,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('wrapper guard: a function jellyfin-web calls often runs through one link at most (a table of handlers is one)', !crowded.length, crowded.join());
         const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
-        const player = 'player.play:7,player.getDeviceProfile:1';
+        const player = 'player.play:6,player.getDeviceProfile:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
             'Storage.setItem:1,Events.trigger:1,playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
@@ -8642,7 +8642,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // opts.song: a song on the audio player (which fades out for a stop, but on a TV, opts.tv) instead of the film
     // (with opts.hls, a converted song); opts.other: the film on
     // another plugin's player; opts.hls: a browser playing HLS through hls.js, a playlist's answer waiting for plays();
-    // opts.unannounced: the film's first stream still loading; opts.speed: the user's; opts.parts(player): as
+    // opts.unannounced: the film's first stream still loading; opts.start, opts.speed, opts.parts(player): as
     // streamChanges'. opts.early: the stop comes as the player's play has just been handed the stream, before the element
     // has its source (encodings() only arms it, stop() does both): the load carries on, on the element the stop took
     // out of the page (htmlVideoPlayer/plugin.js v12.4 lines 516-520, 654-663).
@@ -8660,7 +8660,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         let destroyed = 0, win = null, stops = 0, early = false, set = false, waits = null;
         const t = await streamChanges(fixes, {
             updateVideoUrl: () => (waits ? new Promise(go => { waits.push(go); }) : Promise.resolve()),
-            hls: opts.hls, tv: opts.tv, speed: opts.speed, other: opts.other, song: opts.song, loading: opts.unannounced,
+            hls: opts.hls, start: opts.start, tv: opts.tv, speed: opts.speed, other: opts.other, song: opts.song, loading: opts.unannounced,
             before: w => { win = w; },
             parts: player => {
                 const play = player.play, destroy = player.destroy;
@@ -8750,6 +8750,17 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('stream-stop: ...the change then left over: its new stream not started, nothing reported after the stop (counted too)', !t.loaded() && stoppedAt(t, 5060000000) && !t.answered() && appliedCount(t.w, 'stream-stop') === 2 && appliedDetails(t.w, 'stream-stop')[1] === 'kept a stream change from playing after the player stopped', `${t.loaded()} ${t.stops()} ${t.stopped()} ${t.videos()}`);
         await wait(50);
         check('stream-stop: ...and that once', t.stops() === 1 && t.stopped().length === 1 && appliedCount(t.w, 'stream-stop') === 2);
+    });
+    test('stream-stop', async check => {
+        // The quality changed, then a seek to 20 s on once the new stream has its first part (not playing yet), and a Stop:
+        // where Jellyfin has the player, not where the new stream started.
+        const t = await streamStops(['stream-stop']);
+        await t.change(); await t.info(); await t.encodings();
+        t.loading().forEach(v => t.media.metadata(v, 600, true)); await elementTurns();
+        const waits = t.player.isChangingStream;
+        await t.change(() => t.pm.seek(AT_826 + 200000000)); await elementTurns();
+        await t.stop();
+        check('stream-stop: a seek while the new stream loads, then a Stop: at the place sought', waits === true && t.stopped().join() === String(AT_826 + 200000000) && appliedCount(t.w, 'stream-stop') === 1, `waits ${waits} stopped at ${t.stopped()} counted ${appliedCount(t.w, 'stream-stop')}`);
     });
     test('stream-stop', async check => {
         // A fix failing after it has handed a play on (onPlay; here stream-stop marking the reload on a player that
@@ -10052,7 +10063,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // converted ones, played through hls.js.
     const THEME_PLAY = { aspectRatio: 'cover', fullscreen: false, enableRemotePlayers: false }; // themeMediaPlayer.js playThemeMedia's options
     async function firstStop(fixes, opts = {}) {
-        const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made }, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {}));
+        const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made, updateVideoUrl: opts.updateVideoUrl }, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {}));
         t.pm.hold('playbackInfo');
         if (opts.slow) {
             t.media.defaultDuration = undefined;
@@ -10607,21 +10618,26 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // ================================================================ loading-place (not reported)
     // A 10-minute item with a saved place at 5:00, opened there over another one that plays (Jellyfin's bug: over nothing,
     // no player is current to report a stop), its file still loading (firstStop's slow). opts.song: two songs, else two
-    // films. opts.start, opts.saved: the place asked for, the saved one. opts.made: as jellyfinPlayback's.
+    // films. opts.start, opts.saved: the place asked for, the saved one. opts.made, opts.updateVideoUrl: as
+    // jellyfinPlayback's.
     // opts.parts(t): the players changed before anything plays. stopped(): the positions of the second item's stop
     // reports. fails(): its file, and each of Jellyfin's retries, failing to load.
     const FIVE_MINUTES = 3000000000;
     async function loadingAt(fixes, opts = {}) {
-        const t = await firstStop(fixes, { slow: true, made: opts.made }), start = 'start' in opts ? opts.start : FIVE_MINUTES;
+        const t = await firstStop(fixes, { slow: true, made: opts.made, updateVideoUrl: opts.updateVideoUrl }), start = 'start' in opts ? opts.start : FIVE_MINUTES;
         const item = id => Object.assign((opts.song ? songItem : filmItem)(id), { RunTimeTicks: 2 * FIVE_MINUTES, UserData: { PlaybackPositionTicks: opts.saved === undefined ? FIVE_MINUTES : opts.saved } });
         if (opts.parts) { opts.parts(t); }
         await t.pick(item('first')); await t.fetched(); await t.arrive();
         await until(() => t.startedItems() === 'first', 30000);
-        await t.pick(item('second'), { startPositionTicks: start }); await t.fetched();
-        await until(() => t.loading().length > 0, 30000);
+        t.loads = async () => { await t.fetched(); await until(() => t.loading().length > 0, 30000); }; // the server's answer, then the file asked for
+        await t.pick(item('second'), { startPositionTicks: start }); await t.loads();
         t.el = t.loading().pop();
         t.stopped = () => t.pm.reports.filter(r => r.kind === 'stopped' && r.ItemId === 'second').map(r => r.PositionTicks).join();
         t.begin = async () => { t.media.metadata(t.el, 600); await until(() => t.startedItems() === 'first,second', 30000); await followed(); };
+        t.resumed = async (again, place) => { // over the first one, playing again
+            await t.pick(item('first')); await t.loads(); await t.arrive(); await until(() => /first$/.test(t.startedItems()), 30000);
+            await t.pick(again, { startPositionTicks: place }); await t.loads();
+        };
         t.fails = async () => {
             for (let tries = 0; tries < 5 && !t.stopped(); tries++) {
                 const el = t.loading().pop();
@@ -10702,11 +10718,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         await again.begin(); await again.pm.stop(); await followed();
         const played = again.stopped(), item = again.pm.streamInfos[1].item;
         item.UserData = { PlaybackPositionTicks: 3600000000 };
-        await again.pick(filmItem('first')); await again.fetched();
-        await until(() => again.loading().length > 0, 30000);
-        await again.arrive(); await until(() => /first$/.test(again.startedItems()), 30000);
-        await again.pick(item, { startPositionTicks: 3600000000 }); await again.fetched();
-        await until(() => again.loading().length > 0, 30000);
+        await again.resumed(item, 3600000000);
         await again.pm.stop(); await followed();
         check('loading-place: an item resumed again from the page it was played from, stopped while it loads: at its new saved place', again.stopped() === `${played},3600000000` && appliedCount(again.w, 'loading-place') === 1, again.told());
         both.media.fail(both.el, 4); await followed();
@@ -10718,13 +10730,96 @@ async function jellyfinPlayback(fixes, opts = {}) {
     test('loading-place', async check => {
         // An item that has played: its saved place is out of date, so a change of its stream, left while the new one loads,
         // is as Jellyfin has it (a limit).
-        const t = await streamStops(['loading-place']);
+        // UserData new since it plays, as its page has it from the server's message of the start (itemDetails/index.js v12.4 2101).
+        const t = await streamStops(['loading-place'], { start: FIVE_MINUTES });
         t.pm.currentItem(t.player).UserData = { PlaybackPositionTicks: FIVE_MINUTES };
         await t.change(); await t.info(); await t.encodings();
         const loading = t.loading().length;
         await t.elsewhere(); await followed();
         const at = t.pm.reports.filter(r => r.kind === 'stopped').map(r => r.PositionTicks).join();
         check('loading-place: something else picked while the new stream of an item that has played loads: left to Jellyfin', loading === 1 && at === '0' && untold(t), `loading ${loading} at ${at}`);
+    });
+    test('loading-place', async check => {
+        // An item resumed from its page, which has the server's new UserData as it plays (the message of its start), gone
+        // back to its beginning and stopped there. And one resumed twice from a page that missed that message (hidden
+        // meanwhile), so with the UserData of its first opening, stopped as it loads.
+        const [back, twice] = await Promise.all([loadingAt('f=&c=loading-place'), loadingAt('f=loading-place')]), item = twice.pm.streamInfos[1].item;
+        await back.begin(); back.pm.streamInfos[1].item.UserData = { PlaybackPositionTicks: FIVE_MINUTES };
+        back.pm.seek(0); await followed(); await back.pm.stop(); await followed();
+        await twice.begin(); await twice.pm.stop(); await followed();
+        await twice.resumed(item, FIVE_MINUTES);
+        await twice.pm.stop(); await followed();
+        check('loading-place: an item that plays, its page given its UserData anew, gone back to its beginning: stopped at 0:00', back.stopped() === '0' && untold(back), back.told());
+        check('loading-place: an item resumed again from a page with its old UserData, stopped while it loads: at that saved place', twice.stopped() === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(twice.w, 'loading-place') === 1, twice.told());
+    });
+    test('loading-place', async check => {
+        // Resumed from its page while it still plays: the old stream goes on after a stall (playing) while Jellyfin
+        // measures the bitrate for the new one. Stopped as that one loads.
+        // back: the old stream gone back to its beginning, and stopped there, before the new one is asked for.
+        const [t, back] = await Promise.all([loadingAt('f=loading-place'), loadingAt('f=&c=loading-place')]);
+        for (const p of [t, back]) {
+            await p.begin();
+            p.pm.hold('precheck');
+            p.pm.play({ items: [p.pm.streamInfos[1].item], startPositionTicks: FIVE_MINUTES }).catch(() => {});
+            await until(() => p.pm.held('precheck') > 0, 30000);
+            p.el.dispatchEvent(new p.w.Event('playing')); await followed();
+        }
+        back.pm.seek(0); await followed(); await back.pm.stop(back.video); await followed();
+        check('loading-place: ...the old stream gone back to its beginning and stopped meanwhile: at 0:00', back.stopped() === '0' && untold(back), back.told());
+        t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000);
+        await t.loads(); await t.pm.stop(); await followed();
+        check('loading-place: an item resumed from its page while it plays, going on after a stall meanwhile, stopped while it loads: at its saved place', t.stopped() === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(t.w, 'loading-place') === 1, t.told());
+    });
+    test('loading-place', async check => {
+        // The quality lowered before anything of a resumed film has loaded, then a Stop as the new stream loads: Jellyfin
+        // asks for that one at 0:00, which isn't the place the film was opened at. With stream-early, which keeps that
+        // stream the player's (Jellyfin alone goes back to the first one, opened at the place).
+        const t = await loadingAt('f=loading-place,stream-stop,stream-early');
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); await followed();
+        await until(() => t.video.streamInfo.resetSubtitleOffset === false, 30000); await followed();
+        const start = t.video.streamInfo.playerStartPositionTicks;
+        await t.pm.stop(t.video); await followed();
+        check('loading-place: a change of quality before a resumed film loads, then a Stop: at its saved place', start === 0 && placeKept(t), `from ${start} ${t.told()}`);
+    });
+    test('loading-place', async check => {
+        // The same, the first stream playing at 5:00 after all while the new one waits for its source (updateVideoUrl's
+        // request, or the first download of hls.js), and a Stop 20 s on: where the film is, not the new stream's 0:00.
+        let wait = false;
+        const t = await loadingAt('f=loading-place,stream-stop,stream-early', { updateVideoUrl: () => (wait ? new Promise(() => {}) : Promise.resolve()) });
+        wait = true;
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); await followed();
+        await until(() => t.video.streamInfo.resetSubtitleOffset === false, 30000); await followed();
+        t.media.honorFragment = true; t.media.metadata(t.el, 600); await followed(); t.media.advance(t.el, 20);
+        const read = t.pm.getPlayerState(t.video).PlayState.PositionTicks;
+        await t.pm.stop(t.video); await followed();
+        check('loading-place: ...the first stream playing on meanwhile: stopped where it is', read === FIVE_MINUTES + 200000000 && t.stopped() === String(read), `read ${read} ${t.told()}`);
+    });
+    test('loading-place', async check => {
+        // Queued first, resumed at 5:00 and played to its end (its place on the server cleared), then picked again from the
+        // queue: Jellyfin opens the same item object, its UserData and place as they were at first. Stopped as it loads.
+        const t = await loadingAt('f=&c=loading-place'), item = t.pm.streamInfos[1].item;
+        const asked = () => until(() => t.pm.held('playbackInfo') > 0, 30000), plays = async last => { t.media.metadata(t.loading().pop(), 600); await until(() => last.test(t.startedItems()), 30000); await followed(); };
+        await t.begin(); await t.pm.stop(); await followed();
+        await t.pick(item, { items: [item, filmItem('third')], startPositionTicks: FIVE_MINUTES }); await t.loads(); await plays(/second$/);
+        item.UserData = { PlaybackPositionTicks: FIVE_MINUTES }; // the server's message of its start
+        t.media.finish(t.element()); await asked(); await t.loads(); await plays(/third$/);
+        t.pm.setCurrentPlaylistItem(item.PlaylistItemId); await asked(); await t.loads();
+        await t.pm.stop(); await followed();
+        check('loading-place: a film played to its end, picked again from the queue and stopped while it loads: not put back at its old place', /,0$/.test(t.stopped()) && untold(t), t.told());
+    });
+    test('loading-place', async check => {
+        // With stream-position: a resumed film's first part there, then two changes, the second as the first one's stream
+        // loads. stream-position reads where Jellyfin is, not the place loading-place answers.
+        const [on, watched] = await Promise.all([loadingAt('f=loading-place,stream-position'), loadingAt('f=loading-place&c=stream-position')]);
+        for (const t of [on, watched]) {
+            t.media.honorFragment = true; t.media.metadata(t.el, 600, true); await followed(); t.media.honorFragment = false;
+            t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); await followed();
+            await until(() => t.pm.changes.length === 1 && t.loading().length > 0, 30000);
+            t.pm.setMaxStreamingBitrate({ maxBitrate: 2e6 }); await followed();
+            t.asked = t.pm.changes.map(c => c.ticks).join();
+        }
+        check('loading-place: with stream-position, a second change while a resumed film loads: at 5:00 again, counted', on.asked === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(on.w, 'stream-position') === 1, `asked at ${on.asked} ${on.told()}`);
+        check('loading-place: ...stream-position checking: the bug, no clean pass', checksOf(watched) === 'stream-position:bug', `asked at ${watched.asked} ${watched.told()}`);
     });
 
     // ================================================================ early-tracks (not reported)
