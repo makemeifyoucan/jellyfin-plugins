@@ -205,8 +205,8 @@ public sealed class BookOverrides : IDisposable
 
     /// <summary>
     /// Makes the covers folder, at start, at each read again of the edits and before a cover is saved, so a data folder
-    /// out of reach at start (dogear-data-folder-stops-start) neither stops the plugin nor keeps covers out once it is
-    /// back. False, logged, when it can't be made.
+    /// out of reach at start (dogear-bug-data-folder-stops-start) neither stops the plugin nor keeps covers out once it
+    /// is back. False, logged, when it can't be made.
     /// </summary>
     public bool MakeCoverDirectory()
     {
@@ -223,7 +223,7 @@ public sealed class BookOverrides : IDisposable
     }
 
     // Called under the lock, so writes happen in the order of the changes. JsonFile.Write used to have its failure
-    // dropped here: the edit was answered as saved and lost at the next restart (dogear-edit-save-ignored).
+    // dropped here: the edit was answered as saved and lost at the next restart (dogear-bug-edit-save-ignored).
     private void Save()
     {
         _save.MarkDirty();

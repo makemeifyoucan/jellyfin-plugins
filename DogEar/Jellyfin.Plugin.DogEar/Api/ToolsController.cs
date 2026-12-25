@@ -152,7 +152,7 @@ public sealed class ToolsController : DogEarControllerBase
         }
 
         // The reason goes to the page, which shows it (audiobooks.js toastWhy): a bare 404 left the admin guessing
-        // (dogear-page-server-reasons).
+        // (dogear-bug-page-server-reasons).
         // A JSON Message: shown whatever its length (a stuck change's reason holds paths).
         if (_combiner.DeleteOriginals(book) is not { } why)
         {

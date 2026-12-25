@@ -234,8 +234,9 @@ public partial class Plugin
     // can't be read and the plugin isn't disposed. Read: they apply, and ConfigurationChanged is raised after that lock
     // but before their answer changes, while the hold still holds its handlers' work (the index read again, Recently
     // Added's pass, new books' flush): the hold's end that the answer starts then runs it once, not once more after
-    // ConfigurationChanged (dogear-settings-read-double-rebuild). Corrupt: the defaults stay, nothing is raised, and the
-    // hold narrows to what broken settings hold. Never throws: an exception left in a timer's callback ends the process.
+    // ConfigurationChanged (dogear-bug-settings-read-double-rebuild). Corrupt: the defaults stay, nothing is raised,
+    // and the hold narrows to what broken settings hold. Never throws: an exception left in a timer's callback ends the
+    // process.
     private void ReadAgain()
     {
         try

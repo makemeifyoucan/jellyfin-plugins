@@ -7569,15 +7569,25 @@
     // be the browser's doing, as today. Watching, the place is only told as lost, and kept from then on.
     var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
 
-    // The opening stream plays for (above): its item's playOptions, kept on it from its first 'playing' on, as the item can
-    // be picked again, with new ones, while it plays.
+    function loadingPlayer(player) {
+        return !!player && LOADING_PLAYERS.indexOf(player.id) >= 0;
+    }
+
+    // The opening stream plays for (above): its item's playOptions, kept on it as its player is handed it (or, for a player
+    // stepped into later, first says 'playing'), as the item can be picked again, with new ones, while it loads or plays.
+    // Picked again before that, while the server is asked for the stream, it counts for the second pick.
     function openingOf(stream) {
         return stream.__wcfOpened || (stream.item && stream.item.playOptions);
     }
 
+    function openedPlay(stream, play) {
+        stream.__wcfOpened = openingOf(stream);
+        return play();
+    }
+
     // The saved place of the item player loads, to keep (above); else 0.
     function unplayedPlace(player) {
-        var stream = player && LOADING_PLAYERS.indexOf(player.id) >= 0 && player.streamInfo, opened = stream && openingOf(stream);
+        var stream = loadingPlayer(player) && player.streamInfo, opened = stream && openingOf(stream);
         if (!opened || opened.__wcfPlayed || !opened.startPositionTicks || stream.transcodingOffsetTicks ||
             (stream.mediaSource && stream.mediaSource.hasAlternateVersions)) {
             return 0;
@@ -7628,6 +7638,11 @@
 
     FIXES['loading-place'] = function () {
         withPlaybackManager(hookLoadingPlace);
+        onEachPlayer(function (player) {
+            if (loadingPlayer(player)) {
+                onPlay(player, '__wcfOpenedPlay', openedPlay);
+            }
+        });
         onTrigger('playing', function (player, args, dispatch) {
             var stream = player && player.streamInfo, opened = stream && openingOf(stream);
             if (opened) {
