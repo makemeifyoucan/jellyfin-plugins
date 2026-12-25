@@ -858,6 +858,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="loading-place">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixLoadingPlace"><span>Place lost when stopped while loading</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Stopping or leaving a film while it is still loading sends it back to the beginning, and the place it was left at before is lost.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin tells the server where an item was stopped by asking the player for its position. While the file loads the player answers 0:00, even when the item was opened to resume at a place, and the server keeps that as its new place. The fix answers the item's saved place until the item starts to play, so nothing changes on the server. It works for films, episodes and audiobooks in Jellyfin's own players, when Stop, Home or Back is pressed, when something else is picked, and when the item fails to load. An item started from its beginning, and one with several versions, are left as they are. Every browser, Jellyfin Desktop, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="early-tracks">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
