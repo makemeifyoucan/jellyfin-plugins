@@ -18,7 +18,7 @@
 // class follows each render into another view, before React draws its cards, and is set as LibraryProvider's
 // observer is found (after the provider's first render). Only the modern app has a LibraryProvider (AppLayout.tsx;
 // the router is built once, from the layout as the page loads): the legacy and TV layouts' pages never set it.
-// Movie cards drawn on that tab are noticed through a 1 ms style animation of this script's (animationstart): square
+// Movie cards drawn on that tab are noticed as they come to show (onShown): square
 // cards and, while checking, poster cards; one look a moment after each batch. Square cards are the bug (with the
 // rule on, counted as stepping in). Checking: poster cards where Auto would have made squares are a clean pass, the
 // median worked out as setCardData works it out over the items LibraryProvider's last render gave ItemsView (its
@@ -35,8 +35,8 @@ function moviesRender(view, beforeView, observer) {
     document.documentElement.classList.toggle(MOVIES_TAB, view.type === 'movies' && SHAPED_IMAGES.indexOf(view.settings.ImageType) < 0);
 }
 
-function movieCardsDrawn(e) {
-    if (e.animationName === MOVIE_DRAWN && !moviesLook) {
+function movieCardsDrawn() {
+    if (!moviesLook) {
         moviesLook = setTimeout(judgeMovieCards, 0); // once the batch has started: one look for all its cards
     }
 }
@@ -100,13 +100,12 @@ FIXES['movie-posters'] = function () {
     var squares = '.' + MOVIE_POSTERS + '.' + MOVIES_TAB + ' .card.squareCard[data-type="Movie"]';
     addStyle(squares + ' .cardPadder-square { padding-bottom: 150%; }\n' +
         '@media not all and (min-width: 31.25em) { ' + squares + ' { width: 33.333333333333333%; } }\n' +
-        '@keyframes ' + MOVIE_DRAWN + ' { from { opacity: 1; } to { opacity: 1; } }\n' +
         '.' + MOVIES_TAB + ' .card.squareCard[data-type="Movie"] { animation: ' + MOVIE_DRAWN + ' 1ms; }');
     if (checking('movie-posters')) {
         addStyle('.' + MOVIES_TAB + ' .card.portraitCard[data-type="Movie"] { animation: ' + MOVIE_DRAWN + ' 1ms; }');
     }
     ruleOn('movie-posters');
-    document.addEventListener('animationstart', movieCardsDrawn, true);
+    onShown(MOVIE_DRAWN, movieCardsDrawn);
     withQueryClient(function (client) {
         onLibraryRender(client, moviesRender);
     });
