@@ -211,9 +211,9 @@ static class PutBack
         told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, [], new())));
         check("put back: nor a plugin's, which it wouldn't read on a drive that minds case, nor one's turned off, when it is known", told == "DogEar!case, DogEar~, Off~, Trakt!case", told);
 
-        // Its own file so named on the disk (Windows: a plugin's program renamed since it was first saved).
+        // Its own file so named on the disk (Windows: a plugin's program renamed since it was first saved): one rule everywhere.
         told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, [], new() { ["plugins/configurations/Dogear.xml"] = Bytes("<B/>") })));
-        check("put back: a plugin's file so named here too, all the same", told.StartsWith("DogEar~, ", StringComparison.Ordinal), told);
+        check("put back: nor where the server has a plugin's file under that name too", told.StartsWith("DogEar!case, ", StringComparison.Ordinal), told);
     }
 
     private static void Libraries(Action<string, bool, string?> check)

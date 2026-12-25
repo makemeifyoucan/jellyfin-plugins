@@ -132,9 +132,12 @@ public static class SettingsPutBackRules
     /// <summary>Why a file of a copy can't be put back (<see cref="SettingsBackupChoice.Blocked"/>), or null when it can.</summary>
     public static string? Blocked(string path, SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
     {
-        if (SettingsParts.IsRecased(path))
+        // Exact names alone, on Windows too, where any other case is the same file: the rules below go by them, and elsewhere
+        // nothing would read what was put back.
+        var plugin = IsPlugin(path) ? Installed(path, copy, now) : null;
+        if (SettingsParts.IsRecased(path) || (plugin is not null && plugin.ReadsRecased(path[SettingsFiles.PluginsPrefix.Length..])))
         {
-            return SettingsBackupChoice.Recased; // first: the rules below go by the exact names
+            return SettingsBackupChoice.Recased;
         }
 
         if (path is SettingsFiles.ConfigPrefix + "database.xml" or SettingsFiles.ConfigPrefix + "migrations.xml")
@@ -144,15 +147,9 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Never;
         }
 
-        var plugin = IsPlugin(path) ? Installed(path, copy, now) : null;
         if (IsPlugin(path) ? plugin is null : IsLibrary(path) && !now.Libraries.Contains(path.Split('/')[^2]))
         {
             return SettingsBackupChoice.Gone;
-        }
-
-        if (plugin is not null && plugin.ReadsRecased(path[SettingsFiles.PluginsPrefix.Length..]) && !now.Files.ContainsKey(path))
-        {
-            return SettingsBackupChoice.Recased; // unless this server has it under that name too: then it goes back over it
         }
 
         if (!IsPlugin(path) && copy.ServerVersion != now.ServerVersion)
