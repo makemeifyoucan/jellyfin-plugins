@@ -217,14 +217,34 @@ Jellyfin's own backup (Dashboard › Backups) holds no plugin's settings. So thi
   words (*Transcoding*, *Library Films*, a plugin's name), with the plugins that were updated, new or gone.
 - **Download** saves a copy as a zip, in a browser (Jellyfin's apps can't). It can hold passwords and API keys that Jellyfin or a plugin keeps in its settings:
   put it somewhere safe. **Delete…** asks first.
+- **Upload a copy…** adds one you downloaded before, to a new server (*After a dead disk*, below) or to this one once it
+  was deleted here. It joins the list on top, dated when it was made, and isn't compared with this server's own copies.
+  The server takes only a whole copy, as Download saved it: one with a file changed, missing or added, or zipped again
+  with a folder around it, is refused, and the page says why. That says nothing of who made it: upload only copies you
+  downloaded yourself. The limits are 20 MB, 2,000 files and 100 MB unpacked (a small server's copy is a few KB). A
+  proxy in front of Jellyfin can have a lower one: nginx's is 1 MB unless `client_max_body_size` says otherwise.
 - **Put back…** lists the parts of a copy, each *Same as now* or *Changed since*, with none ticked. See below.
 - **Kept:** the last 10 automatic copies, and the last one of each month for the 12 latest months that have any. Those
-  you make stay until you delete them. A month goes by the server's clock: a copy made while it was wrong can take the
+  you make or upload stay until you delete them. A month goes by the server's clock: a copy made while it was wrong can take the
   place of another month's. They are in Jellyfin's data folder (`data/ServerControlInterface/settings-backups`; the page names it), where only
   the account Jellyfin runs as can read them. That is the same disk as the settings: for a copy that survives the disk,
   download one, or include that folder in the server's own backups.
 - A copy that can't be made holds nothing up: an install waits for it for 10 seconds at most, a stop for 5. The server's
   log says why, one made by hand says so on the page after a minute at most, and when the daily one fails, Server health reports the failed task.
+
+### After a dead disk
+
+With a copy you downloaded, on the new server:
+
+1. Install the Jellyfin version the copy was made on (on another one, only plugins' settings can be put back), and
+   finish its first setup.
+2. A copy has no users, passwords or watch history, and its libraries' options go back only into libraries of the same
+   names. If you have a backup of Jellyfin's own (Dashboard › Backups), restore it now: it brings all of them back.
+3. If you don't, add your libraries under the names they had. Their media folders can be new ones: those stay.
+4. Install this plugin and the ones whose settings you want back, and restart.
+5. On this page, **Upload a copy…**, then tick what you want in its **Put back…** form, and restart.
+
+A copy the page doesn't take (too large, or one file in it damaged) can still be put back by hand, as below.
 
 ### Putting settings back
 
@@ -315,7 +335,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   sends the warnings with Jellyfin's own message command, and restarts with Jellyfin's own restart. Endpoints, under
   `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Shutdown` (POST), `Sessions`,
   `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Updates`, `Backups` (GET, POST),
-  `Backups/{id}` (DELETE), `Backups/{id}/File`, `Log/Files`, `Log` (`file`, `level`, `q`,
+  `Backups/{id}` (DELETE), `Backups/{id}/File`, `Backups/Upload` (POST, a copy's zip as base64 text), `Log/Files`, `Log` (`file`, `level`, `q`,
   `before`, `after`, `limit`), `Maintenance` (POST, DELETE), administrators
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
@@ -342,6 +362,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   (`settings-backup.json`). A file Jellyfin is writing as it is read is read again; an automatic copy is compared with the
   newest by those checksums and versions. The copies aren't kept beside the plugins' settings because Jellyfin 12.4 can
   delete that whole folder as it starts, when the path of its data folder has an underscore (`jellyfin #17699`).
+- An uploaded copy is checked before anything of it is written: its list, each file's name (only those the plugin gives),
+  size and checksum, and that nothing is added. What is kept is a new zip of what was checked, under a name of the
+  server's own. No more than the limits is unpacked, whatever the zip says.
 - What waits to be put back is in `data/ServerControlInterface/put-back.json`, saved before each file is written;
   when it can't be, no more is written. The files are
   written when the host says every service has stopped, before Jellyfin's own restart starts it again in the same
@@ -439,8 +462,9 @@ from the Updates page. It needs GitHub and `repo.jellyfin.org`; it puts the repo
 With Home Load Probe installed already (the final check before a release, with every plugin), it leaves the update out.
 
 `live-backups.js` changes a setting and runs the daily task, installs an older Home Load Probe (from the same manifest)
-and restarts, and checks the copy each makes; then, on the page, Back up now, Download (each file compared with the
-server's) and Delete. It puts the settings back; its copies stay.
+and restarts, and checks the copy each makes, and that a body too large to upload is refused as such; then, on the page,
+Back up now, Download (each file compared with the server's), Delete, and Upload a copy… with the one downloaded. It
+puts the settings back; its copies stay.
 
 `live-putback.js` copies the settings, changes one of Jellyfin's, one of TMDb's and one of a library's, and puts the
 three back from the page, with its Restart… button. Then it changes them again and asks again: `live-server.sh` stops the

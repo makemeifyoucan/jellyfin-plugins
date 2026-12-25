@@ -1,8 +1,8 @@
 'use strict';
 // The Settings backups page in the real Jellyfin tools/live-server.sh started: a copy when Back up now is pressed, by the
 // daily task when a setting changed (and none when nothing did), before a plugin is installed and as Jellyfin restarts,
-// each with what changed; a copy downloaded and its files compared with the server's; one deleted; the page on a desktop
-// and a phone. It installs an older Home Load Probe from this repository's published manifest (so it needs GitHub), unless
+// each with what changed; a copy downloaded and its files compared with the server's; one deleted; the downloaded one
+// uploaded again, and refused when it is there already, damaged or too large; the page on a desktop and a phone. It installs an older Home Load Probe from this repository's published manifest (so it needs GitHub), unless
 // one is installed already, and puts the settings and repositories back. Its copies stay, but the one it deletes.
 // From the repository root, inside the build lock (CLAUDE.md The lock: live-server.sh starts a server only there):
 //   flock -o "$(tools/lock-path.sh)" bash -c \
@@ -10,11 +10,12 @@
 //     JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh &&
 //     node ServerControlInterface/tools/live-backups.js <out-dir>'
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
 const {
-    LIVE_DIR, DEVICES, check, finish, sleep, apiAs, adminToken, restarted, MANIFEST, PROBE, probes, installOlderProbe, removeProbe, pageErrors, openBackups, signIn
+    SERVER, LIVE_DIR, DEVICES, auth, check, finish, sleep, apiAs, adminToken, restarted, MANIFEST, PROBE, probes, installOlderProbe, removeProbe, pageErrors, openBackups, signIn
 } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-backups');
@@ -46,7 +47,7 @@ async function runTask() {
 }
 
 async function serverChecks(there) {
-    for (const [method, url] of [['GET', ''], ['POST', ''], ['GET', '/x/File'], ['DELETE', '/x']]) {
+    for (const [method, url] of [['GET', ''], ['POST', ''], ['GET', '/x/File'], ['DELETE', '/x'], ['POST', '/Upload']]) {
         const r = await raw(method, '/ServerControlInterface/Backups' + url);
         check(`${method} Backups${url} without signing in is refused`, r.status === 401, r.status);
     }
@@ -70,6 +71,31 @@ async function serverChecks(there) {
     list = await copies();
     check('as Jellyfin restarts: a copy, General changed', back && list[0].Kind === 'stop' && list[0].Changed.join() === 'General', told(list[0]));
     check('only Jellyfin\'s own account can read the copies', (fs.statSync(FOLDER).mode & 0o77) === 0 && fs.readdirSync(FOLDER).every(f => (fs.statSync(path.join(FOLDER, f)).mode & 0o77) === 0));
+}
+
+// The answer to a body of so many bytes sent to Upload, its length given or not: its status, and why it wasn't taken.
+function uploaded(bytes, length) {
+    return new Promise((resolve, reject) => {
+        const headers = { Authorization: auth('Backups check', token), 'Content-Type': 'application/zip', ...(length ? { 'Content-Length': bytes } : {}) };
+        const sent = http.request(SERVER + '/ServerControlInterface/Backups/Upload', { method: 'POST', headers }, async r => {
+            let text = '';
+            for await (const part of r) { text += part; }
+            resolve(r.statusCode + ' ' + text);
+        });
+        sent.on('error', reject);
+        sent.on('socket', s => s.on('error', () => {})); // answered before it had it all, the server hangs up on the rest
+        for (let left = bytes; left > 0; left -= 1e6) { sent.write('A'.repeat(Math.min(left, 1e6))); }
+        sent.end();
+    });
+}
+
+async function largeChecks() {
+    const before = (await copies()).length;
+    for (const [megabytes, length] of [[29, true], [29, false], [31, true], [31, false]]) { // Jellyfin's web server takes 30
+        const said = await uploaded(megabytes * 1e6, length).catch(e => 'no answer: ' + e.message);
+        check(`${megabytes} MB uploaded, ${length ? 'its' : 'no'} length given: too large`, /^413 .*"Why":"large"/.test(said), said);
+    }
+    check('none of them kept', (await copies()).length === before);
 }
 
 // What a zip holds, each file's text by its name.
@@ -103,13 +129,40 @@ async function pageChecks(page, device, there) {
     const onDisk = name => fs.readFileSync(path.join(LIVE_DIR, 'data', name), 'utf8').replace(/^\uFEFF/, '');
     const names = Object.keys(files).filter(n => n !== 'settings-backup.json');
     check('desktop: Download saves the zip, with Jellyfin\'s settings as they are on the server', /^settings-.*-hand\.zip$/.test(download.suggestedFilename()) && names.includes('config/system.xml') && names.includes('config/encoding.xml') && names.every(n => files[n] === onDisk(n)), names.join(' '));
-    fs.unlinkSync(file); // it may hold settings that are nobody else's business
 
     await first.locator('[data-delete]').click();
     await page.screenshot({ path: path.join(out, 'desktop-backups-delete.png'), fullPage: true });
     await page.click('[data-deleteform] button[type=submit]');
     await page.waitForFunction(n => document.querySelectorAll('#sciCopies [data-delete]').length === n, before, { timeout: 15000 });
     check('desktop: Delete copy deletes it, and says so', /^Deleted the copy made/.test(await result.textContent()), await result.textContent());
+    await uploadChecks(page, file, before);
+    fs.unlinkSync(file); // it may hold settings that are nobody else's business
+}
+
+// The copy downloaded, and deleted since, uploaded through the browser's file picker.
+async function uploadChecks(page, file, before) {
+    const result = page.locator('#SciBackupsPage #sciResult'), first = page.locator('#sciCopies tbody tr').first();
+    const upload = async chosen => {
+        const [picker] = await Promise.all([page.waitForEvent('filechooser'), page.click('#sciUpload')]);
+        await picker.setFiles(chosen);
+        await page.waitForFunction(() => !document.querySelector('#sciUpload').disabled && document.querySelector('#sciResult').textContent, null, { timeout: 15000 });
+        return result.textContent();
+    };
+    let said = await upload({ name: 'cut.zip', mimeType: 'application/zip', buffer: fs.readFileSync(file).subarray(0, 3000) });
+    check('desktop: Upload of a copy cut short: not taken, and why', /^That isn't a settings copy/.test(said) && await page.locator('[data-delete]').count() === before, said);
+    said = await upload(file);
+    const line = await first.textContent();
+    check('desktop: Upload a copy: at the top, by admin, not compared', /^Uploaded/.test(said) && /Uploaded by admin/.test(line) && /Put back… shows what differs/.test(line) && await page.locator('[data-delete]').count() === before + 1, said + ' ' + line);
+    await page.screenshot({ path: path.join(out, 'desktop-backups-upload.png'), fullPage: true });
+    said = await upload(file);
+    check('desktop: the same copy again: here already', /^That copy is already here: the one made /.test(said) && await page.locator('[data-delete]').count() === before + 1, said);
+    await first.locator('[data-putback]').click();
+    const form = await page.locator('[data-putbackform]').textContent();
+    check('desktop: Put back… of it lists its parts', /^Put back from the copy made/.test(form) && /General/.test(form) && /Same as now/.test(form), form);
+    await page.click('[data-putbackform] [data-keep]');
+    await first.locator('[data-delete]').click();
+    await page.click('[data-deleteform] button[type=submit]');
+    await page.waitForFunction(n => document.querySelectorAll('#sciCopies [data-delete]').length === n, before, { timeout: 15000 });
 }
 
 (async () => {
@@ -123,6 +176,7 @@ async function pageChecks(page, device, there) {
         await api('POST', '/Repositories', { token, body: [{ Name: 'Test repository', Url: MANIFEST, Enabled: true }] });
         await api('POST', '/ServerControlInterface/Backups', { token }); // what the next ones are compared with
         await serverChecks(there);
+        await largeChecks();
         browser = await chromium.launch();
         for (const [device, options] of DEVICES) {
             const context = await browser.newContext({ ...options, deviceScaleFactor: 2 });

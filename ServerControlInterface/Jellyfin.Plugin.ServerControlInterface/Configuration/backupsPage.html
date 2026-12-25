@@ -54,7 +54,11 @@
 
             <div class="sectionTitleContainer flex align-items-center sciHead">
                 <h3 class="sectionTitle" id="sciCount">Copies</h3>
-                <button is="emby-button" type="button" class="raised" id="sciMake"><span>Back up now</span></button>
+                <div class="sciButtons">
+                    <button is="emby-button" type="button" class="raised" id="sciMake"><span>Back up now</span></button>
+                    <button is="emby-button" type="button" class="raised" id="sciUpload"><span>Upload a copy…</span></button>
+                </div>
+                <input type="file" id="sciFile" accept=".zip" class="hide">
             </div>
             <p id="sciResult" role="status" tabindex="-1"></p>
             <div id="sciWaiting" class="sciWaiting hide">
@@ -66,8 +70,9 @@
             </div>
             <div id="sciCopies"></div>
             <div id="sciAbout" class="fieldDescription hide">
-                <p>A copy can hold passwords and API keys that Jellyfin or a plugin keeps in its settings: put one you download somewhere safe.</p>
-                <p>The last 10 automatic copies are kept, and the last one of each month for 12 months. The ones you make stay until you delete them.
+                <p>A copy can hold passwords and API keys that Jellyfin or a plugin keeps in its settings: put one you download somewhere safe. Upload only copies you downloaded yourself:
+                    the server checks that one is whole, not who made it.</p>
+                <p>The last 10 automatic copies are kept, and the last one of each month for 12 months. The ones you make or upload stay until you delete them.
                     On the server they are in <span id="sciFolder" class="sciPath"></span>.</p>
             </div>
         </div>
@@ -128,6 +133,7 @@
                     case 'stop': return 'Jellyfin stopped';
                     case 'daily': return 'Daily';
                     case 'putback': return 'Before settings were put back';
+                    case 'upload': return c.By ? 'Uploaded by ' + c.By : 'Uploaded';
                     default: return c.By ? 'By ' + c.By : 'By hand';
                 }
             }
@@ -143,6 +149,7 @@
                     list(c.LeftOut).map(function (l) {
                         return '<p><span class="sciDot"></span>' + esc('Without ' + l.Path.split('/').pop() + (l.Why === 'large' ? ': over 5 MB' : ': it couldn\'t be read')) + '</p>';
                     }).join('');
+                if (c.Kind === 'upload') { return quiet('Put back… shows what differs from now') + said; }
                 return c.Changed ? said || quiet('Nothing') : quiet('No earlier copy to compare with') + said;
             }
 
@@ -304,6 +311,61 @@
                     return settle(noAnswer(e) ? 'No answer from the server: there may or may not be a new copy.' : 'The settings weren\'t copied. The server\'s log says why.', true);
                 }).then(done);
             });
+
+            q('sciUpload').addEventListener('click', function () {
+                q('sciFile').value = ''; // the same file chosen again is a change too
+                q('sciFile').click();
+            });
+            q('sciFile').addEventListener('change', function () {
+                var file = q('sciFile').files[0];
+                if (!file) { return; }
+                if (report && file.size > report.MaxUpload) {
+                    say(refused({ Why: 'large' }), true);
+                    return;
+                }
+                var mine = ++asked, done = busy(q('sciUpload'));
+                say('Uploading ' + file.name + '…');
+                base64(file).then(function (zip) {
+                    return ApiClient.ajax({ type: 'POST', url: url('Upload'), data: zip, contentType: 'application/zip', dataType: 'json' }).then(function (r) {
+                        if (mine !== asked) { return settle('Uploaded.'); } // as after Back up now
+                        say('Uploaded. The copy is at the top.');
+                        show(mine, r);
+                    }, function (e) {
+                        return notTaken(e).then(function (text) { return settle(text, true); });
+                    });
+                }, function () {
+                    return settle('Your browser couldn\'t read that file. Try again.', true);
+                }).then(done);
+            });
+
+            // A file as text, all jellyfin-web's requests can send (jellyfin-apiclient 1.11.0's ajax makes form fields of the rest).
+            function base64(file) {
+                return new Promise(function (resolve, reject) {
+                    var reader = new FileReader();
+                    reader.onload = function () { resolve(reader.result.split(',')[1] || ''); }; // after "data:…;base64,"
+                    reader.onerror = reject;
+                    reader.readAsDataURL(file);
+                });
+            }
+
+            // Why an upload came to nothing, in words. The server gives its reason; a proxy's page is no JSON.
+            function notTaken(e) {
+                if (noAnswer(e)) { return Promise.resolve('No answer from the server: the copy may or may not have been added.'); }
+                return Promise.resolve().then(function () { return e.json(); }).catch(function () { return null; }).then(function (r) {
+                    return refused(r) || (e.status === 413 ? 'A proxy in front of Jellyfin refused the copy as too large. Raise its limit, or put the copy back by hand: the plugin\'s README says how.'
+                        : 'The copy wasn\'t added. ' + (e.status === 500 ? 'The server\'s log says why.' : 'Try again.'));
+                });
+            }
+
+            function refused(r) {
+                switch (r && r.Why) {
+                    case 'other': return 'That isn\'t a settings copy. Choose the zip that Download saved, as it was saved.';
+                    case 'damaged': return 'That copy isn\'t whole, so it wasn\'t taken: ' + r.Path + ' was changed, added or removed since.';
+                    case 'large': return 'That copy is too large to upload. The plugin\'s README says how to put it back by hand.';
+                    case 'here': return 'That copy is already here: the one made ' + time(r.CreatedUtc) + '.';
+                    default: return '';
+                }
+            }
 
             function download(id, button) {
                 // Jellyfin's apps show the page in a web view: Android's ignores the link below without a word (2.7.3's web view
