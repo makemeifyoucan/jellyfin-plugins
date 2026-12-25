@@ -83,12 +83,11 @@ b */` on the next line, loses `/* b */` too), which `check-served.js` finds. Onc
 `tools/check-embedded.js` reads each DLL and compares its `.js` resources with what `tools/strip.js` leaves of the
 plugin's scripts, byte for byte. One the DLL doesn't hold, or holds in any other form, stops the build. That the server
 sends the resource as it is stays each plugin's own tests' to check. A build without the tests (`./build.sh --no-tests`,
-a plain `dotnet build`) strips without these checks. A build whose strip step isn't up to date (from a clean `obj/`, or
-after a change to one of the inputs `tools/strip-scripts.targets` lists) needs Node.js 18.14 or later, 19.4 or later in
-19 (`tools/strip.js` says so on an older one): without it the build fails (`MSB3073`; on Linux, the `node` command's
-exit code 127) rather than embed a script with its comments. The stripped copies are in the project's
-`obj/<configuration>/net10.0/[<runtime identifier>/]stripped/`. A compiler, analyzer or NuGet restore warning in a
-plugin's own project, an unused using included, fails its build, `build.sh`'s or a plain `dotnet build`
+a plain `dotnet build`) strips without these checks. Every build of a plugin that embeds a script needs Node.js 18.14 or
+later, 19.4 or later in 19 (`tools/strip.js` says so on an older one): without it the build fails (`MSB3073`; on Linux,
+the `node` command's exit code 127) rather than embed a script with its comments. The stripped copies are in the
+project's `obj/<configuration>/net10.0/[<runtime identifier>/]stripped/`. A compiler, analyzer or NuGet restore warning
+in a plugin's own project, an unused using included, fails its build, `build.sh`'s or a plain `dotnet build`
 (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet build` of the plugin's
 project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch). The test projects
 compile without .NET's code analyzers, one of which took over 5 minutes on DogEar's largest suite. With `--refdir`,

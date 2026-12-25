@@ -15,7 +15,7 @@
 // Exit 0: the same program. Exit 1: it differs (each difference is printed). Exit 2: can't check.
 'use strict';
 const fs = require('fs');
-const { DISK, whole, owner } = require('./strip');
+const { DISK, whole, owner, shipped } = require('./strip');
 const { git, atCommit } = require('./join');
 
 function loadAcorn() {
@@ -29,11 +29,6 @@ function loadAcorn() {
 }
 const acorn = loadAcorn();
 
-// Whether a file is one of a plugin's shipped scripts, or of their parts: no other script is written in parts.
-function shipped(file) {
-    return /(^|\/)Jellyfin\.Plugin\.[^/]*\//.test(file);
-}
-
 // One version of a script, name how it's shown and files where it's read from (whole()'s). A script first; a module
 // (import, export, top-level await) when it doesn't parse as one.
 function load(script, files, name) {
@@ -42,17 +37,23 @@ function load(script, files, name) {
             : { text: files.read(script), at: line => ({ file: script, line }) };
         let error;
         for (const sourceType of ['script', 'module']) {
-            const options = { ecmaVersion: 'latest', sourceType, locations: true, allowHashBang: true };
+            const options = { ecmaVersion: 'latest', sourceType, allowHashBang: true };
             try {
                 return { name, src, at, options, body: acorn.parse(src, options).body };
             } catch (e) {
                 error = error || e;
             }
         }
-        throw error;
+        const { file, line } = place({ src, at }, error.pos);
+        throw new Error(`${file}:${line}: ${error.message.replace(/ \(\d+:\d+\)$/, '')}`);
     } catch (e) {
         throw new Error(`${name(script)}: ${e.message}`);
     }
+}
+
+// The file and the line in it that a position of a version is at. By \n: acorn's own lines end at a U+2028 too.
+function place(v, position) {
+    return v.at(v.src.slice(0, position).split('\n').length);
 }
 
 // The tokens of a piece of the source: what the engine sees, without comments or layout.
@@ -86,7 +87,7 @@ function differ(where, what, a, b, na, nb) {
     if (differences > 30) return;
     const line = (v, n) => {
         if (!n) return '(none)';
-        const { file, line: own } = v.at(v.src.slice(0, n.start).split('\n').length); // acorn counts U+2028 too
+        const { file, line: own } = place(v, n.start);
         return v.name(file) + ':' + own + '  ' + v.src.slice(n.start, n.end).split('\n')[0].slice(0, 90);
     };
     console.log('DIFFERENT in ' + where + ': ' + what + '\n  old ' + line(a, na) + '\n  new ' + line(b, nb));
@@ -211,11 +212,10 @@ function filesOf(commit) {
 // The scripts to compare, as [old, new] paths, one null when only one version has the script: for each changed file, the
 // script it is, or is a part of, in each version.
 function pairs(changed, from, to) {
-    const script = (file, files) => (shipped(file) ? owner(file, files) : file);
     const found = new Map();
     const add = (old, now) => found.set(`${old}\t${now}`, [old, now]);
     for (const [, oldFile, newFile = oldFile] of changed) {
-        const old = from.has(oldFile) ? script(oldFile, from) : null, now = to.has(newFile) ? script(newFile, to) : null;
+        const old = from.has(oldFile) ? owner(oldFile, from) : null, now = to.has(newFile) ? owner(newFile, to) : null;
         if (old && now && !to.has(old) && !from.has(now)) {
             add(old, now); // renamed
             continue;

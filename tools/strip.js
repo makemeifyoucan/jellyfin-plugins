@@ -151,9 +151,18 @@ function whole(script, files = DISK) {
     return { text: out.join('\n'), at: line => from[line - 1] };
 }
 
+// Whether a path is in a plugin's Jellyfin.Plugin.*/ folder: only a shipped script is written in parts, and a test, say,
+// may sit beside a folder of its name.
+function shipped(file) {
+    return /(^|\/)Jellyfin\.Plugin\.[^/]*\//.test(file);
+}
+
 // The script a .js file is a part of, among files (a Set of paths with /, the file's too): the outermost x.js with the
 // file under x/, or the file itself.
 function owner(file, files) {
+    if (!shipped(file)) {
+        return file;
+    }
     const folders = file.split('/').slice(0, -1);
     return folders.map((_, i) => `${folders.slice(0, i + 1).join('/')}.js`).find(script => files.has(script)) || file;
 }
@@ -175,7 +184,7 @@ function scripts(folder) {
     return [...all].filter(file => owner(file, all) === file);
 }
 
-module.exports = { strip, kept, opening, withoutBom, DISK, whole, owner, sources, scripts };
+module.exports = { strip, kept, opening, withoutBom, DISK, whole, shipped, owner, sources, scripts };
 
 // Whether <file> is one of the scripts tools/check-served.js checks: scripts() of a plugin's folder (one with a
 // build.yaml, beside tools/), so an embedded script that check passes over is refused rather than stripped unchecked.
@@ -201,9 +210,9 @@ function checked(file) {
 // STRIP_IN=<in> STRIP_OUT=<out> node tools/strip.js: writes strip() of <in>, its parts in place, to <out>, as the build
 // runs it for each script a plugin embeds (tools/strip-scripts.targets; the paths go through the environment so that no
 // shell reads them). <in> must be one checked() lists, and it and its parts UTF-8, a byte order mark left out (one in
-// UTF-16 stops it, where a StreamReader would have read it). It writes a temporary file beside <out>, named by its
-// process, and renames it, so a run cut short leaves no partial <out> for a later build to take as up to date; a failed
-// one removes it. A failure is one line on stderr in MSBuild's form for an error, "tools/strip.js : error : <in>
+// UTF-16 stops it, where a StreamReader would have read it). An <out> that holds the text already is left alone, so the
+// compiler finds nothing newer. It writes a temporary file beside <out>, named by its process, and renames it, so a run
+// cut short leaves no partial <out>; a failed one removes it. A failure is one line on stderr in MSBuild's form for an error, "tools/strip.js : error : <in>
 // <reason>" (an origin with no colon: MSBuild would not read a path holding one as an origin), which the build shows at
 // any verbosity, build.sh's quiet included. It sets the exit code rather than exit, so the line is written first
 // wherever stderr is written asynchronously. It needs Node.js 18.14 or later, 19.4 or later in 19, which has
@@ -228,8 +237,11 @@ function main() {
                 + 'Jellyfin.Plugin.*/ folder, outside bin/, obj/ and node_modules/, no part of another script, found '
                 + 'walking no link)');
         }
-        fs.writeFileSync(partial, strip(whole(input).text));
-        fs.renameSync(partial, output);
+        const text = strip(whole(input).text);
+        if (!fs.existsSync(output) || fs.readFileSync(output, 'utf8') !== text) {
+            fs.writeFileSync(partial, text);
+            fs.renameSync(partial, output);
+        }
         return 0;
     } catch (e) {
         return fail(`${input}: ${e.message}`);

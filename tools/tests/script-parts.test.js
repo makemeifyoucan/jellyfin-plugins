@@ -213,6 +213,8 @@ moves('a change below a string holding U+2028: its line as an editor counts it',
     'DIFFERENT in the program: statement 2 differs', `  old ${x} (base):2  var t = 1;`, `  new ${x}:2  var t = 2;`, `DIFFERENT: ${x} (`]);
 const broken = version({ 'x.js': 'var x;\n', 'x/a.js': A });
 moves('parts that don\'t fit: exit 2, saying so', [cut, broken], 2, [`check-moves.js: ${x}: no line includes its part x/a.js`]);
+const half = version({ 'x.js': X, 'x/a.js': A, 'x/shared/b.js': '// ==== b\nvar b = ;\n' });
+moves('a part that doesn\'t parse: exit 2, its own line named', [cut, half], 2, [`check-moves.js: ${x}: ${x.replace('.js', '/shared/b.js')}:2: Unexpected token`]);
 const gone = version({ 'z.js': 'var zebra = [1, 2, 3];\n' });
 moves('the script and its parts gone: said once', [cut, gone], 1, [`DIFFERENT: ${x} is gone`, `DIFFERENT: ${x.replace('x.js', 'z.js')} is new`]);
 

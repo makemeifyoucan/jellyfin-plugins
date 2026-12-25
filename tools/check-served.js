@@ -34,8 +34,8 @@ const { strip, kept, opening, withoutBom, scripts, whole } = require('./strip');
 
 // ---------------------------------------------------------------- the checks
 
-// The place acorn's message ends with: it counts lines its own way (lineFinder).
-const PLACE = / \(\d+:\d+\)$/;
+// What an error of acorn's says, without the place it ends with: acorn counts lines its own way (lineFinder).
+const reason = error => error.message.replace(/ \(\d+:\d+\)$/, '');
 
 // The tokens, each with its text, lines, and whether a line break (in the gap, or in a comment there: acorn counts
 // every line JavaScript ends) parts it from the one before; and the comments.
@@ -142,11 +142,9 @@ function check(text, lineOf = line => line) {
         if (!(e instanceof SyntaxError)) {
             throw e;
         }
-        // Filed at the source line the stripped one came from; acorn's (line:column) left out of its message, as it
-        // counts lines its own way.
+        // Filed at the source line the stripped one came from.
         const at = kept(src)[lineFinder(stripped)(e.pos) - 1];
-        const message = e.message.replace(PLACE, '');
-        findings.push({ line: at ? at.line : 1, text: `stripped, it doesn't parse: ${message}` });
+        findings.push({ line: at ? at.line : 1, text: `stripped, it doesn't parse: ${reason(e)}` });
     }
     return { findings: findings.sort((a, b) => a.line - b.line), stripped };
 }
@@ -185,7 +183,7 @@ function main(args) {
                 throw e; // the tool's own failure: its stack, exit 2
             }
             const at = src.at(lineFinder(src.text)(e.pos));
-            console.error(`can't parse ${at.file}:${at.line}: ${e.message.replace(PLACE, '')}`);
+            console.error(`can't parse ${at.file}:${at.line}: ${reason(e)}`);
             return 2;
         }
         result.findings.forEach(f => {

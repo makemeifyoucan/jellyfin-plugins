@@ -3,8 +3,8 @@
 // both, embeds two scripts beside a style sheet, and prints its own resources.
 // - Each script is embedded as strip() gives it (a byte order mark left out first), under its usual name; the style
 //   sheet byte for byte.
-// - An edit to a script, or to strip.js, strips again; a build with nothing changed doesn't, and keeps the
-//   stripped files and the stripped resources; dotnet clean removes the stripped files.
+// - An edit to a script, whatever the file's date, or to strip.js is in the next build; one with nothing changed keeps
+//   the stripped files and the stripped resources; dotnet clean removes the stripped files.
 // - A script written in parts is embedded whole, again after an edit to a part alone; a part nothing includes stops the
 //   build.
 // - A warning node would print on stderr while stripping neither fails the build nor shows in it.
@@ -129,7 +129,7 @@ check('...each stripped, not as written', got[NAME_A] !== undefined
 check('a style sheet beside them: byte for byte', got[NAME_C] === C, got);
 check('no other resource', Object.keys(got).length === 3, Object.keys(got));
 
-// Nothing changed: the strip step is skipped (its file isn't written again), the files and resources stay stripped.
+// Nothing changed: the stripped file isn't written again (nothing is newer for the compiler), the files and resources stay stripped.
 const first = mtime(strippedA);
 r = build();
 check('a build with nothing changed: the stripped file kept, not written again', r.status === 0 && first !== null
@@ -145,29 +145,30 @@ got = resources();
 check('an edit to a script: the next build embeds the new text, stripped', r.status === 0
     && got[NAME_A] === strip(A2.slice(1)), got);
 
-// An edit to strip.js: the next build strips again.
-const before = mtime(strippedA);
-fs.appendFileSync(path.join(tools, 'strip.js'), '// an edit\n');
+// A script put back as it was, its date with it (older than the stripped file's), as some editors and archives do.
+fs.writeFileSync(path.join(web, 'a.js'), A);
+fs.utimesSync(path.join(web, 'a.js'), 1, 1);
 r = build();
-check('an edit to strip.js: the next build strips again', r.status === 0 && mtime(strippedA) !== before,
-    { status: r.status, before, now: mtime(strippedA) });
+got = resources();
+check('an older script put in place of a newer one: the next build embeds it', r.status === 0 && got[NAME_A] === strip(A.slice(1)), got);
+
+// An edit to strip.js: the next build strips by it.
+const stripJs = fs.readFileSync(path.join(tools, 'strip.js'), 'utf8');
+fs.writeFileSync(path.join(tools, 'strip.js'), stripJs.replace('const text = strip(whole(input).text);', "const text = 'var edited;';"));
+r = build();
+got = resources();
+check('an edit to strip.js: the next build strips by it', r.status === 0 && got[NAME_A] === 'var edited;', got);
+fs.writeFileSync(path.join(tools, 'strip.js'), stripJs);
 
 // A warning node prints on stderr while stripping (here from a module preloaded through NODE_OPTIONS) leaves the build
 // alone: only strip.js's own errors fail it.
 fs.writeFileSync(path.join(scratch, 'warn.js'), "process.emitWarning('a warning');\n");
-fs.appendFileSync(path.join(web, 'a.js'), '// warned\n');
+fs.appendFileSync(path.join(web, 'a.js'), 'var warned;\n');
 const unwarned = mtime(strippedA);
 r = build({ ...process.env, NODE_OPTIONS: `--require ${path.join(scratch, 'warn.js')}` });
 check('a warning from node while stripping: the build passes, strips, and shows no warning', r.status === 0
     && mtime(strippedA) !== unwarned && !/warning/i.test(r.output.replace(/\b0 Warning\(s\)/, '')),
     r.output.slice(-2000));
-
-// An edit to the project file (a resource's name moved from one script to another): the next build strips again.
-const unedited = mtime(strippedA);
-fs.appendFileSync(csproj, '\n');
-r = build();
-check('an edit to the project file: the next build strips again', r.status === 0 && mtime(strippedA) !== unedited,
-    { status: r.status, unedited, now: mtime(strippedA) });
 
 // A script written in parts (whole() in strip.js): embedded whole, and again after an edit to a part alone, or a part
 // added that nothing includes.
@@ -185,7 +186,7 @@ check('an edit to a part alone: the next build embeds it', r.status === 0 && got
     { output: r.output.slice(-800), got });
 fs.renameSync(path.join(web, 'b', 'deep', 'p.js'), path.join(scratch, 'p.js'));
 r = build();
-check('a part gone while its line stays: the build stops, though nothing is newer', r.status !== 0
+check('a part gone while its line stays: the build stops', r.status !== 0
     && r.output.includes('line 2 includes b/deep/p.js, which isn\'t a .js file in the folder b/ beside it'), r.output.slice(-800));
 fs.renameSync(path.join(scratch, 'p.js'), path.join(web, 'b', 'deep', 'p.js'));
 fs.writeFileSync(path.join(web, 'b', 'q.js'), 'var q;\n');

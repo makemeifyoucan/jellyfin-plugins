@@ -11,11 +11,12 @@
        name>. It stops the build when a script is outside the project's folder (strip.js then refuses, one script at a
        time, the rest that tools/check-served.js doesn't check: README says where a script belongs) or when two share a
        manifest name, which the compiler doesn't forbid (a language's copy, x.de.js, is named as x.js is, and
-       LogicalName may differ): their stripped file would be one. _StripScripts writes the files, again only when a
-       script, a part of one, the list of parts, strip.js, this file or the project file changes. _StrippedScripts then
-       swaps each script for its stripped file, keeping every metadata value (a CopyToOutputDirectory too, which then
-       copies the stripped file), so the DLL holds it under its usual name (last in its list of resources);
-       _GenerateCompileInputs passes the swapped items to the compiler, which takes the stripped files as inputs. -->
+       LogicalName may differ): their stripped file would be one. _StripScripts runs strip.js on each at every build
+       (it is quick, and what a script is made of, its parts among them, stays strip.js's to know); a file that would
+       hold the same text isn't written again, so nothing is compiled for it. _StrippedScripts then swaps each script for
+       its stripped file, keeping every metadata value (a CopyToOutputDirectory too, which then copies the stripped
+       file), so the DLL holds it under its usual name (last in its list of resources); _GenerateCompileInputs passes the
+       swapped items to the compiler, which takes the stripped files as inputs. -->
   <Target Name="_ScriptsToStrip" AfterTargets="CreateManifestResourceNames">
     <PropertyGroup>
       <_StrippedDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'stripped'))</_StrippedDir>
@@ -24,9 +25,6 @@
       <!-- Ignoring case: x.JS is one too, which strip.js refuses. -->
       <_ScriptToStrip Include="@(EmbeddedResource->WithMetadataValue('Extension', '.js'))"
                       Stripped="$(_StrippedDir)%(ManifestResourceName)" />
-      <!-- The parts of a script written in parts (whole() in strip.js). -->
-      <_ScriptPart Include="%(_ScriptToStrip.RootDir)%(_ScriptToStrip.Directory)%(_ScriptToStrip.Filename)/**/*.js"
-                   Condition="'@(_ScriptToStrip)' != ''" />
       <!-- Compared by ordinal: by culture, a folder named as the project's and a zero-width space would count as in
            it. -->
       <_StripOutside Include="@(_ScriptToStrip)"
@@ -37,13 +35,8 @@
            Text="The project embeds @(_StripOutside, ', ') from outside its folder: tools/check-served.js checks no such script" />
     <Error Condition="'@(_StripShared)' != ''"
            Text="The project embeds more than one script named @(_StripShared, ', ') (names compared ignoring case): their stripped file would be one" />
-    <!-- A part added or taken away makes no other input newer. The first line: written with none, too. -->
-    <WriteLinesToFile File="$(_StrippedDir)parts.txt" Lines="The parts of the scripts stripped here:;@(_ScriptPart)"
-                      Overwrite="true" WriteOnlyWhenDifferent="true" Condition="'@(_ScriptToStrip)' != ''" />
   </Target>
-  <Target Name="_StripScripts" AfterTargets="_ScriptsToStrip" Condition="'@(_ScriptToStrip)' != ''"
-          Inputs="@(_ScriptToStrip);@(_ScriptPart);$(_StrippedDir)parts.txt;$(MSBuildThisFileDirectory)strip.js;$(MSBuildThisFileFullPath);$(MSBuildProjectFullPath)"
-          Outputs="@(_ScriptToStrip->'%(Stripped)')">
+  <Target Name="_StripScripts" AfterTargets="_ScriptsToStrip" Condition="'@(_ScriptToStrip)' != ''">
     <MakeDir Directories="$(_StrippedDir)" />
     <!-- The paths go through the environment, not the command line, which sh would read ($ and ` in a path). strip.js
          prints its errors in MSBuild's form, so they show at build.sh's verbosity (quiet); node's own (strip.js not
@@ -52,13 +45,12 @@
     <Exec StandardOutputImportance="low" WorkingDirectory="$(MSBuildThisFileDirectory)" Command="node strip.js"
           EnvironmentVariables="NODE_NO_WARNINGS=1;STRIP_IN=%(_ScriptToStrip.FullPath);STRIP_OUT=%(_ScriptToStrip.Stripped)" />
   </Target>
-  <!-- Runs even when _StripScripts is up to date and skipped. -->
   <Target Name="_StrippedScripts" AfterTargets="_StripScripts" Condition="'@(_ScriptToStrip)' != ''">
     <ItemGroup>
       <EmbeddedResource Remove="@(_ScriptToStrip)" />
       <EmbeddedResource Include="@(_ScriptToStrip->'%(Stripped)')" />
       <!-- So dotnet clean removes them, and an incremental build keeps them. -->
-      <FileWrites Include="@(_ScriptToStrip->'%(Stripped)');$(_StrippedDir)parts.txt" />
+      <FileWrites Include="@(_ScriptToStrip->'%(Stripped)')" />
     </ItemGroup>
   </Target>
 </Project>
