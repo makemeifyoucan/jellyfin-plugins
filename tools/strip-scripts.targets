@@ -12,11 +12,10 @@
        time, the rest that tools/check-served.js doesn't check: README says where a script belongs) or when two share a
        manifest name, which the compiler doesn't forbid (a language's copy, x.de.js, is named as x.js is, and
        LogicalName may differ): their stripped file would be one. _StripScripts writes the files, again only when a
-       script, a part of one, strip.js, this file or the project file changes (a part taken away changes its script,
-       which includes it). _StrippedScripts then swaps each script for its stripped file, keeping every metadata value (a
-       CopyToOutputDirectory too, which then copies the stripped file), so the DLL holds it under its usual name (last in
-       its list of resources); _GenerateCompileInputs passes the swapped items to the compiler, which takes the stripped
-       files as inputs. -->
+       script, a part of one, the list of parts, strip.js, this file or the project file changes. _StrippedScripts then
+       swaps each script for its stripped file, keeping every metadata value (a CopyToOutputDirectory too, which then
+       copies the stripped file), so the DLL holds it under its usual name (last in its list of resources);
+       _GenerateCompileInputs passes the swapped items to the compiler, which takes the stripped files as inputs. -->
   <Target Name="_ScriptsToStrip" AfterTargets="CreateManifestResourceNames">
     <PropertyGroup>
       <_StrippedDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'stripped'))</_StrippedDir>
@@ -26,7 +25,8 @@
       <_ScriptToStrip Include="@(EmbeddedResource->WithMetadataValue('Extension', '.js'))"
                       Stripped="$(_StrippedDir)%(ManifestResourceName)" />
       <!-- The parts of a script written in parts (whole() in strip.js). -->
-      <_ScriptPart Include="%(_ScriptToStrip.RootDir)%(_ScriptToStrip.Directory)%(_ScriptToStrip.Filename)/**/*.js" />
+      <_ScriptPart Include="%(_ScriptToStrip.RootDir)%(_ScriptToStrip.Directory)%(_ScriptToStrip.Filename)/**/*.js"
+                   Condition="'@(_ScriptToStrip)' != ''" />
       <!-- Compared by ordinal: by culture, a folder named as the project's and a zero-width space would count as in
            it. -->
       <_StripOutside Include="@(_ScriptToStrip)"
@@ -37,9 +37,12 @@
            Text="The project embeds @(_StripOutside, ', ') from outside its folder: tools/check-served.js checks no such script" />
     <Error Condition="'@(_StripShared)' != ''"
            Text="The project embeds more than one script named @(_StripShared, ', ') (names compared ignoring case): their stripped file would be one" />
+    <!-- A part added or taken away makes no other input newer. The first line: written with none, too. -->
+    <WriteLinesToFile File="$(_StrippedDir)parts.txt" Lines="The parts of the scripts stripped here:;@(_ScriptPart)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" Condition="'@(_ScriptToStrip)' != ''" />
   </Target>
   <Target Name="_StripScripts" AfterTargets="_ScriptsToStrip" Condition="'@(_ScriptToStrip)' != ''"
-          Inputs="@(_ScriptToStrip);@(_ScriptPart);$(MSBuildThisFileDirectory)strip.js;$(MSBuildThisFileFullPath);$(MSBuildProjectFullPath)"
+          Inputs="@(_ScriptToStrip);@(_ScriptPart);$(_StrippedDir)parts.txt;$(MSBuildThisFileDirectory)strip.js;$(MSBuildThisFileFullPath);$(MSBuildProjectFullPath)"
           Outputs="@(_ScriptToStrip->'%(Stripped)')">
     <MakeDir Directories="$(_StrippedDir)" />
     <!-- The paths go through the environment, not the command line, which sh would read ($ and ` in a path). strip.js
@@ -55,7 +58,7 @@
       <EmbeddedResource Remove="@(_ScriptToStrip)" />
       <EmbeddedResource Include="@(_ScriptToStrip->'%(Stripped)')" />
       <!-- So dotnet clean removes them, and an incremental build keeps them. -->
-      <FileWrites Include="@(_ScriptToStrip->'%(Stripped)')" />
+      <FileWrites Include="@(_ScriptToStrip->'%(Stripped)');$(_StrippedDir)parts.txt" />
     </ItemGroup>
   </Target>
 </Project>

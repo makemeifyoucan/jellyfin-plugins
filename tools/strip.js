@@ -175,7 +175,7 @@ function scripts(folder) {
     return [...all].filter(file => owner(file, all) === file);
 }
 
-module.exports = { strip, kept, opening, withoutBom, whole, owner, sources, scripts };
+module.exports = { strip, kept, opening, withoutBom, DISK, whole, owner, sources, scripts };
 
 // Whether <file> is one of the scripts tools/check-served.js checks: scripts() of a plugin's folder (one with a
 // build.yaml, beside tools/), so an embedded script that check passes over is refused rather than stripped unchecked.

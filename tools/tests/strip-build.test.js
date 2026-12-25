@@ -183,6 +183,11 @@ r = build();
 got = resources();
 check('an edit to a part alone: the next build embeds it', r.status === 0 && got[NAME_B] === '(function () {\nvar p = 2;\n})();',
     { output: r.output.slice(-800), got });
+fs.renameSync(path.join(web, 'b', 'deep', 'p.js'), path.join(scratch, 'p.js'));
+r = build();
+check('a part gone while its line stays: the build stops, though nothing is newer', r.status !== 0
+    && r.output.includes('line 2 includes b/deep/p.js, which isn\'t a .js file in the folder b/ beside it'), r.output.slice(-800));
+fs.renameSync(path.join(scratch, 'p.js'), path.join(web, 'b', 'deep', 'p.js'));
 fs.writeFileSync(path.join(web, 'b', 'q.js'), 'var q;\n');
 r = build();
 check('a part no line includes: the build stops, naming it', r.status !== 0
@@ -309,6 +314,10 @@ for (const [what, items, says] of [
     r = build();
     check(`embedded, ${what}: the build stops, naming each`, r.status !== 0 && says.test(r.output), r.output.slice(-2000));
 }
+fs.writeFileSync(csproj, asItWas.replace(/<EmbeddedResource Include="[^"]*\.js" *\/>/g, ''));
+r = build();
+got = resources();
+check('a project that embeds no script builds', r.status === 0 && Object.keys(got).join() === NAME_C, { output: r.output.slice(-800), got });
 fs.writeFileSync(csproj, asItWas);
 
 // The repository's own Directory.Build.targets: in scratch folders under its obj/ (ignored by git), where its

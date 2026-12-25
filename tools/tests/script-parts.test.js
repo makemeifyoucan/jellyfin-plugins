@@ -116,6 +116,17 @@ const node = (tool, folder) => {
         && r.err.endsWith('Web/x.js: line 6 includes x/shared/b.js, which isn\'t a .js file in the folder x/ beside it'), r);
 }
 {
+    // Each part parses, and the whole doesn't: two parts declaring one name, and code only sloppy or module code allows.
+    for (const [what, a, b] of [['two parts declare one name', 'const key = 1;\n', '// why\nconst key = 2;\n'],
+        ['a part breaks the script\'s strict mode', 'var a;\n', '// why\ndelete a;\n'],
+        ['a part awaits where no async function is', 'var a;\n', '// why\nawait a;\n']]) {
+        const { folder } = plugin('\'use strict\';\n(function () {\n    // @include x/a.js\n    // @include x/b.js\n})();\n', { 'a.js': a, 'b.js': b });
+        const r = node('check-served.js', folder);
+        check(`check-served: ${what}: exit 2, at the part's own line`, r.status === 2 && r.err.startsWith(
+            `can't parse ${path.basename(folder)}/Jellyfin.Plugin.P/Web/x/b.js:2: `), r);
+    }
+}
+{
     // A part is held to the rules on its own: whole statements, functions, stretches, and a map past 500 lines.
     const half = plugin(X, { 'a.js': 'function a(n) {\n', 'shared/b.js': 'return n;\n}\nvar b = 1;\n' });
     const r = node('check-organization.js', half.folder);
@@ -190,6 +201,16 @@ moves('a script of its own beside it: new, the parts unchanged', [cut, lone], 1,
 const nested = version({ 'x.js': X + '// @include x/a/c.js\n', 'x/a.js': A, 'x/a/c.js': 'var c;\n', 'x/shared/b.js': B });
 const commented = version({ 'x.js': X + '// @include x/a/c.js\n', 'x/a.js': A, 'x/a/c.js': '// why\nvar c;\n', 'x/shared/b.js': B });
 moves('a comment in a part under a folder named as another part: the same program', [nested, commented], 0, [`OK: ${x} (`]);
+const beside = { 'x.js': X, 'x/a.js': A, 'x/shared/b.js': B, '../../tests/js/h.js': 'var h;\n', '../../tests/js/h/util.js': 'var util;\n' };
+const tests = version(beside);
+const noted = version({ ...beside, '../../tests/js/h.js': '// why\nvar h;\n' });
+moves('a script that isn\'t a plugin\'s shipped one, beside a folder of its name: compared alone', [tests, noted], 0,
+    ['OK: Plug/tests/js/h.js (']);
+fs.rmSync(path.join(repo, 'Plug', 'tests'), { recursive: true });
+const line = version({ 'x.js': 'var s = "\u2028\u2028";\nvar t = 1;' });
+const next = version({ 'x.js': 'var s = "\u2028\u2028";\nvar t = 2;' });
+moves('a change below a string holding U+2028: its line as an editor counts it', [line, next], 1, [
+    'DIFFERENT in the program: statement 2 differs', `  old ${x} (base):2  var t = 1;`, `  new ${x}:2  var t = 2;`, `DIFFERENT: ${x} (`]);
 const broken = version({ 'x.js': 'var x;\n', 'x/a.js': A });
 moves('parts that don\'t fit: exit 2, saying so', [cut, broken], 2, [`check-moves.js: ${x}: no line includes its part x/a.js`]);
 const gone = version({ 'z.js': 'var zebra = [1, 2, 3];\n' });

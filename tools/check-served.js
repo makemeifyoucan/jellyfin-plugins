@@ -34,6 +34,9 @@ const { strip, kept, opening, withoutBom, scripts, whole } = require('./strip');
 
 // ---------------------------------------------------------------- the checks
 
+// The place acorn's message ends with: it counts lines its own way (lineFinder).
+const PLACE = / \(\d+:\d+\)$/;
+
 // The tokens, each with its text, lines, and whether a line break (in the gap, or in a comment there: acorn counts
 // every line JavaScript ends) parts it from the one before; and the comments.
 function read(src) {
@@ -142,7 +145,7 @@ function check(text, lineOf = line => line) {
         // Filed at the source line the stripped one came from; acorn's (line:column) left out of its message, as it
         // counts lines its own way.
         const at = kept(src)[lineFinder(stripped)(e.pos) - 1];
-        const message = e.message.replace(/ \(\d+:\d+\)$/, '');
+        const message = e.message.replace(PLACE, '');
         findings.push({ line: at ? at.line : 1, text: `stripped, it doesn't parse: ${message}` });
     }
     return { findings: findings.sort((a, b) => a.line - b.line), stripped };
@@ -173,12 +176,16 @@ function main(args) {
             return 2;
         }
         try {
+            // Whole, as devices run it: check-organization.js parses each part by itself, which passes two that declare
+            // one name.
+            acorn.parse(src.text, { ecmaVersion: 'latest' });
             result = check(src.text, line => src.at(line).line);
         } catch (e) {
             if (!(e instanceof SyntaxError)) {
                 throw e; // the tool's own failure: its stack, exit 2
             }
-            console.error(`can't parse ${file}: ${e.message}`);
+            const at = src.at(lineFinder(src.text)(e.pos));
+            console.error(`can't parse ${at.file}:${at.line}: ${e.message.replace(PLACE, '')}`);
             return 2;
         }
         result.findings.forEach(f => {
