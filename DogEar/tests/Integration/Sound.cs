@@ -1,5 +1,6 @@
 // Sound files made and read by the tests, with real ffmpeg and ffprobe, and the jobs on them. Shared with ../Combining.
 using System.Globalization;
+using System.Reflection;
 using System.Text.Json;
 using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Combine;
@@ -48,10 +49,14 @@ static class Sound
 
     public static Book OneFileBook(AudioBook item, string dir, string title, Guid library) => new Book { Key = dir, Id = item.Id, LibraryId = library, Representative = item, Files = new[] { item }, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = new[] { FileKey.From(new FileInfo(item.Path).Length, item.Path) } };
 
-    // What a book's job has come to, once it has ended (or after a minute).
+    // What a book's job has come to, once it has ended (or after a minute). It says so first, and only then deletes what
+    // it leaves unfinished and lets go of its turn.
     public static async Task<CombineStatusDto> Ended(M4bCombiner by, Guid bookId)
     {
-        for (var w = 0; w < 3000 && by.Status(bookId).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(20); }
+        for (var w = 0; w < 3000 && (by.Status(bookId).State is "queued" or "running" or "verifying" || JobLock(by) == 0); w++) { await Task.Delay(20); }
         return by.Status(bookId);
     }
+
+    // 0 while a job has its turn, or a hold keeps the next from it.
+    public static int JobLock(M4bCombiner c) => ((SemaphoreSlim)typeof(M4bCombiner).GetField("_one", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(c)!).CurrentCount;
 }

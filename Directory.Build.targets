@@ -39,6 +39,10 @@
     <RunAnalyzers>false</RunAnalyzers>
     <Nullable Condition="'$(Nullable)' == 'enable'">annotations</Nullable>
   </PropertyGroup>
+  <ItemGroup Condition="'$(_JellyfinPluginProject)' != 'true'">
+    <!-- As above: without it, a project already built is up to date with the switch too, and no check runs. -->
+    <CoreCompileCache Include="Nullable=$(Nullable)" />
+  </ItemGroup>
   <!-- -p:JellyfinRefDir=<folder of Jellyfin's DLLs> (build.sh refdir mode, tools/dev-check.sh): every plugin project
        and every test project compiles against the same Jellyfin DLLs from that folder, instead of NuGet's. Each project
        used to list its own, and the lists drifted (three to seven DLLs): Server Control Interface, which uses
