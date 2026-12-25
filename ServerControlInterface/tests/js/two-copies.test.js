@@ -14,6 +14,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { checks } = require('../../../tools/checks');
+const { onlyScratchGit } = require('../../../tools/scratch-git');
 
 if (spawnSync('flock', ['--version']).error) {
     console.log('no flock(1) here: tools/build-lock.sh locks nothing, so there is nothing to check');
@@ -36,13 +37,14 @@ const write = (file, text, mode) => {
 };
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+// As a git hook's environment does, this names a folder of another repository: git init below must not make it.
+const hookObjects = path.join(scratch, 'hook-objects');
+process.env.GIT_OBJECT_DIRECTORY = hookObjects;
 // The environment: git finds only the made-up repository, no lock is named from outside, the live folder is scratch.
-const env = { ...process.env, GIT_CEILING_DIRECTORIES: scratch, JELLYFIN_LIVE_DIR: path.join(scratch, 'live') };
-// No CDPATH from the caller's shell: the CDPATH case below sets its own.
-for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'JELLYFIN_PLUGINS_BUILD_LOCK', 'JELLYFIN_LIVE_PLUGINS',
-    'CDPATH']) {
-    delete env[k];
-}
+onlyScratchGit(scratch);
+const env = { ...process.env, JELLYFIN_LIVE_DIR: path.join(scratch, 'live') };
+delete env.JELLYFIN_LIVE_PLUGINS;
+delete env.CDPATH; // the caller's shell's: the CDPATH case below sets its own
 const bin = path.join(scratch, 'bin');
 write(path.join(bin, 'pgrep'), '#!/bin/bash\nexit 1\n', 0o755);
 write(path.join(bin, 'curl'), '#!/bin/bash\nexit 22\n', 0o755);
@@ -75,6 +77,7 @@ const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid
 const started = (r) => /missing .*servercontrolinterface_.*\.zip/.test(r.err) && !r.err.includes('only under the build lock');
 
 run(async () => {
+    check('run from a git hook: git makes nothing in the repository the hook names', !fs.existsSync(hookObjects));
     let r = runIn(['bash', SCRIPT]);
     check('bare, with the lock free: takes it and starts the server under it', r.status === 1 && !waited(r) && started(r), r);
     holdFor(1500);
