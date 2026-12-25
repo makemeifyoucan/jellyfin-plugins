@@ -149,7 +149,9 @@ public sealed class NewInSeries : IDisposable
 
                     foreach (var e in released)
                     {
-                        if (known.Add(e.NumberKey) && !owns(e))
+                        // Out for longer than last year, it is back catalogue however it came to the list: under a new number,
+                        // or with the list of another series (AudibleSource.SeriesAsinAsync).
+                        if (known.Add(e.NumberKey) && !owns(e) && !(e.Year < now.Year - 1))
                         {
                             watch.New.Add(new NewBook { Asin = e.Asin, Sequence = e.Sequence, Number = e.Number, Title = e.Title, Year = e.Year, CoverUrl = e.CoverUrl, FoundUtc = now });
                             found++;

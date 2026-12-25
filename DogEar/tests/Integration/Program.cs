@@ -6653,6 +6653,7 @@ Check("new in series: the test book is in a series", ctBook.Series == "Children 
 string Child(string asin, string seq, string sku, int sort) => $$"""{"asin":"{{asin}}","relationship_to_product":"child","relationship_type":"series","sequence":"{{seq}}","sku":"{{sku}}","sort":"{{sort}}"}""";
 string Product(string asin, string title, string date) => $$$"""{"asin":"{{{asin}}}","title":"{{{title}}}","release_date":"{{{date}}}","product_images":{"500":"https://m.media-amazon.com/images/I/{{{asin}}}._SL500_.jpg"}}""";
 var tomorrow = DateTime.UtcNow.AddDays(1).ToString("yyyy-MM-dd");
+var lastYear = DateTime.UtcNow.AddYears(-1).ToString("yyyy-MM-dd");
 void Listing(params (string Asin, string Seq, string Sku, string Title, string Date)[] books)
 {
     newsRoutes["/1.0/catalog/products/B0CTIME001"] = """{"product":{"asin":"B0CTIME001","series":[{"asin":"B0CTSERIES","sequence":"1","title":"Children of Time"}]}}""";
@@ -6670,17 +6671,17 @@ Check("new in series: nobody has started the series: nothing looked at", await n
 Raise("PlaybackProgress", Prog(ctFile, 10));
 Check("new in series: the first look only records what is there", await news.CheckAsync(default) == 0 && news.For(user, 10).Count == 0);
 Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
-    ("B0CMEM0003", "3", "BK_A", "Children of Memory", "2023-01-19"), ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow));
+    ("B0CMEM0003", "3", "BK_A", "Children of Memory", lastYear), ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow));
 Check("new in series: a book released since is new", await news.CheckAsync(default) == 1);
 var freshNews = news.For(user, 10);
 Check("new in series: shown to the listener, with its place and cover",
-    freshNews is [{ Title: "Children of Memory", Sequence: "3", Series: "Children of Time", Asin: "B0CMEM0003", Year: 2023 } nb] && nb.CoverUrl!.Contains("B0CMEM0003"), string.Join(",", freshNews.Select(n => n.Title)));
+    freshNews is [{ Title: "Children of Memory", Sequence: "3", Series: "Children of Time", Asin: "B0CMEM0003" } nb] && nb.Year == DateTime.UtcNow.Year - 1 && nb.CoverUrl!.Contains("B0CMEM0003"), string.Join(",", freshNews.Select(n => n.Title)));
 Check("new in series: not to someone who hasn't started the series", svc.GetSeriesBooks(stranger, "Children of Time", ctBook.Author).Count == 1 && news.For(stranger, 10).Count == 0);
 Check("new in series: once (the next day's check finds nothing more)", await news.CheckAsync(default) == 0 && news.For(user, 10).Count == 1);
 Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
-    ("B0CMEM0003", "3", "BK_A", "Children of Memory", "2023-01-19"), ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0CREAL004", "4", "BK_A", "Children of Strife", "2025-03-01"),
+    ("B0CMEM0003", "3", "BK_A", "Children of Memory", lastYear), ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0COLD0006", "6", "BK_A", "Children of Old", "2001-03-01"), ("B0CREAL004", "4", "BK_A", "Children of Strife", lastYear),
     ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow));
-Check("new in series: an announced book is new once it's out, the newest found first", await news.CheckAsync(default) == 1 && news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4", "3" }),
+Check("new in series: an announced book is new once it's out, the newest found first; one out for years, listed since, isn't", await news.CheckAsync(default) == 1 && news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4", "3" }),
     string.Join(",", news.For(user, 10).Select(n => n.Sequence)));
 var homeNews = (controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as HomeDto;
 Check("new in series: on the home request", homeNews?.NewInSeries.Count == 2);
@@ -6709,10 +6710,10 @@ Check("delete originals API: a refusal answers 409 with its reason",
     ((noOriginals as Microsoft.AspNetCore.Mvc.ConflictObjectResult)?.Value as CombineStatusDto)?.Message == "This book has no original files to delete.", noOriginals.GetType().Name);
 var missingNews = (await tools.GetMissingAsync("Children of Time", ctBook.Author, default)).Value!;
 Check("new in series: marked New among the series page's missing books",
-    string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
+    string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5,6", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
 var missingAnyAuthor = (await tools.GetMissingAsync("Children of Time", null, default)).Value!;
 Check("new in series: marked New on the series page opened without an author too",
-    string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
+    string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5,6", string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
 var ctMemory = Ab($"{Root}/Adrian Tchaikovsky/Children of Time/3 - Children of Memory/Children of Memory.m4b", 300, mixed: false, name: "Children of Memory"); ctMemory.Size = 55_000_003;
 allItems.Add(ctMemory);
 index.Invalidate();
@@ -6730,8 +6731,8 @@ Release(newsAgain);
 var newsFile = Path.Combine(tmp, "Audiobooks", "new-in-series.json");
 File.WriteAllText(newsFile, File.ReadAllText(newsFile).Replace("\"RangesKeyed\":true", "\"RangesKeyed\":false", StringComparison.Ordinal));
 Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
-    ("B0CMEM0003", "3", "BK_A", "Children of Memory", "2023-01-19"), ("B0CREAL004", "4", "BK_A", "Children of Strife", "2025-03-01"),
-    ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow), ("B0CBOXED13", "1-3", "BK_A", "The Children of Time Trilogy", "2024-01-01"));
+    ("B0CMEM0003", "3", "BK_A", "Children of Memory", lastYear), ("B0CREAL004", "4", "BK_A", "Children of Strife", lastYear),
+    ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow), ("B0CBOXED13", "1-3", "BK_A", "The Children of Time Trilogy", lastYear));
 var newsUpdated = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: a box set recorded before the update isn't news", await newsUpdated.CheckAsync(default) == 0 && newsUpdated.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }));
 Release(newsUpdated);
