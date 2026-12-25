@@ -1052,6 +1052,11 @@
         return jellyfinPlayer(player) && typeof player.getPlaylist !== 'function';
     }
 
+    // jellyfin-web's own audio and video players.
+    function webPlayer(player) {
+        return !!player && (player.id === 'htmlaudioplayer' || player.id === 'htmlvideoplayer');
+    }
+
     // Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
     // and still holds. currentSrc alone doesn't say: jellyfin-web empties an element by setting src to '' and removing the
     // attribute (htmlMediaHelper's resetSrc, at every stop), and Chromium keeps the old address in currentSrc (an empty src
@@ -1231,6 +1236,22 @@
                     return before.apply(self, args);
                 });
             };
+        });
+    }
+
+    // A play's answer (result, a promise), unless withheld() says as it comes that Jellyfin isn't to have it: then none
+    // ever does.
+    function answerUnless(result, withheld) {
+        if (!result || typeof result.then !== 'function') {
+            return result;
+        }
+        return result.then(function (v) {
+            return withheld() ? new Promise(noop) : v;
+        }, function (e) {
+            if (withheld()) {
+                return new Promise(noop);
+            }
+            throw e;
         });
     }
 
@@ -6952,7 +6973,7 @@
         pm.getPlayers().forEach(function (player) {
             if (queuedPlayer(player)) {
                 onPlay(player, '__wcfNextPlay', nextPlay);
-                if (WEB_PLAYERS.indexOf(player.id) >= 0) {
+                if (webPlayer(player)) {
                     onPlay(player, '__wcfEndedLoad', endedLoad); // around nextPlay, whose answer it takes
                 }
             } else if (jellyfinPlayer(player)) {
@@ -7391,14 +7412,10 @@
         }
         g.underWay = true;
         mine.gap = g;
-        var result = play();
-        if (!result || typeof result.then !== 'function') {
-            return result;
-        }
         // Answered after a Stop in its gap (it came while this loaded): withheld, and its media torn down if it plays
         // (tearDown), unless the player has begun a play since that no Stop held. One held doesn't count: this load, if
         // it answers after that one's, has the player.
-        var withheld = function () {
+        return answerUnless(play(), function () {
             if (!g.stopped) {
                 return false;
             }
@@ -7420,14 +7437,6 @@
                 hookFailed('a player\'s play', e); // withheld all the same
             }
             return true;
-        };
-        return result.then(function (v) {
-            return withheld() ? new Promise(noop) : v;
-        }, function (e) {
-            if (withheld()) {
-                return new Promise(noop);
-            }
-            throw e;
         });
     }
 
@@ -7451,54 +7460,36 @@
     // it, nothing is told or counted: nobody pressed Stop; Watching, that answer goes to Jellyfin.
     // Only jellyfin-web's own audio and video players: their 'stopped' comes as the element is emptied
     // (onEndedInternal), never late from the item before. Not in a SyncPlay group, which waits for each start.
-    var WEB_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer'];
 
     // 'stopped' from a player: its loads not answered yet are over, and the element they load on is kept, as the player's
     // destroy, after this, lets go of it.
     function endLoads(player) {
-        var loads = player && player.__wcfLoads;
-        if (loads && loads.length) {
-            var el = document.querySelector(player.id === 'htmlvideoplayer' ? '.videoPlayerContainer video' : '.mediaPlayerAudio');
-            loads.forEach(function (load) {
-                load.ended = true;
-                load.el = el;
-            });
-            player.__wcfLoads = [];
+        var load = player && player.__wcfLoad;
+        if (load) {
+            player.__wcfLoad = null; // the next play's is another
+            load.ended = true;
+            load.el = document.querySelector(player.id === 'htmlvideoplayer' ? '.videoPlayerContainer video' : '.mediaPlayerAudio');
         }
     }
 
-    // The play of one of those players (onPlay), nextPlay's part in it.
+    // The play of one of those players (onPlay), nextPlay's part in it. load: one for every play since the player's last
+    // 'stopped'; the next ends them all.
     function endedLoad(streamInfo, play, player) {
         if (isReload(streamInfo)) {
             return play(); // stream-stop's
         }
-        var load = { ended: false, el: null }, stops = stopsWithoutNext;
-        player.__wcfLoads = (player.__wcfLoads || []).concat(load);
+        var load = player.__wcfLoad = player.__wcfLoad || { ended: false, el: null }, stops = stopsWithoutNext;
         var result = play(), last = player.__wcfLastPlay;
-        if (!result || typeof result.then !== 'function') {
-            return result;
-        }
-        var withheld = function () {
-            player.__wcfLoads = player.__wcfLoads.filter(function (l) {
-                return l !== load;
-            });
-            if (!load.ended || !repairing('next-stop') && stopsWithoutNext === stops || foundPm.syncPlayEnabled) {
+        return answerUnless(result, function () {
+            if (!load.ended || foundPm.syncPlayEnabled) {
                 return false;
             }
-            var stopped = stopsWithoutNext > stops, latest = player.__wcfLastPlay === last;
-            if (stopped && !bug('next-stop', 'Stop pressed while an item loaded: Jellyfin was about to have it playing')) {
+            var stopped = stopsWithoutNext > stops; // by the user, else by Jellyfin for a pick
+            if (!(stopped ? bug('next-stop', 'Stop pressed while an item loaded: Jellyfin was about to have it playing') : repairing('next-stop'))) {
                 return false;
             }
-            attempt('a player\'s play', letLoadGo, [player, load.el, latest, stopped]); // failing, withheld all the same
+            attempt('a player\'s play', letLoadGo, [player, load.el, player.__wcfLastPlay === last, stopped]); // failing, withheld all the same
             return true;
-        };
-        return result.then(function (v) {
-            return withheld() ? new Promise(noop) : v;
-        }, function (e) {
-            if (withheld()) {
-                return new Promise(noop);
-            }
-            throw e;
         });
     }
 
@@ -7539,7 +7530,6 @@
             beginMove(pm, true);
             // One taken may have been the user's, and jellyfin-web owes its own until something starts: again at each pick.
             themeOwed = themeOwed || theme || themeTaken;
-            themeTaken = false;
             if (move) {
                 move.notTheme = !theme; // what is coming isn't a theme's (themeStopAnswered)
             }
@@ -7900,15 +7890,10 @@
     // Not checked after an upgrade: when the play settles, a Jellyfin that had fixed this might not have paused the
     // player yet, and a player found paused might only have been refused its play by the browser (app-autoplay's
     // case), so neither the bug nor a clean pass can be told. Retired by a plugin release (FixedIn).
-    var PAUSE_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer'];
     var pauseWanted = false, pausedBefore = false, pauseFailed = null; // pauseFailed: the player whose first play failed
 
-    function pausePlayer(player) {
-        return !!player && PAUSE_PLAYERS.indexOf(player.id) >= 0;
-    }
-
     function itemInHand(player) {
-        var stream = pausePlayer(player) && player.streamInfo;
+        var stream = webPlayer(player) && player.streamInfo;
         return !!stream && (!!stream.started || isReload(stream)) && !stream.ended && player !== pauseFailed;
     }
 
@@ -7918,7 +7903,7 @@
         if (name === 'nextTrack' && streamEnded(current)) {
             return;
         }
-        if (!pausePlayer(current)) {
+        if (!webPlayer(current)) {
             pausedBefore = false;
         } else if (itemInHand(current)) {
             pausedBefore = !!current.paused();
@@ -7934,7 +7919,7 @@
         if (pm.syncPlayEnabled) {
             return null;
         }
-        if (current ? !pausePlayer(current) || (player && player !== current) : player && !pausePlayer(player)) {
+        if (current ? !webPlayer(current) || (player && player !== current) : player && !webPlayer(player)) {
             return null; // another player current, or named
         }
         if (name !== 'playPause') {
@@ -8004,7 +7989,7 @@
     FIXES['early-pause'] = function () {
         withPlaybackManager(hookEarlyPause);
         onEachPlayer(function (player) {
-            if (pausePlayer(player)) {
+            if (webPlayer(player)) {
                 onPlay(player, '__wcfPausePlay', earlyPausePlay);
             }
         });
