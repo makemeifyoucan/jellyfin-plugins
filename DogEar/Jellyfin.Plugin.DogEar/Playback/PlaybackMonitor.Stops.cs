@@ -332,9 +332,9 @@ public sealed partial class PlaybackMonitor
     private readonly record struct Stop(long Ticks, DateTime At, string PlayId);
 
     // MarkedAtStart: when this play started, if Jellyfin had the file marked played then (its start keeps the mark:
-    // SessionManager.cs v12.4 lines 844-863). Elsewhere: whether the book's place was in another file then (PlaceElsewhere),
-    // asked only while the file has no record.
-    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool Elsewhere);
+    // SessionManager.cs v12.4 lines 844-863). Elsewhere: whether the book's place was in another file then (PlaceElsewhere);
+    // null for a file with a record.
+    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere);
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
     private void NotePlayId((Guid User, string Session) key, string? id)

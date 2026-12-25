@@ -1538,9 +1538,6 @@ Check("folder play from a file 1 of unknown length, reported at 0:12 as its jump
 Raise("PlaybackStopped", StopOf(ch[0], 13, ""));
 ch[0].RunTimeTicks = file1Length;
 ResetLateStop();
-sentPlay.Clear(); sentState.Clear();
-svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
-svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
 store.Remove(user.Id, new[] { ch[1].Id }); // written anew, last: the same place again keeps its old time
 ResetPlaces();
