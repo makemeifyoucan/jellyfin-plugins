@@ -7294,7 +7294,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             const ids = query.Ids.split(','), n = requests.push(ids);
             await wait(opts.wait ? opts.wait(n) : 1);
             if (opts.fails) { throw new Error('offline'); }
-            return { Items: ids.filter(id => has.has(id)).reverse().map(Id => ({ Id: opts.dashes ? Id + '-' : Id })), TotalRecordCount: 1 };
+            return { Items: ids.filter(id => has.has(id)).reverse().map(Id => ({ Id: opts.dashes ? Id + '-' : Id })) };
         };
         const pm = fakePm(Object.assign({
             async play(o) {
@@ -7308,16 +7308,17 @@ async function jellyfinPlayback(fixes, opts = {}) {
                     items = [].concat(...(await Promise.all(asks)).map(r => r.Items));
                     items.sort((a, b) => o.ids.indexOf(a.Id) - o.ids.indexOf(b.Id));
                 }
-                for (let i = 0; i < (o.startIndex || 0); i++) {
+                const start = o.startIndex || 0;
+                for (let i = 0; i < start; i++) {
                     if (!items[i]) { throw new TypeError('Cannot read properties of undefined (reading \'length\')'); }
                 }
-                const at = items[o.startIndex || 0] ? o.startIndex || 0 : 0;
+                const at = items[start] ? start : 0;
                 started.push(items[at].Id);
                 return { items, at };
             }
         }, opts.pm));
         w.Events.on(pm, 'playbackstart', () => {});
-        const pick = (ids, startIndex, extra) => pm.play(Object.assign({ ids, serverId: 'srv', startIndex }, extra)).catch(e => String(e));
+        const pick = (ids, startIndex) => pm.play({ ids, serverId: 'srv', startIndex }).catch(e => String(e));
         return Object.assign(s, { pm, pick, started, requests, untouched: () => w.ApiClient.getItems === getItems });
     };
     const listIds = n => Array.from({ length: n }, (_, i) => 's' + (i + 1));
@@ -7383,7 +7384,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('list-pick: ids the server writes another way: the place is left as it was', other.pm.plays[0].startIndex === 5 && !appliedCount(other.w, 'list-pick'));
         const bare = await listPage(['list-pick'], ids);
         delete bare.w.ApiClient.getItems;
-        const answer = await bare.pick(ids, 5, { items: undefined });
+        const answer = await bare.pick(ids, 5);
         check('list-pick: an ApiClient without getItems: play runs all the same', bare.pm.plays.length === 1, answer);
         const off = await listPage([], ids.slice(1));
         await off.pick(ids, 5);

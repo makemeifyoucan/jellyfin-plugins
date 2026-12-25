@@ -5437,11 +5437,12 @@
     // (playbackmanager.js 2134-2158). So an item the server leaves out of its answer (deleted since, on this page or
     // elsewhere, the page keeping its row; a missing episode, ExcludeLocationTypes 154) shifts the place: the item after
     // the picked one plays. And it asks for 300 items at most (150): from the 301st row on nothing plays (2152 throws).
-    // Seen live on 12.4. Here play is handed at most 300 ids, those around the picked one, and as the server's answers
-    // come, before play goes on, the place is counted again: that of the picked item among those it has, or, itself
-    // gone, of the one after it. play makes no other request than its own. Left alone: a list played as items (a
-    // playlist, a list page: fetched anew before play), another device's player and a SyncPlay group, whose queue the
-    // server puts together. Not checked: play being handed the right place doesn't show whether it still needs it.
+    // Seen live on 12.4. Here play is handed the 300 ids around the picked one, and the place is counted again from the
+    // server's answers to play's own requests, before play goes on. Not by fetching the items first and handing play
+    // those: what else steps into play (stale-player, DogEar) would hear of the pick a round trip late.
+    // Left alone: a list played as items (a playlist, a list page: fetched anew before play), another device's player
+    // and a SyncPlay group, whose queue the server puts together. Not checked: play handed the right place doesn't show
+    // whether it still needs it.
     var LIST_ASKED = 300; // the items play asks the server for
     var LIST_BEFORE = 50; // of those, how many before the picked one: what Previous goes back through
 
@@ -5459,33 +5460,33 @@
     // Counts the picked item's place again: places, each answered item's place among the ids asked for, the order play
     // puts them in (sortItemsIfNeeded, 1843-1850).
     function countPlace(options, places) {
-        var at = options.startIndex, before = places.filter(function (p) { return p < at; }).length;
         if (places.indexOf(-1) >= 0) {
             return; // ids written another way than the server's: play leaves the items in the server's order
         }
-        options.startIndex = before < places.length ? before : Math.max(0, before - 1); // none left from there on: the last
+        var at = options.startIndex, before = places.filter(function (p) { return p < at; }).length;
+        options.startIndex = Math.max(0, Math.min(before, places.length - 1)); // none left from there on: the last
         if (options.startIndex !== at) {
             applied('list-pick', 'started the item picked in a list ' + (at - options.startIndex) + ' places before its row\'s: others are gone from the server');
         }
     }
 
-    // ApiClient.getItems while play asks for the list's items, 40 ids a request (getItems.ts 8): each answer noted, the
-    // place counted again with the last, before play hears of it.
+    // ApiClient.getItems while play asks for the list's items (40 ids a request, getItems.ts 8, all made before the first
+    // is answered): each answer noted, the place counted again with the last, before play hears of it.
     function noteAnswers(options, getItems) {
-        var asked = options.ids.length, places = [];
-        var note = function (ids, items) {
+        var waiting = 0, places = [];
+        var note = function (items) {
             items.forEach(function (item) {
                 places.push(options.ids.indexOf(item.Id));
             });
-            asked -= ids.split(',').length;
-            if (!asked) {
+            waiting--;
+            if (!waiting) {
                 countPlace(options, places);
             }
         };
-        return function (userId, query) {
-            var ids = query && query.Ids, answer = getItems.apply(this, arguments);
-            return !ids ? answer : answer.then(function (result) {
-                attempt('ApiClient.getItems', note, [ids, result.Items]);
+        return function () {
+            waiting++;
+            return getItems.apply(this, arguments).then(function (result) {
+                attempt('ApiClient.getItems', note, [result.Items]);
                 return result;
             });
         };
@@ -5495,16 +5496,15 @@
         chainMethod(pm, 'play', function (play) {
             return function (options) {
                 var list = attempt('playbackManager.play', pickedInList, [pm, options]), api = window.ApiClient;
-                if (!list) {
+                if (!list || !api || typeof api.getItems !== 'function') {
                     return play.apply(this, arguments);
                 }
                 if (options.startIndex >= LIST_ASKED) {
                     applied('list-pick', 'started item ' + (options.startIndex + 1) + ' of a list of ' + options.ids.length);
                 }
-                var run = play.bind(this, list);
-                return !api || typeof api.getItems !== 'function' ? run() : whileSwapped(api, 'getItems', function (getItems) {
+                return whileSwapped(api, 'getItems', function (getItems) {
                     return noteAnswers(list, getItems);
-                }, run); // play makes its requests before it returns
+                }, play.bind(this, list)); // play makes its requests before it returns
             };
         }, '__wcfListPick');
     }
