@@ -6343,16 +6343,15 @@
     // player itself: getPlayerData returns the player), it was set aside. The flag is cleared and that 'stopped' handed to
     // Jellyfin again, still within its dispatch: the player isn't torn down yet (its stop destroys it after), so
     // onPlaybackStopped reads it as at any stop, and stops it: the stop report, playbackstop, the cleared queue. While the
-    // new stream loads, the report is at where it starts (playerStartPositionTicks: Jellyfin reads 0 for an HLS one, which
-    // the server would keep as the resume point, and the old stream's time while the player hasn't given its element the
-    // new one yet), or at the item's saved place where loading-place answers it. That play's answer is withheld from
-    // Jellyfin, and the player's own destroy tears it down if it plays after all. The video player's destroy can't when
-    // the stop came before its play gave the <video> its source: play() holds the element (htmlVideoPlayer/plugin.js v12.4
-    // 516), then waits (updateVideoUrl, 519: a request on iOS and macOS for a live HLS transcode;
-    // getIncludeCorsCredentials, 565 and 654) before the source goes in (577, 660). The stop's destroy takes the element
-    // out of the page and off the player (963-1006), play() carries on with it, and it plays outside the page, heard and
-    // out of anyone's reach. So the <video> the player had as the reload began is kept, and silenced if the ended load
-    // answers with it out of the page.
+    // new stream loads and Jellyfin reads 0, the report is at where it starts (playerStartPositionTicks): the server would
+    // keep the 0 as the resume point. A position above 0 stands: a seek made since, the old stream playing on until the
+    // element has the new one, or the saved place loading-place answers. That play's answer is withheld from Jellyfin, and
+    // the player's own destroy tears it down if it plays after all. The video player's destroy can't when the stop came
+    // before its play gave the <video> its source: play() holds the element (htmlVideoPlayer/plugin.js v12.4 516), then
+    // waits (updateVideoUrl, 519: a request on iOS and macOS for a live HLS transcode; getIncludeCorsCredentials, 565 and
+    // 654) before the source goes in (577, 660). The stop's destroy takes the element out of the page and off the player
+    // (963-1006), play() carries on with it, and it plays outside the page, heard and out of anyone's reach. So the
+    // <video> the player had as the reload began is kept, and silenced if the ended load answers with it out of the page.
     // Once Jellyfin has stopped a player (its playbackstop: a Stop, the item's end, or its own stop for something
     // picked for another player, onPlaybackChanging's), a reload reaching it before its next item's play is a change
     // left over (stopped during the stopActiveEncodings wait or the PlaybackInfo request: changeStream needs the stream
@@ -6413,7 +6412,7 @@
                 whileSwapped(foundPm, 'getPlayerState', function (own) {
                     return function (p) {
                         var state = own.apply(this, arguments);
-                        if (p === player && state && state.PlayState && state.PlayState.PositionTicks !== state.__wcfPlace) { // else loading-place's
+                        if (p === player && state && state.PlayState && !(state.PlayState.PositionTicks > 0)) { // else read right, or loading-place's
                             state.PlayState.PositionTicks = start;
                         }
                         return state;
@@ -7556,12 +7555,12 @@
     // sought to or retried from. So the start and progress reports made meanwhile say it too. The server has kept that
     // place before, so reporting it again changes nothing there (UserDataManager.cs v12.4 UpdatePlayState).
     // Left as Jellyfin reads it:
-    // - an item that has played since its UserData came (the mark is that UserData, kept on the item, which a change of its
-    //   stream keeps: playbackmanager.js v12.4 1725): its saved place is out of date by then, and a 0 may be the user's,
-    //   gone back to the beginning. An item played again from its page has a new one, set as the server's message of the
-    //   stop comes (itemDetails/index.js v12.4 2101); one picked again from the queue still has the old;
-    // - one opened at its beginning (its playOptions', which playbackManager keeps on it: 2353; a change of its stream
-    //   made before it loaded starts at 0 wherever it was opened), or with no saved place;
+    // - an item that has played since it was opened (a new stream of it, a change's, is no new opening): its saved place
+    //   is out of date by then, and a 0 may be the user's, gone back to the beginning. An opening is the item's
+    //   playOptions, made anew at each play it is picked for (playbackmanager.js v12.4 2353), so the mark is on them; an
+    //   item picked again from the queue keeps those of its first opening (3100, 3222), and so stays marked;
+    // - one opened at its beginning (its playOptions' start, not its stream's: a change made before anything loaded has
+    //   its stream start at 0 wherever the item was opened), or with no saved place;
     // - one with several versions: the server books the stop on the version played, UserData may be another one's;
     // - players that may not say 'playing' (LOADING_PLAYERS are those whose code does, jellyfin-web's and mpv's), and a
     //   conversion whose stream starts at the place itself (transcodingOffsetTicks), which reads right.
@@ -7573,12 +7572,12 @@
     // The saved place of the item player loads, to keep (above); else 0.
     function unplayedPlace(player) {
         var stream = player && LOADING_PLAYERS.indexOf(player.id) >= 0 && player.streamInfo, item = stream && stream.item;
-        var data = item && item.UserData, opened = item && item.playOptions;
-        if (!data || data === item.__wcfPlayedData || !opened || !opened.startPositionTicks || stream.transcodingOffsetTicks ||
+        var opened = item && item.playOptions;
+        if (!opened || opened.__wcfPlayed || !opened.startPositionTicks || stream.transcodingOffsetTicks ||
             (stream.mediaSource && stream.mediaSource.hasAlternateVersions)) {
             return 0;
         }
-        return data.PlaybackPositionTicks || 0;
+        return (item.UserData && item.UserData.PlaybackPositionTicks) || 0;
     }
 
     function loadingState(state, player) {
@@ -7626,8 +7625,8 @@
         withPlaybackManager(hookLoadingPlace);
         onTrigger('playing', function (player, args, dispatch) {
             var item = player && player.streamInfo && player.streamInfo.item;
-            if (item) {
-                item.__wcfPlayedData = item.UserData;
+            if (item && item.playOptions) {
+                item.playOptions.__wcfPlayed = true;
             }
             return dispatch();
         });
