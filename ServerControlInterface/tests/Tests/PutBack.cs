@@ -112,6 +112,15 @@ static class PutBack
             told = Told(SettingsPutBackRules.Choices(copy, then, Now("12.4.0")));
             check("put back: not Jellyfin's General settings from before its first setup was finished, which would open it again to anyone", told.StartsWith("General!setup, ", StringComparison.Ordinal), told);
         }
+
+        // Whole XML that says the setup was finished, and Jellyfin starts from its defaults all the same (ConfigurationHelper.cs:27-37), where it wasn't.
+        foreach (var other in new[] { Backups.System12.Replace("ServerConfiguration", "A", StringComparison.Ordinal), Backups.System12.Replace("<ServerName>", "<CachePath/><LogFileRetentionDays>x</LogFileRetentionDays><ServerName>", StringComparison.Ordinal),
+            "<ServerConfiguration xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:nil=\"true\"/>" })
+        {
+            then[General] = Bytes(other);
+            told = Told(SettingsPutBackRules.Choices(copy, then, Now("12.4.0")));
+            check("put back: nor General settings Jellyfin can't read, which would open it too", told.StartsWith("General!unread, ", StringComparison.Ordinal), told);
+        }
     }
 
     // The folders Jellyfin needs to start (12.4's BaseConfigurationManager.cs:228-231, ServerConfigurationManager.cs:74-80, Program.cs:199).
@@ -196,10 +205,15 @@ static class PutBack
             told == "General!case, Branding!case, Transcoding!case, Transcoding=, Networking!case, Database engine!case, Logging!case, MIGRATIONS.xml!case, Mine.xml~", told);
 
         // A plugin's file goes by the name the plugin reads now, once it says which.
-        then = new[] { "Dogear.xml", "DogEar.xml", "off.xml" }.ToDictionary(p => SettingsFiles.PluginsPrefix + p, _ => Bytes("<A/>"));
+        then = new[] { "Dogear.xml", "DogEar.xml", "off.xml", "traKt.xml" }.ToDictionary(p => SettingsFiles.PluginsPrefix + p, _ => Bytes("<A/>"));
         copy = new SettingsBackupManifest { Plugins = [new() { Id = Guid.NewGuid(), Name = "Off", Version = "1.0", File = "off.xml" }], Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
-        told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, [new() { Id = Guid.NewGuid(), Name = "DogEar", Version = "1.0", File = "DogEar.xml" }, new() { Id = copy.Plugins[0].Id, Name = "Off", Version = "1.0" }], [], new())));
-        check("put back: nor a plugin's, which it wouldn't read on a drive that minds case; one turned off doesn't say", told == "DogEar!case, DogEar~, Off~", told);
+        List<SettingsBackupPlugin> plugins = [new() { Id = Guid.NewGuid(), Name = "DogEar", Version = "1.0", File = "DogEar.xml" }, new() { Id = copy.Plugins[0].Id, Name = "Off", Version = "1.0" }, new() { Id = Guid.NewGuid(), Name = "Trakt", Version = "1.0", Guesses = ["Trakt.xml"] }];
+        told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, [], new())));
+        check("put back: nor a plugin's, which it wouldn't read on a drive that minds case, nor one's turned off, when it is known", told == "DogEar!case, DogEar~, Off~, Trakt!case", told);
+
+        // Its own file so named on the disk (Windows: a plugin's program renamed since it was first saved).
+        told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, [], new() { ["plugins/configurations/Dogear.xml"] = Bytes("<B/>") })));
+        check("put back: a plugin's file so named here too, all the same", told.StartsWith("DogEar~, ", StringComparison.Ordinal), told);
     }
 
     private static void Libraries(Action<string, bool, string?> check)

@@ -5,6 +5,8 @@ using System.Linq;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
+using System.Xml.Serialization;
+using MediaBrowser.Model.Configuration;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 
@@ -148,9 +150,9 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Gone;
         }
 
-        if (plugin?.File is { } read && SettingsFiles.PluginsPrefix + read != path)
+        if (plugin is not null && plugin.ReadsRecased(path[SettingsFiles.PluginsPrefix.Length..]) && !now.Files.ContainsKey(path))
         {
-            return SettingsBackupChoice.Recased; // its file in any case, for a drive that ignores it
+            return SettingsBackupChoice.Recased; // unless this server has it under that name too: then it goes back over it
         }
 
         if (!IsPlugin(path) && copy.ServerVersion != now.ServerVersion)
@@ -168,7 +170,12 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Unread;
         }
 
-        return path == General && Load(bytes).Root?.Element("IsStartupWizardCompleted")?.Value != "true" ? SettingsBackupChoice.BeforeSetup : null;
+        return path != General ? null : SetupFinished(bytes) switch
+        {
+            null => SettingsBackupChoice.Unread,
+            false => SettingsBackupChoice.BeforeSetup,
+            true => null
+        };
     }
 
     /// <summary>Whether the server has a file as it is in a copy, but for the folders that stay (<see cref="FoldersIn"/>).</summary>
@@ -207,6 +214,21 @@ public static class SettingsPutBackRules
     // Whether Jellyfin can read a whole XML file: not with a control character in it, which it saves all the same (12.4's
     // MyXmlSerializer.cs:46-53). Its settings, and any plugin's, then start from their defaults (ConfigurationHelper.cs:27-37).
     private static bool JellyfinReads(byte[] bytes) => SettingsFiles.ReadsToEnd(bytes, new XmlReaderSettings());
+
+    // Whether General settings say the first setup was finished, read as Jellyfin reads them (12.4's MyXmlSerializer.cs); null
+    // when it can't, and would start from its defaults, where it wasn't.
+    private static bool? SetupFinished(byte[] bytes)
+    {
+        try
+        {
+            using var reader = XmlReader.Create(new MemoryStream(bytes));
+            return (new XmlSerializer(typeof(ServerConfiguration)).Deserialize(reader) as ServerConfiguration)?.IsStartupWizardCompleted;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
 
     // As SettingsFiles.IsWhole reads it.
     private static XDocument Load(byte[] bytes)
