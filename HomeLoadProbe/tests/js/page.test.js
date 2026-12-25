@@ -32,7 +32,7 @@ async function open(samples, opts = {}) {
     w.ApiClient = {
         getUrl: p => 'http://srv/' + p,
         getJSON: () => opts.resultsFail ? Promise.reject(new Error('500')) : Promise.resolve(JSON.parse(JSON.stringify(samples))),
-        getPluginConfiguration: () => opts.firstSettingsFail && !shown.asked++ ? Promise.reject(new Error('500')) : Promise.resolve({ Enabled: true, ShowResultOnDevice: true, MaxSamples: 500 }),
+        getPluginConfiguration: () => (opts.firstSettings && !shown.asked++) ? opts.firstSettings : Promise.resolve({ Enabled: true, ShowResultOnDevice: true, MaxSamples: 500 }),
         updatePluginConfiguration: () => opts.saveFails ? Promise.reject(new Error('400')) : Promise.resolve({}),
         ajax: () => Promise.resolve()
     };
@@ -106,10 +106,25 @@ run(async () => {
     }
     {
         // Save writes what the fields hold: before the settings are in them, that is the probe off.
-        const { doc, shown, errors } = await open([], { firstSettingsFail: true });
+        const { doc, shown, errors } = await open([], { firstSettings: Promise.reject(new Error('500')) });
         doc.querySelector('#HomeLoadProbeForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
         await wait(50);
         check('1.0.6: Save before the settings have loaded saves nothing, and says so', shown.saved === 0 && shown.alerts.length === 1 && /nothing was saved/.test(shown.alerts[0]) && shown.loading === 0 && errors.length === 0, JSON.stringify(shown));
+    }
+    {
+        // Left and shown again (Jellyfin keeps the page) while the first visit's settings were still on their way: they
+        // may have changed since, so that late answer fills nothing in.
+        let answer;
+        const { w, doc, shown } = await open([], { firstSettings: new Promise(r => { answer = r; }) });
+        doc.querySelector('#HomeLoadProbePage').dispatchEvent(new w.Event('pageshow'));
+        await wait(50);
+        answer({ Enabled: false, ShowResultOnDevice: true, MaxSamples: 50 });
+        await wait(50);
+        check('1.0.6: settings asked for on an earlier visit fill nothing in', doc.querySelector('#Enabled').checked && doc.querySelector('#MaxSamples').value === '500' && shown.loading === 0, JSON.stringify(shown));
+    }
+    {
+        const { doc } = await open([{ ...good('Long', 900, true), cache: 'c'.repeat(60000), client: { browser: 'b'.repeat(60000) } }]);
+        check('1.0.6: a text of 60 KB is cut where the page shows it', /Long/.test(doc.querySelector('#hlpRecent').textContent) && doc.querySelector('#hlpRecent').textContent.length < 2000 && doc.querySelector('#hlpSummary').textContent.length < 2000);
     }
     {
         const { doc, shown, errors } = await open([], { saveFails: true });

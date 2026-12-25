@@ -114,6 +114,7 @@
             var page = document.querySelector('#HomeLoadProbePage');
             var samples = [];
             var loaded = false; // the settings are in the fields: Save writes what those hold, the probe off until then
+            var visits = 0; // an answer to an earlier visit fills nothing in: the settings may have changed since
 
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -207,11 +208,15 @@
                 q('hlpRecent').innerHTML = table(['When', 'Device', 'DogEar', 'Cache', 'First row', 'Home complete', 'DogEar rows', 'DogEar requests'], recent);
             }
 
-            // An object without the values in it that are objects themselves; anything else reads as empty.
+            // An object without the values in it that are objects themselves, its texts cut to 200 characters (the probe's own
+            // are shorter); anything else reads as empty.
             function flat(o) {
                 var r = {};
                 if (o && typeof o === 'object') {
-                    Object.keys(o).forEach(function (k) { if (o[k] === null || typeof o[k] !== 'object') { r[k] = o[k]; } });
+                    Object.keys(o).forEach(function (k) {
+                        var v = o[k];
+                        if (v === null || typeof v !== 'object') { r[k] = typeof v === 'string' ? v.slice(0, 200) : v; }
+                    });
                 }
                 return r;
             }
@@ -237,10 +242,12 @@
             }
 
             page.addEventListener('pageshow', function () {
+                var visit = ++visits;
                 loaded = false; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
                 Dashboard.showLoadingMsg();
                 // Filled in whatever becomes of the results.
                 var settings = ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    if (visit !== visits) { return; }
                     q('Enabled').checked = !!c.Enabled;
                     q('ShowResultOnDevice').checked = c.ShowResultOnDevice !== false;
                     q('MaxSamples').value = c.MaxSamples || 1000;
