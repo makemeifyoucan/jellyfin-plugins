@@ -810,6 +810,7 @@ await Services.Run(Check);
 await Updates.Run(Check);
 await Backups.Run(Check);
 await PutBack.Run(Check);
+await Upload.Run(Check);
 await IndexPage.Run(Check);
 await MaintenanceGate.Run(Check);
 await TwoCopies.Run(Check);

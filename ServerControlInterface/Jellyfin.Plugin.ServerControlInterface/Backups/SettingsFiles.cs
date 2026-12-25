@@ -118,6 +118,10 @@ public static class SettingsFiles
         return Path.Combine(names.Prepend(place.Folder(paths)).ToArray());
     }
 
+    /// <summary>Whether a copy the plugin makes can hold a file of this name.</summary>
+    public static bool IsName(string name)
+        => Split(name) is var (place, names) && place.Extensions.Contains(Path.GetExtension(names[^1]), StringComparer.OrdinalIgnoreCase);
+
     // The place a copy's name is in and the names in it, or null when it leads elsewhere.
     private static (Place Place, string[] Names)? Split(string name)
     {

@@ -28,6 +28,9 @@ public sealed class SettingsBackupManifest
     /// <summary>Made by an administrator, on the page: kept until deleted there.</summary>
     public const string Hand = "hand";
 
+    /// <summary>Uploaded by an administrator: kept until deleted, and never compared with the server's own. Said by the file's name alone: <see cref="Kind"/> stays what it was.</summary>
+    public const string Upload = "upload";
+
     public DateTime CreatedUtc { get; set; }
 
     /// <summary>Gets or sets why it was made: <see cref="Install"/>, <see cref="Stop"/>, <see cref="Daily"/>, <see cref="PutBack"/> or <see cref="Hand"/>.</summary>
@@ -38,6 +41,9 @@ public sealed class SettingsBackupManifest
 
     /// <summary>Gets or sets who asked for it by hand, or null (nobody, or an API key).</summary>
     public string? By { get; set; }
+
+    /// <summary>Gets or sets who uploaded it, or null (nobody did, or an API key).</summary>
+    public string? UploadedBy { get; set; }
 
     public string ServerVersion { get; set; } = string.Empty;
 

@@ -23,11 +23,11 @@ public sealed class SettingsBackupStore
     /// <summary>How many months keep their last automatic copy.</summary>
     public const int KeepMonths = 12;
 
-    private const string ManifestName = "settings-backup.json";
+    internal const string ManifestName = "settings-backup.json";
     private const string Prefix = "settings-";
     private const string Stamp = "yyyyMMdd-HHmmss";
 
-    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
+    internal static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
 
     private readonly ILogger _logger;
 
@@ -44,6 +44,12 @@ public sealed class SettingsBackupStore
         => Directory.Exists(Folder)
             ? Directory.GetFiles(Folder, Prefix + "*.zip").Select(Parse).OfType<Entry>().OrderByDescending(e => e.Number).ToList()
             : new List<Entry>();
+
+    /// <summary>
+    /// The newest copy this server made, or null: what its settings were last known to be. An uploaded one says nothing of
+    /// that, whatever its number.
+    /// </summary>
+    public Entry? NewestMade() => List().Find(e => e.Kind != SettingsBackupManifest.Upload);
 
     /// <summary>The copy with this id, or null: only one <see cref="List"/> gives, so an id is never a path.</summary>
     public Entry? Find(string id) => List().Find(e => e.Id == id);
@@ -98,7 +104,10 @@ public sealed class SettingsBackupStore
     /// Writes a copy: the manifest and the files it lists. It can hold passwords and API keys, so only the account Jellyfin
     /// runs as can read it (Windows: whoever can read Jellyfin's data folder). Returns its path.
     /// </summary>
-    public string Write(SettingsBackupManifest manifest, IReadOnlyList<(string Path, byte[] Bytes)> files)
+    /// <param name="kind">Why it is here (<see cref="SettingsBackupManifest.Kind"/>). Part of the file's name, so never what an uploaded manifest says.</param>
+    /// <param name="manifest">What it holds.</param>
+    /// <param name="files">The files in it.</param>
+    public string Write(string kind, SettingsBackupManifest manifest, IReadOnlyList<(string Path, byte[] Bytes)> files)
     {
         using var buffer = new MemoryStream();
         using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, true))
@@ -116,7 +125,7 @@ public sealed class SettingsBackupStore
         }
 
         var number = (List().FirstOrDefault()?.Number ?? 0) + 1;
-        var file = Path.Combine(Folder, Prefix + number.ToString("D6", CultureInfo.InvariantCulture) + "-" + manifest.CreatedUtc.ToString(Stamp, CultureInfo.InvariantCulture) + "-" + manifest.Kind + ".zip");
+        var file = Path.Combine(Folder, Prefix + number.ToString("D6", CultureInfo.InvariantCulture) + "-" + manifest.CreatedUtc.ToString(Stamp, CultureInfo.InvariantCulture) + "-" + kind + ".zip");
         AtomicFile.WritePrivate(file, buffer.ToArray());
         return file;
     }
@@ -146,12 +155,12 @@ public sealed class SettingsBackupStore
 
     /// <summary>
     /// The copies no longer kept: automatic ones, but for the newest <see cref="KeepNewest"/>, and the one dated last in each
-    /// of the last <see cref="KeepMonths"/> months that have any. One made by hand is kept until deleted. The time now has no
+    /// of the last <see cref="KeepMonths"/> months that have any. One made by hand, or uploaded, is kept until deleted. The time now has no
     /// part in it: a clock set back while a copy is made would have the months after it deleted. Pure, for tests.
     /// </summary>
     public static List<Entry> Expired(IEnumerable<Entry> copies)
     {
-        var automatic = copies.Where(c => c.Kind != SettingsBackupManifest.Hand).OrderByDescending(c => c.Number).ToList();
+        var automatic = copies.Where(c => c.Kind is not (SettingsBackupManifest.Hand or SettingsBackupManifest.Upload)).OrderByDescending(c => c.Number).ToList();
         var monthly = automatic.OrderByDescending(c => c.CreatedUtc).DistinctBy(c => (c.CreatedUtc.Year, c.CreatedUtc.Month)).Take(KeepMonths);
         return automatic.Skip(KeepNewest).Except(monthly).ToList();
     }

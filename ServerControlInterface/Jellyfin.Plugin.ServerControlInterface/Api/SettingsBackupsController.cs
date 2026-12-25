@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.ServerControlInterface.Backups;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 
@@ -19,6 +20,9 @@ namespace Jellyfin.Plugin.ServerControlInterface.Api;
 [Authorize(Policy = Policies.RequiresElevation)]
 public sealed class SettingsBackupsController : ControllerBase
 {
+    // The largest zip taken, as base64.
+    private const long MaxBody = (SettingsBackupUpload.MaxZip + 2L) / 3 * 4;
+
     private readonly SettingsBackupService _backups;
     private readonly SettingsPutBackService _putBack;
     private readonly ILogger<SettingsBackupsController> _logger;
@@ -54,6 +58,41 @@ public sealed class SettingsBackupsController : ControllerBase
         }
 
         return List();
+    }
+
+    /// <summary>
+    /// Adds a copy downloaded before, sent as its zip in base64, and answers with the copies; or why it isn't added
+    /// (<see cref="SettingsUploadRefusal"/>), a 413 when it is too large. In base64 because jellyfin-web's own requests send
+    /// nothing but text (jellyfin-apiclient 1.11.0's ajax), as its images are.
+    /// </summary>
+    [HttpPost("Backups/Upload")]
+    public async Task<ActionResult<SettingsBackupsReport>> Upload()
+    {
+        SettingsUploadRefusal? refusal;
+        try
+        {
+            // A body with a length over the limit isn't read: Jellyfin's web server would refuse a larger one with an error
+            // of its own, which Jellyfin answers as a 500 (12.4's ExceptionMiddleware.cs).
+            var zip = Request.ContentLength > MaxBody ? null : await SettingsBackupUpload.ReceiveAsync(Request.Body, HttpContext.RequestAborted).ConfigureAwait(false);
+
+            // To its end, whether or not the page still waits for it.
+            refusal = zip is null ? new SettingsUploadRefusal { Why = SettingsUploadRefusal.Large } : await _backups.AddAsync(zip, Requester.NameOf(User), default).ConfigureAwait(false);
+        }
+        catch (BadHttpRequestException ex)
+        {
+            return StatusCode(ex.StatusCode); // the body never came in full, say
+        }
+        catch (FormatException)
+        {
+            refusal = new SettingsUploadRefusal { Why = SettingsUploadRefusal.Other };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Server Control Interface: couldn't add the uploaded settings copy");
+            return Problem("The copy couldn't be added.", statusCode: 500);
+        }
+
+        return refusal is null ? List() : StatusCode(refusal.Why == SettingsUploadRefusal.Large ? 413 : 400, refusal);
     }
 
     /// <summary>A copy's zip.</summary>

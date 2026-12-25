@@ -358,7 +358,7 @@ static class Backups
         await service.MakeAsync(SettingsBackupManifest.Daily, null, null, default);
         var ahead = Newest(root);
         ahead.CreatedUtc = DateTime.UtcNow.AddYears(4);
-        Store(root).Write(ahead, []);
+        Store(root).Write(ahead.Kind, ahead, []);
         await service.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
         var copies = service.Report().Copies;
         check("backup: made after one the clock had put years ahead: its own time, and still the newest",
