@@ -7963,29 +7963,28 @@
             return;
         }
         var id = normId(state.detail.Book.Id), was = heardAt && heardAt.book === id ? heardAt : {}, pos = filePos(i);
-        var at = heardAt = { book: id, file: i, pos: pos, skipped: 0, known: was.known || pos >= 10 * TICKS, credits: state.creditsAllowed };
+        heardAt = { book: id, file: i, pos: pos, skipped: 0, known: was.known || pos >= 10 * TICKS, credits: state.creditsAllowed };
         if (jump && jump.from.book !== id) {
             jump = null;
         }
         if (was.file == null) {
             return;
         }
-        var near = function (p, off, s) { return Math.abs(bookAt(at) - bookAt(p) - off) <= s * TICKS; };
-        var moved = bookAt(at) - bookAt(was), heard = moved >= 0 && moved < 5 * TICKS;
-        var still = near(was, 0, JUMP_S) || near(was, was.skipped, JUMP_S);
+        var within = function (ticks, s) { return Math.abs(ticks) <= s * TICKS; };
+        var now = bookAt(heardAt), moved = now - bookAt(was), listened = moved >= 0 && moved < 5 * TICKS;
+        var still = within(moved, JUMP_S) || within(moved - was.skipped, JUMP_S);
         // Back where it began: by the button, the slider or listening. Within a minute when a jump leads there.
-        var back = !!jump && near(jump.from, 0, still ? 5 : JUMP_S);
-        if (back && !heard) {
+        var back = !!jump && within(now - bookAt(jump.from), still ? 5 : JUMP_S);
+        if (back && !listened) {
             retargetSleep(); // "End of chapter": with the chapter gone back to, as DogEar's own Next and Previous have it
-        }
-        if (still && !back) {
-            if (jump && heard) {
-                jump.heard += moved;
-            }
-            return;
         }
         if (back && (still || jump.heard < JUMP_S * TICKS)) {
             jump = null; // a jump back after more listening leaves a place of its own
+        } else if (still) {
+            if (jump && listened) {
+                jump.heard += moved;
+            }
+            return;
         } else if (jump && jump.heard < 10 * TICKS) {
             jump = { from: jump.from, heard: 0, shown: 0 }; // jumps in a row are one, from where the first began
         } else {
@@ -8015,7 +8014,7 @@
     // Whether there is one to show: not while a file is on its way, the one of the way back too. It shows again if that
     // fails, for as long as it had left (a tap: its 10 s anew).
     function wayBackOpen() {
-        return !!jump && heardHere() && !planPending() && !!heardAt && heardAt.file === fileIndexOf(playingId());
+        return !!jump && heardHere() && !planPending() && heardAt.file === fileIndexOf(playingId());
     }
 
     // Each second of a shown page.
