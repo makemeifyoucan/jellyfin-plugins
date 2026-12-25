@@ -23,7 +23,6 @@ namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 public sealed class RestartService : IHostedService, IDisposable
 {
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan PlanTick = TimeSpan.FromSeconds(5);
 
     private readonly ISystemManager _system;
     private readonly IServerApplicationHost _host;
@@ -38,7 +37,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private Timer? _timer;
     private DateTime _lastPlanCheck;
     private RestartPlan? _plan;
-    private StopRecord? _asked; // set once its call is made: until then a stop is someone else's (sci-restart-skip-asked)
+    private StopRecord? _asked; // set once its call is made: until then a stop is someone else's (sci-bug-restart-skip-asked)
     private RestartEntry? _unnoted;
     private bool _restarting;
     private bool _stopping;
@@ -78,6 +77,10 @@ public sealed class RestartService : IHostedService, IDisposable
 
     public RestartHistory History { get; }
 
+    /// <summary>Gets or sets how long a check may take for what it read to count as nobody watching. Set by tests alone.</summary>
+    public TimeSpan CheckWithin { get; set; } = RestartPlan.CheckEvery;
+
+    /// <summary>Gets the scheduled restart, one that was missed included (<see cref="RestartPlan.Missed"/>), or null.</summary>
     public RestartPlan? Plan
     {
         get
@@ -170,7 +173,7 @@ public sealed class RestartService : IHostedService, IDisposable
                     // (SystemManager.cs v12.4:131-139, read at Program.cs:267). Seen: Jellyfin stopping, or set to
                     // restart (a backup restore sets it 500 ms before it stops: BackupService.cs v12.4:75-84). Not
                     // seen: Jellyfin's own Restart or Shutdown in its first 100 ms, before it sets either (the plan's
-                    // accepted window, sci-shutdown-dialog).
+                    // accepted window, sci-idea-shutdown-dialog).
                     return;
                 }
 
@@ -206,13 +209,21 @@ public sealed class RestartService : IHostedService, IDisposable
         return true;
     }
 
-    public bool Cancel()
+    /// <summary>
+    /// Cancels the scheduled restart, or dismisses one that was missed; false when there is none. With
+    /// <paramref name="missedOnly"/>, a restart scheduled since the missed one was shown stays, and it answers false.
+    /// </summary>
+    public bool Cancel(bool missedOnly = false)
     {
         lock (_lock)
         {
-            var had = _plan is not null;
+            if (_plan is null || (missedOnly && !_plan.Missed))
+            {
+                return false;
+            }
+
             _plan = null;
-            return had;
+            return true;
         }
     }
 
@@ -303,7 +314,7 @@ public sealed class RestartService : IHostedService, IDisposable
             lock (_lock)
             {
                 plan = _plan;
-                if (plan is null || ReadyUtc is null || now - _lastPlanCheck < PlanTick)
+                if (plan is null || plan.Missed || ReadyUtc is null || now - _lastPlanCheck < RestartPlan.CheckEvery)
                 {
                     return;
                 }
@@ -313,9 +324,12 @@ public sealed class RestartService : IHostedService, IDisposable
 
             // Jellyfin's lists read outside the lock, then the step decided and taken in one turn of it: a Cancel or a new
             // plan that lands while they are read leaves nothing to do from this one, and a Cancel after it finds the
-            // restart under way (or the warning on its way).
-            var anyonePlaying = Playing().Any();
-            var taskRunning = Running().Count > 0;
+            // restart under way (or the warning on its way). Read only for a plan that waits for them: the computer can sleep
+            // through a read, and a plan with a time would then go by one long past. One that waits for them takes a check
+            // that took long as one that found someone: what it read may be as old.
+            var idle = plan.Mode == PlanMode.Idle;
+            var anyonePlaying = idle && Playing().Any();
+            var taskRunning = idle && Running().Count > 0;
             var how = plan.Mode.ToString().ToLowerInvariant();
             PlanStep step;
             lock (_lock)
@@ -325,15 +339,10 @@ public sealed class RestartService : IHostedService, IDisposable
                     return;
                 }
 
-                step = plan.Next(now, anyonePlaying, taskRunning);
+                step = plan.Next(now, anyonePlaying || DateTime.UtcNow - now > CheckWithin, taskRunning);
                 if (step == PlanStep.Restart && !TakeRestart())
                 {
                     return;
-                }
-
-                if (step == PlanStep.Missed)
-                {
-                    _plan = null;
                 }
             }
 
