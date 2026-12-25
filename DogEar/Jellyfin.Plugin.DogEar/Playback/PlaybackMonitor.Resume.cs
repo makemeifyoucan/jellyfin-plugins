@@ -125,20 +125,20 @@ public sealed partial class PlaybackMonitor
         try
         {
             await Task.Delay(delay).ConfigureAwait(false); // the player's moment to load, at a start
-            // Something else started meanwhile, file 1 stopped, or auto-resume was turned off (as SeekLaterAsync): the
-            // jump is dropped; paused, it waits. No await between this and the send, so a Pause reported during the
-            // check's wait still holds it.
-            if (!Plugin.Config.AutoResumes(false) || jump.Turn is not { } turn || !await _turns.IsLiveAsync(turn, jump.ItemId).ConfigureAwait(false)
-                || !_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump))
+            // Previous, or file 1 picked in Jellyfin's queue, from a later file of the book: file 1 is what the listener
+            // asked for (dogear-bug-native-app-previous-jumps-back). Its first 10 s aren't the place yet (StillElsewhere).
+            if (jump.Turn is not { } turn || await _turns.MovedAsync(turn, id => book.IndexOf(id) > 0).ConfigureAwait(false))
             {
-                _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Title}' before its jump", DeviceOf(session), title);
                 return;
             }
 
-            // Previous, or file 1 picked in Jellyfin's queue, from a later file of the book: file 1 is what the listener
-            // asked for (dogear-bug-native-app-previous-jumps-back). Its first 10 s aren't the place yet (StillElsewhere).
-            if (_turns.Moved(turn, id => book.IndexOf(id) > 0))
+            // Something else started meanwhile, file 1 stopped, or auto-resume was turned off (as SeekLaterAsync): the
+            // jump is dropped; paused, it waits. No await between this and the send, so a Pause reported during the
+            // check's wait still holds it.
+            if (!Plugin.Config.AutoResumes(false) || !await _turns.IsLiveAsync(turn, jump.ItemId).ConfigureAwait(false)
+                || !_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump))
             {
+                _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Title}' before its jump", DeviceOf(session), title);
                 return;
             }
 

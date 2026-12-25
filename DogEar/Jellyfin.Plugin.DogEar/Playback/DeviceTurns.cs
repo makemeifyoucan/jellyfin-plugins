@@ -42,8 +42,8 @@ public sealed class DeviceTurns
     // move from a new play: a row of a Jellyfin playlist has the same one at each play (PlaylistsController.cs v12.4 line
     // 559), and each page of a browser names its entries from the same first number (playqueuemanager.js v12.4 line 3).
     // Limits: such a row, or the same queue in another tab, played within that time counts as a move; a move that takes
-    // longer doesn't, nor one whose stop is still being read as Moved is asked. An app opened while auto-resume was off isn't
-    // known: turned on again, a new play within that time counts as a move.
+    // longer doesn't, nor one whose stop is still being read as MovedAsync's wait ends. An app opened while auto-resume was
+    // off isn't known: turned on again, a new play within that time counts as a move.
     private readonly ExpiringCache<string, long> _ended = new(TimeSpan.FromMinutes(1), 1000, StringComparer.OrdinalIgnoreCase);
 
     // Each device's latest openings of its app (its page loaded): a start after one doesn't move on from a
@@ -54,7 +54,7 @@ public sealed class DeviceTurns
     private readonly SortedSet<long> _unknown = new();
     private readonly Dictionary<long, string> _senders = new();
 
-    // The openings whose lookup hasn't ended. Moved takes one for its device's: the start then goes to the listener's place.
+    // The openings whose lookup hasn't ended: only MovedAsync waits for them.
     private readonly HashSet<long> _opening = new();
 
     // Each start event's number, tied to its args (StartTurnConsumer), where PlaybackMonitor reads it.
@@ -123,7 +123,8 @@ public sealed class DeviceTurns
     /// <summary>
     /// Whether that start is a move within its queue from one of those items: one its device stopped just before, with no
     /// opening of its app between the two, whose own entry is in the start's queue. False for a client that doesn't tell
-    /// its queue. Asked a moment after the start, as an earlier stop can be read later.
+    /// its queue. As known now: an opening still being looked up counts as its device's, so that the start goes to the
+    /// listener's place.
     /// </summary>
     public bool Moved(Turn turn, Func<Guid, bool> from)
     {
@@ -135,6 +136,13 @@ public sealed class DeviceTurns
                 && !openings.Any(opened => opened > ended && opened < turn.Number)
                 && from(entry.Id)) == true;
         }
+    }
+
+    /// <summary><see cref="Moved"/>, once the lookups of the stops and openings numbered before that start have ended (up to LookupLimit).</summary>
+    public async Task<bool> MovedAsync(Turn turn, Func<Guid, bool> from)
+    {
+        await LookedUpAsync(() => WaitsFor(turn.Key, 0, turn.Number - 1) || _opening.Any(opened => opened < turn.Number)).ConfigureAwait(false);
+        return Moved(turn, from);
     }
 
     /// <summary>Records a numbered opening of the app whose sender is known.</summary>
@@ -229,15 +237,21 @@ public sealed class DeviceTurns
             upTo = _sequence;
         }
 
+        return await LookedUpAsync(() => WaitsFor(turn.Key, turn.Number + 1, upTo)).ConfigureAwait(false) && IfLive(turn, itemId);
+    }
+
+    // Waits while waits says so (asked under _lock, again as each lookup ends), up to LookupLimit: false past it.
+    private async Task<bool> LookedUpAsync(Func<bool> waits)
+    {
         Task? limit = null; // one timer for the whole wait, made only if it waits
         while (true)
         {
             Task ended;
             lock (_lock)
             {
-                if (upTo <= turn.Number || !WaitsFor(turn, upTo))
+                if (!waits())
                 {
-                    return IsLive(turn, itemId);
+                    return true;
                 }
 
                 ended = _lookupEnded.Task;
@@ -251,18 +265,18 @@ public sealed class DeviceTurns
         }
     }
 
-    // Under _lock. Whether a lookup numbered after that start, up to upTo, could still be its device's: its sender not
-    // known yet, or known to be that device.
-    private bool WaitsFor(Turn turn, long upTo)
+    // Under _lock. Whether a start's or stop's lookup, of those numbers, could still be that device's: its sender not known
+    // yet, or known to be that device.
+    private bool WaitsFor(string key, long first, long last)
     {
-        if (_unknown.Count == 0)
+        if (_unknown.Count == 0 || first > last)
         {
             return false;
         }
 
-        foreach (var number in _unknown.GetViewBetween(turn.Number + 1, upTo))
+        foreach (var number in _unknown.GetViewBetween(first, last))
         {
-            if (!_senders.TryGetValue(number, out var sender) || string.Equals(sender, turn.Key, StringComparison.OrdinalIgnoreCase))
+            if (!_senders.TryGetValue(number, out var sender) || string.Equals(sender, key, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

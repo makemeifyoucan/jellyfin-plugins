@@ -5615,15 +5615,19 @@ Check("... its track numbers corrected, two files change places: each keeps its 
 // A pass that couldn't ask Jellyfin about another book's old item isn't whole, but has given the edit the new keys.
 failRead = Guid.NewGuid();
 store.AddBookmark(user.Id, failRead.Value, 0, TimeSpan.FromMinutes(1).Ticks, "of a book Jellyfin can't say is gone", index.GetBook(catchFolder.Id)!.KeyAt(0));
-foreach (var changed in catchParts.Take(2))
+foreach (var (which, changes) in new[] { ("one file, then of another,", new[] { 0, 1 }), ("one file twice", new[] { 0, 0 }) })
 {
-    changed.Size += 1;
-    index.Invalidate();
-    await renames.MigrateAsync();
+    foreach (var i in changes)
+    {
+        catchParts[i].Size += 1;
+        index.Invalidate();
+        await renames.MigrateAsync();
+    }
+
+    catchTitles = TitlesOf(catchFolder);
+    Check($"... the tags of {which} changed while Jellyfin's database is busy: they stay", catchTitles == "One,Three,Two", catchTitles);
 }
 
-catchTitles = TitlesOf(catchFolder);
-Check("... the tags of one file, then of another, changed while Jellyfin's database is busy: they stay", catchTitles == "One,Three,Two", catchTitles);
 failRead = null;
 folders.Remove(catchFolder);
 allItems.RemoveAll(catchParts.Contains);
