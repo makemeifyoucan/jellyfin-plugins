@@ -1267,13 +1267,15 @@ Check("folder play paused during the wait: an idle Stop with no position doesn't
 // Play's own report isn't written as the place either: if the jump never lands, the place is still file 2.
 Check("folder play paused during the wait: Play's report isn't written as the place", svc.GetResume(mist, user).FileIndex == 1, svc.GetResume(mist, user).FileIndex.ToString());
 
+// Jellyfin's own copy of a file's place, saved as Jellyfin saves one: with its event, which WatchState follows.
+void InJellyfin(BaseItem item, UserItemData data) => userDataMgr.SaveUserData(user, item, data, UserDataSaveReason.PlaybackStart, default);
 // File 1 never heard with DogEar, the place set in file 2 alone: Jellyfin dates file 1 "last played" as it starts
 // (SessionManager.cs 12.4 lines 844-855), before the event DogEar resumes from. That date is the start itself, not a
 // place: the folder play still jumps to file 2 (dogear-bug-folder-jump-no-file1-record).
 store.Remove(user.Id, new[] { ch[0].Id });
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(3).Ticks, false);
 var file1Data = userData.TryGetValue((user.Id, ch[0].Id), out var keptFile1Data) ? keptFile1Data : null;
-userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlaybackPositionTicks = 0, PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), PlaybackPositionTicks = 0, PlayCount = 1, LastPlayedDate = DateTime.UtcNow });
 var heldNoRecord = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 never heard with DogEar: Jellyfin's date of this very start doesn't stop the jump",
@@ -1285,7 +1287,7 @@ store.Remove(user.Id, new[] { ch[0].Id });
 store.Set(user.Id, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(4).Ticks, false, heardUtc: DateTime.UtcNow.AddSeconds(-20));
 var file3Kept = store.Get(user.Id, ch[2].Id);
 store.Set(user.Id, ch[2].Id, 0, false, heardUtc: DateTime.UtcNow.AddSeconds(-30)); // file 3's record older than both
-userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlaybackPositionTicks = 0, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddSeconds(-15) };
+InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), PlaybackPositionTicks = 0, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddSeconds(-15) });
 var heldLateEvent = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 never heard with DogEar: the start's event 15 s after Jellyfin's date still jumps",
@@ -1296,7 +1298,7 @@ Check("folder play from file 1 never heard with DogEar: the start's event 15 s a
 store.Remove(user.Id, new[] { ch[0].Id });
 store.Set(user.Id, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false, heardUtc: DateTime.UtcNow.AddDays(-8));
 store.Set(user.Id, ch[2].Id, TimeSpan.FromMinutes(5).Ticks, false, heardUtc: DateTime.UtcNow.AddDays(-7));
-userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) };
+InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) });
 var heldPlayedFile1 = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 played in Jellyfin alone: its Jellyfin date doesn't count, the jump goes to the latest place",
@@ -1307,9 +1309,9 @@ Check("folder play from file 1 played in Jellyfin alone: its Jellyfin date doesn
 var tieData = ch.Select(f => userData.TryGetValue((user.Id, f.Id), out var d) ? d : null).ToArray();
 var tieRecords = ch.Select(f => store.Get(user.Id, f.Id)).ToArray();
 store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
-userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) };
-userData.Remove((user.Id, ch[1].Id));
-userData[(user.Id, ch[2].Id)] = new UserItemData { Key = ch[2].Id.ToString("N"), Played = true, PlayCount = 1 };
+InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) });
+InJellyfin(ch[1], new UserItemData { Key = ch[1].Id.ToString("N") }); // never heard
+InJellyfin(ch[2], new UserItemData { Key = ch[2].Id.ToString("N"), Played = true, PlayCount = 1 });
 var heldTie = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 played in Jellyfin alone, a later file played with no date: the jump goes to the file between",
@@ -1318,9 +1320,9 @@ Check("folder play from file 1 played in Jellyfin alone, a later file played wit
 // File 1 never heard (only this start's date), file 2 played with no date, file 3 never heard: the start isn't a place,
 // so the jump goes to file 3.
 store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
-userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
-userData[(user.Id, ch[1].Id)] = new UserItemData { Key = ch[1].Id.ToString("N"), Played = true, PlayCount = 1 };
-userData.Remove((user.Id, ch[2].Id));
+InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, LastPlayedDate = DateTime.UtcNow });
+InJellyfin(ch[1], new UserItemData { Key = ch[1].Id.ToString("N"), Played = true, PlayCount = 1 });
+InJellyfin(ch[2], new UserItemData { Key = ch[2].Id.ToString("N") }); // never heard
 var heldUnheard = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 never heard, file 2 played with no date: the jump goes to file 3",
@@ -1328,7 +1330,7 @@ Check("folder play from file 1 never heard, file 2 played with no date: the jump
 // The same with this play's own few seconds saved by Jellyfin during the hold (MinAudiobookResume set to 0: UserDataManager.cs
 // 12.4 lines 491-500 keep them): too little to be a place, still not heard.
 store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
-userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, PlaybackPositionTicks = TimeSpan.FromSeconds(5).Ticks, LastPlayedDate = DateTime.UtcNow };
+InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, PlaybackPositionTicks = TimeSpan.FromSeconds(5).Ticks, LastPlayedDate = DateTime.UtcNow });
 var heldFewSeconds = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 with only this play's few seconds in Jellyfin: the jump still goes to file 3",
@@ -1336,7 +1338,7 @@ Check("folder play from file 1 with only this play's few seconds in Jellyfin: th
 // Released by a Play report at 0:22 (paused at 0:09; within the release's window), which Jellyfin saved first: still this
 // play's own, not a place.
 store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
-userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, LastPlayedDate = DateTime.UtcNow });
 sentPlay.Clear(); sentState.Clear();
 svc.ConsumeIntent(user.Id, ch[0].Id);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
@@ -1345,7 +1347,7 @@ Raise("PlaybackProgress", Prog(ch[0], 9.0 / 60, paused: true));
 await Task.Delay(200);
 var heldTill22 = sentPlay.Count == 0 && sentState.Count == 0;
 session.PlayState.IsPaused = false;
-userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, PlaybackPositionTicks = Prog(ch[0], 22.0 / 60).PlaybackPositionTicks ?? 0, LastPlayedDate = DateTime.UtcNow };
+InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, PlaybackPositionTicks = Prog(ch[0], 22.0 / 60).PlaybackPositionTicks ?? 0, LastPlayedDate = DateTime.UtcNow });
 Raise("PlaybackProgress", Prog(ch[0], 22.0 / 60));
 Check("folder play released by a Play report at 0:22 that Jellyfin saved: the jump still goes to file 3",
     heldTill22 && JumpedTo(2), $"{heldTill22} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex} {sentState.Count}");
@@ -1361,9 +1363,9 @@ for (var t = 0; t < ch.Length; t++)
 var file2Data = userData.TryGetValue((user.Id, ch[1].Id), out var keptFile2Data) ? keptFile2Data : null;
 var file3Data = userData.TryGetValue((user.Id, ch[2].Id), out var keptFile3Data) ? keptFile3Data : null;
 store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
-userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-2) };
-userData[(user.Id, ch[1].Id)] = new UserItemData { Key = ch[1].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) };
-userData[(user.Id, ch[2].Id)] = new UserItemData { Key = ch[2].Id.ToString("N"), PlaybackPositionTicks = TimeSpan.FromMinutes(20).Ticks, PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-2) });
+InJellyfin(ch[1], new UserItemData { Key = ch[1].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) });
+InJellyfin(ch[2], new UserItemData { Key = ch[2].Id.ToString("N"), PlaybackPositionTicks = TimeSpan.FromMinutes(20).Ticks, PlayCount = 1, LastPlayedDate = DateTime.UtcNow });
 ResetLateStop();
 sentPlay.Clear(); sentState.Clear();
 svc.ConsumeIntent(user.Id, ch[2].Id); // the last jump's plan marked file 3 as its own for 30 s
@@ -1381,6 +1383,50 @@ if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc
 if (file1Data is null) { userData.Remove((user.Id, ch[0].Id)); } else { userData[(user.Id, ch[0].Id)] = file1Data; }
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
+// A press of Next or Previous (dogear-bug-previous-press-takes-place): file 3's first seconds aren't the place while the
+// book's place is in file 2, whether file 3 has no record (Jellyfin dated it as it started) or one near its start.
+string PressedNext(double? before, params PlaybackProgressEventArgs[] then)
+{
+    store.Remove(user.Id, new[] { ch[1].Id, ch[2].Id });
+    if (before is { } minutes)
+    {
+        svc.SetFileProgress(mist, user, ch[2].Id, TimeSpan.FromMinutes(minutes).Ticks, false);
+    }
+
+    svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+    var places = new List<string>();
+    void Note() { var at = svc.GetResume(mist, user); places.Add($"{at.FileIndex + 1}@{TimeSpan.FromTicks(at.PositionTicks).TotalSeconds}"); }
+    InJellyfin(ch[2], new UserItemData { Key = "file3", PlayCount = 1, LastPlayedDate = DateTime.UtcNow });
+    Raise("PlaybackStart", StartOf(ch[2]));
+    Note();
+    foreach (var e in then)
+    {
+        Raise(e is PlaybackStopEventArgs ? "PlaybackStopped" : "PlaybackProgress", e);
+        Note();
+    }
+
+    return string.Join(" ", places);
+}
+
+foreach (var before in new double?[] { null, 0.1 })
+{
+    var stoppedSoon = PressedNext(before, Prog(ch[2], 0), Prog(ch[2], 0.05), StopOf(ch[2], 4, ""));
+    Check($"Next to a file {(before is null ? "never played" : "left at 0:06")}, stopped at 0:04: the place stays in file 2 throughout", stoppedSoon == "2@720 2@720 2@720 2@720", stoppedSoon);
+    var listenedOn = PressedNext(before, Prog(ch[2], 0.05), Prog(ch[2], 0.2), Prog(ch[2], 0.05));
+    Check($"Next to a file {(before is null ? "never played" : "left at 0:06")}, listened on to 0:12: the place is there, and a move back to its start counts", listenedOn == "2@720 2@720 3@12 3@3", listenedOn);
+}
+
+store.Remove(user.Id, new[] { ch[2].Id });
+svc.SetFileProgress(mist, user, ch[1].Id, ch[1].RunTimeTicks ?? 0, true);
+Raise("PlaybackStart", StartOf(ch[2]));
+Raise("PlaybackProgress", Prog(ch[2], 0.05));
+rp = svc.GetResume(mist, user);
+Check("the next file after the one before ended: its first seconds are the place", rp.FileIndex == 2 && rp.PositionTicks == TimeSpan.FromSeconds(3).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
+Raise("PlaybackStopped", StopOf(ch[2], 5, ""));
+if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
+store.Remove(user.Id, new[] { ch[1].Id }); // written anew, last: the same place again keeps its old time
+ResetPlaces();
 
 // A Play report a little before the paused one (a player that steps back on resume) still releases the jump.
 var heldStepBack = await PausedDuringWait();

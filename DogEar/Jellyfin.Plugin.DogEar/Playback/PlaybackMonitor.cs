@@ -204,7 +204,15 @@ public sealed partial class PlaybackMonitor : IHostedService
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
                 FinishPrevious(book, u, e.Session, item.Id);
-                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, _books.PlayedInJellyfin(u, item) ? DateTime.UtcNow : null);
+                var played = _books.PlayedInJellyfin(u, item);
+                if (!played && PlaceElsewhere(book, u, item.Id, e.PlaybackPositionTicks ?? 0))
+                {
+                    // Jellyfin has dated it now (SessionManager.cs v12.4 lines 852-855): with no record of the file, that
+                    // would make it the place.
+                    _books.PutBackJellyfinCopy(u, item);
+                }
+
+                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null);
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
@@ -291,9 +299,9 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var existing = _store.Get(user.Id, itemId);
-        if (jumpPending)
+        if (jumpPending || PlaceElsewhere(book, user, e.Item.Id, pos))
         {
-            if (existing is not null) // with no record, what Jellyfin had is gone, and its date of the start doesn't count (GetResume)
+            if (existing is not null || !jumpPending) // with a jump and no record, what Jellyfin had is gone, and its date of the start doesn't count (GetResume)
             {
                 _books.PutBackJellyfinCopy(user, e.Item, dropMark: MarkedByReport(e, user, pos, runtime));
             }
@@ -329,6 +337,21 @@ public sealed partial class PlaybackMonitor : IHostedService
         {
             _lastPlaces[(user.Id, session.Id, itemId)] = new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart);
         }
+    }
+
+    // Whether a file is in its first 10 s with the listener's place in another file of the book. Those seconds aren't the
+    // place then: Next or Previous pressed by mistake, stopped or taken back, loses nothing
+    // (dogear-bug-previous-press-takes-place). A file that follows one played to its end is the place itself
+    // (ResumeCalculator).
+    private bool PlaceElsewhere(Book? book, User user, Guid fileId, long pos)
+    {
+        if (pos >= StartedAtBeginningTicks)
+        {
+            return false;
+        }
+
+        book ??= _books.Index.FindByAnyId(fileId);
+        return book is { Files.Count: > 1 } && _books.GetResume(book, user, fileId, pos) is { IsInProgress: true } place && place.FileIndex != book.IndexOf(fileId);
     }
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop
