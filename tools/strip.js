@@ -1,10 +1,11 @@
 // The rule a plugin's device scripts reach devices by, without their comments: strip() and the helpers
-// tools/check-served.js's checks share with it (kept(), opening()), and the list of a plugin's scripts those checks
-// read (scripts(), which tools/check-organization.js reads too). The build runs it on every script a
-// plugin embeds (tools/strip-scripts.targets: the command at the end), so it needs no npm package: ./build.sh
-// --no-tests installs none.
+// tools/check-served.js's checks share with it (kept(), opening()), a script written in parts put together (whole()),
+// and the lists of a plugin's scripts the checks read (scripts(), and sources() with their parts). The build runs it on
+// every script a plugin embeds (tools/strip-scripts.targets: the command at the end), so it needs no npm package:
+// ./build.sh --no-tests installs none.
 'use strict';
 const fs = require('fs');
+const { isUtf8 } = require('buffer');
 const path = require('path');
 
 // ---------------------------------------------------------------- the rule
@@ -81,30 +82,114 @@ function withoutBom(text) {
     return text.replace(/^\uFEFF/, '');
 }
 
-// ---------------------------------------------------------------- the plugin's scripts
+// ---------------------------------------------------------------- a script in parts
 
-// The plugin's shipped scripts, from its folder: every .js under Jellyfin.Plugin.*/ but its build output.
-function scripts(folder) {
-    const found = [];
-    const walk = dir => {
-        for (const entry of fs.readdirSync(path.join(folder, dir), { withFileTypes: true })) {
-            const rel = path.posix.join(dir, entry.name);
-            if (entry.isDirectory() && !['bin', 'obj', 'node_modules'].includes(entry.name)) {
-                walk(rel);
-            } else if (entry.isFile() && entry.name.endsWith('.js')) {
-                found.push(rel);
-            }
-        }
-    };
-    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-        if (entry.isDirectory() && entry.name.startsWith('Jellyfin.Plugin.')) {
-            walk(entry.name);
-        }
-    }
-    return found.sort();
+// A script may be written in parts: x.js holds a line "// @include x/<path>.js" for each .js file in the folder x/
+// beside it, and stands for them all: only x.js is embedded, stripped, checked and sent, with each of those lines
+// replaced by its file. A part is written from the first column and takes the indentation of the line that includes it.
+// It is whole statements (tools/check-organization.js parses each alone), holds no such line itself, and may open with a
+// /* */ block over lines (its map), as a script may: whole() leaves the block out.
+const INCLUDE = /^([ \t]*)\/\/ @include (\S+)$/;
+
+// Whether a path is in a folder of a build's output or npm's, which git ignores: no script or part is.
+const IGNORED = /(^|\/)(bin|obj|node_modules)\//;
+
+// The .js files under a folder, by their paths from it, links left out.
+function jsFiles(folder) {
+    const walk = dir => fs.readdirSync(path.join(folder, dir), { withFileTypes: true }).flatMap(entry => {
+        const rel = path.posix.join(dir, entry.name);
+        return entry.isDirectory() ? walk(rel) : entry.isFile() && entry.name.endsWith('.js') ? [rel] : [];
+    });
+    return walk('');
 }
 
-module.exports = { strip, kept, opening, withoutBom, scripts };
+// Where whole() reads a script's files from: here, the disk. read(file) is its text, and throws when it isn't UTF-8;
+// list(folder) the .js files under it (jsFiles), none when there is no such folder. tools/join.js has a commit's.
+const DISK = {
+    read: file => {
+        const bytes = fs.readFileSync(file);
+        if (!isUtf8(bytes)) {
+            throw new Error(`not UTF-8, save it as UTF-8: ${file}`);
+        }
+        return bytes.toString('utf8');
+    },
+    list: folder => (fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() ? jsFiles(folder) : []),
+};
+
+// A script's text, its parts in place: { script, text, at }, script as given, and at(line) the file and the line in it,
+// { file, line }, that a line of the text comes from (both counted at \n, from 1; file as script is given). Throws when
+// an include line names no part, or one again, and when a part holds an include line, is never included or is in a
+// folder git ignores.
+function whole(script, files = DISK) {
+    const folder = path.dirname(script), own = path.basename(script, '.js');
+    const parts = files.list(path.join(folder, own)).map(rel => `${own}/${rel}`).sort();
+    const lost = parts.find(part => IGNORED.test(part));
+    if (lost) {
+        throw new Error(`its part ${lost} is in a folder git ignores: move it to another`);
+    }
+    const left = new Set(parts);
+    const out = [], from = [];
+    withoutBom(files.read(script)).split('\n').forEach((line, i) => {
+        const [, indent, name] = INCLUDE.exec(line) || [];
+        if (name === undefined) {
+            out.push(line);
+            from.push({ file: script, line: i + 1 });
+            return;
+        }
+        if (!left.delete(name)) {
+            const why = parts.includes(name) ? 'an earlier line includes' : `isn't a .js file in the folder ${own}/ beside it`;
+            throw new Error(`line ${i + 1} includes ${name}, which ${why}`);
+        }
+        const file = path.join(folder, name);
+        const lines = withoutBom(files.read(file)).replace(/\n$/, '').split('\n');
+        for (let j = opening(lines).dropped; j < lines.length; j++) {
+            if (INCLUDE.test(lines[j])) {
+                throw new Error(`${name} is a part, and line ${j + 1} of it includes another`);
+            }
+            out.push(lines[j] && indent + lines[j]);
+            from.push({ file, line: j + 1 });
+        }
+    });
+    if (left.size) {
+        throw new Error(`no line includes its part${left.size > 1 ? 's' : ''} ${[...left].join(', ')}`);
+    }
+    return { script, text: out.join('\n'), at: line => from[line - 1] };
+}
+
+// Whether a path is in a plugin's Jellyfin.Plugin.*/ folder: only a shipped script is written in parts, and a test, say,
+// may sit beside a folder of its name.
+function shipped(file) {
+    return /(^|\/)Jellyfin\.Plugin\.[^/]*\//.test(file);
+}
+
+// The script a .js file is a part of, among files (a Set of paths with /, the file's too): the outermost x.js with the
+// file under x/, or the file itself.
+function owner(file, files) {
+    if (!shipped(file)) {
+        return file;
+    }
+    const folders = file.split('/').slice(0, -1);
+    return folders.map((_, i) => `${folders.slice(0, i + 1).join('/')}.js`).find(script => files.has(script)) || file;
+}
+
+// ---------------------------------------------------------------- the plugin's scripts
+
+// The .js files of a plugin's shipped scripts, parts too, from its folder: all under Jellyfin.Plugin.*/ but its build
+// output.
+function sources(folder) {
+    return fs.readdirSync(folder, { withFileTypes: true })
+        .filter(entry => entry.isDirectory() && entry.name.startsWith('Jellyfin.Plugin.'))
+        .flatMap(({ name }) => jsFiles(path.join(folder, name)).map(rel => `${name}/${rel}`))
+        .filter(file => !IGNORED.test(file)).sort();
+}
+
+// The scripts themselves: sources() but the parts.
+function scripts(folder) {
+    const all = new Set(sources(folder));
+    return [...all].filter(file => owner(file, all) === file);
+}
+
+module.exports = { strip, kept, opening, withoutBom, DISK, whole, shipped, owner, sources, scripts };
 
 // Whether <file> is one of the scripts tools/check-served.js checks: scripts() of a plugin's folder (one with a
 // build.yaml, beside tools/), so an embedded script that check passes over is refused rather than stripped unchecked.
@@ -127,18 +212,17 @@ function checked(file) {
     return false;
 }
 
-// STRIP_IN=<in> STRIP_OUT=<out> node tools/strip.js: writes strip() of <in> to <out>, as the build runs it for each
-// script a plugin embeds (tools/strip-scripts.targets; the paths go through the environment so that no shell reads
-// them). <in> must be one checked() lists, and UTF-8, a byte order mark left out (one in UTF-16 stops it, where a
-// StreamReader would have read it). It writes a temporary file beside <out>, named by its process, and renames it, so a
-// run cut short leaves no partial <out> for a later build to take as up to date; a failed one removes it. A failure is
-// one line on stderr in MSBuild's form for an error, "tools/strip.js : error : <in> <reason>" (an origin with no colon:
-// MSBuild would not read a path holding one as an origin), which the build shows at any verbosity, build.sh's quiet
-// included. It sets the exit code rather than exit, so the line is written first wherever stderr is written
-// asynchronously. It needs Node.js 18.14 or later, 19.4 or later in 19, which has buffer.isUtf8, and says so on another
-// one.
+// STRIP_IN=<in> STRIP_OUT=<out> node tools/strip.js: writes strip() of <in>, its parts in place, to <out>, as the build
+// runs it for each script a plugin embeds (tools/strip-scripts.targets; the paths go through the environment so that no
+// shell reads them). <in> must be one checked() lists, and it and its parts UTF-8, a byte order mark left out (one in
+// UTF-16 stops it, where a StreamReader would have read it). An <out> that holds the text already is left alone, so the
+// compiler finds nothing newer. It writes a temporary file beside <out>, named by its process, and renames it, so a run
+// cut short leaves no partial <out>; a failed one removes it. A failure is one line on stderr in MSBuild's form for an error, "tools/strip.js : error : <in>
+// <reason>" (an origin with no colon: MSBuild would not read a path holding one as an origin), which the build shows at
+// any verbosity, build.sh's quiet included. It sets the exit code rather than exit, so the line is written first
+// wherever stderr is written asynchronously. It needs Node.js 18.14 or later, 19.4 or later in 19, which has
+// buffer.isUtf8, and says so on another one.
 function main() {
-    const { isUtf8 } = require('buffer');
     const fail = (text, code = 1) => {
         console.error(`tools/strip.js : error : ${text}`);
         return code;
@@ -153,16 +237,16 @@ function main() {
     }
     const partial = `${output}.${process.pid}.partial`;
     try {
-        const bytes = fs.readFileSync(input);
         if (!checked(input)) {
             return fail(`${input} isn't a script tools/check-served.js checks (a .js file under a plugin's `
-                + 'Jellyfin.Plugin.*/ folder, outside bin/, obj/ and node_modules/, found walking no link)');
+                + 'Jellyfin.Plugin.*/ folder, outside bin/, obj/ and node_modules/, no part of another script, found '
+                + 'walking no link)');
         }
-        if (!isUtf8(bytes)) {
-            return fail(`${input} isn't UTF-8: save it as UTF-8 to strip it`);
+        const text = strip(whole(input).text);
+        if (!fs.existsSync(output) || fs.readFileSync(output, 'utf8') !== text) {
+            fs.writeFileSync(partial, text);
+            fs.renameSync(partial, output);
         }
-        fs.writeFileSync(partial, strip(withoutBom(bytes.toString('utf8'))));
-        fs.renameSync(partial, output);
         return 0;
     } catch (e) {
         return fail(`${input}: ${e.message}`);
