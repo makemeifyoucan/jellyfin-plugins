@@ -607,7 +607,9 @@ button.abp-card {
 }
 
 /* "Back to 1:23:45" after a jump: a button over the page, in the middle (audiobooks.js, "the way back after a jump",
-   sets how high), or at the bottom of the cover's box on a phone's player page. */
+   sets how high), or at the bottom of the cover's box on a phone's player page: below it where the controls are beside
+   the cover (any but a narrow upright screen: remotecontrol.scss 12.4, line 272), as a long time is wider than the
+   cover there and would lie over the skip back button. */
 .abp-back-to {
     position: fixed;
     left: 50%;
@@ -619,6 +621,14 @@ button.abp-card {
 
 .nowPlayingPageImageContainer .abp-back-to {
     position: absolute;
+}
+
+@media not all and (orientation: portrait) and (max-width: 43em) {
+    .nowPlayingPageImageContainer .abp-back-to {
+        top: 100%;
+        bottom: auto;
+        margin-top: 0.75em;
+    }
 }
 
 .abp-back-to.abp-back-gone {
