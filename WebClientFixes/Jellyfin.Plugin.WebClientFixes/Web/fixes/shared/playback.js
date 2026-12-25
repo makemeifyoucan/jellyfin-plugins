@@ -1,0 +1,439 @@
+// ================================================================== shared: playback: playbackManager, its players, media elements
+// ------------------------------------------------------------------ playback: playbackManager and its events
+
+// jellyfin-web's playbackManager (foundPm, once found). The Android app hands it out as
+// NavigationHelper.playbackManager. Browsers don't expose it, but jellyfin-web's own components subscribe to its
+// events through window.Events (library pages, the header) before anyone can press play: the first object
+// subscribed to that looks like it is the one. Events.on is wrapped only until it is found.
+var foundPm = null;
+
+function isPlaybackManager(o) {
+    return !!o && typeof o.play === 'function' && typeof o.getCurrentPlayer === 'function' && typeof o.getPlayerState === 'function';
+}
+
+var withPlaybackManager = waitFor('playbackManager', 'playbackManager', function (found) {
+    var take = function (pm) {
+        if (!foundPm && isPlaybackManager(pm)) {
+            foundPm = pm;
+            found(pm);
+        }
+    };
+    // The app's NavigationPlugin sets window.NavigationHelper, then its playbackManager: looked at right after.
+    if (androidApp()) {
+        whenSet('NavigationHelper', function () {
+            setTimeout(function () { take(window.NavigationHelper && window.NavigationHelper.playbackManager); }, 0);
+        });
+    }
+    whenSet('Events', function (ev) {
+        if (foundPm || typeof ev.on !== 'function') {
+            return;
+        }
+        var on = ev.on;
+        var watched = function (obj) {
+            if (foundPm || isPlaybackManager(obj)) {
+                if (ev.on === watched) {
+                    ev.on = on; // found: no more looking
+                }
+                take(obj);
+            }
+            return on.apply(this, arguments);
+        };
+        ev.on = keepMarks(watched, on);
+    });
+});
+
+// Subscribes to one of jellyfin-web's events (of playbackManager, a player, the API client, the document), through
+// window.Events once jellyfin-web has set it. fn failing is listed and stops nothing: jellyfin-web's trigger runs the
+// listeners without a try (src/utils/events.ts), so a throw would skip Jellyfin's listeners after it and reach the
+// code that fired the event.
+function onPlaybackEvent(pm, type, fn) {
+    whenSet('Events', function (ev) {
+        if (typeof ev.on === 'function') {
+            ev.on(pm, type, function () {
+                try {
+                    return fn.apply(this, arguments);
+                } catch (e) {
+                    hookFailed('a listener of ' + type, e); // not onTrigger's 'the event …': the others ran
+                    return undefined;
+                }
+            });
+        }
+    });
+}
+
+// fn(player) as playbackManager announces each player starting an item (playbackstart), for the fixes that step into
+// a player as it first plays: one listener for them all. A fix failing there leaves the item playing all the same.
+var playerStartFns = null;
+
+function onPlayerStart(fn) {
+    if (!playerStartFns) {
+        playerStartFns = [];
+        withPlaybackManager(function (pm) {
+            onPlaybackEvent(pm, 'playbackstart', function (e, player) {
+                callEach(playerStartFns, [player], 'a player starting');
+            });
+        });
+    }
+    playerStartFns.push(fn);
+}
+
+// fn(player) for each plugin pluginManager registers (any kind: fn picks the players it wants), once Jellyfin's own
+// listeners have had it (playbackManager's makes a player local), and for a player registered before the fixes
+// were, at its items' starts (onPlayerStart). fn may see a player again: it wraps it once.
+function onEachPlayer(fn) {
+    onTrigger('registered', function (obj, args, dispatch) {
+        var result = dispatch();
+        fn(args && args[0]); // failing, the player as Jellyfin has it (listed by onTrigger)
+        return result;
+    });
+    onPlayerStart(fn);
+}
+
+// call()'s answer, done() running once it has settled: at once when call() throws or answers anything but a promise,
+// else as the promise settles, either way. For wrappers of playbackManager's play and stop.
+function afterSettling(call, done) {
+    var result;
+    try {
+        result = call();
+    } catch (e) {
+        done();
+        throw e;
+    }
+    if (result && typeof result.then === 'function') {
+        result.then(done, done);
+    } else {
+        done();
+    }
+    return result;
+}
+
+// ------------------------------------------------------------------ playback: Jellyfin's players and media elements
+
+// Jellyfin's own local players, the only ones the fixes act on: jellyfin-web's (its audio and video players, and those
+// for photos, books, PDFs, comics and YouTube), Jellyfin Desktop's (mpv), the Android app's (ExoPlayer, an external
+// app), the iOS app's (its native audio and video players, jellyfin-expo's NativeAudioPlayer and NativeVideoPlayer)
+// and the Xbox app's (its native video player, Windows' MediaPlayer or VLC, jellyfin-xbox's winuwp.js). Another
+// plugin's player (one for books, say) fixes Jellyfin's bugs for itself, and is left alone: the plugins split by
+// player, neither looking for the other.
+var JELLYFIN_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'photoplayer', 'bookplayer', 'pdfplayer', 'comicsplayer',
+    'youtubeplayer', 'mpvaudioplayer', 'mpvvideoplayer', 'exoplayer', 'externalplayer', 'expoaudioplayer',
+    'expovideoplayer', 'uwpmediaplayervideoplayer', 'uwpvlcvideoplayer'];
+
+function jellyfinPlayer(player) {
+    return !!player && !!player.isLocalPlayer && JELLYFIN_PLAYERS.indexOf(player.id) >= 0;
+}
+
+// One of Jellyfin's own players whose queue playbackManager runs (enableLocalPlaylistManagement: no getPlaylist).
+function queuedPlayer(player) {
+    return jellyfinPlayer(player) && typeof player.getPlaylist !== 'function';
+}
+
+// jellyfin-web's own audio and video players.
+function webPlayer(player) {
+    return !!player && (player.id === 'htmlaudioplayer' || player.id === 'htmlvideoplayer');
+}
+
+function currentPlayer(pm) {
+    try {
+        return pm.getCurrentPlayer() || null;
+    } catch (e) {
+        return null;
+    }
+}
+
+// Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
+// and still holds. currentSrc alone doesn't say: jellyfin-web empties an element by setting src to '' and removing the
+// attribute (htmlMediaHelper's resetSrc, at every stop), and Chromium keeps the old address in currentSrc (an empty src
+// fails before a new one is chosen), with nothing loaded (networkState empty or no source).
+function hasSource(el) {
+    if (el.getAttribute('src')) {
+        return true;
+    }
+    return !!el.currentSrc && (el.networkState === 1 || el.networkState === 2); // NETWORK_IDLE, NETWORK_LOADING
+}
+
+// Whether it plays: media loaded, neither paused nor ended.
+function elementPlays(el) {
+    return hasSource(el) && !el.paused && !el.ended;
+}
+
+// Whether an audio or video element on the page passes test (hasSource, elementPlays).
+function anyMedia(test) {
+    return Array.prototype.some.call(document.querySelectorAll('audio, video'), test);
+}
+
+// Whether el is one of Jellyfin's own media elements: jellyfin-web's audio player's <audio class="mediaPlayerAudio">
+// (htmlAudioPlayer createMediaElement) or its video player's <video class="htmlvideoplayer">. Another plugin's
+// player plays in an element of its own, which the fixes leave alone.
+function jellyfinMedia(el) {
+    return !!el && typeof el.matches === 'function' && el.matches('audio.mediaPlayerAudio, video.htmlvideoplayer');
+}
+
+// Where playbackManager reads the player to be, in which item, and whether paused.
+function readPosition(pm, player) {
+    try {
+        var st = pm.getPlayerState(player);
+        return { ticks: st.PlayState.PositionTicks || 0, item: (st.NowPlayingItem && st.NowPlayingItem.Id) || null, paused: !!st.PlayState.IsPaused };
+    } catch (e) {
+        return null;
+    }
+}
+
+// A play that reloads the item playing: playbackManager's changeStream (a quality, audio or burned-in subtitle change,
+// a seek the stream can't make, the retry after an error) hands the same item's new stream to player.play through
+// setSrcIntoPlayer, the one play whose streamInfo has resetSubtitleOffset false.
+function isReload(streamInfo) {
+    return !!streamInfo && streamInfo.resetSubtitleOffset === false;
+}
+
+// Whether a stream is one the server opened for this play before the player's play (a Live TV channel:
+// playbackmanager.js v12.4 lines 3023-3027). The server closes it only at a stop report, its transcode's end or the
+// session's (SessionManager.cs v12.4 lines 317 and 1153): a play refused or withheld reports nothing, and leaves it
+// open, its tuner held (seen live on 12.4: a channel picked while a song played, Stop before it started; the
+// tuner's connection stayed open until the server stopped). So an item with one is left to play, as Jellyfin has
+// it, a Stop before it lost: first or not, refused or under way (next-stop: heldPlay, nextPlay).
+function liveStream(streamInfo) {
+    return !!(streamInfo && streamInfo.liveStreamId); // createStreamInfo: its media source's LiveStreamId (line 2858)
+}
+
+// Whether playbackManager has marked the stream player holds as ended (playbackmanager.js v12.4 line 3569): from an
+// item's end, or a Stop, until that player is given another stream or let go.
+function streamEnded(player) {
+    return !!player && !!player.streamInfo && !!player.streamInfo.ended;
+}
+
+// The player a nextTrack naming player, or none, is a user's Next for: one of Jellyfin's own whose queue
+// playbackManager runs, its item not ended (Jellyfin's own nextTrack comes after an item's end, 3599), outside
+// SyncPlay; null for any other nextTrack, and for an item with no Id (a trailer from the web), whose end Jellyfin
+// doesn't mark (3563).
+function usersNext(pm, player) {
+    var p = player || pm.getCurrentPlayer();
+    if (pm.syncPlayEnabled || !queuedPlayer(p) || streamEnded(p) || (p.streamInfo && !streamItem(p.streamInfo))) {
+        return null;
+    }
+    return p;
+}
+
+// The item a stream plays (its Id), if it has one.
+function streamItem(streamInfo) {
+    return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
+}
+
+// A stream of jellyfin-web's theme media, as next-stop's themePlay for its play.
+function themeStream(stream) {
+    return stream.aspectRatio === 'cover' && stream.fullscreen === false;
+}
+
+// Ticks (1/10,000,000 s) as m:ss.
+function clock(ticks) {
+    var s = Math.max(0, Math.round((ticks || 0) / 10000000));
+    return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+}
+
+// A player's hls.js, ended and off the player. Its destroy can throw (jellyfin-web guards the call,
+// htmlMediaHelper.js v12.4 234-245).
+function endHls(player, hls) {
+    if (player._hlsPlayer === hls) {
+        player._hlsPlayer = null;
+    }
+    attempt('a player\'s play', hls.destroy.bind(hls), []);
+}
+
+// A load playbackManager has no more, torn down with no 'stopped': the player's destroy, and before it the hls.js
+// that the audio player's destroy leaves running (htmlAudioPlayer/plugin.js v12.4 270-273; its stop ends it,
+// htmlMediaHelper.js 347). Under an emptied element that one meets an error, recovers from it
+// (handleHlsJsMediaError, 79-110) and plays the song on, with no player for a Stop to reach (seen live on 12.4).
+function tearDown(player) {
+    if (player._hlsPlayer) {
+        endHls(player, player._hlsPlayer);
+    }
+    player.destroy();
+}
+
+// A <video> out of the page, of a load a stop ended.
+// 1. Never heard again, and nothing of it answered on the player's next item: paused, muted, its autoplay off, and
+//    the player's error listener off it (playWithPromise puts it on once the element plays, htmlMediaHelper.js
+//    v12.4 211-213, after the stop's destroy took it off).
+// 2. Its hls.js, if that load made one that still feeds it (htmlVideoPlayer/plugin.js v12.4 567-582; the one
+//    noteHls put on it, else the player's): destroyed, and taken off the player if it is still there. Nobody
+//    else ends it once the player has begun another play.
+// 3. Emptied (as the player's destroy empties an element it still has), which ends its loading: always after step
+//    2, whether the destroy threw or not; without it, only when the source is a file's. A blob: source whose
+//    hls.js wasn't found is left as step 1 made it: emptying it under a running hls.js makes errors.
+function silence(video, player) {
+    video.pause();
+    video.muted = true;
+    video.autoplay = false;
+    if (typeof player.onError === 'function') {
+        video.removeEventListener('error', player.onError);
+    }
+    var hls = video.__wcfHls || player._hlsPlayer, own = !!hls && hls.media === video;
+    if (own) {
+        endHls(player, hls);
+    }
+    if (own || String(video.currentSrc || '').indexOf('blob:') !== 0) {
+        video.removeAttribute('src');
+        video.load();
+    }
+}
+
+// The element one of jellyfin-web's two players has in the page.
+function loadElement(player) {
+    return document.querySelector(player.id === 'htmlvideoplayer' ? '.videoPlayerContainer video' : '.mediaPlayerAudio');
+}
+
+// The element of an ended load (load, if there is one), given its source after the stop took it out
+// of the page (the play was waiting for it): out of the player's reach, and it would play there.
+function silenceOrphan(player, load) {
+    var el = load && load.el;
+    if (el && !el.isConnected && hasSource(el)) {
+        silence(el, player);
+    }
+}
+
+// The tracks and bitrate playbackManager keeps on a player for its stream (getPlayerData returns the player
+// itself): what changeStream asks the server for at the next change, and what the menus and progress reports show.
+// setOnly: only those it holds (none for one left to the server, whose default plays).
+var STREAM_TRACKS = ['audioStreamIndex', 'subtitleStreamIndex', 'secondarySubtitleStreamIndex'];
+var STREAM_CHOICES = STREAM_TRACKS.concat('maxStreamingBitrate');
+
+function streamChoices(player, setOnly) {
+    var choices = {};
+    STREAM_CHOICES.forEach(function (key) {
+        if (!setOnly || (player[key] !== undefined && player[key] !== null)) {
+            choices[key] = player[key];
+        }
+    });
+    return choices;
+}
+
+function putStreamChoices(player, choices) {
+    if (choices) {
+        Object.keys(choices).forEach(function (key) {
+            player[key] = choices[key];
+        });
+    }
+}
+
+// ------------------------------------------------------------------ playback: hooks into plays and events
+
+// run(step) (a fix's handler), step() handing on to next() (Jellyfin's own, or the handler before): the handler
+// failing goes on as if that fix weren't there, listed as what: before it calls step(), next() then; after, step()'s
+// answer. Only next()'s own error reaches the caller. For onPlay and onTrigger.
+function handOver(what, run, next) {
+    var called = false, threw = false, error, result;
+    var step = function () {
+        called = true;
+        threw = false;
+        try {
+            return (result = next());
+        } catch (x) {
+            threw = true;
+            error = x;
+            throw x;
+        }
+    };
+    try {
+        return run(step);
+    } catch (e) {
+        if (threw && Object.is(e, error)) {
+            throw e; // next()'s own
+        }
+        hookFailed(what, e);
+        if (threw) {
+            throw error;
+        }
+        return called ? result : step();
+    }
+}
+
+// A player's play(streamInfo), as playbackManager hands it each stream (the app's ExoPlayer: play(options), the
+// items it plays itself): each fix that steps into it does so once per player (mark: set on the player), every fix
+// through the player's one wrapper of it (chainMethod; a second one over another script's wrapper put in between).
+// handler(streamInfo, play, player) runs for each play, play() being the play before it (Jellyfin's own, or an
+// earlier fix's part) for that very call; the handler's answer is the play's. A later fix's handler runs first. A
+// handler failing lets the play go on as if that fix weren't there (handOver). Whether it stepped in now.
+function onPlay(player, mark, handler) {
+    if (!player || typeof player.play !== 'function' || player[mark]) {
+        return false;
+    }
+    player[mark] = true;
+    return chainMethod(player, 'play', function (before) {
+        return function () {
+            var self = this, args = arguments;
+            return handOver('a player\'s play', function (play) {
+                return handler(args[0], play, player);
+            }, function () {
+                return before.apply(self, args);
+            });
+        };
+    });
+}
+
+// A play's answer (result, a promise), unless withheld() says as it comes that Jellyfin isn't to have it: then none
+// ever does.
+function answerUnless(result, withheld) {
+    if (!result || typeof result.then !== 'function') {
+        return result;
+    }
+    return result.then(function (v) {
+        return withheld() ? new Promise(noop) : v;
+    }, function (e) {
+        if (withheld()) {
+            return new Promise(noop);
+        }
+        throw e;
+    });
+}
+
+// Whether anything listens to obj's type events (jellyfin-web's Events keeps the listeners in obj._callbacks).
+function listening(obj, type) {
+    var list = obj && obj._callbacks && obj._callbacks[type];
+    return !!list && list.length > 0;
+}
+
+// jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
+// object that window.Events also holds, so a change to its trigger reaches them all. The fixes that step into one
+// event type's dispatch share one wrapper, put in place by the first of them: handler(obj, args, dispatch) runs for
+// that type, dispatch() being Jellyfin's own trigger for that very call, and every other event goes to Jellyfin's
+// trigger unchanged. Put in place once jellyfin-web sets window.Events (whenSet); never where it has no trigger. A
+// second handler for a type runs first, its dispatch() going on to the one before.
+// A handler's own failure must never reach the code that fired the event: Jellyfin fires some of these inside its
+// own promise chains (playbackManager moving to the next episode), where a throw rejects the play and shows "There
+// was an error processing the request". So each handler fails as if it weren't there (handOver): the event goes
+// on to the handler before it, or Jellyfin's own trigger, and only an error out of Jellyfin's own listeners goes on
+// as it would. A handler that runs the listeners itself, without dispatch(), must not throw after that.
+var triggerHandlers = Object.create(null), triggerWrapper = null;
+
+function onTrigger(type, handler) {
+    whenSet('Events', function (ev) {
+        addTrigger(ev, type, handler);
+    });
+}
+
+function addTrigger(ev, type, handler) {
+    if (typeof ev.trigger !== 'function') {
+        return;
+    }
+    if (!triggerWrapper) {
+        var original = ev.trigger;
+        triggerWrapper = ev.trigger = keepMarks(function (obj, eventType, args) {
+            var handle = triggerHandlers[eventType];
+            if (!handle) {
+                return original.apply(this, arguments);
+            }
+            var self = this, call = arguments;
+            return handle(obj, args, function () {
+                return original.apply(self, call);
+            });
+        }, original);
+    }
+    var before = triggerHandlers[type], what = 'the event ' + type;
+    triggerHandlers[type] = function (obj, args, dispatch) { // each handler on its own (handOver)
+        return handOver(what, function (next) {
+            return handler(obj, args, next);
+        }, !before ? dispatch : function () {
+            return before(obj, args, dispatch);
+        });
+    };
+}

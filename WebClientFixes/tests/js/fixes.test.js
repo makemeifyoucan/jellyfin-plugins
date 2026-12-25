@@ -12,7 +12,7 @@
 // query cache and React; clocks, timers, players and playbackManager), the fixtures two sections use (the Chromecast
 // world, the library page, jellyfin-web's playback: the shared fake Jellyfin, in place of a
 // playbackManager written for one section), then set-up, the reports, and a section per fix in the catalogue's order
-// (Fixes.cs, which fixes.js follows: its header maps the sections), playing-favorite's included; a set-up check holds
+// (Fixes.cs, which fixes.js follows), playing-favorite's included; a set-up check holds
 // this file to that order.
 
 // ================================================================ shared: the runner (the script, waits, test, check)
@@ -39,9 +39,11 @@ const { JSDOM } = require('jsdom');
 const { installFakeMedia, makeDeps, eventsOf, makePlaybackManager, makePluginManager } = require('../../../tools/fake-jellyfin');
 const { makeHtmlAudioPlayer, makeHtmlVideoPlayer } = require('../../../tools/fake-jellyfin-players');
 const { makeHls } = require('../../../tools/fake-hls');
+const { whole } = require('../../../tools/strip');
 const opened = new AsyncLocalStorage(); // the running block's windows
 
-const SCRIPT = fs.readFileSync(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
+// Whole, its parts in place (tools/strip.js).
+const SCRIPT = whole(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js')).text;
 const SCRIPT_FIXES = require('../../tools/live-start-init.js').fixIds(SCRIPT); // every fix with a section, in order
 // A wait of ms, after the timers already set with no delay (the script's, or jsdom's for a hashchange) and before
 // moving on, after every timer due by its end. Node runs a list of due timers whole before the next list, so while the
@@ -1049,11 +1051,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const player = 'player.play:8,player.getDeviceProfile:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
-            'Storage.setItem:1,Events.trigger:1,playbackManager.play:6,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
+            'Storage.setItem:1,Events.trigger:1,playbackManager.play:6,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
             'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
         const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:3,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
-        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:5,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:5,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
@@ -9727,6 +9729,79 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const all = await nextsAtOnce('f=next-stop,early-pause,stale-player,next-twice', 3);
         check('next-twice: with next-stop, early-pause and stale-player on: three Nexts end three songs on, nothing else stepping in or failing', all.place() === 3 && all.loads() === 'song1,song2,song3,song4' &&
             appliedCount(all.w, 'next-twice') === 2 && !appliedCount(all.w, 'next-stop') && !appliedCount(all.w, 'early-pause') && quiet(all), all.detail());
+    });
+
+    // ================================================================ next-repeat (#7246)
+    // nextTwices' pages, from the first song with Repeat One on (opts.at: from that song, from 0; opts.mode: another mode).
+    const repeating = async (fixes, opts = {}) => {
+        const t = await nextTwices(fixes, opts), items = opts.items ? opts.items(t) : t.songs(4);
+        await t.playing(items);
+        for (let i = 0; i < (opts.at || 0); i++) { t.next(); await t.settle(); }
+        t.pm.setRepeatMode(opts.mode || 'RepeatOne');
+        t.info = t.detail;
+        t.detail = () => t.info() + '; repeat ' + t.pm.getRepeatMode() + '; next-repeat ' + appliedCount(t.w, 'next-repeat');
+        return t;
+    };
+    const wentOn = (t, place, count) => t.place() === place && t.pm.getRepeatMode() === 'RepeatOne' && appliedCount(t.w, 'next-repeat') === count && quiet(t);
+
+    test('next-repeat', async check => {
+        const off = await repeating('');
+        off.next(); await off.settle();
+        check('next-repeat: off: Next with Repeat One on starts the same song again (the bug)', off.place() === 0 && off.loads() === 'song1,song1', off.detail());
+        const on = await repeating('f=next-repeat');
+        const own = Object.prototype.hasOwnProperty.call(on.pm._playQueueManager, 'getNextItemInfo'), info = on.pm._playQueueManager.getNextItemInfo;
+        on.next();
+        check('next-repeat: the queue answers as before once Next has been called', on.pm._playQueueManager.getNextItemInfo === info && Object.prototype.hasOwnProperty.call(on.pm._playQueueManager, 'getNextItemInfo') === own && on.pm._playQueueManager.getNextItemInfo().index === 0, on.detail());
+        await on.settle();
+        check('next-repeat: Next goes on to the next song, Repeat One kept', wentOn(on, 1, 1) && on.loads() === 'song1,song2', on.detail());
+        await on.ends(); await on.settle();
+        check('next-repeat: that song, ending by itself, is repeated', wentOn(on, 1, 1) && on.loads() === 'song1,song2,song2', on.detail());
+        on.pm.nextTrack(); await on.settle(); // a key's Next names no player (inputManager.js 126)
+        check('next-repeat: ...and a Next naming no player goes on from there', wentOn(on, 2, 2), on.detail());
+        const films = await repeating('f=next-repeat', { items: t => t.films(3) });
+        films.next(); await films.settle();
+        check('next-repeat: videos too', wentOn(films, 1, 1) && films.loads() === 'film1,film2', films.detail());
+    });
+
+    test('next-repeat', async check => {
+        // Left to Jellyfin: the queue asked as it is.
+        const left = (t, place) => t.place() === place && !appliedCount(t.w, 'next-repeat') && quiet(t);
+        const last = await repeating('f=next-repeat', { at: 3 });
+        last.next(); await last.settle();
+        check('next-repeat: on the queue\'s last song Next starts it again', left(last, 3) && last.loads() === 'song1,song2,song3,song4,song4', last.detail());
+        const all = await repeating('f=next-repeat', { at: 3, mode: 'RepeatAll' });
+        all.next(); await all.settle();
+        check('next-repeat: Repeat all is Jellyfin\'s: from the last song to the first', left(all, 0), all.detail());
+        const group = await repeating('f=next-repeat', { syncPlay: true });
+        group.next(); await group.settle();
+        check('next-repeat: a SyncPlay group is left alone', left(group, 0), group.detail());
+        const other = await repeating('f=next-repeat', { other: true });
+        other.next(); await other.settle();
+        check('next-repeat: another plugin\'s player is left alone', left(other, 0), other.detail());
+        // A trailer from the web (playTrailers, playbackmanager.js v12.4 4040-4048): with no Id, its end isn't marked
+        // (3563-3569), so Jellyfin's own nextTrack then looks like a user's. The fake plays no such item and marks by its
+        // server: the one playing loses both.
+        const online = await repeating('f=next-repeat');
+        online.audio.streamInfo.item = Object.assign({}, online.audio.streamInfo.item, { Id: undefined, ServerId: undefined });
+        await online.ends(); await online.settle();
+        check('next-repeat: an online trailer (no Id) ending by itself is repeated', left(online, 0) && online.starts.join() === 'song1,song1', online.detail());
+        const idle = await nextTwices('f=next-repeat');
+        idle.pm.nextTrack();
+        check('next-repeat: a Next with nothing playing is left alone', !appliedCount(idle.w, 'next-repeat') && quiet(idle), idle.detail());
+    });
+
+    test('next-repeat', async check => {
+        // Beside the fixes that step into nextTrack too.
+        const two = await repeating('f=next-twice,next-repeat');
+        two.next(); await wait(20); two.next(); await two.settle();
+        check('next-repeat: with next-twice on, two quick Nexts end two songs on', two.place() === 2 && two.loads() === 'song1,song2,song3' && two.pm.getRepeatMode() === 'RepeatOne' && appliedCount(two.w, 'next-twice') === 1 && quiet(two), two.detail());
+        const together = 'f=next-stop,early-pause,stale-player,skipped-load,next-twice,next-repeat';
+        const stop = await repeating(together);
+        stop.next(); await wait(20); stop.pm.stop(); await stop.settle();
+        check('next-repeat: with the other fixes on, Next then Stop stops', !stop.pm.getCurrentPlayer() && quiet(stop), stop.detail());
+        const pause = await repeating(together);
+        pause.next(); await wait(20); pause.pm.pause(); await pause.settle();
+        check('next-repeat: ...Next then Pause ends paused on the next song', wentOn(pause, 1, 1) && pause.audio.paused(), pause.detail());
     });
 
     const THEME_PLAY = { aspectRatio: 'cover', fullscreen: false, enableRemotePlayers: false }; // themeMediaPlayer.js playThemeMedia's options
