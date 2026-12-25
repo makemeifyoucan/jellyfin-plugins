@@ -7412,6 +7412,7 @@
         }
         g.underWay = true;
         mine.gap = g;
+        var load = player.__wcfLoad; // endedLoad's
         // Answered after a Stop in its gap (it came while this loaded): withheld, and its media torn down if it plays
         // (tearDown), unless the player has begun a play since that no Stop held. One held doesn't count: this load, if
         // it answers after that one's, has the player.
@@ -7428,6 +7429,7 @@
             try {
                 letGo(g, player, streamInfo);
                 finishStop(g, player);
+                silenceOrphan(player, load);
                 var last = player.__wcfLastPlay;
                 if (last.gap && last.gap.stopped && holdsSource(player)) {
                     tearDown(player);
@@ -7459,7 +7461,9 @@
     // Ended by the user's Stop, it is the bug, repaired and counted. Ended by Jellyfin's own, for something picked over
     // it, nothing is told or counted: nobody pressed Stop; Watching, that answer goes to Jellyfin.
     // Only jellyfin-web's own audio and video players: their 'stopped' comes as the element is emptied
-    // (onEndedInternal), never late from the item before. Not in a SyncPlay group, which waits for each start.
+    // (onEndedInternal), never late from the item before. Not in a SyncPlay group, which waits for each start,
+    // nor a channel's stream the stop's report didn't name (picked twice over nothing, the first press's late start made
+    // its own the player's): only a stop report closes it (liveStream), so Jellyfin has it playing, for its next stop.
 
     // 'stopped' from a player: its loads not answered yet are over, and the element they load on is kept, as the player's
     // destroy, after this, lets go of it.
@@ -7468,6 +7472,7 @@
         if (load) {
             player.__wcfLoad = null; // the next play's is another
             load.ended = true;
+            load.stream = player.streamInfo; // the one this stop's report names
             load.el = document.querySelector(player.id === 'htmlvideoplayer' ? '.videoPlayerContainer video' : '.mediaPlayerAudio');
         }
     }
@@ -7478,31 +7483,36 @@
         if (isReload(streamInfo)) {
             return play(); // stream-stop's
         }
-        var load = player.__wcfLoad = player.__wcfLoad || { ended: false, el: null }, stops = stopsWithoutNext;
+        var load = player.__wcfLoad = player.__wcfLoad || { ended: false, stream: null, el: null }, stops = stopsWithoutNext;
         var result = play(), last = player.__wcfLastPlay;
         return answerUnless(result, function () {
-            if (!load.ended || foundPm.syncPlayEnabled) {
+            if (!load.ended || foundPm.syncPlayEnabled || (liveStream(streamInfo) && load.stream !== streamInfo)) {
                 return false;
             }
             var stopped = stopsWithoutNext > stops; // by the user, else by Jellyfin for a pick
             if (!(stopped ? bug('next-stop', 'Stop pressed while an item loaded: Jellyfin was about to have it playing') : repairing('next-stop'))) {
                 return false;
             }
-            attempt('a player\'s play', letLoadGo, [player, load.el, player.__wcfLastPlay === last, stopped]); // failing, withheld all the same
+            attempt('a player\'s play', letLoadGo, [player, load, player.__wcfLastPlay === last, stopped]); // failing, withheld all the same
             return true;
         });
     }
 
-    // An ended load, its answer withheld. Its element emptied by the stop, unless its source was set after that (the play
-    // was waiting for it): silenced if the stop took it out of the page, else torn down, unless a later play has it
-    // (latest: none begun since).
-    function letLoadGo(player, el, latest, stopped) {
-        if (el && hasSource(el)) {
-            if (!el.isConnected) {
-                silence(el, player);
-            } else if (latest) {
-                tearDown(player);
-            }
+    // The element of an ended load (load, if its player has one: endedLoad), given its source after the stop took it out
+    // of the page (the play was waiting for it): out of the player's reach, and it would play there.
+    function silenceOrphan(player, load) {
+        var el = load && load.el;
+        if (el && !el.isConnected && hasSource(el)) {
+            silence(el, player);
+        }
+    }
+
+    // An ended load, its answer withheld. Its element, emptied by the stop, given its source after that: silenced out of
+    // the page, torn down in it, unless a later play has it (latest: none begun since).
+    function letLoadGo(player, load, latest, stopped) {
+        silenceOrphan(player, load);
+        if (latest && load.el && load.el.isConnected && hasSource(load.el)) {
+            tearDown(player);
         }
         if (stopped) {
             if (latest) {
@@ -7526,6 +7536,7 @@
                 }
             }
             var theme = themePlay(options);
+            wrapNextPlays(pm); // whether a move begins or not, for endedLoad
             themes = themes || theme; // before the move: a theme's own play is no first item to hold
             beginMove(pm, true);
             // One taken may have been the user's, and jellyfin-web owes its own until something starts: again at each pick.

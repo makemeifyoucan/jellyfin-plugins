@@ -10636,6 +10636,46 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('next-stop: ...a Stop before the second\'s element has its source: nothing reported playing after it, no video playing out of the page', t.quiet() && !t.elements().some(el => el.getAttribute('src') && !el.paused), `${t.twice()} orphans ${orphan.length}`);
     });
     test('next-stop', async check => {
+        // ...picked once over another film, its Stop then: in the item's gap, the same.
+        let answer = null, held = false;
+        const t = await firstStop('f=next-stop', { slow: true, updateVideoUrl: () => (held ? new Promise(resolve => { answer = resolve; }) : Promise.resolve()) });
+        await afterSong(t, filmItem('film0')); held = true;
+        await t.pick(filmItem('film1')); await t.fetched(); await until(() => !!answer, 30000);
+        await t.pm.stop(t.pm.getCurrentPlayer()); await followed();
+        answer(); await followed();
+        t.elements().filter(el => el.getAttribute('src')).forEach(el => t.media.metadata(el, 180)); await followed();
+        check('next-stop: a film picked over another, Stop before its element has its source: not reported playing, no video playing out of the page',
+            t.startedItems() === 'film0' && !t.elements().some(el => el.getAttribute('src') && !el.paused) && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length, t.detail());
+    });
+    test('next-stop', async check => {
+        // A film picked twice as its page's theme video loads (nothing plays, and no first item is held once a theme has
+        // played): Stop while the server is asked for the second press's stream.
+        const t = await firstStop('f=next-stop', { slow: true });
+        await t.pick(filmItem('themevideo'), THEME_PLAY);
+        for (let i = 0; i < 2; i++) { await t.fetched(); await until(() => t.loading().length > 0, 30000); await t.pick(filmItem('film1')); await followed(); }
+        await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); await t.fetched(); await followed();
+        const el = t.element(); if (el) { t.media.metadata(el, 180); await followed(); }
+        check('next-stop: a film picked twice as a theme video loads, Stop while the server is asked for the second: not playing, not reported playing after it', !t.plays() && !t.pm.getCurrentPlayer() && !t.w.__webClientFixes.failed.length, t.detail());
+    });
+    test('next-stop', async check => {
+        // A Live TV channel stopped as it loads: its stream on the server is closed by a stop report naming it. One picked
+        // over a film: the Stop's report names it, and its answer is withheld. One picked twice over nothing: the first
+        // press's late start made that stream the player's, so the Stop's report names that one; the second's answer goes
+        // to Jellyfin, whose next stop closes it.
+        const live = async (over, twice) => {
+            const t = await firstStop('f=next-stop', { slow: true });
+            if (over) { await afterSong(t, over); }
+            await t.pick(filmItem('channel')); t.goLive(t.video); await t.fetched(); await until(() => t.loading().length > 0, 30000);
+            if (twice) { const n = t.media.loads.length; await t.pick(filmItem('channel')); await t.fetched(); await until(() => t.media.loads.length > n, 30000); }
+            t.atStop = t.starts();
+            await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); await wait(1500);
+            return t;
+        };
+        const [once, twice] = await Promise.all([live(filmItem('film0')), live(null, true)]);
+        check('next-stop: a channel picked over a film, Stop while it loads: reported stopped, not playing after it', once.stoppedItems() === 'film0,channel' && once.starts() === once.atStop && !once.pm.getCurrentPlayer(), once.detail());
+        check('next-stop: ...picked twice over nothing: the second\'s stream, which no stop report names, left to Jellyfin', twice.starts() === twice.atStop + 1 && !!twice.pm.getCurrentPlayer(), twice.detail());
+    });
+    test('next-stop', async check => {
         // Not a first item (a song plays): a film picked, Stop once its player's play is under way. Left to Jellyfin as
         // a first film is: withheld, its player has asked for the video page, which then stays empty (seen live on
         // 12.4). A song the same way is still withheld.
