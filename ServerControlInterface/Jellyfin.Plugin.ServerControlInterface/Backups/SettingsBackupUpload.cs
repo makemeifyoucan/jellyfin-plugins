@@ -108,7 +108,7 @@ public static class SettingsBackupUpload
         // Null where the plugin's code says it can't be: JSON can.
         static bool Said(string? text) => !string.IsNullOrEmpty(text);
         return list.CreatedUtc != default && Said(list.ServerVersion)
-            && list.Files is { Count: > 0 } files && files.TrueForAll(f => f?.Path is { } path && SettingsFiles.IsName(path)) && files.DistinctBy(f => f.Path, StringComparer.Ordinal).Count() == files.Count
+            && list.Files is { Count: > 0 } files && files.TrueForAll(f => f?.Path is { } path && SettingsFiles.IsName(path) && !SettingsPutBackRules.IsRecased(path)) && files.DistinctBy(f => f.Path, StringComparer.Ordinal).Count() == files.Count
             && list.LeftOut is { } leftOut && leftOut.TrueForAll(l => Said(l?.Path) && Said(l?.Why))
             && (list.Plugins is null || list.Plugins.TrueForAll(p => Said(p?.Name) && Said(p?.Version)));
     }

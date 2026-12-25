@@ -280,7 +280,11 @@ with why. A task or a plugin that saves its settings even later writes over them
 - **By hand**, when Jellyfin doesn't start: stop it, and unzip what you need from a copy into Jellyfin's data folder. A
   copy's folders (`config`, `root/default`, `plugins/configurations`) are named as in a data folder laid out by default;
   Docker's `/config` is one; a server that keeps its configuration elsewhere (a Debian or Ubuntu package in
-  `/etc/jellyfin`) takes the `config` folder's files there. Leave `config/database.xml` out.
+  `/etc/jellyfin`) takes the `config` folder's files there. Leave
+  `config/database.xml` and `config/migrations.xml` out. **On another server than the copy's**, also take out of the
+  files what names a folder or program it doesn't have, or Jellyfin may not start: `CachePath` and `MetadataPath` in
+  `config/system.xml`, `TranscodingTempPath` and `EncoderAppPath` in `config/encoding.xml`. Delete the whole line, and
+  Jellyfin uses its default.
 
 ## Server log
 

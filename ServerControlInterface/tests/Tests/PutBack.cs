@@ -177,6 +177,11 @@ static class PutBack
         var told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, ["Films"], new())));
         check("put back: not a file Jellyfin can't read, which it would write its defaults over; this plugin's own, which it reads, all the same",
             told == "Networking!unread, Library Films!unread, DogEar!unread, ServerControlInterface~", told);
+
+        then = new() { ["plugins/configurations/Jellyfin.Plugin.DogEar.XML"] = bad, [Own] = Bytes("<A/>") };
+        copy = new SettingsBackupManifest { Plugins = [new() { Id = plugins[0].Id, Name = "DogEar", Version = "1.0", File = Own.Split('/')[^1] }], Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
+        told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, [], new())));
+        check("put back: nor one named in another case; and a plugin's file goes by the plugin that reads it now, whatever an uploaded copy calls it", told == "DogEar!unread, ServerControlInterface~", told);
     }
 
     private static void Libraries(Action<string, bool, string?> check)

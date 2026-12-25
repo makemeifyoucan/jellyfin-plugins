@@ -18,6 +18,9 @@ public static class SettingsPutBackRules
 
     private const string General = SettingsFiles.ConfigPrefix + "system.xml";
     private const string Transcoding = SettingsFiles.ConfigPrefix + "encoding.xml";
+    private const string Networking = SettingsFiles.ConfigPrefix + "network.xml";
+    private const string Database = SettingsFiles.ConfigPrefix + "database.xml";
+    private const string Migrations = SettingsFiles.ConfigPrefix + "migrations.xml";
     private const string Ffmpeg = "EncoderAppPath";
     private const string FoundAt = "EncoderAppPathDisplay"; // MediaEncoder.cs:212-215 in 12.4
 
@@ -30,7 +33,7 @@ public static class SettingsPutBackRules
     /// <param name="now">The server now.</param>
     public static List<SettingsBackupChoice> Choices(SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
     {
-        var plugins = (copy.Plugins ?? new()).Concat(now.Plugins).ToList();
+        var plugins = now.Plugins.Concat(copy.Plugins ?? new()).ToList(); // a file goes by the plugin that reads it now
 
         // The parts of Jellyfin's own settings that have files now which the copy doesn't.
         var added = now.Files.Keys.Except(copy.Files.Select(f => f.Path))
@@ -50,7 +53,7 @@ public static class SettingsPutBackRules
                     Name = g.Key.Part.Name,
                     Files = g.Select(f => f.Path).ToList(),
                     Blocked = g.Key.Blocked,
-                    MovesServer = g.Any(f => f.Path == SettingsFiles.ConfigPrefix + "network.xml"),
+                    MovesServer = g.Any(f => f.Path == Networking),
                     Keeps = added.Contains(g.Key.Part),
                     OtherFolders = g.Key.Blocked is null ? g.SelectMany(f => OtherFolders(f.Path, then[f.Path], now)).ToList() : [],
                     Same = g.Key.Blocked is null && !added.Contains(g.Key.Part) && g.All(f => Same(f.Path, then[f.Path], now))
@@ -127,10 +130,17 @@ public static class SettingsPutBackRules
         return Folders(path, Load(then).Root!).Where(f => f.Name != FoundAt && !string.IsNullOrWhiteSpace(f.Value) && f.Value != today.Find(t => t.Name == f.Name)?.Value).Select(f => f.Value);
     }
 
+    /// <summary>
+    /// Whether a file has the name of one of Jellyfin's that these rules know, but in another case: on a drive that ignores
+    /// case it is that file, and they would miss it. Jellyfin never names one so.
+    /// </summary>
+    public static bool IsRecased(string path)
+        => Array.Exists([General, Transcoding, Networking, Database, Migrations], n => n != path && string.Equals(n, path, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Why a file of a copy can't be put back (<see cref="SettingsBackupChoice.Blocked"/>), or null when it can.</summary>
     public static string? Blocked(string path, SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
     {
-        if (path is SettingsFiles.ConfigPrefix + "database.xml" or SettingsFiles.ConfigPrefix + "migrations.xml")
+        if (path is Database or Migrations)
         {
             // Jellyfin 12.4 doesn't start with a migrations.xml whose steps its database has already
             // (JellyfinMigrationService.cs:144-168).
@@ -152,7 +162,7 @@ public static class SettingsPutBackRules
             return SettingsBackupChoice.Damaged;
         }
 
-        if (path.EndsWith(".xml", StringComparison.Ordinal) && path != Own && !JellyfinReads(bytes))
+        if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) && path != Own && !JellyfinReads(bytes))
         {
             return SettingsBackupChoice.Unread;
         }
