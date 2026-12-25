@@ -7624,9 +7624,11 @@
     FIXES['loading-place'] = function () {
         withPlaybackManager(hookLoadingPlace);
         onTrigger('playing', function (player, args, dispatch) {
-            var item = player && player.streamInfo && player.streamInfo.item;
-            if (item && item.playOptions) {
-                item.playOptions.__wcfPlayed = true;
+            var stream = player && player.streamInfo, opened = stream && stream.item && stream.item.playOptions;
+            if (opened) {
+                // The opening is the stream's first: one going on after a stall may have its item picked again meanwhile.
+                stream.__wcfOpened = stream.__wcfOpened || opened;
+                stream.__wcfOpened.__wcfPlayed = true;
             }
             return dispatch();
         });

@@ -10753,6 +10753,19 @@ async function jellyfinPlayback(fixes, opts = {}) {
         check('loading-place: an item resumed again from a page with its old UserData, stopped while it loads: at that saved place', twice.stopped() === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(twice.w, 'loading-place') === 1, twice.told());
     });
     test('loading-place', async check => {
+        // Resumed from its page while it still plays: the old stream goes on after a stall (playing) while Jellyfin
+        // measures the bitrate for the new one. Stopped as that one loads.
+        const t = await loadingAt('f=loading-place'), item = t.pm.streamInfos[1].item;
+        await t.begin();
+        t.pm.hold('precheck');
+        t.pm.play({ items: [item], startPositionTicks: FIVE_MINUTES }).catch(() => {});
+        await until(() => t.pm.held('precheck') > 0, 30000);
+        t.el.dispatchEvent(new t.w.Event('playing')); await followed();
+        t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000);
+        await t.loads(); await t.pm.stop(); await followed();
+        check('loading-place: an item resumed from its page while it plays, going on after a stall meanwhile, stopped while it loads: at its saved place', t.stopped() === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(t.w, 'loading-place') === 1, t.told());
+    });
+    test('loading-place', async check => {
         // The quality lowered before anything of a resumed film has loaded, then a Stop as the new stream loads: Jellyfin
         // asks for that one at 0:00, which isn't the place the film was opened at. With stream-early, which keeps that
         // stream the player's (Jellyfin alone goes back to the first one, opened at the place).
