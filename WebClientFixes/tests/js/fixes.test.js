@@ -9730,8 +9730,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
             const later = t.w.setTimeout;
             t.w.setTimeout = function (fn) { if (/new Hls\(/.test(String(fn))) { waiting.push(fn); return 0; } return later.apply(this, arguments); };
             const hls = async () => { t.waited = waiting.length; waiting.forEach(fn => fn()); await wait(500); };
-            await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed();
-            await t.pick(song2);
+            await overSong(t, 'head');
             if (gap) { await t.pickHeld('info', next); await wait(1500); await hls(); await t.info(); } else { await t.pick(next); }
             await until(() => t.now() === next.Id, 9000); await followed();
             if (!gap) { await hls(); }

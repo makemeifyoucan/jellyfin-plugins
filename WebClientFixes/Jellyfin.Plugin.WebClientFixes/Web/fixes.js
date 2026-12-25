@@ -6931,9 +6931,9 @@
     // 4. An over load's play answers all the same: aborted, or playing (it waited for something else: hls.js, on its way
     //    the first time a page needs it, 179-196). dropLoad (withheld), when
     //    - it plays, its player handed nothing since: silenced;
-    //    - or it was passed, or its player is no longer current (let go for the app's player: stale-player).
-    //    Else on to Jellyfin: a late start that moves the queue's place (next-stop, "a load a stop ended"), or a load that
-    //    has taken the element from the item its player was handed after it, which Jellyfin then shows and can stop.
+    //    - or it was passed, or its player is no longer current (let go for the app's player: stale-player); not when it
+    //      has taken the element from the item its player was handed after it: Jellyfin then shows it, and can stop it.
+    //    Else on to Jellyfin: that late start moves the queue's place (next-stop, "a load a stop ended").
     // 5. A player still current with no stream as its load is dropped is given that load's, as its late start gave it:
     //    playbackManager can't stop a player with none for the next pick, and that pick is lost (3617).
     // The item that reaches a player last wins, not the one picked last: nothing ties a stream to its pick. With nothing
@@ -6953,6 +6953,16 @@
         return stream.aspectRatio === 'cover' && stream.fullscreen === false;
     }
 
+    // Whether a load is ended by a stream one of Jellyfin's players goes on to: theme media ends theme media alone.
+    function endedBy(stream, load) {
+        return !themeStream(stream) || themeStream(load.stream);
+    }
+
+    // Whether url is a load's: its stream's, with the place to start at (#t=) or not.
+    function isStreamUrl(url, load) {
+        return String(url).split('#')[0] === load.stream.url;
+    }
+
     function closeLoad(load) {
         openLoads = openLoads.filter(function (l) { return l !== load; });
     }
@@ -6969,11 +6979,11 @@
         }
     }
 
-    // Rule 2: next, one of Jellyfin's players, is handed another item (theme: theme media).
-    function passLoads(next, theme) {
+    // Rule 2: next, one of Jellyfin's players, is handed a stream.
+    function passLoads(next, stream) {
         openLoads.forEach(function (load) {
             var player = load.player;
-            if (load.passed || (theme && !themeStream(load.stream))) {
+            if (load.passed || !endedBy(stream, load)) {
                 return;
             }
             load.over = load.passed = true;
@@ -6989,7 +6999,7 @@
     }
 
     // Whether a load's player has it in its element, given nothing else since.
-    function loadPlays(load) {
+    function holdsElement(load) {
         var el = loadElement(load.player);
         return load.player.__wcfLastLoad === load && !!el && hasSource(el);
     }
@@ -6997,12 +7007,13 @@
     // Whether a load's hls.js, come late, has the element of the item its player was handed after it.
     function tookElement(load) {
         var player = load.player;
-        return player.__wcfLastLoad !== load && !!player._hlsPlayer && String(player.currentSrc()).split('#')[0] === load.stream.url;
+        return !!player._hlsPlayer && isStreamUrl(player.currentSrc(), load);
     }
 
     // Rule 4: whether a load's answer is withheld.
     function dropsAnswer(load) {
-        return !!load.over && !tookElement(load) && (loadPlays(load) || !!load.passed || load.player !== currentPlayer(foundPm));
+        return load.over && (holdsElement(load) ||
+            ((load.passed || load.player !== currentPlayer(foundPm)) && !tookElement(load)));
     }
 
     // Rules 3 to 5: a load's answer withheld.
@@ -7011,7 +7022,7 @@
         closeLoad(load);
         tellDropped(load);
         silenceOrphan(player, load);
-        if (loadPlays(load)) {
+        if (holdsElement(load)) {
             tearDown(player);
         }
         if (!player.streamInfo && player === currentPlayer(foundPm)) {
@@ -7028,7 +7039,7 @@
         if (!foundPm || foundPm.syncPlayEnabled) {
             return play();
         }
-        passLoads(player, themeStream(stream));
+        passLoads(player, stream);
         if (!webPlayer(player) || liveStream(stream)) {
             return play();
         }
@@ -7040,13 +7051,12 @@
         });
     }
 
-    // Rule 3, at each fetch: the HEAD request of a load, its address the stream's (with the place to start at, #t=),
-    // which names its play session: a song loading twice has two.
+    // Rule 3, at each fetch: the HEAD request of a load. Its address names its play session: a song loading twice has two.
     function skipHead(input, init, result) {
         if (!openLoads.length || !init || init.method !== 'HEAD') {
             return undefined;
         }
-        var url = String(input).split('#')[0], load = openLoads.filter(function (l) { return l.stream.url === url; })[0];
+        var load = openLoads.filter(function (l) { return isStreamUrl(input, l); })[0];
         return load && answerUnless(result, function () {
             if (load.over) {
                 attempt('a player\'s play', dropLoad, [load]);
@@ -7058,9 +7068,9 @@
     function hookSkippedLoads(pm) {
         onPlaybackEvent(pm, 'playbackstop', function (e, info) { // rule 2
             if (info && info.nextItem) {
-                var theme = themeStream(info.nextItem.playOptions || {});
+                var next = info.nextItem.playOptions || {}; // what its stream copies: theme media's look
                 openLoads.forEach(function (load) {
-                    load.over = load.over || (load.player === info.player && (!theme || themeStream(load.stream)));
+                    load.over = load.over || (load.player === info.player && endedBy(next, load));
                 });
             }
         });
