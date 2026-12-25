@@ -298,9 +298,39 @@ static class TurnTests
         var opening = pipe.Send("POST", "/Sessions/Capabilities/Full", "{}");
         answer = _ => Task.FromResult(Signed());
         var played = TurnIn(await pipe.Send("POST", "/Sessions/Playing", back))!;
+        var moveAsked = turns.MovedAsync(played, id => id == Song);
+        var asksLater = !moveAsked.IsCompleted;
         openingLookup.SetResult(Signed());
         await opening;
-        check("turns: the app opened before the start, but looked up after it: not a move", !turns.Moved(played, id => id == Song), null);
+        check("turns: the app opened before the start, but looked up after it: waited for, not a move", asksLater && !await moveAsked, asksLater.ToString());
+
+        // Another device's opening, and this one's own stop, looked up after the start: a move once they are.
+        turns = new DeviceTurns();
+        pipe = new Pipe(turns, Auth);
+        var (stopLookup, otherLookup) = (new TaskCompletionSource<AuthorizationInfo>(), new TaskCompletionSource<AuthorizationInfo>());
+        answer = _ => stopLookup.Task;
+        var slowStop = pipe.Send("POST", "/Sessions/Playing/Stopped", StartBody(Song, 1, 0, 1));
+        answer = _ => otherLookup.Task;
+        var otherOpening = pipe.Send("POST", "/Sessions/Capabilities/Full", "{}");
+        answer = _ => Task.FromResult(Signed());
+        played = TurnIn(await pipe.Send("POST", "/Sessions/Playing", back))!;
+        moveAsked = turns.MovedAsync(played, id => id == Song);
+        stopLookup.SetResult(Signed());
+        await slowStop;
+        asksLater = !moveAsked.IsCompleted;
+        otherLookup.SetResult(Signed(device: "phone"));
+        await otherOpening;
+        check("turns: its stop, then another device's opening, looked up after the start: waited for, a move", asksLater && await moveAsked, asksLater.ToString());
+
+        // One still being looked up past the limit: taken for the device's own.
+        turns = new DeviceTurns();
+        turns.RecordStop(Key, 1, Song, songStops.Entry);
+        turns.Arrived();
+        turns.Opening();
+        turns.Arrived();
+        DeviceTurns.LookupLimit = TimeSpan.FromMilliseconds(100);
+        check("turns: an opening still being looked up past the limit: not a move", !await turns.MovedAsync(new Turn(Key, 3, bookStarts), id => id == Song), null);
+        DeviceTurns.LookupLimit = TimeSpan.FromSeconds(1);
 
         // An opening, whoever's, says nothing of whether a start is still its device's latest.
         turns = new DeviceTurns();

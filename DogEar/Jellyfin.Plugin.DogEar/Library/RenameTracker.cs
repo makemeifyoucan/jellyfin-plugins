@@ -40,6 +40,9 @@ public sealed class RenameTracker : IHostedService
     // server was off aren't told. Under _gate.
     private readonly Dictionary<Guid, (FileKey Key, long? Length)> _lastKeys = new();
 
+    // The same as the edited chapters were last given their files' keys: at every pass, whole or not. Under _gate.
+    private readonly Dictionary<Guid, (FileKey Key, long? Length)> _editKeys = new();
+
     // Whether Jellyfin couldn't say, in this pass, if an old item is gone: the pass is made again. Under _gate.
     private bool _unread;
 
@@ -147,6 +150,7 @@ public sealed class RenameTracker : IHostedService
 
             // Only entries of a file or book that isn't in the index any more are copied out of the stores.
             RefreshKeys(byId, byPath, files, Now);
+            keyed.Remember(_editKeys);
             var moved = 0;
             moved += MovePositions(files, keyed);
             moved += MoveBookmarks(byId, files, keyed);
@@ -210,7 +214,7 @@ public sealed class RenameTracker : IHostedService
     // same order. Null when they aren't its files: one replaced by another encode keeps its item, not its length.
     private List<int>? PlacesNow(Book book, IReadOnlyList<FileKey?> stored)
     {
-        var then = book.Files.Select((f, i) => _lastKeys.TryGetValue(f.Id, out var last) && last.Length is { } was && f.RunTimeTicks is { } now
+        var then = book.Files.Select((f, i) => _editKeys.TryGetValue(f.Id, out var last) && last.Length is { } was && f.RunTimeTicks is { } now
             && Math.Abs(was - now) < TimeSpan.TicksPerSecond ? last.Key : book.KeyAt(i)).ToList();
         var at = stored.Select(k => k is null ? -1 : then.IndexOf(k)).ToList();
         if (at.Count == then.Count && !at.Contains(-1) && at.Distinct().Count() == at.Count)
