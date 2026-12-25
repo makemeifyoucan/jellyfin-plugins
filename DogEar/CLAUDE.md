@@ -1,25 +1,30 @@
 # DogEar: notes for Claude sessions
 
-The repository's `CLAUDE.md` applies in full. This file adds DogEar's own parts. It differs from the root in three
-places: `player.js`'s line budget (*The budgets*), the timers that run on a hidden page (*DogEar's code*) and two lanes
-in `audiobooks.js` (*Agents*).
+The repository's `CLAUDE.md` applies in full. This file adds DogEar's own parts. It differs from the root in
+four places: `player.js`'s line budget (*The budgets*), the timers that run on a hidden page and the C# types that share
+a file (*DogEar's code*), and two lanes in `audiobooks.js` (*Agents*). "README" is DogEar's here, unless it says the
+root's.
 
 ## Checking a change
 
 - **The .NET tests** (`tests/Harness`, `tests/Integration`) reference the plugin DLL in `bin/Release`, which a bare
   `dotnet run` there doesn't rebuild: it tests the last build. Use `./build.sh --plugin DogEar`, or build the plugin in
   Release first.
-- **When a live check is due** (root *When to do what*), inside the lock with DogEar alone (root *The lock*):
-  - `player.js`, how `audiobooks.js` starts, moves or stops a book, or the server's `Playback/`:
-    `DogEar/tools/live-player.js`, on the books `./tools/live-media.py --sets books,music` makes (the whole command is
-    at the top of the script);
-  - `audiobooks.js`: the start-up check too (*The budgets*);
+- **The live check** (root *When to do what*), inside the lock with DogEar alone (root *The lock*), by what changed:
+  - `player.js`, how `audiobooks.js` starts, moves or stops a book, or the server's part in that (`Playback/`,
+    `Library/BookService.Playback.cs` and `.Progress.cs`): `DogEar/tools/live-player.js`, on the books
+    `./tools/live-media.py --sets books,music` makes (the whole command is at the top of the script);
+  - anything else a device shows or loads (the pages, the styles, how the server adds the scripts to the page): a script
+    of your own that uses it;
+  - `audiobooks.js`, whatever the part: the start-up check too (*The budgets*);
   - the settings page: `tools/live-pages.js`.
 - **A live script of your own** clears the book's progress between its cases (`DELETE Audiobooks/Books/{id}/Progress`):
-  a place one case leaves has the next one resume there. For 30 s after a start of DogEar's own, auto-resume leaves
-  that book's files alone (`BookService.Playback.cs`, `_intents`): wait it out before a start from Jellyfin's side.
-- **A test build someone installs** gets a version number of its own (`build.yaml` and the `.csproj`), below the next
-  release's: devices keep the scripts cached by version (`?v=`), so one with the installed number runs the old ones.
+  a place one case leaves has the next one resume there. After a start of DogEar's own, wait 30 s before a start from
+  Jellyfin's side: until then auto-resume may leave that book's files alone (dogear-bug-folder-play-soon-after-start).
+- **A test build someone installs** is made in a scratch copy, never committed, with a new number for each build: above
+  the installed version, below the next release's, in `build.yaml` and the `.csproj` (`AssemblyVersion`,
+  `FileVersion`). Devices keep the scripts cached by version, so one with a number they had runs the old scripts; one
+  below the installed version doesn't stay installed (README *Upgrading*).
 
 ### A test on the old code
 
@@ -34,7 +39,7 @@ worktree at the parent commit, with only the test file brought over.
 jsdom: page time moves on only while the process is idle, so minutes of it take seconds, the same way each time. Its
 header says what it replaces, what stays real, what stops a run and what each switch does. `player.test.js`'s `setup()`
 keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a second or more.
-- Wait with `wait(ms)`, `turns()` and `waitFor(cond, ms)`, for the page time the code needs: a margin for a busy machine
+- Wait with the suite's own helpers (`wait`, `waitFor`, `turns`, `t.clock`), for the page time the code needs: a margin for a busy machine
   buys nothing. A check that something did *not* happen still waits past the timer that would do it.
 - Real work (a socket, a file read, a real timer) while a clock timer is set stops the run with "real work pending":
   fake it.
@@ -47,16 +52,19 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
 **Scripts**
 - `player.js` and `audiobooks.js` open with a map of their sections: keep it in step with the headers.
 - These timers run on a hidden page too, exceptions to the root's rule, as a book plays on with the phone locked:
-  - `audiobooks.js`'s one timer for the next moment that matters while a book plays: a chapter, the sleep timer, the
-    book's end (`scheduleWake`);
+  - `audiobooks.js`'s one timer for the next moment that matters: a chapter, the sleep timer, the book's end
+    (`scheduleWake`);
   - its settings' retry (`settingsFailed`): a page that never got them follows no book;
   - its one wait of a book's end at its skipped end credits (`queueBackOrStop`, 20 s at most);
   - `player.js`'s `watchSleep` (Android's sleeping sound path): don't change it without a device.
 
   Short waits that follow a press or a player's event (a start's timeout, say) run there as well. Nothing else runs on
   and on there, or only to draw.
-- `Web/jellyfin-fallback.css` is generated from jellyfin-web's own styles: never edit it. A move to a new Jellyfin runs
-  `node DogEar/tools/jellyfin-css.js <jellyfin-web>` again.
+- `Web/jellyfin-fallback.css` is generated from jellyfin-web's own styles: never edit it. At a move to a new Jellyfin, make it
+  again: `node DogEar/tools/jellyfin-css.js <jellyfin-web>`, on a copy with its packages installed (root README
+  *jellyfin-web's own tests and build*).
+- A new `hub` function of `player.js`'s that `audiobooks.js` calls gets an answer for "no player" in both scripts: at
+  the top of `player.js`, and at the top of `audiobooks.js` for when `player.js` didn't load.
 
 **Around Jellyfin's players**
 
@@ -67,12 +75,14 @@ step with the code. The open limits are in dogear-limit-stop-while-loading and d
   app's `mpvaudioplayer`), never the video player or a reader, can stay current with nothing loaded as a book starts.
   When the book's start never comes, DogEar has playbackManager drop it:
   - at the Stop that ends the start (`watchStop`), unless a change of item past its stop is bound for another player;
-  - when the book's late `play()` isn't played (`unanswered`), or `audiobooks.js` takes its start as lost
-    (`startTimedOut`, `hub.letGo`), unless any change of item is past its stop.
+  - when the book's late `play()` isn't played (`unanswered`), unless a newer change of item is past its stop. Not when
+    the book gave way to another player's item;
+  - when `audiobooks.js` takes its start as lost (`startTimedOut`, `hub.letGo`), unless a change of item is past its
+    stop.
 - **Commands while the book's file is on its way** (*a pause as a file comes*, `watchSeeks`, `watchStop`) are passed on
   naming DogEar's player:
   - a Stop, a Pause or a Play from the moment the start asks DogEar's player for its profile until the file plays,
-    however long that takes (`filesAsked`; before it, 15 s at most, and not for the page's first start);
+    however long that takes (`filesAsked`). Before that, not reliably (dogear-limit-stop-while-loading, case 1);
   - a skip or a seek once the file's `play()` has come. A speed isn't (a limit).
 - ***a stop between two items***: a Stop ends every file on its way (`filesAsked`), not only the latest. Its `play()`
   isn't played, and is never answered: jellyfin-web would report a start, and the stopped book would show as playing.
@@ -89,35 +99,42 @@ step with the code. The open limits are in dogear-limit-stop-while-loading and d
 - Jellyfin gives a renamed, moved, combined or converted book new item ids. So anything new stored for a book or a file
   moves to the new ones in both places that do that, each with a test: `Library/RenameTracker.cs` and
   `Combine/M4bCombiner.Migration.cs`.
+- An endpoint that changes something finds its book with `TryResolveToChange`, or asks `WhileHeld`: DogEar can be
+  holding its work (`Storage/DataHold.cs`).
+- What acts on its own (a hosted service, a task, a provider, a filter) does nothing while `Plugin.StandsAside`: two
+  copies of DogEar can be loaded.
+- A write to a book's Jellyfin item goes through `ItemWrites.RunAsync`, or it puts back what another write changed.
 - A new or changed endpoint goes in README *REST API*, and a new or changed file in README *Files and data*, in the same
   commit.
 
 ## Settled designs
 
 Tried the other way, or decided by the user. Don't undo one without new facts: the reasons are at the names.
-- **A picked file is told by the page** (`BookService.NotePick`, `POST Picked`, `pressed` on `Play`): the server never
-  guesses a pick from Jellyfin's queue. Another file's first 10 s aren't the book's place unless it was picked.
+- **The page tells which file was picked** (`BookService.NotePick`, `POST Picked`, `pressed` on `Play`): the server
+  doesn't guess it from Jellyfin's queue to set the book's place. (Auto-resume does read the queue, for a move back to
+  file 1: `DeviceTurns.Moved`.) Another file's first 10 s aren't the book's place, unless it was picked or the file
+  before it played to its end.
 - ***Play after a long pause*** (`audiobooks.js`; `player.js`'s `unpause`, `hub.playAsked`): Play on a book paused 30 s
-  or more first asks the server whether another device moved its place, and goes there if so. One rule, `waiting()`,
+  or more first asks the server whether its place moved elsewhere (another device, a change by hand), and goes there if so. One rule, `waiting()`,
   says whether a held Play still counts: add no flags beside it. The page compares no places itself: a device that
   played on with no network is ahead of the server.
-- **Before a book's file comes**, only a Stop, a Pause and a Play are kept. Blocking the controls, or keeping seeks and
-  speeds too, was turned down.
-- **Each file on its way has its own note** (`filesAsked`), ended by the play that asked for it. Another file's start
-  doesn't end it, as nothing cancels the first: tried in review, that lost a Pause.
+- **While a book's file is on its way**, seeks and speeds asked too early for it are let go, not kept for later: keeping
+  them, or blocking the controls, was turned down. A Stop, a Pause and a Play count, and a further Next or Previous is
+  kept (`audiobooks.js`, *a Next or Previous while the last one's file comes*).
+- **Each file on its way has its own note** (`filesAsked`), ended by its own start's end, as its comment says. Another
+  file's start doesn't end it, as nothing cancels the first: tried in review, that lost a Pause.
 
 ## The budgets
 
 The root's *Scripts every device loads* budgets; README *Budgets for the device scripts* gives the numbers.
 - **Size**, of both scripts as DogEar sends them: `tests/Harness`. Every build prints both.
-- **Wraps:** `tests/js/audiobooks.test.js` (*budgets*). It also holds `player.js` under 2,500 lines (the user's
-  decision; the root says 2,000): past them it needs a start-up budget of its own.
+- **Wraps:** `tests/js/audiobooks.test.js` (*budgets*). It also holds `player.js` at 2,500 lines at most (the
+  user's decision; the root says 2,000): past them it needs a start-up budget of its own.
 - **Start-up** of `audiobooks.js`: run this live with DogEar alone whenever it changes, and with `--together` in the
   final check before a release: `node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js
   --budget 100,20 --android`.
 
-When one fails, make the change cheaper first. Raise a budget, or add a wrap to the list, only on purpose, and say why
-in the commit.
+When one fails, make the change cheaper first. A wrap added to the list raises a budget too.
 
 ## Agents
 
