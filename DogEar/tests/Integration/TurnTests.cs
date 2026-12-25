@@ -269,6 +269,12 @@ static class TurnTests
             turns.Moved(new Turn(Key, 4, bookStarts), id => id == Song) && !turns.Moved(new Turn(Key, 1, bookStarts), id => id == Song)
             && !turns.Moved(new Turn(Key, 4, bookStarts), id => id == Guid.Empty) && turns.MoveLimit == TimeSpan.FromMinutes(1), null);
 
+        turns = new DeviceTurns();
+        turns.RecordStop(Key, turns.Arrived(), Song, songStops.Entry);
+        var bookStart = new Turn(Key, turns.Arrived(), bookStarts);
+        turns.Opened(Key);
+        check("turns: another tab opened just after the start leaves it a move", turns.Moved(bookStart, id => id == Song), null);
+
         // A stop's item, from each route's path and from the body, which the last step still reads whole.
         var stopBody = $"{{\"itemId\":\"{Book:N}\",\"PositionTicks\":10000000}}";
         var bodyPipe = new Pipe(new DeviceTurns(), Auth);

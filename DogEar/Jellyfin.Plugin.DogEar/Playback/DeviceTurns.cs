@@ -41,8 +41,8 @@ public sealed class DeviceTurns
     // (playbackmanager.js v12.4 lines 3617-3652, 2681-2768), on a slow connection much later. The names alone don't tell a
     // move from a new play: a row of a Jellyfin playlist has the same one at each play (PlaylistsController.cs v12.4 line
     // 559), and each page of a browser names its entries from the same first number (playqueuemanager.js v12.4 line 3).
-    // Limits: such a row, or the same queue in another tab, played within that time counts as a move, and a move that takes
-    // longer doesn't.
+    // Limits: such a row, or the same queue in another tab, played within that time counts as a move; a move that takes
+    // longer doesn't, nor one whose stop is still being read as Moved is asked.
     private readonly ExpiringCache<string, long> _ended = new(TimeSpan.FromMinutes(1), 1000, StringComparer.OrdinalIgnoreCase);
 
     // When each device's app was last opened: no start after that moves on from a play stopped before it.
@@ -114,7 +114,11 @@ public sealed class DeviceTurns
     {
         lock (_lock)
         {
-            _ = _opened.TryGet(turn.Key, out var opened); // 0 when not known
+            if (!_opened.TryGet(turn.Key, out var opened) || opened > turn.Number)
+            {
+                opened = 0; // not known, or opened since the start: another tab's page
+            }
+
             return turn.Play?.NowPlayingQueue?.Any(entry => entry is not null
                 && _ended.TryGet(EntryKey(turn.Key, entry), out var ended) && ended > opened && ended < turn.Number
                 && from(entry.Id)) == true;
