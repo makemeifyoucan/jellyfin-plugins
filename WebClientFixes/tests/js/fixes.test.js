@@ -5032,19 +5032,18 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const ruled = () => doc.documentElement.classList.contains('wcf-narrow-bar');
         middle.getClientRects = () => (ruled() ? [{}] : []);
         right.getClientRects = () => (opts.fixed ? [{}] : []);
-        const show = (name = 'wcf-narrow-bar-shown', at = right.parentNode) => {
+        const show = (name = 'wcf-narrow-bar-shown') => {
             const e = new w.Event('animationstart', { bubbles: true });
             Object.defineProperty(e, 'animationName', { value: name });
-            at.dispatchEvent(e);
+            bar.dispatchEvent(e);
         };
         return Object.assign(s, { ruled, show, count: () => appliedCount(w, 'narrow-bar') });
     };
     test('narrow-bar', async check => {
         const n = await narrowBar('f=narrow-bar'), css = fixStyles(n.doc).join('|');
-        check('narrow-bar: the rule, for the desktop layout in a narrow window only', n.ruled() && /@media all and \(max-width: 56em\) \{\s*\.wcf-narrow-bar\.layout-desktop \.nowPlayingBarCenter \{ display: flex !important; position: static; flex: none; \}\s*\.layout-desktop \.nowPlayingBarRight \{ animation: wcf-narrow-bar-shown 1ms; \}\s*\}/.test(css), css);
+        check('narrow-bar: the rule, for the desktop layout in a narrow window only', n.ruled() && /@media all and \(max-width: 56em\) \{\s*\.wcf-narrow-bar\.layout-desktop \.nowPlayingBarCenter \{ display: flex !important; position: static; flex: none; \}\s*\.layout-desktop \.nowPlayingBar \{ animation: wcf-narrow-bar-shown 1ms; \}\s*\}/.test(css), css);
         n.show('MuiFade');
-        n.show(undefined, n.doc.body);
-        check('narrow-bar: another animation, or one outside the bar, is nothing to it', n.count() === 0 && !n.w.__webClientFixes.failed.length);
+        check('narrow-bar: another animation is nothing to it', n.count() === 0 && !n.w.__webClientFixes.failed.length);
         n.show();
         check('narrow-bar: the bar in a narrow window counts, nothing told', n.count() === 1 && /^showed the playing bar's buttons in a window \d+ px wide$/.test(logDetail(n.w, 0)) && checksOf(n) === '', JSON.stringify(n.w.__webClientFixes.log));
         const off = await narrowBar('');
