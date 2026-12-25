@@ -39,7 +39,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private DateTime _lastPlanCheck;
     private RestartPlan? _plan;
     private DateTime? _missed;
-    private StopRecord? _asked; // set once its call is made: until then a stop is someone else's (sci-restart-skip-asked)
+    private StopRecord? _asked; // set once its call is made: until then a stop is someone else's (sci-bug-restart-skip-asked)
     private RestartEntry? _unnoted;
     private bool _restarting;
     private bool _stopping;
@@ -186,7 +186,7 @@ public sealed class RestartService : IHostedService, IDisposable
                     // (SystemManager.cs v12.4:131-139, read at Program.cs:267). Seen: Jellyfin stopping, or set to
                     // restart (a backup restore sets it 500 ms before it stops: BackupService.cs v12.4:75-84). Not
                     // seen: Jellyfin's own Restart or Shutdown in its first 100 ms, before it sets either (the plan's
-                    // accepted window, sci-shutdown-dialog).
+                    // accepted window, sci-idea-shutdown-dialog).
                     return;
                 }
 
