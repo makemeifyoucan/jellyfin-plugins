@@ -7272,8 +7272,14 @@
         }
     }
 
+    // Whether the stream a player holds is one of a late start (endedLoad): the server was told it started, so Jellyfin
+    // has its stop still to report.
+    function lateStart(player) {
+        return !!player && !!player.streamInfo && player.streamInfo.__wcfLate === true;
+    }
+
     // Hands Jellyfin the 'stopped' that the player the Stop was for (else player) didn't fire (once: not after Jellyfin
-    // has stopped since the Stop, nor once something has been picked since), its stream let go first; whether Jellyfin
+    // has stopped since the Stop, nor once something has been picked since), its stream let go first (but a late start's); whether Jellyfin
     // has carried out the stop now. That player, not the next item's: with a song after a film, the video player is
     // still current, and only its 'stopped' has Jellyfin let it go (removeCurrentPlayer); the audio player, if it never
     // played, fails in Jellyfin's destroyPlayer.
@@ -7285,7 +7291,9 @@
         if (g.other || g.first || g.picked || !listening(player, 'stopped') || !window.Events || typeof window.Events.trigger !== 'function') {
             return false; // another plugin's player; a first item (nothing played); the user's pick goes on; or Jellyfin isn't listening (onPlaybackChanging's own stop, under way)
         }
-        player.streamInfo = null;
+        if (!lateStart(player)) {
+            player.streamInfo = null;
+        }
         try {
             window.Events.trigger(player, 'stopped', [{ src: null }]);
         } catch (e) { /* Jellyfin's stop failed part way: as far as it got (the queue reset, playbackstop sent) */ }
@@ -7622,7 +7630,7 @@
             onNextStop(pm, info, stop);
         });
         onPlaybackEvent(pm, 'playbackstart', function (e, player) {
-            var late = !!player && !!player.streamInfo && player.streamInfo.__wcfLate === true; // endedLoad's
+            var late = lateStart(player);
             if (!late) {
                 gap = null;
             }

@@ -10681,6 +10681,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         t.pm.previousTrack(); await followed();
         await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); if (t.pm.held('playbackInfo')) { await t.fetched(); }
         check('next-stop: Previous with nothing before, then Stop, as a song picked over a loading one is fetched: not started, counted once', late && t.startedItems() === 'song0,song1' && !t.plays() && !t.pm.getCurrentPlayer() && appliedCount(t.w, 'next-stop') === 1, `late ${late} ${t.detail()}`);
+        check('next-stop: ...the song whose late start the server was told: reported stopped too, the server showing nothing', t.stoppedItems() === 'song0,song1,song1', t.stoppedItems());
     });
     test('next-stop', async check => {
         // A remote's Stop taken for jellyfin-web's own as a film loads over a theme; another film picked, and the page left
