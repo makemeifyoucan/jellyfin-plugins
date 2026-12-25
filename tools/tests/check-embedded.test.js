@@ -94,6 +94,13 @@ found('a script edited since the build: a finding', 1, ['Plug/Jellyfin.Plugin.P/
     + 'tools/strip.js leaves of it (a DLL older than the script, or a build that didn\'t strip it?)', 'embedded: 1 found']);
 write(a, A);
 
+write(a, A.replace("    // why\n    var a = 'é';", '    // @include a/p.js'));
+write(path.join(project, 'Web', 'a', 'p.js'), "// why\nvar a = 'é';\n");
+found('a script cut into parts since the build, the same whole: exit 0, no part counted', 0,
+    ['embedded: 3 scripts, stripped as tools/strip.js leaves them']);
+fs.rmSync(path.join(project, 'Web', 'a'), { recursive: true });
+write(a, A);
+
 write(path.join(project, 'Web', 'd.js'), 'var d;\n');
 found('a script the DLL doesn\'t hold: a finding', 1, ['Plug/Jellyfin.Plugin.P/Web/d.js: the DLL holds no resource '
     + 'Jellyfin.Plugin.P.Web.d.js', 'embedded: 1 found']);

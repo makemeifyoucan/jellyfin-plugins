@@ -13,11 +13,8 @@ The repository's `CLAUDE.md` applies in full. This file adds Server Control Inte
 
 ## A test on the old code
 
-The JS tests read the scripts from the plugin's folder, and the C# tests build against the plugin. To run a new test
-on an older commit, use a worktree at that commit (`git worktree add <dir> <commit>`, then
-`ln -s <main checkout>/node_modules <dir>/node_modules`), copy the test file into it, with every file it loads that the
-old commit lacks or has older (for the C# suite: `tests/js/same-code.js`, `tools/strip.js`, `tools/check-served.js` and
-`tools/check-organization.js`), and run the test there.
+As the root's *Common commands* says. The C# suite also loads `tests/js/same-code.js`, `tools/strip.js`,
+`tools/check-served.js` and `tools/check-organization.js`.
 
 ## Tests on a virtual clock
 

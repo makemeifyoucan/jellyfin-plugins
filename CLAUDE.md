@@ -4,6 +4,7 @@ Guidance for Claude Code in this repository of Jellyfin plugins. This file says 
 
 `README.md` has the detail. Before a task, read the sections it needs, not the whole file:
 - *Build*: when a build fails, or you change the build or how scripts are stripped.
+- *A script in parts*: before you change a script written as several files, or cut one up.
 - *Checking the plugins in a real Jellyfin*: before a live check.
 - *Checking against Jellyfin's next version*: for a release candidate, before releasing a plugin that starts using a
   jellyfin-web function or server interface, before retiring a fix, and when a Jellyfin change touches what the plugins
@@ -48,6 +49,17 @@ A live check runs inside the lock (*The lock*), the server started and stopped t
 Not `dotnet test`: each plugin's tests are .NET programs (`tests/<Suite>/`) and Node scripts (`tests/js/*.test.js`),
 and `build.sh` runs them. A test prints each failed check on a line starting with `FAIL`, prints `N passed, M failed`
 as its last line, and exits non-zero on a failure.
+
+A C# suite loads the plugin's DLL from `bin/Release`, and only a build of the plugin makes that anew: a bare
+`dotnet run` tests the last build.
+
+**A test on the old code** (where a fix's new test must fail) runs in a worktree at the old commit:
+1. `git worktree add --detach <dir> <commit>`, then `ln -s <main checkout>/node_modules <dir>/node_modules`.
+2. Copy in the test, and the helpers it needs that the commit lacks or has older. Leave the code under test as the
+   commit has it.
+3. In `<dir>`, a JS test: `node <the test>`. A C# suite: `./build.sh --no-tests --plugin <Folder>`, then in the suite's
+   folder, inside the lock, `dotnet run -c Release -p:DogEarDll=none -p:ProbeDll=none`.
+4. `git worktree remove --force <dir>`.
 
 ## Jellyfin plugin conventions
 
@@ -188,7 +200,7 @@ changes):
    - A release candidate that breaks a plugin: a `todo`, fixed before that Jellyfin version ships. It holds up no
      plugin release.
 3. **Research examples and choose** a patch, a rewrite or no fix (above). For no fix, record why (the ledger, or the
-   item) and stop. Otherwise **write a test that fails on the old code.**
+   item) and stop. Otherwise **write a test that fails on the old code** (how to run it there: *Common commands*).
 4. **Act only on your own players and elements** (*One plugin per conversation*: what acting is, and getting a
    player out of the way).
 5. **Run the live check alone.**
@@ -208,6 +220,8 @@ changes):
 **Organization and readability:**
 - One concern per section. A script over 500 lines opens with a map of its sections. A section over 300 lines gets
   sub-section headers.
+- A long script can be written in parts, one file each, that the build puts together (README *A script in parts*). Each
+  part is held to these rules by itself.
 - Headers are comment lines: `// `, four or more `=` or `-`, then a title.
 - No function over 80 lines (except a closure holding sections).
 - `tools/check-organization.js <Folder>` checks this in every build, on the scripts as written. The plugin's

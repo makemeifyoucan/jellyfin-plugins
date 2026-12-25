@@ -686,6 +686,23 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="list-pick">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixListPick"><span>Another song plays than the one picked in a list</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After a song or episode is deleted, picking a later one on the same page plays the one after it. In a list of more than 300, picking one past the 300th plays nothing.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin fetches the list again by its items' ids, 300 at most, and starts the one at the picked row's place, which has moved when an item before it is gone. The fix finds the picked item's place among those the server still has, and past the 300th asks for the 300 around it. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8419" target="_blank" rel="noopener">jellyfin-web #8419</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5374" target="_blank" rel="noopener">jellyfin-web #5374</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="shuffle-order">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -836,6 +853,22 @@
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
                                                 <div>Jellyfin works out the next song from its place in the queue, and moves that place only once the next song has started. A second Next before then asks for the same song again, which takes a moment longer on a slow connection, so the press is lost. The fix keeps a Next pressed while the song before it loads, and carries it out as soon as that song has started. The song passed over is stopped at once and isn't heard, but the server counts it as played, as when Next is pressed slowly. Stop, Previous or anything else picked drops the Next kept back, and so do a Pause that is carried out and a song that fails to play. At most two presses are kept while one song loads: a fourth press during the same load is dropped, and a key held down can go on by up to two songs after it is let go. Songs in Jellyfin's own players only; videos, a SyncPlay group and a Next pressed in the silence after a song ends by itself are left as they are. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="next-repeat">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixNextRepeat"><span>Next starting the same song again with Repeat one on</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With Repeat one on, pressing Next starts the same song or video again instead of going on to the next one.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin repeats an item by making it its own next one, and a pressed Next asks for that same next one. The fix goes on to the queue's next item when Next is pressed, and Repeat one stays on for that item. An item that ends by itself is still repeated. On the queue's last item Next starts it again, as Jellyfin has it. Jellyfin's own players only; a SyncPlay group is left as it is. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/7246" target="_blank" rel="noopener">jellyfin-web #7246</a>.</div>
                                             </details>
                                         </div>
                                     </td>

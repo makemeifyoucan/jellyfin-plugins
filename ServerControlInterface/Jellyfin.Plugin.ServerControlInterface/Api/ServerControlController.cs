@@ -130,12 +130,12 @@ public sealed class ServerControlController : ControllerBase
         return _restart.ShutdownSoon(Requester.NameOf(User)) ? NoContent() : Conflict(Refused);
     }
 
-    /// <summary>Cancels the scheduled restart.</summary>
+    /// <summary>Cancels the scheduled restart, or dismisses one that was missed (with missed=true, only that).</summary>
     [HttpDelete("Restart")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ActionResult CancelRestart()
+    public ActionResult CancelRestart([FromQuery] bool missed = false)
     {
-        return _restart.Cancel() ? NoContent() : StatusCode(StatusCodes.Status404NotFound);
+        return _restart.Cancel(missed) ? NoContent() : StatusCode(StatusCodes.Status404NotFound);
     }
 }
 

@@ -23,11 +23,11 @@ public sealed class SettingsBackupStore
     /// <summary>How many months keep their last automatic copy.</summary>
     public const int KeepMonths = 12;
 
-    private const string ManifestName = "settings-backup.json";
+    internal const string ManifestName = "settings-backup.json";
     private const string Prefix = "settings-";
     private const string Stamp = "yyyyMMdd-HHmmss";
 
-    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
+    internal static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
 
     private readonly ILogger _logger;
 
@@ -44,6 +44,12 @@ public sealed class SettingsBackupStore
         => Directory.Exists(Folder)
             ? Directory.GetFiles(Folder, Prefix + "*.zip").Select(Parse).OfType<Entry>().OrderByDescending(e => e.Number).ToList()
             : new List<Entry>();
+
+    /// <summary>
+    /// The newest copy this server made, or null: what its settings were last known to be. An uploaded one says nothing of
+    /// that, whatever its number.
+    /// </summary>
+    public Entry? NewestMade() => List().Find(e => e.Kind != SettingsBackupManifest.Upload);
 
     /// <summary>The copy with this id, or null: only one <see cref="List"/> gives, so an id is never a path.</summary>
     public Entry? Find(string id) => List().Find(e => e.Id == id);
@@ -77,7 +83,7 @@ public sealed class SettingsBackupStore
         {
             using var zip = ZipFile.OpenRead(entry.File);
             var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-            foreach (var file in manifest.Files.Where(f => f.Size <= SettingsFiles.MaxSize))
+            foreach (var file in manifest.Files)
             {
                 if (Unpack(zip, file) is { } bytes)
                 {
@@ -146,22 +152,22 @@ public sealed class SettingsBackupStore
 
     /// <summary>
     /// The copies no longer kept: automatic ones, but for the newest <see cref="KeepNewest"/>, and the one dated last in each
-    /// of the last <see cref="KeepMonths"/> months that have any. One made by hand is kept until deleted. The time now has no
-    /// part in it: a clock set back while a copy is made would have the months after it deleted. Pure, for tests.
+    /// of the last <see cref="KeepMonths"/> months that have any. One made by hand, or uploaded, is kept until deleted. The
+    /// time now has no part in it: a clock set back while a copy is made would have the months after it deleted. Pure, for tests.
     /// </summary>
     public static List<Entry> Expired(IEnumerable<Entry> copies)
     {
-        var automatic = copies.Where(c => c.Kind != SettingsBackupManifest.Hand).OrderByDescending(c => c.Number).ToList();
+        var automatic = copies.Where(c => c.Kind is not (SettingsBackupManifest.Hand or SettingsBackupManifest.Upload)).OrderByDescending(c => c.Number).ToList();
         var monthly = automatic.OrderByDescending(c => c.CreatedUtc).DistinctBy(c => (c.CreatedUtc.Year, c.CreatedUtc.Month)).Take(KeepMonths);
         return automatic.Skip(KeepNewest).Except(monthly).ToList();
     }
 
     // A file of a copy, or null when it isn't what was copied: damage to it leaves the others.
-    private static byte[]? Unpack(ZipArchive zip, SettingsBackupFile file)
+    internal static byte[]? Unpack(ZipArchive zip, SettingsBackupFile file)
     {
         try
         {
-            if (zip.GetEntry(file.Path) is not { } packed || packed.Length != file.Size)
+            if (file.Size > SettingsFiles.MaxSize || zip.GetEntry(file.Path) is not { } packed || packed.Length != file.Size)
             {
                 return null;
             }

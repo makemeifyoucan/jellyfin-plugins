@@ -63,7 +63,8 @@ plugin's README has the details.
 
 It builds every plugin (each top-level folder with a `build.yaml`), or only the one `--plugin` names, runs their tests
 (DogEar's include a real `ffmpeg` combine), and writes one release zip per plugin to `artifacts/`. Up to four test
-suites run at once (`--jobs N` sets how many; 1 when a test fails only beside others), each shown in its usual place.
+suites run at once (`--jobs N` sets how many, and how many tests at most one of them runs at once itself; 1 when a test
+fails only beside others), each shown in its usual place.
 Rebuilding an unchanged version gives the same zip and checksum. What needs no build comes first, so a failure there
 stops it at once: it installs the npm packages again if `node_modules` isn't what `package-lock.json` names
 (`tools/npm-install.sh`; offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest
@@ -83,19 +84,18 @@ b */` on the next line, loses `/* b */` too), which `check-served.js` finds. Onc
 `tools/check-embedded.js` reads each DLL and compares its `.js` resources with what `tools/strip.js` leaves of the
 plugin's scripts, byte for byte. One the DLL doesn't hold, or holds in any other form, stops the build. That the server
 sends the resource as it is stays each plugin's own tests' to check. A build without the tests (`./build.sh --no-tests`,
-a plain `dotnet build`) strips without these checks. A build whose strip step isn't up to date (from a clean `obj/`, or
-after a change to one of the inputs `tools/strip-scripts.targets` lists) needs Node.js 18.14 or later, 19.4 or later in
-19 (`tools/strip.js` says so on an older one): without it the build fails (`MSB3073`; on Linux, the `node` command's
-exit code 127) rather than embed a script with its comments. The stripped copies are in the project's
-`obj/<configuration>/net10.0/[<runtime identifier>/]stripped/`. A compiler, analyzer or NuGet restore warning in a
-plugin's own project, an unused using included, fails its build, `build.sh`'s or a plain `dotnet build`
+a plain `dotnet build`) strips without these checks. Every build of a plugin that embeds a script needs Node.js 18.14 or
+later, 19.4 or later in 19 (`tools/strip.js` says so on an older one): without it the build fails (`MSB3073`; on Linux,
+the `node` command's exit code 127) rather than embed a script with its comments. The stripped copies are in the
+project's `obj/<configuration>/net10.0/[<runtime identifier>/]stripped/`. A compiler, analyzer or NuGet restore warning
+in a plugin's own project, an unused using included, fails its build, `build.sh`'s or a plain `dotnet build`
 (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet build` of the plugin's
 project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch). The test projects
-compile without .NET's code analyzers, one of which took over 5 minutes on DogEar's largest suite. With `--refdir`,
-every plugin project and test project compiles against the same Jellyfin DLLs from that folder, those of
-`Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a folder without
-`MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this way against a
-development build.
+compile without .NET's code analyzers, one of which took over 5 minutes on DogEar's largest suite, and without the
+compiler's null checks, 19 of the 24 seconds that suite's compile took. With `--refdir`, every plugin project and test
+project compiles against the same Jellyfin DLLs from that folder, those of `Jellyfin.Controller`'s NuGet graph
+(`Directory.Build.targets`), whatever its own project lists; a folder without `MediaBrowser.Controller.dll` stops the
+build, naming it. `tools/dev-check.sh` compiles each plugin this way against a development build.
 
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
@@ -103,6 +103,23 @@ with `--plugin` they leave it out. The tests of the repository's own tools are t
 any worktree, with the files outside the plugins' folders, Node.js, .NET and the programs they use as they are. All the
 plugins come together only in the final check before a release (*Releasing*, step 2), so a release is seen working
 beside the others, and in `tools/dev-check.sh` on Jellyfin's next version (below).
+
+### A script in parts
+
+A long device script can be written as several files. `Web/x.js` stays the script the project embeds and the server
+sends; beside it, the folder `Web/x/` holds its parts, and in `x.js` a line `// @include x/<path>.js` stands where each
+goes. The build puts the parts in those places, then strips the whole, so devices get one script, the same as if it had
+been written in one file.
+
+- A part is written from the first column, and takes the indentation of the line that includes it. It holds whole
+  statements, and no include line of its own.
+- Every `.js` file under `x/` has its one line in `x.js`. A part with no line, a line with no part, or one named twice
+  stops the build. The project embeds `x.js` alone (not `Web\**\*.js`): the build refuses a part embedded by itself.
+- The organization rules hold for `x.js` and for each part by itself: a part over 500 lines opens with its own map.
+- What reads the script as devices get it, a test say, reads it whole: `whole(file).text` from `tools/strip.js` in
+  Node.js, or `node tools/join.js <script.js> [<commit>]`, which prints it as it is or as it was at a commit.
+  The checks name a finding by the part's own file and line, and `tools/check-moves.sh` compares the whole script, so
+  code can move between parts.
 
 ### Checking the plugins in a real Jellyfin
 
