@@ -87,6 +87,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a Next pressed while a pressed Next's song still loads is kept back and carried out once that song has started, instead of loading the same song a second time and moving on by one song only (not reported).</summary>
     public bool FixNextTwice { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether Next goes on to the next song or video while Repeat one is on, instead of starting the same one again (jellyfin-web #7246).</summary>
+    public bool FixNextRepeat { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a song or video that something else was picked over while it still loaded is kept from playing once it arrives, instead of replacing the later pick or playing along with it (not reported).</summary>
     public bool FixSkippedLoad { get; set; } = true;
 
