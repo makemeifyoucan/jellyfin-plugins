@@ -163,15 +163,16 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 **Check claims.** A claim from an item, the ledger, another plugin, a peer or an example is checked against Jellyfin's
 code, this repository's code, or a probe before anything builds on it. Correct a wrong one where you found it.
 
-**Examples, then patch or rewrite** (every fix, feature, simplify and idea):
+**Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's review changes):
 - As each job starts (a fix: once the bug is seen), research example code on the internet: how other projects solve the
-  same problem. One job at a time, never a list of them ahead.
+  same problem. Never for a list of jobs ahead.
 - Use the examples as evidence for or against a patch, a rewrite, or leaving the code as it is. Link the ones that
   counted in the job's item (with no item, in the commit message), with what each shows, or say that none helped.
 - Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
   is of the plugin's own code: a fix still touches as little of Jellyfin as it can.
 - A rewrite rests on what the code or the player really reports, or on what was seen live, never on a guess.
-- A rewrite of more than the function or section with the problem is planned and agreed as a feature is.
+- A rewrite of more than the function or section with the problem is planned and agreed as a feature is. For a bug,
+  the fix's steps still apply.
 - When the research needs more than the environment allows (a blocked site, a missing tool), tell the user what and why,
   and go on with what you can reach.
 
@@ -185,8 +186,8 @@ code, this repository's code, or a probe before anything builds on it. Correct a
      stable. A bug the release candidate fixes still gets its fix for the stable release.
    - A release candidate that breaks a plugin: a `todo`, fixed before that Jellyfin version ships. It holds up no
      plugin release.
-3. **Research examples and choose** a patch, a rewrite or no fix (above; no fix: record why and stop). Then **write a
-   test that fails on the old code.**
+3. **Research examples and choose** a patch, a rewrite or no fix (above). For no fix, record why (the ledger, or the
+   item) and stop. Otherwise **write a test that fails on the old code.**
 4. **Act only on your own players and elements** (*One plugin per conversation*: what acting is, and getting a
    player out of the way).
 5. **Run the live check alone.**
