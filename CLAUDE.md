@@ -50,6 +50,17 @@ Not `dotnet test`: each plugin's tests are .NET programs (`tests/<Suite>/`) and 
 and `build.sh` runs them. A test prints each failed check on a line starting with `FAIL`, prints `N passed, M failed`
 as its last line, and exits non-zero on a failure.
 
+A C# suite loads the plugin's DLL from `bin/Release`, and only a build of the plugin makes that anew: a bare
+`dotnet run` tests the last build.
+
+**A test on the old code** (where a fix's new test must fail) runs in a worktree at the old commit:
+1. `git worktree add --detach <dir> <commit>`, then `ln -s <main checkout>/node_modules <dir>/node_modules`.
+2. Copy in the test, and the helpers it needs that the commit lacks or has older. Leave the code under test as the
+   commit has it.
+3. In `<dir>`, a JS test: `node <the test>`. A C# suite: `./build.sh --no-tests --plugin <Folder>`, then in the suite's
+   folder, inside the lock, `dotnet run -c Release -p:DogEarDll=none -p:ProbeDll=none`.
+4. `git worktree remove --force <dir>`.
+
 ## Jellyfin plugin conventions
 
 - `Plugin.cs` inherits `BasePlugin<PluginConfiguration>` and implements `IHasWebPages`. Its pages are
@@ -189,7 +200,7 @@ changes):
    - A release candidate that breaks a plugin: a `todo`, fixed before that Jellyfin version ships. It holds up no
      plugin release.
 3. **Research examples and choose** a patch, a rewrite or no fix (above). For no fix, record why (the ledger, or the
-   item) and stop. Otherwise **write a test that fails on the old code.**
+   item) and stop. Otherwise **write a test that fails on the old code** (how to run it there: *Common commands*).
 4. **Act only on your own players and elements** (*One plugin per conversation*: what acting is, and getting a
    player out of the way).
 5. **Run the live check alone.**
