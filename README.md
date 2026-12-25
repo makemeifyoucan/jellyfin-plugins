@@ -91,11 +91,11 @@ exit code 127) rather than embed a script with its comments. The stripped copies
 plugin's own project, an unused using included, fails its build, `build.sh`'s or a plain `dotnet build`
 (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet build` of the plugin's
 project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch). The test projects
-compile without .NET's code analyzers, one of which took over 5 minutes on DogEar's largest suite. With `--refdir`,
-every plugin project and test project compiles against the same Jellyfin DLLs from that folder, those of
-`Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a folder without
-`MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this way against a
-development build.
+compile without .NET's code analyzers, one of which took over 5 minutes on DogEar's largest suite, and without the
+compiler's null checks, 19 of the 24 seconds that suite's compile took. With `--refdir`, every plugin project and test
+project compiles against the same Jellyfin DLLs from that folder, those of `Jellyfin.Controller`'s NuGet graph
+(`Directory.Build.targets`), whatever its own project lists; a folder without `MediaBrowser.Controller.dll` stops the
+build, naming it. `tools/dev-check.sh` compiles each plugin this way against a development build.
 
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
