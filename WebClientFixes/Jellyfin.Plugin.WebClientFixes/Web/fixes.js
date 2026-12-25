@@ -7279,10 +7279,10 @@
     }
 
     // Hands Jellyfin the 'stopped' that the player the Stop was for (else player) didn't fire (once: not after Jellyfin
-    // has stopped since the Stop, nor once something has been picked since), its stream let go first (but a late start's); whether Jellyfin
-    // has carried out the stop now. That player, not the next item's: with a song after a film, the video player is
-    // still current, and only its 'stopped' has Jellyfin let it go (removeCurrentPlayer); the audio player, if it never
-    // played, fails in Jellyfin's destroyPlayer.
+    // has stopped since the Stop, nor once something has been picked since), its stream let go first (but a late
+    // start's); whether Jellyfin has carried out the stop now. That player, not the next item's: with a song after a
+    // film, the video player is still current, and only its 'stopped' has Jellyfin let it go (removeCurrentPlayer);
+    // the audio player, if it never played, fails in Jellyfin's destroyPlayer.
     function finishStop(g, player) {
         player = g.player || player;
         if (stopsWithoutNext > g.heard) {
