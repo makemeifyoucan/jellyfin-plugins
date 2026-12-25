@@ -860,6 +860,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="next-repeat">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixNextRepeat"><span>Next starting the same song again with Repeat one on</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With Repeat one on, pressing Next starts the same song or video again instead of going on to the next one.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin repeats an item by making it its own next one, and a pressed Next asks for that same next one. The fix goes on to the queue's next item when Next is pressed, and Repeat one stays on for that item. An item that ends by itself is still repeated. On the queue's last item Next starts it again, as Jellyfin has it. Jellyfin's own players only; a SyncPlay group is left as it is. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/7246" target="_blank" rel="noopener">jellyfin-web #7246</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="skipped-load">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">

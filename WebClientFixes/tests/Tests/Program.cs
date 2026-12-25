@@ -52,7 +52,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,list-pick,shuffle-order,repeat-mode,library-flash,back-place,random-sort,stream-position,stream-speed,stream-stop,stream-early,next-twice,skipped-load,next-stop,loading-place,early-tracks,early-pause,playing-favorite,late-stop,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,list-pick,shuffle-order,repeat-mode,library-flash,back-place,random-sort,stream-position,stream-speed,stream-stop,stream-early,next-twice,next-repeat,skipped-load,next-stop,loading-place,early-tracks,early-pause,playing-favorite,late-stop,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -74,11 +74,11 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
 // Every fix is named and logged with the issue it works around (twenty-two were never reported to Jellyfin), and checked for
 // evidence before it retires but for those with nothing to watch without letting the bug happen (app-links,
-// app-notification, dashboard-pages, sidebar-links, list-pick, skipped-load, early-pause, still-watching, keep-sign-in); native-subtitles' check is settled by one look,
+// app-notification, dashboard-pages, sidebar-links, list-pick, next-repeat, skipped-load, early-pause, still-watching, keep-sign-in); native-subtitles' check is settled by one look,
 // which its Waiting says it waits for.
 var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "next-stop", "loading-place", "early-tracks", "early-pause", "next-twice", "skipped-load", "queue-space", "sessions-hardware", "library-add-scan", "late-stop" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
-CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, dashboard-pages, sidebar-links, library-options, list-pick, skipped-load, early-pause, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,dashboard-pages:none,sidebar-links:none,library-options:none,list-pick:none,skipped-load:none,early-pause:none,still-watching:none,keep-sign-in:none");
+CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, dashboard-pages, sidebar-links, library-options, list-pick, next-repeat, skipped-load, early-pause, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,dashboard-pages:none,sidebar-links:none,library-options:none,list-pick:none,next-repeat:none,skipped-load:none,early-pause:none,still-watching:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles is settled by one look, and says what it waits for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer");
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
@@ -725,11 +725,11 @@ var brScript = br.GetScript() as FileContentResult;
 Check("0.15 api: Brotli when the device takes br, the same script inside, smaller than gzip", brScript is not null && br.Response.Headers.ContentEncoding == "br" && br.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Unbrotli(brScript.FileContents) == text && brScript.FileContents.Length < gzScript!.FileContents.Length, $"{brScript?.FileContents.Length} vs gzip {gzScript?.FileContents.Length}");
 Check("0.15 api: br read properly (by name only: \"*\" gets gzip)", FixesController.AcceptsBrotli("gzip, deflate, br") && FixesController.AcceptsBrotli("BR;q=0.5") && !FixesController.AcceptsBrotli("br;q=0, gzip") && !FixesController.AcceptsBrotli("*") && !FixesController.AcceptsBrotli("gzip") && !FixesController.AcceptsBrotli(""));
 string Resource(string name) => ReadAll(typeof(Plugin).Assembly.GetManifestResourceStream(name)!);
-// fixes.js as written, from the repository (the checks below read its indentation and comments), and its path.
+// fixes.js as written, its parts in place, from the repository (the checks below read its indentation and comments).
 var repo = RepoRoot();
 var sourceFile = repo is null ? null : Path.Combine(repo, "WebClientFixes", "Jellyfin.Plugin.WebClientFixes", "Web", "fixes.js");
-var source = sourceFile is not null && File.Exists(sourceFile) ? File.ReadAllText(sourceFile) : string.Empty;
-Check("api: Web/fixes.js read from the repository holding the suite", source.Length > 0, sourceFile ?? $"no build.sh above {AppContext.BaseDirectory}");
+var (_, source, sourceErrors) = sourceFile is null ? (null, string.Empty, $"no build.sh above {AppContext.BaseDirectory}") : RunNode([Path.Combine(repo!, "tools", "join.js"), sourceFile]); // repo: where sourceFile is
+Check("api: Web/fixes.js read whole from the repository holding the suite", source.Length > 0, sourceErrors);
 var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPage.html");
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
@@ -803,7 +803,7 @@ var nodeFiles = Directory.CreateTempSubdirectory();
 // it too.
 var sentFile = Path.Combine(nodeFiles.FullName, "fixes.sent.js");
 File.WriteAllBytes(sentFile, script?.FileContents ?? []);
-var (checkExit, checkErrors) = RunNode(["--check", sentFile]);
+var (checkExit, _, checkErrors) = RunNode(["--check", sentFile]);
 Check("0.15 api: the script as sent parses (node --check)", script is not null && checkExit == 0, checkErrors);
 nodeFiles.Delete(true);
 
@@ -820,9 +820,9 @@ string? RepoRoot()
     return up?.FullName;
 }
 
-// node with these arguments: its exit code (null when it didn't run or end within a minute) and what it
-// printed on stderr, or why.
-(int? Exit, string Errors) RunNode(string[] args)
+// node with these arguments: its exit code (null when it didn't run or end within a minute), what it printed on stdout,
+// and what it printed on stderr, or why it didn't run.
+(int? Exit, string Output, string Errors) RunNode(string[] args)
 {
     var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
     try
@@ -830,18 +830,18 @@ string? RepoRoot()
         using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
         // Both read asynchronously, so the timeout below holds while node hangs with its streams open.
         var errors = run.StandardError.ReadToEndAsync();
-        _ = run.StandardOutput.ReadToEndAsync();
+        var output = run.StandardOutput.ReadToEndAsync();
         if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
         {
             run.Kill(true);
-            return (null, "node didn't end within a minute");
+            return (null, string.Empty, "node didn't end within a minute");
         }
 
-        return (run.ExitCode, errors.Result.Trim());
+        return (run.ExitCode, output.Result, errors.Result.Trim());
     }
     catch (System.ComponentModel.Win32Exception ex)
     {
-        return (null, "node didn't run: " + ex.Message);
+        return (null, string.Empty, "node didn't run: " + ex.Message);
     }
 }
 
@@ -929,7 +929,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-script-cache,app-notification,dashboard-pages,sidebar-links,library-options,list-pick,skipped-load,early-pause,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-script-cache", "app-notification", "dashboard-pages", "sidebar-links", "library-options", "list-pick", "skipped-load", "early-pause", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-script-cache,app-notification,dashboard-pages,sidebar-links,library-options,list-pick,next-repeat,skipped-load,early-pause,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-script-cache", "app-notification", "dashboard-pages", "sidebar-links", "library-options", "list-pick", "next-repeat", "skipped-load", "early-pause", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));

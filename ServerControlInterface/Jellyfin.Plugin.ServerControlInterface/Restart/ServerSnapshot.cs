@@ -127,6 +127,9 @@ public sealed class PlanLine
 
     public string Message { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets a value indicating whether its time passed without a restart: it only waits to be dismissed.</summary>
+    public bool Missed { get; set; }
+
     public static PlanLine? From(RestartPlan? plan) => plan is null ? null : new PlanLine
     {
         Mode = plan.Mode.ToString().ToLowerInvariant(),
@@ -134,7 +137,8 @@ public sealed class PlanLine
         AtUtc = plan.AtUtc,
         IdleSinceUtc = plan.IdleSinceUtc,
         By = plan.By,
-        Message = plan.Message
+        Message = plan.Message,
+        Missed = plan.Missed
     };
 }
 

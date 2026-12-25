@@ -153,6 +153,19 @@ run(async () => {
         check('intro: the health alerts as what they are, a corner card (no sound)', /see in a corner card when a health check turns bad/.test(intro) && !/\bhear\b/.test(intro), intro);
     }
     {
+        const missed = { History: [], Plan: { Mode: 'at', By: 'admin', AtUtc: iso(now - 36e5), Missed: true } };
+        const { doc, shown, state, errors } = await open(missed);
+        const plan = doc.querySelector('#sciPlan').textContent, button = doc.querySelector('#sciCancel');
+        check('plan: a missed restart: says so, with its time, and offers Dismiss', /^Missed: Jellyfin didn't restart on .*\d.*\. The server was asleep then, or its clock was changed\.Asked by admin\.$/.test(plan) &&
+            button.textContent === 'Dismiss' && !button.classList.contains('hide'), plan + ' / ' + button.textContent);
+        state.status = { History: [], Plan: { Mode: 'idle', By: 'Sam' } }; // another administrator's, planned meanwhile
+        button.click();
+        await wait(20);
+        check('plan: Dismiss asks for the missed one alone, and shows one planned meanwhile', shown.ajax.length === 1 && /\/Restart\?missed=true$/.test(shown.ajax[0].url) && shown.ajax[0].type === 'DELETE' &&
+            shown.alerts.length === 0 && /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && button.textContent === 'Cancel restart' && errors.length === 0,
+            JSON.stringify(shown.ajax) + shown.alerts.join(' | ') + doc.querySelector('#sciPlan').textContent);
+    }
+    {
         const { doc, shown, errors } = await open({ History: [], Plan: null });
         check('empty: no plan, faded', doc.querySelector('#sciPlan .sciNothing').textContent === 'None.' && doc.querySelector('#sciCancel').classList.contains('hide'));
         check('empty: no restarts yet', /No restarts yet/.test(doc.querySelector('#sciHistory').textContent));
