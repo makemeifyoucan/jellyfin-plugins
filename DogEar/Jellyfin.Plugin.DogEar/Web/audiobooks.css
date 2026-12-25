@@ -606,6 +606,37 @@ button.abp-card {
     color: var(--jf-palette-error-light, #f44336);
 }
 
+/* "Back to 1:23:45" after a jump: a button over the page, in the middle (audiobooks.js, "the way back after a jump",
+   sets how high), or at the bottom of the cover's box on a phone's player page. */
+.abp-back-to {
+    position: fixed;
+    left: 50%;
+    bottom: 0.75em;
+    z-index: 1000;
+    transform: translateX(-50%);
+    transition: opacity 0.3s;
+}
+
+.nowPlayingPageImageContainer .abp-back-to {
+    position: absolute;
+}
+
+.abp-back-to.abp-back-gone {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.abp-back-to button {
+    margin: 0;
+    border-radius: 2em;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+    white-space: nowrap;
+}
+
+.abp-back-to .material-icons {
+    margin-right: 0.4em;
+}
+
 /* Up next: Jellyfin's card, above the now-playing bar. */
 .abp-upnext {
     bottom: 5em;

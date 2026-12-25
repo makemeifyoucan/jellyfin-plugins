@@ -3718,6 +3718,8 @@ run(async () => {
             t.pm.playPause();
             await wait(2500);
             check('play after a long pause: went on elsewhere into another file', playingItem(t) === MULTI_IDS[2] && !t.player.paused(), t.at());
+            playTo(t.w, t.a, t.a.currentTime + 0.2);
+            check('play after a long pause: ...with no button back to the old place (the toast names it)', !t.doc.querySelector('.abp-back-to'));
             t.w.close();
         }
         for (const [name, answer] of [['nothing elsewhere', NO], ['no answer in time', () => null], ['an answer that isn\'t DogEar\'s', () => '<html>']]) {
@@ -16250,6 +16252,262 @@ run(async () => {
         await wait(2500);
         check('a book of no known length: "End of chapter" doesn\'t pause it at once', !a.paused && sleepLabelOf(t) === 'End of ch.', { paused: a.paused, label: sleepLabelOf(t) });
         t.w.close();
+    }
+
+    // ================================================================ the way back after a jump ("Back to 1:23:45")
+    {
+        const BOOK1 = 'aaaa1111aaaa1111aaaa1111aaaa1111';
+        const wayBack = doc => { const b = doc.querySelector('.abp-back-to:not(.abp-back-gone) button'); return b ? b.textContent : null; };
+        const tapBack = doc => doc.querySelector('.abp-back-to:not(.abp-back-gone) button').click();
+        // book1 (one file, three chapters of 10 min) playing at 12:05.
+        const at1205 = async overrides => {
+            const t = await setup('#/home', overrides);
+            t.a = await addAudio(t.w, BOOK1, 12 * 60);
+            await wait(1300);
+            playTo(t.w, t.a, 12 * 60 + 5);
+            return t;
+        };
+        // The place reported once a move has landed, s seconds on.
+        const landed = async (t, s = 0.2) => { await turns(); playTo(t.w, t.a, t.a.currentTime + s); };
+
+        // ---------------- Next in a book of one file, then back
+        {
+            const t = await at1205(), { w, doc, pm, a } = t;
+            check('way back: none while the book plays', wayBack(doc) === null, wayBack(doc));
+            pm.nextTrack();
+            await landed(t);
+            check('way back: Next shows it, with the place left', a.currentTime > 20 * 60 - 1 && wayBack(doc) === 'Back to 12:05', wayBack(doc));
+            tapBack(doc);
+            await landed(t);
+            check('way back: a tap goes back there', Math.abs(a.currentTime - (12 * 60 + 5.2)) < 0.1, a.currentTime);
+            await wait(2000);
+            check('... and it goes, with none back to the mistake', !doc.querySelector('.abp-back-to'), wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- a chapter picked, the slider, a Previous: each a jump; a move of a minute or less isn't
+        for (const [name, move, shows] of [
+            ['a chapter picked on the player', async t => { t.doc.querySelector('.abp-player [data-chapter="0"]').click(); }, true],
+            ['Previous', async t => { t.pm.previousTrack(); }, true],
+            ['a seek of 61 s', async t => { t.hub.seek((13 * 60 + 6) * TICKS); }, true],
+            ['a seek of a minute', async t => { t.hub.seek((13 * 60 + 4.8) * TICKS); }, false],
+            ['the skip buttons, five times between two reports', async t => { for (let i = 0; i < 5; i++) { t.doc.querySelector('.abp-player [data-act="fwd"]').click(); } }, false]
+        ]) {
+            const t = await at1205(), { w, doc } = t;
+            await openQueue(w);
+            await move(t);
+            await landed(t);
+            check('way back: ' + name + (shows ? ' shows it' : ' doesn\'t'), wayBack(doc) === (shows ? 'Back to 12:05' : null), wayBack(doc) + ' at ' + t.a.currentTime);
+            w.close();
+        }
+
+        // ---------------- a long skip (the setting goes to 5 minutes), and a Next after skips: from where they went
+        {
+            const t = await at1205({ __cfg: { SkipBackSeconds: 300 } }), { w, doc, pm } = t;
+            await openQueue(w);
+            doc.querySelector('.abp-player [data-act="back"]').click();
+            await landed(t);
+            check('way back: a skip of 5 minutes doesn\'t show it', t.a.currentTime < 7 * 60 + 6 && wayBack(doc) === null, wayBack(doc) + ' at ' + t.a.currentTime);
+            pm.nextTrack();
+            await landed(t);
+            check('... and a Next after it goes back to where it went', wayBack(doc) === 'Back to 7:05', wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- a long skip into another file, the old one still playing until that one comes
+        {
+            const t = await setup('#/home', { __cfg: { SkipBackSeconds: 300 }, __play: byPlace(multi) }), { w, doc, pmOptions } = t;
+            t.a = await addAudio(w, multiFiles[1].ItemId, 100);
+            await wait(1300);
+            playTo(w, t.a, 105);
+            await openQueue(w);
+            pmOptions.delay = 400;
+            doc.querySelector('.abp-player [data-act="back"]').click();
+            await wait(50);
+            playTo(w, t.a, 105.2);
+            const during = wayBack(doc);
+            await wait(1500);
+            await landed(t);
+            check('way back: a skip of 5 minutes into another file doesn\'t show it', playingItem(t) === multiFiles[0].ItemId && during === null && wayBack(doc) === null, playingItem(t) + ' ' + during + ' ' + wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- 10 seconds on a shown page, none of them on a hidden one
+        {
+            const t = await at1205(), { w, doc, pm } = t;
+            pm.nextTrack();
+            await landed(t);
+            await wait(8000);
+            check('way back: still there after 8 s', wayBack(doc) === 'Back to 12:05', wayBack(doc));
+            await wait(3500);
+            check('way back: gone after 10 s', !doc.querySelector('.abp-back-to') || wayBack(doc) === null, wayBack(doc));
+            await wait(1000);
+            check('... and out of the page once faded', !doc.querySelector('.abp-back-to'));
+            for (let s = 21 * 60; s <= 23 * 60; s += 30) {
+                playTo(w, t.a, s);
+            }
+            setHidden(doc, true);
+            pm.previousTrack();
+            await landed(t);
+            await wait(60000);
+            check('way back: nothing is drawn on a hidden page', !doc.querySelector('.abp-back-to'));
+            setHidden(doc, false);
+            await wait(100);
+            check('way back: there as the page shows again, a minute after a Previous on the lock screen', wayBack(doc) === 'Back to 23:00', wayBack(doc));
+            await wait(11500);
+            check('... for its 10 s', wayBack(doc) === null, wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- jumps in a row: from where the first began, unless 10 s were heard between them
+        for (const [heard, from] of [[4, '2:05'], [12, '10:12']]) {
+            const t = await setup('#/home'), { w, doc, pm } = t;
+            t.a = await addAudio(w, BOOK1, 2 * 60);
+            await wait(1300);
+            playTo(w, t.a, 2 * 60 + 5);
+            pm.nextTrack();
+            await turns();
+            for (let s = 0; s <= heard; s++) {
+                playTo(w, t.a, 10 * 60 + s);
+            }
+            pm.nextTrack();
+            await landed(t);
+            check('way back: Next twice, ' + heard + ' s heard between them', wayBack(doc) === 'Back to ' + from, wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- gone by itself once the listener has moved back
+        {
+            const t = await at1205(), { w, doc, pm, hub } = t;
+            pm.nextTrack();
+            await landed(t);
+            hub.seek((12 * 60 + 20) * TICKS);
+            await landed(t);
+            check('way back: none once a seek has gone back to about there', wayBack(doc) === null, wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- a paused book: shown at once, and the way back keeps the Pause
+        {
+            const t = await at1205(), { w, doc, pm, a, hub } = t;
+            pm.pause();
+            await turns();
+            hub.seek(60 * TICKS);
+            await landed(t, 0);
+            check('way back: a slider move while paused shows it', wayBack(doc) === 'Back to 12:05', wayBack(doc));
+            tapBack(doc);
+            await turns();
+            check('... and the way back keeps the Pause', a.paused && a.currentTime === 12 * 60 + 5, a.paused + ' ' + a.currentTime);
+            w.close();
+        }
+
+        // ---------------- a book of several files: Next is Jellyfin's, the way back a start of the file left
+        for (const method of ['DirectPlay', 'Transcode']) {
+            const t = await setup('#/home', { __play: byPlace(multi) }), { w, doc, pm, calls } = t;
+            t.a = await addAudio(w, multiFiles[0].ItemId, 100, { method });
+            await wait(1300);
+            playTo(w, t.a, t.a.currentTime + 5);
+            pm.nextTrack();
+            await wait(1000);
+            await landed(t);
+            check('way back: Next to the next file shows it (' + method + ')', playingItem(t) === multiFiles[1].ItemId && wayBack(doc) === 'Back to 1:45', playingItem(t) + ' ' + wayBack(doc));
+            tapBack(doc);
+            await wait(1000);
+            await landed(t);
+            const sent = calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').pop();
+            check('... and a tap starts the file left, there', playingItem(t) === multiFiles[0].ItemId && sent && Math.abs(Number(sent.query.bookPositionTicks) - 105 * TICKS) < TICKS, playingItem(t) + ' ' + JSON.stringify(sent && sent.query));
+            await wait(1500);
+            check('... with none back to the mistake', wayBack(doc) === null, wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- no jump: a file that ends minutes before its measured length
+        {
+            const t = await setup('#/home', { __durations: (url, id) => (id === multiFiles[0].ItemId ? 120 : undefined) }), { w, doc } = t;
+            t.a = await addAudio(w, multiFiles[0].ItemId, 100);
+            await wait(1300);
+            await playToEnd(w, t.a, 120);
+            await landed(t);
+            check('way back: none as the next file follows one played to its end', playingItem(t) === multiFiles[1].ItemId && wayBack(doc) === null, playingItem(t) + ' ' + wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- no jump: opening credits skipped, longer than a minute
+        {
+            const long = JSON.parse(JSON.stringify(credits));
+            long.Chapters[0].DurationTicks = long.Chapters[1].StartTicks = long.Chapters[1].BookStartTicks = 3 * MIN;
+            long.Chapters[1].DurationTicks = 11 * MIN;
+            const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { 'Audiobooks/Books/book5': long })), { w, doc } = t;
+            t.a = await addAudio(w, CRED, 10);
+            await wait(1300);
+            await landed(t);
+            check('way back: none after the opening credits are skipped', t.a.currentTime >= 3 * 60 && wayBack(doc) === null, t.a.currentTime + ' ' + wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- no jump: the step back after a pause, set to 2 minutes
+        {
+            const t = await at1205({ __cfg: { SmartRewind: false, ResumeRewindSeconds: 120 } }), { w, doc, pm } = t;
+            Object.defineProperty(w.navigator, 'onLine', { value: false, configurable: true }); // the server isn't asked where the book went on
+            pm.pause();
+            await wait(6 * 60 * 1000);
+            pm.unpause();
+            await wait(2000);
+            await landed(t);
+            check('way back: none after the step back of a resume', t.a.currentTime < 11 * 60 && wayBack(doc) === null, t.a.currentTime + ' ' + wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- a Stop ends it, and another book's start; a SyncPlay group has none
+        {
+            const t = await at1205(), { w, doc, pm } = t;
+            pm.nextTrack();
+            await landed(t);
+            pm.stop();
+            await wait(100);
+            check('way back: gone at a Stop', wayBack(doc) === null, wayBack(doc));
+            t.a = await addAudio(w, BOOK1, 60);
+            await wait(1300);
+            await landed(t);
+            check('... and a new start elsewhere is no jump', wayBack(doc) === null, wayBack(doc));
+            t.hub.seek(10 * MIN);
+            await landed(t);
+            check('... a move since is', wayBack(doc) === 'Back to 1:00', wayBack(doc));
+            t.a = await addAudio(w, multiFiles[1].ItemId, 10);
+            await wait(1300);
+            await landed(t);
+            check('way back: gone as another book plays', wayBack(doc) === null, wayBack(doc));
+            pm.syncPlayEnabled = true;
+            t.hub.seek(4 * MIN);
+            await landed(t);
+            check('way back: none in a SyncPlay group', wayBack(doc) === null, wayBack(doc));
+            w.close();
+        }
+
+        // ---------------- where it is: a phone's player has it in the cover's box, still there once the page is built again
+        for (const mobile of [true, false]) {
+            const t = await at1205(mobile ? { __htmlClass: 'layout-mobile' } : {}), { w, doc, pm } = t;
+            pm.nextTrack();
+            await landed(t);
+            check('way back: over the page outside the player', wayBack(doc) !== null && doc.querySelector('.abp-back-to').parentNode === doc.body);
+            await openQueue(w);
+            const inBox = () => { const b = doc.querySelector('.abp-back-to'); return !!b && !!b.closest('.abp-player .nowPlayingPageImageContainer'); };
+            check('way back: ' + (mobile ? 'in the cover\'s box on a phone\'s player' : 'over the page on a computer\'s player'), wayBack(doc) !== null && inBox() === mobile);
+            w.close();
+        }
+
+        // ---------------- nothing jumped: a book playing reads no layout and adds nothing to the page
+        {
+            const t = await at1205(), { w, doc, a } = t;
+            await wait(1000);
+            const reads = w.__layoutReads;
+            for (let s = 6; s < 26; s++) {
+                playTo(w, a, 12 * 60 + s);
+            }
+            await turns();
+            check('way back: listening on reads no layout', w.__layoutReads === reads && !doc.querySelector('.abp-back-to'), w.__layoutReads - reads);
+            w.close();
+        }
     }
 
     // ================================================================ budgets: what every device loads
