@@ -88,14 +88,15 @@ function release(h) {
     end(h);
     if (!until(lockFree)) throw new Error('the lock is still held');
 }
-// Runs a command that should wait for the holder `h`, which lets go once the command waits: once its process has become
-// the flock(1) build_lock_take ends in, its messages said (or it has ended, or after 15 s). `waiting`: it did wait.
+// Runs a command that should wait for the holder `h`, which lets go once the command waits: once its process, by then the
+// flock(1) build_lock_take ends in, its messages said, is listed in /proc/locks as blocked by a lock ("->": this one, the
+// only one held here). Or once it has ended, or after 15 s. `waiting`: it did wait.
 function runBehind(args, opts = {}, h = holdLock()) {
     const err = path.join(scratch, 'behind.err');
     const r = run(['bash', '-c', `"$@" 2> "${err}" & pid=$!
         for ((i = 0; i < 1500; i++)); do
-            read -r comm 2> /dev/null < /proc/$pid/comm || break
-            [ "$comm" != flock ] || { echo WAITING; break; }
+            ! grep -q -- "-> FLOCK .* $pid " /proc/locks || { echo WAITING; break; }
+            read -r _ 2> /dev/null < /proc/$pid/comm || break
             sleep 0.01
         done
         kill -KILL -- -${h.pid}
