@@ -1309,6 +1309,7 @@ Check("folder play from file 1 played in Jellyfin alone: its Jellyfin date doesn
 var tieData = ch.Select(f => userData.TryGetValue((user.Id, f.Id), out var d) ? d : null).ToArray();
 var tieRecords = ch.Select(f => store.Get(user.Id, f.Id)).ToArray();
 store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
+foreach (var f in ch) { Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, f.Id)); } // never recorded, rather than cleared
 InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) });
 InJellyfin(ch[1], new UserItemData { Key = ch[1].Id.ToString("N") }); // never heard
 InJellyfin(ch[2], new UserItemData { Key = ch[2].Id.ToString("N"), Played = true, PlayCount = 1 });
@@ -1429,11 +1430,15 @@ Raise("PlaybackStopped", StopOf(ch[2], 5, ""));
 // own, from an earlier listen, and stay. Without the date, a place left behind in an older file would be the latest.
 var jfListener = new User("jf-listener", "Default", "Default");
 T By<T>(User who, T e) where T : PlaybackProgressEventArgs { e.Users = new List<User> { who }; return e; }
-ResumePoint PressedBriefly(AudioBook file)
+ResumePoint PressedBriefly(AudioBook file, Func<UserItemData>? saved = null) // saved: what Jellyfin saves at the report and the Stop
 {
     Raise("PlaybackStart", By(jfListener, StartOf(file)));
+    if (saved is not null) { InJellyfin(file, saved(), jfListener); }
     Raise("PlaybackProgress", By(jfListener, Prog(file, 0.05)));
-    Raise("PlaybackStopped", By(jfListener, StopOf(file, 4, "")));
+    if (saved is not null) { InJellyfin(file, saved(), jfListener); }
+    var stop = StopOf(file, 4, "");
+    stop.PlayedToCompletion = saved?.Invoke().Played == true;
+    Raise("PlaybackStopped", By(jfListener, stop));
     return svc.GetResume(mist, jfListener);
 }
 
@@ -1470,6 +1475,35 @@ InJellyfin(ch[2], new UserItemData { Key = "file3", PlayCount = 1, Played = true
 rp = PressedBriefly(ch[2]);
 Check("Next to the last file, played in Jellyfin alone, stopped at 0:04: the place stays in file 2, file 3 still played",
     rp.FileIndex == 1 && userData[(jfListener.Id, ch[2].Id)].Played, $"{rp.FileIndex} {rp.PositionTicks} {userData[(jfListener.Id, ch[2].Id)].Played}");
+// The same with its length unknown: Jellyfin marks it anew, and dates it, at the report and the Stop.
+ch[2].RunTimeTicks = null;
+rp = PressedBriefly(ch[2], () => new UserItemData { Key = "file3", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow });
+Check("Next to the last file, of unknown length and played in Jellyfin alone, stopped at 0:04: the place stays in file 2", rp.FileIndex == 1, $"{rp.FileIndex} {rp.PositionTicks}");
+ch[2].RunTimeTicks = file3Length;
+
+// The place itself in the file started, in Jellyfin alone, with an older one left in file 1: its first report sets
+// Jellyfin's position to 0 (UserDataManager.cs v12.4 lines 496-500), and the book stays in it.
+foreach (var autoResume in new[] { true, false })
+{
+    Jellyfin.Plugin.DogEar.Plugin.Config.AutoResumeMultiFile = autoResume;
+    InJellyfin(ch[0], new UserItemData { Key = "file1", PlayCount = 1, PlaybackPositionTicks = TimeSpan.FromMinutes(6).Ticks, LastPlayedDate = DateTime.UtcNow.AddDays(-2) }, jfListener);
+    InJellyfin(ch[1], new UserItemData { Key = "file2" }, jfListener);
+    InJellyfin(ch[2], new UserItemData { Key = "file3", PlayCount = 1, PlaybackPositionTicks = TimeSpan.FromMinutes(20).Ticks, LastPlayedDate = DateTime.UtcNow }, jfListener); // dated as it starts
+    store.Remove(jfListener.Id, ch.Select(f => f.Id).ToArray());
+    rp = PressedBriefly(ch[2], () => new UserItemData { Key = "file3", PlayCount = 1, LastPlayedDate = DateTime.UtcNow });
+    Check($"the file with the place, in Jellyfin alone, played from its start for 0:04, auto-resume {(autoResume ? "on" : "off")}: the book stays in it, not back in file 1", rp.FileIndex == 2, $"{rp.FileIndex} {rp.PositionTicks}");
+}
+
+Jellyfin.Plugin.DogEar.Plugin.Config.AutoResumeMultiFile = true;
+session.NowPlayingItem = null;
+
+// Next to a file whose progress was cleared by hand: the older copy its session saves at a report doesn't leave it
+// played (PutBackJellyfinCopy).
+_ = PressedNext(null);
+InJellyfin(ch[2], new UserItemData { Key = "file3", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-1) });
+Raise("PlaybackProgress", Prog(ch[2], 0.05));
+Check("Next to a file whose progress was cleared, saved as played again at its report: not played", !userData[(user.Id, ch[2].Id)].Played, null);
+Raise("PlaybackStopped", StopOf(ch[2], 3, ""));
 if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
 store.Remove(user.Id, new[] { ch[1].Id }); // written anew, last: the same place again keeps its old time
 ResetPlaces();

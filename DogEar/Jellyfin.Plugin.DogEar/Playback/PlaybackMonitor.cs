@@ -204,13 +204,14 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 FinishPrevious(book, u, e.Session, item.Id);
                 var played = _books.PlayedInJellyfin(u, item);
-                if (!played && _store.Get(u.Id, item.Id) is null && PlaceElsewhere(book, u, item.Id, e.PlaybackPositionTicks ?? 0, marked: false))
+                var elsewhere = PlaceElsewhere(book, u, item, e.PlaybackPositionTicks ?? 0, played);
+                if (elsewhere && !played && _store.Get(u.Id, item.Id) is null)
                 {
                     // Jellyfin has dated it now (SessionManager.cs v12.4 lines 852-855), which would make it the place.
                     _books.PutBackJellyfinCopy(u, item);
                 }
 
-                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null);
+                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere);
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
@@ -298,9 +299,14 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var existing = _store.Get(user.Id, itemId);
-        if (jumpPending || PlaceElsewhere(book, user, itemId, pos, marked))
+        var elsewhere = StillElsewhere(book, user, e.Item, pos, last);
+        if (jumpPending || elsewhere)
         {
-            _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked, keepPlayed: true);
+            if (elsewhere || existing is not null) // with no record, what Jellyfin had is gone, and its date of the start doesn't count (GetResume)
+            {
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked, keepPlayed: true);
+            }
+
             return;
         }
 
@@ -330,27 +336,26 @@ public sealed partial class PlaybackMonitor : IHostedService
         SetProgress(user, e, ref book, pos, finished);
         if (session is not null)
         {
-            _lastPlaces[(user.Id, session.Id, itemId)] = new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart);
+            _lastPlaces[(user.Id, session.Id, itemId)] = new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, false);
         }
     }
 
-    // Whether a file is in its first 10 s with the listener's place in another file of the book. Those seconds aren't the
-    // place then: Next or Previous pressed by mistake, stopped or taken back, loses nothing
+    // Whether a file starts, in its first 10 s, with the listener's place in another file of the book. Its first 10 s aren't
+    // the place then: Next or Previous pressed by mistake, stopped or taken back, loses nothing
     // (dogear-bug-previous-press-takes-place). A file that follows one played to its end is the place itself
-    // (ResumeCalculator). What this play itself changed in Jellyfin doesn't count: its date on a file not played, or its
-    // mark (marked). A file an earlier listen left played keeps the date of that listen so near its start (SessionManager.cs
-    // v12.4 lines 852-855, 981-985), so that date does.
-    private bool PlaceElsewhere(Book? book, User user, Guid fileId, long pos, bool marked)
-    {
-        if (pos >= StartedAtBeginningTicks)
-        {
-            return false;
-        }
+    // (ResumeCalculator). Told as it starts, while Jellyfin still has what it had: its start changes only the date of a file
+    // not played (SessionManager.cs v12.4 lines 852-855), its reports the position, and the mark of a file whose length it
+    // doesn't know (UserDataManager.cs v12.4 lines 491-515).
+    private bool PlaceElsewhere(Book? book, User user, BaseItem file, long pos, bool played) =>
+        pos < StartedAtBeginningTicks && book is { Files.Count: > 1 }
+        && (played ? _books.GetResume(book, user) : _books.GetResume(book, user, file.Id, pos)) is { IsInProgress: true } place
+        && place.FileIndex != book.IndexOf(file.Id);
 
-        book ??= _books.Index.FindByAnyId(fileId);
-        return book is { Files.Count: > 1 }
-            && _books.GetResume(book, user, fileId, pos, marked) is { IsInProgress: true } place && place.FileIndex != book.IndexOf(fileId);
-    }
+    // The same at a report or Stop, as its start told until a place is recorded; told now when no start was seen (a report
+    // handled before it, or a server started since).
+    private bool StillElsewhere(Book? book, User user, BaseItem file, long pos, LastPlace? last) =>
+        pos < StartedAtBeginningTicks
+        && (last?.Elsewhere ?? PlaceElsewhere(book ?? _books.Index.FindByAnyId(file.Id), user, file, pos, _books.PlayedInJellyfin(user, file)));
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop
     // ends the session's reports.

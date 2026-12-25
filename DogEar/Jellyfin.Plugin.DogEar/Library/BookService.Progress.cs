@@ -312,7 +312,7 @@ public sealed partial class BookService
             var record = _store.Get(user.Id, file.Id);
             var finished = record is { F: true };
             var cleared = record is null && _store.Cleared(user.Id, file.Id);
-            if (keepPlayed && record is null && ud.Played && !dropMark)
+            if (keepPlayed && record is null && !cleared && ud.Played && !dropMark)
             {
                 return false;
             }
