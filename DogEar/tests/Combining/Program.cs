@@ -2,8 +2,10 @@
 // length, damaged ones, and channels of every kind. The rest of combining (what moves along, a stopped server, the
 // originals) is in ../Integration. Each test has a Shop of its own, so several run at once.
 var tests = MixedFormats.Tests().Select(Alone).Concat(GuessedLengths.Tests().Select(Alone)).Concat(Channels.Tests().Select(Alone));
-// Half the processors: build.sh runs other suites beside this one, and ffmpeg itself uses more than one.
-var atOnce = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 2) };
+// Half the processors: build.sh runs other suites beside this one, and ffmpeg itself uses more than one. No more than
+// build.sh's --jobs, so --jobs 1 shows whether a test fails only beside others.
+var most = Math.Max(2, Environment.ProcessorCount / 2);
+var atOnce = new ParallelOptions { MaxDegreeOfParallelism = int.TryParse(Environment.GetEnvironmentVariable("BUILD_JOBS"), out var jobs) ? Math.Clamp(jobs, 1, most) : most };
 await Parallel.ForEachAsync(DamagedFiles.Tests().Select(Alone).Concat(tests), atOnce, async (test, _) => await test());
 return Results.End();
 

@@ -86,7 +86,7 @@ function project(rel, own = '') {
     const file = path.join(scratch, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup>
   <ItemGroup><PackageReference Include="Jellyfin.Controller" Version="12.0.0" /></ItemGroup>
 ${own}</Project>
 `);
@@ -121,11 +121,11 @@ for (const name of given.slice(0, -1)) fs.writeFileSync(path.join(short, name + 
 const dotnet = (args) => new Promise((resolve) => execFile('dotnet', args, { cwd: scratch, maxBuffer: 1 << 24 },
     (error, stdout, stderr) => resolve({ status: error ? error.code || 1 : 0, stdout, stderr })));
 async function items(csproj, props, target = []) {
-    const r = await dotnet(['msbuild', csproj, '-nologo', '-getItem:PackageReference', '-getItem:Reference', '-getItem:FrameworkReference', '-getProperty:RunAnalyzers', ...target, ...props]);
+    const r = await dotnet(['msbuild', csproj, '-nologo', '-getItem:PackageReference', '-getItem:Reference', '-getItem:FrameworkReference', '-getProperty:RunAnalyzers', '-getProperty:Nullable', ...target, ...props]);
     try {
-        const { Items: parsed, Properties: { RunAnalyzers: analyzers } } = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
+        const { Items: parsed, Properties: { RunAnalyzers: analyzers, Nullable: nullable } } = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
         return { packages: (parsed.PackageReference || []).map((p) => p.Identity), references: parsed.Reference || [],
-            frameworks: (parsed.FrameworkReference || []).map((p) => p.Identity), analyzers };
+            frameworks: (parsed.FrameworkReference || []).map((p) => p.Identity), analyzers, nullable };
     } catch {
         return { error: r.stdout + r.stderr, packages: [], references: [], frameworks: [] };
     }
@@ -185,6 +185,8 @@ const wrong = path.join(scratch, 'not-jellyfin');
     }
     check('a plugin compiles with .NET\'s code analyzers', defPlugin.analyzers === '', defPlugin);
     check('a test project compiles without them', defTests.analyzers === 'false', defTests);
+    check('a plugin compiles with the null checks, a test project without them', defPlugin.nullable === 'enable'
+        && defTests.nullable === 'annotations', [defPlugin, defTests]);
 
     console.log(`jellyfin-references: ${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);

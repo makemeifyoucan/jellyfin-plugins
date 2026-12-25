@@ -41,8 +41,9 @@ abstract class Shop : IDisposable
     protected readonly Dictionary<Guid, IReadOnlyList<ChapterInfo>> chapters = new(); // Jellyfin's, of each file
     protected readonly ProgressStore store;
     protected readonly M4bCombiner combiner;
+    // Another combiner of this shop, whose own data files are apart from the first one's.
+    protected readonly Func<IMediaEncoder, M4bCombiner> NewCombiner;
     private readonly List<IDisposable> _made = new();
-    private readonly Func<IMediaEncoder, M4bCombiner> _newCombiner;
 
     protected Shop()
     {
@@ -65,13 +66,13 @@ abstract class Shop : IDisposable
         var listening = new ListeningLog(paths, NullLogger<ListeningLog>.Instance);
         var covers = new CoverDownloader(Fake<IHttpClientFactory>.Create(Nothing), Fake<IProviderManager>.Create(Nothing));
         var books = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, Fake<IImageProcessor>.Create(Nothing), Fake<IProviderManager>.Create(Nothing), covers, overrides, watch, listening, NullLogger<BookService>.Instance);
-        _newCombiner = encoder =>
+        NewCombiner = encoder =>
         {
             var made = new M4bCombiner(index, books, store, overrides, users, userDataMgr, encoder, Fake<ILibraryMonitor>.Create(Nothing), sessions, Paths(), NullLogger<M4bCombiner>.Instance);
             _made.Add(made);
             return made;
         };
-        _made.AddRange(new object[] { overrides, index, store, watch, listening }.OfType<IDisposable>());
+        _made.AddRange([overrides, index, store, watch, listening]);
         combiner = NewCombiner(EncoderAt("ffmpeg"));
     }
 
@@ -81,20 +82,12 @@ abstract class Shop : IDisposable
         Directory.Delete(work, true);
     }
 
-    // Another combiner of this shop, whose own data files are apart from the first one's.
-    protected M4bCombiner NewCombiner(IMediaEncoder encoder) => _newCombiner(encoder);
-
     protected static void Check(string name, bool ok, string? detail = null) => Results.Check(name, ok, detail);
 
     // The book's folder holds its files and nothing else.
     protected static bool Untouched(Book b, string[] files) => Directory.EnumerateFileSystemEntries(b.FolderPath!).Order().SequenceEqual(files);
 
-    protected async Task<CombineStatusDto> Done(Guid bookId, M4bCombiner? by = null)
-    {
-        var c = by ?? combiner;
-        for (var w = 0; w < 3000 && c.Status(bookId).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(20); }
-        return c.Status(bookId);
-    }
+    protected Task<CombineStatusDto> Done(Guid bookId, M4bCombiner? by = null) => Ended(by ?? combiner, bookId);
 
     // A book of files made with the given extensions and codecs, each a tone of its own.
     protected async Task<(Book Book, string[] Files)> MixedBook(string title, (string Ext, string[] Args)[] files, int seconds = 3)
@@ -140,7 +133,7 @@ abstract class Shop : IDisposable
         }).ToList();
     }
 
-    protected static Book OneFileBook(AudioBook item, string dir, string title) => new Book { Key = dir, Id = item.Id, LibraryId = Library, Representative = item, Files = new[] { item }, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = new[] { FileKey.From(new FileInfo(item.Path).Length, item.Path) } };
+    protected static Book OneFileBook(AudioBook item, string dir, string title) => Sound.OneFileBook(item, dir, title, Library);
 
     // A book whose first file is changed once made, then combined into AAC (or each file converted): what came of it.
     protected async Task<(string Said, string State, ProbeInfo? Made, string Out, bool Untouched)> Changed(string title, (string, string[])[] mixed, int seconds, Func<string, Task> change, bool oneFile = true)

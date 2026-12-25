@@ -63,7 +63,8 @@ plugin's README has the details.
 
 It builds every plugin (each top-level folder with a `build.yaml`), or only the one `--plugin` names, runs their tests
 (DogEar's include a real `ffmpeg` combine), and writes one release zip per plugin to `artifacts/`. Up to four test
-suites run at once (`--jobs N` sets how many; 1 when a test fails only beside others), each shown in its usual place.
+suites run at once (`--jobs N` sets how many, and how many tests at most one of them runs at once itself; 1 when a test
+fails only beside others), each shown in its usual place.
 Rebuilding an unchanged version gives the same zip and checksum. What needs no build comes first, so a failure there
 stops it at once: it installs the npm packages again if `node_modules` isn't what `package-lock.json` names
 (`tools/npm-install.sh`; offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest

@@ -1,15 +1,18 @@
-// Sound files made and read by the tests, with real ffmpeg and ffprobe. Shared with ../Combining.
+// Sound files made and read by the tests, with real ffmpeg and ffprobe, and the jobs on them. Shared with ../Combining.
 using System.Globalization;
 using System.Text.Json;
+using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Combine;
+using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.MediaEncoding;
 using static Fakes;
+using Book = Jellyfin.Plugin.DogEar.Library.Book;
 
 static class Sound
 {
     // Jellyfin's encoder, with an ffmpeg of the test's.
-    public static IMediaEncoder EncoderAt(string ffmpeg, string ffprobe = "ffprobe") => Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? ffmpeg : m.Name == "get_ProbePath" ? ffprobe : m.Name == "SupportsEncoder" ? true : Nothing(m, a));
+    public static IMediaEncoder EncoderAt(string ffmpeg, string ffprobe = "ffprobe") => Fake<IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? ffmpeg : m.Name == "get_ProbePath" ? ffprobe : m.Name == "SupportsEncoder" ? true : Nothing(m, a));
 
     // Runs ffmpeg on a made-up source (its lavfi filters).
     public static async Task Make(string file, string source, params string[] output)
@@ -42,4 +45,13 @@ static class Sound
     }
 
     public static AudioBook FileItem(string path, double seconds, string? name = null) => new AudioBook { Id = Guid.NewGuid(), Path = path, Name = name ?? Path.GetFileNameWithoutExtension(path), RunTimeTicks = TimeSpan.FromSeconds(seconds).Ticks, IsInMixedFolder = name is null };
+
+    public static Book OneFileBook(AudioBook item, string dir, string title, Guid library) => new Book { Key = dir, Id = item.Id, LibraryId = library, Representative = item, Files = new[] { item }, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = new[] { FileKey.From(new FileInfo(item.Path).Length, item.Path) } };
+
+    // What a book's job has come to, once it has ended (or after a minute).
+    public static async Task<CombineStatusDto> Ended(M4bCombiner by, Guid bookId)
+    {
+        for (var w = 0; w < 3000 && by.Status(bookId).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(20); }
+        return by.Status(bookId);
+    }
 }

@@ -1,8 +1,6 @@
 using Jellyfin.Plugin.DogEar.Combine;
 using Book = Jellyfin.Plugin.DogEar.Library.Book;
-using System.Globalization;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
@@ -44,8 +42,7 @@ object? Common(MethodInfo m, object?[]? a)
 {
     if (m.Name.StartsWith("add_")) { events[m.Name[4..]] = (Delegate)a![0]!; return null; }
     if (m.Name.StartsWith("remove_")) return null;
-    if (m.ReturnType == typeof(Task)) return Task.CompletedTask;
-    return m.ReturnType.IsValueType && m.ReturnType != typeof(void) ? Activator.CreateInstance(m.ReturnType) : null;
+    return Fakes.Nothing(m, a);
 }
 
 const string Root = "/media/Audiobooks";
@@ -2370,15 +2367,14 @@ store.AddBookmark(user.Id, combBook.Id, 2, TimeSpan.FromSeconds(1).Ticks, "near 
 store.SaveSettings(user.Id, combBook.Id, 1.3, null, true, null);
 listening.Add(user.Id, combBook.Id, DateTime.UtcNow.AddMinutes(-30), DateTime.UtcNow.AddMinutes(-20));
 listening.Finish(user.Id, combBook.Id, DateTime.UtcNow.AddDays(-3));
-var encoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "ffprobe" : m.Name == "SupportsEncoder" ? true : Common(m, a));
+var encoder = EncoderAt("ffmpeg");
 var reported = new List<string>();
 var libMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportFileSystemChanged") { reported.Add((string)a![0]!); } return Common(m, a); });
 var usersAll = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a));
 var combiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
 Check("combine: refuses single files", M4bCombiner.CannotCombine(index.GetBooks().First(b => b.Files.Count == 1)) is not null && M4bCombiner.CannotCombine(combBook) is null);
 Check("combine: starts", await combiner.StartAsync(combBook, true, AudioFormat.Aac, default) is null);
-for (var w = 0; w < 1500 && combiner.Status(combBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(20); }
-var cs = combiner.Status(combBook.Id);
+var cs = await Done(combBook.Id);
 var outFile = Path.Combine(bookDir, "Combine Me.m4b");
 Check("combine: done", cs.State == "done" && File.Exists(outFile), cs.State + " " + cs.Message);
 var outProbe = await FfTools.ProbeAsync("ffprobe", outFile, default);
@@ -2444,8 +2440,7 @@ var failItems = failFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path 
 var failRep = new Folder { Id = Guid.NewGuid(), Path = failDir, Name = "Fail Me" };
 var failBook = new Book { Key = failDir, Id = failRep.Id, LibraryId = libId, Representative = failRep, Files = failItems, Title = "Fail Me", FolderTitle = "Fail Me", Author = "Author", FolderPath = failDir, DateAdded = DateTime.UtcNow, Keys = failItems.Select(_ => (FileKey?)null).ToList() };
 Check("combine failure: starts", await combiner.StartAsync(failBook, true, AudioFormat.Aac, default) is null);
-for (var w = 0; w < 1500 && combiner.Status(failBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(20); }
-var failStatus = combiner.Status(failBook.Id);
+var failStatus = await Done(failBook.Id);
 Check("combine failure: reported", failStatus.State == "failed", failStatus.State + " " + failStatus.Message);
 Check("combine failure: every original back in place", failFiles.All(File.Exists), string.Join(",", Directory.EnumerateFiles(failDir, "*", SearchOption.AllDirectories)));
 Check("combine failure: no new file, no partial, no originals folder", !Directory.EnumerateFiles(failDir, "*.m4b").Any() && !Directory.EnumerateFiles(failDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(failDir, M4bCombiner.OriginalsFolder)));
@@ -2829,17 +2824,12 @@ Directory.Delete(killedWork, true);
 var cvWork = Directory.CreateTempSubdirectory("abp-convert-test").FullName;
 // DOGEAR_CONVERT_OUT=<folder> keeps a copy of each new file there, to try them in a browser.
 var cvKeep = Environment.GetEnvironmentVariable("DOGEAR_CONVERT_OUT");
-async Task<CombineStatusDto> Done(Guid bookId, M4bCombiner? by = null)
-{
-    var c = by ?? combiner;
-    for (var w = 0; w < 2000 && c.Status(bookId).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(20); }
-    return c.Status(bookId);
-}
+Task<CombineStatusDto> Done(Guid bookId, M4bCombiner? by = null) => Ended(by ?? combiner, bookId);
 void Keep(string file)
 {
     if (!string.IsNullOrEmpty(cvKeep) && File.Exists(file)) { Directory.CreateDirectory(cvKeep); File.Copy(file, Path.Combine(cvKeep, Path.GetFileName(file)), true); }
 }
-Book OneFileBook(AudioBook item, string dir, string title) => new Book { Key = dir, Id = item.Id, LibraryId = libId, Representative = item, Files = new[] { item }, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = new[] { FileKey.From(new FileInfo(item.Path).Length, item.Path) } };
+Book OneFileBook(AudioBook item, string dir, string title) => Sound.OneFileBook(item, dir, title, libId);
 
 Check("formats: Opus at 48 kbps mono, 64 stereo, never above the source", AudioFormat.Opus.Kbps(64_000, 1) == 48 && AudioFormat.Opus.Kbps(128_000, 2) == 64 && AudioFormat.Opus.Kbps(24_000, 1) == 24 && AudioFormat.Opus.Kbps(0, 1) == 48);
 Check("formats: MP3 at 64 kbps mono, 96 stereo, never above the source, at a bitrate MP3 has", AudioFormat.Mp3.Kbps(128_000, 1) == 64 && AudioFormat.Mp3.Kbps(128_000, 2) == 96 && AudioFormat.Mp3.Kbps(74_000, 2) == 64 && AudioFormat.Mp3.Kbps(0, 2) == 96);
@@ -3210,12 +3200,11 @@ if (!OperatingSystem.IsWindows())
         : m.Name == "SupportsEncoder" ? (object)((string)a![0]! != "libopus") : Common(m, a));
     using var noOpusCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, noOpusEncoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
     Check("no Opus encoder: starts", await noOpusCombiner.StartAsync(fsBook, false, AudioFormat.Opus, default) is null);
-    for (var w = 0; w < 120 && noOpusCombiner.Status(fsBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(100); }
-    var noOpusStatus = noOpusCombiner.Status(fsBook.Id);
+    var noOpusStatus = await Done(fsBook.Id, noOpusCombiner);
     Check("no Opus encoder: says so", noOpusStatus.State == "failed" && noOpusStatus.Message!.StartsWith("This server's ffmpeg can't encode Opus", StringComparison.Ordinal), noOpusStatus.Message);
     Check("no Opus encoder: nothing changed", File.Exists(fsFile) && !Directory.EnumerateFiles(fsDir, "*", SearchOption.AllDirectories).Any(f => f != fsFile));
     Check("no Opus encoder: AAC still possible", await noOpusCombiner.StartAsync(fsBook, false, AudioFormat.Aac, default) is null);
-    for (var w = 0; w < 300 && noOpusCombiner.Status(fsBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(100); }
+    await Done(fsBook.Id, noOpusCombiner);
     Check("no Opus encoder: AAC made", noOpusCombiner.Status(fsBook.Id).State == "done", noOpusCombiner.Status(fsBook.Id).Message);
 }
 
@@ -8540,7 +8529,7 @@ const string ChangeUnderWay = "A change is running, or the cleanup after a stopp
 var holdEnds = 0; // hold's ends whose handlers have all run (Ended is raised last)
 Action countEnd = () => Interlocked.Increment(ref holdEnds);
 Jellyfin.Plugin.DogEar.Storage.DataHold.Ended += countEnd;
-var failingProbe = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "/bin/false" : m.Name == "SupportsEncoder" ? true : Common(m, a));
+var failingProbe = EncoderAt("ffmpeg", "/bin/false");
 M4bCombiner LateCombiner(string dir, MediaBrowser.Controller.MediaEncoding.IMediaEncoder? with = null, BookIndex? of = null) =>
     new(of ?? index, svc, store, overrides, usersAll, userDataMgr, with ?? encoder, libMonitor, sessions, PathsAt(dir), NullLogger<M4bCombiner>.Instance);
 T Inside<T>(object o, string field) => (T)o.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(o)!;

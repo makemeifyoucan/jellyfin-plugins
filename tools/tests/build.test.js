@@ -313,12 +313,13 @@ r = build(repo({
 check('two at once: both run together, and the first\'s result and stderr come first though it ends last', r.status === 0 &&
     /first: 1 passed[^]*b\.test\.js\nsecond: 1 passed/.test(r.out) && /first's stderr\nsecond's stderr/.test(r.err), r);
 const counted = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((n) =>
-    [`Fake/tests/js/${n}.test.js`, timed(n, "note('+'); sleep(150); note('-');")]));
+    [`Fake/tests/js/${n}.test.js`, timed(n, "note('jobs ' + process.env.BUILD_JOBS); note('+'); sleep(150); note('-');")]));
 const most = (calls) => { let now = 0, top = 0; for (const c of calls) { now += c === '+' ? 1 : c === '-' ? -1 : 0; top = Math.max(top, now); } return top; };
 for (const jobs of [1, 3]) {
     r = build(repo(counted), {}, ['--plugin', 'Fake', '--jobs', String(jobs)]);
     check(`--jobs ${jobs}: five suites, never more than ${jobs} at once`, r.status === 0 && most(r.calls) <= jobs
         && r.calls.filter((c) => c === '-').length === 5, r.calls);
+    check(`--jobs ${jobs}: each suite is told, for the tests it runs at once itself`, r.calls.filter((c) => c === `jobs ${jobs}`).length === 5, r.calls);
 }
 for (const jobs of ['0', 'two', '']) {
     r = build(repo({}), {}, ['--jobs', jobs]);
@@ -337,9 +338,9 @@ check('a plugin named twice: built and tested once', r.status === 0 && r.calls.f
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const until = async (is) => { for (let i = 0; i < 200 && !is(); i++) await new Promise((done) => setTimeout(done, 50)); return is(); };
 // A build in the background, its logs in the folder given: what it printed so far, and whether it has ended.
-function start(suites, jobs, logs) {
+function start(suites, jobs, own = logs) {
     const run = spawn('bash', ['build.sh', '--plugin', 'Fake', '--jobs', jobs],
-        { cwd: repo(suites), stdio: ['ignore', 'pipe', 'pipe'], env: buildEnv({ TMPDIR: logs }) });
+        { cwd: repo(suites), stdio: ['ignore', 'pipe', 'pipe'], env: buildEnv({ TMPDIR: own }) });
     const now = { out: '', run, ended: () => run.exitCode !== null || run.signalCode !== null };
     for (const from of [run.stdout, run.stderr]) from.on('data', (text) => { now.out += text; });
     return now;
@@ -350,7 +351,7 @@ run(async () => {
         'Fake/tests/js/a.test.js': suite('quick', ['fine']),
         'Fake/tests/js/b.test.js': timed('slow', `for (let i = 0; i < 100 && !fs.existsSync(${JSON.stringify(go)}); i++) sleep(100);`),
         'Fake/tests/js/c.test.js': suite('last', []),
-    }, '1', logs);
+    }, '1');
     check('while a suite runs: the results before it are shown, and its name', await until(() => /quick: 1 passed[^]*b\.test\.js\n$/.test(b.out)), b.out);
     fs.writeFileSync(go, '');
     check('then its own, and the rest', await until(b.ended) && b.run.exitCode === 0 &&

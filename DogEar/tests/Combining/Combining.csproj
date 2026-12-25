@@ -4,7 +4,6 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <NoWarn>CS1591;CS8602;CS8618;CS8625;CS8603;CS8600;CS8604</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Integration/Fake.cs;../Integration/Sound.cs" />
