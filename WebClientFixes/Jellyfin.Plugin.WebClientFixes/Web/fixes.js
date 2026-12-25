@@ -5465,7 +5465,7 @@
             return; // ids written another way than the server's: play leaves the items in the server's order
         }
         var at = options.startIndex, before = places.filter(function (p) { return p < at; }).length;
-        options.startIndex = Math.max(0, Math.min(before, places.length - 1)); // none left from there on: the last
+        options.startIndex = Math.max(0, Math.min(before, places.length - 1)); // itself gone, the next; none asked for after it, the last
         if (options.startIndex !== at) {
             applied('list-pick', 'started the item picked in a list ' + (at - options.startIndex) + ' places before its row\'s: others are gone from the server');
         }

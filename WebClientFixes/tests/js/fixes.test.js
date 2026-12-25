@@ -7361,6 +7361,9 @@ async function jellyfinPlayback(fixes, opts = {}) {
         const ids = listIds(400), t = await listPage(['list-pick'], ids.filter(id => id !== 's320'));
         await t.pick(ids, 349);
         check('list-pick: past the 300th and a row gone before it: the picked one starts', t.started[0] === 's350', t.started.join());
+        const edge = await listPage(['list-pick'], ids.filter(id => id !== 's300'));
+        await edge.pick(ids, 299);
+        check('list-pick: the 300th picked and gone, the last asked for: the one before it starts', edge.started[0] === 's299', edge.started.join());
     });
     test('list-pick', async check => {
         const ids = listIds(10), t = await listPage(['list-pick'], ids.slice(1)), { pm } = t;
