@@ -19,6 +19,9 @@ public sealed partial class BookService
     // starts with among them. The sweep drops them 30 s on.
     private readonly Storage.ExpiringCache<(Guid User, Guid Item), bool> _intents = new(TimeSpan.FromSeconds(30), int.MaxValue);
 
+    // The place picked in each book, until one of its files starts (NotePick). Long enough for a slow connection to load it.
+    private readonly Storage.ExpiringCache<(Guid User, Guid Book), (Guid File, long Ticks)> _picks = new(TimeSpan.FromMinutes(1), 1000);
+
     // "Play from beginning" clears the listener's place once the book really starts on their device, not when they ask:
     // a device that can't be reached, or a start that fails, leaves their place as it was. The value is the device asked
     // to play ("" when unknown: any device's start).
@@ -149,6 +152,24 @@ public sealed partial class BookService
     /// True when the plugin itself just started this item, so the auto-resume watcher should leave it alone.
     /// </summary>
     public bool ConsumeIntent(Guid userId, Guid itemId) => _intents.TryTake((userId, itemId));
+
+    /// <summary>
+    /// Notes the place in the book the listener picked: a chapter, a bookmark, a file, not one Next or Previous came to.
+    /// It is the book's place once its file plays, from its first seconds on (<see cref="PlaybackMonitor"/>). Only the
+    /// latest one waits.
+    /// </summary>
+    public void NotePick(Guid userId, Book book, int fileIndex, long positionTicks) =>
+        _picks.Set((userId, book.Id), (book.Files[fileIndex].Id, positionTicks));
+
+    /// <summary>Drops a pick still waiting: Next or Previous, or any other play of the book, came after it.</summary>
+    public void DropPick(Guid userId, Book book) => _picks.TryTake((userId, book.Id));
+
+    /// <summary>A file of the book starts: where in it the listener picked, or null. The pick is done with either way.</summary>
+    public long? TakePick(Guid userId, Book book, Guid fileId)
+    {
+        (Guid File, long Ticks) picked = default;
+        return _picks.TryTake((userId, book.Id), p => (picked = p) == p) && picked.File == fileId ? picked.Ticks : null;
+    }
 
     /// <summary>
     /// Whether the server can reach the session right now. Jellyfin drops commands for a session without an open

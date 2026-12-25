@@ -2044,6 +2044,9 @@
         if (opts.fromStart) {
             q.fromStart = true;
         }
+        if (opts.pressed) {
+            q.pressed = true;
+        }
         if (here) {
             q.deliver = false; // we start it here; the server only works out where
         }
@@ -2869,8 +2872,10 @@
 
     // ---- chapters and stop
 
-    // auto: a skip made by the player itself (credits); otherwise the listener chose this chapter.
-    function goChapter(index, auto) {
+    // auto: a skip made by the player itself (credits); otherwise the listener chose this chapter. pressed: by Next or
+    // Previous, which can be a mistake: the server keeps the book's place where it was for the first seconds of another
+    // file then (as for auto), and not for a chapter picked.
+    function goChapter(index, auto, pressed) {
         var list = chapters();
         if (!state.detail || index < 0 || index >= list.length) {
             return;
@@ -2880,7 +2885,7 @@
             state.creditsAllowed = { book: state.detail.Book.Id, index: index };
         }
         if (remoteDogEar()) {
-            remoteDo('chapter', { n: index }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
+            remoteDo('chapter', { n: index, pressed: !!pressed }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
             return;
         }
         var inFile = c.FileIndex === place().file;
@@ -2888,12 +2893,12 @@
             seekInFile(c.StartTicks);
             retargetSleep();
         } else {
-            startMove({ chapterIndex: index });
+            startMove({ chapterIndex: index, pressed: !!(auto || pressed) });
         }
     }
 
     function prevChapter() {
-        goChapter(prevTarget());
+        goChapter(prevTarget(), false, true);
     }
 
     // Where Previous goes (a chapter's index, -1 for none): the chapter's start, or the chapter before near its start.
@@ -2932,7 +2937,7 @@
                 creditsEnd(d);
             }
         } else if (next) {
-            goChapter(next.Index);
+            goChapter(next.Index, false, true);
         }
     }
 
@@ -3647,7 +3652,7 @@
                         }
                         var at = currentChapter().Index, goes = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
                         return inQueueOrder(pm, next, goes).then(function (ours) {
-                            return !ours ? pass() : next ? nextChapter() : goChapter(goes);
+                            return !ours ? pass() : next ? nextChapter() : goChapter(goes, false, true);
                         });
                     }
                 }
@@ -3708,6 +3713,12 @@
                 queueMoved = true;
                 coming = null;
                 tellMove(pm, player, picked);
+                queueOf(pm).then(function (q) {
+                    var entry = q && q.at >= 0 && picked(q), file = entry ? fileIndexOf(normId(entry.Id)) : -1;
+                    if (file >= 0 && file !== state.fileIndex) { // the book's place at once, as a chapter picked is (goChapter)
+                        api.post('Books/' + state.detail.Book.Id + '/Picked', { fileIndex: file }).then(null, function () { /* its place in 10 s, then */ });
+                    }
+                });
                 return orig.apply(pm, args);
             };
             if (!ours(player)) {
@@ -4098,7 +4109,7 @@
             switch (op) {
                 case 'seek': if (isFinite(n)) { seekBook(n); } break;
                 case 'skip': if (isFinite(n)) { skip(n); } break;
-                case 'chapter': if (isFinite(n)) { goChapter(n); } break;
+                case 'chapter': if (isFinite(n)) { goChapter(n, false, d.pressed === true); } break;
                 case 'next': nextChapter(); break;
                 case 'playpause': togglePlay(); break;
                 case 'stop': stop(); break;

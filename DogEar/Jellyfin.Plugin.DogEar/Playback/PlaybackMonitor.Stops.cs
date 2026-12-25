@@ -131,8 +131,10 @@ public sealed partial class PlaybackMonitor
                 }
             }
 
+            // Not one that stopped where it started: jellyfin-web reports a file it couldn't load so (below).
+            var last = !finished && LastPlaceOf(e, user)?.Ticks != ticks ? AfterPick(e, user, book) : LastPlaceOf(e, user);
             var prior = _store.Get(user.Id, e.Item.Id);
-            var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, prior is not null, LastPlaceOf(e, user));
+            var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, prior is not null, last);
             if (elsewhere || (!finished && jumpPending))
             {
                 // As at such a report (Reported): file 1 stopped at its start while its jump is on its way or held
@@ -151,7 +153,7 @@ public sealed partial class PlaybackMonitor
             // Stopped at a file's beginning, where it started: nothing of it was heard. jellyfin-web reports a file it couldn't
             // load as started and, a moment on, stopped there (playbackmanager.js v12.4 lines 2768-2779). One without a place
             // yet gets none: the book stays where it was.
-            if (!finished && ticks < StartedAtBeginningTicks && prior is null && LastPlaceOf(e, user)?.Ticks == ticks)
+            if (!finished && ticks < StartedAtBeginningTicks && prior is null && last?.Ticks == ticks)
             {
                 _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
                 continue;
@@ -334,7 +336,16 @@ public sealed partial class PlaybackMonitor
     // MarkedAtStart: when this play started, if Jellyfin had the file marked played then (its start keeps the mark:
     // SessionManager.cs v12.4 lines 844-863). Elsewhere: whether the book's place was in another file then (PlaceElsewhere);
     // null for a file with a record.
-    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere);
+    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere)
+    {
+        // Until the play's first report or its Stop (AfterPick): where in the file the listener picked, as DogEar's pages
+        // told (BookService.NotePick).
+        public long? Picked { get; init; }
+
+        // The start whose queue begins with this file, not the book's first: the file was played from Jellyfin's own list, or
+        // by itself, unless the start is a move within that queue (DeviceTurns.Moved).
+        public Turn? LeadsQueue { get; init; }
+    }
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
     private void NotePlayId((Guid User, string Session) key, string? id)

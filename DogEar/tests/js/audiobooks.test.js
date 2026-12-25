@@ -1299,6 +1299,7 @@ run(async () => {
         await wait(50);
         const nextFile = calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').pop();
         check('next chapter in next file -> Play chapterIndex, from the planned place', nextFile && nextFile.query.chapterIndex === '1', JSON.stringify(nextFile));
+        check('...told as pressed, not picked; the skip back isn\'t', nextFile && nextFile.query.pressed === 'true' && !cross.query.pressed, JSON.stringify([nextFile, cross]));
 
         // the chapters, listed like Now Playing's queue
         await wait(1100);
@@ -2766,6 +2767,7 @@ run(async () => {
         await wait(100);
         const p = calls.find(c => c.path === 'Audiobooks/Books/book1/Play');
         check('chapter row plays chapter', p && p.query.chapterIndex === '2');
+        check('...as picked, not pressed', p && !('pressed' in p.query), JSON.stringify(p));
         w.close();
     }
 
@@ -12944,6 +12946,27 @@ run(async () => {
             Object.assign({ during }, repeatNow(t)));
         t.w.close();
     }
+    // A file picked in Now Playing's queue while the book plays: jellyfin-web plays it, and DogEar's server is told, as
+    // the file is the place at once then; not for Jellyfin's Next, nor for the first entry after the one playing was removed.
+    for (const [what, move, want] of [
+        ['picked', t => pickInQueue(t, 2), '2'],
+        ['gone to by Jellyfin\'s Next', t => { t.pm.nextTrack(); }, ''],
+        ['gone to as the entry playing is removed', async t => {
+            await t.pm.removeFromPlaylist([t.pm.playlist[t.pm.index].PlaylistItemId]);
+            Promise.resolve(t.pm.setCurrentPlaylistItem(t.pm.playlist[0].PlaylistItemId)).catch(() => {}); // removeFromPlaylist, 12.4 line 3133
+        }, '']
+    ]) {
+        const t = await repeatStart({ play: placedPlay });
+        await addAudio(t.w, MULTI_IDS[0], 60);
+        await wait(1000);
+        await move(t);
+        await waitFor(() => playingItem(t) !== MULTI_IDS[0], 4000);
+        await wait(300);
+        const told = posted(t.calls, 'Audiobooks/Books/book2/Picked').map(c => c.query.fileIndex).join();
+        check(`a playing book, another of its files ${what} in Jellyfin's queue: ${want ? 'the server is told it was picked' : 'no pick'}`, told === want && playingItem(t) !== MULTI_IDS[0], { told, item: playingItem(t) });
+        t.w.close();
+    }
+
     // A paused book, then another of its files picked in Now Playing's queue (jellyfin-web's setCurrentPlaylistItem):
     // it goes there and stays paused, as Jellyfin's Next does while it is paused (dogear-bug-paused-queue-pick-plays;
     // found: the picked file played).

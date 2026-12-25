@@ -43,8 +43,27 @@ public sealed class PlaybackController : DogEarControllerBase
             : error;
     }
 
+    /// <summary>A file of the book picked in Jellyfin's own queue, which now plays it from its start.</summary>
+    [HttpPost("Books/{id}/Picked")]
+    public ActionResult Picked([FromRoute] Guid id, [FromQuery] int fileIndex)
+    {
+        if (!TryResolve(id, out var user, out var book, out var error))
+        {
+            return error;
+        }
+
+        if (fileIndex < 0 || fileIndex >= book.Files.Count)
+        {
+            return BadRequest("No such file");
+        }
+
+        Books.NotePick(user.Id, book, fileIndex, 0);
+        return NoContent();
+    }
+
     /// <summary>
-    /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart.
+    /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart. pressed: Next,
+    /// Previous or the player itself came to that chapter, the listener didn't pick it (<see cref="BookService.NotePick"/>).
     /// </summary>
     [HttpPost("Books/{id}/Play")]
     public async Task<ActionResult<PlayPlanDto>> PlayAsync(
@@ -54,6 +73,7 @@ public sealed class PlaybackController : DogEarControllerBase
         [FromQuery] bool fromStart = false,
         [FromQuery] string? sessionId = null,
         [FromQuery] bool deliver = true,
+        [FromQuery] bool pressed = false,
         CancellationToken ct = default)
     {
         if (!TryResolve(id, out var user, out var book, out var error))
@@ -72,6 +92,15 @@ public sealed class PlaybackController : DogEarControllerBase
         if (plan.Error is not null)
         {
             return Ok(plan); // nothing to start: the page says why
+        }
+
+        if (!pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null) && plan.ItemIds.Length > 0)
+        {
+            Books.NotePick(user.Id, book, plan.StartIndex, plan.StartPositionTicks);
+        }
+        else
+        {
+            Books.DropPick(user.Id, book);
         }
 
         if (!deliver)

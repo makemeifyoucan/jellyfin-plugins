@@ -188,6 +188,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var startedAt = e.PlaybackPositionTicks ?? 0;
+        var pickedHere = false;
 
         // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
         foreach (var u in e.Users)
@@ -213,7 +214,13 @@ public sealed partial class PlaybackMonitor : IHostedService
                     _books.PutBackJellyfinCopy(u, item);
                 }
 
-                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere);
+                var picked = _books.TakePick(u.Id, book, item.Id);
+                pickedHere |= picked is not null && u == e.Users[0];
+                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere)
+                {
+                    Picked = picked,
+                    LeadsQueue = book.IndexOf(item.Id) > 0 && turn?.Play?.NowPlayingQueue is [{ } first, ..] && first.Id == item.Id ? turn : null,
+                };
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), startedAt, false));
@@ -229,6 +236,11 @@ public sealed partial class PlaybackMonitor : IHostedService
         if (_books.ConsumeIntent(user.Id, item.Id))
         {
             return; // started by our own player at an exact point
+        }
+
+        if (pickedHere)
+        {
+            return; // the listener picked this very file
         }
 
         if (startedAt > StartedAtBeginningTicks)
@@ -294,7 +306,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
-        var last = LastPlaceOf(e, user);
+        var last = AfterPick(e, user, book);
         if (session is not null && last is { } before)
         {
             _lastPlaces[(user.Id, session.Id, itemId)] = before with { Ticks = pos }; // recorded below or not: the app's Stop can come there
@@ -336,6 +348,33 @@ public sealed partial class PlaybackMonitor : IHostedService
         {
             _lastPlaces[(user.Id, session.Id, itemId)] = new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null);
         }
+    }
+
+    // A report or Stop of a file the listener picked (LastPlace), which so really plays: where they picked is the book's place
+    // from here on, wherever in the file the player is yet. Gives what is known of the play, the pick done with.
+    private LastPlace? AfterPick(PlaybackProgressEventArgs e, User user, Book? book)
+    {
+        if (LastPlaceOf(e, user) is not { } last || e.Session is not { } session)
+        {
+            return null;
+        }
+
+        var picked = last.Picked;
+        if (picked is null && last.LeadsQueue is { } turn && !_turns.Moved(turn, _ => true))
+        {
+            // Played from Jellyfin's own list: from where it starts, but a place kept further in the file isn't lost.
+            var started = last.Ticks ?? 0;
+            picked = started < StartedAtBeginningTicks && _store.Get(user.Id, e.Item.Id) is { F: false } kept ? Math.Max(started, kept.P) : started;
+        }
+
+        if (picked is { } place)
+        {
+            _books.SetFileProgress(book, user, e.Item.Id, place, false, session.DeviceId, DateTime.UtcNow);
+        }
+
+        last = last with { Picked = null, LeadsQueue = null };
+        _lastPlaces[(user.Id, session.Id, e.Item.Id)] = last;
+        return last;
     }
 
     // Whether the listener's place is in another file of the book than the one playing. The next file, once the one before
