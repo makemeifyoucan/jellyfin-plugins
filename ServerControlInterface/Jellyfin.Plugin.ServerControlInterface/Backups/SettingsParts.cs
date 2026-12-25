@@ -22,6 +22,15 @@ public static class SettingsParts
         ("Logging", ["logging.json", "logging.default.json"])
     };
 
+    /// <summary>
+    /// Whether a file has the name of one of Jellyfin's own, but in another case (config/Encoding.xml). On a drive that ignores
+    /// case (Windows) it is Jellyfin's file under a name the rules for putting back don't know; on any other, Jellyfin never
+    /// reads it.
+    /// </summary>
+    public static bool IsRecased(string path)
+        => ServerParts.SelectMany(p => p.Files).Append("migrations.xml").Select(f => SettingsFiles.ConfigPrefix + f)
+            .Any(f => f != path && string.Equals(f, path, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>The name of the part a file belongs to, and where it goes in a list: Jellyfin's settings, tasks, libraries, plugins.</summary>
     internal static (int Order, string Name) Of(string path, List<SettingsBackupPlugin> plugins)
     {

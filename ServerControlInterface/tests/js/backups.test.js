@@ -1,5 +1,5 @@
 // The Settings backups page (backupsPage.html) in a simulated jellyfin-web dashboard (jsdom): the list in words, an empty
-// one, Back up now, a download, a delete with its form, putting back (its form, what waits, what came of it), and the
+// one, Back up now, an upload, a download, a delete with its form, putting back (its form, what waits, what came of it), and the
 // server refusing or not answering.
 // Run: node backups.test.js (jsdom from the repository's node_modules)
 'use strict';
@@ -23,7 +23,8 @@ const some = {
         copy('c', 'hand', { Versions: [{ Name: 'Trakt', From: '1.0', To: '2.0' }] }),
         copy('b', 'stop', { ServerVersion: null, Changed: null }),
         copy('a', 'daily', { Changed: null })
-    ]
+    ],
+    MaxUpload: 100
 };
 const without = (report, id) => ({ Folder: report.Folder, Copies: report.Copies.filter(c => c.Id !== id) });
 const PARTS = {
@@ -51,7 +52,7 @@ const clone = x => JSON.parse(JSON.stringify(x));
 async function open(first) {
     const w = pageWindow(html, 'ServerControlBackups');
     // shown.list: what the server's list is (an Error: no answer). shown.refuse: the status the next ajax fails with (0: no
-    // answer). shown.hold: its answers wait for shown.release();
+    // answer), shown.answer that failure's JSON (null: a page, not JSON). shown.hold: its answers wait for shown.release();
     // shown.holdList: so do the list's, for shown.releaseList(). shown.does: what the server does all the same, its answer lost.
     const shown = { list: first, loading: 0, gets: 0, calls: [], asked: [], parts: null, sent: null, refuse: null, hold: false, saved: [], freed: 0, holdList: false, does: null };
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
@@ -76,7 +77,7 @@ async function open(first) {
             shown.sent = o.data || null;
             if (shown.hold) { await new Promise(r => { shown.release = r; }); }
             if (shown.does) { shown.does(); shown.does = null; }
-            if (shown.refuse !== null) { throw shown.refuse ? { status: shown.refuse } : new TypeError('Failed to fetch'); }
+            if (shown.refuse !== null) { throw shown.refuse ? { status: shown.refuse, json: async () => shown.answer || JSON.parse('<html>') } : new TypeError('Failed to fetch'); }
             return o.type === 'POST' ? clone(shown.list) : { status: 200, blob: async () => new w.Blob(['PK']) };
         }
     };
@@ -142,6 +143,88 @@ run(async () => {
         await until(() => !make.disabled);
         check('Back up now, the list asked for again meanwhile: the new copy is in it once it is said to be', rows().length === 2 && /^Copied\./.test(text('sciResult')), rows().length + ' ' + text('sciResult'));
         check('Back up now: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        const { w, doc, shown, rows, cell, text, errors, close } = await open(some);
+        const input = doc.querySelector('#sciFile'), button = doc.querySelector('#sciUpload'), result = doc.querySelector('#sciResult');
+        // The browser's file picker: opened by the hidden input's click, a file chosen in it a change.
+        let picked = 0, files = [];
+        input.click = () => { picked++; };
+        Object.defineProperty(input, 'files', { get: () => files });
+        const choose = (...chosen) => { button.focus(); button.click(); files = chosen; input.dispatchEvent(new w.Event('change')); };
+        const file = (text, name = 'copy.zip') => new w.File([text], name);
+
+        choose();
+        check('Upload a copy…: opens the browser\'s file picker, for zips; closed without a file, nothing happens', picked === 1 && input.accept === '.zip' && input.classList.contains('hide') && !shown.calls.length && !text('sciResult') && !button.disabled);
+        const uploaded = Object.assign({}, some, { Copies: [copy('h', 'upload', { By: 'Admin <b>', Changed: null, LeftOut: [{ Path: 'config/network.xml', Why: 'unreadable' }] })].concat(some.Copies, copy('0', 'upload', { Changed: null })) });
+        shown.list = uploaded;
+        shown.hold = true;
+        choose(file('PK\u0003\u0004 zip'));
+        await until(() => shown.release);
+        check('Upload: one at a time, and said, with the file\'s name', button.disabled && text('sciResult') === 'Uploading copy.zip…');
+        loseFocus(doc);
+        shown.release();
+        await until(() => rows().length === 9);
+        await wait(5);
+        check('Upload: sent as base64 text, the copy at the top and said, the button and the focus back', shown.calls.join() === 'POST Backups/Upload json' && shown.sent === Buffer.from('PK\u0003\u0004 zip').toString('base64') && shown.gets === 1 &&
+            text('sciResult') === 'Uploaded. The copy is at the top.' && !result.className && !button.disabled && doc.activeElement === button, shown.calls.join() + shown.sent + text('sciResult'));
+        check('an uploaded copy: by whom, compared with none, what it is without; it can be put back, downloaded and deleted', cell(rows()[0], 1) === 'Uploaded by Admin <b>' && cell(rows()[0], 3) === 'Put back… shows what differs from now / Without network.xml: it couldn\'t be read' && cell(rows()[8], 1) === 'Uploaded' &&
+            rows()[0].querySelectorAll('button').length === 3, cell(rows()[0], 1) + cell(rows()[0], 3));
+        shown.hold = false;
+        let cleared = 0;
+        Object.defineProperty(input, 'value', { set: v => { cleared += v === '' ? 1 : 0; } });
+        const refusals = [
+            [400, { Why: 'other' }, 'That isn\'t a settings copy. Choose the zip that Download saved, as it was saved.'],
+            [400, { Why: 'damaged', Path: 'config/<b>.xml' }, 'That copy isn\'t whole, so it wasn\'t taken: config/<b>.xml was changed, added or removed since.'],
+            [400, { Why: 'here', CreatedUtc: '2026-12-22T12:30:00Z' }, /^That copy is already here: the one made .*22.*2026.*\.$/],
+            [413, { Why: 'large' }, /^That copy is too large to upload\. The plugin's README/],
+            [413, null, /^A proxy in front of Jellyfin refused the copy as too large\./],
+            [500, { title: 'x' }, 'The copy wasn\'t added. The server\'s log says why.'],
+            [403, null, 'The copy wasn\'t added. Try again.'],
+            [0, null, 'No answer from the server: the copy may or may not have been added.'],
+            [502, null, 'No answer from the server: the copy may or may not have been added.']
+        ];
+        for (const [status, answer, words] of refusals) {
+            const read = shown.gets;
+            shown.refuse = status;
+            shown.answer = answer;
+            choose(file('PK'));
+            await until(() => shown.gets > read);
+            await wait(5);
+            check(`Upload refused (${status} ${answer && answer.Why}): said why, the list read again, the button back`, (words.test ? words.test(text('sciResult')) : words === text('sciResult')) && result.className === 'sciError' && rows().length === 9 && !button.disabled && doc.activeElement === button, text('sciResult'));
+        }
+        check('the same file chosen again is sent again: what was chosen is forgotten first', cleared === refusals.length && shown.calls.length === 1 + refusals.length, cleared + ' ' + shown.calls.length);
+        shown.refuse = null;
+        shown.calls.length = 0;
+        choose(file('x'.repeat(101)));
+        await wait(20);
+        check('Upload over the server\'s limit: said, nothing sent', /too large to upload/.test(text('sciResult')) && result.className === 'sciError' && !shown.calls.length && !button.disabled);
+        choose(file(''));
+        await until(() => /^Uploaded/.test(text('sciResult')));
+        check('Upload of an empty file: sent, for the server to refuse', shown.calls.length === 1 && !shown.sent);
+        const reads = w.FileReader.prototype.readAsDataURL;
+        w.FileReader.prototype.readAsDataURL = function () { setTimeout(() => this.onerror(new w.Event('error')), 5); };
+        shown.calls.length = 0;
+        choose(file('PK'));
+        await until(() => /couldn't read that file/.test(text('sciResult')));
+        await wait(5);
+        check('Upload of a file the browser can\'t read: said, nothing sent', result.className === 'sciError' && !shown.calls.length && !button.disabled);
+        w.FileReader.prototype.readAsDataURL = reads;
+        // The list asked for again while it is out: that one may be from before the copy.
+        shown.hold = true;
+        shown.release = null;
+        choose(file('PK'));
+        await until(() => shown.release);
+        shown.list = some;
+        doc.querySelector('#SciBackupsPage').dispatchEvent(new w.Event('pageshow'));
+        await until(() => rows().length === 7);
+        shown.list = uploaded;
+        shown.release();
+        await until(() => !button.disabled);
+        check('Upload, the list asked for again meanwhile: the copy is in it once it is said to be', rows().length === 9 && text('sciResult') === 'Uploaded.', rows().length + ' ' + text('sciResult'));
+        check('the page says to upload only copies of one\'s own, and that they stay', /Upload only copies you downloaded yourself/.test(text('sciAbout')) && /make or upload stay until you delete them/.test(text('sciAbout')));
+        check('Upload: no errors', errors.length === 0, errors.join(' | '));
         close();
     }
     {
@@ -285,10 +368,10 @@ run(async () => {
             check('Put back… of a copy the server can\'t read (' + status + '): said, no form', !form() && doc.querySelector('#sciResult').className === 'sciError');
             await wait(5);
         }
-        shown.parts = Object.assign({}, PARTS, { ServerVersionNow: '12.5.0', Parts: [{ Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: 'version' }, { Name: 'Branding', Files: ['config/branding.xml'], Same: false, Blocked: 'version' }, { Name: 'Trakt', Files: ['plugins/configurations/Trakt.xml'], Same: false, Blocked: 'unread' }] });
+        shown.parts = Object.assign({}, PARTS, { ServerVersionNow: '12.5.0', Parts: [{ Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: 'version' }, { Name: 'Branding', Files: ['config/branding.xml'], Same: false, Blocked: 'version' }, { Name: 'Trakt', Files: ['plugins/configurations/Trakt.xml'], Same: false, Blocked: 'unread' }, { Name: 'Logging', Files: ['config/Logging.json'], Same: false, Blocked: 'case' }] });
         button('putback', 'f').click();
         await until(form);
-        check('a copy of which nothing can be put back: said, why, no button to', /^Nothing in the copy made .* can be put back\./.test(form().textContent) && /General, Branding \(this copy is from Jellyfin 12\.4\.0, and 12\.5\.0 runs now\)/.test(form().textContent) && /Trakt \(a control character in it keeps Jellyfin from reading it/.test(form().textContent) && !form().querySelector('[type="submit"]') && doc.activeElement.textContent === 'Close', form().textContent);
+        check('a copy of which nothing can be put back: said, why, no button to', /^Nothing in the copy made .* can be put back\./.test(form().textContent) && /General, Branding \(this copy is from Jellyfin 12\.4\.0, and 12\.5\.0 runs now\)/.test(form().textContent) && /Trakt \(Jellyfin can't read it \(a control character in it, say\), and would start from its defaults\)/.test(form().textContent) && /Logging \(its file's name has other capitals than the one that is read\)/.test(form().textContent) && !form().querySelector('[type="submit"]') && doc.activeElement.textContent === 'Close', form().textContent);
         check('Put back: no errors', errors.length === 0, errors.join(' | '));
         close();
     }
@@ -504,6 +587,8 @@ run(async () => {
         check('what the copy made first doesn\'t have: where it was set aside', lines().length === 2 && lines()[1] === `What was there of General isn't in the copy made first, so it was set aside, in ${FOLDER} under “replaced”.`, lines().join('\n'));
         await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'keep']));
         check('one not put back because what is there can\'t be kept: said', lines().join() === '!Not put back: General (what is there now couldn\'t be kept first: the server\'s log says why).', lines().join('\n'));
+        await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'case']));
+        check('one named in other capitals than Jellyfin\'s file, asked for before an update of the plugin: said', lines().join() === '!Not put back: General (its file\'s name has other capitals than the one that is read).', lines().join('\n'));
         await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'changed']));
         check('one written over after it was put back: said', lines().join() === '!Not put back: General (it was, but was changed again before Jellyfin was up).', lines().join('\n'));
         await again(request());

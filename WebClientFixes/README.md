@@ -726,7 +726,7 @@ What it leaves:
      sentences on what the user sees, and under *Details* the cause, what the fix does, who it affects and the
      Jellyfin issue. Colours come only from Jellyfin's classes and theme variables, so every Jellyfin theme applies
 4. **Test it:**
-   - in `tests/js/fixes.test.js`, in a section of its own where `fixes.js` has the fix (a check holds the order), a fake
+   - in a file of its own, `tests/js/fixes/<id>.js` (`tests/js/fixes.test.js` finds it), a fake
      reproducing the bug: the fix repairs it, does nothing when the bug isn't there, and does nothing when switched off;
      checking (`c=`) reports `clean` and `bug` only in the right situation, and watching (`w=`) leaves Jellyfin's code
      alone until the bug shows. Where jellyfin-web's own library can run there, the tests use it rather than a fake: its
@@ -739,8 +739,8 @@ What it leaves:
    root: it builds every plugin, runs every test suite and writes the release zips to `artifacts/`; `./build.sh --manifest`
    then lists the new version for release (top README, "Releasing").
 6. **When Jellyfin's fix ships**, set the fix's `FixedIn` to that Jellyfin version in `FixCatalog.All`, so servers
-   on it retire the fix without checks. Once no supported Jellyfin needs it, remove its file, its line in `fixes.js` and its switch, and say so
-   in the changelog.
+   on it retire the fix without checks. Once no supported Jellyfin needs it, remove its file, its line in `fixes.js`, its
+   tests' file and its switch, and say so in the changelog.
 
 ## Build and test
 
@@ -750,7 +750,7 @@ Every build strips `fixes.js` as it embeds it, which needs Node.js (top README, 
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls   # offline
     (cd .. && npm ci)                           # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests)
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]   # needs node
-    node tests/js/fixes.test.js                 # on the shared virtual clock, in up to 4 processes (one a core; tests/js/parts.js); WCF_PARTS=1: one process; VCLOCK_OFF=1: real time, for a timing question (over an hour: blocks wait out the hourly clean pass; a loaded machine can run timers out of order)
+    node tests/js/fixes.test.js                 # on the shared virtual clock, in up to 4 processes (one a core; tests/js/parts.js); WCF_ONLY=<id>,<id>: those fixes' alone; WCF_PARTS=1: one process; VCLOCK_OFF=1: real time, for a timing question (over an hour: blocks wait out the hourly clean pass; a loaded machine can run timers out of order)
     # the start-up check, from the repository root, inside the build lock with a live server (README at the repository root):
     flock -o "$(tools/lock-path.sh)" bash -c \
       'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=WebClientFixes; ./tools/live-server.sh &&

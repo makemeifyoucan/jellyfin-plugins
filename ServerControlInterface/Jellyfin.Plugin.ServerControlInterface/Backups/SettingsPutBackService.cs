@@ -233,7 +233,7 @@ public sealed class SettingsPutBackService
         _logger.LogInformation("Server Control Interface: putting back {Count} settings files from {Backup}", request.Files.Count, request.Backup);
         var now = await NowAsync(CancellationToken.None).ConfigureAwait(false);
         var copy = _store.Open(request.Backup);
-        var newest = _store.List().FirstOrDefault() is { } entry ? _store.Read(entry) : null; // the settings as they were: the copy just made, or one the same
+        var newest = _store.NewestMade() is { } entry ? _store.Read(entry) : null; // the settings as they were: the copy just made, or one the same
         var kept = (newest?.Files ?? new()).Where(f => now.Files.TryGetValue(f.Path, out var bytes) && SettingsBackupStore.Checksum(bytes) == f.Sha256).Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
         foreach (var file in request.Files.Where(f => f.State == SettingsPutBackFile.Waiting))
         {
