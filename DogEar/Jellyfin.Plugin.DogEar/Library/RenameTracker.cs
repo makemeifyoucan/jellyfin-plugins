@@ -206,13 +206,15 @@ public sealed class RenameTracker : IHostedService
     }
 
     // Where the files of the keys stored are in a book now, though the tags of some have changed since the last pass (new
-    // track numbers can order them anew): by the size and name of then, or, where names repeat, by the size of then in the
-    // same order. Null when they aren't its files: one replaced by another encode keeps its item, not its length.
+    // track numbers can order them anew): by the size and name of then, or of now for one a pass that wasn't whole has
+    // refreshed since (_unread), or, where names repeat, by the size of then in the same order. Null when they aren't its
+    // files: one replaced by another encode keeps its item, not its length.
     private List<int>? PlacesNow(Book book, IReadOnlyList<FileKey?> stored)
     {
         var then = book.Files.Select((f, i) => _lastKeys.TryGetValue(f.Id, out var last) && last.Length is { } was && f.RunTimeTicks is { } now
             && Math.Abs(was - now) < TimeSpan.TicksPerSecond ? last.Key : book.KeyAt(i)).ToList();
-        var at = stored.Select(k => k is null ? -1 : then.IndexOf(k)).ToList();
+        var now = book.FileKeys();
+        var at = stored.Select(k => k is null ? -1 : then.IndexOf(k) is >= 0 and var i ? i : now.IndexOf(k)).ToList();
         if (at.Count == then.Count && !at.Contains(-1) && at.Distinct().Count() == at.Count)
         {
             return at;

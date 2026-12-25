@@ -298,6 +298,7 @@ static class TurnTests
         var opening = pipe.Send("POST", "/Sessions/Capabilities/Full", "{}");
         answer = _ => Task.FromResult(Signed());
         var played = TurnIn(await pipe.Send("POST", "/Sessions/Playing", back))!;
+        check("turns: the app opened before the start, its lookup not over: not a move", !turns.Moved(played, id => id == Song), null);
         openingLookup.SetResult(Signed());
         await opening;
         check("turns: the app opened before the start, but looked up after it: not a move", !turns.Moved(played, id => id == Song), null);

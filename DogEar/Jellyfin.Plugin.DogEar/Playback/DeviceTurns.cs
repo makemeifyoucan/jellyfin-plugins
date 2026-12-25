@@ -54,6 +54,9 @@ public sealed class DeviceTurns
     private readonly SortedSet<long> _unknown = new();
     private readonly Dictionary<long, string> _senders = new();
 
+    // The openings whose lookup hasn't ended. Moved takes one for its device's: the start then goes to the listener's place.
+    private readonly HashSet<long> _opening = new();
+
     // Each start event's number, tied to its args (StartTurnConsumer), where PlaybackMonitor reads it.
     private readonly ConditionalWeakTable<object, Turn> _ofStart = new();
 
@@ -92,7 +95,8 @@ public sealed class DeviceTurns
     {
         lock (_lock)
         {
-            return ++_sequence;
+            _opening.Add(++_sequence);
+            return _sequence;
         }
     }
 
@@ -128,7 +132,7 @@ public sealed class DeviceTurns
             var openings = _opened.TryGet(turn.Key, out var known) ? known : [];
             return turn.Play?.NowPlayingQueue?.Any(entry => entry is not null
                 && _ended.TryGet(EntryKey(turn.Key, entry), out var ended) && ended < turn.Number
-                && !openings.Any(opened => opened > ended && opened < turn.Number)
+                && !openings.Concat(_opening).Any(opened => opened > ended && opened < turn.Number)
                 && from(entry.Id)) == true;
         }
     }
@@ -183,6 +187,7 @@ public sealed class DeviceTurns
         lock (_lock)
         {
             _unknown.Remove(number);
+            _opening.Remove(number);
             _senders.Remove(number);
             told = Renew();
         }

@@ -45,8 +45,8 @@ public sealed class PlaybackController : DogEarControllerBase
 
     /// <summary>
     /// The listener picked this item in Jellyfin's own lists or queue, and this device is about to play it: a book's file, or
-    /// a disc's folder in it, which plays from its first file. The book's own folder is a plain Play. Nothing for an item of
-    /// no book: a page can't always tell.
+    /// a disc's folder in it, which plays from its first file. The book's own folder is a plain Play, and so is one disc that
+    /// holds all of it. Nothing for an item of no book: a page can't always tell.
     /// </summary>
     [HttpPost("Picked/{itemId}")]
     public ActionResult Picked([FromRoute] Guid itemId)
@@ -57,9 +57,10 @@ public sealed class PlaybackController : DogEarControllerBase
         }
 
         var file = book.IndexOf(itemId);
-        if (file < 0 && itemId != book.Id && book.Files.FirstOrDefault(f => f.ParentId == itemId) is { } first)
+        if (file < 0 && itemId != book.Id && book.Files.Any(f => f.ParentId != itemId)
+            && book.Files.FirstOrDefault(f => f.ParentId == itemId) is { } first)
         {
-            file = book.IndexOf(first.Id) is > 0 and var disc ? disc : -1;
+            file = book.IndexOf(first.Id);
         }
 
         if (file >= 0)

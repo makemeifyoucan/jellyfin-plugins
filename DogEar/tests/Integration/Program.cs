@@ -3705,7 +3705,7 @@ Check("convert each: the originals kept, folders and all", File.Exists(Path.Comb
     && !File.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder, "Disc 2", "03 Three.mp3")));
 var mxProbe = await ProbeAll(mxNewFiles[1]);
 var mxTracks = Tag(await ProbeAll(mxNewFiles[0]), "track") + " " + Tag(mxProbe, "track") + " " + Tag(mxProbe, "disc");
-Check("convert each, one left as it is: each keeps its own track and disc, which can be what orders the book; or its place, with none", mxTracks == "1/3 1 2", mxTracks);
+Check("convert each, one left as it is: each keeps its own track and disc, which can be what orders the book, and none where it had none", mxTracks == " 1 2", mxTracks);
 Check("convert each: each file tagged as a part of the book", Audio(mxProbe).StartsWith("mp3 44100 2", StringComparison.Ordinal) && Tag(mxProbe, "title") == "02 Two" && Tag(mxProbe, "album") == "Mixed Parts"
     && Chapters(mxProbe) == "02 Two" && Math.Abs(Seconds(mxProbe) - 6) < 0.3, $"{Audio(mxProbe)} {Tag(mxProbe, "title")} {Tag(mxProbe, "track")} {Chapters(mxProbe)} {Seconds(mxProbe)}");
 Keep(mxNewFiles[0]);
@@ -4397,16 +4397,23 @@ Check("a file picked in Jellyfin's own lists or queue is noted as picked, its pl
     PickAfter(playback.Picked(againFiles[1].Id), 1) is { Ticks: null }
     && playback.Picked(againFiles[1].Id) is Microsoft.AspNetCore.Mvc.NoContentResult && PickAfter(playback.Picked(relisten.Id), 1) is null
     && playback.Picked(Guid.NewGuid()) is Microsoft.AspNetCore.Mvc.NoContentResult);
-// A disc's folder plays from its first file, which so is picked; the book's own folder is a plain Play, also with files
-// straight in it beside the discs (Jellyfin may play one of those first).
-var disc2 = new Folder { Id = Guid.NewGuid(), Path = againFolder.Path + "/Disc 2", Name = "Disc 2" };
-folders.Add(disc2);
-relisten.Files[2].ParentId = disc2.Id;
-Check("a disc's folder played in Jellyfin: its first file is noted as picked", PickAfter(playback.Picked(disc2.Id), 2) is { Ticks: null });
-relisten.Files[2].ParentId = relisten.Id;
-Check("a book's own folder with a later file straight in it played: no pick", PickAfter(playback.Picked(relisten.Id), 2) is null);
-relisten.Files[2].ParentId = Guid.Empty;
-folders.Remove(disc2);
+// A disc's folder plays from its first file, which so is picked, the book's first too; the book's own folder is a plain
+// Play, also with files straight in it beside the discs (Jellyfin may play one of those first), and so is the one disc
+// that holds the whole book.
+var disc = new Folder { Id = Guid.NewGuid(), Path = againFolder.Path + "/Disc 1", Name = "Disc 1" };
+folders.Add(disc);
+foreach (var at in new[] { 2, 0 })
+{
+    relisten.Files[at].ParentId = disc.Id;
+    Check($"a disc's folder played in Jellyfin: its first file is noted as picked, file {at + 1}", PickAfter(playback.Picked(disc.Id), at) is { Ticks: null });
+    relisten.Files[at].ParentId = relisten.Id;
+    Check($"a book's own folder with file {at + 1} straight in it played: no pick", PickAfter(playback.Picked(relisten.Id), at) is null);
+}
+
+relisten.Files.ToList().ForEach(f => f.ParentId = disc.Id);
+Check("a book's one disc played in Jellyfin: no pick", PickAfter(playback.Picked(disc.Id), 0) is null);
+relisten.Files.ToList().ForEach(f => f.ParentId = Guid.Empty);
+folders.Remove(disc);
 foreach (var reached in new[] { true, false })
 {
     connected = reached;
@@ -5605,6 +5612,19 @@ index.Invalidate();
 await renames.MigrateAsync();
 var catchTitles = string.Join(",", svc.GetChapters(index.GetBook(catchFolder.Id)!, out _).Select(c => c.Title));
 Check("... its track numbers corrected, two files change places: each keeps its edited chapters", catchTitles == "One,Three,Two", catchTitles);
+// A pass that couldn't ask Jellyfin about another book's old item isn't whole, but has given the edit the new keys.
+failRead = Guid.NewGuid();
+store.AddBookmark(user.Id, failRead.Value, 0, TimeSpan.FromMinutes(1).Ticks, "of a book Jellyfin can't say is gone", index.GetBook(catchFolder.Id)!.KeyAt(0));
+foreach (var changed in catchParts.Take(2))
+{
+    changed.Size += 1;
+    index.Invalidate();
+    await renames.MigrateAsync();
+}
+
+catchTitles = string.Join(",", svc.GetChapters(index.GetBook(catchFolder.Id)!, out _).Select(c => c.Title));
+Check("... the tags of one file, then of another, changed while Jellyfin's database is busy: they stay", catchTitles == "One,Three,Two", catchTitles);
+failRead = null;
 folders.Remove(catchFolder);
 allItems.RemoveAll(catchParts.Contains);
 
