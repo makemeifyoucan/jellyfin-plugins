@@ -206,9 +206,9 @@ static class PutBack
             Told(choices) == "General!setup, Transcoding~, Networking~, Database engine!never, MIGRATIONS.xml!never" && choices[2].MovesServer && string.Join(",", choices[1].OtherFolders) == "/theirs,/theirs"
                 && !written.Contains("theirs", StringComparison.Ordinal) && written.Contains("/ours", StringComparison.Ordinal), Told(choices) + " " + written);
 
-        // On one that doesn't, both can be there: Jellyfin reads the one it knows.
-        now.Files["config/Encoding.xml"] = Bytes(Theirs);
-        written = Encoding.UTF8.GetString(SettingsPutBackRules.Content("config/encoding.xml", Bytes("<A/>"), new SettingsNow(string.Empty, [], [], now.Files.Reverse().ToDictionary())));
+        // On one that doesn't, both can be there: Jellyfin reads the one it knows, also when the other is listed first.
+        var both = new SettingsNow(string.Empty, [], [], new() { ["config/Encoding.xml"] = Bytes(Theirs), ["config/encoding.xml"] = Bytes(Ours) });
+        written = Encoding.UTF8.GetString(SettingsPutBackRules.Content("config/encoding.xml", Bytes("<A/>"), both));
         check("put back: with a file of its name in another case beside it, the folders in use are the file's own", written.Contains("/ours", StringComparison.Ordinal), written);
     }
 
