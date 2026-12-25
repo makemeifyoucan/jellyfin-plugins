@@ -1550,9 +1550,9 @@
         } else {
             clearSleep();
         }
+        heardAt = jump = null; // Play starts it at the place it was stopped at
         render();
         updateBar();
-        noWayBack();
         if (state.detail) {
             delete detailCache[state.detail.Book.Id];
         }
@@ -7982,13 +7982,6 @@
         showWayBack();
     }
 
-    // The book stopped: Play starts it at the place it was stopped at.
-    function noWayBack() {
-        heardAt = null;
-        jump = null;
-        showWayBack();
-    }
-
     function showWayBack() {
         if (!jump || !playingBook(jump.book)) {
             fadeWayBack();
@@ -8000,9 +7993,10 @@
         if (!backEl) {
             backEl = el('<div class="abp-back-to" role="status"><button type="button" class="raised emby-button">' + icon('undo') + '<span></span></button></div>');
             backEl.firstChild.addEventListener('click', function () {
-                var to = jump && playingBook(jump.book) ? jump.from : -1;
-                noWayBack(); // nor one back to the mistake
-                if (to >= 0) {
+                if (jump && playingBook(jump.book)) {
+                    var to = jump.from;
+                    heardAt = jump = null; // nor one back to the mistake
+                    fadeWayBack();
                     seekBook(to);
                 }
             });
@@ -8018,19 +8012,16 @@
     // the page, above Jellyfin's now-playing bar and the Up next card.
     function placeWayBack() {
         var s = playerScreen(), box = s && isMobileLayout() && s.el.querySelector('.nowPlayingPageImageContainer');
-        var host = box || document.body, top = window.innerHeight;
+        var host = box || document.body, bottom = '';
         if (backEl.parentNode !== host) {
             host.appendChild(backEl);
         }
         if (!box) {
-            [s ? null : barNode('bar', '.nowPlayingBar'), upNextShown() ? upNextEl : null].forEach(function (under) {
-                var at = under && !under.matches('.hide, .nowPlayingBar-hidden') ? under.getBoundingClientRect() : null;
-                if (at && at.height) {
-                    top = Math.min(top, at.top);
-                }
-            });
+            var under = upNextShown() ? upNextEl : barNode('bar', '.nowPlayingBar'); // the card is above the bar
+            var at = under && !under.matches('.hide, .nowPlayingBar-hidden') && under.getBoundingClientRect();
+            bottom = (at && at.height ? window.innerHeight - at.top : 0) + 16 + 'px';
         }
-        backEl.style.bottom = box ? '' : window.innerHeight - top + 16 + 'px';
+        backEl.style.bottom = bottom;
     }
 
     function fadeWayBack() {
