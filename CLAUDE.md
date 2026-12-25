@@ -151,8 +151,8 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 - **Simplify:** the same behaviour from different code, never inside a reorganize commit. A test pinning the path goes
   first and still passes after. A bug it finds is a fix, in its own commit. A redesign it suggests becomes an item.
 - **Fix:** the steps below.
-- **Feature:** a plan in an item (problem, examples, Jellyfin code it relies on, commits, tests, live checks, effort
-  range), agreed by the user before the first commit. Stop and report when the effort passes twice its top.
+- **Feature:** a plan in an item (problem, examples (below), Jellyfin code it relies on, commits, tests, live checks,
+  effort range), agreed by the user before the first commit. Stop and report when the effort passes twice its top.
 - **Review fixes:** one commit per round (but see step 5 of *A batch's review, by rounds*). The message names each
   behaviour change's failing test, or the probe that showed it. A new behaviour the review leads to gets a commit of its
   own.
@@ -160,18 +160,20 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 - A test that passes on the old code (pinning a path) goes first, in its own commit. A fix's test goes in the fix.
 - The message says why, what was checked live, and what still needs a device.
 
-**Check claims.** A claim from an item, the ledger, another plugin or a peer is checked against Jellyfin's code, this
-repository's code, or a probe before anything builds on it. Correct a wrong one where you found it.
+**Check claims.** A claim from an item, the ledger, another plugin, a peer or an example is checked against Jellyfin's
+code, this repository's code, or a probe before anything builds on it. Correct a wrong one where you found it.
 
-**Examples, then patch or rewrite** (every job that changes code, an idea too):
-- As each job starts, not ahead for a list of them, research example code on the internet: how other projects solve the
-  same problem.
-- Use the examples as evidence for or against each choice: a patch, a rewrite, or leaving the code as it is. Link the
-  ones that counted in the item, with what each shows, or say that none helped. An example is a claim to check too.
-- Lean towards a rewrite when it would fix more bugs and limits than a patch: name in the item the ones each would fix.
-- A rewrite rests on what the code or the player really reports, or on what was seen live, never on a guess or on an
-  example alone. It is planned and agreed as a feature is.
-- When the network blocks a site the research needs, tell the user which site and why.
+**Examples, then patch or rewrite** (every fix, feature, simplify and idea):
+- As each job starts (a fix: once the bug is seen), research example code on the internet: how other projects solve the
+  same problem. One job at a time, never a list of them ahead.
+- Use the examples as evidence for or against a patch, a rewrite, or leaving the code as it is. Link the ones that
+  counted in the job's item (with no item, in the commit message), with what each shows, or say that none helped.
+- Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
+  is of the plugin's own code: a fix still touches as little of Jellyfin as it can.
+- A rewrite rests on what the code or the player really reports, or on what was seen live, never on a guess.
+- A rewrite of more than the function or section with the problem is planned and agreed as a feature is.
+- When the research needs more than the environment allows (a blocked site, a missing tool), tell the user what and why,
+  and go on with what you can reach.
 
 **A fix:**
 1. **Look it up** in the bug ledger (below). Skip a `rejected` bug unless something changed.
@@ -183,7 +185,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
      stable. A bug the release candidate fixes still gets its fix for the stable release.
    - A release candidate that breaks a plugin: a `todo`, fixed before that Jellyfin version ships. It holds up no
      plugin release.
-3. **Research examples and choose** a patch or a rewrite (above), then **write a test that fails on the old code.**
+3. **Research examples and choose** a patch, a rewrite or no fix (above; no fix: record why and stop). Then **write a
+   test that fails on the old code.**
 4. **Act only on your own players and elements** (*One plugin per conversation*: what acting is, and getting a
    player out of the way).
 5. **Run the live check alone.**
