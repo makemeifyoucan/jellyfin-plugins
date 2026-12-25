@@ -24,7 +24,10 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Api;
 public sealed class ProbeController : ControllerBase
 {
     /// <summary>A report is a few kilobytes; anything far larger isn't one.</summary>
-    public const int MaxReportBytes = 64 * 1024;
+    public const int MaxReportBytes = SampleStore.MaxSampleBytes;
+
+    /// <summary>A name given twice parses by default, and throws only as its object is read.</summary>
+    private static readonly JsonDocumentOptions ReportJson = new() { AllowDuplicateProperties = false };
 
     private readonly SampleStore _store;
 
@@ -64,41 +67,38 @@ public sealed class ProbeController : ControllerBase
             return StatusCode(StatusCodes.Status413PayloadTooLarge);
         }
 
-        JsonObject? sample;
+        using var reader = new StreamReader(Request.Body);
+        var text = await reader.ReadToEndAsync().ConfigureAwait(false);
+        if (text.Length > MaxReportBytes)
+        {
+            return StatusCode(StatusCodes.Status413PayloadTooLarge);
+        }
+
         try
         {
-            using var reader = new StreamReader(Request.Body);
-            var text = await reader.ReadToEndAsync().ConfigureAwait(false);
-            if (text.Length > MaxReportBytes)
+            if (JsonNode.Parse(text, documentOptions: ReportJson) is not JsonObject sample || !LooksLikeProbe(sample))
             {
-                return StatusCode(StatusCodes.Status413PayloadTooLarge);
+                return BadRequest();
             }
 
-            sample = JsonNode.Parse(text) as JsonObject;
+            // Who and what sent it, from the session's own sign-in (not from the report).
+            sample["received"] = DateTime.UtcNow.ToString("o");
+            sample["user"] = User.Identity?.Name;
+            sample["device"] = User.FindFirst("Jellyfin-Device")?.Value;
+            sample["clientName"] = User.FindFirst("Jellyfin-Client")?.Value;
+            sample["clientVersion"] = User.FindFirst("Jellyfin-Version")?.Value;
+            return _store.Add(sample, Plugin.Config.MaxSamples) ? NoContent() : BadRequest();
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            sample = null;
+            return BadRequest(); // not JSON, or half of a surrogate pair, which throws as it is read
         }
-
-        // The settings page reads the timings (t) and the plugin's requests (audiobooks.requests[].path): a report
-        // without that shape isn't one of the probe's, and would only break the page.
-        if (sample is null || !LooksLikeProbe(sample))
-        {
-            return BadRequest();
-        }
-
-        // Who and what sent it, from the session's own sign-in (not from the report).
-        sample["received"] = DateTime.UtcNow.ToString("o");
-        sample["user"] = User.Identity?.Name;
-        sample["device"] = User.FindFirst("Jellyfin-Device")?.Value;
-        sample["clientName"] = User.FindFirst("Jellyfin-Client")?.Value;
-        sample["clientVersion"] = User.FindFirst("Jellyfin-Version")?.Value;
-        _store.Add(sample, Plugin.Config.MaxSamples);
-        return NoContent();
     }
 
-    /// <summary>All kept measurements, oldest first, for the settings page.</summary>
+    /// <summary>
+    /// Every report of the probe's has timings (t), and a path for each of the plugin's requests it lists
+    /// (audiobooks.requests[].path): one without that shape isn't one of them.
+    /// </summary>
     public static bool LooksLikeProbe(JsonObject sample)
     {
         if (sample["t"] is not JsonObject)
@@ -114,6 +114,7 @@ public sealed class ProbeController : ControllerBase
         return sample["audiobooks"] is null or JsonObject;
     }
 
+    /// <summary>All kept measurements, oldest first, for the settings page.</summary>
     [HttpGet("Samples")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public ContentResult GetSamples()

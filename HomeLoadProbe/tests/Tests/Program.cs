@@ -22,6 +22,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging;
@@ -83,6 +84,12 @@ Check("store: saved and read back", reloaded.Count == 5 && reloaded.ToJson() == 
 Check("store: no temp file left", !File.Exists(store.FilePath + ".tmp"));
 reloaded.Clear();
 Check("store: clear empties the file", new SampleStore(dir, NullLogger<SampleStore>.Instance).Count == 0 && File.ReadAllText(store.FilePath) == "[]");
+foreach (var encoding in new Encoding[] { new UTF8Encoding(true), Encoding.Unicode, Encoding.BigEndianUnicode })
+{
+    File.WriteAllText(store.FilePath, "[{\"x\":1}]", encoding);
+    Check("store: a file saved elsewhere with a byte order mark is read (" + encoding.WebName + ")", new SampleStore(dir, NullLogger<SampleStore>.Instance).ToJson() == "[{\"x\":1}]");
+}
+
 File.WriteAllText(store.FilePath, "{not json");
 Check("store: unreadable file starts fresh", new SampleStore(dir, NullLogger<SampleStore>.Instance).Count == 0);
 var timed = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
@@ -91,6 +98,36 @@ Check("store: writes batched (not yet on disk)", !File.Exists(timed.FilePath));
 await Task.Delay(2600);
 Check("store: written within ~2 s", File.Exists(timed.FilePath) && File.ReadAllText(timed.FilePath).Contains("\"x\":1"));
 timed.Dispose();
+// A sample that can't be written (half of a surrogate pair parses, but throws as it is written) is refused as it is
+// added: on the save's timer, that ended the whole server (seen live in 12.4). One already in the file does no harm.
+var unwritable = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
+unwritable.Add(new JsonObject { ["x"] = 1 }, 10);
+Check("1.0.6: a sample that can't be written is refused as it is added", !unwritable.Add(JsonNode.Parse("{\"x\":\"\\ud800\"}")!.AsObject(), 10) && unwritable.Count == 1);
+unwritable.Clear();
+File.WriteAllText(unwritable.FilePath, "[{\"x\":\"\\ud800\"}]");
+var hadOne = new SampleStore(Path.GetDirectoryName(unwritable.FilePath)!, NullLogger<SampleStore>.Instance);
+hadOne.Add(new JsonObject { ["x"] = 2 }, 10);
+hadOne.Flush();
+Check("1.0.6: a file with such a sample is read, and saved again", File.ReadAllText(hadOne.FilePath) == "[{\"x\":\"\\ud800\"},{\"x\":2}]", File.ReadAllText(hadOne.FilePath));
+
+// What the samples take is capped as a whole, whatever number is kept, and reading them back takes little more than the
+// file: a document of every value in it took 12 bytes for each, so 64 KB of zeros took 400.
+var full = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
+for (var i = 0; i < 1200; i++)
+{
+    full.Add(new JsonObject { ["n"] = i, ["x"] = new string('x', 60000) }, 10000);
+}
+
+Check("1.0.6: at most 64 MB are kept, the newest", full.Count * 60000L is > 60_000_000 and <= SampleStore.MaxTotalBytes
+    && JsonNode.Parse(full.ToJson())!.AsArray()[^1]!["n"]!.GetValue<int>() == 1199, full.Count + " kept");
+full.Clear();
+var zerosDir = TempFolder();
+var zeros = "{\"t\":{},\"x\":[0" + string.Concat(Enumerable.Repeat(",0", 32000)) + "]}";
+File.WriteAllText(Path.Combine(zerosDir, "samples.json"), "[" + string.Join(',', Enumerable.Repeat(zeros, 200)) + "]");
+var allocated = GC.GetAllocatedBytesForCurrentThread();
+var zerosRead = new SampleStore(zerosDir, NullLogger<SampleStore>.Instance).Count;
+allocated = (GC.GetAllocatedBytesForCurrentThread() - allocated) / new FileInfo(Path.Combine(zerosDir, "samples.json")).Length;
+Check("1.0.6: reading the samples back takes at most three times the file", zerosRead == 200 && allocated < 3, zerosRead + " read, " + allocated + " times");
 
 // ---------------- Controller
 ProbeController Controller(SampleStore s, string? body, long? length = null)
@@ -133,6 +170,45 @@ Check("1.0.1: not shaped like the probe's reports -> 400 (they would break the r
 Check("1.0.1: a full report with the plugin's requests is kept",
     await Controller(cs, "{\"t\":{\"homeDone\":900},\"audiobooks\":{\"active\":true,\"requests\":[{\"path\":\"/Audiobooks/Home\",\"start\":1,\"end\":2}]}}").AddSample() is NoContentResult && cs.Count == shapeBefore + 1);
 Check("1.0.1: the size limit is the server's own (chunked uploads too)", typeof(ProbeController).GetMethod(nameof(ProbeController.AddSample))!.GetCustomAttributes(typeof(RequestSizeLimitAttribute), false).Length == 1);
+// A report the store couldn't write gets a 400, wherever half of a surrogate pair is in it, and so does one too large as
+// it is written. One 64 levels deep, all the parser takes, is kept, and is there after a restart with the others: at the
+// parser's default limit samples.json, one level deeper, couldn't be read then, and every measurement was dropped (seen
+// live in 12.4).
+async Task<string> Answer(SampleStore s, string body)
+{
+    try
+    {
+        return (await Controller(s, body).AddSample() as IStatusCodeActionResult)?.StatusCode.ToString() ?? "none";
+    }
+    catch (Exception ex)
+    {
+        return ex.GetType().Name;
+    }
+}
+
+var hostileDir = TempFolder();
+var hostile = new SampleStore(hostileDir, NullLogger<SampleStore>.Instance);
+await Answer(hostile, "{\"t\":{\"homeDone\":1}}");
+foreach (var (name, body) in new[]
+{
+    ("half of a surrogate pair in a value", "{\"t\":{},\"x\":\"\\ud800\"}"),
+    ("half of a surrogate pair in a value further in", "{\"t\":{\"homeDone\":[{\"y\":\"a\\udc00\"}]}}"),
+    ("half of a surrogate pair in a name", "{\"t\":{},\"\\ud800\":1}"),
+    ("half of a surrogate pair in a name further in", "{\"t\":{\"\\ud800\":1}}"),
+    ("half of a surrogate pair in a request's path", "{\"t\":{},\"audiobooks\":{\"requests\":[{\"path\":\"\\ud800\"}]}}"),
+    ("a name given twice", "{\"t\":{},\"t\":{}}"),
+    ("60 KB that take 360 KB as they are kept (\\u003C for each <)", "{\"t\":{},\"x\":\"" + new string('<', 60000) + "\"}")
+})
+{
+    var answer = await Answer(hostile, body);
+    Check("1.0.6: " + name + " -> 400", answer == "400" && hostile.Count == 1, answer + ", kept " + hostile.Count);
+}
+
+await Answer(hostile, "{\"t\":{},\"x\":" + new string('[', 63) + new string(']', 63) + "}");
+await Answer(hostile, "{\"t\":{},\"x\":\"\\ud83c\\udfa7\"}");
+hostile.Flush();
+var hostileAgain = new SampleStore(hostileDir, NullLogger<SampleStore>.Instance);
+Check("1.0.6: what is kept is there after a restart, the deepest report the parser takes too", hostile.Count == 3 && hostileAgain.Count == 3 && hostileAgain.ToJson() == hostile.ToJson(), hostile.Count + " kept, " + hostileAgain.Count + " read back");
 var big = await Controller(cs, "{}", ProbeController.MaxReportBytes + 1).AddSample();
 Check("api: oversized -> 413", big is StatusCodeResult sc && sc.StatusCode == 413);
 var countBefore = cs.Count;
@@ -815,7 +891,7 @@ sealed class JellyfinXmlSerializer : IXmlSerializer
     }
 }
 
-// Two copies: a logger for any category, another copy's types too: each line as "Level: message", into a list it shares.
+// A logger for any category, another copy's types too: each line as "Level: message", into a list it shares.
 sealed class Lines<T> : ILogger<T>
 {
     private readonly List<string> _lines;

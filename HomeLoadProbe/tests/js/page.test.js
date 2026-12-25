@@ -22,7 +22,7 @@ const good = (device, homeDone, active) => ({
 async function open(samples, opts = {}) {
     const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=HomeLoadProbe', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
-    const shown = { loading: 0, alerts: [], saved: 0 };
+    const shown = { loading: 0, alerts: [], saved: 0, asked: 0 };
     w.Dashboard = {
         showLoadingMsg: () => { shown.loading++; },
         hideLoadingMsg: () => { shown.loading--; },
@@ -31,8 +31,8 @@ async function open(samples, opts = {}) {
     };
     w.ApiClient = {
         getUrl: p => 'http://srv/' + p,
-        getJSON: () => Promise.resolve(JSON.parse(JSON.stringify(samples))),
-        getPluginConfiguration: () => Promise.resolve({ Enabled: true, ShowResultOnDevice: true, MaxSamples: 500 }),
+        getJSON: () => opts.resultsFail ? Promise.reject(new Error('500')) : Promise.resolve(JSON.parse(JSON.stringify(samples))),
+        getPluginConfiguration: () => (opts.firstSettings && !shown.asked++) ? opts.firstSettings : Promise.resolve({ Enabled: true, ShowResultOnDevice: true, MaxSamples: 500 }),
         updatePluginConfiguration: () => opts.saveFails ? Promise.reject(new Error('400')) : Promise.resolve({}),
         ajax: () => Promise.resolve()
     };
@@ -82,11 +82,49 @@ run(async () => {
         check('malformed reports: no errors, spinner gone', errors.length === 0 && shown.loading === 0, errors.join(' | '));
     }
     {
+        // A value the page shows, sent as an object that can't become text: one such report left the page empty and the
+        // settings not filled in, so that a Save switched the probe off.
+        const bad = { toString: 1, valueOf: 1 };
+        for (const [name, part] of Object.entries({
+            browser: { client: { browser: bad } }, model: { client: { browser: 'x', model: bad } }, os: { client: { browser: 'x', os: bad } },
+            layout: { client: { browser: 'x', layout: bad } }, cache: { cache: bad }, timings: { t: { firstRow: bad, homeDone: bad } },
+            requests: { req: { api: { n: bad, kb: bad } } }, 'DogEar requests': { audiobooks: { active: true, requests: [{ path: '/Audiobooks/Home', start: bad, end: bad }] } }
+        })) {
+            const { doc, shown, errors } = await open([{ ...good('Hostile', 900, true), ...part }, good('Desktop', 900, true)]);
+            check(`1.0.6: an object for ${name}: the page draws both, settings filled in`, /Hostile/.test(doc.querySelector('#hlpRecent').textContent) && /Desktop/.test(doc.querySelector('#hlpRecent').textContent)
+                && doc.querySelector('#Enabled').checked && errors.length === 0 && shown.loading === 0, errors.join(' | '));
+        }
+        const { doc, shown } = await open([], { resultsFail: true });
+        check('1.0.6: results that don\'t load leave the settings filled in, spinner gone', doc.querySelector('#Enabled').checked && doc.querySelector('#MaxSamples').value === '500' && shown.loading === 0);
+    }
+    {
         const { doc, shown, errors } = await open([]);
         check('no reports: says so', /No measurements yet/.test(doc.querySelector('#hlpSummary').textContent) && errors.length === 0);
         doc.querySelector('#HomeLoadProbeForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
         await wait(50);
         check('save: saved, spinner gone', shown.saved === 1 && shown.loading === 0, JSON.stringify(shown));
+    }
+    {
+        // Save writes what the fields hold: before the settings are in them, that is the probe off.
+        const { doc, shown, errors } = await open([], { firstSettings: Promise.reject(new Error('500')) });
+        doc.querySelector('#HomeLoadProbeForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
+        await wait(50);
+        check('1.0.6: Save before the settings have loaded saves nothing, and says so', shown.saved === 0 && shown.alerts.length === 1 && /nothing was saved/.test(shown.alerts[0]) && shown.loading === 0 && errors.length === 0, JSON.stringify(shown));
+    }
+    {
+        // Left and shown again (Jellyfin keeps the page) while the first visit's settings were still on their way: they
+        // may have changed since, so that late answer fills nothing in.
+        let answer;
+        const { w, doc, shown } = await open([], { firstSettings: new Promise(r => { answer = r; }) });
+        doc.querySelector('#HomeLoadProbePage').dispatchEvent(new w.Event('pageshow'));
+        await wait(50);
+        answer({ Enabled: false, ShowResultOnDevice: true, MaxSamples: 50 });
+        await wait(50);
+        check('1.0.6: settings asked for on an earlier visit fill nothing in', doc.querySelector('#Enabled').checked && doc.querySelector('#MaxSamples').value === '500' && shown.loading === 0, JSON.stringify(shown));
+    }
+    {
+        const { doc } = await open([{ ...good('Long', 900, true), cache: 'c'.repeat(60000), client: { browser: 'b'.repeat(60000) } }]);
+        check('1.0.6: a text of 60 KB is cut where the page shows it', /Long/.test(doc.querySelector('#hlpRecent').textContent) && doc.querySelector('#hlpRecent').textContent.length < 2000 && doc.querySelector('#hlpSummary').textContent.length < 2000);
     }
     {
         const { doc, shown, errors } = await open([], { saveFails: true });
