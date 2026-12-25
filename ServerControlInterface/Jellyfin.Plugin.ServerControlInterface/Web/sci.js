@@ -10,7 +10,7 @@
  *   held for the same dialog.
  * - The restart card: a card in the corner follows every restart (whoever started it) through its stages: shutting
  *   down, offline, starting, back. Then it reports how long it took and any plugin that failed to load, and reloads
- *   the page so it runs the server's current scripts, once nothing plays in it.
+ *   the page so it runs the server's current scripts: when something plays in it, at the next page opened once it doesn't.
  *
  * - Health alerts: the server checks its health every few minutes, and administrators' dashboard pages say in the
  *   corner when a check turns bad, until it is dismissed on that device or changes.
@@ -106,9 +106,9 @@
     var statusTaken = 0; // the request whose answer status holds
     var alertsShown = []; // the keys of the alerts the card shows: Dismiss marks those
     var mon = null; // the restart being followed
-    var owed = null; // a restart whose reload waits until nothing plays in this page
+    var owed = null; // a restart whose reload waits for the next page opened with nothing playing
     var timer = null; // the restart's: its next look at the server, its reload or its report's end
-    var quietTimer = null; // a held reload's next look
+    var quietTimer = null; // a held reload's look, once on another page
     var ticks = 0; // tick()'s looks so far
     var reloading = false;
     var cardHidden = false;
@@ -1071,7 +1071,6 @@
         if (!document.hidden && mon && ACTIVE[mon.phase]) {
             tick();
         }
-        reloadOnceQuiet(0);
     });
 
     // -------------------------------- a reload held
@@ -1079,10 +1078,20 @@
     // Players go on through a restart from what they have loaded, so the reload would be what stops them. Whether a
     // reload would stop something here: a player with an item loaded, playing or paused (jellyfin-web's own and DogEar's
     // take their element's source away at a stop: 12.4's src/components/htmlMediaHelper.js:188-192; in Safari hls.js
-    // gives it as a source inside), or its video page, whatever its player holds. Only looked at, never acted on.
+    // gives it as a source inside), or its video page, whatever its player holds. Not a player whose stream failed, left
+    // as it is when the server was down for its retry too (src/components/playback/playbackmanager.js:3496-3526). Only
+    // looked at, never acted on.
     function playsHere() {
-        return /^#!?\/video\b/i.test(location.hash) ||
-            !!document.querySelector('audio[src]:not([src=""]),video[src]:not([src=""]),audio source,video source');
+        if (/^#!?\/video\b/i.test(location.hash)) {
+            return true;
+        }
+        var players = document.querySelectorAll('audio,video');
+        for (var i = 0; i < players.length; i++) {
+            if (!players[i].error && (players[i].getAttribute('src') || players[i].querySelector('source'))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // The countdown, or a hold when something plays, also when it began during the countdown.
@@ -1090,7 +1099,6 @@
         if (playsHere()) {
             owed = which;
             showReport(which);
-            reloadOnceQuiet(0);
             return;
         }
         which.phase = 'back';
@@ -1109,28 +1117,22 @@
         }, T.reloadIn);
     }
 
-    // Nothing playing for three looks in a row: between two songs of a queue there is nothing for a moment either. Not
-    // under a dialog, nor while the card is another's: a dropped connection's, or a later restart's, whose own reload
-    // then does for this one (back). Nor in a hidden tab: it looks again once shown.
-    function reloadOnceQuiet(quiet) {
+    // On another page, a held reload comes if nothing plays there. Not the moment the playback ends, when something may
+    // be being typed: a page just opened has nothing to lose yet. After a moment, as a player stops while its page goes.
+    // Else at the page after: also under this script's dialog, and while the card is another's, a dropped connection's or
+    // a later restart's, whose own reload then does for this one (back).
+    function reloadIfQuiet() {
         clearTimeout(quietTimer);
-        if (!owed || document.hidden) {
-            return;
-        }
         quietTimer = setTimeout(function () {
             var which = owed;
-            if (!which) {
-                return;
-            }
-            quiet = dialog || (mon && mon !== which) || playsHere() ? 0 : quiet + 1;
-            if (quiet < 3) {
-                reloadOnceQuiet(quiet);
+            if (!which || dialog || (mon && mon !== which) || playsHere()) {
                 return;
             }
             owed = null;
             if (!OUR_TITLE.test(document.title)) {
-                which.title = document.title; // the page may be another since
+                which.title = document.title;
             }
+            which.backAt = Date.now(); // the report shows after this reload too, however long it was held (resume)
             mon = which; // the report may have gone
             reloadSoon(which);
         }, T.quietLook);
@@ -1487,7 +1489,7 @@
             html += '<p>Still waiting for another restart: ' + esc(mon.stillWaiting.join(', ')) + '.</p>';
         }
         if (owed === mon || mon.reloadAt) {
-            html += '<p class="sciMuted">' + (owed === mon ? 'The page reloads once nothing plays here'
+            html += '<p class="sciMuted">' + (owed === mon ? 'The page reloads when you open another page with nothing playing'
                 : 'Reloading the page<span class="sciLeft" aria-hidden="true"></span>') + ', so it runs the server\'s current scripts.</p>';
         }
         return html;
@@ -2512,6 +2514,9 @@
     function moved() {
         if (location.href !== seenHref || token() !== seenToken) {
             prepare();
+            if (owed) {
+                reloadIfQuiet();
+            }
         }
     }
     REQUEST_HANDLERS.push({ answered: moved });
