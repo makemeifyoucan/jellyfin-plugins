@@ -2074,6 +2074,23 @@
         return q;
     }
 
+    // The Play request failed: nothing starts.
+    function playRefused(start, bookId, err) {
+        var gone = notFound(err); // a chapter of files it no longer has: combined or converted since the page loaded it
+        if (!start.overtaken()) { // else the listener has gone on to something else
+            toast('Could not start playback');
+            if (gone) {
+                unshowPicked(start.planned);
+            }
+        }
+        if (gone) {
+            bookChanged(bookId);
+        }
+        start.planned.at = 0;
+        tickSoon();
+        return false;
+    }
+
     function playBook(bookId, opts) {
         opts = opts || {};
         // A Play of a stopped book with no place of its own (DogEar's button, the book page's Play) starts at the place
@@ -2143,13 +2160,8 @@
         }
         return answer.then(function (plan) {
             return planAnswered(start, plan);
-        }, function () {
-            if (!overtaken()) {
-                toast('Could not start playback'); // else the listener has gone on to something else
-            }
-            planned.at = 0;
-            tickSoon();
-            return false;
+        }, function (err) {
+            return playRefused(start, bookId, err);
         });
     }
 
@@ -6279,6 +6291,24 @@
         });
     }
 
+    // The loaded book's details as they are now, the player at the same place in them: in its file, whichever number that
+    // has now, or in the file of the same number when the files are others but as many (converted one by one). Combined, it
+    // is where the server has the book: the old files' lengths can have been guesses, and what was picked was in those files.
+    function showAgain(fresh) {
+        var at = place(), old = state.detail.Files, p = fresh.Book.Progress;
+        showDetail(fresh);
+        var i = old[at.file] ? fileIndexOf(normId(old[at.file].ItemId)) : -1;
+        if (i >= 0) {
+            at.file = i;
+        } else if (fresh.Files.length !== old.length || !fresh.Files[at.file]) {
+            var on = p && p.IsStarted && !p.IsFinished;
+            at = { file: on ? p.FileIndex : 0, pos: on ? p.PositionTicks : 0 };
+            state.pickedBook = null;
+        }
+        state.fileIndex = at.file;
+        state.pos = at.pos;
+    }
+
     // After a change to a book (its progress, favourite, bookmarks, an admin's edit): its cached details are dropped, the
     // player's copy is loaded afresh if it is that book, and every page showing books redraws.
     function bookChanged(id) {
@@ -6289,7 +6319,7 @@
                     // This device's speed and boost stay: saveSettings changes them before the server has them, and an
                     // answer that left before a change was stored would put the old ones back.
                     fresh.Settings = state.detail.Settings;
-                    showDetail(fresh);
+                    showAgain(fresh);
                     render();
                     tickSoon(); // its chapters, as the lock screen shows them and as moments to wake for
                 }
@@ -8594,13 +8624,14 @@
             } else if (watching) {
                 watching = false;
                 if (s.State === 'done') {
-                    toast(oneFile ? 'Combined. Jellyfin will pick up the new file shortly.' : 'Converted. Jellyfin will pick up the change shortly.');
+                    toast(oneFile ? 'Combined' : 'Converted');
+                    bookChanged(book.Id); // the page behind shows its new files
                 }
             }
         };
         var ask = function () {
             api.get('Books/' + book.Id + '/Combine').then(show, function (err) {
-                if (!d.closed && watching) { // a 404: over, how isn't known (the new file is another item, say)
+                if (!d.closed && watching) { // a 404: over, how isn't known (the server restarted meanwhile, say)
                     return notFound(err) ? show({ CannotConvert: 'The files have changed. Open the book again from your library.' }) : poll.soon();
                 }
             });

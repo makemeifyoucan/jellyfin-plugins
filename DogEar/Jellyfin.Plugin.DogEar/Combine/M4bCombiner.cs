@@ -27,7 +27,7 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <item>A new file never takes the name of a file it replaces (Jellyfin would take it for the same item), and the
 /// originals are moved into <c>.audiobooks-originals</c> inside the book folder, with an empty <c>.ignore</c> file so
 /// Jellyfin skips them. They are only deleted when an admin asks.</item>
-/// <item>Everyone's position, finished state and bookmarks are carried to the new files once Jellyfin has added them.</item>
+/// <item>The job has Jellyfin list the new files, and carries everyone's position, finished state and bookmarks to them.</item>
 /// </list>
 /// Sources already in the chosen codec are copied without re-encoding; the others are encoded (see <see cref="AudioFormat.Kbps"/>),
 /// and so is all of a book whose files, in different formats, become one.
@@ -47,7 +47,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     private readonly IUserManager _users;
     private readonly IUserDataManager _userData;
     private readonly IMediaEncoder _encoder;
-    private readonly ILibraryMonitor _monitor;
+    private readonly FolderListing _listing;
     private readonly ISessionManager _sessions;
     private readonly ILogger<M4bCombiner> _logger;
     private readonly Storage.JsonFile _pendingFile;
@@ -55,7 +55,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     private readonly object _stuckLock = new();
     private RunningJob? _stuck; // see KeepUndo; under _stuckLock
     private readonly SemaphoreSlim _one = new(1, 1);
-    private readonly ConcurrentDictionary<Guid, CombineStatusDto> _jobs = new();
+    private readonly ConcurrentDictionary<string, CombineStatusDto> _jobs = new(); // by the book's folder: its id can change with its files
     private readonly object _startLock = new();
     private readonly CancellationTokenSource _stopping = new();
     private readonly List<PendingMigration> _pending;
@@ -69,7 +69,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         IUserManager users,
         IUserDataManager userData,
         IMediaEncoder encoder,
-        ILibraryMonitor monitor,
+        FolderListing listing,
         ISessionManager sessions,
         IApplicationPaths paths,
         ILogger<M4bCombiner> logger)
@@ -81,7 +81,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         _users = users;
         _userData = userData;
         _encoder = encoder;
-        _monitor = monitor;
+        _listing = listing;
         _sessions = sessions;
         _logger = logger;
         _pendingFile = new Storage.JsonFile(paths, "combine-pending.json", logger);
@@ -121,6 +121,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         });
         _books.FavoriteSaved += OnFavoriteSaved; // until Stop
         _books.ChaptersHeld += ChaptersHeld; // the same
+        _books.FilesHeld += FilesHeld; // the same
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -130,6 +131,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it carries the progress
         }
 
+        _listing.Added += KeepMatch; // until Stop
         StartCleanUp();
         return Task.CompletedTask;
     }
@@ -205,19 +207,21 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     /// <summary>As <see cref="CannotCombine(Book)"/>, with <see cref="CannotConvert(Book)"/>'s answer known.</summary>
     public static string? CannotCombine(Book book, string? cannotConvert) => book.Files.Count < 2 ? "The book is already one file." : cannotConvert;
 
-    public CombineStatusDto Status(Guid bookId) => _jobs.TryGetValue(bookId, out var s) ? s : new CombineStatusDto();
-
     /// <summary>
     /// The book's last job, as its screen shows it: a finished one only while its originals are kept. Once they are
-    /// deleted (or the folder is replaced) the book can be changed again, and a book converted file by file keeps its id.
+    /// deleted (or the folder is replaced) the book can be changed again.
     /// <paramref name="originalFiles"/>: the number of originals kept, when known (<see cref="Originals"/>).
     /// </summary>
     public CombineStatusDto Status(Book book, int? originalFiles = null)
     {
-        var s = Status(book.Id);
+        if (book.FolderPath is not { } folder || !_jobs.TryGetValue(folder, out var s))
+        {
+            return new CombineStatusDto(); // a book without a folder of its own has no job (CannotConvert)
+        }
+
         if (s.State == "done" && (originalFiles ?? Originals(book).Files) == 0)
         {
-            _jobs.TryRemove(KeyValuePair.Create(book.Id, s));
+            _jobs.TryRemove(KeyValuePair.Create(folder, s));
             return new CombineStatusDto();
         }
 
@@ -289,16 +293,16 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         }
 
         // A running change has moved the book's files already: its reason, not the missing files'.
-        if (Busy(Status(book.Id)))
+        if (Busy(Status(book)))
         {
             return "A change of this book is running: try again when it ends.";
         }
 
-        // Only once every file of the book is in place: right after a change Jellyfin still lists the old files until
-        // it has scanned the folder again (about a minute, seen live on 12.4); or a file went missing some other way.
+        // Only once every file of the book is in place: after a change whose new files Jellyfin didn't list at once
+        // (MoveNowAsync) it lists the old ones until its next look at the folder; or a file went missing some other way.
         if (book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)))
         {
-            return "One of the book's files isn't where Jellyfin lists it: right after a change, try again once Jellyfin has scanned the book (about a minute).";
+            return "One of the book's files isn't where Jellyfin lists it: right after a change, try again once Jellyfin has scanned the book (usually a few minutes).";
         }
 
         return null;
@@ -394,7 +398,8 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         var status = new CombineStatusDto { State = "queued", Message = "Waiting for another book to finish" };
         lock (_startLock) // two requests at once (a retry) start one job
         {
-            if (_jobs.TryGetValue(book.Id, out var existing) && Busy(existing))
+            // ! : CannotConvert refuses a book without its own folder
+            if (_jobs.TryGetValue(book.FolderPath!, out var existing) && Busy(existing))
             {
                 return null;
             }
@@ -404,7 +409,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
                 return "Someone is listening to this book. Stop playback first.";
             }
 
-            _jobs[book.Id] = status;
+            _jobs[book.FolderPath!] = status;
         }
 
         _ = Task.Run(() => RunAsync(book, oneFile, format, status, _stopping.Token));

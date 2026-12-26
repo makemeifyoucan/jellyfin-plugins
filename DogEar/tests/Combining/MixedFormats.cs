@@ -56,7 +56,7 @@ sealed class MixedFormats : Shop
     {
         var (mixBook, mixFiles) = await MixedBook("Mixed " + kind, files);
         var mixRefused = await combiner.StartAsync(mixBook, true, format, default);
-        var mixStatus = await Done(mixBook.Id);
+        var mixStatus = await Done(mixBook);
         var mixOut = Path.Combine(mixBook.FolderPath!, mixBook.Title + format.Extension);
         var mixProbe = await ProbeAll(mixOut);
         Check($"combine: {kind}: combined", mixRefused is null && mixStatus.State == "done" && Audio(mixProbe) == expect && !mixFiles.Any(File.Exists),
@@ -74,7 +74,7 @@ sealed class MixedFormats : Shop
         var (trimBook, trimFiles) = await MixedBook("Mixed cut short", new[] { (".m4a", aac), (".mp3", mp3Tone) }, 20);
         File.WriteAllBytes(trimFiles[1], File.ReadAllBytes(trimFiles[1])[..60_000]);
         var trimRefused = await combiner.StartAsync(trimBook, true, AudioFormat.Aac, default);
-        var trimStatus = await Done(trimBook.Id);
+        var trimStatus = await Done(trimBook);
         Check("combine: mixed, a file cut short: stopped, the file named", trimRefused is null && trimStatus.State == "failed" && trimStatus.Message!.StartsWith("02 Two.mp3 plays only 7 of its 20 seconds", StringComparison.Ordinal), trimRefused + trimStatus.Message);
         Check("combine: mixed, a file cut short: nothing changed, nothing left", Untouched(trimBook, trimFiles), string.Join(" ", Directory.EnumerateFileSystemEntries(trimBook.FolderPath!)));
     }
@@ -99,7 +99,7 @@ sealed class MixedFormats : Shop
             """);
         var (percentBook, _) = await MixedBook("Mixed percent", new[] { (".m4a", aac), (".mp3", mp3Tone) });
         await breakCombiner.StartAsync(percentBook, true, AudioFormat.Aac, default);
-        var (percents, percentStatus) = (new List<double>(), breakCombiner.Status(percentBook.Id));
+        var (percents, percentStatus) = (new List<double>(), breakCombiner.Status(percentBook));
         for (var w = 0; w < 3000 && percentStatus.State is "queued" or "running" or "verifying"; w++) { percents.Add(percentStatus.Percent); await Task.Delay(10); }
         Check("combine: the percentage doesn't fall back at the end", percentStatus.State == "done" && percents.Max() > 50 && percents.SequenceEqual(percents.Order()), $"{percentStatus.State} {string.Join(" ", percents.Distinct())}");
         // Decodes as ffmpeg does; as the encoder it takes a little, writes a little, then fails or waits.
@@ -114,14 +114,14 @@ sealed class MixedFormats : Shop
             """);
         File.WriteAllText(mode, "fail");
         await breakCombiner.StartAsync(breakBook, true, AudioFormat.Aac, default);
-        var breakStatus = await Done(breakBook.Id, breakCombiner);
+        var breakStatus = await Done(breakBook, breakCombiner);
         Check("combine: mixed, the encoder fails part way: its own reason, nothing left", breakStatus is { State: "failed", Message: "ffmpeg failed: No space left on device" } && Untouched(breakBook, breakFiles), breakStatus.State + " " + breakStatus.Message);
         File.WriteAllText(mode, "wait");
         await breakCombiner.StartAsync(breakBook, true, AudioFormat.Aac, default);
         SpinWait.SpinUntil(() => int.TryParse(File.ReadAllText(mode), out _), 10_000);
         var encoderPid = File.ReadAllText(mode).Trim();
         await breakCombiner.StopAsync(default);
-        var stopStatus = await Done(breakBook.Id, breakCombiner);
+        var stopStatus = await Done(breakBook, breakCombiner);
         Check("combine: mixed, the server stops part way: nothing left, no ffmpeg running", stopStatus is { State: "failed", Message: "Cancelled." } && Untouched(breakBook, breakFiles) && int.TryParse(encoderPid, out _) && !Directory.Exists("/proc/" + encoderPid), $"{stopStatus.State} {stopStatus.Message} {encoderPid}");
     }
 
@@ -138,7 +138,7 @@ sealed class MixedFormats : Shop
         var plainRep = new Folder { Id = Guid.NewGuid(), Path = plainDir, Name = "Plain" };
         var plainBook = new Book { Key = plainDir, Id = plainRep.Id, LibraryId = Library, Representative = plainRep, Files = plainItems, Title = "Plain", FolderTitle = "Plain", Author = "Author", FolderPath = plainDir, DateAdded = DateTime.UtcNow, Keys = plainItems.Select(_ => (FileKey?)null).ToList() };
         var plainRefused = await combiner.StartAsync(plainBook, true, AudioFormat.Aac, default);
-        var plainStatus = await Done(plainBook.Id);
+        var plainStatus = await Done(plainBook);
         Check("combine: Vorbis files whose headers name no bit rate: joined", plainRefused is null && plainStatus.State == "done", plainRefused ?? plainStatus.State + " " + plainStatus.Message);
     }
 
@@ -169,7 +169,7 @@ sealed class MixedFormats : Shop
         }
 
         var refused = await combiner.StartAsync(book, false, AudioFormat.Opus, default);
-        var status = await Done(book.Id);
+        var status = await Done(book);
         return (Directory.EnumerateFiles(book.FolderPath!, "*.m4b").Select(f => Path.GetFileNameWithoutExtension(f)).Order(StringComparer.Ordinal).ToList(), $"{refused} {status.State} {status.Message} ");
     }
 
@@ -209,7 +209,7 @@ sealed class MixedFormats : Shop
         var (partBook, partFiles) = await MixedBook("Cut part", new[] { aacWhole, aacWhole, aacWhole }, 30);
         File.WriteAllBytes(partFiles[1], File.ReadAllBytes(partFiles[1])[..^(int)(new FileInfo(partFiles[1]).Length / 2)]);
         await combiner.StartAsync(partBook, true, AudioFormat.Aac, default);
-        var partStatus = await Done(partBook.Id);
+        var partStatus = await Done(partBook);
         Check("combine: files joined as they are, one cut off part way: refused, not made with a hole", partStatus.State == "failed" && partFiles.All(File.Exists), $"{partStatus.State} {partStatus.Message}");
     }
 
@@ -220,7 +220,7 @@ sealed class MixedFormats : Shop
         noLenBook.Files[1].RunTimeTicks = null;
         store.Set(user.Id, noLenBook.Files[2].Id, TimeSpan.FromSeconds(2).Ticks, false);
         await combiner.StartAsync(noLenBook, true, AudioFormat.Aac, default);
-        var noLenStatus = await Done(noLenBook.Id);
+        var noLenStatus = await Done(noLenBook);
         var noLenItem = FileItem(noLenStatus.OutputPath ?? noLenFiles[0], 30, "No length");
         await combiner.ApplyPendingAsync(new[] { OneFileBook(noLenItem, noLenBook.FolderPath!, "No length") }); // ! : MixedBook gives it a folder
         Check("combine: a place after a file Jellyfin has no length for stays at the same sound", noLenStatus.State == "done" && Math.Abs((store.Get(user.Id, noLenItem.Id)?.P ?? 0) - TimeSpan.FromSeconds(22).Ticks) < TimeSpan.FromSeconds(0.5).Ticks,
