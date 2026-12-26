@@ -535,6 +535,20 @@ test('next-stop', async check => {
         intro && film.startedItems() === 'film0,film1' && film.leftAlone() && !film.w.__webClientFixes.failed.length, `intro ${intro} ${film.detail()}`);
 });
 test('next-stop', async check => {
+    // A book opened in Jellyfin's book player (handed the play's options, playbackmanager.js v12.4 2290-2298), Stop
+    // while it opens: left to Jellyfin, as any play under way outside jellyfin-web's audio and video players but a
+    // song's. Its play answers, and nothing is counted or judged.
+    let open = null;
+    const reader = { name: 'Book Player', type: 'mediaplayer', id: 'bookplayer', isLocalPlayer: true, canPlayMediaType: mediaType => mediaType === 'Book', stop: () => Promise.resolve(), destroy() {} };
+    const t = await firstStop('f=next-stop', { registered: true, players: p => { reader.play = () => new t.w.Promise(resolve => { open = resolve; }); return [p.audio, p.video, reader]; } });
+    let answered = false;
+    t.pm.play({ items: [Object.assign(songItem('book1'), { MediaType: 'Book', Type: 'Book' })] }).then(() => { answered = true; }, () => { answered = true; });
+    await until(() => !!open, 30000);
+    await t.pm.stop(); await followed();
+    open(); await followed();
+    check('next-stop: a Stop while a book opens in Jellyfin\'s book player is left to Jellyfin: its play answers, nothing counted or judged', answered && !appliedCount(t.w, 'next-stop') && !checksOf(t) && !t.w.__webClientFixes.failed.length, `answered ${answered} ${t.detail()}`);
+});
+test('next-stop', async check => {
     // Stop in a picked song's gap, then Stop again with nothing playing: the song's play, refused by its number, was
     // the held gap's one play too. A film whose intro is that song, picked after, plays.
     const t = await firstStop('f=next-stop', { registered: true, pm: { intros: () => [songItem('song2')] } });

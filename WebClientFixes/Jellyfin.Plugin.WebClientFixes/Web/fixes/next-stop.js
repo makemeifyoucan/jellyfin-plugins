@@ -331,8 +331,10 @@ function stopInMove(m, p, run) {
 //    handed to its player before the page's first video element is made (the player waits for its style sheet,
 //    htmlVideoPlayer/plugin.js v12.4 1803-1806) is torn down as it answers: by then it has asked for the page,
 //    which goes Home (seen live on 12.4 with the fix watching).
-// 3. One under way in another of Jellyfin's players whose queue playbackManager runs (mpv's audio player, in
-//    Jellyfin Desktop) has its answer withheld, and the player torn down then if it holds a source (nextPlay).
+// 3. A song under way in another of Jellyfin's players whose queue playbackManager runs (mpv's audio player, in
+//    Jellyfin Desktop) has its answer withheld, and the player torn down then if it holds a source (nextPlay), as a
+//    song's in its gap is. mpv's destroy stops the one native player both of mpv's players drive (jellyfin-desktop
+//    native/mpvAudioPlayer.js 140-141, read at master; not tried on a device).
 // Nothing played, so nothing is handed to Jellyfin (no player to let go, no queue set yet). Something picked after
 // the Stop has a higher number, and plays.
 // Left to Jellyfin, the Stop lost as without the fix:
@@ -347,7 +349,7 @@ function stopInMove(m, p, run) {
 //   one item picked twice for such a player, one list is still handed after the Stop: a list has only its items'
 //   options to go by, which are the newer pick's for both.
 // - A video under way in a player of Jellyfin's that isn't jellyfin-web's (mpv's): it can't be kept from asking for
-//   the video page (above).
+//   the video page (above). And a photo, a book, a PDF or a comic that its player is opening.
 // - A film's Resume pressed twice, both presses handed to the player before the page's first video element is made:
 //   the player makes two (1803-1806, 1866-1868) and loses track of the first, which plays on. Not with skipped-load
 //   on, which hands the player the newer press alone.
@@ -355,9 +357,11 @@ function stopInMove(m, p, run) {
 // noted (left), and isn't refused later.
 // While the fix only watches, nothing is torn down at the Stop: the bug shows as the item is about to play.
 
-// Whether a play under way in a player has its answer withheld after a Stop before a first start (rule 3).
+// Whether a play under way in a player has its answer withheld after a Stop before a first start (rule 3): a song's
+// stream. Not what a photo, book, PDF or comics player is handed, the play's options (playbackmanager.js v12.4
+// 2290-2298): those are left to Jellyfin.
 function answerHeld(player, stream) {
-    return queuedPlayer(player) && !webPlayer(player) && stream.mediaType !== 'Video' && !liveStream(stream);
+    return queuedPlayer(player) && !webPlayer(player) && stream.mediaType === 'Audio' && !liveStream(stream);
 }
 
 // A Stop naming no player, with none current, that is the user's (no theme played on this page, no SyncPlay group).
