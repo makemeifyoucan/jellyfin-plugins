@@ -57,11 +57,6 @@ function playHanded(n) {
     }
 }
 
-// A player reports a start. It counts as the newest play's, which so is no failed one: a player of another plugin's is
-// handed its stream out of sight, and a start names no play.
-function playStarted() {
-    newestHanded = true;
-}
 
 // Step 1.
 function numberPlay(pm, play, self, args) {
@@ -84,7 +79,7 @@ function numberPlay(pm, play, self, args) {
         return afterSettling(function () {
             return play.apply(self, args);
         }, function () {
-            if (n === newestPlay && playPending()) {
+            if (n === newestPlay && !newestHanded) {
                 newestPlay = 0; // it failed before a player had it: an older one still on its way may play
             }
         });

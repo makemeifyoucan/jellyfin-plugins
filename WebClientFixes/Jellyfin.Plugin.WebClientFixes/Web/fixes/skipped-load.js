@@ -51,11 +51,12 @@
 //    answers late takes the place of the song picked after it, or plays beside it, a Stop ending one.
 // 8. A play that finds the current player with no stream is lost (3617): a song playing, a film picked, and
 //    another song as the film is fetched. As the play is about to be handed on (playAsked), that player, one of
-//    Jellyfin's web players left so by a numbered play still being fetched (not by Next, whose song has no number and
-//    would then play beside the pick; nor by a play handed to its player, whose load can't always be ended; nor by a
-//    channel's, whose stream is handed on), is let go of, without a word, as it is still the one jellyfin-web's pages show (67-77): the
-//    play goes on as over nothing, and the older one, bound for it or not, is refused as it comes (7). Not given a
-//    stream to hold its place (5): playbackManager would report the item it had as stopped again, at 0:00.
+//    Jellyfin's web players left so by a numbered play still being fetched, is let go of, without a word, as it is
+//    still the one jellyfin-web's pages show (67-77): the play goes on as over nothing, and the older one, bound for
+//    it or not, is refused as it comes (7). Not when left so by Next, whose song has no number and would then play
+//    beside the pick; nor by a play handed to its player, whose load can't always be ended; nor by a channel's, whose
+//    stream is handed on. Not given a stream to hold its place (5): playbackManager would report the item it had as
+//    stopped again, at 0:00.
 // Left: one of the user's that has started, picked first or last, plays on beside the other, as Jellyfin has it:
 // stopping it could stop the later pick, and would empty a queue both are in. A play with no number (theme media,
 // another plugin's, Next) is told from the others by where it is, as before. A newer play that fails once the older one
@@ -63,11 +64,11 @@
 // server for first (an instant mix, a trailer, a programme of a channel) counts as picked when that answer comes. A
 // channel is refused only where the players are asked, before the server opens its stream, which only a stop report
 // closes: once fetched it is handed on, as is any other stream the server opened (liveStream), and something picked
-// meanwhile over a playing item is lost, as before; over nothing, the one whose stream comes last plays. Lost as before,
-// too: a pick made while the one before it, picked over a playing item, loads in its player.
+// meanwhile over a playing item is lost, as before; over nothing, the one whose stream comes last plays. Lost as
+// before, too: a pick made while the one before it, picked over a playing item, loads in its player.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
-// start; a Live TV channel, whose stream on the server only a stop report closes (liveStream); photos and books, which
+// start; a load of a stream the server opened, a channel's (liveStream); photos and books, which
 // play beside a song; another plugin's player. A Stop while an item loads is next-stop's.
 // Not checked after an upgrade: a load dropped here never gets to show whether Jellyfin would have dropped it.
 // Retired by a plugin release (FixedIn).
@@ -245,8 +246,8 @@ function tellOlder() {
 }
 
 // Rules 6 and 7: a stream a player is handed and isn't to play: the player keeps the one it had (a player with a queue
-// of its own is handed a list, no stream of its), and the play is never answered. current: the current player, left with
-// no stream, is given this one's to hold its place (5). Not for an older play's (rule 8 sees to that player at the
+// of its own is handed a list, no stream of its), and the play is never answered. current: the current player, left
+// with no stream, is given this one's to hold its place (5). Not for an older play's (rule 8 sees to that player at the
 // next play): playbackManager would report that item as stopped, at 0:00.
 function withhold(player, stream, had, tell, current) {
     if (player.streamInfo === stream) {
@@ -342,7 +343,9 @@ function hookSkippedLoads(pm) {
         if (stream && !themeStream(stream)) {
             themeIds = null;
         }
-        playStarted(); // rules 7 and 8
+        // Rules 7 and 8: a start names no play, and counts as the newest one's, which so is no failed one (a player
+        // of another plugin's is handed its stream out of sight).
+        playHanded(newestPlay);
     });
     chainMethod(pm, 'play', function (play) {
         return function () {
