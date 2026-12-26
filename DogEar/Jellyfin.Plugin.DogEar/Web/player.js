@@ -1620,7 +1620,7 @@
         // go for the pick); and Jellyfin's own plays have no mark: which play a file is of is taken from its item and
         // its place (startOf).
         // the stream that lost, to another player's start or a newer start here (replaced): its play() isn't answered
-        var gaveWay = null, gaveWayBy = null; // and the play that asked for its item (its move)
+        var gaveWay = null;
         var stoppedStream = null; // the stream on its way when a Stop ended its move (see emptied)
         // the plays asked of playbackManager under way (their moves)
         var starts = [];
@@ -1702,7 +1702,6 @@
         function lost(stream, m) {
             (m.settle || noop)();
             gaveWay = stream;
-            gaveWayBy = m;
         }
 
         // Another local player's start is reported: its play is the one playing. A file's start still on its way here
@@ -1798,6 +1797,7 @@
                 // Not the start DogEar watches: untold. See leftEmpty.
                 log('a newer start since: not played', item);
                 lost(streamInfo, m);
+                cameUnplayed(streamInfo.item);
                 leftEmpty(streamInfo);
                 return true;
             }
@@ -1809,6 +1809,7 @@
             }
             log('another player plays as the file comes: not played', item);
             lost(streamInfo, m);
+            cameUnplayed(streamInfo.item);
             tellStart(streamInfo, 'interrupted', ++startsAsked); // untold, DogEar would send its own start again
             return true;
         }
@@ -1888,7 +1889,8 @@
             return move;
         }
 
-        // The files asked for here, by their item's id: { coming, stopped, by }. A start asks for this player's profile
+        // The files asked for here, by their item's id: { coming, stopped, by, asks }, the starts that asked since
+        // the file was last not coming. A start asks for this player's profile
         // (12.4 line 2683) as the item before is stopped: its file is coming until its play() arrives, however slow the
         // server, or its start ends without: for a play as it settles (by: its move), for another start (Next, the page's
         // first) at a 'playbackcancelled'. A Stop, before or since, has the file not played, however often it was asked
@@ -1905,10 +1907,18 @@
         }
 
         function noteComing(item) {
-            var m = moveUnderWay(), stopped = endedFor(item) || (m && m.stopped);
+            var m = moveUnderWay(), stopped = endedFor(item) || (m && m.stopped), was = fileOf(item);
             pauseNext = kept(); // a Pause taken in the move is the coming file's
-            filesAsked[bareId(item.Id)] = { coming: true, stopped: stopped, by: m };
+            filesAsked[bareId(item.Id)] = { coming: true, stopped: stopped, by: m, asks: (was.coming ? was.asks : 0) + 1 };
             (m || {}).asked = true;
+        }
+
+        // One of the starts that asked for a file has come, and its play() isn't played (it lost): the file is
+        // still coming if another start asked for it since. Which start a play() is of needn't be known for that.
+        function cameUnplayed(item) {
+            var f = fileOf(item);
+            f.asks -= 1;
+            f.coming = f.coming && f.asks > 0;
         }
 
         function eachFile(fn) {
@@ -1987,10 +1997,9 @@
                 log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
             }
             var f = fileOf(streamInfo.item);
-            // The file's note stays only when it is a play's (a play's ends as it settles), and, for a stream that
-            // lost, another play's than its own: a newer start of the same file, still on its way. A stream of no
-            // play known may be the note's own play's: the note ends.
-            f.coming = f.coming && !!f.by && !(way && !(gaveWayBy.settle && f.by.settle && f.by !== gaveWayBy));
+            // After a Stop, the file's note stays only when it is a play's (a play's ends as it settles). For a
+            // stream that lost, see cameUnplayed: one that had loaded here ended its own note as it came.
+            f.coming = f.coming && (way || !!f.by);
             self.streamInfo = opts;
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
                 deps.loading.hide();

@@ -6486,6 +6486,71 @@ run(async () => {
             { songOn, refused, item: t.hub.item() && t.hub.item().Id, changing: !!t.hub.changing(), paused: t.player.paused() });
         done(t, 'the newest start wins: a refused file of no play known');
     }
+    {
+        // A folder's file (of no play known) loads from idle, the folder is picked again, and a song's start ends the
+        // first load: the note that the file is coming is the second start's, and stays. A Pause pressed once the
+        // song has ended is the file's, which comes paused.
+        const A = book('a1', 30);
+        const t = await setup({ items: { w0: book('w0', 30), a1: A }, own: true, durationOf: heldFile('a1'), pm: { library: { fo1: A } } });
+        await watched(t);
+        t.pm.play({ ids: ['fo1'], serverId: 'srv1' });
+        await turns();
+        const loading = !!t.hub.item() && t.hub.item().Id === 'a1' && who(t) === null;
+        t.pm.hold('precheck');
+        t.pm.play({ items: [song('s1')] }).catch(() => {});
+        await turns();
+        t.pm.unhold('precheck');
+        t.pm.hold('playbackInfo');
+        t.pm.play({ ids: ['fo1'], serverId: 'srv1' });
+        await turns();
+        t.pm.unhold('playbackInfo');
+        t.pm.release('precheck');
+        await turns(20);
+        const songOn = playsSong(t, 's1'), gave = logged(t, 'another player started as the file loaded: not played').length;
+        t.own.end();
+        await turns(10);
+        t.pm.pause();
+        await turns();
+        const pausedBefore = t.player.paused();
+        t.pm.release('playbackInfo');
+        await turns(20);
+        t.media.metadata(t.el(), 1800);
+        await turns(20);
+        check('a folder\'s file loads, the folder is picked again, a song\'s start ends the first load: a Pause is kept for the second start',
+            loading && songOn && gave === 1 && pausedBefore && t.hub.item() && t.hub.item().Id === 'a1' && t.el().paused,
+            { loading, songOn, gave, pausedBefore, item: t.hub.item() && t.hub.item().Id, elPaused: t.el().paused });
+        done(t, 'the newest start wins: a second start of a file whose first load gave way');
+    }
+    {
+        // A folder picked twice (both files of no play known), the first file refused as a song plays: one of the
+        // two starts that asked for the file has come, and the file is still coming for the other.
+        const A = book('a1', 30);
+        const t = await setup({ items: { w0: book('w0', 30), a1: A }, own: true, pm: { library: { fo1: A } } });
+        await watched(t);
+        t.pm.hold('playbackInfo');
+        t.pm.play({ ids: ['fo1'], serverId: 'srv1' });
+        await turns();
+        t.pm.play({ ids: ['fo1'], serverId: 'srv1' });
+        await turns();
+        t.pm.unhold('playbackInfo');
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        const songOn = playsSong(t, 's1');
+        t.pm.release('playbackInfo');
+        await turns(20);
+        const refused = logged(t, 'another player plays as the file comes: not played').length;
+        t.own.end();
+        await turns(10);
+        t.pm.pause();
+        await turns();
+        const pausedBefore = t.player.paused();
+        t.pm.release('playbackInfo');
+        await turns(40);
+        check('a folder picked twice, the first file refused as a song plays: a Pause is kept for the second',
+            songOn && refused === 1 && pausedBefore && t.hub.item() && t.hub.item().Id === 'a1' && t.el().paused,
+            { songOn, refused, pausedBefore, item: t.hub.item() && t.hub.item().Id, elPaused: t.el().paused });
+        done(t, 'the newest start wins: a file asked for twice, the first refused');
+    }
     for (const how of ['its item given', 'its id given']) {
         // An e-book or photos opened after a book's pick are handed to their own player, and nothing is stopped for
         // them (playOther, `playbackmanager.js` 12.4 lines 2343 and 2290-2298): no play the book's file loses to. The
