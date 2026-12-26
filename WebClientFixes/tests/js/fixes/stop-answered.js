@@ -72,6 +72,11 @@ test('stop-answered', async check => {
     const held = lost.told(); await lost.answer(0); const after = lost.told();
     lost.send(); await lost.answer(204);
     check('stop-answered: ...or has failed, and the next Stop\'s answer brings its own', !held && after === 'song1' && lost.told() === 'song1,song1' && !lost.failed(), `${held} | ${after} | ${lost.detail()}`);
+    // A report that never settles (another server's, gone) holds nothing up once another was sent.
+    const gone = await stops('f=stop-answered');
+    await gone.plays(song1); gone.send('/Sessions/Playing/Progress'); gone.send('/Sessions/Playing/Progress'); await gone.answer(204, 1);
+    gone.send(); await gone.plays(song1); await gone.answer(204, 1);
+    check('stop-answered: ...one that never settles, with another answered since, holds nothing up', gone.told() === 'song1' && gone.counted() === 1 && !gone.failed(), gone.detail());
     // Another plugin's player (DogEar's reports its books itself).
     const book = await stops('f=stop-answered', { players: ({ another, video }) => [another('dogearplayer'), video] });
     await book.plays(song1); book.send(); await book.answer(204);

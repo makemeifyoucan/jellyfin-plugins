@@ -28,25 +28,27 @@ function reportAfterStop(pm) {
 
 FIXES['stop-answered'] = function () {
     withPlaybackManager(function (pm) {
-        var onTheirWay = 0, stopAnswered = false; // progress reports sent, not settled; a Stop answered meanwhile
-        var settled = function () {
-            onTheirWay--;
-            if (stopAnswered && !onTheirWay) {
-                stopAnswered = false;
-                setTimeout(reportAfterStop, 0, pm); // once the client has let go of the report that settled
-            }
+        var report = function () {
+            reportAfterStop(pm);
         };
+        var onItsWay = null; // the last progress report sent, until it settles
         onFetchResult(function (input, init, result) {
-            var report = init && init.method === 'POST' && REPORT_URL.exec(String((input && input.url) || input));
-            if (report && report[1].toLowerCase() === 'progress') {
-                onTheirWay++;
+            var sent = init && init.method === 'POST' && REPORT_URL.exec(String((input && input.url) || input));
+            if (sent && sent[1].toLowerCase() === 'progress') {
+                onItsWay = result;
+                var settled = function () {
+                    onItsWay = onItsWay === result ? null : onItsWay;
+                };
                 result.then(settled, settled);
-            } else if (report) {
+            } else if (sent) {
                 result.then(function () {
-                    if (onTheirWay) {
-                        stopAnswered = true;
+                    if (onItsWay) {
+                        var later = function () {
+                            setTimeout(report, 0); // once the client has let go of the one that settled
+                        };
+                        onItsWay.then(later, later);
                     } else {
-                        reportAfterStop(pm);
+                        report();
                     }
                 }, noop);
             }
