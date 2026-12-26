@@ -64,7 +64,7 @@ sealed class GuessedLengths : Shop
         await Make(guessFiles[0], Misguessed(opening), "-c:a", "aac", "-b:a", "64k");
         var guess = await MarkSecond(guessBook);
         var guessRefused = await combiner.StartAsync(guessBook, true, AudioFormat.Aac, default);
-        var guessStatus = await Done(guessBook.Id);
+        var guessStatus = await Done(guessBook);
         var guessOut = Path.Combine(guessBook.FolderPath!, guessBook.Title + ".m4b");
         var guessMade = File.Exists(guessOut) ? await FfTools.ProbeAsync("ffprobe", guessOut, default) : null;
         Check($"combine: mixed, a file whose length ffprobe guesses {kind}: combined in full, at its own bit rate",
@@ -87,7 +87,7 @@ sealed class GuessedLengths : Shop
         // An .aac file's header on each packet goes when it is copied to an m4b.
         var unsaidSound = copy ? await PacketHash(new[] { "-f", "concat", "-safe", "0", "-i", unsaidList }.Concat(ext == ".aac" ? new[] { "-bsf:a", "aac_adtstoasc" } : Array.Empty<string>()).ToArray()) : string.Empty;
         var unsaidRefused = await combiner.StartAsync(unsaidBook, true, format, default);
-        var unsaidStatus = await Done(unsaidBook.Id);
+        var unsaidStatus = await Done(unsaidBook);
         var unsaidOut = Path.Combine(unsaidBook.FolderPath!, unsaidBook.Title + format.Extension);
         var unsaidProbe = await ProbeAll(unsaidOut);
         var unsaidTone = (await Tones(unsaidOut, 2))[1];
@@ -110,7 +110,7 @@ sealed class GuessedLengths : Shop
         await Make(eachFiles[0], Misguessed(0), mp3NoLength);
         await MarkSecond(eachBook);
         var eachRefused = await combiner.StartAsync(eachBook, false, AudioFormat.Opus, default);
-        var eachStatus = await Done(eachBook.Id);
+        var eachStatus = await Done(eachBook);
         var eachLengths = new List<double>();
         foreach (var f in eachFiles) { eachLengths.Add(Seconds(await ProbeAll(Path.ChangeExtension(f, ".m4b")))); }
         Check("convert: a file that states no length", eachRefused is null && eachStatus.State == "done" && eachLengths.All(s => Math.Abs(s - 30) < 0.2), $"{eachRefused} {eachStatus.State} {eachStatus.Message} {string.Join(" ", eachLengths)}");
@@ -129,7 +129,7 @@ sealed class GuessedLengths : Shop
         await MarkSecond(shortBook);
         chapters[shortBook.Files[0].Id] = Enumerable.Range(0, 6).Select(n => new ChapterInfo { Name = "Part " + n, StartPositionTicks = TimeSpan.FromSeconds(5 * n).Ticks }).ToList();
         var shortRefused = await combiner.StartAsync(shortBook, oneFile, AudioFormat.Opus, default);
-        var shortStatus = await Done(shortBook.Id);
+        var shortStatus = await Done(shortBook);
         var shortStarts = ChapterStarts(await ProbeAll(oneFile ? Path.Combine(shortBook.FolderPath!, shortBook.Title + ".m4b") : Path.ChangeExtension(shortFiles[0], ".m4b")));
         Check($"{(oneFile ? "combine" : "convert")}: a file whose length is guessed too short keeps its last chapters",
             shortBook.Files[0].RunTimeTicks < TimeSpan.FromSeconds(24).Ticks && shortStarts.Take(6).Select(x => Math.Round(x)).SequenceEqual(new double[] { 0, 5, 10, 15, 20, 25 }),

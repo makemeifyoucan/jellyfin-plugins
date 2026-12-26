@@ -20,10 +20,10 @@ public sealed class SeriesWatch
     public List<string> Released { get; set; } = new();
 
     /// <summary>
-    /// Gets or sets a value indicating whether <see cref="Released"/> keys a box set by its range ("1-3"). Recorded before
-    /// that, a box set was keyed by its first number, so on the next check its range key is the back catalogue, not news.
+    /// Gets or sets the ASIN of the Audible series <see cref="Released"/> was read from: another series' places say nothing
+    /// of this one's. Null: recorded before it was kept.
     /// </summary>
-    public bool RangesKeyed { get; set; }
+    public string? AudibleSeries { get; set; }
 
     /// <summary>Gets or sets the books found new, shown for <see cref="NewInSeries.Shown"/>.</summary>
     public List<NewBook> New { get; set; } = new();
@@ -47,6 +47,13 @@ public sealed class NewBook
 
     /// <summary>Whether it is still shown as new (found less than <see cref="NewInSeries.Shown"/> ago).</summary>
     public bool ShownAt(DateTime nowUtc) => nowUtc - FoundUtc <= NewInSeries.Shown;
+
+    public static NewBook From(SeriesEntry e, DateTime foundUtc) =>
+        new() { Asin = e.Asin, Sequence = e.Sequence, Number = e.Number, Title = e.Title, Year = e.Year, CoverUrl = e.CoverUrl, FoundUtc = foundUtc };
+
+    /// <summary>This book in a listing, by its ASIN, else (another edition) by its title as written; null: not listed.</summary>
+    public SeriesEntry? In(List<SeriesEntry> listing) =>
+        listing.Find(e => string.Equals(Asin, e.Asin, StringComparison.OrdinalIgnoreCase)) ?? listing.Find(e => string.Equals(Title, e.Title, StringComparison.OrdinalIgnoreCase));
 
     public SeriesEntry ToEntry() => new(Asin, Sequence, Number, Title, Year, false, CoverUrl);
 }

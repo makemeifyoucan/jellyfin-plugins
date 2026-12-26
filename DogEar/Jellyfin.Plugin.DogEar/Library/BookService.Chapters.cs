@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Controller.Entities;
@@ -27,6 +28,7 @@ public sealed partial class BookService
     private const string ChaptersNotRead = "Jellyfin couldn't read the book's chapters just now, so nothing was changed. Try again.";
     private static int _chapterVersion;
     private readonly ConditionalWeakTable<Book, ChapterCacheEntry> _chapterCache = new();
+    private volatile IReadOnlyDictionary<Guid, IReadOnlyList<ChapterInfo>>? _keptMarkers; // KeepChaptersAsync under way: by file
 
     /// <summary>Call after writing chapters to Jellyfin (that doesn't count as a library change).</summary>
     public static void ChaptersChanged() => Interlocked.Increment(ref _chapterVersion);
@@ -67,6 +69,36 @@ public sealed partial class BookService
     {
         var list = BuildChapters(book, out _, out var unread, lengths);
         return unread is null ? list : throw new InvalidOperationException(ChaptersNotRead, unread);
+    }
+
+    /// <summary>
+    /// Runs work that has Jellyfin list a book's new files, its old files' markers answered as they were until it ends:
+    /// Jellyfin deletes them with the files (ItemPersistenceService.cs 12.4, line 141), and a page opened meanwhile would
+    /// have a chapter a file, each with the number of another chapter afterwards.
+    /// </summary>
+    public async Task KeepChaptersAsync(Book book, Func<Task> work)
+    {
+        var markers = new Dictionary<Guid, IReadOnlyList<ChapterInfo>>();
+        foreach (var file in book.Files)
+        {
+            Exception? unread = null;
+            var read = MarkersOf(file, 0, null, ref unread); // 0: whatever its length
+            if (unread is null) // else asked for again, as any file's
+            {
+                markers[file.Id] = read;
+            }
+        }
+
+        _keptMarkers = markers;
+        try
+        {
+            await work().ConfigureAwait(false);
+        }
+        finally
+        {
+            _keptMarkers = null;
+            ChaptersChanged(); // a file with the same id can have others now
+        }
     }
 
     // unread: why some of its files' markers couldn't be read; those files then have none.
@@ -141,7 +173,7 @@ public sealed partial class BookService
         {
             try
             {
-                markers = _chapters.GetChapters(file.Id);
+                markers = _keptMarkers?.GetValueOrDefault(file.Id) ?? _chapters.GetChapters(file.Id);
             }
             catch (Exception ex)
             {
