@@ -3999,6 +3999,23 @@ run(async () => {
             check('play after a long pause, a chapter in another file, Pause between the files, another chapter: stays paused', between && playingItem(t) === MULTI_IDS[0] && t.player.paused(), { between, at: t.at(), paused: t.player.paused() });
             t.w.close();
         }
+        {
+            // A chapter in another file picked on a paused book, then Play before the old file is stopped for it: the
+            // old file stays paused, and the chapter plays when it comes. Played, the old file was heard from its old
+            // place meanwhile (dogear-bug-start-over-paused-book-plays-old 1, seen live).
+            const t = await paused(() => null, { away: 1000, pmDelay: 400 });
+            await openQueue(t.w);
+            t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="2"]').click();
+            await wait(50);
+            t.pm.unpause();
+            await wait(200);
+            const old = { item: playingItem(t), paused: t.player.paused(), elPaused: t.hub.element().paused };
+            await wait(4000);
+            check('a chapter in another file picked on a paused book, then Play: the old file stays paused, and the chapter plays when it comes',
+                old.item === MULTI_IDS[1] && old.paused && old.elPaused && playingItem(t) === MULTI_IDS[2] && !t.player.paused() && !t.hub.element().paused && t.asked.length === 0,
+                { old, item: playingItem(t), paused: t.player.paused(), asked: t.asked.length });
+            t.w.close();
+        }
         // A place picked in the old file meanwhile: the newer place still plays, and isn't lost to a skip from the old one.
         for (const method of ['DirectPlay', 'Transcode']) {
             for (const [name, seek] of [['DogEar\'s skip', t => t.doc.querySelector('.abp-player [data-act="back"]').click()], ['a seek on Jellyfin\'s bar', t => t.pm.seek(70 * TICKS)]]) {
@@ -11587,14 +11604,15 @@ run(async () => {
         t.w.close();
     }
     {
-        // ... and pressed twice before DogEar says so: neither press's start plays by itself later (review round 4)
+        // ... and pressed twice before DogEar says so: the second press keeps the start on its way (keepsStart), which,
+        // with the one sent again, doesn't play by itself later (review round 4)
         const t = await heldStart();
         await wait(3000);
         t.doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
         const told = await toldNotStarted(t), late = t.pm.held('playbackInfo');
         answer(t, 'playbackInfo');
         await wait(5000);
-        check('Play pressed twice, then said not to have come: the book doesn\'t play by itself as the answers come', told && late === 3
+        check('Play pressed twice, then said not to have come: the book doesn\'t play by itself as the answers come', told && late === 2
             && playingItem(t) === null && startsOf(t.pm, B1) === 0, { told, late, item: playingItem(t), starts: startsOf(t.pm, B1) });
         t.w.close();
     }
@@ -11653,6 +11671,30 @@ run(async () => {
         }
         const chapter = Math.floor(single.Chapters[2].StartTicks / TICKS);
         check('a chapter picked while Play\'s start is on its way, the answers in turn: the chapter plays', at[0] === null && at[1] === chapter && startsOf(t.pm, A1) === 1, { at, chapter, starts: startsOf(t.pm, A1) });
+        t.w.close();
+    }
+    {
+        // ... and Play pressed while a chapter's start is on its way keeps that start: a start of its own, the newest,
+        // would play from the book's old place over the chapter (dogear-bug-start-shows-wrong-place 1, seen live)
+        const t = await setup('#/home', { __own: true, __play: atChapter(single) });
+        t.pm.hold('playbackInfo');
+        await wait(900);
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        t.doc.querySelector('.abp-browser [data-book="book1"] .cardImageContainer').click();
+        await wait(500);
+        t.doc.querySelector('.abp-book [data-chapter="2"]').click();
+        await waitFor(() => t.pm.held('playbackInfo') === 1);
+        const plays = posted(t.calls, 'Audiobooks/Books/book1/Play').length;
+        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        await wait(1000);
+        const asked = { held: t.pm.held('playbackInfo'), plays: posted(t.calls, 'Audiobooks/Books/book1/Play').length - plays };
+        answer(t, 'playbackInfo');
+        await wait(1000);
+        const chapter = Math.floor(single.Chapters[2].StartTicks / TICKS);
+        check('Play pressed while a chapter\'s start is on its way: no start of its own, and the chapter plays', asked.held === 1 && asked.plays === 0
+            && playingItem(t) === A1 && !t.hub.element().paused && Math.floor(t.hub.position() / TICKS) === chapter && startsOf(t.pm, A1) === 1,
+            { asked, item: playingItem(t), at: t.hub.position() / TICKS, chapter, starts: startsOf(t.pm, A1) });
         t.w.close();
     }
     {

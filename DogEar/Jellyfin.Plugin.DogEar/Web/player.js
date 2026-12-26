@@ -97,7 +97,7 @@
     hub.seek = hub.setRate = hub.setGain = hub.watch = hub.letGo = hub.giveUp = noop;
     hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
     hub.contextState = function () { return 'none'; };
-    hub.lastStop = hub.picks = hub.starts = function () { return 0; };
+    hub.lastStop = hub.picks = hub.starts = hub.leftAt = function () { return 0; };
     hub.picksSince = function () { return []; };
     hub.picked = noop;
     hub.stoppedFor = function () { return ''; };
