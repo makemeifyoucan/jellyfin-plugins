@@ -1,15 +1,16 @@
 // ================================================================== fix: deleted-rows: jellyfin #10700 (a discussion)
 //
 // Every web client: an episode deleted on its season's page, or a song on its album's, stays in the list until the
-// page is opened again; pressing it then plays the one after it, or opens an error. The item's menu (shortcuts.js v12.4
-// 179-180) and the multi-select tell the list's container to refresh, but the item page draws its lists itself
-// (itemDetails/index.js renderChildren, 1351) and gives the container nothing to fetch with, so refreshItems does
-// nothing (emby-itemscontainer.js). Seen live on 12.4 with no plugin.
-// Here, once the server has deleted an item, its rows and cards leave every such list on the pages kept open. Left alone:
-// - a list Jellyfin refreshes itself: one that can fetch, a collection's (the item page gives it a notifyRefreshNeeded
-//   of its own, itemDetails/index.js 1725-1733), and React's;
-// - an item with more versions: the server makes another version the item, under its own id (LibraryManager.cs v12.4
-//   503-537), so the row goes on standing for something, as Jellyfin leaves it;
+// page is opened again; pressing it then plays the one after it, or opens an error. The item's menu tells the list's
+// container to refresh (shortcuts.js v12.4 179-180), but the item page draws its lists itself (itemDetails/index.js
+// renderChildren, 1351) and gives the container nothing to fetch with, so refreshItems does nothing
+// (emby-itemscontainer.js). The multi-select tells none: it has let go of what was picked by the time the server
+// answers (multiSelect.js 309-312). Seen live on 12.4 with no plugin.
+// Here, once the server has deleted an item, its rows and cards leave every such list on the pages kept open. Left:
+// - a list that can fetch, and React's;
+// - an episode with more versions: only its own file goes (Episode.cs v12.4 GetDeletePaths), and the server makes
+//   another version the episode, under its own id (LibraryManager.cs 503-537), so the row still stands for something. A
+//   film's versions share its folder, which goes whole (Video.cs GetDeletePaths);
 // - the play queue's rows (a queue entry's own id: the entry is still queued);
 // - the TV layout, where taking out the row with the focus could leave the remote with nothing to move from.
 // Not checked: a row gone doesn't show who took it out, as a list's own next page, sort or filter redraws it too.
@@ -18,12 +19,12 @@
 function strandedRows(id) {
     var found = document.querySelectorAll('.itemsContainer .listItem[data-id], .itemsContainer .card[data-id]');
     return Array.prototype.filter.call(found, function (row) {
-        if (idOf(row.getAttribute('data-id')) !== id || row.getAttribute('data-playlistitemid') || row.querySelector('.mediaSourceIndicator')) {
+        if (idOf(row.getAttribute('data-id')) !== id || row.getAttribute('data-playlistitemid') ||
+            row.getAttribute('data-type') === 'Episode' && row.querySelector('.mediaSourceIndicator')) {
             return false;
         }
         var list = row.closest('.itemsContainer');
-        return typeof list.refreshItems === 'function' && !list.fetchData &&
-            !Object.prototype.hasOwnProperty.call(list, 'notifyRefreshNeeded');
+        return typeof list.refreshItems === 'function' && !list.fetchData;
     });
 }
 
