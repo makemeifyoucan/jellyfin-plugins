@@ -74,6 +74,23 @@ function addStyle(css) {
     styleElement.appendChild(document.createTextNode(css + '\n'));
 }
 
+// Calls fn with each element as it comes to show, or to match, under a style rule of the fix's that runs an animation of
+// this name (animation: <name> 1ms): one that changes nothing, here only to be heard. One listener for them all.
+var shownFns = null;
+
+function onShown(name, fn) {
+    if (!shownFns) {
+        shownFns = {};
+        document.addEventListener('animationstart', function (e) {
+            if (Object.prototype.hasOwnProperty.call(shownFns, e.animationName)) {
+                attempt('an element shown', shownFns[e.animationName], [e.target]);
+            }
+        }, true);
+    }
+    shownFns[name] = fn;
+    addStyle('@keyframes ' + name + ' { from { opacity: 1; } to { opacity: 1; } }');
+}
+
 // Puts a style fix's rules on (its class, 'wcf-' + its id, on <html>) if it repairs: at the start, and again when a
 // watch sees the bug and brings the fix back. Whether they are on.
 function ruleOn(fix) {

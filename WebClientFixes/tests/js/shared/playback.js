@@ -1,0 +1,90 @@
+// ================================================================ fixture: jellyfin-web's playback (the shared fake)
+'use strict';
+const {
+    installFakeMedia, makeDeps, eventsOf, makePlaybackManager, makePluginManager
+} = require('../../../../tools/fake-jellyfin');
+const { makeHtmlAudioPlayer, makeHtmlVideoPlayer } = require('../../../../tools/fake-jellyfin-players');
+const { makeHls } = require('../../../../tools/fake-hls');
+const { turns, until, wait } = require('./run');
+const { setup } = require('./page');
+
+// jellyfin-web 12.4's playbackManager with Jellyfin's own audio and video players in its list, on the page's media
+// elements (tools/fake-jellyfin.js and tools/fake-jellyfin-players.js say what they follow, and what they leave out),
+// in place of a playbackManager written for one fix: the page's media and Web Audio are the fake's, the script meets
+// playbackManager as a browser's page hands it out (Events.on: a component subscribing to it; opts.unseen: none
+// does). opts.app: the Android app's page (NativeInterface), whose playbackManager the app hands out once its plugins
+// have loaded (hand(): NavigationHelper, when the harness says). opts.eventsLate: window.Events set once the script has
+// started, as index.jsx does. opts.tv: a TV's audio player (no fade); opts.players: the list, from { audio, video,
+// another, exo } (the first two by default; another(id, kind): another plugin's player, with the body of Jellyfin's
+// audio player or, kind 'video', its video player; exo: a stand-in for the Android app's ExoPlayer); opts.pm:
+// options for the fake playbackManager; opts.profile: the device's profile (DIRECT_PLAY by default);
+// opts.before(window), opts.hash: as setup's; opts.made(pm, { audio, video }): before the script meets playbackManager (a
+// Jellyfin that differs: its methods wrapped under the fix's). t.atPlay: a function to run, once, as playbackManager
+// next hands a player a stream (the stream set on the player, its element not yet touched). played(): the items
+// handed to a player so far. Every media element lasts 180 s, as a songItem.
+const songItem = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 1800000000, Container: 'mp3', AudioCodec: 'mp3' });
+const filmItem = id => ({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 6000000000, Container: 'mp4' });
+const DIRECT_PLAY = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
+async function jellyfinPlayback(fixes, opts = {}) {
+    let media = null;
+    const s = await setup(fixes, { audio: false, hash: opts.hash, before: win => {
+        media = installFakeMedia(win);
+        media.defaultDuration = 180;
+        if (opts.app) { win.NativeInterface = {}; }
+        if (!opts.eventsLate) { eventsOf(win); }
+        if (opts.before) { opts.before(win); }
+    } });
+    const w = s.w, deps = makeDeps(w, null, { profile: opts.profile || DIRECT_PLAY });
+    const Hls = opts.hls ? makeHls(w) : undefined; // a browser playing HLS through hls.js
+    const audio = makeHtmlAudioPlayer(w, deps, { tv: opts.tv, hls: Hls, head: opts.head }), video = makeHtmlVideoPlayer(w, deps, { hls: Hls, updateVideoUrl: opts.updateVideoUrl });
+    // The Android app's video player, ExoPlayer (jellyfin-android, app/src/main/assets/native/ExoPlayerPlugin.js): first
+    // for a video played full screen, with a queue of its own (getPlaylist); it triggers no event and never becomes current.
+    const exo = { name: 'ExoPlayer', type: 'mediaplayer', id: 'exoplayer', priority: -1, isLocalPlayer: true, played: [],
+        play(o) { this.played.push(...o.items.map(item => item.Id)); return w.Promise.resolve(); }, stop: () => w.Promise.resolve(), destroy() {},
+        canPlayMediaType: mediaType => mediaType === 'Video', canPlayItem: (item, playOptions) => playOptions.fullscreen,
+        getPlaylist: () => w.Promise.resolve([]), getDeviceProfile: () => w.Promise.resolve({ DirectPlayProfiles: [{ Type: 'Video' }, { Type: 'Audio' }] }) };
+    const another = (id, kind) => Object.assign((kind === 'video' ? makeHtmlVideoPlayer : makeHtmlAudioPlayer)(w, deps, { hls: Hls, head: opts.head }), { id, name: 'Other Player' });
+    const players = opts.players ? opts.players({ audio, video, another, exo }) : [audio, video];
+    players.forEach(player => {
+        const play = player.play;
+        player.play = function () { const during = s.atPlay; s.atPlay = null; if (during) { during(); } return play.apply(this, arguments); };
+    });
+    // opts.registered: pluginManager registers the players once the fixes are there, as jellyfin-web registers a plugin
+    // loaded after them; else playbackManager has them from the start.
+    const pluginManager = makePluginManager(w);
+    const pm = makePlaybackManager(w, null, Object.assign({ players: opts.registered ? [] : players, pluginManager, errorDelay: 0 }, opts.pm));
+    deps.playbackManager = pm;
+    const hand = () => { w.NavigationHelper = { playbackManager: pm }; };
+    if (opts.registered) { players.forEach(player => pluginManager.register(player)); }
+    if (opts.made) { opts.made(pm, { audio, video }); }
+    if (!opts.unseen) { w.Events.on(pm, 'playerchange', () => {}); }
+    // stopReports(): where each stop was reported, in seconds; starts(): how many starts were reported; started(n):
+    // once there are more than n.
+    const stopReports = () => pm.reports.filter(r => r.kind === 'stopped').map(r => r.PositionTicks / 10000000);
+    const starts = () => pm.reports.filter(r => r.kind === 'start').length;
+    // startedItems(), stoppedItems(): the items of the start reports, and of the stop reports, joined.
+    const reportedItems = kind => pm.reports.filter(r => r.kind === kind).map(r => r.ItemId).join();
+    const startedItems = () => reportedItems('start'), stoppedItems = () => reportedItems('stopped');
+    const started = async n => { await until(() => starts() > n, 30000); await wait(0); };
+    const played = () => pm.streamInfos.map(streamInfo => streamInfo.item.Id); // the items handed to a player so far
+    // The media elements given a source so far, in the page or taken out of it; those of them still loading; the last
+    // one given a source.
+    const elements = () => Array.from(new Set(media.loads.map(l => l.el)));
+    const loading = () => elements().filter(el => el.getAttribute('src') && el.readyState === 0 && !el.error);
+    const lastElement = () => media.loads[media.loads.length - 1].el;
+    // With opts.hls: each playlist hls.js still waits for is parsed (after Hls.hold = true).
+    const manifests = () => { if (Hls) { Hls.instances.filter(h => !h.destroyed).forEach(h => h.manifest()); } };
+    // The server answers a change of stream held at pm.hold's changeInfo, then, where playbackManager waits for it, the
+    // stopActiveEncodings held at stopEncoding: the player has the new stream, and no timer has passed.
+    const answerChange = async () => {
+        pm.release('changeInfo');
+        await turns();
+        if (pm.held('stopEncoding')) { pm.release('stopEncoding'); }
+        await turns();
+    };
+    return Object.assign(s, {
+        media, deps, pm, pluginManager, audio, video, exo, hand, Hls, stopReports, starts, startedItems, stoppedItems, started, played, elements, loading, lastElement, manifests, answerChange
+    });
+}
+
+module.exports = { songItem, filmItem, DIRECT_PLAY, jellyfinPlayback };

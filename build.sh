@@ -47,6 +47,8 @@ if ! [[ $JOBS =~ ^[1-9][0-9]*$ ]]; then
     echo "--jobs takes how many test suites run at once, 1 or more: not '$JOBS'" >&2
     exit 2
 fi
+# For a suite that runs several tests at once itself (DogEar's tests/Combining): no more than this.
+export BUILD_JOBS=$JOBS
 
 # --release names a plugin --manifest releases: said before anything is built, not after the whole build.
 if [[ " ${PACKAGE_ARGS[*]} " == *" --release "* && " ${PACKAGE_ARGS[*]} " != *" --manifest "* && " ${PACKAGE_ARGS[*]} " != *" --repo "* ]]; then
