@@ -588,7 +588,7 @@ test('skipped-load', async check => {
     const [nextOn, nextOff] = await Promise.all([next('f=skipped-load'), next('f=')]);
     check('skipped-load: a film picked while Next\'s song is fetched: the song plays alone, as without the fix', nextOn.sounding() === 'song2' && nextOn.now() === 'song2' && nextOff.sounding() === 'song2' && !nextOn.failed(), nextOn.detail() + ' | off ' + nextOff.detail());
     // A newer pick that another plugin's player plays is no failed one: the older song, fetched meanwhile, isn't played.
-    const book = Object.assign(songItem('songbook1'));
+    const book = songItem('songbook1');
     const other = await skips('f=skipped-load', { players: p => [Object.assign(p.another('dogearplayer'), { canPlayItem: item => /book/.test(item.Id) }), p.audio, p.video] });
     await other.pick(song1); await until(() => other.now() === 'song1', 9000); await followed();
     await other.pickHeld('info', song2); await wait(3000); other.pm.unhold('playbackInfo');

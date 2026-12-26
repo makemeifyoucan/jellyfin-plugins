@@ -79,7 +79,7 @@ function numberPlay(pm, play, self, args) {
         return afterSettling(function () {
             return play.apply(self, args);
         }, function () {
-            if (n === newestPlay && !newestHanded) {
+            if (n === newestPlay && playPending()) {
                 newestPlay = 0; // it failed before a player had it: an older one still on its way may play
             }
         });
@@ -90,7 +90,7 @@ function numberPlay(pm, play, self, args) {
 
 // The options of the first of items that have a play's number, or null.
 function numberedOptions(items) {
-    for (var i = 0; i < (items || []).length; i++) {
+    for (var i = 0, count = items ? items.length : 0; i < count; i++) {
         var asked = items[i] && items[i].playOptions;
         if (asked && numberIn(asked.aspectRatio)) {
             return asked;
@@ -156,14 +156,14 @@ function onPlayAsked(player, mark, asked) {
 // queue of its own is handed a list, with none of the play's options (2493-2505): the number is its items'.
 function takeNumber(stream) {
     var asked = stream.item ? stream.item.playOptions : numberedOptions(stream.items);
-    var n = numberIn(stream.aspectRatio) || numberIn(asked && asked.aspectRatio);
-    if (numberIn(stream.aspectRatio)) {
+    var n = numberIn(stream.aspectRatio), listed = numberIn(asked && asked.aspectRatio);
+    if (n) {
         stream.aspectRatio = undefined;
     }
-    if (asked && numberIn(asked.aspectRatio)) {
+    if (listed) {
         asked.aspectRatio = undefined;
     }
-    return n;
+    return n || listed;
 }
 
 // The plays numbered, from the first play after playbackManager is found, for the fixes that go by the numbers: this

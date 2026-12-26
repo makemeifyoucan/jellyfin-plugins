@@ -234,11 +234,10 @@ function tellOlder() {
 }
 
 // Rules 6 and 7: a stream a player is handed and isn't to play: the player keeps the one it had (a player with a queue
-// of its own is handed a list, no stream of its), and the play is never answered. hold: the current player, left with
+// of its own is handed a list, no stream of its), and the play is never answered. current: the current player, left with
 // no stream, is given this one's to hold its place (5). Not for an older play's (rule 8 sees to that player at the
 // next play): playbackManager would report that item as stopped, at 0:00.
-function withhold(player, stream, had, tell, hold) {
-    var current = hold && currentPlayer(foundPm);
+function withhold(player, stream, had, tell, current) {
     if (player.streamInfo === stream) {
         player.streamInfo = had || null;
     }
@@ -264,7 +263,7 @@ function firstPlay(stream, play, player) {
             return new Promise(noop);
         }
     } else if (theme && ours && !themeDue(stream)) {
-        return withhold(player, stream, had, tellRefused, true);
+        return withhold(player, stream, had, tellRefused, currentPlayer(foundPm));
     } else {
         player.__wcfPlace = null;
     }
