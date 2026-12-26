@@ -70,11 +70,11 @@ administrator, a plugin install, or `docker restart`. The card shows four stages
 Once Jellyfin is back, the card says how long the restart took (the server's own measure, from the moment it began to
 stop). It also names any plugin that failed to load, and any still waiting for another restart. It then reloads the
 page, so the page runs the server's current scripts, and shows the report again after the reload. Without a failure, the
-report goes after 20 seconds. While something plays in the page (a film, a song or a book, playing or paused), the card
-doesn't reload it: what is already loaded often plays on through a restart, and the reload would stop it. It has a
+report goes after 20 seconds. While something plays in the page (a film, a song or an audiobook, playing or paused), the
+card doesn't reload it: what is already loaded often plays on through a restart, and the reload would stop it. It has a
 *Reload now* button instead, goes after 20 seconds, failure or not, and shows again when you open another page with
-nothing playing. When this plugin itself didn't load, the page isn't reloaded (the card would go with it) and the card
-says so until you press Done.
+nothing playing. An e-book, comic or PDF open in Jellyfin's reader doesn't count: the page is reloaded. When this plugin
+itself didn't load, the page isn't reloaded (the card would go with it) and the card says so until you press Done.
 
 While Jellyfin is down:
 - **The tab's title** follows the restart ("↻ Restarting 0:42 · Jellyfin", then "✓ Jellyfin is back"), so you can work
@@ -269,7 +269,8 @@ with why. A task or a plugin that saves its settings even later writes over them
   first setup was finished, which would open the setup again to anyone, a file with a control character in it (pasted
   into a setting, say) or General settings Jellyfin can't read, which it would replace with its defaults, and a file of
   Jellyfin's or a plugin's under a name in other capitals (`Encoding.xml` for `encoding.xml`). On Windows, where Jellyfin
-  reads that one too, rename it on the server: the copies made from then on can be put back.
+  reads that one too, rename it on the server before you put General or Transcoding back, or the folders it names (next
+  point) are lost: the plugin looks for them under the exact name only. The copies made from then on can be put back.
 - **Not the folders you chose** for Jellyfin's cache and metadata (in General) and for transcoding, nor the ffmpeg set in
   `encoding.xml` (both in Transcoding): those in use now stay, since Jellyfin may not start with one that has gone. When
   the copy has others the form names them. The dashboard sets a folder, and tries it first. With the file itself lost,
