@@ -288,6 +288,11 @@ public static partial class TextMatch
         var theirs = Tokens(Normalise(title));
         var cut = Math.Max(SpacedDash(name), name.LastIndexOf(": ", StringComparison.Ordinal));
         var after = cut > 0 ? Tokens(Normalise(name[(cut + 1)..])) : [];
+        if (after.IsSubsetOf(SeriesWords))
+        {
+            after = []; // "Mistborn - The Trilogy": no name of its own
+        }
+
         var (whole, part) = (Names(ours, theirs), Names(after, theirs));
         var rank = whole > 0 ? whole + 3 : part > 0 ? part + 1 : SameButForSeriesWords(ours, theirs) || SameButForSeriesWords(after, theirs) ? 1 : 0;
         return (rank, Overlap(ours, theirs).Jaccard);

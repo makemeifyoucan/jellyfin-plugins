@@ -2402,6 +2402,7 @@ foreach (var (folder, wanted, held) in new (string, string, string[])[]
     ("Dragonlance Chronicles", "Dragonlance Chronicles", ["Dragonlance Chronicles#1; Dragonlance#1", "Dragonlance#2; Dragonlance Chronicles#2", "Dragonlance#4"]), // the umbrella's name but for such a word
     ("Shannara Trilogy", "The Original Shannara Trilogy", ["The Original Shannara Trilogy#1; Shannara#1", "Shannara#2; The Original Shannara Trilogy#2", "Shannara#3"]), // all of the folder's words before the umbrella's name but for one
     ("The Riftwar Cycle - The Riftwar Saga", "The Riftwar Saga", ["The Riftwar Cycle#1; The Riftwar Saga#1", "The Riftwar Saga#2; The Riftwar Cycle#2", "The Riftwar Cycle#3"]),
+    ("Mistborn - The Trilogy", "The Mistborn Saga", ["The Mistborn Saga#1; The Cosmere Trilogy#1", "The Cosmere Trilogy#2; The Mistborn Saga#2"]),
     ("The Mistborn Saga", "The Mistborn Saga", ["The Mistborn Saga#; The Cosmere#"]), // an omnibus alone: no number, but the folder's very name
     ("Neither", "Tales Ax", ["Tales Ax#1; Tales Bx#1"]), // alike in all: the same one in either order, or the news would start over with each change
     ("Neither", "Tales Ax", ["Tales Bx#1; Tales Ax#1"]),

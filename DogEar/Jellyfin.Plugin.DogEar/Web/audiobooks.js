@@ -559,7 +559,7 @@
             // none in unheard end credits: it isn't a move back into the book (backFromEnd)
             var back = cfg && state.detail && fileIndexOf(playingId()) >= 0 && !creditsUnheard() ? rewindSeconds(awayMs) : 0;
             if (back > JUMP_S) {
-                noJump(state.detail.Book.Id);
+                noJump();
             }
             return back;
         };
@@ -1408,8 +1408,10 @@
 
     function onFileEnded(info) {
         fileEnded = true;
-        if (!planPending()) { // else what comes is the start's, a jump from the place it was asked at
-            noJump(state.detail && state.detail.Book.Id);
+        if (!planPending()) {
+            noJump();
+        } else if (heardAt) {
+            heardAt.ended = true; // what comes is the start's, a jump, or if that fails the next file (noteHeard)
         }
         playedOut = normId(info.itemId);
         queueMoved = false; // it went nowhere: what comes now follows this file's end
@@ -1662,7 +1664,7 @@
         if (c && c.Index < to && !(allowed && allowed.index === c.Index)) {
             if (skipNow(d, c)) {
                 if (heardAt && heardIn(heardAt) < chapters()[to].BookStartTicks) {
-                    noJump(d.Book.Id); // from a place in them
+                    noJump(); // from a place in them
                 }
                 goChapter(to, 'auto'); // opening credits: on to the first real chapter
                 skipTried.plan = state.planned;
@@ -2168,14 +2170,11 @@
     }
 
     // The book shown at the place a start goes to (there), before the server's answer; null: it goes where the server has
-    // the book, which is no jump. planned.from is the place it was at: the one before the start this one overtakes
+    // the book, which is no jump (planned.anew, for noteHeard). planned.from is the place it was at: the one before the start this one overtakes
     // (before), if that one had moved it too and wasn't answered.
     function showPicked(planned, there, before) {
-        if (!there || !heardAt) {
-            noJump(planned.book, planned); // stopped, it has left no place either
-        }
+        planned.anew = !there;
         if (!there) {
-            jump = null; // over: the server can have it far from here
             return;
         }
         planned.from = before && before.from && before.book === planned.book && !before.file ? before.from
@@ -8015,7 +8014,7 @@
     onPlayer('timeupdate seeking', noteHeard);
 
     function noteHeard() {
-        var i = cfg && state.playing ? fileIndexOf(playingId()) : -1;
+        var item = playingId(), i = cfg && state.playing ? fileIndexOf(item) : -1;
         if (i < 0 || planPending()) {
             return; // between two files, or the old one while a start is on its way: the place gone to is told once it plays
         }
@@ -8023,8 +8022,16 @@
             heardAt = jump = null;
             return;
         }
-        var id = normId(state.detail.Book.Id), was = heardAt && heardAt.book === id ? heardAt : {}, pos = filePos(i);
-        heardAt = { book: id, item: playingId(), pos: pos, skipped: 0, known: pos >= 10 * TICKS || was.known && !(was.start && overtakenBy(was.start)), credits: state.creditsAllowed };
+        var id = normId(state.detail.Book.Id), was = heardAt && heardAt.book === id ? heardAt : {}, pos = filePos(i), p = state.planned;
+        // Whether DogEar's last start brought this, not one that failed or was stopped before a play of Jellyfin's own.
+        var ours = function () { return p.file === item && !overtakenBy(p); };
+        if (p.anew && ours()) {
+            p.anew = jump = null;
+            was = {};
+        } else if (was.ended && !ours()) {
+            was = { known: true }; // the next file, by listening
+        }
+        heardAt = { book: id, item: item, pos: pos, skipped: 0, known: pos >= 10 * TICKS || was.known || ours(), credits: state.creditsAllowed };
         if (jump && fileIndexOf(jump.from.item) < 0) {
             jump = null; // another book's, or its file is gone (combined)
         }
@@ -8060,12 +8067,10 @@
         return fileStart(fileIndexOf(p.item)) + p.pos;
     }
 
-    // The next place reported in that book is the listener's, and no jump, wherever it is: the next file after one played
-    // to its end (whose measured length can be wrong by minutes), a start at the place the server has, opening credits
-    // skipped, a step back after a pause set to more than a minute. start: DogEar's, which can fail: not then a place that
-    // Jellyfin's own start of the book reports.
-    function noJump(bookId, start) {
-        heardAt = { book: normId(bookId), known: true, start: start };
+    // The next place reported in the book shown is the listener's, and no jump, wherever it is: the next file after one played
+    // to its end (whose measured length can be wrong by minutes), opening credits skipped, a step back after a pause set to more than a minute.
+    function noJump() {
+        heardAt = { book: state.detail && normId(state.detail.Book.Id), known: true };
     }
 
     // Whether the book plays on this page's own player, outside a SyncPlay group.

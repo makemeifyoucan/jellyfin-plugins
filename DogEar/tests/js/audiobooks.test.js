@@ -17187,6 +17187,52 @@ run(async () => {
             w.close();
         }
         {
+            // The book stopped, its Resume refused, then a chapter picked: a slider touched by mistake as it begins has a way back.
+            let offline = true;
+            const t = await playingAt(multiFiles[0].ItemId, 4 * 60, { __play: (plan, q) => (offline ? Promise.reject(new TypeError('Failed to fetch')) : byPlace(multi)(plan, q)) }), { w, doc } = t;
+            await openQueue(w);
+            t.pm.stop();
+            await wait(500);
+            doc.querySelector('.abp-player [data-act="play"]').click();
+            await wait(500);
+            offline = false;
+            pickChapter(t, 1);
+            await wait(1500);
+            playTo(w, t.a = t.hub.element(), 5);
+            t.hub.seek(200 * TICKS);
+            await landed(t);
+            check('way back: from the first seconds of a chapter picked after a start that was refused', playingItem(t) === multiFiles[1].ItemId && wayBack(doc) === 'Back to 5:05', playingItem(t) + ' ' + wayBack(doc));
+            w.close();
+        }
+        {
+            // A jump, then another book's Play refused as the first plays on: the way back is still there.
+            const t = await playingAt(A1, 12 * 60, { __play: () => Promise.reject(new TypeError('Failed to fetch')), 'Audiobooks/Locate/fedc0000000000000000000000000004': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' } }), { w, doc, pm } = t;
+            pm.nextTrack();
+            await landed(t);
+            w.location.hash = '#/details?id=fedc0000000000000000000000000004&serverId=srv1';
+            await wait(1000);
+            doc.querySelector('.abp-book [data-act="resume"]').click();
+            await wait(500);
+            await landed(t);
+            check('way back: still there as another book\'s Play is refused', playingItem(t) === A1 && wayBack(doc) === 'Back to 12:05', playingItem(t) + ' ' + wayBack(doc));
+            w.close();
+        }
+        {
+            // A chapter picked as a file ends minutes before its measured length, and refused: the next file comes by listening.
+            const t = await setup('#/home', { __durations: (url, id) => (id === multiFiles[0].ItemId ? 120 : undefined), __play: () => wait(1500).then(() => Promise.reject(new TypeError('Failed to fetch'))) }), { w, doc } = t;
+            t.a = await addAudio(w, multiFiles[0].ItemId, 100);
+            await wait(1300);
+            playTo(w, t.a, 105);
+            await openQueue(w);
+            pickChapter(t, 2);
+            await wait(300);
+            await playToEnd(w, t.a, 120);
+            await wait(2500);
+            await landed(t);
+            check('way back: none as the next file comes by listening, a chapter picked meanwhile refused', playingItem(t) === multiFiles[1].ItemId && wayBack(doc) === null, playingItem(t) + ' ' + wayBack(doc));
+            w.close();
+        }
+        {
             // A chapter of another file picked in a file's last seconds, the server slow: the file plays to its end meanwhile.
             const t = await playingAt(multiFiles[0].ItemId, 4 * 60 + 50, { __play: (plan, q) => wait(2500).then(() => byPlace(multi)(plan, q)) }), { w, doc } = t;
             await openQueue(w);
