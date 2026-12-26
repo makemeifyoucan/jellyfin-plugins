@@ -51,17 +51,20 @@ public sealed partial class BookService
         if (fileId is Guid picked)
         {
             var file = book.IndexOf(picked);
-            if (file < 0 || positionTicks < 0 || (book.Files[file].RunTimeTicks is > 0 and var length && positionTicks >= length))
+            if (file >= 0 && positionTicks >= 0 && !(book.Files[file].RunTimeTicks is > 0 and var length && positionTicks >= length))
+            {
+                plan.StartIndex = file;
+                plan.StartPositionTicks = positionTicks;
+                return plan;
+            }
+
+            if (bookPositionTicks is null)
             {
                 // The book no longer has that place. Not the chapter with its number instead, for a file renamed or
                 // converted since (a new id): where each file is a chapter, nothing tells that it is the same one.
                 plan.Error = "chapters-changed";
                 return plan;
             }
-
-            plan.StartIndex = file;
-            plan.StartPositionTicks = positionTicks;
-            return plan;
         }
 
         if (chapterIndex is int ci)
