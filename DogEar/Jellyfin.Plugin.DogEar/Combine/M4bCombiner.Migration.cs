@@ -113,12 +113,12 @@ public sealed partial class M4bCombiner
     {
         try
         {
-            var match = BookMetadataService.IdsOf(_books.LiveItem(book.Representative));
+            var item = _books.SavedItem(book.Representative.Id);
             lock (_pendingLock)
             {
-                if (_pending.Find(m => m.Id == id) is { } recorded)
+                if (item is not null && _pending.Find(m => m.Id == id) is { } recorded)
                 {
-                    recorded.Match = match;
+                    recorded.Match = BookMetadataService.IdsOf(item);
                     SavePending();
                 }
             }

@@ -135,8 +135,10 @@ public sealed partial class BookIndex
 
             foreach (var group in groups)
             {
-                // The kept book keeps its item, and so its id, too: Jellyfin takes the folder's out with the files.
-                books.Add(BookOf(libId, group, group.Key == kept?.Key ? kept.Representative : null, () => folders ??= LoadFolders(libId)));
+                // The kept book keeps its item, and so its id, too: as it is saved (an edit), or as it was once Jellyfin has
+                // taken it out with the files.
+                var item = group.Key == kept?.Key ? _libraryManager.RetrieveItem(kept.Representative.Id) ?? kept.Representative : null;
+                books.Add(BookOf(libId, group, item, () => folders ??= LoadFolders(libId)));
             }
         }
 

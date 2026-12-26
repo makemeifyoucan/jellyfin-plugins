@@ -402,4 +402,11 @@ public sealed partial class BookService
     /// (UserDataManager.cs v12.4 line 372), so the index's copy gives the data as it was when the index was built.
     /// </summary>
     public BaseItem LiveItem(BaseItem file) => _library.GetItemById(file.Id) ?? file;
+
+    /// <summary>
+    /// The item as it was saved last, or null when it is gone. GetItemById can give a folder as it was before: Jellyfin keeps
+    /// folders in memory, and saving a copy, as DogEar does (ItemWrites), doesn't replace the one kept
+    /// (LibraryManager.UpdateItemsAsync, `LibraryManager.cs` v12.4 lines 2660-2745).
+    /// </summary>
+    public BaseItem? SavedItem(Guid id) => _library.RetrieveItem(id);
 }

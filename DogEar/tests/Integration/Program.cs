@@ -94,6 +94,7 @@ var chapters = new Dictionary<Guid, IReadOnlyList<ChapterInfo>>
 // gives one object for a folder (Emby.Server.Implementations/Library/LibraryManager.cs:1696). otherRows: rows that no
 // query of the library lists (items of no library, the slow scan's books, which its own library lists).
 var otherRows = new List<BaseItem>();
+var inMemory = new Dictionary<Guid, BaseItem>(); // folders as Jellyfin keeps them, other than they are saved
 BaseItem? RowOf(Guid id) => allItems.Concat(folders).Concat(otherRows).FirstOrDefault(i => i.Id == id);
 BaseItem? FindByPath(string path)
 {
@@ -214,6 +215,7 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
     "FindByPath" => FindByPath((string)a![0]!),
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && ItemReadHook(g) => null,
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && ++itemReads > 0 && g == failRead => throw new InvalidOperationException("database is locked"),
+    "GetItemById" when a!.Length == 1 && a[0] is Guid g && inMemory.TryGetValue(g, out var kept) => kept,
     "GetItemById" when a!.Length == 1 && a[0] is Guid g => allItems.Concat(folders).Concat(new BaseItem[] { collection }).FirstOrDefault(i => i.Id == g),
     "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => RowOf(g) is { } row ? Stored.Read(row) : null,
     "GetUserRootFolder" => userRoot,
@@ -3348,6 +3350,7 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
         "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => listRows.Of(folders: q.IncludeItemTypes.Contains(BaseItemKind.Folder)),
         "FindByPath" => listRows.At((string)a![0]!),
         "GetItemById" when a!.Length == 1 && a[0] is Guid g => listRows.WithId(g),
+        "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => listRows.WithId(g) is { } row ? Stored.Read(row) : null,
         _ => listRows.Listens(m.Name, a) ? null : Common(m, a)
     });
     using var listIndex = new BookIndex(listLibrary, overrides, NullLogger<BookIndex>.Instance);
@@ -3383,12 +3386,16 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
 
     // Two of three files converted, the last one kept as it was. It is played on right after the job said done.
     var eachBook = await ListedBook("Listed Each", (".mp3", mp3Tone), (".mp3", mp3Tone), (".m4a", aac));
-    string? heldPlay = null, stateMeanwhile = null;
+    string? heldPlay = null, stateMeanwhile = null, textMeanwhile = null;
     var (eachStatus, eachNow) = await Change(eachBook, false, () =>
     {
         heldPlay = svc.BuildPlan(eachBook, user, null, null, false).Error;
         stateMeanwhile = lister.Status(eachBook).State;
+        listRows.WithId(eachBook.Id)!.Overview = "Edited meanwhile"; // ! : a book of several files is its folder, which stays
+        listIndex.Invalidate();
+        textMeanwhile = listIndex.GetBook(eachBook.Id)?.Representative.Overview;
     });
+    Check("a description edited while the new files are being listed shows", textMeanwhile == "Edited meanwhile", textMeanwhile);
     var eachFiles = eachNow is null ? "" : string.Join(",", eachNow.Files.Select(f => Path.GetExtension(f.Path)));
     Check("a converted book's new files are listed, and everyone's place and bookmarks in them, when the job says done",
         eachStatus.State == "done" && eachFiles == ".m4b,.m4b,.m4a" && Place(eachNow) == "file 3 at 20.0" && store.GetBookmarks(user.Id, eachBook.Id) is [{ FileIndex: 2 }]
@@ -3471,13 +3478,15 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     // The match picked in Identify goes on the new files, new items to Jellyfin, before Jellyfin first looks them up
     // (dogear-bug-match-forgotten-by-convert). It is saved, as Jellyfin reads an item in a disc folder again before that. It
     // was picked while the job ran, the last time as everyone's places had just been recorded: the job then asks who plays.
+    // Jellyfin keeps the book's folder in memory as it was before the picks (BookService.SavedItem).
     var unmatched = await ListedBook("Listed Match", (".mp3", mp3Tone), (".mp3", mp3Tone));
     var (picks, unmatchedRow) = (0, (Folder)listRows.WithId(unmatched.Id)!); // ! : listed above
-    folders.Add(unmatchedRow); // as the library the job reads it in
+    var unmatchedKept = new Folder { Id = unmatchedRow.Id, Path = unmatchedRow.Path };
+    inMemory[unmatchedRow.Id] = unmatchedKept;
     asSessionsAsked = () => unmatchedRow.ProviderIds = new() { [ProviderKeys.Match] = $"OpenLibrary:OL{++picks}W", ["Imdb"] = "tt1" };
     var (matchStatus, matchNow) = await Change(unmatched, false);
     asSessionsAsked = null;
-    folders.Remove(unmatchedRow);
+    inMemory.Remove(unmatchedRow.Id);
     Check("a converted book's new files have the match their book had, and no other id",
         matchStatus.State == "done" && matchNow is { Files.Count: 2 } && matchNow.Files.All(f => f.ProviderIds is { Count: 1 } ids && ids[ProviderKeys.Match] == $"OpenLibrary:OL{picks}W"),
         $"{matchStatus.State} {matchStatus.Message} {string.Join(",", matchNow?.Files.Select(f => $"{f.ProviderIds?.Count} {f.GetProviderId(ProviderKeys.Match)}") ?? [])}, pick {picks}");
