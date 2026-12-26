@@ -23,6 +23,8 @@ public sealed class OpenLibrarySource : SourceBase
 
     public override string Name => "OpenLibrary";
 
+    public override bool KeepsToAuthor => true;
+
     public override async Task<IReadOnlyList<BookCandidate>> SearchAsync(string title, string? author, CancellationToken ct)
     {
         var url = $"https://openlibrary.org/search.json?limit=8&fields={Fields}&title=" + Q(title)

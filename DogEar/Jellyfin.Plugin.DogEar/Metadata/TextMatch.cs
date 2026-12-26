@@ -16,6 +16,10 @@ public static partial class TextMatch
 {
     private const int MaxCompare = 200;
 
+    // Names at least this alike are the same author's ("Leo Tolstoy", "Lev Tolstoi": 0.82). Of the 780 pairs of 40
+    // well-known authors, 9 are over it ("Stephen King", "Stephen Fry").
+    private const double SameAuthor = 0.45;
+
     private static readonly HashSet<string> StopWords = new(StringComparer.Ordinal) { "the", "a", "an", "of", "and", "unabridged", "abridged", "novel", "audiobook", "edition" };
 
     // What marks the start of a subtitle in a title as written: "Dune: Book One", "Dune (Book One)", "Dune – Book One".
@@ -27,6 +31,9 @@ public static partial class TextMatch
         "a", "an", "the", "novel", "book", "bk", "volume", "vol", "part", "series", "saga", "trilogy", "edition", "unabridged", "abridged",
         "audiobook", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "first", "second", "third"
     };
+
+    // Names of an author's folder that name none (normalised).
+    private static readonly HashSet<string> NoAuthors = new(StringComparer.Ordinal) { "various", "various authors", "various artists", "unknown", "unknown author", "unknown artist", "anthology", "anthologies" };
 
     private static readonly SearchValues<char> Dashes = SearchValues.Create("-\u2013\u2014");
 
@@ -207,6 +214,26 @@ public static partial class TextMatch
         }
 
         return best;
+    }
+
+    /// <summary>
+    /// Whether the candidate can be by the wanted author, going by the names ("The Gift" is Danielle Steel's, and Cecelia
+    /// Ahern's). True with no author on one side ("Various Authors" is none): nothing says otherwise. A name spelled another
+    /// way, in initials or in part is the same author's; a pen name isn't.
+    /// </summary>
+    public static bool CanBeBy(string? wanted, IReadOnlyCollection<string> authors) =>
+        string.IsNullOrWhiteSpace(wanted) || IsNoAuthor(wanted) || authors.All(IsNoAuthor) || AuthorSimilarity(wanted, authors) >= SameAuthor
+        || authors.Any(a => SameNameShortened(Flip(wanted), a));
+
+    private static bool IsNoAuthor(string name) => NoAuthors.Contains(Normalise(name));
+
+    // One name's words all in the other ("Tolkien", "J.R.R. Tolkien"; the first of "Douglas Preston, Lincoln Child"), or
+    // the same surname and first initial ("P. D. James", "Phyllis Dorothy James").
+    private static bool SameNameShortened(string a, string b)
+    {
+        var (na, nb) = (Normalise(a).Split(' '), Normalise(b).Split(' '));
+        return na[0].Length > 0 && nb[0].Length > 0
+            && (na.All(nb.Contains) || nb.All(na.Contains) || (na[0][0] == nb[0][0] && SameWord(na[^1], nb[^1])));
     }
 
     /// <summary>

@@ -5038,7 +5038,7 @@ run(async () => {
         q('[data-act="play"]').click();
         await wait(50);
         m = sent().pop();
-        check('cast: pause', m.op === 'playpause' && paused());
+        check('cast: pause', m.op === 'playpause' && m.paused === true && paused(), JSON.stringify(m));
         q('[data-act="speed"]').click();
         await wait(30);
         await pick(doc, '2');
@@ -5252,7 +5252,21 @@ run(async () => {
         check('cast there: a seek made here is reported (the position jumped)', reports().length === n + 1 && Math.abs(r.pos - 25 * MIN) < TICKS, (reports().length - n) + ' ' + JSON.stringify(r));
         send('playpause');
         await wait(500);
-        check('cast there: pause', a.paused && reports().pop().paused === true);
+        check('cast there: pause (an older DogEar\'s, which says only play/pause)', a.paused && reports().pop().paused === true);
+        // Pressed there as the book was paused here (a headset): it stays paused; the same for a Play.
+        n = reports().length;
+        send('playpause', { paused: true });
+        await wait(500);
+        check('cast there: a Pause for a book paused here already leaves it paused, and is answered', a.paused && reports().length === n + 1 && reports().pop().paused === true, a.paused + ' ' + (reports().length - n));
+        send('playpause', { paused: false });
+        await wait(500);
+        check('cast there: a Play', !a.paused && reports().pop().paused === false, a.paused);
+        send('playpause', { paused: false });
+        await wait(500);
+        check('cast there: a Play for a book that plays already leaves it playing', !a.paused && reports().pop().paused === false, a.paused);
+        send('playpause', { paused: true });
+        await wait(500);
+        check('cast there: a Pause', a.paused && reports().pop().paused === true, a.paused);
         // No heartbeat: nothing changes for a minute, nothing is sent (the player is looked at meanwhile: an element event).
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() + 60000;
@@ -7729,6 +7743,32 @@ run(async () => {
         await wait(600);
         const asked = calls.filter(c => c.path === 'Audiobooks/Resolve/movie1').length;
         check('detail pages: a non-book is looked up once', asked === 1, String(asked));
+        w.close();
+    }
+    for (const [how, own] of [['scan', false], ['scan', true], ['settings', false], ['settings', true], ['scan as its answer comes', false], ['scan as its answer comes', true]]) {
+        // ...and again once it may have become a book: after a scan, and after DogEar's settings (a library ticked)
+        const id = 'fedc0000000000000000000000000009', subs = [];
+        const { w, calls, doc, routes } = await setup('#/home', { __cfg: { OpenLibrariesInBrowser: own },
+            __api: () => ({ subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; } }) });
+        const path = own ? 'Audiobooks/Locate/' + id : 'Audiobooks/Resolve/' + id;
+        const late = /answer/.test(how), getJSON = w.ApiClient.getJSON;
+        if (late) { // the first answer, that it is no book, comes after the scan's end
+            w.ApiClient.getJSON = url => { const r = getJSON(url); r.catch(() => {}); return url.includes(path) && !routes[path] ? wait(1500).then(() => r) : r; };
+        }
+        w.location.hash = '#/details?id=' + id + '&serverId=s';
+        await wait(600);
+        const before = calls.filter(c => c.path === path).length;
+        routes[path] = own ? { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' } : multi.Book;
+        w.location.hash = how === 'settings' ? '#/configurationpage?name=DogEar' : '#/home';
+        await wait(300);
+        if (/^scan/.test(how)) {
+            subs.forEach(s => s.types.includes('LibraryChanged') && s.fn({}, { MessageType: 'LibraryChanged' }));
+        }
+        await wait(late ? 2500 : 0);
+        w.location.hash = '#/details?id=' + id + '&serverId=s';
+        await wait(800);
+        const shown = own ? !!doc.querySelector('.abp-book') : !!doc.querySelector('.abp-detail-btn');
+        check(`an item DogEar didn't know, a book since (${how}): ${own ? "DogEar's page" : 'its buttons'} on the next visit`, before === 1 && shown, { before, shown });
         w.close();
     }
 
