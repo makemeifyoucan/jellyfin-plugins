@@ -196,7 +196,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             lock (_lateStop)
             {
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
-                _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), !string.IsNullOrEmpty(e.PlaySessionId), null));
+                _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(e.PlaySessionId), null));
                 var before = _playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids.Before(e.PlaySessionId) : null;
                 if (_books.StartedPlaying(book, u, e.Session.DeviceId))
                 {
