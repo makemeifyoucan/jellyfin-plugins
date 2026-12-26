@@ -8024,7 +8024,7 @@
         }
         var id = normId(state.detail.Book.Id), was = heardAt && heardAt.book === id ? heardAt : {}, pos = filePos(i), p = state.planned;
         // Whether DogEar's last start brought this, not one that failed or was stopped before a play of Jellyfin's own.
-        var ours = function () { return p.file === item && !overtakenBy(p); };
+        var ours = function () { return p.file === item && hub.starts() > p.starts && !overtakenBy(p); };
         if (p.anew && ours()) {
             p.anew = jump = null;
             was = {};

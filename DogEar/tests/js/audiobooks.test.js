@@ -3738,19 +3738,25 @@ run(async () => {
         };
         const YES = () => ({ Moved: true }), NO = () => ({ Moved: false });
 
-        {
-            // A jump made while paused, the way back from it still open: over once the book goes on where another device got to.
-            const t = await paused(YES, { plan: { StartIndex: 2, StartPositionTicks: 200 * TICKS } });
+        for (const fails of [false, true]) {
+            // A jump made while paused, the way back from it still open: over once the book goes on where another device got to,
+            // still there when that start fails.
+            const t = await paused(YES, { plan: { StartIndex: fails ? 1 : 2, StartPositionTicks: 200 * TICKS } });
             const button = () => (t.doc.querySelector('.abp-back-to:not(.abp-back-gone) button') || { textContent: null }).textContent;
             t.hub.seek(290 * TICKS);
             await turns();
             playTo(t.w, t.a, 290);
             const shown = button();
             t.later(60000);
+            if (fails) {
+                t.pm.play = () => Promise.reject(new TypeError('Failed to fetch'));
+            }
             t.pm.unpause();
             await wait(2500);
             playTo(t.w, t.a, t.a.currentTime + 0.2);
-            check('way back: gone as Play goes on where another device got to', /^Back to 6:/.test(shown) && playingItem(t) === MULTI_IDS[2] && button() === null, shown + ' ' + playingItem(t) + ' ' + button());
+            await wait(1100); // the button's next second
+            check('way back: ' + (fails ? 'still there as a Play that would go on elsewhere fails' : 'gone as Play goes on where another device got to'),
+                /^Back to 6:/.test(shown) && playingItem(t) === MULTI_IDS[fails ? 1 : 2] && button() === (fails ? shown : null), shown + ' ' + playingItem(t) + ' ' + button());
             t.w.close();
         }
         for (const method of ['DirectPlay', 'Transcode']) {
