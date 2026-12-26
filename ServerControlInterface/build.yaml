@@ -1,6 +1,6 @@
 name: "Server Control Interface"
 guid: "cbf53e64-2d62-4883-9b0c-d1e8e0991e94"
-version: "0.4.0.0"
+version: "0.5.0.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "DogEar"
@@ -10,20 +10,22 @@ overview: "Restart when it suits you, see who plays what and how, what needs a l
 description: >
   Replaces the dashboard's Restart button with a dialog that shows who is watching, which tasks are running and which
   plugins are waiting for the restart, and lets you restart now, when nobody is watching, after warning viewers, or at
-  a set time. While Jellyfin restarts, a card in the corner follows each stage (shutting down, offline, starting, back),
-  reports how long it took and any plugin that failed to load, and reloads the page once Jellyfin is back. Sessions
-  shows who plays what and how the server delivers it (converting and why, in words), the server's CPU and memory,
-  and stops playback or messages everyone. Server health reports low disks, missing library folders, plugins and
-  tasks that failed, crashes and errors in the log, and says so on administrators' dashboard pages when a check every
-  5 minutes finds something wrong. Server log searches, filters and follows Jellyfin's log, each
-  error with its exception. Updates lists newer versions of Jellyfin and of each plugin, with what changed, and installs a
-  plugin's when you say so. Settings backups keeps copies of Jellyfin's, your libraries' and your plugins' settings, made
-  before each plugin install, at each stop and every day, and puts back the parts you pick. Maintenance mode lets only
-  administrators in while you work (it stays on through restarts), stops or lets finish what is playing, and shows
-  everyone else your message on a maintenance screen that carries on by itself when it's over.
+  a set time. While Jellyfin restarts, a card in the corner follows each stage (shutting down, offline, starting,
+  back), reports how long it took and any plugin that failed to load, and reloads the page once Jellyfin is back (or
+  offers to, while something plays in it). Sessions shows who plays what and how the server delivers it (converting
+  and why, in words), the server's CPU and memory, and stops playback or messages everyone. Server health reports low
+  disks, missing library folders, plugins and tasks that failed, crashes and errors in the log, and says so on
+  administrators' dashboard pages when a check every 5 minutes finds something wrong. Server log searches, filters and
+  follows Jellyfin's log, each error with its exception. Updates lists newer versions of Jellyfin and of each plugin,
+  with what changed, and installs a plugin's when you say so. Settings backups keeps copies of Jellyfin's, your
+  libraries' and your plugins' settings, made before each plugin install, at each stop and every day, takes back one
+  you downloaded, and puts back the parts you pick. Maintenance mode lets only administrators in while you work (it
+  stays on through restarts), stops or lets finish what is playing, and shows everyone else your message on a
+  maintenance screen that carries on by itself when it's over.
 artifacts:
   - "Jellyfin.Plugin.ServerControlInterface.dll"
 changelog: >
+  0.5.0.0: Upload a copy…, on the Settings backups page: a settings copy you downloaded can be added to the list again, on a new server too, and put back from there. The page is no longer reloaded after a restart while something plays in it (a film, a song or an audiobook, playing or paused): the restart card offers Reload now instead, and offers it again on the next pages you open with nothing playing, until you answer. A scheduled restart that Jellyfin missed (the computer was asleep, or its clock was changed) is now told in the dashboard's corner and on the plugin's settings page, until you dismiss it, and never comes late. A restart when nobody is watching no longer counts the time the computer slept as quiet time, so it doesn't come just after the computer wakes. Server health waits 30 seconds at most for the server's log, and says when it wasn't read in time, instead of never answering when the log is on a share that doesn't. Putting settings back leaves out General settings Jellyfin can't read, and a file named in other capitals than the one Jellyfin or a running plugin reads; the page says why.
   0.4.0.0: Settings backups, a new page. The server copies its own settings, your libraries' and your plugins' before each plugin install, when they changed at a stop, and every day. You can also make a copy yourself, download one, and put back the parts you pick at the next restart. Server health's corner card no longer comes back after every failed run of a task that keeps failing: dismissed, it stays quiet until the task succeeds and then fails again (a restart of Jellyfin can show it once more). A Live TV recording Jellyfin is making now shows in the Restart dialog, and a restart when nobody is watching waits for it to end. Fixes from a review of the whole plugin: with "Let what's playing finish", only the viewer who is finishing gets through, not whoever else signs in on that device; saving a new Base URL while maintenance mode is on no longer changes what it lets through before Jellyfin restarts; the maintenance screen no longer goes back to a page kept from an earlier maintenance; a restart that happened while your computer slept is told when it wakes; a restart that can't be told from a dropped connection is no longer followed for ever; Cancel restart says it didn't cancel when the plan is still there; the Restart dialog can be closed when the server never answers, and keeps the viewers' message empty when you delete it; Sessions no longer fails when a device disconnects as it is read; the plugin's links in the sidebar no longer go missing in a dashboard laid out another way; Server log no longer goes back to the file it followed when you pick another, nor marks that one's old lines as new.
   0.3.3.0: an Updates page. It lists newer versions of Jellyfin and of each plugin you installed, with what changed, and installs a plugin's when you say so; it looks only when you open it or press Check again. Sessions, Server health, Server log and Updates now sit beneath Dashboard in the dashboard's sidebar. The Shut down button opens a form of its own: what a shutdown stops, and that Docker may start Jellyfin again. Plugins installed, updated, or turned on or off are listed as waiting for a restart. A planned restart that was skipped no longer names who asked for it in the history. When Jellyfin comes back more than 15 minutes after it stopped, the restart card and Recent restarts say when it started again, not that the restart took all that time. Server log no longer opens or follows a recording's or an uploaded log as if it were the server's. Server health says how much of the log it looks at and when the newest entry it read was written, and "Nothing wrong found" rather than that everything looks fine. Fixes from a review of the whole plugin: pages whose request got no answer say so and can be used again; an unsaved maintenance change is no longer tried again every minute; with "Let what's playing finish", a Chromecast can finish its item and only that item; the script no longer sends your sign-in to another server you switch to; one device's closing connection no longer keeps a message from everyone else; a planned restart whose time passed while the computer slept is dropped rather than done late; a restart set for a time that has just passed isn't moved to tomorrow without a word; a search in Server log looks in the whole of a long entry; Sessions keeps an open Stop form when the server doesn't answer.
   0.3.2.0: the Server log page, while following, moves on to a new day's file, or to the next part of a full one, within a few seconds (it took up to 30), and no longer lists every log file twice a minute to find it: each follow names the newest server log, and a follow that brings nothing new draws nothing. The script devices get has its comments stripped by the same rule as the repository's own check, on its rarer edges too; what devices get doesn't change.

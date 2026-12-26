@@ -1742,6 +1742,24 @@ run(async () => {
         check('playing: another card closed meanwhile doesn\'t end the offer', again && gone && offered(t), again + ' ' + gone + ' ' + said(t));
         await shut(t);
     }
+    for (const inside of [false, true]) {
+        // A song whose stream broke off, left as it is by jellyfin-web when the server is down for its retry too: no reload by
+        // itself (Play can bring a book of DogEar's back), but it doesn't keep the offer from coming again.
+        const t = await open();
+        const el = playIn(t);
+        if (inside) { // Safari, with hls.js
+            el.removeAttribute('src');
+            el.appendChild(t.doc.createElement('source'));
+        }
+        Object.defineProperty(el, 'error', { value: { code: 2 } });
+        await restartedWith(t);
+        const first = offered(t);
+        await until(() => !t.card(), 1000);
+        goTo(t, '#/home');
+        await until(() => t.card(), 1000);
+        check('playing: a player whose stream failed' + (inside ? ', its source inside' : '') + ': offered, and again on the next page, no reload by itself', first && offered(t) && t.navigations.length === 0, first + ' ' + said(t));
+        await shut(t);
+    }
     {
         // Not over a dialog, and one offer for two restarts.
         const t = await open();
