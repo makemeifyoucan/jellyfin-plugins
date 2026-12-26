@@ -1858,8 +1858,7 @@
             // cancelPlayback removes it (2419-2425). A newer play not yet at its onPlaybackChanging doesn't hold it back:
             // it would throw there on the empty player (3617), as would every later play. Limits: a newer change to the
             // same book isn't told from the refused play's own; a change past its stop that goes on after a Stop (4066)
-            // makes the player dropped current again; and one to a reader's item or a URL that fails reports nothing
-            // (2659-2672), so the player stays.
+            // makes the player dropped current again; one to a reader's item or a URL may fail unreported (2659-2672).
             if (!way) {
                 hub.letGo();
             }
@@ -1873,8 +1872,8 @@
         //  - while this player is let go at its stop for an item another player plays (see "a leftover player after a
         //    video"): a Stop naming this player or none, or nothing would reset the queue or hide the bar;
         //  - while this player's stream starts from idle (no player is current until its start is reported, line 3366): a
-        //    Stop naming none. A theme song's on a page change (themeMediaPlayer.js stopIfPlaying) counts too: a Stop
-        //    lost would play the book after the listener stopped it;
+        //    Stop naming none. A theme's on a page change (themeMediaPlayer.js stopIfPlaying) counts too, here and below:
+        //    a Stop lost would play the book after the listener stopped it;
         //  - while this player's file loads after a song or a video: a Stop naming none, or the player left current
         //    (leftBehind), which is let go; before the file's play() arrives, at the Stop itself, so a play picked
         //    before that doesn't throw there (3617). Not while a change of item past its stop names another player's
@@ -2278,9 +2277,11 @@
         // Until when jellyfin-web may still be changing items (see "changes of item"), 0 when it isn't.
         hub.changing = changeUnderWay;
 
-        // DogEar takes its start as lost: Jellyfin's player it left with nothing loaded goes, as for a play refused.
+        // DogEar takes its start as lost: the player it left with nothing loaded goes, as for a play refused (a video's only
+        // when emptied for a file of this player's: its own next one may wait for the server longer than PLAY_SETTLES).
         hub.letGo = function () {
-            if (!changePastStop()) {
+            var cur = leftBehind(watchedPm);
+            if (cur && !changePastStop() && (!cur.canPlayMediaType('Video') || (named && self.canPlayItem(named)))) {
                 letGoOther(watchedPm);
             }
         };

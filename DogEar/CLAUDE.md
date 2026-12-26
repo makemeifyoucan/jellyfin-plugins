@@ -79,7 +79,7 @@ step with the code. The open limits are in dogear-limit-stop-while-loading and d
   - when the book's late `play()` isn't played (`unanswered`), unless a newer change of item is past its stop. Not when
     the book gave way to another item (`gaveWay`);
   - when `audiobooks.js` takes its start as lost (`startTimedOut`, `hub.letGo`), unless a change of item is past its
-    stop.
+    stop. A video's player only when it was emptied for a book: its own next video may still be on its way.
 - **Jellyfin's controls while the book's file is on its way.** These reach the book though no player, or the one left
   behind, is current. When each starts and stops to count is in the comments named; what gets lost is in the two limits:
   - a Pause or a Play, passed on naming DogEar's player (*a pause as a file comes*, `filesAsked`);

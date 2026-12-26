@@ -6434,6 +6434,55 @@ run(async () => {
         done(t, 'stop: a book over a video, ' + when);
     }
 
+    for (const seen of [true, false]) {
+        // DogEar takes a start as lost while a second video still waits for the server, more than 15 s on: the video player,
+        // emptied for that video, stays (dropped, a book sent again would play beside it), and the video plays. seen: a
+        // book had started in the page before, so the video's change was noted.
+        const A = book('a1', 30), t = await setup({ items: { a1: A }, own: true });
+        if (seen) {
+            await t.pm.play({ items: [A] });
+            await turns();
+            await t.pm.stop();
+        }
+        await t.pm.play({ items: [video('v1')] });
+        await turns();
+        const profile = t.own.video.getDeviceProfile;
+        let release;
+        const held = new Promise(r => { release = r; });
+        t.own.video.getDeviceProfile = (...args) => held.then(() => profile.apply(t.own.video, args));
+        t.pm.play({ items: [video('v2')] });
+        await turns();
+        const waits = leftEmpty(t, t.own.video);
+        t.clock(16000);
+        t.hub.watch(); // as DogEar's start does
+        t.hub.letGo();
+        const kept = who(t);
+        release();
+        await turns();
+        check(`a start taken as lost as a second video waits (${seen ? 'its change noted' : 'before the page\'s first book'}): the video player stays, and the video plays`,
+            waits && kept === 'other' && t.own.plays.join() === 'v1,v2' && who(t) === 'other', { waits, kept, plays: t.own.plays });
+        done(t, 'letGo: a second video on its way, ' + seen);
+    }
+
+    {
+        // ... but the song's player a video of the Android app's left empty goes (`jellyfin-web #8900`: that video's player
+        // never becomes current, so every later play throws): a song waits for no answer of the server.
+        const B = book('b2', 20), t = await setup({ items: { b2: B }, own: true, android: true });
+        t.hub.watch();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        await t.pm.play({ items: [video('v1')] });
+        await turns();
+        const stale = leftEmpty(t, t.own.audio);
+        t.clock(16000);
+        t.hub.letGo();
+        await t.pm.play({ items: [B] });
+        await turns();
+        check('a start taken as lost over the song\'s player a video of the Android app\'s left empty: that player goes, and the book plays',
+            stale && t.hub.item() === B && t.pm.failedPlays.length === 0, { stale, item: t.hub.item(), failed: t.pm.failedPlays });
+        done(t, 'letGo: a song\'s player left by the Android app\'s video');
+    }
+
     // ---------------------------------------------------------------- Jellyfin's bugs: a Stop while a book's file loads after a song
     // Jellyfin's player is left current with nothing loaded until the book's start is reported (3627, 3366), so a Stop
     // naming none or it stops nothing there, and the book plays when its file comes
