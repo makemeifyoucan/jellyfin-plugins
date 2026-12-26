@@ -483,8 +483,12 @@ function pauses(w, a) {
 // What the way back after a jump says ("Back to 1:23:45"), or null when none shows.
 const wayBack = doc => { const b = doc.querySelector('.abp-back-to:not(.abp-back-gone) button'); return b ? b.textContent : null; };
 
-// The server's plan for a start of book d by the place asked for (a chapter's or a place in the book), at once.
+// The server's plan for a start of book d by the place asked for (a chapter's place in its file, its number, or a place
+// in the book), at once.
 const byPlace = d => (plan, q) => {
+    if (q.fileId) {
+        return Object.assign(plan, { StartIndex: d.Files.findIndex(f => f.ItemId === q.fileId), StartPositionTicks: Number(q.positionTicks) });
+    }
     const pos = q.chapterIndex != null ? d.Chapters[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0);
     const f = d.Files.filter(x => x.BookStartTicks <= pos).pop();
     return Object.assign(plan, { StartIndex: f.Index, StartPositionTicks: pos - f.BookStartTicks });
@@ -1344,7 +1348,7 @@ run(async () => {
         player.querySelector('[data-act="next"]').click();
         await wait(50);
         const nextFile = calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').pop();
-        check('next chapter in next file -> Play chapterIndex, from the planned place', nextFile && nextFile.query.chapterIndex === '1', JSON.stringify(nextFile));
+        check('next chapter in next file -> Play chapterIndex, from the planned place', nextFile && nextFile.query.chapterIndex === '1' && nextFile.query.fileId === multiFiles[1].ItemId && nextFile.query.positionTicks === '0', JSON.stringify(nextFile));
         check('...told as pressed, not picked; the skip back isn\'t', nextFile && nextFile.query.pressed === 'true' && !cross.query.pressed, JSON.stringify([nextFile, cross]));
 
         // the chapters, listed like Now Playing's queue
@@ -5106,7 +5110,7 @@ run(async () => {
         q('[data-act="next"]').click();
         await wait(50);
         let m = sent().pop();
-        check('cast: next chapter is sent, for that book on that page there', m.op === 'chapter' && m.n === 2 && m.book === 'book1' && m.tab === 't1', JSON.stringify(m));
+        check('cast: next chapter is sent, for that book on that page there', m.op === 'chapter' && m.n === 2 && m.file === A1 && m.at === 20 * MIN && m.book === 'book1' && m.tab === 't1', JSON.stringify(m));
         check('cast: and shown at once', q('.abp-chapter-name').textContent.startsWith('Chapter 3') && el() === '0:00', el());
         // Jellyfin's own Previous and Next (its now-playing bar, the media keys) are chapters there too.
         let count = sent().length;
@@ -10143,6 +10147,132 @@ run(async () => {
         w.close();
     }
 
+    // book1 with a chapter added at 5:00: each one after it has another number.
+    const CH = (Index, Title, from, to, more) => Object.assign({ Index, Title, FileIndex: 0, ItemId: A1, StartTicks: from * MIN, BookStartTicks: from * MIN, DurationTicks: (to - from) * MIN }, more);
+    const added = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 5), CH(1, 'New', 5, 10), CH(2, 'Chapter 2', 10, 20), CH(3, 'Chapter 3', 20, 30)] });
+    // ---------------- chapters edited on another device since the page opened: a chapter tapped plays where the page has it,
+    // not the one with its number now (dogear-limit-chapter-list-stale 1); so does the next tap, the player's list newer than
+    // the page's
+    {
+        const { w, doc, hub, calls, routes } = await setup('#/home', { __play: byPlace(added) });
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        routes['Audiobooks/Books/book1'] = added;
+        const tap = i => doc.querySelector(`.abp-book [data-chapter="${i}"]`).click();
+        tap(1);
+        await waitFor(() => hub.element() && !hub.element().paused, 5000);
+        await wait(500);
+        const ask = calls.filter(c => c.path === 'Audiobooks/Books/book1/Play').pop().query;
+        const first = hub.element() && hub.element().currentTime;
+        check('a chapter tapped on a page older than an edit: the place tapped plays', first >= 600 && first < 605, { first, ask });
+        const rows = doc.querySelectorAll('.abp-book [data-chapter]').length;
+        tap(2);
+        await wait(500);
+        const then = hub.element().currentTime;
+        check('...and the next one tapped there, while the book plays with its new chapters', rows === 3 && then >= 1200 && then < 1205, { rows, then });
+        w.close();
+    }
+
+    // ---------------- chapters whose starts moved a little later since the list a pick comes from was loaded: it is still that
+    // chapter, not the one before. Picked end credits play, and "end of chapter" is the picked one's end
+    {
+        const L = 0.8 / 60; // 0.8 s later
+        const now = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 10 + L), CH(1, 'Chapter 2', 10 + L, 28 + L), CH(2, 'End Credits', 28 + L, 30, { IsCredits: true })] });
+        const subs = [];
+        const { w, doc, hub, calls } = await setup('#/home', { 'Audiobooks/Books/book1': now, __cfg: CFG16, __api: castApi(subs, 'devB', 'sessB') });
+        const a = await addAudio(w, A1, 60);
+        await wait(1300);
+        await openQueue(w);
+        await setSleep(doc, 'chapter');
+        const pick = async (n, at) => { castSend(subs, 'sessA', 'sessB', 'chapter', { book: 'book1', n, file: A1, at }); await wait(300); playTo(w, a, at / TICKS + 1); await wait(1500); };
+        await pick(1, 10 * MIN);
+        check('a chapter picked whose start is a little later now: "end of chapter" is its end, not the one before\'s', !a.paused && a.currentTime >= 600, { paused: a.paused, at: a.currentTime });
+        await pick(2, 28 * MIN);
+        check('...and the end credits picked play', hub.item() && !a.paused && !calls.some(c => c.path === 'Audiobooks/Books/book1/Finished'), { at: a.currentTime, paused: a.paused, calls: calls.slice(-3).map(c => c.path) });
+        w.close();
+    }
+
+    // ---------------- a chapter shorter than that second (a file's own marker), picked: it, not the one after it
+    {
+        const S = 0.6 / 60;
+        const short = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 10), CH(1, 'Interlude', 10, 10 + S), CH(2, 'Chapter 2', 10 + S, 30)] });
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1': short });
+        const a = await addAudio(w, A1, 60);
+        await wait(1300);
+        await openQueue(w);
+        await setSleep(doc, 'chapter');
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        playTo(w, a, 601);
+        await wait(1500);
+        check('a chapter shorter than a second picked: "end of chapter" is its end', a.paused && a.currentTime < 610, { paused: a.paused, at: a.currentTime });
+        w.close();
+    }
+
+    // ---------------- the playing file replaced by a shorter one, the page older: a chapter past its end asks the server, which
+    // refuses it; a seek there would end the book
+    {
+        const shorter = Object.assign({}, single, { Book: Object.assign({}, single.Book, { DurationTicks: 15 * MIN }), Files: [Object.assign({}, single.Files[0], { RuntimeTicks: 15 * MIN })],
+            Chapters: [CH(0, 'Chapter 1', 0, 10), CH(1, 'Chapter 2', 10, 15)] });
+        const plan = byPlace(shorter);
+        const { w, doc, hub, calls, routes } = await setup('#/home', { __play: (p, q) => (Number(q.positionTicks) >= 15 * MIN ? Object.assign(p, { ItemIds: [], Error: 'chapters-changed' }) : plan(p, q)) });
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        routes['Audiobooks/Books/book1'] = shorter;
+        const tap = i => doc.querySelector(`.abp-book [data-chapter="${i}"]`).click();
+        tap(0);
+        await waitFor(() => hub.element() && !hub.element().paused, 5000);
+        await wait(500);
+        tap(2);
+        await wait(500);
+        const asked = calls.filter(c => c.path === 'Audiobooks/Books/book1/Play').pop().query;
+        const toasts = [...doc.querySelectorAll('.abp-toast')].map(t => t.textContent);
+        check('a chapter past the end of the playing file as it is now: refused, not a seek past its end', Number(asked.positionTicks) === 20 * MIN && hub.element() && hub.element().currentTime < 60
+            && toasts.includes('The book\'s chapters have changed. Please pick one again.'), { asked, at: hub.element() && hub.element().currentTime, toasts });
+        w.close();
+    }
+
+    // ---------------- the credits' pick goes by that place too: a chapter that isn't credits doesn't let the credits play
+    // that have its number now
+    {
+        const before = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 10), CH(1, 'Chapter 2', 10, 28), CH(2, 'End Credits', 28, 30, { IsCredits: true })] });
+        const now = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 28), CH(1, 'End Credits', 28, 30, { IsCredits: true })] });
+        const { w, doc, hub, calls, routes } = await setup('#/home', { 'Audiobooks/Books/book1': before, __cfg: CFG16, __play: byPlace(now) });
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        routes['Audiobooks/Books/book1'] = now;
+        doc.querySelector('.abp-book [data-chapter="1"]').click();
+        await waitFor(() => hub.element() && !hub.element().paused, 5000);
+        await wait(500);
+        w.__t.pm.seek(28 * MIN + TICKS); // Jellyfin's slider
+        await wait(1500);
+        check('a chapter tapped by a number the end credits have now: they are still skipped', calls.some(c => c.path === 'Audiobooks/Books/book1/Finished'), calls.slice(-4).map(c => c.path));
+        w.close();
+    }
+
+    // ---------------- a chapter picked on a device controlling this one, whose chapters are older or newer than this one's:
+    // its place there, in the book playing and as a start; from an older DogEar, which names only a number, that number
+    {
+        const subs = [];
+        const { w, hub, calls } = await setup('#/home', { 'Audiobooks/Books/book1': added, __api: castApi(subs, 'devB', 'sessB'), __play: byPlace(added) });
+        await addAudio(w, A1, 60);
+        await wait(1300);
+        const send = (op, d) => castSend(subs, 'sessA', 'sessB', op, Object.assign({ book: 'book1' }, d));
+        const at = async (op, d) => { send(op, d); await wait(500); return hub.element().currentTime; };
+        const place = await at('chapter', { n: 1, file: A1, at: 10 * MIN }), number = await at('chapter', { n: 1 });
+        check('a chapter picked on another device: its place, not its number here', place === 600 && number === 300, { place, number });
+        await w.__t.pm.stop();
+        await wait(500);
+        send('play', { opts: { chapterIndex: 1, file: A1, pos: 10 * MIN } });
+        await waitFor(() => hub.element() && !hub.element().paused, 5000);
+        const q = calls.filter(c => c.path === 'Audiobooks/Books/book1/Play').pop().query;
+        check('...and a start of the book there', q.fileId === A1 && Number(q.positionTicks) === 10 * MIN && hub.element().currentTime >= 600, q);
+        w.close();
+    }
+
     // ---------------- the opening credits tapped on the page of a book not loaded: they play (a pick of credits isn't
     // skipped), from the book's start
     {
@@ -12770,6 +12900,25 @@ run(async () => {
     };
     const ticksOf = q => q && q.bookPositionTicks != null ? Number(q.bookPositionTicks) / TICKS : null;
     const near = (a, b, slack) => typeof a === 'number' && Math.abs(a - b) <= slack;
+    // A stopped book, a chapter picked, then before the server answers one this page can't place, which is refused: the
+    // player is back where it stopped, not at the first pick.
+    {
+        const subs = [];
+        const t = await stoppedBook({ __api: castApi(subs, 'devB', 'sessB'), __play: (plan, q) => (q.chapterIndex == null ? plan
+            : wait(1000).then(() => (q.chapterIndex === '2' ? Object.assign(plan, { ItemIds: [], Error: 'chapters-changed' }) : plan))) });
+        const pick = (chapterIndex, pos) => castSend(subs, 'sessA', 'sessB', 'play', { book: 'book1', opts: { chapterIndex, file: A1, pos } });
+        pick(0, 0);
+        await wait(200);
+        pick(2, 40 * MIN);
+        await wait(2500);
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(1500);
+        const plays = t.plays('book1');
+        check('a stopped book, two chapters picked, the second refused: a skip and Play go on from where it stopped', plays.length === 3 && near(ticksOf(plays[2]), 12 * 60 + 30, 2), plays);
+        t.w.close();
+    }
     {
         const t = await stoppedBook();
         const open = !!t.player();

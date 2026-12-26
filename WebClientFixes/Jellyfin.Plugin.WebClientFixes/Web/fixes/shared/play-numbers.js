@@ -10,21 +10,37 @@
 //    options answer for aspectRatio once that call has returned. playbackManager reads it later (it waits for the
 //    items first, 2139-2145, and copies it at 2353); another script's wrapper of play reads what was there, during the
 //    call. Not for a play with something there (theme media's 'cover', another plugin's mark), nor one for another
-//    device's player, which is handed the options themselves (2124).
+//    device's player, which is handed the options themselves (2124). A fix that holds a play before this step
+//    (filtered-play, while it asks what to queue) keeps the play's number from its press (keepPlayNumber).
 // 2. Where playbackManager asks its players whether they can play the item (onPlayAsked: canPlayItem, 3060), which for
 //    a play is just before it stops the current player for it (2638-2646). Refused there, the play ends with nothing
 //    stopped or changed: the throw is caught where a play's failure is (2412), which only hides the spinner. An intro
 //    played first has no options of the play's (2357): the number is read from the item picked (2353, 2366), and
-//    given to the intro's.
-// 3. As a player is handed the stream (takeNumber), where the number is taken out of it and of its item's options: an
+//    given to the intro's. One item pressed twice has the newer press's options by then, so both presses' intros
+//    read the newer number: with an intro, two presses can't be told apart, and what holds for one holds for both.
+// 3. As a player is handed the stream (playNumber), where the number is taken out of it and of its item's options: an
 //    item played again from the queue has none.
+// A play that made no stream (refused in step 2, or failed after it) keeps its number on the copy of its options the
+// item picked has (2353): another press of that item object may still have it to read (an intro's ask, the app's
+// player's list), so it isn't taken out. Such an item, played again from a queue with no new press (a queue an older
+// press of it left, a later play holding the same item object where it isn't first), has that number on its stream
+// (3222, 2761) and is taken for that play there, once: step 3 takes the number out. That play is over by then
+// (numberUnderWay).
+// Played from the queue while a press of it is still on its way, it has that press's number the same way: it is that
+// press's play for the fixes from then on, and the press's own stream has no number.
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
+// Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
+// a Stop pressed with nothing playing goes no further: playsNumbered at that Stop). loading-place reads them, where
+// either is on, to tell which press of one item has played.
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
 var playsNumbered = 0; // the plays numbered so far
 var newestPlay = 0; // the highest number playbackManager has chosen a player for, unless its play then failed
 var newestHanded = false; // whether a player has been handed that one
 var earlierPlays = []; // the newest ones before it, oldest first: [number, handed], for when it fails
 var EARLIER_PLAYS_AT_MOST = 8;
+var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
+var playKept = 0; // the number kept for the play being made (withPlayNumber)
+var numbersUnderWay = {}; // the numbers of the plays whose playbackManager.play hasn't settled
 
 function numberIn(value) {
     var m = typeof value === 'string' && PLAY_NUMBER.exec(value);
@@ -67,6 +83,12 @@ function playPending() {
     return !!newestPlay && !newestHanded;
 }
 
+// Whether play n's playbackManager.play hasn't settled: a play's own stream reaches its player before then (the
+// play settles as the player answers, 2770). A number read after is one left on an item (above).
+function numberUnderWay(n) {
+    return numbersUnderWay[n] === true;
+}
+
 // Play n's stream is handed to a player.
 function playHanded(n) {
     if (n && n === newestPlay) {
@@ -74,10 +96,26 @@ function playHanded(n) {
     }
 }
 
+// A play's number, kept from its press by a fix that holds the play before step 1: counted from then on, so that a
+// Stop pressed meanwhile comes after it. Never used when the fix drops the play.
+function keepPlayNumber() {
+    return ++playsNumbered;
+}
+
+// make(), a call of playbackManager.play from that fix, numbered n in step 1.
+function withPlayNumber(n, make) {
+    playKept = n;
+    try {
+        return make();
+    } finally {
+        playKept = 0; // not reached step 1 (another script's wrapper held it): numbered as any play, when it comes
+    }
+}
 
 // Step 1.
 function numberPlay(pm, play, self, args) {
-    var options = args[0], n = playsNumbered + 1, mark = playMark(n), real, inside = true;
+    var options = args[0], n = playKept || playsNumbered + 1, mark = playMark(n), real, inside = true;
+    playKept = 0;
     if (!options || typeof options !== 'object' || !playsHere(pm) || (options.aspectRatio && !numberIn(options.aspectRatio))) {
         return play.apply(self, args);
     }
@@ -91,11 +129,13 @@ function numberPlay(pm, play, self, args) {
     } catch (e) {
         return play.apply(self, args); // options that can't be changed: a play with no number
     }
-    playsNumbered = n;
+    playsNumbered = Math.max(playsNumbered, n);
+    numbersUnderWay[n] = true;
     try {
         return afterSettling(function () {
             return play.apply(self, args);
         }, function () {
+            delete numbersUnderWay[n];
             playSettled(n);
         });
     } finally {
@@ -144,20 +184,28 @@ function firstAsked(options) {
     return true;
 }
 
-// Step 2, for one of Jellyfin's players of songs or videos (mark: set on it): asked(n, item) for each numbered play
-// playbackManager is about to choose a player for, once, whichever of the players is asked first. It answers true for
-// a play that isn't to go on. Jellyfin's web players have no canPlayItem (a player without one can play the item,
+// Step 2: asked(n, item) for each numbered play playbackManager is about to choose a player for. It answers true for a
+// play that isn't to go on. The last added is asked first: next-stop's, after skipped-load's, so that a play a Stop
+// ended is refused before skipped-load takes it for the newest.
+function onPlayAsked(asked) {
+    playAskedFns.unshift(asked);
+}
+
+// Step 2, for one of Jellyfin's players of songs or videos: each numbered play is asked about once, whichever of the
+// players is asked first. Jellyfin's web players have no canPlayItem (a player without one can play the item,
 // 3059-3062): they are given one that says so.
-function onPlayAsked(player, mark, asked) {
-    if (!player || player[mark]) {
+function numberAskedPlays(player) {
+    if (player.__wcfPlayAsked) {
         return;
     }
-    player[mark] = true;
+    player.__wcfPlayAsked = true;
     var make = function (before) {
         return function (item, options) {
             var n = firstAsked(options) ? numberAsked(options) : 0;
-            if (n && attempt('a player asked for an item', asked, [n, item]) === true) {
-                throw new Error('Web Client Fixes: a play that another was picked after');
+            if (n && playAskedFns.some(function (asked) {
+                return attempt('a player asked for an item', asked, [n, item]) === true;
+            })) {
+                throw new Error('Web Client Fixes: a play that isn\'t to go on');
             }
             return before ? before.apply(this, arguments) : true;
         };
@@ -167,28 +215,45 @@ function onPlayAsked(player, mark, asked) {
     }
 }
 
-// Step 3: the number of the stream a player is handed, taken out of it and of its item's options. A player with a
-// queue of its own is handed a list, with none of the play's options (2493-2505): the number is its items'.
-function takeNumber(stream) {
-    var asked = stream.item ? stream.item.playOptions : numberedOptions(stream.items);
-    var n = numberIn(stream.aspectRatio), listed = numberIn(asked && asked.aspectRatio);
-    if (n) {
-        stream.aspectRatio = undefined;
+// Step 3: the number of the play a stream handed to a player is of, or 0: taken out of it and of its item's options
+// by the first fix to ask, and kept on it for the others. A player with a queue of its own is handed a list, with
+// none of the play's options (2493-2505): the number is its items'. An item picked again before this stream reached
+// its player (a film's Play pressed twice: the page hands over its one item each time, itemDetails v12.4 1973-1976)
+// has the newer play's options by now (2353), whose number stays there for that play's stream (2761): a change's
+// stream of the item (isReload), which has none of its own (1763), leaves it there too.
+function playNumber(stream) {
+    if (!Object.prototype.hasOwnProperty.call(stream, '__wcfPlay')) {
+        var asked = stream.item ? stream.item.playOptions : numberedOptions(stream.items);
+        var n = numberIn(stream.aspectRatio), listed = isReload(stream) ? 0 : numberIn(asked && asked.aspectRatio);
+        if (n) {
+            stream.aspectRatio = undefined;
+        }
+        if (listed && (!n || listed === n)) {
+            asked.aspectRatio = undefined;
+        }
+        Object.defineProperty(stream, '__wcfPlay', { value: n || listed }); // not enumerable: copied nowhere
     }
-    if (listed) {
-        asked.aspectRatio = undefined;
-    }
-    return n || listed;
+    return stream.__wcfPlay;
+}
+
+// Whether a player is one of Jellyfin's that plays songs or videos: the ones a numbered play goes to.
+function songOrVideoPlayer(player) {
+    return jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'));
 }
 
 // The plays numbered, from the first play after playbackManager is found, for the fixes that go by the numbers: this
 // step into play is the first, so under every fix's.
-if (on['skipped-load']) {
+if (on['skipped-load'] || on['next-stop']) {
     withPlaybackManager(function (pm) {
         chainMethod(pm, 'play', function (play) {
             return function () {
                 return numberPlay(pm, play, this, arguments);
             };
         });
+    });
+    onEachPlayer(function (player) {
+        if (songOrVideoPlayer(player)) {
+            numberAskedPlays(player);
+        }
     });
 }

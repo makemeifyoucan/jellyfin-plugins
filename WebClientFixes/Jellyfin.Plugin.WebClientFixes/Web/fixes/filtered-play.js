@@ -14,7 +14,8 @@
 // item's contents are asked for as Jellyfin does for an item played by itself (translateItemsForPlayback).
 // They are fetched before play hears of the pick, which list-pick avoids: these take several requests, and play makes
 // one. The fixes that count plays (next-stop, skipped-load, early-pause) wrap play later, so around this one: each
-// sees one play, from the press on.
+// sees one play, from the press on. The plays' numbers are given under this one (play-numbers.js, step 1): the play
+// keeps the number of its press (keepPlayNumber), so that a Stop pressed while its queue is asked for comes after it.
 // Left alone: photos and their albums (play's own rules for them), another device's player and a SyncPlay group (the
 // ids go to the server in the address, too long with these). Not checked: these calls are the same once play copes.
 var FILTERED_QUEUE = 300; // the most items queued, as play asks for at most for a folder (getItemsForPlayback, 150)
@@ -111,6 +112,7 @@ function hookFilteredPlays(pm) {
                 return play.apply(this, arguments);
             }
             var self = this, args = arguments, turn = filteredPlays, wanted = function () { return turn === filteredPlays; };
+            var n = keepPlayNumber(); // this press's: a Stop while the queue is asked for is after it (next-stop)
             var shuffle = shufflePressed(options), shown = shuffle ? shuffled(options.items) : options.items;
             // Jellyfin's spinner, as play shows it (2128-2130): hidden as the item plays.
             var spinner = function (name) {
@@ -130,13 +132,15 @@ function hookFilteredPlays(pm) {
                     // play Jellyfin still fetches items for does.
                     return undefined;
                 }
-                if (!queue.length || !playsHere(pm)) { // nothing found, or another device picked meanwhile: as Jellyfin has it
-                    return play.apply(self, args);
-                }
-                // No startIndex added (none, or 0, as it came: opensFiltered): to DogEar a play naming one is a pick in a list.
-                // One episode alone goes on with its show's next ones, as any episode played by itself (2056).
-                applied('filtered-play', (shuffle ? 'shuffled ' : 'played ') + queue.length + ' items of the ' + shown.length + ' shown');
-                return play.call(self, copyOf(options, { items: shuffle ? shuffled(queue) : queue, queryOptions: undefined }));
+                return withPlayNumber(n, function () {
+                    if (!queue.length || !playsHere(pm)) { // nothing found, or another device picked meanwhile: as Jellyfin has it
+                        return play.apply(self, args);
+                    }
+                    // No startIndex added (none, or 0, as it came: opensFiltered): to DogEar a play naming one is a pick in a list.
+                    // One episode alone goes on with its show's next ones, as any episode played by itself (2056).
+                    applied('filtered-play', (shuffle ? 'shuffled ' : 'played ') + queue.length + ' items of the ' + shown.length + ' shown');
+                    return play.call(self, copyOf(options, { items: shuffle ? shuffled(queue) : queue, queryOptions: undefined }));
+                });
             });
         };
     }, '__wcfFilteredPlay');

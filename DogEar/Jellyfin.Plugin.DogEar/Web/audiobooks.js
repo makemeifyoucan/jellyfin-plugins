@@ -1357,7 +1357,12 @@
     }
 
     function currentChapter() {
-        var list = chapters(), at = place(), found = null;
+        return chapterAt(place());
+    }
+
+    // The chapter a place in a file ({file, pos}) is in.
+    function chapterAt(at) {
+        var list = chapters(), found = null;
         for (var i = 0; i < list.length; i++) {
             var c = list[i];
             if (c.FileIndex < at.file || (c.FileIndex === at.file && c.StartTicks <= at.pos + 5000)) {
@@ -2070,6 +2075,10 @@
         if (opts.chapterIndex != null) {
             q.chapterIndex = opts.chapterIndex;
         }
+        if (opts.file) { // counts before the number: see chapterStart
+            q.fileId = opts.file;
+            q.positionTicks = opts.pos;
+        }
         if (opts.bookPositionTicks != null) {
             q.bookPositionTicks = Math.max(0, Math.floor(opts.bookPositionTicks));
         }
@@ -2160,8 +2169,7 @@
         // overPaused: asked while the player holds a file, paused (see startOverPaused)
         var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null, auto: !!opts.auto, overPaused: hub.leftAt() > 0 }; // see planPending
         // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
-        var chosen = here && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
-        var there = chosen ? { file: chosen.FileIndex, pos: chosen.StartTicks }
+        var there = here && opts.chapterIndex != null ? pickedAt(opts)
             : here && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks)
                 : here && opts.fromStart ? { file: 0, pos: 0 } : null;
         showPicked(planned, there, before);
@@ -2200,11 +2208,11 @@
     // start this one overtakes (before), if that one had moved it too and wasn't answered.
     function showPicked(planned, there, before) {
         planned.anew = !there;
+        planned.from = before && before.from && before.book === planned.book && !before.file ? before.from : null;
         if (!there) {
             return;
         }
-        planned.from = before && before.from && before.book === planned.book && !before.file ? before.from
-            : { file: state.fileIndex, pos: state.pos };
+        planned.from = planned.from || { file: state.fileIndex, pos: state.pos };
         state.fileIndex = there.file;
         state.pos = there.pos;
         planned.placed = true;
@@ -2288,12 +2296,12 @@
             state.pickedBook = null;
             // Only a chapter picked sets or clears a pick of credits: a skip within them since keeps it (creditsPick drops
             // it once the place leaves them).
-            var picked = opts.chapterIndex != null && d.Chapters[opts.chapterIndex];
-            if (picked) {
-                state.creditsAllowed = picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
-            }
             if (opts.chapterIndex != null) {
-                retargetSleep(); // a chapter picked
+                var picked = chapterPicked({ file: state.fileIndex, pos: state.pos });
+                if (picked) {
+                    state.creditsAllowed = picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
+                }
+                retargetSleep(picked);
             } else {
                 sleepJumped(); // a start at another place (a seek across files, a bookmark)
             }
@@ -2955,28 +2963,56 @@
 
     // ---- chapters and stop
 
+    // A chapter as a start names it (playBook's opts, and a remote's message): by its place, the file it is in and where
+    // in it. Its number alone is another chapter's once the chapters were edited elsewhere since this page, or the
+    // device controlled from here, loaded them. chapterIndex: for a DogEar loaded before this one, which reads only that.
+    function chapterStart(c) {
+        return { chapterIndex: c.Index, file: c.ItemId, pos: c.StartTicks };
+    }
+
+    // Where such a start is in the book loaded, as {file, pos}; null: nowhere in its files, as this page has them (a file
+    // since replaced, or shorter: a seek past its end would end the book). One that names no place, from such an older
+    // DogEar, goes by its number.
+    function pickedAt(start) {
+        var s = start.file ? start : chapterStart(chapters()[start.chapterIndex] || {});
+        var file = fileIndexOf(normId(s.file)), f = file >= 0 && state.detail.Files[file];
+        return !f || (measured(f) && s.pos >= f.RuntimeTicks) ? null : { file: file, pos: s.pos };
+    }
+
+    // The chapter picked at that place: the one that starts there, or, moved a moment later since, within the second
+    // creditsPick allows.
+    function chapterPicked(at) {
+        return chapters().filter(function (c) { return c.FileIndex === at.file && c.StartTicks === at.pos; })[0]
+            || chapterAt({ file: at.file, pos: at.pos + TICKS });
+    }
+
     // how: 'auto', a skip made by the player itself (credits), or 'pressed', by Next or Previous, which can be a mistake: for
     // the first seconds of another file, the server keeps the book's place where it was then. Neither for a chapter the
     // listener picked.
     function goChapter(index, how) {
-        var list = chapters();
-        if (!state.detail || index < 0 || index >= list.length) {
-            return;
+        var c = chapters()[index];
+        if (c) {
+            goTo(chapterStart(c), how);
         }
-        var c = list[index];
-        if (how !== 'auto' && c.IsCredits) {
-            state.creditsAllowed = { book: state.detail.Book.Id, index: index };
+    }
+
+    // The same for a chapter of any list (a page's, or that of the device controlling this one), as chapterStart names it.
+    function goTo(start, how) {
+        var at = pickedAt(start), c = at && chapterPicked(at);
+        if (how !== 'auto' && c && c.IsCredits) {
+            state.creditsAllowed = { book: state.detail.Book.Id, index: c.Index };
         }
         if (remoteDogEar()) {
-            remoteDo('chapter', { n: index, pressed: !!how }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
+            // credits picked there are allowed there too
+            remoteDo('chapter', { n: start.chapterIndex, file: start.file, at: start.pos, pressed: !!how }, at && { pos: bookAt(at) });
             return;
         }
-        var inFile = c.FileIndex === place().file;
-        if (inFile && audioEl() && !planPlaced()) { // see seekBook
-            seekInFile(c.StartTicks);
-            retargetSleep();
+        if (at && at.file === place().file && audioEl() && !planPlaced()) { // see seekBook
+            seekInFile(at.pos);
+            retargetSleep(c);
         } else {
-            startMove({ chapterIndex: index, pressed: !!how });
+            start.pressed = !!how;
+            startMove(start); // in none of the files known here: the server knows, or says the chapters have changed
         }
     }
 
@@ -3423,8 +3459,9 @@
     }
 
     // "End of chapter": with the chapter playing now (a chapter picked, or a jump past the old one's end).
-    function retargetSleep() {
-        var c = sleep && sleep.mode === 'chapter' && currentChapter();
+    // picked: that chapter; none: the one the place is in.
+    function retargetSleep(picked) {
+        var c = sleep && sleep.mode === 'chapter' && (picked || currentChapter());
         if (c) {
             sleep.chapter = c;
         }
@@ -4224,7 +4261,7 @@
             switch (op) {
                 case 'seek': if (isFinite(n)) { seekBook(n); } break;
                 case 'skip': if (isFinite(n)) { skip(n); } break;
-                case 'chapter': if (isFinite(n)) { goChapter(n, d.pressed === true && 'pressed'); } break;
+                case 'chapter': if (isFinite(n)) { goTo({ chapterIndex: n, file: d.file, pos: Number(d.at) || 0 }, d.pressed === true && 'pressed'); } break;
                 case 'next': nextChapter(); break;
                 // Which of the two (its own Pause can cross the remote's); an older DogEar's message doesn't say.
                 case 'playpause': togglePlay(d.paused); break;
@@ -6174,11 +6211,12 @@
     }
 
     // A chapter picked from a list: moves the player when the book plays, otherwise starts the book there.
-    function playChapter(bookId, index) {
+    // By its place: the list can be older than the player's.
+    function playChapter(bookId, c) {
         if (playingBook(bookId)) {
-            goChapter(index);
+            goTo(chapterStart(c));
         } else {
-            playBook(bookId, { chapterIndex: index });
+            playBook(bookId, chapterStart(c));
         }
     }
 
@@ -6933,7 +6971,7 @@
         }
         var ch = t.closest('[data-chapter]');
         if (ch) {
-            playChapter(b.Id, parseInt(ch.getAttribute('data-chapter'), 10));
+            playChapter(b.Id, d.Chapters[parseInt(ch.getAttribute('data-chapter'), 10)]);
             return;
         }
         var act = t.closest('[data-act]');
@@ -7015,7 +7053,7 @@
                 });
             }
             if (id === 'play') {
-                playChapter(d.Book.Id, c.Index);
+                playChapter(d.Book.Id, c);
             } else if (id === 'mark') {
                 markListened(d.Book, c);
             } else if (id === 'bookmark') {
