@@ -23,6 +23,8 @@ var PLAY_NUMBER = /^wcf-play-(\d+)$/;
 var playsNumbered = 0; // the plays numbered so far
 var newestPlay = 0; // the highest number playbackManager has chosen a player for, unless its play then failed
 var newestHanded = false; // whether a player has been handed that one
+var earlierPlays = []; // the newest ones before it, oldest first: [number, handed], for when it fails
+var EARLIER_PLAYS_AT_MOST = 8;
 
 function numberIn(value) {
     var m = typeof value === 'string' && PLAY_NUMBER.exec(value);
@@ -39,10 +41,25 @@ function olderPlay(n) {
         return true;
     }
     if (n > newestPlay) {
+        if (newestPlay) {
+            earlierPlays = earlierPlays.concat([[newestPlay, newestHanded]]).slice(-EARLIER_PLAYS_AT_MOST);
+        }
         newestPlay = n;
         newestHanded = false;
     }
     return false;
+}
+
+// Play n's playbackManager.play has settled. Failed before a player had it, it never counted: the newest play is the
+// one before it again, which an older one still on its way is measured against (with none before, it may play).
+function playSettled(n) {
+    if (n === newestPlay && !newestHanded) {
+        var before = earlierPlays.pop() || [0, false];
+        newestPlay = before[0];
+        newestHanded = before[1];
+    } else {
+        earlierPlays = earlierPlays.filter(function (p) { return p[0] !== n || p[1]; });
+    }
 }
 
 // Whether the newest play is still on its way to its player.
@@ -79,9 +96,7 @@ function numberPlay(pm, play, self, args) {
         return afterSettling(function () {
             return play.apply(self, args);
         }, function () {
-            if (n === newestPlay && !newestHanded) {
-                newestPlay = 0; // it failed before a player had it: an older one still on its way may play
-            }
+            playSettled(n);
         });
     } finally {
         inside = false;

@@ -264,7 +264,7 @@ function withhold(player, stream, had, tell, current) {
 function firstPlay(stream, play, player) {
     var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = takeNumber(stream);
     var ours = !!foundPm && !foundPm.syncPlayEnabled;
-    if (n && ours && !liveStream(stream) && !channel(stream.item) && olderPlay(n)) {
+    if (n && ours && olderPlay(n) && !liveStream(stream) && !channel(stream.item)) {
         return withhold(player, stream, had, tellOlder);
     }
     playHanded(n);

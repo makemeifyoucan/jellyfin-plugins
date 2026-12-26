@@ -634,6 +634,21 @@ test('skipped-load', async check => {
     const [stale, staleSong, stalePlain] = await Promise.all([late(station, song2, true), late(song1, station, true), late(station, song2, false)]);
     check('skipped-load: a channel picked before a song and answered late isn\'t played over the song', stale.sounding() === 'song2' && stale.now() === 'song2' && stale.counted() === 1 && stalePlain.sounding() === 'song2' && !stale.failed(), stale.detail() + ' | not opened ' + stalePlain.detail());
     check('skipped-load: ...and a song picked before a channel and answered late isn\'t played over the channel', staleSong.sounding() === 'film1' && staleSong.now() === 'film1' && staleSong.counted() === 1 && !staleSong.failed(), staleSong.detail());
+    // A pick lost (as before) while the one before it loads or is fetched is forgotten: a still older pick, held up,
+    // is refused all the same once that one plays. A film; a channel, its stream opened by the server or not.
+    const forgotten = async (item, what, live) => {
+        const t = await skips('f=skipped-load', { live });
+        await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed();
+        t.pm.hold('precheck'); await t.ask(songItem('song3')); t.pm.unhold('precheck');
+        await t.pickHeld(what, item); await wait(3000); t.pm.unhold('playbackInfo');
+        await t.ask(song2);
+        if (what === 'file') { await t.file('film1'); } else { await t.info(); }
+        await until(() => t.now() === 'film1', 9000); await followed();
+        t.pm.release('precheck'); await followed(); await wait(1500);
+        return t;
+    };
+    const kept = await Promise.all([forgotten(film1, 'file'), forgotten(station, 'info', true), forgotten(station, 'info', false)]);
+    check('skipped-load: a pick lost while a film loads, or a channel is fetched, doesn\'t let a still older pick play over it', kept.every(t => t.sounding() === 'film1' && t.now() === 'film1' && t.counted() === 1 && !t.failed()), kept.map(t => t.detail()).join(' | '));
     // Android app: a film picked for the app's player, its list held up, then a song: the film isn't opened over it.
     const app = await skips('f=skipped-load', APP);
     await app.pickHeld('info', film1); app.pm.unhold('playbackInfo');
