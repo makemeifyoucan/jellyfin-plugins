@@ -19,15 +19,18 @@
 //    given to the intro's. One item pressed twice has the newer press's options by then, so both presses' intros
 //    read the newer number: with an intro, two presses can't be told apart, and what holds for one holds for both.
 // 3. As a player is handed the stream (playNumber), where the number is taken out of it and of its item's options: an
-//    item played again from the queue has none.
+//    item played again from the queue has none. A change's stream (isReload) is of no play: it has no number, and
+//    takes none.
 // A play that made no stream (refused in step 2, or failed after it) keeps its number on the copy of its options the
 // item picked has (2353): another press of that item object may still have it to read (an intro's ask, the app's
 // player's list), so it isn't taken out. Such an item, played again from a queue with no new press (a queue an older
 // press of it left, a later play holding the same item object where it isn't first), has that number on its stream
-// (3222, 2761) and is taken for that play there, once: step 3 takes the number out.
+// (3222, 2761) and is taken for that play there, once: step 3 takes the number out. That play is over by then
+// (numberUnderWay).
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
-// a Stop pressed with nothing playing goes no further: playsNumbered at that Stop).
+// a Stop pressed with nothing playing goes no further: playsNumbered at that Stop). loading-place reads them, where
+// either is on, to tell which press of one item has played.
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
 var playsNumbered = 0; // the plays numbered so far
 var newestPlay = 0; // the highest number playbackManager has chosen a player for, unless its play then failed
@@ -36,6 +39,7 @@ var earlierPlays = []; // the newest ones before it, oldest first: [number, hand
 var EARLIER_PLAYS_AT_MOST = 8;
 var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
 var playKept = 0; // the number kept for the play being made (withPlayNumber)
+var numbersUnderWay = {}; // the numbers of the plays whose playbackManager.play hasn't settled
 
 function numberIn(value) {
     var m = typeof value === 'string' && PLAY_NUMBER.exec(value);
@@ -76,6 +80,12 @@ function playSettled(n) {
 // Whether the newest play is still on its way to its player.
 function playPending() {
     return !!newestPlay && !newestHanded;
+}
+
+// Whether play n's playbackManager.play hasn't settled: a play's own stream reaches its player before then (the
+// play settles as the player answers, 2770). A number read after is one left on an item (above).
+function numberUnderWay(n) {
+    return numbersUnderWay[n] === true;
 }
 
 // Play n's stream is handed to a player.
@@ -119,10 +129,12 @@ function numberPlay(pm, play, self, args) {
         return play.apply(self, args); // options that can't be changed: a play with no number
     }
     playsNumbered = Math.max(playsNumbered, n);
+    numbersUnderWay[n] = true;
     try {
         return afterSettling(function () {
             return play.apply(self, args);
         }, function () {
+            delete numbersUnderWay[n];
             playSettled(n);
         });
     } finally {
@@ -206,11 +218,12 @@ function numberAskedPlays(player) {
 // by the first fix to ask, and kept on it for the others. A player with a queue of its own is handed a list, with
 // none of the play's options (2493-2505): the number is its items'. An item picked again before this stream reached
 // its player (a film's Play pressed twice: the page hands over its one item each time, itemDetails v12.4 1973-1976)
-// has the newer play's options by now (2353), whose number stays there for that play's stream (2761).
+// has the newer play's options by now (2353), whose number stays there for that play's stream (2761): a change's
+// stream of the item (isReload), which has none of its own (1763), leaves it there too.
 function playNumber(stream) {
     if (!Object.prototype.hasOwnProperty.call(stream, '__wcfPlay')) {
         var asked = stream.item ? stream.item.playOptions : numberedOptions(stream.items);
-        var n = numberIn(stream.aspectRatio), listed = numberIn(asked && asked.aspectRatio);
+        var n = numberIn(stream.aspectRatio), listed = isReload(stream) ? 0 : numberIn(asked && asked.aspectRatio);
         if (n) {
             stream.aspectRatio = undefined;
         }

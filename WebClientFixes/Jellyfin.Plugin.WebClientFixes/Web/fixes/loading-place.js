@@ -18,8 +18,8 @@
 //   item picked again from the queue keeps those of its first opening (3100, 3222), and so stays marked (the page
 //   isn't told the place the server has for it by then). The mark names the play that played, by its number (shared:
 //   a number for each play): one item pressed twice has the second press's playOptions before the first's stream
-//   reaches its player, so the two share them, and the second's stream hasn't played because the first's has. With
-//   no number (neither skipped-load nor next-stop on), it counts as played;
+//   reaches its player, so the two share them, and the second press hasn't played because the first has. With no
+//   number (neither skipped-load nor next-stop on), it counts as played;
 // - one opened at its beginning (its playOptions' start, not its stream's: a change made before anything loaded has
 //   its stream start at 0 wherever the item was opened), or with no saved place;
 // - one with several versions: the server books the stop on the version played, UserData may be another one's;
@@ -41,31 +41,32 @@ function openingOf(stream) {
     return stream.__wcfOpened || (stream.item && stream.item.playOptions);
 }
 
-// The play a stream handed to its player is of, by its number, kept on it (0: no number, as an item played again from
-// the queue): a change's stream (isReload) has none of its own, and is of the play of the stream before it, the last
-// one these playOptions went to a player with that was no change's.
+// The play these playOptions' item now loads or plays for, kept on them by its number as its stream is handed to its
+// player: 0 for one with no number, or whose number is of a play that is over (one left on the item, which its
+// stream from the queue copies: numberUnderWay). A change's stream (isReload) is of the play before it, and changes
+// nothing.
 function openedPlay(stream, play) {
-    var opened = stream.__wcfOpened = openingOf(stream), n = playNumber(stream);
-    if (opened) {
-        if (n || !isReload(stream)) {
-            opened.__wcfLast = n;
-        }
-        stream.__wcfOf = opened.__wcfLast || 0;
+    var opened = stream.__wcfOpened = openingOf(stream);
+    if (opened && !isReload(stream)) {
+        var n = playNumber(stream);
+        opened.__wcfLast = numberUnderWay(n) ? n : 0;
     }
     return play();
 }
 
-// Whether the play stream is of has played since the item was opened with these playOptions (opened): the mark is
-// the number of the play that did, or true for one with none. A stream with no number has played if any has.
-function openingPlayed(stream, opened) {
-    var by = opened.__wcfPlayed, n = stream.__wcfOf;
-    return !!by && (!n || by === n);
+// Whether the item has played for the play it was last handed over for (above), since it was opened with these
+// playOptions (opened): the mark is the number of the play that played, or true for one with none. For a play with no
+// number, it has played if any has. Asked of the playOptions, not of the player's stream: Jellyfin's late start of an
+// older press makes that one the player's stream again (3370) while the newer's plays.
+function openingPlayed(opened) {
+    var by = opened.__wcfPlayed, last = opened.__wcfLast;
+    return !!by && (!last || by === last);
 }
 
 // The saved place of the item player loads, to keep (above); else 0.
 function unplayedPlace(player) {
     var stream = loadingPlayer(player) && player.streamInfo, opened = stream && openingOf(stream);
-    if (!opened || openingPlayed(stream, opened) || !opened.startPositionTicks || stream.transcodingOffsetTicks ||
+    if (!opened || openingPlayed(opened) || !opened.startPositionTicks || stream.transcodingOffsetTicks ||
         (stream.mediaSource && stream.mediaSource.hasAlternateVersions)) {
         return 0;
     }
@@ -124,7 +125,7 @@ FIXES['loading-place'] = function () {
         var stream = player && player.streamInfo, opened = stream && openingOf(stream);
         if (opened) {
             stream.__wcfOpened = opened;
-            opened.__wcfPlayed = stream.__wcfOf || true;
+            opened.__wcfPlayed = opened.__wcfLast || true;
         }
         return dispatch();
     });

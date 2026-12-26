@@ -225,6 +225,53 @@ test('loading-place', async check => {
     check('loading-place: ...the second press\'s stream playing too, gone back to its beginning: stopped at 0:00, nothing counted or judged', back.stopped() === `${FIVE_MINUTES},0` && untold(back), back.told());
 });
 test('loading-place', async check => {
+    // The same two presses, the first's stream playing to 5:30, with skipped-load's numbers and with next-stop's.
+    // changed: its quality is lowered while the second press is still held, the change's stream plays, the second goes
+    // on and is stopped as its stream loads: a change's stream takes no number, so the second press keeps its own.
+    // left: the same, the second going on while the change's stream loads: that one is of the play that has played,
+    // and its stop is left to Jellyfin; the second's, as it loads, is at the saved place.
+    // failed: the second press gets no stream (the server's answer fails), its number staying on the item's options;
+    // the item is picked again from the queue and stopped as it loads: a play that is over numbers nothing.
+    const HALF_A_MINUTE = 300000000, both = ['f=loading-place,skipped-load', 'f=loading-place,next-stop'];
+    const run = (fixes, then) => Promise.all(fixes.map(async f => { const t = await loadingAt(f, { twice: true }); await t.begin(); t.media.advance(t.el, 30); await then(t); return t; }));
+    const change = async t => {
+        const n = t.pm.streamInfos.length;
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); await followed();
+        await until(() => t.pm.streamInfos.length > n && t.video.streamInfo.resetSubtitleOffset === false && t.loading().length > 0, 30000);
+    };
+    const [changed, left, failed] = await Promise.all([
+        run(both, async t => { await change(t); t.media.metadata(t.loading().pop(), 600); await followed(); await t.stoppedAgain(); }),
+        run(both, async t => { await change(t); await t.stoppedAgain(); }),
+        run(both, async t => {
+            t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000);
+            t.pm.release('playbackInfo', new Error('no stream')); await followed();
+            t.pm.setCurrentPlaylistItem(t.pm.streamInfos[1].item.PlaylistItemId); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads();
+            await t.pm.stop(t.video); await followed();
+        })]);
+    const at = (t, places) => t.stopped() === places.join();
+    for (const i of [0, 1]) {
+        const by = i ? ' (next-stop\'s numbers)' : '';
+        check('loading-place: an item resumed twice, the first press\'s stream playing, its quality changed and that stream playing before the second\'s comes, stopped while the second loads: at its saved place' + by, at(changed[i], [FIVE_MINUTES + HALF_A_MINUTE, FIVE_MINUTES]) && appliedCount(changed[i].w, 'loading-place') === 1, changed[i].told());
+        check('loading-place: ...the second\'s coming while the change\'s stream loads: that one left to Jellyfin, the second at its saved place' + by, at(left[i], [0, FIVE_MINUTES]) && appliedCount(left[i].w, 'loading-place') === 1, left[i].told());
+        check('loading-place: ...the second press getting no stream, the item picked again from the queue and stopped while it loads: at 0:00 as without the fix, nothing counted' + by, at(failed[i], [FIVE_MINUTES + HALF_A_MINUTE, 0]) && untold(failed[i]), failed[i].told());
+    }
+});
+test('loading-place', async check => {
+    // Nothing playing, next-stop's numbers alone (skipped-load would refuse the first press's stream): a film's Resume
+    // pressed twice before the server answers the first, each press's stream handed to the player in turn, the second's
+    // file playing. Jellyfin's late start of the first press makes that one the player's stream again
+    // (playbackmanager.js v12.4 3370). Gone back to its beginning and stopped there.
+    const t = await firstStop('f=&c=loading-place,next-stop', { slow: true, film: true, registered: true });
+    const item = Object.assign(filmItem('second'), { RunTimeTicks: 2 * FIVE_MINUTES, UserData: { PlaybackPositionTicks: FIVE_MINUTES } });
+    const handed = async () => { const n = t.pm.streamInfos.length; await t.fetched(); await until(() => t.pm.streamInfos.length > n, 30000); await followed(); };
+    await t.pick(item, { startPositionTicks: FIVE_MINUTES }); await t.pick(item, { startPositionTicks: FIVE_MINUTES });
+    await handed(); await handed();
+    t.media.metadata(t.loading().pop(), 600); await until(() => t.pm.streamInfos.every(s => s.started), 30000); await followed();
+    t.pm.seek(0); await followed(); await t.pm.stop(t.video); await followed();
+    const stopped = t.pm.reports.filter(r => r.kind === 'stopped').map(r => r.PositionTicks).join();
+    check('loading-place: a film resumed twice over nothing, both streams handed over, the second\'s playing, gone back to its beginning: stopped at 0:00, nothing counted or judged', /(^|,)0$/.test(stopped) && untold(t), `stopped at ${stopped} counted ${appliedCount(t.w, 'loading-place')} checks ${checksOf(t)}`);
+});
+test('loading-place', async check => {
     // Queued first, resumed at 5:00 and played to its end (its place on the server cleared), then picked again from the
     // queue: Jellyfin opens the same item object, its UserData and place as they were at first. Stopped as it loads.
     // numbered: the plays numbered (skipped-load on): the item's play from the queue has no number, and is as it was.
