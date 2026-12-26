@@ -137,7 +137,7 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
 
 The root's *Scripts every device loads* budgets; README *Budgets for the device scripts* gives the numbers.
 - **Size**, of both scripts as DogEar sends them: `tests/Harness`. Every build prints both.
-- **Wraps:** `tests/js/audiobooks.test.js` (*budgets*). It also holds `player.js` at 2,500 lines at most (the
+- **Wraps:** `tests/js/audiobooks.test.js` (*budgets*). It also holds `player.js` at 3,000 lines at most (the
   user's decision; the root says 2,000): past them it needs a start-up budget of its own.
 - **Start-up** of `audiobooks.js`: run this live with DogEar alone whenever it changes, and with `--together` in the
   final check before a release: `node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js
