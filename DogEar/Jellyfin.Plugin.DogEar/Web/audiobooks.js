@@ -559,7 +559,7 @@
             // none in unheard end credits: it isn't a move back into the book (backFromEnd)
             var back = cfg && state.detail && fileIndexOf(playingId()) >= 0 && !creditsUnheard() ? rewindSeconds(awayMs) : 0;
             if (back > JUMP_S) {
-                noJump(state.detail.Book.Id);
+                noJump();
             }
             return back;
         };
@@ -1011,6 +1011,13 @@
         return planPending() && !!state.planned.placed;
     }
 
+    // Whether what plays is what that start brought: a stream of its file, asked for since. Not after a start that failed,
+    // nor a play of Jellyfin's own since.
+    function planPlays() {
+        var p = state.planned;
+        return playingId() === p.file && hub.starts() > p.starts && !overtakenBy(p);
+    }
+
     // A start on its way that the listener's Stop or the book's end overtook (bookId: only a start of that book): over
     // at once. Its plan, should the server answer afterwards, isn't played (playBook): one not answered yet (no file
     // known) is dropped after planPending's 20 s too (the book's end waits that long for it: creditsEnd). A play of it
@@ -1408,7 +1415,11 @@
 
     function onFileEnded(info) {
         fileEnded = true;
-        noJump(state.detail && state.detail.Book.Id);
+        if (!planPending()) {
+            noJump();
+        } else if (heardAt) {
+            heardAt.ended = true; // what comes is the start's, a jump, or if that fails the next file (noteHeard)
+        }
         playedOut = normId(info.itemId);
         queueMoved = false; // it went nowhere: what comes now follows this file's end
         var d = state.detail, i = fileIndexOf(playedOut), f = d && d.Files[i];
@@ -1659,8 +1670,8 @@
         var to = skipCreditsTo(chapters());
         if (c && c.Index < to && !(allowed && allowed.index === c.Index)) {
             if (skipNow(d, c)) {
-                if (heardAt && bookAt(heardAt) < chapters()[to].BookStartTicks) {
-                    noJump(d.Book.Id); // from a place in them
+                if (heardAt && heardIn(heardAt) < chapters()[to].BookStartTicks) {
+                    noJump(); // from a place in them
                 }
                 goChapter(to, 'auto'); // opening credits: on to the first real chapter
                 skipTried.plan = state.planned;
@@ -2166,12 +2177,10 @@
     }
 
     // The book shown at the place a start goes to (there), before the server's answer; null: it goes where the server has
-    // the book, which is no jump. planned.from is the place it was at: the one before the start this one overtakes
-    // (before), if that one had moved it too and wasn't answered.
+    // the book, which is no jump (planned.anew, for noteHeard). planned.from is the place it was at: the one before the
+    // start this one overtakes (before), if that one had moved it too and wasn't answered.
     function showPicked(planned, there, before) {
-        if (!there || !heardAt) {
-            noJump(planned.book); // stopped, it has left no place either
-        }
+        planned.anew = !there;
         if (!there) {
             return;
         }
@@ -2510,7 +2519,7 @@
         // Only a stream of the start's own file asked for since is it arriving: not the old play (of the same file, of the
         // file it moves from, or of the next, played on into). A start that played on past its own file has been told as
         // it began to play (w.told).
-        if (playingId() === w.file && hub.starts() > state.planned.starts) {
+        if (planPlays()) {
             if (!w.loaded) {
                 w.loaded = true; // there, its start not settled yet: the player tells how it goes
                 setTimeout(function () { startTimedOut(w); }, START_MS);
@@ -7999,11 +8008,12 @@
 
     // A jump is two places in a row, as the player reports them (timeupdate, on a hidden page too, and each seek as it is
     // made), further apart than listening goes between them. Nothing else tells it: no clock, speed or pause is reckoned
-    // with, and no command needs a wrapper of its own. A place is one in a file: where that is in the book changes as
-    // Jellyfin measures the files before it.
+    // with, and no command needs a wrapper of its own. A place is one in a file, by its item: where that is in the book
+    // changes as Jellyfin measures the files before it, or as one is added there.
     var JUMP_S = 60, BACK_SHOWN_S = 10;
-    // The place last reported: {book, file, pos, skipped: how far DogEar's skip buttons were to move it since (one into
-    // another file can fail), known: whether it is the listener's, credits: the pick of credits then}. Null as a start of
+    // The place last reported: {book, item, pos, skipped: how far DogEar's skip buttons were to move it since (one into
+    // another file can fail), known: whether it is the listener's, credits: the pick of credits then, ended:
+    // the file played to its end since, a start on its way}. No item, only book and known, after noJump. Null as a start of
     // Jellyfin's own comes: one at a book's beginning is there until the server moves it to the listener's place
     // (auto-resume).
     var heardAt = null;
@@ -8012,7 +8022,7 @@
     onPlayer('timeupdate seeking', noteHeard);
 
     function noteHeard() {
-        var i = cfg && state.playing ? fileIndexOf(playingId()) : -1;
+        var item = cfg && state.playing && playingId(), i = fileIndexOf(item);
         if (i < 0 || planPending()) {
             return; // between two files, or the old one while a start is on its way: the place gone to is told once it plays
         }
@@ -8021,18 +8031,24 @@
             return;
         }
         var id = normId(state.detail.Book.Id), was = heardAt && heardAt.book === id ? heardAt : {}, pos = filePos(i);
-        heardAt = { book: id, file: i, pos: pos, skipped: 0, known: was.known || pos >= 10 * TICKS, credits: state.creditsAllowed };
-        if (jump && jump.from.book !== id) {
-            jump = null;
+        if (state.planned.anew && planPlays()) {
+            state.planned.anew = jump = null;
+            was = {};
+        } else if (was.ended && !planPlays()) {
+            was = { known: true }; // the next file, by listening
         }
-        if (was.file == null) {
+        heardAt = { book: id, item: item, pos: pos, skipped: 0, known: pos >= 10 * TICKS || was.known || planPlays(), credits: state.creditsAllowed };
+        if (jump && fileIndexOf(jump.from.item) < 0) {
+            jump = null; // another book's, or its file is gone (combined)
+        }
+        if (fileIndexOf(was.item) < 0) {
             return;
         }
         var within = function (ticks, s) { return Math.abs(ticks) <= s * TICKS; };
-        var now = bookAt(heardAt), moved = now - bookAt(was), listened = moved >= 0 && moved < 5 * TICKS;
+        var now = heardIn(heardAt), moved = now - heardIn(was), listened = moved >= 0 && moved < 5 * TICKS;
         var still = within(moved, JUMP_S) || within(moved - was.skipped, JUMP_S);
         // Back where it began: by the button, the slider or listening. Within a minute when a jump leads there.
-        var back = !!jump && within(now - bookAt(jump.from), still ? 5 : JUMP_S);
+        var back = !!jump && within(now - heardIn(jump.from), still ? 5 : JUMP_S);
         if (back && jump.tapped && !listened && sleep && sleep.mode === 'chapter' && currentChapter()) {
             sleep.chapter = sleepChapter(sleep.bedtime); // "End of chapter": as if set anew where the button led
         }
@@ -8047,16 +8063,21 @@
             jump = { from: jump.from, heard: 0, shown: 0 }; // jumps in a row are one, from where the first began
         } else {
             // None from a file of unknown length, where no place in the book leads (seekBook).
-            jump = was.known && placeAt(bookAt(was)).file === was.file ? { from: was, heard: 0, shown: 0 } : null;
+            jump = was.known && placeAt(heardIn(was)).file === fileIndexOf(was.item) ? { from: was, heard: 0, shown: 0 } : null;
         }
         showWayBack();
     }
 
-    // The next place reported in that book is the listener's, and no jump, wherever it is: the next file after one played
-    // to its end (whose measured length can be wrong by minutes), a start at the place the server has, opening credits
-    // skipped, a step back after a pause set to more than a minute.
-    function noJump(bookId) {
-        heardAt = { book: normId(bookId), known: true };
+    // Where a place reported is in the book now.
+    function heardIn(p) {
+        return fileStart(fileIndexOf(p.item)) + p.pos;
+    }
+
+    // The next place reported in the book shown is the listener's, and no jump, wherever it is: the next file after one
+    // played to its end (whose measured length can be wrong by minutes), opening credits skipped, a step back after a pause
+    // set to more than a minute.
+    function noJump() {
+        heardAt = { book: state.detail && normId(state.detail.Book.Id), known: true };
     }
 
     // Whether the book plays on this page's own player, outside a SyncPlay group.
@@ -8073,7 +8094,7 @@
     // fails, for as long as it had left (a tap: its 10 s anew).
     function wayBackOpen() {
         return !!jump && heardHere() && !planPending()
-            && heardAt.file === fileIndexOf(playingId()) && jump.from.book === normId(state.detail.Book.Id);
+            && heardAt.item === playingId() && fileIndexOf(jump.from.item) >= 0;
     }
 
     // Each second of a shown page.
@@ -8099,7 +8120,7 @@
                     state.creditsAllowed = jump.from.credits || state.creditsAllowed; // picked then: not skipped now
                     jump.shown = 0;
                     jump.tapped = true;
-                    seekBook(bookAt(jump.from)); // the jump is over once the book is there (noteHeard)
+                    seekBook(heardIn(jump.from)); // the jump is over once the book is there (noteHeard)
                 }
             });
         }
@@ -8107,7 +8128,7 @@
         backGone = null;
         backEl.classList.remove('abp-back-gone');
         placeWayBack();
-        setText(backEl.querySelector('button').lastChild, 'Back to ' + fmt(bookAt(jump.from)));
+        setText(backEl.querySelector('button').lastChild, 'Back to ' + fmt(heardIn(jump.from)));
     }
 
     // On a phone's player page at the bottom of the cover's box, clear of the controls under it. Elsewhere at the bottom of

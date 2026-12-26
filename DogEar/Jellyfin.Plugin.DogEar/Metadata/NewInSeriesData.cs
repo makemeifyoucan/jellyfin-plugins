@@ -51,9 +51,9 @@ public sealed class NewBook
     public static NewBook From(SeriesEntry e, DateTime foundUtc) =>
         new() { Asin = e.Asin, Sequence = e.Sequence, Number = e.Number, Title = e.Title, Year = e.Year, CoverUrl = e.CoverUrl, FoundUtc = foundUtc };
 
-    /// <summary>This book in a listing, by its ASIN, else (another edition) by its title as written; null: not listed.</summary>
+    /// <summary>This book in a listing, by its ASIN, else (another edition) by its title's words; null: not listed.</summary>
     public SeriesEntry? In(List<SeriesEntry> listing) =>
-        listing.Find(e => string.Equals(Asin, e.Asin, StringComparison.OrdinalIgnoreCase)) ?? listing.Find(e => string.Equals(Title, e.Title, StringComparison.OrdinalIgnoreCase));
+        listing.Find(e => string.Equals(Asin, e.Asin, StringComparison.OrdinalIgnoreCase)) ?? listing.Find(e => TextMatch.SameTitle(Title, e.Title));
 
     public SeriesEntry ToEntry() => new(Asin, Sequence, Number, Title, Year, false, CoverUrl);
 }
