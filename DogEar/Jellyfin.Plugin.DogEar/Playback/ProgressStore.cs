@@ -176,6 +176,28 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Dates back the place a play on the device just gave a file, recorded since <paramref name="before"/> (its date until
+    /// then). One set or cleared by hand meanwhile stays as it is.
+    /// </summary>
+    public void DateBack(Guid userId, Guid itemId, string? playedOn, DateTime? before, DateTime heardUtc)
+    {
+        lock (_lock)
+        {
+            if (!_users.TryGetValue(userId, out var u) || !u.Items.TryGetValue(itemId, out var old) || old.T == before
+                || !_changes.TryGetValue((userId, itemId), out var change) || change.PlayedOn != playedOn || change.PlayedAt != old.T)
+            {
+                return;
+            }
+
+            var p = old.Copy();
+            p.T = heardUtc;
+            u.Items[itemId] = p;
+            _changes[(userId, itemId)] = change with { PlayedAt = heardUtc };
+            MarkDirty();
+        }
+    }
+
     public void Remove(Guid userId, IEnumerable<Guid> itemIds)
     {
         lock (_lock)

@@ -16,6 +16,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 static class PutBack
 {
     private const string General = "config/system.xml";
+    private const string Transcoding = "config/encoding.xml";
     private const string DogEar = "plugins/configurations/Jellyfin.Plugin.DogEar.xml";
     private const string Off = "plugins/configurations/Jellyfin.Plugin.Off.xml";
     private const string Films = "root/default/Films/options.xml";
@@ -31,6 +32,7 @@ static class PutBack
             Folders(check);
             Unread(check);
             Recased(check);
+            await Renamed(check, Path.Combine(root, "renamed"));
             await Running(check, Path.Combine(root, "running"));
             await AtTheStop(check, Path.Combine(root, "stop"));
             await TurnedOff(check, Path.Combine(root, "off"));
@@ -145,24 +147,22 @@ static class PutBack
 
         // With the file lost, the ffmpeg in use is the one Jellyfin runs with: the copy's may have gone, or work no more, and
         // Jellyfin may find none without the one chosen (MediaEncoder.cs:179-207).
-        const string Lost = "config/encoding.xml";
         var running = new SettingsNow(string.Empty, [], [], new()) { Ffmpeg = "/opt/ffmpeg7/ffmpeg" };
         foreach (var chosen in new[] { Environment.ProcessPath!, "/opt/ffmpeg7/ffmpeg" }) // one that is there, but isn't ffmpeg; the same
         {
             var then = Bytes(Naming("EncoderAppPath", chosen));
-            var choice = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Lost }] }, new Dictionary<string, byte[]> { [Lost] = then }, running)[0];
+            var choice = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Transcoding }] }, new Dictionary<string, byte[]> { [Transcoding] = then }, running)[0];
             check($"put back: with the file lost, the ffmpeg Jellyfin runs with stays, not {chosen} of the copy",
-                XDocument.Parse(Encoding.UTF8.GetString(SettingsPutBackRules.Content(Lost, then, running))).Root!.Element("EncoderAppPath")?.Value == running.Ffmpeg
+                XDocument.Parse(Encoding.UTF8.GetString(SettingsPutBackRules.Content(Transcoding, then, running))).Root!.Element("EncoderAppPath")?.Value == running.Ffmpeg
                 && string.Join(",", choice.OtherFolders) == (chosen == running.Ffmpeg ? string.Empty : chosen), string.Join(",", choice.OtherFolders));
         }
 
         // What Jellyfin found ffmpeg at, which it writes as it starts (12.4's MediaEncoder.cs:212-215): never the copy's, and nothing to say of it.
-        const string Encoding12 = "config/encoding.xml";
         var found = Bytes(Naming("EncoderAppPathDisplay", "/then"));
-        var today = new SettingsNow(string.Empty, [], [], new() { [Encoding12] = Bytes(Naming("EncoderAppPathDisplay", "/now")) });
-        var transcoding = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Encoding12 }] }, new Dictionary<string, byte[]> { [Encoding12] = found }, today)[0];
+        var today = new SettingsNow(string.Empty, [], [], new() { [Transcoding] = Bytes(Naming("EncoderAppPathDisplay", "/now")) });
+        var transcoding = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Transcoding }] }, new Dictionary<string, byte[]> { [Transcoding] = found }, today)[0];
         check("put back: where Jellyfin found ffmpeg stays as it is now, and is neither named nor a change",
-            Encoding.UTF8.GetString(SettingsPutBackRules.Content(Encoding12, found, today)).Contains("/now", StringComparison.Ordinal) && transcoding.Same && transcoding.OtherFolders.Count == 0, string.Join(",", transcoding.OtherFolders) + " " + transcoding.Same);
+            Encoding.UTF8.GetString(SettingsPutBackRules.Content(Transcoding, found, today)).Contains("/now", StringComparison.Ordinal) && transcoding.Same && transcoding.OtherFolders.Count == 0, string.Join(",", transcoding.OtherFolders) + " " + transcoding.Same);
     }
 
     // The ffmpeg Jellyfin runs with is asked of its settings in memory.
@@ -214,6 +214,50 @@ static class PutBack
         // Its own file so named on the disk (Windows: a plugin's program renamed since it was first saved): one rule everywhere.
         told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, [], new() { ["plugins/configurations/Dogear.xml"] = Bytes("<B/>") })));
         check("put back: nor where the server has a plugin's file under that name too", told.StartsWith("DogEar!case, ", StringComparison.Ordinal), told);
+    }
+
+    // The server's own files renamed by hand. A disk that ignores case (Windows) still has each by the name it is read by, and
+    // the folders General and Transcoding settings name stay; on any other disk such a file is a stray one.
+    private static async Task Renamed(Action<string, bool, string?> check, string root)
+    {
+        const string Options = "root/default/Films/Options.xml";
+        const string Plugin = "plugins/configurations/jellyfin.plugin.dogear.xml";
+        Backups.Put(root, "config/System.xml", Naming("CachePath", "/ssd/cache"));
+        Backups.Put(root, "config/Encoding.xml", Naming("TranscodingTempPath", "/ssd/transcodes"));
+        Backups.Put(root, "config/Mine.xml", "<A/>");
+        Backups.Put(root, Options, "<LibraryOptions/>");
+        Backups.Put(root, Plugin, "<PluginConfiguration/>");
+        async Task<Dictionary<string, byte[]>> Read(Func<string, string?>? open)
+            => (await SettingsFiles.ReadAsync(TwoCopies.PathsIn(root), default, open)).Files.ToDictionary(f => f.Path, f => f.Bytes);
+        string? IgnoringCase(string file) => File.Exists(file) ? file : Array.Find(Directory.GetFiles(Path.GetDirectoryName(file)!), f => f.Equals(file, StringComparison.OrdinalIgnoreCase));
+
+        var files = await Read(IgnoringCase);
+        check("backup: on a disk that ignores case, a file of Jellyfin's renamed in other capitals goes by the name it is read by; a plugin's by its own",
+            files.Keys.SequenceEqual(new[] { General, Transcoding, "config/Mine.xml", Films, Plugin }.Order(StringComparer.Ordinal)), string.Join(" ", files.Keys));
+
+        var then = new Dictionary<string, byte[]> { [General] = Bytes(Naming("CachePath", "/then")), [Transcoding] = Bytes(Naming("TranscodingTempPath", "/then")) };
+        var copy = new SettingsBackupManifest { Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
+        var now = new SettingsNow(string.Empty, [], [], files);
+        var written = string.Concat(then.Select(f => Encoding.UTF8.GetString(SettingsPutBackRules.Content(f.Key, f.Value, now))));
+        var others = SettingsPutBackRules.Choices(copy, then, now).Sum(c => c.OtherFolders.Count);
+        check("put back: over General and Transcoding settings so renamed, the folders in use stay, and the copy's are named",
+            written.Contains("<CachePath>/ssd/cache<", StringComparison.Ordinal) && written.Contains("<TranscodingTempPath>/ssd/transcodes<", StringComparison.Ordinal) && !written.Contains("/then", StringComparison.Ordinal) && others == 2, written);
+
+        Backups.Put(root, General, Backups.System12);
+        files = await Read(IgnoringCase);
+        check("backup: with the exact name there too (a disk that minds case, whatever it answers), each file keeps its own", files.ContainsKey(General) && files.ContainsKey("config/System.xml"), string.Join(" ", files.Keys));
+        File.Delete(Path.Combine(root, General));
+        if (!File.Exists(Path.Combine(root, General))) // this disk minds case
+        {
+            files = await Read(null);
+            check("backup: on a disk that minds case, a file in other capitals is a stray one, by its own name", files.ContainsKey("config/System.xml") && !files.ContainsKey(General) && files.ContainsKey(Options), string.Join(" ", files.Keys));
+
+            Backups.Put(root, "config/SYSTEM.xml", Naming("CachePath", "/ssd/cache"));
+            files = await Read(IgnoringCase);
+            check("backup: two in other capitals, on a share that ignores case and lists both: one file, by the name it is read by, so its folders stay in a put back",
+                files.Keys.Count(k => k.Equals(General, StringComparison.OrdinalIgnoreCase)) == 1
+                && Encoding.UTF8.GetString(SettingsPutBackRules.Content(General, then[General], new SettingsNow(string.Empty, [], [], files))).Contains("<CachePath>/ssd/cache<", StringComparison.Ordinal), string.Join(" ", files.Keys));
+        }
     }
 
     private static void Libraries(Action<string, bool, string?> check)
