@@ -1,29 +1,55 @@
 // ================================================================== shared: requests
 // Requests made with XMLHttpRequest (jellyfin-web's SDK, and the dashboard's own): each fn(xhr, method, url) hears
-// of every request as it is opened, all through one wrapper of open().
+// of every request as it is opened, all through one wrapper of open() (wrapXhrOpen).
 var xhrOpenFns = null;
 
+// Requests sent to another address: each fn(method, url) of onRequestUrl's runs as an XMLHttpRequest or a fetch of an
+// address given as text (jellyfin-web's always are) is made, and returns the address to use instead, or nothing. The
+// other hooks then hear of that one.
+var urlFns = [];
+
+function urlToUse(method, url) {
+    for (var i = 0; i < urlFns.length; i++) {
+        url = attempt('a request\'s address', urlFns[i], [method, url]) || url;
+    }
+    return url;
+}
+
+function onRequestUrl(fn) {
+    wrapFetch();
+    wrapXhrOpen();
+    urlFns.push(fn);
+}
+
 function onXhrOpen(fn) {
+    wrapXhrOpen();
+    xhrOpenFns.push(fn);
+}
+
+function wrapXhrOpen() {
+    if (xhrOpenFns) {
+        return;
+    }
+    xhrOpenFns = [];
     var proto = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
     if (!proto || typeof proto.open !== 'function') {
         return;
     }
-    if (!xhrOpenFns) {
-        var fns = xhrOpenFns = [];
-        beforeMethod(proto, 'open', function (self, args) {
-            // as open() itself turns them into strings; one that can't be fails there the same way, the caller's
-            // error and not a hook's, so it isn't listed
-            var m, u;
-            try {
-                m = String(args[0]).toUpperCase();
-                u = String(args[1]);
-            } catch (e) {
-                return;
-            }
-            callEach(fns, [self, m, u], 'a request');
-        });
-    }
-    xhrOpenFns.push(fn);
+    beforeMethod(proto, 'open', function (self, args) {
+        // as open() itself turns them into strings; one that can't be fails there the same way, the caller's
+        // error and not a hook's, so it isn't listed
+        var m, u;
+        try {
+            m = String(args[0]).toUpperCase();
+            u = String(args[1]);
+        } catch (e) {
+            return;
+        }
+        if (!fetching) { // else the fetch wrapper has asked
+            args[1] = u = urlToUse(m, u);
+        }
+        callEach(xhrOpenFns, [self, m, u], 'a request');
+    });
 }
 
 // Requests answered by the server, from jellyfin-web's API client (fetch: 12.4's pages) and from its SDK
@@ -80,6 +106,9 @@ function wrapFetch() {
 function fetchWrapper(f) {
     window.fetch = keepMarks(function (input, init) {
         var args = arguments;
+        if (urlFns.length && typeof input === 'string') {
+            args[0] = input = urlToUse(fetchMethod(input, init), input);
+        }
         for (var i = 0; i < fetchSendFns.length; i++) {
             var changed = attempt('a fetch', fetchSendFns[i], [input, init]); // failing: sent as it was
             if (changed) {
@@ -110,8 +139,12 @@ function fetchWrapper(f) {
     }, f);
 }
 
+function fetchMethod(input, init) {
+    return String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+}
+
 function noteFetch(result, input, init) {
-    var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+    var method = fetchMethod(input, init);
     var url = typeof input === 'string' ? input : String((input && input.url) || input);
     var noted = notedBy(method, url);
     if (noted) {
