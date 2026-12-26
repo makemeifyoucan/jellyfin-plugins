@@ -499,6 +499,63 @@ test('next-stop', async check => {
     check('next-stop: ...off, skipped-load alone: the film plays after the Stop (Jellyfin\'s bug)', off.none && off.plays() && !!off.startedItems(), off.detail());
 });
 test('next-stop', async check => {
+    // A film's Play pressed twice on its page hands playbackManager the page's one item both times (itemDetails
+    // v12.4 1973-1976), and the second press's options take the first's place on it (playbackmanager.js 2353): each
+    // press still goes by its own number. Stop while the server is asked for both, or once the first loads.
+    const same = async (fixes, under) => {
+        const t = await firstStop(fixes, { slow: true, film: true, registered: true });
+        await t.pick(); await t.pick();
+        if (under) { await t.fetched(); await followed(); }
+        await t.pm.stop(); await followed();
+        while (t.pm.held('playbackInfo')) { await t.fetched(); }
+        await t.arriveAll();
+        return t;
+    };
+    const runs = await Promise.all(['f=next-stop', 'f=next-stop,skipped-load'].flatMap(f => [false, true].map(under => same(f, under))));
+    check('next-stop: a film\'s one item picked twice before the server answers, then Stop: neither press plays, counted once, with skipped-load and without',
+        runs.every(allStopped), runs.map(t => t.detail()).join(' | '));
+    const off = await same('f=skipped-load', false);
+    check('next-stop: ...off: the film plays after the Stop (Jellyfin\'s bug)', off.plays() && !!off.startedItems(), off.detail());
+});
+test('next-stop', async check => {
+    // Jellyfin Desktop's players (mpv's), whose queue playbackManager runs as it does jellyfin-web's. A first song
+    // under way in the audio one at the Stop: its answer withheld, the player torn down. A film's intro under way in
+    // the video one is left to Jellyfin (it can't be kept from asking for the video page): the Stop is lost, and the
+    // film, of the same play, follows its intro.
+    const desktop = (fixes, opts) => firstStop(fixes, Object.assign({ slow: true, registered: true, players: p => [p.another('mpvaudioplayer'), p.another('mpvvideoplayer', 'video')] }, opts));
+    const [song, off, film] = await Promise.all([desktop('f=next-stop'), desktop('f='), desktop('f=next-stop', { film: true, pm: { intros: () => [filmItem('film0')] } })]);
+    for (const t of [song, off]) { await t.pick(); await t.fetched(); await until(() => t.loading().length > 0, 30000); await t.pm.stop(); await followed(); await t.arriveAll(); }
+    check('next-stop: a Stop while a first song loads in Jellyfin Desktop\'s audio player: not reported playing, torn down, counted once', allStopped(song), song.detail());
+    check('next-stop: ...off: the song plays', off.plays() && off.startedItems() === 'song1', off.detail());
+    await film.pick(); await film.fetched(); await until(() => film.loading().length > 0, 30000);
+    await film.pm.stop(); await followed(); await film.arriveAll();
+    const intro = film.startedItems() === 'film0' && film.plays();
+    const asked = film.pm.held('playbackInfo');
+    film.media.finish(film.element()); await until(() => film.pm.held('playbackInfo') > asked, 5000).catch(() => {});
+    if (film.pm.held('playbackInfo')) { await film.fetched(); await film.arriveAll(); }
+    check('next-stop: a Stop while a film\'s intro loads in Jellyfin Desktop\'s video player is left to Jellyfin: the intro plays, and the film after it; nothing counted or judged',
+        intro && film.startedItems() === 'film0,film1' && film.plays() && !appliedCount(film.w, 'next-stop') && !checksOf(film) && !film.w.__webClientFixes.failed.length, `intro ${intro} ${film.detail()}`);
+});
+test('next-stop', async check => {
+    // Stop in a picked song's gap, then Stop again with nothing playing: the song's play, refused by its number, was
+    // the held gap's one play too. A film whose intro is that song, picked after, plays.
+    const t = await firstStop('f=next-stop', { registered: true, pm: { intros: () => [songItem('song2')] } });
+    t.pm.unhold('playbackInfo');
+    t.pm.play({ items: [songItem('song1')] }).catch(() => {});
+    await until(() => t.startedItems() === 'song1', 30000);
+    t.pm.hold('playbackInfo');
+    await t.pick(songItem('song2'));
+    await t.pm.stop(); await followed();
+    const stopped = !t.pm.getCurrentPlayer();
+    await t.pm.stop(); await followed();
+    await t.fetched();
+    const held = t.startedItems() === 'song1' && !t.plays();
+    t.pm.unhold('playbackInfo');
+    t.pm.play({ items: [filmItem('film9')] }).catch(() => {});
+    await until(() => /song2/.test(t.startedItems()), 5000).catch(() => {});
+    check('next-stop: a song stopped in its gap and again with nothing playing: not started; as another pick\'s intro after that, it plays', stopped && held && t.startedItems() === 'song1,song2' && !t.w.__webClientFixes.failed.length, `stopped ${stopped} held ${held} ${t.detail()}`);
+});
+test('next-stop', async check => {
     // The same with a converted song, which hls.js plays: ended with the song, first or after a film. Left on the
     // player, it takes the emptied element for an error and plays the song on, with no player for a Stop to reach
     // (seen live on 12.4: still sounding 20 s after the Stop).

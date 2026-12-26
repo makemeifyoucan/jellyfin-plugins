@@ -179,7 +179,9 @@ function numberAskedPlays(player) {
 
 // Step 3: the number of the play a stream handed to a player is of, or 0: taken out of it and of its item's options
 // by the first fix to ask, and kept on it for the others. A player with a queue of its own is handed a list, with
-// none of the play's options (2493-2505): the number is its items'.
+// none of the play's options (2493-2505): the number is its items'. An item picked again before this stream reached
+// its player (a film's Play pressed twice: the page hands over its one item each time, itemDetails v12.4 1973-1976)
+// has the newer play's options by now (2353), whose number stays there for that play's stream (2761).
 function playNumber(stream) {
     if (!Object.prototype.hasOwnProperty.call(stream, '__wcfPlay')) {
         var asked = stream.item ? stream.item.playOptions : numberedOptions(stream.items);
@@ -187,7 +189,7 @@ function playNumber(stream) {
         if (n) {
             stream.aspectRatio = undefined;
         }
-        if (listed) {
+        if (listed && (!n || listed === n)) {
             asked.aspectRatio = undefined;
         }
         Object.defineProperty(stream, '__wcfPlay', { value: n || listed }); // not enumerable: copied nowhere

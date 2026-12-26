@@ -171,10 +171,11 @@ const nextStopDetail = t => `stops ${t.stops()} queue ${t.pm.playlist.length} cu
 // playbackInfo, held from the start). startedItems(): the start reports' items. opts.converted: the songs are
 // converted ones, played through hls.js. opts.app: the Android app's page, its own player (exo) taking the films.
 // opts.registered: the players registered once the fixes are there (jellyfinPlayback); opts.players: its players.
+// opts.pm: more of playbackManager's options (intros).
 // spinner: jellyfin-web's (shown: whether it turns).
 async function firstStop(fixes, opts = {}) {
     const spinner = { shown: false, show() { this.shown = true; }, hide() { this.shown = false; } };
-    const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made, updateVideoUrl: opts.updateVideoUrl, registered: opts.registered, before: win => { win.Loading = spinner; }, pm: { loading: spinner } },
+    const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made, updateVideoUrl: opts.updateVideoUrl, registered: opts.registered, before: win => { win.Loading = spinner; }, pm: Object.assign({ loading: spinner }, opts.pm) },
         opts.app ? { app: true, players: p => [p.audio, p.video, p.exo] } : {}, opts.players ? { players: opts.players } : {}, opts.head ? { hls: true, head: opts.head } : {}, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {}));
     t.spinner = spinner;
     t.pm.hold('playbackInfo');

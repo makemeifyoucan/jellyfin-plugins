@@ -28,7 +28,7 @@
 var gap = null; // the gap a Stop counts in: { item, stopped, player, empty, heard, picked, ... }
 var heldGap = null; // the last gap a Stop came in, its next item's play still to be refused, or (underWay) withheld
 var move = null; // Next, Previous or a pick under way from an item playing, before its playbackstop (a gap of no item yet)
-var stopBefore = null; // the last Stop pressed with nothing playing, judged and counted once, as a gap (first: nothing played; plays: the plays numbered by then)
+var stopBefore = null; // the last Stop pressed with nothing playing, judged and counted once, as a gap (first: nothing played; plays: the plays numbered by then; left: those of them it left to Jellyfin)
 var KEPT_FIRST = 'kept an item from playing after a Stop pressed before it started';
 var stopsWithoutNext = 0; // playbackstop events naming no next item for those players: each a stop Jellyfin carried out
 var NEXT_CLEAN_AFTER = 10000;
@@ -331,6 +331,8 @@ function stopInMove(m, p, run) {
 //    handed to its player before the page's first video element is made (the player waits for its style sheet,
 //    htmlVideoPlayer/plugin.js v12.4 1803-1806) is torn down as it answers: by then it has asked for the page,
 //    which goes Home (seen live on 12.4 with the fix watching).
+// 3. One under way in another of Jellyfin's players whose queue playbackManager runs (mpv's audio player, in
+//    Jellyfin Desktop) has its answer withheld, and the player torn down then if it holds a source (nextPlay).
 // Nothing played, so nothing is handed to Jellyfin (no player to let go, no queue set yet). Something picked after
 // the Stop has a higher number, and plays.
 // Left to Jellyfin, the Stop lost as without the fix:
@@ -341,20 +343,38 @@ function stopInMove(m, p, run) {
 // - One in a SyncPlay group (playbackManager.syncPlayEnabled): the group waits for each member's start (syncPlay
 //   QueueCore.js v12.4 lines 169-197), which a withheld play never gives.
 // - A Live TV channel once the server has opened its stream (liveStream), and a play with no number.
-// - One under way in another plugin's player, or handed to a player with a queue of its own (the Android app's).
+// - One under way in another plugin's player, or handed to a player with a queue of its own (the Android app's). Of
+//   one item picked twice for such a player, one list is still handed after the Stop: a list has only its items'
+//   options to go by, which are the newer pick's for both.
+// - A video under way in a player of Jellyfin's that isn't jellyfin-web's (mpv's): it can't be kept from asking for
+//   the video page (above).
+// A play left under way goes on as Jellyfin has it, with what follows in it (a film after its intro): its number is
+// noted (left), and isn't refused later.
 // - A film's Resume pressed twice, both presses handed to the player before the page's first video element is made:
 //   the player makes two (1803-1806, 1866-1868) and loses track of the first, which plays on. Not with skipped-load
 //   on, which hands the player the newer press alone.
 // While the fix only watches, nothing is torn down at the Stop: the bug shows as the item is about to play.
+
+// Whether a play under way in a player has its answer withheld after a Stop before a first start (rule 3).
+function answerHeld(player, stream) {
+    return queuedPlayer(player) && !webPlayer(player) && stream.mediaType !== 'Video' && !liveStream(stream);
+}
 
 // A Stop naming no player, with none current, that is the user's (no theme played on this page, no SyncPlay group).
 function stopFirst(pm) {
     var s = stopBefore = newGap(null, null);
     s.first = true;
     s.plays = playsNumbered;
+    s.left = [];
     pm.getPlayers().forEach(function (player) {
         var stream = player.streamInfo, load = webPlayer(player) && player.__wcfLoad;
-        if (!load || !stream || stream.started || liveStream(stream)) {
+        if (!stream || stream.started) {
+            return;
+        }
+        if (!load || liveStream(stream)) {
+            if (!answerHeld(player, stream)) {
+                s.left.push(stream.__wcfPlay || numberIn(stream.aspectRatio)); // another plugin's player still has it there
+            }
             return;
         }
         load.stopped = s;
@@ -368,10 +388,28 @@ function stopFirst(pm) {
     });
 }
 
-// The Stop before a first start that play n was asked for before, or null.
+// The Stop before a first start that play n was asked for before, and that didn't leave it to Jellyfin, or null.
 function stoppedBefore(n) {
     var s = stopBefore;
-    return s && n > 0 && n <= s.plays ? s : null;
+    return s && n > 0 && n <= s.plays && s.left.indexOf(n) < 0 ? s : null;
+}
+
+// A play under way at such a Stop (answerHeld) answers: whether it is withheld.
+function answeredAfterStop(mine, player, streamInfo) {
+    var s = stoppedBefore(mine.n);
+    if (!s || !notedBug(s, 'Stop pressed while an item loaded: Jellyfin was about to have it playing')) {
+        return false;
+    }
+    try {
+        letGo(s, player, streamInfo);
+        if (stoppedPlay(player.__wcfLastPlay) && holdsSource(player)) {
+            tearDown(player);
+        }
+        stepped(s, 'kept an item, loading at a Stop, from playing');
+    } catch (e) {
+        hookFailed('a player\'s play', e); // withheld all the same
+    }
+    return true;
 }
 
 // Rule 1, where the players are asked (onPlayAsked): whether play n goes no further.
@@ -517,6 +555,9 @@ function heldPlay(g, play, player, streamInfo, bugDetail, done) {
 function playAfterStop(held, play, player, streamInfo) {
     var s = stoppedBefore(playNumber(streamInfo));
     if (s) {
+        if (held) {
+            heldGap = null; // its one play
+        }
         return [heldPlay(s, play, player, streamInfo, 'Stop pressed before an item started: it played after the Stop', KEPT_FIRST)];
     }
     var h = held ? heldGap : null, m = move;
@@ -549,7 +590,7 @@ function ownQueuePlay(options, play, player) {
 
 // Whether a Stop held a play begun on a player (nextPlay's note of it): one in its gap, or one before a first start.
 function stoppedPlay(begun) {
-    return !!((begun.gap && begun.gap.stopped) || (begun.load && begun.load.stopped));
+    return !!((begun.gap && begun.gap.stopped) || (begun.load && begun.load.stopped) || stoppedBefore(begun.n));
 }
 
 // The play of one of Jellyfin's own players (onPlay), wrapped once a gap opens: the held gap's next item isn't
@@ -570,7 +611,10 @@ function nextPlay(streamInfo, begin, player) {
     }
     var g = gap;
     if (!g || item !== g.item) {
-        return play();
+        mine.n = playNumber(streamInfo);
+        return !answerHeld(player, streamInfo) ? play() : answerUnless(play(), function () {
+            return answeredAfterStop(mine, player, streamInfo);
+        });
     }
     var paged = streamInfo.mediaType === 'Video' && streamInfo.fullscreen !== false; // asks for the video page
     if ((paged && player !== g.from) || liveStream(streamInfo)) {
