@@ -63,6 +63,7 @@
  * changeStream/changeStreamToUrl/setSrcIntoPlayer (the new stream's resetSubtitleOffset false), getCurrentTicks,
  * currentItem, currentMediaSource and playMethod (the player given's; with none given they throw). An item no player
  * takes is given up (cancelPlayback: the current player, whichever it is, destroyed and no longer current).
+ * _playNextAfterEnded, whether a player that stops goes on to the next item, is 12.4's own field: a script may set it.
  * Jellyfin's own players and the Android app's video player need a list (options.players, below). A change of current
  * player is announced (playerchange: [new player, target, previous player]) as setCurrentPlayerInternal announces it:
  * never for DogEar's own setting of _currentPlayer, which leaves the target held, nor to a player whose target is the
@@ -839,9 +840,9 @@ function makePlaybackManager(window, player, options) {
     let target = null;           // currentTargetInfo's id, kept apart from _currentPlayer
     let targetInfo = null;       // currentTargetInfo of another device's player (a local player's isn't kept)
     let pairingId = null;        // currentPairingId, with a list: the target trySetActivePlayer pairs with
-    let playNextAfterEnded = true;
     let sessions = 0;
     const pm = {
+        _playNextAfterEnded: true, // 729
         player: null, reports: [], stops: [], stopCalls: 0, streamInfos: [], changes: [], nativeSeeks: [], errors: [], messages: [],
         playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1, failedPlays: [], failedChanges: []
     };
@@ -1320,7 +1321,7 @@ function makePlaybackManager(window, player, options) {
             p.subtitleStreamIndex = source ? source.DefaultSubtitleStreamIndex : null;
             p.secondarySubtitleStreamIndex = source ? source.DefaultSecondarySubtitleStreamIndex : null;
         }
-        playNextAfterEnded = true;
+        pm._playNextAfterEnded = true;
         const state = stateOf(p, streamInfo.item, streamInfo.mediaSource);
         report('start', state);
         if (listed) { // 3392-3393
@@ -1392,7 +1393,7 @@ function makePlaybackManager(window, player, options) {
         }
         let promise = window.Promise.resolve();
         if (cur()) {
-            playNextAfterEnded = false;
+            pm._playNextAfterEnded = false;
             promise = onPlaybackChanging(cur(), p, item);
         }
         if (!p) {
@@ -1441,7 +1442,7 @@ function makePlaybackManager(window, player, options) {
         const mine = takes(item, playOptions);
         let promise = window.Promise.resolve();
         if (cur()) {
-            playNextAfterEnded = false;
+            pm._playNextAfterEnded = false;
             // the active player: the one player, whichever is current
             promise = onPlaybackChanging(player, mine ? player : null, item);
         }
@@ -1616,7 +1617,7 @@ function makePlaybackManager(window, player, options) {
         const state = stateOf(player);
         const streamInfo = player.streamInfo;
         const errorOccurred = displayErrorCode && typeof displayErrorCode === 'string';
-        const nextItem = playNextAfterEnded && !errorOccurred ? queue().getNextItemInfo() : null;
+        const nextItem = pm._playNextAfterEnded && !errorOccurred ? queue().getNextItemInfo() : null;
         const info = { player, state, nextItem: nextItem ? nextItem.item : null, nextMediaType: nextItem ? nextItem.item.MediaType : null };
         state.NextMediaType = info.nextMediaType;
         state.NextItem = info.nextItem;
@@ -2098,7 +2099,7 @@ function makePlaybackManager(window, player, options) {
         p = p || cur();
         if (p) {
             if (manages(p)) { // 4069-4071
-                playNextAfterEnded = false;
+                pm._playNextAfterEnded = false;
             }
             return p.stop(true, true);
         }

@@ -165,9 +165,9 @@ function whileSwapped(obj, name, make, fn) {
 // (the root CLAUDE.md's "Scripts every device loads"): that wrapper calls the last fix's function, so the last fix
 // runs first, as stacked wrappers would. Its chain hangs on the wrapper itself, not in a list here, so an object
 // that goes (a query observer) takes its chain with it, and counts the fixes in it (links) for the tests' wrapper
-// guard. mark: set (true) on the wrapper, where tests look for it, and a fix may, not to step in twice. Whether obj
-// has that method.
-function chainMethod(obj, name, make, mark) {
+// guard. mark: set (true) on the wrapper, where tests look for it, and a fix may, not to step in twice. first: it runs
+// before the fixes that step in later too. Whether obj has that method.
+function chainMethod(obj, name, make, mark, first) {
     var current = obj && obj[name];
     if (typeof current !== 'function') {
         return false;
@@ -181,13 +181,19 @@ function chainMethod(obj, name, make, mark) {
     // carries it), wrapped over as stacked wrappers were, nor another method's that obj[name] holds too.
     if (!chain || chain.obj !== obj || chain.name !== name || chain.wrapper !== current) {
         var wrapper = function () {
-            return chain.top.apply(this, arguments);
+            return (chain.first || chain.top).apply(this, arguments);
         };
         chain = { obj: obj, name: name, top: current, wrapper: wrapper, links: 0 };
         Object.defineProperty(wrapper, '__wcfChain', { value: chain }); // not enumerable: no wrapper keeps it as a mark
         obj[name] = keepMarks(wrapper, current);
     }
-    chain.top = make(chain.top);
+    if (first) {
+        chain.first = make(chain.first || function () {
+            return chain.top.apply(this, arguments);
+        });
+    } else {
+        chain.top = make(chain.top);
+    }
     chain.links++;
     if (mark) {
         try {

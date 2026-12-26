@@ -219,9 +219,18 @@ function streamItem(streamInfo) {
     return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
 }
 
-// A stream of jellyfin-web's theme media, as next-stop's themePlay for its play.
+var PLAY_SETTLES = 15000; // a play not settled this long after it was asked for no longer counts as under way
+
+// Whether a play is jellyfin-web's theme media (themeMediaPlayer.js playThemeMedia's options).
+function themePlay(options) {
+    return !!options && !!options.items && options.enableRemotePlayers === false && themeStream(options);
+}
+
+// Whether a stream, or a play's options, is of jellyfin-web's theme media (themeMediaPlayer.js v12.4 34-47). A reload's
+// stream isn't marked, its item is (playbackmanager.js v12.4 1743-1767, 2353).
 function themeStream(stream) {
-    return stream.aspectRatio === 'cover' && stream.fullscreen === false;
+    var asked = (stream.item && stream.item.playOptions) || stream;
+    return asked.aspectRatio === 'cover' && asked.fullscreen === false;
 }
 
 // Ticks (1/10,000,000 s) as m:ss.
@@ -351,9 +360,10 @@ function handOver(what, run, next) {
 // items it plays itself): each fix that steps into it does so once per player (mark: set on the player), every fix
 // through the player's one wrapper of it (chainMethod; a second one over another script's wrapper put in between).
 // handler(streamInfo, play, player) runs for each play, play() being the play before it (Jellyfin's own, or an
-// earlier fix's part) for that very call; the handler's answer is the play's. A later fix's handler runs first. A
+// earlier fix's part) for that very call; the handler's answer is the play's. A later fix's handler runs first, and
+// one asked to be (first) before them all. A
 // handler failing lets the play go on as if that fix weren't there (handOver). Whether it stepped in now.
-function onPlay(player, mark, handler) {
+function onPlay(player, mark, handler, first) {
     if (!player || typeof player.play !== 'function' || player[mark]) {
         return false;
     }
@@ -367,7 +377,7 @@ function onPlay(player, mark, handler) {
                 return before.apply(self, args);
             });
         };
-    });
+    }, null, first);
 }
 
 // A play's answer (result, a promise), unless withheld() says as it comes that Jellyfin isn't to have it: then none

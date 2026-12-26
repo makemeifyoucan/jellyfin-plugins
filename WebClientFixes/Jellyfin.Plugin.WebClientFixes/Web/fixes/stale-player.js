@@ -31,7 +31,6 @@
 // still current with nothing loaded is the bug. Watching (off): only that leftover is cleared, once seen, which is
 // all this fix ever does; it just gets reported as well. Neither lets go at the stop: that would hide whether
 // Jellyfin lets go by itself.
-var PLAY_SETTLES = 15000; // a play under way longer than this no longer holds the judgement back
 var staleSince = 0, staleRepairs = 0, staleCheck = null;
 var staleLetGo = null; // switched on: the player let go at onPlaybackChanging's stop, until that change is over
 var playsUnderWay = [], changeUnderWay = 0; // the start of each play() not settled yet; of a change of item announced
