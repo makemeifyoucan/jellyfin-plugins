@@ -236,12 +236,12 @@ test('set-up', async check => {
     check('wrapper guard: a function jellyfin-web calls often runs through one link at most (a table of handlers is one)', !crowded.length, crowded.join());
     const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
     const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
-    const player = 'player.play:9,player.getDeviceProfile:1';
+    const player = 'player.play:9,player.getDeviceProfile:1', chromiumPlayer = 'player.getDeviceProfile:2,player.play:9';
     const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:2,playQueueManager.queue:1,playQueueManager.queueNext:1';
     check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
         'Storage.setItem:1,Events.trigger:1,playbackManager.play:8,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
         'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
-    const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
+    const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, chromiumPlayer].join();
     check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:7,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
     check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:7,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:5,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
 });
