@@ -1593,14 +1593,15 @@ BaseItem.FileSystem = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) => m.Nam
 });
 BaseItem.MediaSourceManager = Fake<IMediaSourceManager>.Of((m, _) => m.Name == "GetPathProtocol" ? MediaBrowser.Model.MediaInfo.MediaProtocol.File : null);
 var dfLog = new FixLog(new ListLogger());
-var dfErrors = new ListLogger();
+var dfErrors = new List<string>();
 var (dfApp, dfBase) = await TestHost(
     services =>
     {
         services.AddSingleton(dfLog);
         services.AddSingleton(dfWorld);
+        services.AddSingleton<Emby.Naming.Common.NamingOptions>(); // as Jellyfin has it
         services.AddSingleton(dfLibrary);
-        services.AddSingleton<ILogger<DeleteFolderFilter>>(dfErrors);
+        services.AddSingleton<ILogger<DeleteFolderFilter>>(new Lines<DeleteFolderFilter>(dfErrors));
         services.AddSingleton<DeleteFolderFilter>(); // as PluginServiceRegistrator registers it
         services.Configure<MvcOptions>(DeleteFolderFilter.Register);
         services.AddControllers();
@@ -1618,16 +1619,15 @@ cfg.FixDeleteFolder = true;
 using (var dfHttp = new HttpClient())
 {
     int DfStepped() => dfLog.Status().Single(x => x.Id == "delete-folder").Count;
-    T DfVideo<T>(string folder, params string[] files)
-        where T : Video, new()
+    Video DfVideo(string folder, params string[] files)
     {
-        foreach (var file in files.Select(f => Path.Combine(dfRoot, folder, f)))
+        foreach (var file in files.Select(f => DfPath(folder, f)))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             File.WriteAllText(file, "x");
         }
 
-        var video = new T { Id = Guid.NewGuid(), Name = files[0], Path = Path.Combine(dfRoot, folder, files[0]) };
+        var video = new Video { Id = Guid.NewGuid(), Name = files[0], Path = DfPath(folder, files[0]) };
         dfWorld.Items[video.Id] = video;
         return video;
     }
@@ -1640,79 +1640,84 @@ using (var dfHttp = new HttpClient())
         using var resp = await dfHttp.SendAsync(req);
     }
 
-    string DfLeft(string folder) => Directory.Exists(Path.Combine(dfRoot, folder))
-        ? string.Join(",", Directory.GetFiles(Path.Combine(dfRoot, folder), "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(Path.Combine(dfRoot, folder), f).Replace('\\', '/')).Order(StringComparer.Ordinal))
+    string DfPath(params string[] parts) => Path.Combine([dfRoot, .. parts]);
+
+    string DfLeft(string folder) => Directory.Exists(DfPath(folder))
+        ? string.Join(",", Directory.GetFiles(DfPath(folder), "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(DfPath(folder), f)).Order(StringComparer.Ordinal))
         : "gone";
 
-    async Task<string> DfTry<T>(string folder, params string[] files)
-        where T : Video, new()
+    async Task<string> DfTry(string folder, params string[] files)
     {
-        var video = DfVideo<T>(folder, files);
+        var video = DfVideo(folder, files);
         await DfDelete($"/Items/{video.Id:N}");
         return DfLeft(folder);
     }
 
     string[] home = ["Clip.mp4", "Clip.srt", "Videos/Holiday.mp4", "Photos/Beach/1.jpg"];
     cfg.FixDeleteFolder = false;
-    var dfBug = await DfTry<Video>("bug", home);
+    var dfBug = await DfTry("bug", home);
     Check("delete-folder: switched off, the bug: the folder goes, other videos and photos with it", dfBug == "gone" && DfStepped() == 0, dfBug);
     cfg.FixDeleteFolder = true;
-    var dfHome = await DfTry<Video>("home", home);
+    var dfHome = await DfTry("home", home);
     Check("delete-folder: other videos and photos in the folders below stay; the video and its subtitles go; counted", dfHome == "Photos/Beach/1.jpg,Videos/Holiday.mp4" && DfStepped() == 1, $"{dfHome} stepped {DfStepped()}");
-    var dfPhoto = await DfTry<Video>("photo", "Clip.mp4", "beach.jpg");
-    var dfPaper = await DfTry<Video>("paper", "Clip.mp4", "Letters/a.pdf");
-    Check("delete-folder: a home video's folder is personal: a photo beside it, any file below", dfPhoto == "beach.jpg" && dfPaper == "Letters/a.pdf" && DfStepped() == 3, $"{dfPhoto} {dfPaper}");
-    var dfAlone = await DfTry<Video>("alone", "Clip.mp4", "Clip.en.srt", "Clip-poster.jpg", "Clip.trickplay/320/0.jpg", "Thumbs.db", ".DS_Store");
-    Check("delete-folder: a home video alone with its own files: the folder goes, as before, not counted", dfAlone == "gone" && DfStepped() == 3, dfAlone);
+    var dfPhoto = await DfTry("photo", "Clip.mp4", "beach.jpg");
+    var dfPaper = await DfTry("paper", "Clip.mp4", "Letters/a.pdf");
+    var dfHidden = await DfTry("hidden", "Clip.mp4", ".private/a.mp4");
+    Check("delete-folder: a home video's folder is personal: a photo beside it, any file below, a hidden one too", dfPhoto == "beach.jpg" && dfPaper == "Letters/a.pdf" && dfHidden == ".private/a.mp4" && DfStepped() == 4, $"{dfPhoto} {dfPaper} {dfHidden}");
+    var dfAlone = await DfTry("alone", "Clip.mp4", "Clip.en.srt", "Clip-poster.jpg", "Clip.trickplay/320/0.jpg", "Thumbs.db", ".DS_Store", "._Clip.mp4", "@eaDir/Clip.mp4/SYNOVIDEO_VIDEO_SCREENSHOT.jpg");
+    Check("delete-folder: a home video alone with its own files: the folder goes, as before, not counted", dfAlone == "gone" && DfStepped() == 4, dfAlone);
     dfWorld.Library = CollectionType.movies;
-    var dfSet = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("set", "One.mkv", "Two (2021)/Two.mkv");
+    var dfSet = await DfTry("set", "One.mkv", "Two (2021)/Two.mkv");
     // Jellyfin's query by owner gives a film's other versions too (LibraryManager.cs 2477), with no ExtraType: seen live.
-    dfWorld.Extras = [new MediaBrowser.Controller.Entities.Movies.Movie { Path = Path.Combine(dfRoot, "version", "Film - 720p.mkv") }];
-    var dfVersion = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("version", "Film - 1080p.mkv", "Film - 720p.mkv", "poster.jpg");
+    dfWorld.Extras = [new Video { Path = DfPath("version", "Film - 720p.mkv") }];
+    var dfVersion = await DfTry("version", "Film - 1080p.mkv", "Film - 720p.mkv", "poster.jpg");
     dfWorld.Extras = [];
-    var dfSong = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("song", "Film.mkv", "Soundtrack/01.flac");
-    var dfStrm = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("strm", "One.strm", "Two/Two.strm");
-    Check("delete-folder: a film: another film below, its other version, music and a link to a video stay", dfSet == "Two (2021)/Two.mkv" && dfVersion == "Film - 720p.mkv,poster.jpg" && dfSong == "Soundtrack/01.flac" && dfStrm == "Two/Two.strm" && DfStepped() == 7, $"{dfSet} {dfVersion} {dfSong} {dfStrm} stepped {DfStepped()}");
-    var dfOwn = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("own", "Film (2019).mkv", "movie.nfo", "poster.jpg", "NOTES.txt", "Subs/2_English.srt", "trailers/Teaser.mkv", "theme.mp3", "Sample/film.mkv", "film-sample.mkv", "film.sample.mkv", "cd2.mkv", "Film (2019).nl.ac3");
-    dfOwn.AudioFiles = [Path.Combine(dfRoot, "own", "Film (2019).nl.ac3")];
-    dfOwn.AdditionalParts = [Path.Combine(dfRoot, "own", "cd2.mkv")];
-    dfWorld.Extras = [new Trailer { ExtraType = MediaBrowser.Model.Entities.ExtraType.Trailer, Path = Path.Combine(dfRoot, "own", "trailers", "Teaser.mkv") }, new MediaBrowser.Controller.Entities.Audio.Audio { ExtraType = MediaBrowser.Model.Entities.ExtraType.ThemeSong, Path = Path.Combine(dfRoot, "own", "theme.mp3") }];
+    var dfSong = await DfTry("song", "Film.mkv", "Soundtrack/01.flac");
+    var dfStrm = await DfTry("strm", "One.strm", "Two/Two.strm");
+    Check("delete-folder: a film: another film below, its other version, music and a link to a video stay", dfSet == "Two (2021)/Two.mkv" && dfVersion == "Film - 720p.mkv,poster.jpg" && dfSong == "Soundtrack/01.flac" && dfStrm == "Two/Two.strm" && DfStepped() == 8, $"{dfSet} {dfVersion} {dfSong} {dfStrm} stepped {DfStepped()}");
+    var dfImage = await DfTry("image", "One.mkv", "Two/Two.iso");
+    var dfCamera = await DfTry("camera", "One.mkv", "Two/00001.mts");
+    Check("delete-folder: every video Jellyfin takes for one stays, a disc image and a camera's too", dfImage == "Two/Two.iso" && dfCamera == "Two/00001.mts" && DfStepped() == 10, $"{dfImage} {dfCamera}");
+    var dfOwn = DfVideo("own", "Film (2019).mkv", "movie.nfo", "poster.jpg", "NOTES.txt", "Subs/2_English.srt", "trailers/Teaser.mkv", "theme.mp3", "Sample/film.mkv", "film-sample.mkv", "film.sample.mkv", "cd2.mkv", "Film (2019).nl.ac3");
+    dfOwn.AudioFiles = [DfPath("own", "Film (2019).nl.ac3")];
+    dfOwn.AdditionalParts = [DfPath("own", "cd2.mkv")];
+    dfWorld.Extras = [new Trailer { ExtraType = MediaBrowser.Model.Entities.ExtraType.Trailer, Path = DfPath("own", "trailers", "Teaser.mkv") }, new MediaBrowser.Controller.Entities.Audio.Audio { ExtraType = MediaBrowser.Model.Entities.ExtraType.ThemeSong, Path = DfPath("own", "theme.mp3") }];
     await DfDelete($"/Items/{dfOwn.Id:N}");
     dfWorld.Extras = [];
-    Check("delete-folder: a film's own folder (parts, extras, theme song, sound of its own, subtitles, samples): goes whole, not counted", DfLeft("own") == "gone" && DfStepped() == 7, DfLeft("own"));
-    var dfDisc = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("disc/Film", "BDMV/STREAM/1.m2ts", "BDMV/index.bdmv");
-    dfDisc.Path = Path.Combine(dfRoot, "disc", "Film");
+    Check("delete-folder: a film's own folder (parts, extras, theme song, sound of its own, subtitles, samples): goes whole, not counted", DfLeft("own") == "gone" && DfStepped() == 10, DfLeft("own"));
+    var dfDisc = DfVideo("disc/Film", "BDMV/STREAM/1.m2ts", "BDMV/index.bdmv");
+    dfDisc.Path = DfPath("disc", "Film");
     dfDisc.VideoType = MediaBrowser.Model.Entities.VideoType.BluRay;
     await DfDelete($"/Items/{dfDisc.Id:N}");
-    var dfMixed = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("mixed", "One.mkv", "Two.mkv");
+    var dfMixed = DfVideo("mixed", "One.mkv", "Two.mkv");
     dfMixed.IsInMixedFolder = true;
     await DfDelete($"/Items/{dfMixed.Id:N}");
-    Check("delete-folder: a disc's folder goes; one of several videos in a folder: Jellyfin's own, not counted", DfLeft("disc/Film") == "gone" && DfLeft("mixed") == "Two.mkv" && DfStepped() == 7, $"{DfLeft("disc")} {DfLeft("mixed")}");
-    var dfDiscs = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("discs", "Film cd1/BDMV/STREAM/1.m2ts", "Film cd2/BDMV/STREAM/1.m2ts", "poster.jpg");
-    dfDiscs.Path = Path.Combine(dfRoot, "discs", "Film cd1");
-    dfDiscs.AdditionalParts = [Path.Combine(dfRoot, "discs", "Film cd2")];
+    Check("delete-folder: a disc's folder goes; one of several videos in a folder: Jellyfin's own, not counted", DfLeft("disc/Film") == "gone" && DfLeft("mixed") == "Two.mkv" && DfStepped() == 10, $"{DfLeft("disc")} {DfLeft("mixed")}");
+    var dfDiscs = DfVideo("discs", "Film cd1/BDMV/STREAM/1.m2ts", "Film cd2/BDMV/STREAM/1.m2ts", "poster.jpg");
+    dfDiscs.Path = DfPath("discs", "Film cd1");
+    dfDiscs.AdditionalParts = [DfPath("discs", "Film cd2")];
     dfDiscs.VideoType = MediaBrowser.Model.Entities.VideoType.BluRay;
     await DfDelete($"/Items/{dfDiscs.Id:N}");
-    Check("delete-folder: a film on several discs, a folder each: goes whole, not counted", DfLeft("discs") == "gone" && DfStepped() == 7, DfLeft("discs"));
+    Check("delete-folder: a film on several discs, a folder each: goes whole, not counted", DfLeft("discs") == "gone" && DfStepped() == 10, DfLeft("discs"));
     dfWorld.Library = null;
-    var dfUnsorted = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("unsorted", "Clip.mp4", "Photos/Beach/1.jpg");
-    Check("delete-folder: a library of no one type, where a home video is taken for a film: photos stay", dfUnsorted == "Photos/Beach/1.jpg" && DfStepped() == 8, dfUnsorted);
-    var dfPoster = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("poster", "Film.mkv", "poster.jpg", "movie.nfo", "2_English.srt");
-    dfPoster.ImageInfos = [new ItemImageInfo { Path = Path.Combine(dfRoot, "poster", "poster.jpg") }];
-    dfPoster.SubtitleFiles = [Path.Combine(dfRoot, "poster", "2_English.srt")];
+    var dfUnsorted = await DfTry("unsorted", "Clip.mp4", "Photos/Beach/1.jpg");
+    Check("delete-folder: a library of no one type, where a home video is taken for a film: photos stay", dfUnsorted == "Photos/Beach/1.jpg" && DfStepped() == 11, dfUnsorted);
+    var dfPoster = DfVideo("poster", "Film.mkv", "poster.jpg", "movie.nfo", "2_English.srt");
+    dfPoster.ImageInfos = [new ItemImageInfo { Path = DfPath("poster", "poster.jpg") }];
+    dfPoster.SubtitleFiles = [DfPath("poster", "2_English.srt")];
     await DfDelete($"/Items/{dfPoster.Id:N}");
-    Check("delete-folder: there, a film with the artwork and subtitles Jellyfin knows as its own: the folder goes", DfLeft("poster") == "gone" && DfStepped() == 8, DfLeft("poster"));
+    Check("delete-folder: there, a film with the artwork and subtitles Jellyfin knows as its own: the folder goes", DfLeft("poster") == "gone" && DfStepped() == 11, DfLeft("poster"));
     dfWorld.Library = CollectionType.movies;
-    var (dfA, dfB) = (DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("many-a", "A.mkv", "Other/B.mkv"), DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("many-b", "B.mkv"));
+    var (dfA, dfB) = (DfVideo("many-a", "A.mkv", "Other/B.mkv"), DfVideo("many-b", "B.mkv"));
     await DfDelete($"/Items?ids={dfA.Id:N}&ids={dfB.Id:N}");
-    Check("delete-folder: several deleted at once: each folder looked at", DfLeft("many-a") == "Other/B.mkv" && DfLeft("many-b") == "gone" && DfStepped() == 9, $"{DfLeft("many-a")} {DfLeft("many-b")}");
-    var dfRefused = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("refused", "A.mkv", "Other/B.mkv");
+    Check("delete-folder: several deleted at once: each folder looked at", DfLeft("many-a") == "Other/B.mkv" && DfLeft("many-b") == "gone" && DfStepped() == 12, $"{DfLeft("many-a")} {DfLeft("many-b")}");
+    var dfRefused = DfVideo("refused", "A.mkv", "Other/B.mkv");
     await DfDelete($"/Items/{dfRefused.Id:N}?refuse=true");
-    Check("delete-folder: a delete refused: the video as it was, not counted", DfLeft("refused") == "A.mkv,Other/B.mkv" && !dfRefused.IsInMixedFolder && DfStepped() == 9, DfLeft("refused"));
+    Check("delete-folder: a delete refused: the video as it was, not counted", DfLeft("refused") == "A.mkv,Other/B.mkv" && !dfRefused.IsInMixedFolder && DfStepped() == 12, DfLeft("refused"));
     dfWorld.ExtrasFail = true;
-    var dfFailed = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("failed", "A.mkv", "Other/B.mkv");
+    var dfFailed = await DfTry("failed", "A.mkv", "Other/B.mkv");
     dfWorld.ExtrasFail = false;
-    Check("delete-folder: looking failing: the folder is kept, and only then an error logged", dfFailed == "Other/B.mkv" && dfErrors.Lines.Count == 1, $"{dfFailed} {string.Join(" | ", dfErrors.Lines)}");
+    Check("delete-folder: looking failing: the folder is kept, and only then an error logged", dfFailed == "Other/B.mkv" && dfErrors.Count == 1, $"{dfFailed} {string.Join(" | ", dfErrors)}");
 }
 
 await dfApp.StopAsync();
@@ -3147,7 +3152,7 @@ sealed class CountingLogger : ILogger
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => Interlocked.Increment(ref _count);
 }
 
-sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>, ILogger<PlayingFavoriteService>, ILogger<DeleteFolderFilter>
+sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>, ILogger<PlayingFavoriteService>
 {
     public List<string> Lines { get; } = new();
 

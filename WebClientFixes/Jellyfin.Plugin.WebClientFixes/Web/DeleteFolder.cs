@@ -2,14 +2,16 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Security.Claims;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using Emby.Naming.Audio;
+using Emby.Naming.Common;
+using Emby.Naming.Video;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Model.Net;
+using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Logging;
@@ -31,10 +33,12 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// In a library of films, shows or music videos, also all that is neither video nor audio (a release's notes) and a sample.
 /// In any other, and one of no one type (where Jellyfin takes a home video for a film), the folder is taken as personal:
 /// any other file keeps it. In doubt, or where the folder can't be read, it is kept.
-/// Left as it is: a delete that isn't an app's (a series timer's old recordings, RecordingsManager.cs 713-720).
+/// Jellyfin's own record of such a folder, the video's parent, isn't enough: a photo beside a video doesn't show in it in a
+/// library of no one type. Left as it is: a delete that isn't an app's (a timer's old recordings, RecordingsManager.cs
+/// 713-720, 752-761), and one call for all that a folder holds, which leaves the folder with what is neither video nor sound.
 /// Not checked after an upgrade: a Jellyfin that fixed it gives no folder here, and nothing is done.
 /// </summary>
-public sealed partial class DeleteFolderFilter : IAsyncActionFilter
+public sealed class DeleteFolderFilter : IAsyncActionFilter
 {
     public const string FixId = "delete-folder";
 
@@ -42,12 +46,14 @@ public sealed partial class DeleteFolderFilter : IAsyncActionFilter
     private static readonly EnumerationOptions Everything = new() { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = false };
 
     private readonly ILibraryManager _library;
+    private readonly NamingOptions _naming;
     private readonly FixLog _log;
     private readonly ILogger<DeleteFolderFilter> _logger;
 
-    public DeleteFolderFilter(ILibraryManager library, FixLog log, ILogger<DeleteFolderFilter> logger)
+    public DeleteFolderFilter(ILibraryManager library, NamingOptions naming, FixLog log, ILogger<DeleteFolderFilter> logger)
     {
         _library = library;
+        _naming = naming;
         _log = log;
         _logger = logger;
     }
@@ -68,9 +74,8 @@ public sealed partial class DeleteFolderFilter : IAsyncActionFilter
             return;
         }
 
-        var arguments = context.ActionArguments;
-        var ids = arguments.TryGetValue("itemId", out var one) && one is Guid id ? [id]
-            : arguments.TryGetValue("ids", out var many) && many is Guid[] several ? several : [];
+        // DeleteItem's itemId, or DeleteItems' ids.
+        var ids = context.ActionArguments.Values.SelectMany(v => v switch { Guid id => [id], Guid[] several => several, _ => Array.Empty<Guid>() });
         var marked = ids.Distinct().Select(i => _library.GetItemById(i)).OfType<Video>().Where(TakesOthers).ToList();
         foreach (var video in marked)
         {
@@ -98,7 +103,7 @@ public sealed partial class DeleteFolderFilter : IAsyncActionFilter
         try
         {
             // A disc's folder (DVD, Blu-ray) is the video itself.
-            return video.IsFileProtocol && video.GetDeletePaths().FirstOrDefault() is { IsDirectory: true, FullName: var folder }
+            return !video.IsInMixedFolder && video.IsFileProtocol && video.GetDeletePaths().FirstOrDefault() is { IsDirectory: true, FullName: var folder }
                 && folder != video.Path && Directory.Exists(folder) && HoldsOthers(folder, video);
         }
         catch (Exception ex)
@@ -110,34 +115,41 @@ public sealed partial class DeleteFolderFilter : IAsyncActionFilter
 
     private bool HoldsOthers(string folder, Video video)
     {
+        // Files, and of a film on several discs, each disc's folder. GetExtras gives the film's other versions too, which it
+        // owns (LibraryManager.cs 2477): those have no ExtraType.
+        string[] known =
+        [
+            video.Path,
+            Path.Combine(folder, "movie.nfo"),
+            .. video.AdditionalParts,
+            .. video.AudioFiles,
+            .. video.SubtitleFiles,
+            .. video.ImageInfos.Select(i => i.Path),
+            .. video.GetExtras().Where(e => e.ExtraType is not null).Select(e => e.Path),
+        ];
+        var own = known.Where(p => !string.IsNullOrEmpty(p)).ToList();
         var personal = _library.GetContentType(video) is not (CollectionType.movies or CollectionType.tvshows or CollectionType.musicvideos);
         var name = Path.GetFileNameWithoutExtension(video.Path);
-        // GetExtras gives the film's other versions too, which it owns (LibraryManager.cs 2477): those have no ExtraType.
-        var own = video.AdditionalParts.Concat(video.GetExtras().Where(e => e.ExtraType is not null).Select(e => e.Path)).Concat(video.AudioFiles).Concat(video.SubtitleFiles)
-            .Concat(video.ImageInfos.Select(i => i.Path)).Append(Path.Combine(folder, "movie.nfo")).Append(video.Path)
-            .Where(p => !string.IsNullOrEmpty(p)).ToHashSet(StringComparer.Ordinal);
-        // Of a film on several discs, each is a folder.
-        var discs = own.Where(Directory.Exists).Select(d => d + Path.DirectorySeparatorChar).ToList();
-        return Directory.EnumerateFiles(folder, "*", Everything).Any(file => !own.Contains(file)
-            && !discs.Any(d => file.StartsWith(d, StringComparison.Ordinal))
-            && (IsMedia(file)
-                ? personal || !Sample().IsMatch(file)
-                : personal && !IsNamedAfter(name, Path.GetRelativePath(folder, file)) && !IsSystems(Path.GetFileName(file))));
+        return Directory.EnumerateFiles(folder, "*", Everything).Any(file => !own.Exists(p => IsOrIsIn(file, p)) && !IsSystems(file)
+            && (personal
+                ? IsMedia(file) || !IsNamedAfter(name, Path.GetRelativePath(folder, file))
+                : IsMedia(file) && ExtraRuleResolver.GetExtraInfo(file, _naming).ExtraType != ExtraType.Sample));
     }
 
-    private static bool IsMedia(string file) => MimeTypes.GetMimeType(file) is var type
-        && (type.StartsWith("video/", StringComparison.Ordinal) || type.StartsWith("audio/", StringComparison.Ordinal)
-            || file.EndsWith(".strm", StringComparison.OrdinalIgnoreCase)); // a video elsewhere, by its address
+    private static bool IsOrIsIn(string file, string path) => file.StartsWith(path, StringComparison.Ordinal)
+        && (file.Length == path.Length || file[path.Length] == Path.DirectorySeparatorChar);
+
+    // As the scan tells them, .strm (a video elsewhere, by its address) and disc images included.
+    private bool IsMedia(string file) => VideoResolver.IsVideoFile(file, _naming) || AudioFileParser.IsAudioFile(file, _naming);
 
     // The video's own file beside it (Name.srt, Name-poster.jpg) or in a folder of its own (Name.trickplay).
     private static bool IsNamedAfter(string name, string relative)
-        => relative.StartsWith(name, StringComparison.OrdinalIgnoreCase) && relative.Length > name.Length && relative[name.Length] is '.' or '-';
+        => relative.StartsWith(name + ".", StringComparison.OrdinalIgnoreCase) || relative.StartsWith(name + "-", StringComparison.OrdinalIgnoreCase);
 
-    // What an operating system leaves in folders.
-    private static bool IsSystems(string file) => file.StartsWith('.') || file.Equals("Thumbs.db", StringComparison.OrdinalIgnoreCase)
-        || file.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase);
-
-    // A film's sample, which Jellyfin doesn't take in: in a folder Sample, or named so (sample.mkv, film-sample.mkv).
-    [GeneratedRegex(@"[\\/]samples?[\\/][^\\/]+$|(^|[\\/._ -])sample\.[^.\\/]+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex Sample();
+    // What a Mac, Windows and a Synology leave in folders. Not ILibraryManager.IgnoreFile: it takes in what the user hid from
+    // Jellyfin too.
+    private static bool IsSystems(string file)
+        => Path.GetFileName(file) is ".DS_Store" or "Thumbs.db" or "desktop.ini"
+            || Path.GetFileName(file).StartsWith("._", StringComparison.Ordinal)
+            || file.Contains("/@eaDir/", StringComparison.Ordinal);
 }
