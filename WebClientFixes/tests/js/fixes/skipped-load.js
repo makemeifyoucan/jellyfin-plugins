@@ -863,17 +863,36 @@ test('skipped-load', async check => {
 test('skipped-load', async check => {
     // Round 6. A film (or song) loading its file as something else starts in another plugin's player that is no book
     // playing beside it: the film plays. first: what is asked of that player, held until the film loads.
-    const spared = async (first, more, let_go) => {
+    const begun = async t => { for (let i = 0; i < 5000 && !t.startedItems(); i++) { await wait(1); } }; // a start, to the ms
+    const spared = async (first, more, letGo, after = 1000) => {
         const t = await besideBooks('f=skipped-load');
         await t.pickHeld('info', first, more); t.pm.unhold('playbackInfo');
         await t.pickHeld('file', film1); await until(() => t.loading().length, 9000);
-        await let_go(t); await wait(1000);
+        await letGo(t); await wait(after);
         t.media.defaultDuration = 180; await t.file('film1'); await until(() => t.now() === 'film1', 5000).catch(() => {}); await followed();
         return t;
     };
-    // playbackManager reports a book whose play failed as started, then stops it 100 ms on.
-    const failed = await spared(Object.assign({}, book, { SupportsTranscoding: false }), MARK, async t => { t.media.playRejects = url => (/songbook1/.test(url) ? 'NotSupportedError' : null); await t.info(); });
-    check('skipped-load: a film loading as another plugin\'s book fails to play, a start reported for it, plays', /songbook1/.test(failed.startedItems()) && failed.now() === 'film1' && failed.sounding() === 'film1' && !failed.counted() && !failed.failed(), failed.detail());
+    // playbackManager reports a book whose play failed as started, then stops it 100 ms on: the film's file comes after
+    // that, or before.
+    const fail = async t => { t.media.playRejects = url => (/songbook1/.test(url) ? 'NotSupportedError' : null); t.pm.release('playbackInfo'); await begun(t); };
+    for (const after of [1000, 0]) {
+        const failed = await spared(Object.assign({}, book, { SupportsTranscoding: false }), MARK, fail, after);
+        check('skipped-load: a film loading as another plugin\'s book fails to play, a start reported for it, plays', /songbook1/.test(failed.startedItems()) && failed.now() === 'film1' && failed.sounding() === 'film1' && !failed.counted() && !failed.failed(), failed.detail());
+    }
     const theme = await spared(songItem('songbook2'), THEME_PLAY, async t => { await t.info(); await t.file('songbook2'); });
     check('skipped-load: a film loading as a theme song starts in another plugin\'s player isn\'t dropped for it', /songbook2/.test(theme.startedItems()) && /film1/.test(theme.startedItems()) && !theme.failed(), theme.detail());
+    // The book starts, and a Stop comes at once: nothing plays, not the song either.
+    const stopped = await besideBooks('f=skipped-load');
+    await stopped.pickHeld('file', book, MARK); await until(() => stopped.loading().length, 9000);
+    await stopped.pickHeld('file', song3); await until(() => stopped.loading().length > 1, 9000);
+    stopped.file('songbook1'); await begun(stopped); await stopped.pm.stop();
+    stopped.media.defaultDuration = 180; await stopped.file('song3'); await wait(1500);
+    check('skipped-load: a song loading as a book starts, stopped at once, doesn\'t play', stopped.startedItems() === 'songbook1' && !stopped.sounding() && !stopped.pm.getCurrentPlayer() && !stopped.failed(), stopped.detail());
+    // A channel fetched once the book has started is handed on, as before (firstPlay), and not dropped as it plays.
+    const tuned = await besideBooks('f=skipped-load');
+    await tuned.pickHeld('file', book, MARK); await until(() => tuned.loading().length, 9000);
+    await tuned.pickHeld('info', station); tuned.pm.unhold('playbackInfo');
+    await tuned.file('songbook1'); await until(() => tuned.now() === 'songbook1', 9000); await followed();
+    tuned.media.defaultDuration = 180; await tuned.info(); await until(() => tuned.now() === 'film1', 5000).catch(() => {});
+    check('skipped-load: a channel fetched once a book has started plays, as before', tuned.now() === 'film1' && !tuned.failed(), tuned.detail());
 });
