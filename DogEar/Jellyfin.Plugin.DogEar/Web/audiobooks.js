@@ -2208,11 +2208,11 @@
     // start this one overtakes (before), if that one had moved it too and wasn't answered.
     function showPicked(planned, there, before) {
         planned.anew = !there;
+        planned.from = before && before.from && before.book === planned.book && !before.file ? before.from : null;
         if (!there) {
             return;
         }
-        planned.from = before && before.from && before.book === planned.book && !before.file ? before.from
-            : { file: state.fileIndex, pos: state.pos };
+        planned.from = planned.from || { file: state.fileIndex, pos: state.pos };
         state.fileIndex = there.file;
         state.pos = there.pos;
         planned.placed = true;
@@ -2297,11 +2297,11 @@
             // Only a chapter picked sets or clears a pick of credits: a skip within them since keeps it (creditsPick drops
             // it once the place leaves them).
             if (opts.chapterIndex != null) {
-                var picked = chapterAt({ file: state.fileIndex, pos: state.pos });
+                var picked = chapterPicked({ file: state.fileIndex, pos: state.pos });
                 if (picked) {
                     state.creditsAllowed = picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
                 }
-                retargetSleep(); // a chapter picked
+                retargetSleep(picked);
             } else {
                 sleepJumped(); // a start at another place (a seek across files, a bookmark)
             }
@@ -2978,6 +2978,11 @@
         return !f || (measured(f) && s.pos >= f.RuntimeTicks) ? null : { file: file, pos: s.pos };
     }
 
+    // The chapter picked at that place, which can have moved a moment later since: within the second creditsPick allows.
+    function chapterPicked(at) {
+        return chapterAt({ file: at.file, pos: at.pos + TICKS });
+    }
+
     // how: 'auto', a skip made by the player itself (credits), or 'pressed', by Next or Previous, which can be a mistake: for
     // the first seconds of another file, the server keeps the book's place where it was then. Neither for a chapter the
     // listener picked.
@@ -2990,7 +2995,7 @@
 
     // The same for a chapter of any list (a page's, or that of the device controlling this one), as chapterStart names it.
     function goTo(start, how) {
-        var at = pickedAt(start), c = at && chapterAt(at);
+        var at = pickedAt(start), c = at && chapterPicked(at);
         if (how !== 'auto' && c && c.IsCredits) {
             state.creditsAllowed = { book: state.detail.Book.Id, index: c.Index };
         }
@@ -3001,7 +3006,7 @@
         }
         if (at && at.file === place().file && audioEl() && !planPlaced()) { // see seekBook
             seekInFile(at.pos);
-            retargetSleep();
+            retargetSleep(c);
         } else {
             start.pressed = !!how;
             startMove(start); // in none of the files known here: the server knows, or says the chapters have changed
@@ -3451,8 +3456,9 @@
     }
 
     // "End of chapter": with the chapter playing now (a chapter picked, or a jump past the old one's end).
-    function retargetSleep() {
-        var c = sleep && sleep.mode === 'chapter' && currentChapter();
+    // picked: that chapter; none: the one the place is in.
+    function retargetSleep(picked) {
+        var c = sleep && sleep.mode === 'chapter' && (picked || currentChapter());
         if (c) {
             sleep.chapter = c;
         }

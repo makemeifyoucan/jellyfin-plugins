@@ -106,6 +106,13 @@ public sealed class PlaybackController : DogEarControllerBase
             Books.CancelStartOver(book, user);
         }
 
+        if (pressed && fileId is Guid known && book.IndexOf(known) < 0)
+        {
+            // Next into a file with a new id (renamed or converted as the book plays): by its number, as nobody picked one
+            // from a list, or could pick again on a locked phone.
+            fileId = null;
+        }
+
         var plan = Books.BuildPlan(book, user, chapterIndex, bookPositionTicks, fromStart, fileId, positionTicks);
         if (plan.Error is not null)
         {

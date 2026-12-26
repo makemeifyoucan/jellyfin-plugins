@@ -10172,6 +10172,25 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- chapters whose starts moved a little later since the list a pick comes from was loaded: it is still that
+    // chapter, not the one before. Picked end credits play, and "end of chapter" is the picked one's end
+    {
+        const L = 0.8 / 60; // 0.8 s later
+        const now = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 10 + L), CH(1, 'Chapter 2', 10 + L, 28 + L), CH(2, 'End Credits', 28 + L, 30, { IsCredits: true })] });
+        const subs = [];
+        const { w, doc, hub, calls } = await setup('#/home', { 'Audiobooks/Books/book1': now, __cfg: CFG16, __api: castApi(subs, 'devB', 'sessB') });
+        const a = await addAudio(w, A1, 60);
+        await wait(1300);
+        await openQueue(w);
+        await setSleep(doc, 'chapter');
+        const pick = async (n, at) => { castSend(subs, 'sessA', 'sessB', 'chapter', { book: 'book1', n, file: A1, at }); await wait(300); playTo(w, a, at / TICKS + 1); await wait(1500); };
+        await pick(1, 10 * MIN);
+        check('a chapter picked whose start is a little later now: "end of chapter" is its end, not the one before\'s', !a.paused && a.currentTime >= 600, { paused: a.paused, at: a.currentTime });
+        await pick(2, 28 * MIN);
+        check('...and the end credits picked play', hub.item() && !a.paused && !calls.some(c => c.path === 'Audiobooks/Books/book1/Finished'), { at: a.currentTime, paused: a.paused, calls: calls.slice(-3).map(c => c.path) });
+        w.close();
+    }
+
     // ---------------- the playing file replaced by a shorter one, the page older: a chapter past its end asks the server, which
     // refuses it; a seek there would end the book
     {
@@ -12862,6 +12881,25 @@ run(async () => {
     };
     const ticksOf = q => q && q.bookPositionTicks != null ? Number(q.bookPositionTicks) / TICKS : null;
     const near = (a, b, slack) => typeof a === 'number' && Math.abs(a - b) <= slack;
+    // A stopped book, a chapter picked, then before the server answers one this page can't place, which is refused: the
+    // player is back where it stopped, not at the first pick.
+    {
+        const subs = [];
+        const t = await stoppedBook({ __api: castApi(subs, 'devB', 'sessB'), __play: (plan, q) => (q.chapterIndex == null ? plan
+            : wait(1000).then(() => (q.chapterIndex === '2' ? Object.assign(plan, { ItemIds: [], Error: 'chapters-changed' }) : plan))) });
+        const pick = (chapterIndex, pos) => castSend(subs, 'sessA', 'sessB', 'play', { book: 'book1', opts: { chapterIndex, file: A1, pos } });
+        pick(0, 0);
+        await wait(200);
+        pick(2, 40 * MIN);
+        await wait(2500);
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(1500);
+        const plays = t.plays('book1');
+        check('a stopped book, two chapters picked, the second refused: a skip and Play go on from where it stopped', plays.length === 3 && near(ticksOf(plays[2]), 12 * 60 + 30, 2), plays);
+        t.w.close();
+    }
     {
         const t = await stoppedBook();
         const open = !!t.player();
