@@ -1762,10 +1762,16 @@ using (var dfHttp = new HttpClient())
     dfWorld.Forgets = false;
     Check("delete-folder: the video forgotten by the library while its folder is looked through, and while another plugin's filter runs: the folder stays", dfForgotten == "Below/B.mkv" && DfStepped() == 29, $"{dfForgotten} {DfStepped()}");
     dfWorld.Library = null;
-    var dfParts = DfVideo("parts", "Film cd1.mkv", "Film cd1.srt", "Film cd2.mkv", "Film cd2.srt", "Film cd2.trickplay/320/0.jpg");
-    dfParts.AdditionalParts = [DfPath("parts", "Film cd2.mkv")];
-    await DfDelete($"/Items/{dfParts.Id:N}");
-    Check("delete-folder: in a library of no one type, a film in two files, each with its own subtitles and previews: the folder goes", DfLeft("parts") == "gone" && DfStepped() == 29, $"{DfLeft("parts")} {DfStepped()}");
+    async Task<string> DfTwoFiles(string folder, params string[] more)
+    {
+        var film = DfVideo(folder, ["Film cd1.mkv", "Film cd1.srt", "Film cd2.mkv", .. more]);
+        film.AdditionalParts = [DfPath(folder, "Film cd2.mkv")];
+        await DfDelete($"/Items/{film.Id:N}");
+        return DfLeft(folder);
+    }
+
+    var dfParts = await DfTwoFiles("parts") + " " + await DfTwoFiles("parts-cake", "Film cd2 cake.jpg");
+    Check("delete-folder: in a library of no one type, a film in two files goes whole; what is named after the second may be the user's, and keeps the folder", dfParts == "gone Film cd2 cake.jpg,Film cd2.mkv" && DfStepped() == 30, $"{dfParts} {DfStepped()}");
     dfWorld.Fails = true;
     var dfFailed = await DfTry("failed", "A.mkv", "Below/B.mkv");
     dfWorld.Fails = false;

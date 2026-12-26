@@ -192,10 +192,12 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     {
         string[] own =
         [
-            // Its file and its further parts' (of a film on several discs, each disc's folder), each with what Jellyfin deletes
-            // with a file from a folder it shares: files (Video.cs 741), and its trickplay images there.
-            .. video.AdditionalParts.Prepend(video.Path).Select(path => new Video { Path = path, IsInMixedFolder = true })
-                .SelectMany(file => file.GetDeletePaths().Select(p => p.FullName).Concat(_paths.GetExtractedDataPaths(file))),
+            // What Jellyfin deletes with the video from a folder it shares: files (Video.cs 741), and its trickplay images there.
+            .. new Video { Path = video.Path, IsInMixedFolder = true }.GetDeletePaths().Select(p => p.FullName),
+            .. _paths.GetExtractedDataPaths(video),
+            // Of a film on several discs, each disc's folder. Not what is named after a further part: Jellyfin leaves that in a
+            // folder it shares, so it may be the user's.
+            .. video.AdditionalParts,
             .. video.AudioFiles,
             .. video.SubtitleFiles,
             .. video.ImageInfos.Select(i => i.Path),
