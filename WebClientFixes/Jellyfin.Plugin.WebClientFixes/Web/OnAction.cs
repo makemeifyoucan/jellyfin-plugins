@@ -17,18 +17,21 @@ internal sealed class OnAction<TFilter> : IApplicationModelConvention
 {
     private readonly string _controller;
     private readonly string _action;
+    private readonly int _order;
 
-    public OnAction(string controller, string action)
+    // order: among the action's filters, the highest runs next to the action.
+    public OnAction(string controller, string action, int order = 0)
     {
         _controller = controller;
         _action = action;
+        _order = order;
     }
 
     public void Apply(ApplicationModel application)
     {
         foreach (var action in application.Controllers.Where(c => c.ControllerName == _controller).SelectMany(c => c.Actions).Where(a => a.ActionName == _action))
         {
-            action.Filters.Add(new ServiceFilterAttribute(typeof(TFilter)));
+            action.Filters.Add(new ServiceFilterAttribute(typeof(TFilter)) { Order = _order });
         }
     }
 }
