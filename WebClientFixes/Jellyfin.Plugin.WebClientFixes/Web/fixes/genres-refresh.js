@@ -34,17 +34,27 @@ function genresInvalidating(filters) {
     return repairing('genres-refresh') ? NO_REFRESH : null;
 }
 
-// Whether two Genres rows or more show: their queries (['Items', { genreIds: [its genre], ... }]) answered and watched.
+// Whether a query is a Genres row's: ['Items', { genreIds: [its genre], ... }] (useFetchItems.ts v12.4 59-64).
+function genreRow(q) {
+    var asked = q.queryKey[0] === 'Items' ? q.queryKey[1] : null;
+    return !!asked && Array.isArray(asked.genreIds);
+}
+
+// Whether two Genres rows or more show, with their answers.
 function genresShown(client) {
     return client.getQueryCache().findAll({ queryKey: ['Items'] }).filter(function (q) {
-        var asked = q.queryKey[1];
-        return !!asked && Array.isArray(asked.genreIds) && q.state.data !== undefined && watched(q);
+        return genreRow(q) && q.state.data !== undefined && watched(q);
     }).length > 1;
 }
 
 FIXES['genres-refresh'] = function () {
     withQueryClient(function (client) {
         onInvalidate(client, genresInvalidating, true);
+        onCacheEvent(client, function (event) {
+            if (event.type === 'observerAdded' && genreRow(event.query)) {
+                hearUserData(window.ApiClient); // a row shows: checking goes by the messages of its server
+            }
+        });
         onUserDataChanged(function () {
             var from = Date.now() - 1000; // the rows may hear the message first
             if (checking('genres-refresh') && genresShown(client)) {

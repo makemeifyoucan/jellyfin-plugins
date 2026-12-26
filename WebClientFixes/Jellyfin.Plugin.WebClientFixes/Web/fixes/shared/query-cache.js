@@ -115,7 +115,7 @@ function ownInvalidate(client, filters) {
 // subscription for every fix: list, the message's user data; byId, item id (idOf) -> the user data naming it. The
 // subscription is window.ApiClient's, made as it is set; switching server sets another (ServerConnections'
 // setLocalApiClient, whose messages jellyfin-web's own handlers follow as useApi changes): hearUserData(window.ApiClient)
-// moves it to the one set now, from each fix listening (as a home row or a Random view loads).
+// moves it to the one set now, from each fix listening (as a home row or a Random view loads, or a Genres row shows).
 var userDataFns = null, userDataClient = null, userDataStop = null;
 
 function onUserDataChanged(fn) {

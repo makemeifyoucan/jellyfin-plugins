@@ -68,6 +68,12 @@ test('genres-refresh', async check => {
     check('genres-refresh check: ...then a clean pass, as for rows that leave everything alone', checksOf(keyed) === 'genres-refresh:clean' && checksOf(quiet) === 'genres-refresh:clean', said(keyed) + ' / ' + said(quiet));
     check('genres-refresh check: ...none where the bug was seen, whichever heard the message first', checksOf(buggy) === 'genres-refresh:bug' && checksOf(ahead) === 'genres-refresh:bug', said(buggy) + ' / ' + said(ahead));
     check('genres-refresh check: one row, rows still loading, no rows shown: nothing told', !checksOf(one) && !checksOf(loading) && !checksOf(away), [one, loading, away].map(said).join(' / '));
+    // Another server's ApiClient (ServerConnections.setLocalApiClient): its messages, from its rows showing on.
+    const s = await genresTab(on, { quiet: true }), other = [];
+    s.w.ApiClient = Object.assign({}, s.w.ApiClient, { subscribe: (types, fn) => { if (types.includes('UserDataChanged')) { other.push(fn); } return () => {}; } });
+    mountQuery(s.client, { queryKey: ['Items', { sortBy: ['Random'], genreIds: ['g4'], limit: 25 }], queryFn: async () => ({ Items: [] }) });
+    await wait(20);
+    check('genres-refresh check: another server: its messages heard as its rows show', other.length === 1, other.length + ' ' + said(s));
     const w = await genresTab('f=&w=genres-refresh');
     await w.change();
     check('genres-refresh watch: the bug reported, and the fix back on at once', checksOf(w) === 'genres-refresh:bug' && modeOf(w.w, 'genres-refresh') === 'fix' && w.seen.asked === 4, said(w));
