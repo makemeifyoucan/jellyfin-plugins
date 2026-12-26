@@ -91,6 +91,7 @@
     // @include fixes/native-subtitles.js
     // @include fixes/letter-bar.js
     // @include fixes/card-overlay.js
+    // @include fixes/narrow-bar.js
     // @include fixes/kde-media-keys.js
     // @include fixes/episode-end.js
     // @include fixes/queue-space.js

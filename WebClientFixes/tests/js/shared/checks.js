@@ -38,7 +38,14 @@ const appliedCount = (w, fix) => w.__webClientFixes.applied[fix] || 0;
 // What a fix said each time it stepped in on a page, oldest first.
 const appliedDetails = (w, fix) => w.__webClientFixes.log.filter(l => l.fix === fix).map(l => l.detail);
 const fixStyles = doc => [...doc.querySelectorAll('style[data-web-client-fixes]')].map(el => el.textContent);
+// An element's style starting an animation, as a browser says it (jsdom runs none): what onShown hears.
+const animationStart = (w, el, name) => {
+    const e = new w.Event('animationstart', { bubbles: true });
+    Object.defineProperty(e, 'animationName', { value: name });
+    el.dispatchEvent(e);
+};
 
 module.exports = {
-    stopGuarded, checks, reported, checksOf, modeOf, logDetail, throws, cases, appliedCount, appliedDetails, fixStyles
+    stopGuarded, checks, reported, checksOf, modeOf, logDetail, throws, cases, appliedCount, appliedDetails, fixStyles,
+    animationStart
 };
