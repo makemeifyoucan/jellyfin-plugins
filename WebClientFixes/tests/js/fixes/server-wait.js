@@ -160,7 +160,8 @@ test('server-wait', async check => {
     check('element: taken back to the start while it waits, it goes on from there', fragment && t.reloads() === 1 && t.el.currentTime === 0 && !t.el.paused, fragment + ' ' + t.reloads() + ' ' + t.el.currentTime);
 });
 test('server-wait', async check => {
-    // The server goes away again before the stream has loaded again: the browser says 4, not 2, and pauses it.
+    // The server goes away again before the stream has loaded again: the browser says 4, not 2, and pauses it (the user's
+    // to play again: its pause looks like theirs).
     const t = await playing([503, 200, 503, 503, 200]);
     t.pm.setPlaybackRate(1.5, t.audio);
     t.media.fails = { [t.el.src]: 4 };
@@ -170,20 +171,7 @@ test('server-wait', async check => {
     t.media.fails = {};
     const waiting = !t.heard();
     await wait(10000);
-    check('element: the server gone again as the stream loads again: waited for once more', waiting && !t.heard() && t.reloads() === 2 && !t.el.paused && t.el.currentTime === 60 && t.el.playbackRate === 1.5, [waiting, t.heard(), t.reloads(), t.el.paused, t.el.currentTime, t.el.playbackRate].join());
-});
-test('server-wait', async check => {
-    // The same, paused by the user before that load failed.
-    const t = await playing([503, 200, 503, 200]);
-    t.media.defaultDuration = undefined; // the load again waits
-    t.media.fail(t.el, 2);
-    await until(() => t.reloads() === 1);
-    t.pm.pause();
-    await wait(100);
-    t.media.fail(t.el, 4);
-    t.media.defaultDuration = 180;
-    await wait(10000);
-    check('element: paused as the stream loads again, the server gone again: stays paused', !t.heard() && t.reloads() === 2 && t.el.paused && t.el.currentTime === 60, [t.heard(), t.reloads(), t.el.paused, t.el.currentTime].join());
+    check('element: the server gone again as the stream loads again: waited for once more, and left paused at its place', waiting && !t.heard() && t.reloads() === 2 && t.el.paused && t.el.currentTime === 60 && t.el.playbackRate === 1.5, [waiting, t.heard(), t.reloads(), t.el.paused, t.el.currentTime, t.el.playbackRate].join());
 });
 test('server-wait', async check => {
     const t = await playing([503, 200]);

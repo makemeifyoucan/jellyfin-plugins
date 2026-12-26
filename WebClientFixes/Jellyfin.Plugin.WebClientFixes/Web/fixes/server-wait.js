@@ -78,8 +78,8 @@ function waitingLoader(Loader) {
 }
 
 // Rule 2. The stream keeps its wait until it has loaded again: a load that fails, the server gone once more, goes back to
-// waiting. The browser says 4 for it (MEDIA_ERR_SRC_NOT_SUPPORTED), having nothing of the stream yet, and pauses the
-// element.
+// waiting. The browser says 4 for it (MEDIA_ERR_SRC_NOT_SUPPORTED), having nothing of the stream yet. Chromium pauses the
+// element too, and it stays paused, at its place: nothing tells that pause from the user's.
 function onMediaError(e) {
     var el = e.target;
     if (passingOn || !el.error) { // an image's, a script's
@@ -154,9 +154,8 @@ function streamAnswered(wait, status) {
 // Loading takes the speed back to 1x, and a file's audio track back to its first (where the element has the file's
 // tracks: Safari, some TVs).
 function loadAgain(wait) {
-    var el = wait.el, place = el.currentTime, speed = el.playbackRate;
-    wait.plays = wait.plays || !el.paused;
-    el.autoplay = wait.plays;
+    var el = wait.el, place = el.currentTime, speed = el.playbackRate, plays = !el.paused;
+    el.autoplay = plays;
     el.src = el.src.split('#')[0]; // loads it; without the place it was opened at (#t=)
     el.currentTime = place; // before anything has loaded, where it will start
     el.playbackRate = speed;
@@ -164,12 +163,8 @@ function loadAgain(wait) {
         wait.stream.__wcfWait = null;
         keepAudioTrack(wait);
     }, { once: true });
-    if (wait.plays) {
-        el.play().catch(function (error) {
-            if (error && error.name === 'AbortError') { // paused by the user, not by a load that failed
-                wait.plays = false;
-            }
-        });
+    if (plays) {
+        el.play().catch(noop);
     }
     applied('server-wait', 'went on with a stream at ' + clock(place * 10000000) + ' once the server answered');
 }
