@@ -78,6 +78,8 @@ const failFavorites = (doc, thrown = () => new Error('a wrapper failed')) => {
 
 // What Jellyfin's ApiClient gives for a request the server refuses (a restart, say).
 const REFUSED = () => Promise.reject(Object.assign(new Error('503'), { status: 503 }));
+// ... and of one that never got there.
+const OFFLINE = () => Promise.reject(new TypeError('Failed to fetch'));
 // A response as Jellyfin's ApiClient and fetch fail with: its status, and its body read once.
 const refusal = (status, body) => { let read = false; return { ok: false, status, text: () => (read ? Promise.reject(new TypeError('body used')) : (read = true, Promise.resolve(body))) }; };
 // A page hidden from its start (the Android app opened in the background) whose first `refusals` asks for DogEar's
@@ -477,6 +479,9 @@ async function playToEnd(w, a, at) {
 function pauses(w, a) {
     return w.__t.media.log.filter(e => e.el === a && e.type === 'pause').length;
 }
+
+// What the way back after a jump says ("Back to 1:23:45"), or null when none shows.
+const wayBack = doc => { const b = doc.querySelector('.abp-back-to:not(.abp-back-gone) button'); return b ? b.textContent : null; };
 
 // The server's plan for a start of book d by the place asked for (a chapter's or a place in the book), at once.
 const byPlace = d => (plan, q) => {
@@ -3742,21 +3747,20 @@ run(async () => {
             // A jump made while paused, the way back from it still open: over once the book goes on where another device got to,
             // still there when that start fails.
             const t = await paused(YES, { plan: { StartIndex: fails ? 1 : 2, StartPositionTicks: 200 * TICKS } });
-            const button = () => (t.doc.querySelector('.abp-back-to:not(.abp-back-gone) button') || { textContent: null }).textContent;
             t.hub.seek(290 * TICKS);
             await turns();
             playTo(t.w, t.a, 290);
-            const shown = button();
+            const shown = wayBack(t.doc);
             t.later(60000);
             if (fails) {
-                t.pm.play = () => Promise.reject(new TypeError('Failed to fetch'));
+                t.pm.play = OFFLINE;
             }
             t.pm.unpause();
             await wait(2500);
             playTo(t.w, t.a, t.a.currentTime + 0.2);
             await wait(1100); // the button's next second
             check('way back: ' + (fails ? 'still there as a Play that would go on elsewhere fails' : 'gone as Play goes on where another device got to'),
-                /^Back to 6:/.test(shown) && playingItem(t) === MULTI_IDS[fails ? 1 : 2] && button() === (fails ? shown : null), shown + ' ' + playingItem(t) + ' ' + button());
+                /^Back to 6:/.test(shown) && playingItem(t) === MULTI_IDS[fails ? 1 : 2] && wayBack(t.doc) === (fails ? shown : null), shown + ' ' + playingItem(t) + ' ' + wayBack(t.doc));
             t.w.close();
         }
         for (const method of ['DirectPlay', 'Transcode']) {
@@ -7874,7 +7878,7 @@ run(async () => {
         const toasts = [];
         const { w, calls, hub } = await setup('#/home', { 'Audiobooks/Books/bookC': credMulti, ['Audiobooks/Resolve/' + credA]: credMulti.Book, __cfg: CFG16,
             __deps: { toast: text => toasts.push(text) },
-            __play: (plan, query) => (offline ? Promise.reject(new TypeError('Failed to fetch')) : Object.assign(plan, { StartIndex: query.chapterIndex === '1' ? 1 : 0 })) });
+            __play: (plan, query) => (offline ? OFFLINE() : Object.assign(plan, { StartIndex: query.chapterIndex === '1' ? 1 : 0 })) });
         const asked = () => posted(calls, 'Audiobooks/Books/bookC/Play').length;
         const failed = () => toasts.filter(t => /Could not start playback/.test(t)).length;
         await addAudio(w, credA, 5);
@@ -16445,7 +16449,6 @@ run(async () => {
 
     // ================================================================ the way back after a jump ("Back to 1:23:45")
     {
-        const wayBack = doc => { const b = doc.querySelector('.abp-back-to:not(.abp-back-gone) button'); return b ? b.textContent : null; };
         const tapBack = doc => doc.querySelector('.abp-back-to:not(.abp-back-gone) button').click();
         // A file playing, its place 5 s after `from` (seconds) reported.
         const playingAt = async (id, from, overrides, opts) => {
@@ -16735,7 +16738,7 @@ run(async () => {
         {
             // A skip into another file whose start fails: the book hasn't moved.
             let offline = false;
-            const t = await playingAt(multiFiles[1].ItemId, 100, { __cfg: { SkipBackSeconds: 300 }, __play: (plan, q) => (offline ? Promise.reject(new TypeError('Failed to fetch')) : byPlace(multi)(plan, q)) }), { w, doc, pm } = t;
+            const t = await playingAt(multiFiles[1].ItemId, 100, { __cfg: { SkipBackSeconds: 300 }, __play: (plan, q) => (offline ? OFFLINE() : byPlace(multi)(plan, q)) }), { w, doc, pm } = t;
             await openQueue(w);
             offline = true;
             doc.querySelector('.abp-player [data-act="back"]').click();
@@ -16917,7 +16920,7 @@ run(async () => {
         }
         for (const fails of [false, true]) {
             // Tapped in its last second, and the file to go back to slow to come.
-            const t = await playingAt(multiFiles[0].ItemId, 100, { __play: (plan, q) => wait(3500).then(() => (fails ? Promise.reject(new TypeError('Failed to fetch')) : byPlace(multi)(plan, q))) }), { w, doc, pm } = t;
+            const t = await playingAt(multiFiles[0].ItemId, 100, { __play: (plan, q) => wait(3500).then(() => (fails ? OFFLINE() : byPlace(multi)(plan, q))) }), { w, doc, pm } = t;
             pm.nextTrack();
             await wait(1000);
             await landed(t);
@@ -17174,7 +17177,7 @@ run(async () => {
         }
         for (const how of ['refused', 'stopped as it loads']) {
             // A start of DogEar's that never plays, then the book from Jellyfin's own page, which auto-resume moves.
-            const t = await setup('#/home', { __play: plan => (how === 'refused' ? Promise.reject(new TypeError('Failed to fetch')) : wait(1500).then(() => plan)) }), { w, doc, pm, hub } = t;
+            const t = await setup('#/home', { __play: plan => (how === 'refused' ? OFFLINE() : wait(1500).then(() => plan)) }), { w, doc, pm, hub } = t;
             w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
             await wait(1000);
             doc.querySelector('.abp-book [data-act="resume"]').click();
@@ -17195,7 +17198,7 @@ run(async () => {
         {
             // The book stopped, its Resume refused, then a chapter picked: a slider touched by mistake as it begins has a way back.
             let offline = true;
-            const t = await playingAt(multiFiles[0].ItemId, 4 * 60, { __play: (plan, q) => (offline ? Promise.reject(new TypeError('Failed to fetch')) : byPlace(multi)(plan, q)) }), { w, doc } = t;
+            const t = await playingAt(multiFiles[0].ItemId, 4 * 60, { __play: (plan, q) => (offline ? OFFLINE() : byPlace(multi)(plan, q)) }), { w, doc } = t;
             await openQueue(w);
             t.pm.stop();
             await wait(500);
@@ -17212,10 +17215,10 @@ run(async () => {
         }
         {
             // A jump, then another book's Play refused as the first plays on: the way back is still there.
-            const t = await playingAt(A1, 12 * 60, { __play: () => Promise.reject(new TypeError('Failed to fetch')), 'Audiobooks/Locate/fedc0000000000000000000000000004': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' } }), { w, doc, pm } = t;
+            const t = await playingAt(A1, 12 * 60, { __play: OFFLINE, ...BOOK2_LOCATE }), { w, doc, pm } = t;
             pm.nextTrack();
             await landed(t);
-            w.location.hash = '#/details?id=fedc0000000000000000000000000004&serverId=srv1';
+            w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
             await wait(1000);
             doc.querySelector('.abp-book [data-act="resume"]').click();
             await wait(500);
@@ -17225,7 +17228,7 @@ run(async () => {
         }
         {
             // A chapter picked as a file ends minutes before its measured length, and refused: the next file comes by listening.
-            const t = await setup('#/home', { __durations: (url, id) => (id === multiFiles[0].ItemId ? 120 : undefined), __play: () => wait(1500).then(() => Promise.reject(new TypeError('Failed to fetch'))) }), { w, doc } = t;
+            const t = await setup('#/home', { __durations: (url, id) => (id === multiFiles[0].ItemId ? 120 : undefined), __play: () => wait(1500).then(OFFLINE) }), { w, doc } = t;
             t.a = await addAudio(w, multiFiles[0].ItemId, 100);
             await wait(1300);
             playTo(w, t.a, 105);

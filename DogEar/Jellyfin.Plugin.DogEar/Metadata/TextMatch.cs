@@ -54,14 +54,16 @@ public static partial class TextMatch
     /// <summary>
     /// Lower-cases, strips accents, brackets and punctuation.
     /// </summary>
-    public static string Normalise(string? s)
+    public static string Normalise(string? s) => Words(s is null ? null : BracketRegex().Replace(s, " "));
+
+    // The same, what is in brackets kept.
+    private static string Words(string? s)
     {
         if (string.IsNullOrWhiteSpace(s))
         {
             return string.Empty;
         }
 
-        s = BracketRegex().Replace(s, " ");
         var decomposed = s.Normalize(NormalizationForm.FormD);
         var sb = new StringBuilder(decomposed.Length);
         foreach (var ch in decomposed)
@@ -82,9 +84,7 @@ public static partial class TextMatch
     /// Whether two titles have the same words, in brackets too ("(1 of 2)" isn't "(2 of 2)"), whatever their case, accents
     /// and punctuation.
     /// </summary>
-    public static bool SameTitle(string? a, string? b) => Normalise(Unbracketed(a)) == Normalise(Unbracketed(b));
-
-    private static string? Unbracketed(string? s) => s?.Replace('(', ' ').Replace('[', ' ');
+    public static bool SameTitle(string? a, string? b) => Words(a) == Words(b);
 
     /// <summary>
     /// 0..1 similarity of title <paramref name="a"/> (what we have: a folder title, a search) to title <paramref name="b"/>

@@ -7109,12 +7109,13 @@ foreach (var (fromSeries, itsBooks) in new (string, (string, string, string, str
     switchNews.Add(await switched.CheckAsync(default) + ":" + string.Join("+", switched.For(user, 10).Select(n => n.Sequence + " " + n.Title).Order(StringComparer.Ordinal)));
 }
 
+const string carried = "4 Children of Two Lands+5 The Children\u2019s Path+6 Children of Both", carriedAndNext = carried + "+9 Children of Next";
 Check("new in series: the list from another series now: its back catalogue isn't news, its next book is, once",
     switchNews.SequenceEqual(new[]
     {
         "0:", "5:10 Another Next+11 Children of Both+12 Children of Two Lands+13 Children of Parts (2 of 2)+14 The Children's Path",
-        "0:4 Children of Two Lands+5 The Children\u2019s Path+6 Children of Both", // of the old series' news, the books this one lists too, under its numbers (one as another edition)
-        "1:4 Children of Two Lands+5 The Children\u2019s Path+6 Children of Both+9 Children of Next", "0:4 Children of Two Lands+5 The Children\u2019s Path+6 Children of Both+9 Children of Next", "0:4 Children of Two Lands+5 The Children\u2019s Path+6 Children of Both+9 Children of Next"
+        "0:" + carried, // of the old series' news, the books this one lists too, under its numbers (one as another edition)
+        "1:" + carriedAndNext, "0:" + carriedAndNext, "0:" + carriedAndNext
     }), string.Join(" | ", switchNews));
 Release(switched);
 // Announced by an older version, though out for years: not news in the new watch either.

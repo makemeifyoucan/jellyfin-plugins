@@ -32,6 +32,9 @@ public static partial class BookPathParser
     // Not "part" or "no", which can belong to the title: "No. 1 Ladies' Detective Agency".
     private const string BookLabel = @"(?:(?:book|bk|vol(?:ume)?)\.?\s*|#)?";
 
+    // The label of a number after a title ("Title, Part 2"), where "part" is the book's.
+    private const string NumberLabel = @"(?:book|bk|vol(?:ume)?|part|#)\.?\s*";
+
     // "7 Harry Potter and the Deathly Hallows", "Book 3 Title", "#3 Title" - a number and a space. Only used inside a series
     // folder. A half step has one decimal ("1.5 Novella"): "4.50 from Paddington" is a title. Not "Book 1 & 2".
     [GeneratedRegex(@"^\s*" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9])?)\s+(?<rest>(?!(?:and|to|&)\s*[0-9])[^0-9\s(\[].*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -39,14 +42,14 @@ public static partial class BookPathParser
 
     // "Title - Book 3", "Title (Book 3)", "Title, Book 3". Taken off the title only inside a series folder, which keeps the
     // number: "It, Part 1" and "It, Part 2" side by side would both be "It".
-    [GeneratedRegex(@"^(?<rest>.+?)\s*(?:[-–—,]\s*|\(\s*|\[\s*)(?:book|bk|vol(?:ume)?|part|#)\.?\s*(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)\s*[)\]]?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?<rest>.+?)\s*(?:[-–—,]\s*|\(\s*|\[\s*)" + NumberLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)\s*[)\]]?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex TrailingIndexRegex();
 
     // Only a book's number, after its series' name or alone, with or without a note: "Discworld 10", "Book 10",
     // "10 [Stephen Fry]", "Book 2 of 3". The name stays the title. Not a bracket with a number of its own, which is the
     // book's ("13 (Book 2)") or a part's, each a book here ("Book 3 (Part 1)"): TrailingIndexRegex reads it at the name's
     // end, and elsewhere the name gives no number. Nor "2 Of Mice and Men".
-    [GeneratedRegex("^" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)(?:\s*[(\[](?!\s*(?:book|bk|vol(?:ume)?|part|#)\.?\s*[0-9]).*|\s+(?:(?-i:of)\s.*|of\s+[0-9]+))?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)(?:\s*[(\[](?!\s*" + NumberLabel + @"[0-9]).*|\s+(?:(?-i:of)\s.*|of\s+[0-9]+))?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OnlyIndexRegex();
 
     // "(2004)" or "[2004]" anywhere, or a leading "2004 - "
