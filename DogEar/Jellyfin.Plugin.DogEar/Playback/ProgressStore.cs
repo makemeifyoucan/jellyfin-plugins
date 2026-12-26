@@ -336,18 +336,20 @@ public sealed class ProgressStore : IDisposable
     /// Moves places to the items their files are now, all in one hold of the lock: each is taken off its old item before
     /// any is put on a new one, as files renumbered in place take each other's items. A place already there stays when it is
     /// of the same file (<paramref name="keyOf"/>: an item's file now) and heard later; one of another file gives way.
+    /// One stored since with another file's key than the move was made for (Key) is the new file's own, and isn't moved.
     /// Returns the items whose place changed, with the place each has now (null: none).
     /// </summary>
-    public List<(Guid User, Guid Item, TrackedPosition? Position)> MovePositions(IReadOnlyList<(Guid User, Guid From, Guid To)> moves, Func<Guid, Library.FileKey?> keyOf)
+    public List<(Guid User, Guid Item, TrackedPosition? Position)> MovePositions(IReadOnlyList<(Guid User, Guid From, Guid To, Library.FileKey Key)> moves, Func<Guid, Library.FileKey?> keyOf)
     {
         lock (_lock)
         {
             var touched = new HashSet<(Guid User, Guid Item)>();
             var taken = new List<(Guid User, Guid To, TrackedPosition Entry, Change? Change)>();
-            foreach (var (user, from, to) in moves)
+            foreach (var (user, from, to, key) in moves)
             {
-                if (_users.TryGetValue(user, out var u) && u.Items.Remove(from, out var entry))
+                if (_users.TryGetValue(user, out var u) && u.Items.TryGetValue(from, out var entry) && entry.Key == key)
                 {
+                    u.Items.Remove(from);
                     taken.Add((user, to, entry, _changes.Remove((user, from), out var change) ? change : null));
                     touched.Add((user, from));
                 }
@@ -357,7 +359,7 @@ public sealed class ProgressStore : IDisposable
             {
                 var items = _users[user].Items;
                 if (items.TryGetValue(to, out var there) && there.T >= entry.T
-                    && (there.Key is not { } key || key.Size == entry.Key?.Size || key.Size == keyOf(to)?.Size))
+                    && (there.Key is not { } its || its.Size == entry.Key?.Size || its.Size == keyOf(to)?.Size))
                 {
                     continue;
                 }

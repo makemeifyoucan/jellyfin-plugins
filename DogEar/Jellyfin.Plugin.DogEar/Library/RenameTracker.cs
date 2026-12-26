@@ -38,10 +38,16 @@ public sealed class RenameTracker : IHostedService
     // Every file's key and length at the last whole pass, by its item: one whose tags changed since keeps its item, and
     // has another size. One that isn't in the index now stays: its disc may be back later. Only in memory, so tags changed while the
     // server was off aren't told. Under _gate.
-    private readonly Dictionary<Guid, (FileKey Key, long? Length)> _lastKeys = new();
+    private readonly Dictionary<Guid, Seen> _lastKeys = new();
 
     // The same as the edited chapters were last given their files' keys: at every pass, whole or not. Under _gate.
-    private readonly Dictionary<Guid, (FileKey Key, long? Length)> _editKeys = new();
+    private readonly Dictionary<Guid, Seen> _editKeys = new();
+
+    // The books Jellyfin is still reading (FilesByKey.BeingRead), and since when. Under _gate.
+    private readonly Dictionary<Guid, DateTime> _reading = new();
+
+    // Whose state of which items Jellyfin couldn't save as their places moved: tried again at the next pass. Under _gate.
+    private readonly HashSet<(Guid User, Guid Item)> _unsaved = new();
 
     // Whether Jellyfin couldn't say, in this pass, if an old item is gone: the pass is made again. Under _gate.
     private bool _unread;
@@ -49,6 +55,18 @@ public sealed class RenameTracker : IHostedService
     // How long after such a pass the next one comes, and the latest rebuild's run (OnRebuilt), the only one that makes it.
     private static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(1);
     private int _run;
+
+    /// <summary>
+    /// Gets or sets how long a book whose files Jellyfin has yet to read is waited for. Jellyfin reads a file again only when
+    /// its date has changed by over a second (BaseItemExtensions.HasChanged, v12.4 line 129), so for some that is never.
+    /// </summary>
+    public static TimeSpan ReadWithin { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Gets or sets how long after a file came to where it is something stored elsewhere can still follow it there: longer
+    /// than any scan. Afterwards the file is another copy, not the one that moved.
+    /// </summary>
+    public static TimeSpan Recent { get; set; } = TimeSpan.FromDays(1);
 
     public RenameTracker(
         BookIndex index,
@@ -121,7 +139,7 @@ public sealed class RenameTracker : IHostedService
             _unread = false;
             var books = _index.GetBooks();
             var files = new Dictionary<Guid, (Book Book, int Index)>();
-            var keyed = new FilesByKey(files, _lastKeys);
+            var keyed = new FilesByKey(files, _lastKeys, _reading);
             var byId = new Dictionary<Guid, Book>();
             var byPath = new Dictionary<string, Book>(StringComparer.Ordinal);
             foreach (var b in books)
@@ -136,6 +154,8 @@ public sealed class RenameTracker : IHostedService
                         keyed.Add(b.Files[i].Id, k);
                     }
                 }
+
+                keyed.LookIfChanged(b);
             }
 
             if (keyed.IsEmpty)
@@ -156,8 +176,9 @@ public sealed class RenameTracker : IHostedService
             // A book still in the index keeps its id, so MoveBookmarks leaves its bookmarks alone; but they are placed by
             // their file's number (BookService.Details ToDetail), wrong once its files changed: each goes back on its own
             // file. One without a key (older data), or whose file is gone or can't be told apart, stays by number.
+            // One whose file has gone to another book goes there first, or it would be taken for the file at its old path now.
+            moved += MoveBookmarksOut(byId, files, keyed);
             moved += _store.RepointBookmarks(Now);
-            moved += MoveBookmarksOut(byId, files, keyed, Now);
 
             moved += MoveByFirstFile(byId, files, keyed);
             moved += await MoveOverridesAsync(byPath, keyed, files).ConfigureAwait(false);
@@ -256,20 +277,21 @@ public sealed class RenameTracker : IHostedService
     // A place goes with its file: when its item is gone (renamed or moved), and when its item has another file's sound now
     // (a book's files renumbered in place, 01.mp3 the intro and 02.mp3 what 01.mp3 was: each path keeps its item). That
     // is told by the size: the item has another than was stored, and exactly one other file of the book has that one. Found
-    // nowhere, the file's tags changed, and the place stays. Files of equal size can't be told apart: they stay too.
+    // nowhere, the file's tags changed, and the place stays. Files of equal size can't be told apart: they stay too. A file
+    // that went to another book, as some of a book's do, is found there (Elsewhere).
     // The database is asked only for an entry that has somewhere to go.
     private int MovePositions(Dictionary<Guid, (Book Book, int Index)> files, FilesByKey keyed)
     {
-        var moves = new List<(Guid User, Guid From, Guid To)>();
+        var moves = new List<(Guid User, Guid From, Guid To, FileKey Key)>();
         var blankOnly = new HashSet<(Guid User, Guid Item)>();
         foreach (var (user, item, pos) in _store.AllPositions((id, p) => (!files.ContainsKey(id) || (keyed.KeyOf(id) is { } now && now.Size != p.S)) && p.Key is not null))
         {
             var key = pos.Key!; // ! : picked
             if (files.TryGetValue(item, out var at))
             {
-                if (!keyed.BeingRead(at.Book) && keyed.Find(key, at.Book.Id) is Guid other && keyed.KeyOf(other)?.Size == key.Size)
+                if (!keyed.BeingRead(at.Book) && (keyed.InBook(key, at.Book) ?? keyed.Elsewhere(key, at.Book)) is Guid other)
                 {
-                    moves.Add((user, item, other));
+                    moves.Add((user, item, other, key));
                 }
 
                 continue;
@@ -286,21 +308,20 @@ public sealed class RenameTracker : IHostedService
                 continue; // the place there is of another file's sound, and has still to go where that is
             }
 
-            moves.Add((user, item, target));
+            moves.Add((user, item, target, key));
             if (there is null)
             {
                 blankOnly.Add((user, target));
             }
         }
 
-        if (moves.Count == 0)
-        {
-            return 0;
-        }
-
         // Jellyfin's own state of the items follows, so that its screens and other apps agree. A new item's is only filled in
-        // where it is blank: it can have been listened to there since.
-        foreach (var (user, item, pos) in _store.MovePositions(moves, keyed.KeyOf))
+        // where it is blank: it can have been listened to there since. One it couldn't save goes with the next pass: DogEar
+        // goes by Jellyfin's state where it has none of its own (BookService.FileInputs), and that is still the old file's.
+        var changed = _store.MovePositions(moves, keyed.KeyOf);
+        changed.AddRange(_unsaved.Except(changed.Select(c => (c.User, c.Item))).Select(u => (u.User, u.Item, _store.Get(u.User, u.Item))).ToList());
+        _unsaved.Clear();
+        foreach (var (user, item, pos) in changed)
         {
             if (!files.TryGetValue(item, out var at))
             {
@@ -312,9 +333,10 @@ public sealed class RenameTracker : IHostedService
             {
                 WatchSync.Push(_users, _userData, _books.LiveItem, _logger, user, file, pos);
             }
-            else
+            else if (!WatchSync.Replace(_users, _userData, _books.LiveItem, _logger, user, file, pos))
             {
-                WatchSync.Replace(_users, _userData, _books.LiveItem, _logger, user, file, pos);
+                _unsaved.Add((user, item));
+                _unread = true; // the pass is made again in a minute
             }
         }
 
@@ -323,13 +345,13 @@ public sealed class RenameTracker : IHostedService
 
     // A bookmark of a book still in the index whose file is in another book now (part of the book moved to a folder of its
     // own) goes to that one. What is the whole book's (speed, history, edits) stays with the old book.
-    private int MoveBookmarksOut(Dictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, FilesByKey keyed, Func<Guid, FileKey, (int Index, FileKey? Key)?> now)
+    private int MoveBookmarksOut(Dictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, FilesByKey keyed)
     {
         var moved = 0;
-        foreach (var (user, book, id, key) in _store.BookmarksOf((book, key) => books.ContainsKey(book) && now(book, key) is null))
+        foreach (var (user, book, id, key) in _store.BookmarksOf((book, key) => books.TryGetValue(book, out var its) && keyed.Elsewhere(key, its) is not null))
         {
-            if (keyed.Find(key) is Guid file && files[file] is var (to, index) && to.KeyAt(index)?.Size == key.Size
-                && !keyed.BeingRead(books[book]) && _store.MoveBookmark(user, book, id, to.Id, index, to.KeyAt(index)))
+            if (!keyed.BeingRead(books[book]) && keyed.Elsewhere(key, books[book]) is Guid file && files[file] is var (to, index)
+                && _store.MoveBookmark(user, book, id, to.Id, index, to.KeyAt(index)))
             {
                 moved++;
             }
@@ -545,9 +567,13 @@ public sealed class RenameTracker : IHostedService
         });
     }
 
+    // A file as a pass found it: its key, its length, since when a file of that size is at its item, and whether the last
+    // pass had it.
+    private sealed record Seen(FileKey Key, long? Length, DateTime Since, bool Listed = true);
+
     // The files of the index by their key as it is now, and by the one they had when their tags changed since the last pass
     // (lastKeys, by item). Every match shares the wanted size, so only that size's files need comparing.
-    private sealed class FilesByKey(Dictionary<Guid, (Book Book, int Index)> files, IReadOnlyDictionary<Guid, (FileKey Key, long? Length)> lastKeys)
+    private sealed class FilesByKey(Dictionary<Guid, (Book Book, int Index)> files, IReadOnlyDictionary<Guid, Seen> lastKeys, Dictionary<Guid, DateTime> reading)
     {
         private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _now = new();
         private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _before = new();
@@ -561,7 +587,18 @@ public sealed class RenameTracker : IHostedService
             if (lastKeys.TryGetValue(id, out var last) && last.Key != key)
             {
                 AddTo(_before, id, last.Key);
-                BeingRead(files[id].Book); // looked up here, as it is asked under the store's lock too (SeenBeingRead)
+            }
+        }
+
+        // Looks up whether a book with a file that changed, or came to it, since the last pass is being read: the answer is
+        // asked under the store's lock too (SeenBeingRead). Not a book of new files only (a new or renamed one,
+        // a drive that is back, the first pass): the whole library isn't looked at on disk.
+        public void LookIfChanged(Book book)
+        {
+            var known = Enumerable.Range(0, book.Files.Count).Count(i => lastKeys.TryGetValue(book.Files[i].Id, out var last) && last.Listed && last.Key == book.KeyAt(i));
+            if (known < book.Files.Count && book.Files.Any(f => lastKeys.TryGetValue(f.Id, out var last) && last.Listed))
+            {
+                BeingRead(book);
             }
         }
 
@@ -576,46 +613,77 @@ public sealed class RenameTracker : IHostedService
                 : Itself(now, wanted) && FindIn(_before, wanted, inBook) is { } before ? before
                 : now;
 
+        // The one file of a book that has the size stored with something now, its name before others. Null: there is none, or
+        // it can't be told.
+        public Guid? InBook(FileKey wanted, Book book) => Find(wanted, book.Id) is Guid id && KeyOf(id)?.Size == wanted.Size ? id : null;
+
+        // The file of that size in another book, when the book it was in has none, and it came there lately: one that was
+        // there all along is another copy's.
+        public Guid? Elsewhere(FileKey wanted, Book book) => _now.TryGetValue(wanted.Size, out var bucket)
+            && bucket.All(f => files[f.Id].Book.Id != book.Id) && Match(bucket, wanted) is Guid id && Since(id, wanted.Size) > DateTime.UtcNow - Recent ? id : null;
+
+        // Since when a file of this size is at this item, as far as the passes since the start know.
+        private DateTime Since(Guid id, long size) => lastKeys.TryGetValue(id, out var last) && last.Listed && last.Key.Size == size ? last.Since : DateTime.UtcNow;
+
         // Whether Jellyfin has yet to read some of a book's files as they are on disk now. It reads them one by one, and a
         // pass can come in between: files renumbered in place then look half as they were. Looked up once a pass, and only
-        // for a book with a file that changed. A file that isn't there (its drive away) says nothing.
+        // for a book that changed. A file that isn't there (its drive away) says nothing. After ReadWithin it is taken as it is.
         public bool BeingRead(Book book)
         {
-            if (!_beingRead.TryGetValue(book.Id, out var reading))
+            if (!_beingRead.TryGetValue(book.Id, out var waits))
             {
+                bool unlike;
                 try
                 {
-                    reading = book.Files.Where((f, i) => book.KeyAt(i) is { } key && new FileInfo(f.Path) is { Exists: true } on && on.Length != key.Size).Any();
+                    unlike = book.Files.Where((f, i) => book.KeyAt(i) is { } key && SizeOnDisk(f.Path) is { } size && size != key.Size).Any();
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    reading = true; // can't tell: asked again after the next change in the library
+                    unlike = true; // can't tell: asked again after the next change in the library
                 }
 
-                _beingRead[book.Id] = reading;
+                if (!unlike)
+                {
+                    reading.Remove(book.Id);
+                }
+
+                _beingRead[book.Id] = waits = unlike && (reading.TryAdd(book.Id, DateTime.UtcNow) || DateTime.UtcNow - reading[book.Id] < ReadWithin);
             }
 
-            return reading;
+            return waits;
+        }
+
+        // As Jellyfin has it: a link has the size of the file it leads to (ManagedFileSystem.cs v12.4 lines 260-270).
+        private static long? SizeOnDisk(string path)
+        {
+            var file = new FileInfo(path);
+            var to = file.LinkTarget is null ? file : file.ResolveLinkTarget(true) as FileInfo;
+            return to is { Exists: true } ? to.Length : null;
         }
 
         // The same, for a book looked up already; false for any other.
         public bool SeenBeingRead(Book book) => _beingRead.GetValueOrDefault(book.Id);
 
         // The new keys, for the next pass. Not of a book being read: that pass has then the same changes to tell.
-        public void Remember(Dictionary<Guid, (FileKey Key, long? Length)> keys)
+        public void Remember(Dictionary<Guid, Seen> keys)
         {
+            foreach (var (id, last) in keys.Where(k => k.Value.Listed && !files.ContainsKey(k.Key)).ToList())
+            {
+                keys[id] = last with { Listed = false };
+            }
+
             foreach (var (id, key) in _now.Values.SelectMany(f => f))
             {
                 var (book, index) = files[id];
                 if (!SeenBeingRead(book))
                 {
-                    keys[id] = (key, book.Files[index].RunTimeTicks);
+                    keys[id] = new Seen(key, book.Files[index].RunTimeTicks, keys.TryGetValue(id, out var last) && last.Listed && last.Key.Size == key.Size ? last.Since : DateTime.UtcNow);
                 }
             }
         }
 
         private bool Itself(Guid id, FileKey wanted) => files[id] is var (book, index) && book.KeyAt(index) is { } key
-            && !key.SameFile(wanted) && lastKeys.TryGetValue(id, out var last) && last.Key.SameFile(key);
+            && !key.SameFile(wanted) && lastKeys.TryGetValue(id, out var last) && last.Listed && last.Key.SameFile(key);
 
         private static void AddTo(Dictionary<long, List<(Guid Id, FileKey Key)>> bySize, Guid id, FileKey key)
         {

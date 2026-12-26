@@ -77,9 +77,9 @@ public static class WatchSync
 
     /// <summary>
     /// Gives an item the place its file has (null: none), whatever it had: its path has another file's sound now, and what it
-    /// had was of the one before (files renumbered in place).
+    /// had was of the one before (files renumbered in place). False: Jellyfin couldn't save it.
     /// </summary>
-    public static void Replace(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem file, TrackedPosition? pos) =>
+    public static bool Replace(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem file, TrackedPosition? pos) =>
         Update(users, userData, live, logger, userId, file, "place and played mark", ud =>
         {
             ud.Played = pos is { F: true };
@@ -89,8 +89,8 @@ public static class WatchSync
             return true;
         });
 
-    // Saves the user's data on the live item when change says it changed it.
-    private static void Update(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item, string what, Func<UserItemData, bool> change)
+    // Saves the user's data on the live item when change says it changed it. False: that failed.
+    private static bool Update(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item, string what, Func<UserItemData, bool> change)
     {
         try
         {
@@ -99,10 +99,13 @@ public static class WatchSync
             {
                 userData.SaveUserData(user, item, ud, UserDataSaveReason.Import, CancellationToken.None);
             }
+
+            return true;
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "DogEar couldn't copy the {What} of user {User} to {Item} ('{Name}')", what, userId, item.Id, item.Name); // once only: not tried again
+            logger.LogWarning(ex, "DogEar couldn't copy the {What} of user {User} to {Item} ('{Name}')", what, userId, item.Id, item.Name);
+            return false;
         }
     }
 }
