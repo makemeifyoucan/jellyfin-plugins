@@ -22,7 +22,8 @@
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
 var playsNumbered = 0; // the plays numbered so far
 var newestPlay = 0; // the highest number playbackManager has chosen a player for, unless its play then failed
-var newestHanded = false; // whether a player has been handed that one
+var newestHanded = false; // whether a player has been handed that one: it is no failed play
+var newestStarted = false; // whether something has started since it was chosen
 
 function numberIn(value) {
     var m = typeof value === 'string' && PLAY_NUMBER.exec(value);
@@ -40,22 +41,27 @@ function olderPlay(n) {
     }
     if (n > newestPlay) {
         newestPlay = n;
-        newestHanded = false;
+        newestHanded = newestStarted = false;
     }
     return false;
 }
 
-// Whether the newest play is still on its way to its player.
+// Whether the newest play has yet to start: fetched, or handed to its player and loading.
 function playPending() {
-    return !!newestPlay && !newestHanded;
+    return !!newestPlay && !newestStarted;
 }
 
-// Play n's stream is handed to a player (the newest one's, as any player reports a start: a player of another plugin's
-// is handed its stream out of sight).
+// Play n's stream is handed to a player.
 function playHanded(n) {
     if (n && n === newestPlay) {
         newestHanded = true;
     }
+}
+
+// A player reports a start. It counts as the newest play's: a player of another plugin's is handed its stream out of
+// sight, and a start names no play.
+function playStarted() {
+    newestHanded = newestStarted = !!newestPlay;
 }
 
 // Step 1.
@@ -79,7 +85,7 @@ function numberPlay(pm, play, self, args) {
         return afterSettling(function () {
             return play.apply(self, args);
         }, function () {
-            if (n === newestPlay && playPending()) {
+            if (n === newestPlay && !newestHanded) {
                 newestPlay = 0; // it failed before a player had it: an older one still on its way may play
             }
         });
@@ -129,7 +135,7 @@ function firstAsked(options) {
     return true;
 }
 
-// Step 2, for one of Jellyfin's players of songs or videos (mark: set on it): asked(n) for each numbered play
+// Step 2, for one of Jellyfin's players of songs or videos (mark: set on it): asked(n, item) for each numbered play
 // playbackManager is about to choose a player for, once, whichever of the players is asked first. It answers true for
 // a play that isn't to go on. Jellyfin's web players have no canPlayItem (a player without one can play the item,
 // 3059-3062): they are given one that says so.
@@ -141,7 +147,7 @@ function onPlayAsked(player, mark, asked) {
     var make = function (before) {
         return function (item, options) {
             var n = firstAsked(options) ? numberAsked(options) : 0;
-            if (n && attempt('a player asked for an item', asked, [n]) === true) {
+            if (n && attempt('a player asked for an item', asked, [n, item]) === true) {
                 throw new Error('Web Client Fixes: a play that another was picked after');
             }
             return before ? before.apply(this, arguments) : true;
