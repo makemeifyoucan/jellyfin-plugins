@@ -2452,7 +2452,7 @@
         return p;
     }
 
-    var MP4 = 'mp4,m4a,m4b,mov';
+    var MP4 = 'mp4,m4a,m4b,mov', CODEC_STRINGS = { aac: 'mp4a.40.2', mp3: 'mp4a.6B' };
 
     // What an audio element here can play, asked of the element itself.
     function elementProfiles() {
@@ -2464,33 +2464,15 @@
                 return false;
             }
         };
-        var mp4 = [['aac', 'mp4a.40.2'], ['mp3', 'mp4a.6B'], ['flac', 'flac'], ['opus', 'opus'], ['alac', 'alac']]
-            .filter(function (c) { return can('audio/mp4; codecs="' + c[1] + '"'); })
-            .map(function (c) { return c[0]; });
-        var direct = [];
-        if (mp4.length) {
-            direct.push({ Container: MP4, AudioCodec: mp4.join(','), Type: 'Audio' });
-        }
-        if (can('audio/mpeg')) {
-            direct.push({ Container: 'mp3', AudioCodec: 'mp3', Type: 'Audio' });
-        }
-        if (can('audio/aac')) {
-            direct.push({ Container: 'aac', AudioCodec: 'aac', Type: 'Audio' });
-        }
-        if (can('audio/flac')) {
-            direct.push({ Container: 'flac', Type: 'Audio' });
-        }
-        var ogg = [['opus', 'opus'], ['vorbis', 'vorbis']].filter(function (c) { return can('audio/ogg; codecs="' + c[1] + '"'); })
-            .map(function (c) { return c[0]; });
-        if (ogg.length) {
-            direct.push({ Container: 'ogg,oga', AudioCodec: ogg.join(','), Type: 'Audio' });
-        }
-        if (can('audio/webm; codecs="opus"')) {
-            direct.push({ Container: 'webm', AudioCodec: 'opus', Type: 'Audio' });
-        }
-        if (can('audio/wav')) {
-            direct.push({ Container: 'wav', Type: 'Audio' });
-        }
+        // A container's entry, with the codecs the element plays in it; none when it plays none of them.
+        var holding = function (container, type, codecs) {
+            var played = codecs.filter(function (c) { return can(type + '; codecs="' + (CODEC_STRINGS[c] || c) + '"'); });
+            return played.length ? [{ Container: container, AudioCodec: played.join(','), Type: 'Audio' }] : [];
+        };
+        var whole = function (container, type) { return can(type) ? [{ Container: container, Type: 'Audio' }] : []; };
+        var direct = [].concat(holding(MP4, 'audio/mp4', ['aac', 'mp3', 'flac', 'opus', 'alac']), whole('mp3', 'audio/mpeg'),
+            whole('aac', 'audio/aac'), whole('flac', 'audio/flac'), holding('ogg,oga', 'audio/ogg', ['opus', 'vorbis']),
+            holding('webm', 'audio/webm', ['opus']), whole('wav', 'audio/wav'));
         var format = can('audio/aac') ? 'aac' : 'mp3';
         var transcode = ['Streaming', 'Static'].map(function (context) {
             return { Container: format, Type: 'Audio', AudioCodec: format, Context: context, Protocol: 'http', MaxAudioChannels: '2' };
