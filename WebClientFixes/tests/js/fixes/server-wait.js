@@ -119,6 +119,22 @@ test('server-wait', async check => {
     check('element: a film paused meanwhile stays paused, at its place', t.reloads() === 1 && t.el.paused && !t.el.autoplay && t.el.currentTime === 60, [t.reloads(), t.el.paused, t.el.autoplay, t.el.currentTime].join());
 });
 test('server-wait', async check => {
+    // What loading an element again puts back: the speed, and the audio track where the element has the file's tracks.
+    const t = await playing([503, 200], { film: true });
+    const tracks = [{ enabled: true }, { enabled: false }];
+    t.el.audioTracks = tracks;
+    t.video.streamInfo.mediaSource.MediaStreams = [{ Type: 'Video', Index: 0 }, { Type: 'Audio', Index: 1, Codec: 'aac' }, { Type: 'Audio', Index: 2, Codec: 'aac' }];
+    t.pm.setPlaybackRate(1.5, t.video);
+    t.pm.setAudioStreamIndex(2, t.video);
+    await wait(100);
+    const chosen = tracks.map(track => track.enabled).join();
+    t.media.fail(t.el, 2);
+    t.el.addEventListener('emptied', () => { tracks[0].enabled = true; tracks[1].enabled = false; });
+    await wait(5000);
+    check('element: the speed stays', t.reloads() === 1 && t.el.playbackRate === 1.5, t.reloads() + ' ' + t.el.playbackRate);
+    check('element: the audio track stays', chosen === 'false,true' && tracks.map(track => track.enabled).join() === 'false,true', chosen + ' ' + tracks.map(track => track.enabled).join());
+});
+test('server-wait', async check => {
     // Handed on to Jellyfin, once.
     const none = t => t.media.setSeekable(t.el, []);
     for (const [name, answers, opts, before, code] of [

@@ -14,7 +14,8 @@
 //    another item ends the wait as it ends any load: hls.js aborts its loader.
 // 2. An element's network error is kept from jellyfin-web's listener, which would take the subtitles away first
 //    (onErrorInternal, htmlMediaHelper.js 112-119), and the stream's address asked for (HEAD) until the server answers.
-//    Then the element loads it again from its place, playing unless paused. A Stop, or another stream, ends the wait.
+//    Then the element loads it again from its place, playing unless paused, at its speed. A Stop, or another stream, ends
+//    the wait.
 // The server is away when nothing answers, or 502, 503 or 504 does (a proxy's, while Jellyfin is down). Every other
 // failure is Jellyfin's to handle, and so is an element's once the server is back where the stream can't be taken up at
 // a place: a file converted as it is sent, or HLS played by the browser itself.
@@ -91,7 +92,7 @@ function streamAnswered(wait, status) {
         wait.wasAway = true;
         setTimeout(askForStream, ASK_EVERY, wait);
     } else if (wait.wasAway && status < 400 && takesPlace(wait.el)) {
-        loadAgain(wait.el);
+        loadAgain(wait);
     } else {
         passingOn = true;
         wait.el.dispatchEvent(new Event('error'));
@@ -104,15 +105,28 @@ function takesPlace(el) {
     return !/\.m3u8/i.test(el.src) && ranges.length > 0 && ranges.end(ranges.length - 1) >= el.currentTime;
 }
 
-function loadAgain(el) {
-    var place = el.currentTime, paused = el.paused;
+// Loading takes the speed back to 1x, and a file's audio track back to its first (where the element has the file's
+// tracks: Safari, some TVs).
+function loadAgain(wait) {
+    var el = wait.el, place = el.currentTime, paused = el.paused, speed = el.playbackRate;
     el.autoplay = !paused;
     el.load();
     el.currentTime = place; // before anything has loaded, where it will start
+    el.playbackRate = speed;
+    el.addEventListener('loadedmetadata', function () {
+        keepAudioTrack(wait);
+    }, { once: true });
     if (!paused) {
         el.play().catch(noop);
     }
     applied('server-wait', 'went on with a stream at ' + clock(place * 10000000) + ' once the server answered');
+}
+
+function keepAudioTrack(wait) {
+    var player = wait.player, index = player.audioStreamIndex; // playbackManager's getAudioStreamIndex
+    if (player.streamInfo === wait.stream && index != null && player.canSetAudioStreamIndex && player.canSetAudioStreamIndex()) {
+        player.setAudioStreamIndex(index);
+    }
 }
 
 FIXES['server-wait'] = function () {
