@@ -1,7 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,6 +15,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.IO;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Logging;
 
@@ -78,10 +79,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
 
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        // DeleteItem's itemId, or DeleteItems' ids; none with the fix off.
-        Guid[] ids = !Plugin.Config.FixDeleteFolder || FixRetirement.ModeNow(FixId) is null ? []
-            : [.. context.ActionArguments.Values.SelectMany(v => v switch { Guid id => [id], Guid[] several => several, _ => Array.Empty<Guid>() })];
-        if (ids.Length == 0)
+        if (!Plugin.Config.FixDeleteFolder || FixRetirement.ModeNow(FixId) is null)
         {
             await next().ConfigureAwait(false);
             return;
@@ -90,18 +88,32 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
         await _turn.WaitAsync().ConfigureAwait(false);
         try
         {
-            var marked = await Delete(ids, next).ConfigureAwait(false);
-            var user = context.HttpContext.User;
-            foreach (var video in marked)
+            var arguments = context.ActionArguments;
+            if (arguments.TryGetValue("ids", out var many) && many is Guid[] { Length: > 0 } ids)
             {
-                if (Path.Exists(video.Path))
+                // DeleteItems, run for one id at a time, as its own loop takes them (LibraryController.cs 424-441): the library
+                // forgets items as it takes in others (LibraryManager.cs 181), and a mark set long before with them.
+                foreach (var id in ids[..^1])
                 {
-                    video.IsInMixedFolder = false; // not deleted (not allowed to, say): as the scan had it
+                    IActionResult? answer = null;
+                    await Delete(id, context, () => Task.FromResult(answer = RunFor(id, context))).ConfigureAwait(false);
+                    if (answer is not NoContentResult)
+                    {
+                        context.Result = answer; // refused, or not found: Jellyfin's loop ends there too
+                        return;
+                    }
                 }
-                else
-                {
-                    _log.Record(FixId, user.FindFirstValue(Claims.Device), user.FindFirstValue(Claims.Client), "deleted a video alone, and kept the other files in its folder");
-                }
+
+                arguments["ids"] = ids[^1..];
+                await Delete(ids[^1], context, () => next()).ConfigureAwait(false);
+            }
+            else if (arguments.TryGetValue("itemId", out var one) && one is Guid id)
+            {
+                await Delete(id, context, () => next()).ConfigureAwait(false);
+            }
+            else
+            {
+                await next().ConfigureAwait(false);
             }
         }
         finally
@@ -110,57 +122,36 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
         }
     }
 
-    // Runs the action with the videos marked that need it, and returns them. Each is looked at first, and again as its turn
-    // comes: what is in its folder by then counts, and the library forgets items as it takes in others (LibraryManager.cs
-    // 181), a mark with them. Not as its turn comes alone: another plugin's listener that throws keeps the event from this one.
-    private async Task<IEnumerable<Video>> Delete(Guid[] ids, ActionExecutionDelegate next)
+    private static IActionResult RunFor(Guid id, ActionExecutingContext context)
+        => (IActionResult)((ControllerActionDescriptor)context.ActionDescriptor).MethodInfo.Invoke(context.Controller, BindingFlags.DoNotWrapExceptions, null, [new[] { id }], null)!; // not async
+
+    // Runs Jellyfin's delete of an item, a video marked for it where its folder holds others' files.
+    private async Task Delete(Guid id, ActionExecutingContext context, Func<Task> delete)
     {
-        var marked = new Dictionary<Guid, Video>();
-        void Look(Guid id)
+        var marked = _library.GetItemById(id) is Video video && TakesOthers(video) ? video : null;
+        if (marked is null)
         {
-            if (_library.GetItemById(id) is not Video video)
-            {
-                return;
-            }
-
-            if (marked.Remove(id, out var before))
-            {
-                before.IsInMixedFolder = false;
-            }
-
-            if (TakesOthers(video))
-            {
-                video.IsInMixedFolder = true;
-                marked[id] = video;
-            }
+            await delete().ConfigureAwait(false);
+            return;
         }
 
-        // Raised at the end of each delete, before the action asks for the next item.
-        void OnRemoved(object? sender, ItemChangeEventArgs e)
-        {
-            var at = Array.IndexOf(ids, e.Item.Id);
-            if (at >= 0 && at + 1 < ids.Length)
-            {
-                Look(ids[at + 1]);
-            }
-        }
-
-        foreach (var id in Enumerable.Reverse(ids)) // the first, whose turn comes first, last
-        {
-            Look(id);
-        }
-
-        _library.ItemRemoved += OnRemoved;
+        marked.IsInMixedFolder = true;
         try
         {
-            await next().ConfigureAwait(false);
+            await delete().ConfigureAwait(false);
         }
         finally
         {
-            _library.ItemRemoved -= OnRemoved;
+            if (Path.Exists(marked.Path))
+            {
+                marked.IsInMixedFolder = false; // not deleted (not allowed to, say): as the scan had it
+            }
+            else
+            {
+                var user = context.HttpContext.User;
+                _log.Record(FixId, user.FindFirstValue(Claims.Device), user.FindFirstValue(Claims.Client), "deleted a video alone, and kept the other files in its folder");
+            }
         }
-
-        return marked.Values;
     }
 
     // Whether deleting the video would delete its folder, and something in it that isn't the video's.
@@ -193,7 +184,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
         ];
         var personal = _library.GetContentType(video) is not (CollectionType.movies or CollectionType.tvshows or CollectionType.musicvideos);
         return Directory.EnumerateFiles(folder, "*", Everything).Any(file => !IsSystems(file) && !Array.Exists(own, p => IsOrIsIn(file, p))
-            && (personal || (IsMedia(file) && !(video.ExtraType is null && IsExtra(folder, file)))));
+            && (personal || (IsMedia(file) && (video.ExtraType is not null || !IsExtra(folder, file)))));
     }
 
     private static bool IsOrIsIn(string file, string path) => path.Length > 0 && file.StartsWith(path, StringComparison.Ordinal)

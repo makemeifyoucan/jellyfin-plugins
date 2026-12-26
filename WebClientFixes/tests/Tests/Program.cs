@@ -1577,8 +1577,6 @@ var dfWorld = new DfWorld();
 var dfLibrary = Fake<ILibraryManager>.Of((m, a) => m.Name switch
 {
     "GetItemById" => dfWorld.Get((Guid)a![0]!),
-    "add_ItemRemoved" => dfWorld.Removed += (EventHandler<ItemChangeEventArgs>)a![0]!,
-    "remove_ItemRemoved" => dfWorld.Removed -= (EventHandler<ItemChangeEventArgs>)a![0]!,
     "GetContentType" => dfWorld.Fails ? throw new InvalidOperationException("no library") : dfWorld.Library,
     _ => null,
 });
@@ -1731,20 +1729,13 @@ using (var dfHttp = new HttpClient())
     dfWorld.Forgets = false;
     var dfTurnsLeft = string.Join(" ", dfTurns.Select(DfLeft));
     Check("delete-folder: many at once: each looked at as its turn comes, so the last version takes the folder", dfTurnsLeft == "Below/B.mkv Below/B.mkv Below/B.mkv" && DfLeft("both") == "gone" && DfStepped() == 23, $"{dfTurnsLeft} {DfLeft("both")} {DfStepped()}");
-    // A listener before the fix's that throws: Jellyfin logs it, the fix's isn't told, and the delete goes on (LibraryManager.cs 2810-2829).
-    EventHandler<ItemChangeEventArgs> dfThrows = (_, _) => throw new InvalidOperationException("another plugin's");
-    dfWorld.Removed += dfThrows;
-    var dfPair = new[] { "pair1", "pair2" }.Select(f => DfVideo(f, "A.mkv", "Below/B.mkv").Id.ToString("N"));
-    await DfDelete("/Items?ids=" + string.Join("&ids=", dfPair));
-    dfWorld.Removed -= dfThrows;
-    Check("delete-folder: several at once with another plugin's listener failing: each folder still stays", DfLeft("pair1") == "Below/B.mkv" && DfLeft("pair2") == "Below/B.mkv" && DfStepped() == 25, $"{DfLeft("pair1")} {DfLeft("pair2")} {DfStepped()}");
     var dfLone = DfVideo("lone", "Making.mkv", "interviews/Director.mkv");
     dfLone.ExtraType = MediaBrowser.Model.Entities.ExtraType.Clip;
     await DfDelete($"/Items/{dfLone.Id:N}");
-    Check("delete-folder: a film's extra deleted: what lies in a folder of extras below it stays, it has none of its own", DfLeft("lone") == "interviews/Director.mkv" && DfStepped() == 26, $"{DfLeft("lone")} {DfStepped()}");
+    Check("delete-folder: a film's extra deleted: what lies in a folder of extras below it stays, it has none of its own", DfLeft("lone") == "interviews/Director.mkv" && DfStepped() == 24, $"{DfLeft("lone")} {DfStepped()}");
     var dfRow = new[] { "row1", "row2", "row3" }.Select(f => DfVideo(f, "A.mkv", "Below/B.mkv").Id.ToString("N")).ToArray();
     var dfAnswer = await DfDelete($"/Items?ids={string.Join("&ids=", dfRow)}&refuse={dfRow[1]}");
-    Check("delete-folder: several at once, one refused: Jellyfin's answer, and those from it on left, as without the fix", dfAnswer == 401 && DfLeft("row1") == "Below/B.mkv" && DfLeft("row2") == "A.mkv,Below/B.mkv" && DfLeft("row3") == "A.mkv,Below/B.mkv" && DfStepped() == 27, $"{dfAnswer} {DfLeft("row1")} {DfLeft("row2")} {DfLeft("row3")} {DfStepped()}");
+    Check("delete-folder: several at once, one refused: Jellyfin's answer, and those from it on left, as without the fix", dfAnswer == 401 && DfLeft("row1") == "Below/B.mkv" && DfLeft("row2") == "A.mkv,Below/B.mkv" && DfLeft("row3") == "A.mkv,Below/B.mkv" && DfStepped() == 25, $"{dfAnswer} {DfLeft("row1")} {DfLeft("row2")} {DfLeft("row3")} {DfStepped()}");
     // One refused while another user deletes the same video: held in the action until both are in, or the second waits.
     var dfRace = DfVideo("race", "A.mkv", "Below/B.mkv");
     var dfRefusal = DfDelete($"/Items/{dfRace.Id:N}?refuse=true&hold=0");
@@ -1755,7 +1746,7 @@ using (var dfHttp = new HttpClient())
     await dfRefusal;
     dfWorld.Holds[1].SetResult();
     await dfAllowed;
-    Check("delete-folder: a refused delete beside another of the same video: the folder stays", DfLeft("race") == "Below/B.mkv" && DfStepped() == 28, $"{DfLeft("race")} {DfStepped()}");
+    Check("delete-folder: a refused delete beside another of the same video: the folder stays", DfLeft("race") == "Below/B.mkv" && DfStepped() == 26, $"{DfLeft("race")} {DfStepped()}");
     dfWorld.Fails = true;
     var dfFailed = await DfTry("failed", "A.mkv", "Below/B.mkv");
     dfWorld.Fails = false;
@@ -3376,8 +3367,6 @@ public sealed class DfWorld
 
     public Dictionary<Guid, Video> Items { get; } = new();
 
-    public EventHandler<ItemChangeEventArgs>? Removed { get; set; }
-
     // Whether it keeps only the item asked for last, and reads any other anew.
     public bool Forgets { get; set; }
 
@@ -3407,7 +3396,7 @@ public sealed class DfWorld
 }
 
 // As Jellyfin 12.4's LibraryController.DeleteItem and DeleteItems (367-444), deleting as LibraryManager.DeleteItem does
-// (585-593, 627-645, 624). Named as Jellyfin's, which the filter's convention goes by. refuse: the user may not delete.
+// (585-593, 627-645). Named as Jellyfin's, which the filter's convention goes by. refuse: the user may not delete.
 public sealed class LibraryController : ControllerBase
 {
     private readonly DfWorld _world;
@@ -3464,14 +3453,6 @@ public sealed class LibraryController : ControllerBase
         }
 
         _world.Items.Remove(id);
-        try
-        {
-            _world.Removed?.Invoke(this, new ItemChangeEventArgs { Item = item });
-        }
-        catch (InvalidOperationException)
-        {
-            // logged, as Jellyfin does
-        }
     }
 }
 
