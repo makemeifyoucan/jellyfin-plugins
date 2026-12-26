@@ -1394,7 +1394,7 @@
         // plays until the app restarts. So this player is let go right there, at a stop of its own that names an item it
         // doesn't play (canPlayItem) and leaves it current with nothing loaded. At a change to another book or file only
         // for a newer play: the file on its way here, the older, won't be played (see "the newest start wins"), so that
-        // play would throw too. It is let go at the stop if the newer play was asked by then (stoppedFor), and
+        // play would throw too. It is let go at the stop if the newer play was asked by then (stoppedForPlay), and
         // otherwise, or left over some other way, before the next play.
         // It goes with its target, which playbackManager keeps apart from _currentPlayer: a change to a player whose
         // target it still holds isn't announced (12.4 lines 953 and 67), and the now-playing bar would stay down at this
@@ -1504,9 +1504,10 @@
             if (info && info.nextItem) {
                 changeAt = Date.now();
                 named = info.nextItem.item || info.nextItem;
-                (marked[(named.playOptions || {}).aspectRatio] || {}).givenUp = false; // see "a start given up on"
+                var mark = (named.playOptions || {}).aspectRatio;
+                (marked[mark] || {}).givenUp = false; // see "a start given up on"
                 letGoChange = stoppedForAnother(pm, info);
-                stoppedFor(pm, info.player === self, startOf(named, null, false, (named.playOptions || {}).aspectRatio).n);
+                stoppedForPlay(pm, info.player === self, startOf(named, null, false, mark).n);
             }
         }
 
@@ -1596,27 +1597,28 @@
         // - a file's play() isn't played while a newer play is under way, or while one that reached a player plays
         //   there (loses);
         // - this player, stopped for a play with a newer one asked since, is let go: the newer one would throw on it
-        //   (3617), and the older one's file won't be played (stoppedFor, letGoBefore).
+        //   (3617), and the older one's file won't be played (stoppedForPlay, letGoBefore).
         // What a play started isn't taken back: a file loading as another local player's start is reported ends its
         // load, whichever is the newer (giveWay), and a file whose play() comes as such a player plays isn't played.
         // A play() that isn't played is left unanswered (see "a stop between two items"), nothing is fired (a 'stopped'
         // would reset the other item's queue), and DogEar is told the start was interrupted, unless it lost to a newer
-        // play: it isn't the start DogEar watches then. A theme song is no pick of the listener's: no play a file
-        // loses to (see noteStart). Limits: one that starts as a book loads ends the load, and one asked as a book
-        // loads may stop it once it plays (its play is Jellyfin's, and comes to its stop then); an older play of Jellyfin's player that starts once a newer book plays here plays beside
-        // it (that player isn't this script's to stop: wcf-bug-older-song-over-marked-play); an older play that comes
-        // to its stop only once the newer one plays (it fetches its items first, 2139-2141) replaces it; a start is
-        // reported for a play() that failed too (2775-2778), and a play under way may fail yet, so a book may lose to
-        // an item that then fails, and nothing plays; a pick as the queue's next file loads throws in jellyfin-web
-        // (3617: that file is no numbered play's, so the player isn't let go for the pick); and Jellyfin's own plays
-        // have no mark: which play a file is of is taken from its item and its place (startOf).
+        // play: it isn't the start DogEar watches then. A theme song is no pick of the listener's: no play a file loses
+        // to (see noteStart). Limits: one that starts as a book loads ends the load, and one asked as a book loads may
+        // stop it once it plays (its play is Jellyfin's, and comes to its stop then); an older play of Jellyfin's player
+        // that starts once a newer book plays here plays beside it (that player isn't this script's to stop:
+        // wcf-bug-older-song-over-marked-play); an older play that comes to its stop only once the newer one plays (it
+        // fetches its items first, 2139-2141) replaces it; a start is reported for a play() that failed too (2775-2778), and a
+        // play under way may fail yet, so a book may lose to an item that then fails, and nothing plays; a pick as the
+        // queue's next file loads throws in jellyfin-web (3617: that file is no numbered play's, so the player isn't let
+        // go for the pick); and Jellyfin's own plays have no mark: which play a file is of is taken from its item and
+        // its place (startOf).
         // the stream that lost, to another player's start or a newer start here (replaced): its play() isn't answered
         var gaveWay = null;
         var stoppedStream = null; // the stream on its way when a Stop ended its move (see emptied)
         // the plays asked of playbackManager under way (their moves)
         var starts = [];
-        // the newest play's number, that of the newest playing in a player (0: none plays), and that of the play this
-        // player was last stopped for (none for the queue's own move to its next item)
+        // the newest play's number, that of the newest playing in a player (0: none, or a play has taken over what
+        // played), and that of the play this player was last stopped for (see stoppedForPlay)
         var startNo = 0, reachedNo = 0, stopNo;
         var numbered = {}; // by DogEar's start, its plays' number
         var playHere = {}; // the play whose file came here last (its move); {} for a file of no play known
@@ -1766,8 +1768,10 @@
         // move or after a Stop, 0 for a theme song). A numbered play takes over what played, which no longer does: its
         // file is played if no newer play is under way, or nothing would play. This player (own), stopped for a play
         // that isn't the newest, is let go, or the newer one would throw on it (see "a leftover player after a video").
-        function stoppedFor(pm, own, n) {
-            reachedNo = n ? 0 : reachedNo;
+        function stoppedForPlay(pm, own, n) {
+            if (n) {
+                reachedNo = 0;
+            }
             if (own) {
                 stopNo = n;
                 if (n < newest()) {
