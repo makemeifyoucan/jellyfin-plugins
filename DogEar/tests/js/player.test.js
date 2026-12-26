@@ -6465,6 +6465,28 @@ run(async () => {
     }
 
     {
+        // ... and so at a Stop, and a Pause, with a book still counted as on its way (its server answer never came): they are
+        // the waiting video's player's, which stays.
+        const B = book('b2', 20), g = gatedNext('b2'), t = await setup({ items: { b2: B }, own: true, profile: g.profile });
+        t.pm.play({ items: [B] });
+        await turns();
+        await t.pm.play({ items: [video('v1')] });
+        await turns();
+        t.own.video.getDeviceProfile = () => new Promise(() => {});
+        t.pm.play({ items: [video('v2')] });
+        await turns();
+        const waits = leftEmpty(t, t.own.video);
+        t.clock(16000);
+        const asked = [];
+        ['pause', 'stop'].forEach(name => { t.own.video[name] = () => { asked.push(name); return Promise.resolve(); }; });
+        t.pm.pause();
+        t.pm.stop();
+        await turns();
+        check('a Pause and a Stop as a second video waits, an older book still counted as on its way: that player\'s, which stays',
+            waits && who(t) === 'other' && asked.includes('pause'), { waits, who: who(t), asked });
+        done(t, 'a Stop as a second video waits');
+    }
+    {
         // ... but the song's player a video of the Android app's left empty goes (`jellyfin-web #8900`: that video's player
         // never becomes current, so every later play throws): a song waits for no answer of the server.
         const B = book('b2', 20), t = await setup({ items: { b2: B }, own: true, android: true });

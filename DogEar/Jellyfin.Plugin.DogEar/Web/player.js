@@ -1092,11 +1092,13 @@
         // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here, or stopped as its
         // file loads, never is, and every later play then throws there (3617): that player is let go, as
         // removeCurrentPlayer would (945-950; root CLAUDE.md, One plugin per conversation). Never a remote device's, nor one with
-        // its own queue: the Android app's video player doesn't tell what it plays (ExoPlayerPlugin.js v2.7.3).
+        // its own queue: the Android app's video player doesn't tell what it plays (ExoPlayerPlugin.js v2.7.3). A video's
+        // only when emptied for a file of this player's (named): its own next video may still wait for the server.
         function leftBehind(pm) {
             try {
                 var cur = pm && pm._currentPlayer;
-                return cur && cur !== self && cur.isLocalPlayer && !cur.getPlaylist && !pm.currentItem(cur) ? cur : null;
+                return cur && cur !== self && cur.isLocalPlayer && !cur.getPlaylist && !pm.currentItem(cur)
+                    && (!cur.canPlayMediaType('Video') || self.canPlayItem(named)) ? cur : null;
             } catch (e) {
                 return null;
             }
@@ -2277,11 +2279,9 @@
         // Until when jellyfin-web may still be changing items (see "changes of item"), 0 when it isn't.
         hub.changing = changeUnderWay;
 
-        // DogEar takes its start as lost: the player it left with nothing loaded goes, as for a play refused (a video's only
-        // when emptied for a file of this player's: its own next one may wait for the server longer than PLAY_SETTLES).
+        // DogEar takes its start as lost: the player it left with nothing loaded goes, as for a play refused.
         hub.letGo = function () {
-            var cur = leftBehind(watchedPm);
-            if (cur && !changePastStop() && (!cur.canPlayMediaType('Video') || (named && self.canPlayItem(named)))) {
+            if (!changePastStop()) {
                 letGoOther(watchedPm);
             }
         };

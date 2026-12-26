@@ -73,14 +73,14 @@ the reasons and the known limits, is in its comments, at the names below. Read t
 step with the code. The open limits are in dogear-limit-stop-while-loading and dogear-limit-start-on-its-way.
 - **Another player left behind** (`leftBehind`, `letGoOther`): after a song or a video, its local player can stay current
   with nothing loaded as a book starts. Never one with a queue of its own: the Android app's video player doesn't tell
-  jellyfin-web what it plays.
+  jellyfin-web what it plays. A video's player only when it was emptied for a book: its own next video may still be on
+  its way, and nothing tells that from a player left empty for good (dogear-limit-stop-while-loading 6).
   When the book's start never comes, DogEar has playbackManager drop it:
   - at the Stop that ends the start (`watchStop`), unless a change of item past its stop is bound for another player;
   - when the book's late `play()` isn't played (`unanswered`), unless a newer change of item is past its stop. Not when
     the book gave way to another item (`gaveWay`);
   - when `audiobooks.js` takes its start as lost (`startTimedOut`, `hub.letGo`), unless a change of item is past its
-    stop. A video's player only when it was emptied for a book: its own next video may still be on its way,
-    and nothing tells that from a player left empty for good (dogear-limit-stop-while-loading 6).
+    stop.
 - **Jellyfin's controls while the book's file is on its way.** These reach the book though no player, or the one left
   behind, is current. When each starts and stops to count is in the comments named; what gets lost is in the two limits:
   - a Pause or a Play, passed on naming DogEar's player (*a pause as a file comes*, `filesAsked`);
