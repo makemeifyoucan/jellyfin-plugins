@@ -767,15 +767,13 @@
         tick();
     }
 
-    // The report of a reload offered is kept once its card has gone by itself: a reload by hand shows it. Nothing changes
-    // what reloadNow kept: this page's timers and requests go on until the server answers with the next.
+    // The report of a reload offered is kept once its card has gone by itself: a reload by hand shows it, however late
+    // (resume).
     function save() {
         var kept = mon || owed;
-        if (reloading) {
-            return;
-        }
         try {
             if (kept) {
+                kept.owed = kept === owed;
                 sessionStorage.setItem(STORE, JSON.stringify(kept));
             } else {
                 sessionStorage.removeItem(STORE);
@@ -931,6 +929,7 @@
             owed = null;
         }
         dismiss();
+        save(); // also one kept for a reload that didn't come
     }
 
     // -------------------------------- back
@@ -1008,12 +1007,11 @@
     }
 
     function reloadNow() {
-        clearTimeout(timer); // the countdown's, or it would reload again
         if (mon) {
             mon.phase = 'report';
             mon.reloadAt = null;
-            mon.backAt = Date.now(); // the report shows after it however late an offered one comes (resume)
             save();
+            mon = owed = null; // the next page's now: this one's timers go on until the server answers, and change nothing
         }
         reloading = true;
         location.reload();
@@ -1028,7 +1026,11 @@
         save();
         render();
         if (owed === which || (!which.without && !(which.failed && which.failed.length) && !(which.stillWaiting && which.stillWaiting.length))) {
-            timer = setTimeout(dismissIf(which), T.reportFor);
+            timer = setTimeout(function () {
+                if (!document.hidden) { // else its time starts once it is seen
+                    dismissIf(which)();
+                }
+            }, T.reportFor);
         }
     }
 
@@ -1085,6 +1087,8 @@
     document.addEventListener('visibilitychange', function () {
         if (!document.hidden && mon && ACTIVE[mon.phase]) {
             tick();
+        } else if (!document.hidden && mon && mon.phase === 'report') {
+            showReport(mon);
         }
     });
 
@@ -2407,6 +2411,9 @@
         try {
             saved = JSON.parse(sessionStorage.getItem(STORE));
         } catch (e) { /* none */ }
+        if (saved && saved.owed) {
+            saved.backAt = Date.now();
+        }
         if (!saved || !saved.startedAt || Date.now() - (saved.backAt || saved.startedAt) > 30 * 60 * 1000 || saved.without) { // without: this script is here again, so is the plugin
             save();
             return;

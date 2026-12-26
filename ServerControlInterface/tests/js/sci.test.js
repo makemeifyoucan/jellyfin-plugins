@@ -1652,12 +1652,46 @@ run(async () => {
         await shut(t);
     }
     {
+        // Reload now, and the browser told to stop: the page goes on, its card closed for good, a later restart kept.
+        const t = await open();
+        playIn(t);
+        await restartedWith(t);
+        t.click(t.card().querySelector('[data-sci="reload"]'));
+        await wait(100);
+        if (t.card()) { t.click(t.card().querySelector('[data-sci="done"]')); }
+        const closed = !t.card() && !t.w.sessionStorage.getItem('sci-restart');
+        announce(t);
+        await until(() => t.card());
+        const kept = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
+        check('playing: Reload now, then stopped: the page goes on as before', closed && kept.phase === 'stopping', closed + ' ' + kept.phase);
+        await shut(t);
+    }
+    {
+        // A song in a hidden tab: the report's time runs once it can be seen.
+        const t = await open();
+        playIn(t);
+        let hidden = true;
+        Object.defineProperty(t.doc, 'hidden', { get: () => hidden, configurable: true });
+        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        await wait(1000);
+        const waited = !!t.card();
+        hidden = false;
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+        await wait(200);
+        const seen = !!t.card();
+        await wait(300);
+        check('playing: a report in a hidden tab waits to be seen, then goes after its time', waited && seen && !t.card(), waited + ' ' + seen + ' ' + said(t));
+        delete t.doc.hidden;
+        await shut(t);
+    }
+    {
         // The page reloaded by hand once the card has gone by itself: the report still shows, with the plugin that failed.
         const t = await open();
         playIn(t);
         await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
         await until(() => !t.card(), 1000);
         const session = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));
+        session.backAt -= 2 * 3600000; // after a film
         await shut(t);
         const t2 = await open({ session });
         check('playing: reloaded by hand once the card has gone: the report shows', !!t2.card() && /Broken/.test(t2.card().textContent) && !offered(t2), t2.card() && t2.card().textContent);
