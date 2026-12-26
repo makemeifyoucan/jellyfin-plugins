@@ -141,6 +141,12 @@ function currentPlayer(pm) {
     }
 }
 
+// Whether a play goes to a player of this page: no SyncPlay group, nor another device's player, in charge.
+function playsHere(pm) {
+    var player = currentPlayer(pm);
+    return !pm.syncPlayEnabled && (!player || !!player.isLocalPlayer);
+}
+
 // Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
 // and still holds. currentSrc alone doesn't say: jellyfin-web empties an element by setting src to '' and removing the
 // attribute (htmlMediaHelper's resetSrc, at every stop), and Chromium keeps the old address in currentSrc (an empty src

@@ -7,8 +7,11 @@
 // other show; an album's songs are asked for with the library's filters put on them (favourite albums, or two genres,
 // joined by a comma where the server wants a pipe: nothing plays). Seen live on 12.4.
 // Here play is handed what is in the items shown: Shuffle a random mix, Play All each in the order shown, a show from
-// its next unwatched episode. The filters chose the items, and aren't put on what is in them. Each item's contents
-// are asked for as Jellyfin does for an item played by itself (playbackManager.translateItemsForPlayback).
+// its next unwatched episode. The filters chose the items, and aren't put on what is in them. For Play All each
+// item's contents are asked for as Jellyfin does for an item played by itself (translateItemsForPlayback).
+// They are fetched before play hears of the pick, which list-pick avoids: these take several requests, and play makes
+// one. The fixes that count plays (next-stop, skipped-load, early-pause) wrap play later, so around this one: each
+// sees one play, from the press on.
 // Left alone: photos and their albums (play's own rules for them), another device's player and a SyncPlay group (the
 // ids go to the server in the address, too long with these). Not checked: these calls are the same once play copes.
 var FILTERED_QUEUE = 300; // the most items queued, as play asks for at most for a folder (getItemsForPlayback, 150)
@@ -19,46 +22,45 @@ var filteredPlays = 0; // plays asked for, theme media apart: one asked for late
 
 // Whether a play is one of those buttons', of a page with something in it that play opens.
 function opensFiltered(pm, options) {
-    var q = options && options.queryOptions, items = options && options.items, player = currentPlayer(pm);
-    if (!q || !Object.prototype.hasOwnProperty.call(q, 'ParentId') || !Array.isArray(items) ||
-        typeof pm.translateItemsForPlayback !== 'function' || pm.syncPlayEnabled || (player && !player.isLocalPlayer)) {
+    var q = options && options.queryOptions, items = options && options.items;
+    if (!q || !Object.prototype.hasOwnProperty.call(q, 'ParentId') || !Array.isArray(items) || !playsHere(pm) ||
+        typeof pm.translateItemsForPlayback !== 'function' || typeof pm.getItemsForPlayback !== 'function') {
         return false;
     }
     return items.some(function (i) { return i.IsFolder; }) && !items.some(function (i) { return i.Type === 'PhotoAlbum' || i.MediaType === 'Photo'; });
 }
 
-// What an item shown gives the queue (a promise): itself, or what is in it. None if the server doesn't say.
-function contentsOf(pm, item, shuffle, limit) {
-    if (!item.IsFolder) {
-        return Promise.resolve([item]);
-    }
-    var asked = { shuffle: shuffle, queryOptions: { Limit: limit } };
-    // Shuffle: a show as any folder, whose Limit counts (a show's own request asks for 100 episodes: 2018).
-    return pm.translateItemsForPlayback([shuffle ? copyOf(item, { Type: 'Folder' }) : item], asked).then(function (list) {
-        return list.slice(asked.startIndex || 0); // a show's first unwatched episode (2049)
-    }).catch(function () {
-        return [];
+// What is in an item shown, for Shuffle: at most limit of its episodes or songs, at random.
+function someOf(pm, item, limit) {
+    return pm.getItemsForPlayback(item.ServerId, { ParentId: item.Id, Filters: 'IsNotFolder', Recursive: true, SortBy: 'Random', MediaTypes: 'Audio,Video', Limit: limit }).then(function (result) {
+        return result.Items;
     });
 }
 
-// The queue for the items shown (a promise): their contents, a few items at a time until it is full.
-function filteredQueue(pm, shown, shuffle) {
-    var queue = [], next = 0, full = false;
-    var limit = shuffle ? Math.max(FILTERED_MIN, Math.ceil(FILTERED_QUEUE / shown.length)) : FILTERED_QUEUE;
+// What is in it for Play All: what Jellyfin plays for the item by itself. last: whether it is a show cut short.
+function allOf(pm, item) {
+    var asked = {};
+    return pm.translateItemsForPlayback([item], asked).then(function (list) {
+        var rest = list.slice(asked.startIndex || 0); // from a show's first unwatched episode (2049)
+        rest.last = item.Type === 'Series' && list.length >= SHOW_ASKED;
+        return rest;
+    });
+}
+
+// The queue for the items shown (a promise): each itself or what is in it, a few items at a time until the queue is
+// full or wanted() says no more. An item the server doesn't answer for gives none.
+function filteredQueue(pm, shown, shuffle, wanted) {
+    var queue = [], next = 0, limit = Math.max(FILTERED_MIN, Math.ceil(FILTERED_QUEUE / shown.length));
     var step = function () {
-        var group = shown.slice(next, next + FILTERED_AT_ONCE);
-        next += FILTERED_AT_ONCE;
+        var group = shown.slice(next, next += FILTERED_AT_ONCE);
         return Promise.all(group.map(function (item) {
-            return contentsOf(pm, item, shuffle, limit);
+            return !item.IsFolder ? [item] : (shuffle ? someOf(pm, item, limit) : allOf(pm, item)).catch(function () { return []; });
         })).then(function (lists) {
-            lists.forEach(function (list, i) {
-                if (!full) {
-                    queue = queue.concat(list);
-                    // In order, a show cut short ends the queue: no other show before the rest of it.
-                    full = queue.length >= FILTERED_QUEUE || (!shuffle && group[i].Type === 'Series' && list.length >= SHOW_ASKED);
-                }
+            var full = lists.some(function (list) {
+                queue = queue.concat(list);
+                return list.last || queue.length >= FILTERED_QUEUE; // last: no other show before the rest of this one
             });
-            return full || next >= shown.length ? queue.slice(0, FILTERED_QUEUE) : step();
+            return full || next >= shown.length || !wanted() ? queue.slice(0, FILTERED_QUEUE) : step();
         });
     };
     return step();
@@ -67,16 +69,19 @@ function filteredQueue(pm, shown, shuffle) {
 function hookFilteredPlays(pm) {
     chainMethod(pm, 'play', function (play) {
         return function (options) {
-            var self = this, args = arguments, turn = themePlay(options) ? filteredPlays : ++filteredPlays;
+            if (!themePlay(options)) {
+                filteredPlays++;
+            }
             if (!attempt('playbackManager.play', opensFiltered, [pm, options])) {
                 return play.apply(this, arguments);
             }
+            var self = this, args = arguments, turn = filteredPlays, wanted = function () { return turn === filteredPlays; };
             var shuffle = shufflePressed(options), shown = shuffle ? shuffled(options.items) : options.items;
             attempt('playbackManager.play', function () {
                 window.Dashboard.showLoadingMsg(); // as play does; hidden as the item plays
             }, []);
-            return filteredQueue(pm, shown, shuffle).then(function (queue) {
-                if (turn !== filteredPlays) {
+            return filteredQueue(pm, shown, shuffle, wanted).then(function (queue) {
+                if (!wanted()) {
                     return undefined; // something else picked meanwhile
                 }
                 if (!queue.length) {
