@@ -102,6 +102,9 @@ public sealed partial class M4bCombiner
     /// <summary>Test hook: runs in StartAsync between the read of the running record and the check of the hold.</summary>
     internal static Action? BeforeCleanUpCheck { get; set; }
 
+    /// <summary>Test hook: runs before a new or partial file is deleted; one that throws is a file held open (Windows).</summary>
+    internal static Action<string>? BeforeDelete { get; set; }
+
     /// <summary>Test hook: runs inside the late cleanup's locked part, before it checks _stopping.</summary>
     internal static Action? InsideLateCleanUpLock { get; set; }
 
@@ -259,7 +262,7 @@ public sealed partial class M4bCombiner
         // came since, with its partial still there, isn't the job's.
         var placed = job.Finals.Where((f, i) => File.Exists(f) && !File.Exists(job.Partials[i])).ToList();
         KillWriters(job.Partials);
-        job.Partials.ForEach(TryDelete);
+        job.Partials.ForEach(f => TryDelete(f));
         TryDeleteWork(job.Work);
         string what;
         if (!job.Committing)
@@ -274,7 +277,8 @@ public sealed partial class M4bCombiner
         else if (job.Originals.All(m => File.Exists(m.To) || File.Exists(m.From)))
         {
             // An original aside whose place something else has taken can't go back: the undo says so (KeepUndo).
-            var back = UndoCommit(job.Folder, placed, Aside(job), job.Migration, job.NewPaths);
+            var back = UndoCommit(job.Folder, Aside(job), job.Migration, job.NewPaths);
+            var left = DeleteNewFiles(placed);
             _listing.Report(job.Folder); // new files went, and originals came back, even when not all of them could
             if (!back)
             {
@@ -283,7 +287,7 @@ public sealed partial class M4bCombiner
                 return false;
             }
 
-            what = "the change was undone, and the book is as it was";
+            what = left.Count == 0 ? "the change was undone, and the book is as it was" : "the change was undone, but some of its new files are still beside the originals: delete them by hand";
         }
         else
         {

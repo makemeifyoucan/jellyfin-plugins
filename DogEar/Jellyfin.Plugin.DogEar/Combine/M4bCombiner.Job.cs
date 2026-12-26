@@ -257,12 +257,18 @@ public sealed partial class M4bCombiner
                 placed.Add(o.Final);
             }
         }
-        catch
+        catch (Exception ex)
         {
-            if (!UndoCommit(folder, placed, moved, job.Migration, job.NewPaths))
+            var back = UndoCommit(folder, moved, job.Migration, job.NewPaths);
+            if (!back)
             {
                 KeepUndo(job);
                 keepRecord = true;
+            }
+
+            if (DeleteNewFiles(placed) is { Count: > 0 } left && back)
+            {
+                throw new InvalidOperationException($"{ex.Message} The change was undone, but something on the server has a new file open, so it couldn't be deleted. Delete it by hand, or the book has that part twice: {string.Join(", ", left)}", ex);
             }
 
             throw;
@@ -643,19 +649,40 @@ public sealed partial class M4bCombiner
     // Where MoveOriginals puts an original: the same place under the originals folder.
     private static string OriginalsTarget(string folder, string file) => Path.Combine(folder, OriginalsFolder, Path.GetRelativePath(folder, file));
 
-    // Undoes a commit cut off part way: the new files placed so far go (never an original's path: new files always get a
-    // name of their own), the originals moved so far come back, and the migration recorded for it is forgotten (the
-    // earlier ones it replaced back). Returns false when an original couldn't be put back (KeepUndo).
-    private bool UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, Guid migration, IReadOnlyList<string> newPaths)
+    // Undoes a commit cut off part way: the originals moved so far come back, and the migration recorded for it is forgotten
+    // (the earlier ones it replaced back). Returns false when an original couldn't be put back (KeepUndo). Its new files go
+    // after it (DeleteNewFiles).
+    private bool UndoCommit(string folder, List<(string From, string To)> moved, Guid migration, IReadOnlyList<string> newPaths)
     {
-        foreach (var file in placed)
-        {
-            TryDelete(file);
-        }
-
         var back = RestoreOriginals(folder, moved);
         ForgetMigration(migration, newPaths);
         return back;
+    }
+
+    // Deletes the new files an undone commit had placed (never an original's path: new files always get a name of their own),
+    // and returns those it couldn't. It tries for 2.5 seconds in all: on Windows and some network shares a file can't be
+    // deleted while anything has it open, and a virus scanner opens a new one for a moment. The rest are only named, never
+    // deleted later: by then one may be the only copy, or be played.
+    private List<string> DeleteNewFiles(List<string> placed)
+    {
+        var left = placed;
+        for (var tries = 1; ; tries++)
+        {
+            left = left.Where(f => !TryDelete(f)).ToList();
+            if (left.Count == 0 || tries == 6)
+            {
+                break;
+            }
+
+            Thread.Sleep(500);
+        }
+
+        if (left.Count > 0)
+        {
+            _logger.LogError("DogEar: a change was undone, but its new files couldn't be deleted: {Files}", string.Join(", ", left));
+        }
+
+        return left;
     }
 
     private void TryDeleteWork(string work)
@@ -709,18 +736,21 @@ public sealed partial class M4bCombiner
         return all;
     }
 
-    private static void TryDelete(string path)
+    private static bool TryDelete(string path)
     {
         try
         {
             if (File.Exists(path))
             {
+                BeforeDelete?.Invoke(path);
                 File.Delete(path);
             }
+
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // left: a leftover new or partial file, never the book's own
+            return false; // a leftover new or partial file, never the book's own
         }
     }
 

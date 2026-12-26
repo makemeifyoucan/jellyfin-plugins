@@ -1,5 +1,6 @@
 // Books whose files are in several formats, or of several settings, combined into one file.
 using System.Globalization;
+using System.Reflection;
 using Jellyfin.Plugin.DogEar.Combine;
 using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Entities;
@@ -37,6 +38,7 @@ sealed class MixedFormats : Shop
             yield return t => t.Joined(kind, format, expect, files);
         }
 
+        yield return t => t.NewFileHeld();
         yield return t => t.CutShort();
         yield return t => t.PercentAndEncoderEnds();
         yield return t => t.VorbisWithoutBitRate();
@@ -66,6 +68,34 @@ sealed class MixedFormats : Shop
         Check($"combine: {kind}: each file whole, as loud as it was, from where its chapter starts",
             starts.Count == files.Length && tones.Select((t, i) => Math.Abs(t.Start - starts[i]) < 0.06 && Math.Abs(t.Length - 3) < 0.12 && t.Level is > 0.11 and < 0.14).All(ok => ok) && Math.Abs(Seconds(mixProbe) - (3 * files.Length)) < 0.2,
             string.Join(" ", starts.Select(x => x.ToString("0.00", CultureInfo.InvariantCulture))) + " | " + string.Join(" ", tones) + " | " + Seconds(mixProbe));
+    }
+
+    // The second new file can't take its place (a file of its name came meanwhile), and the first can't be deleted again (on
+    // Windows, one a virus scanner has open): it goes once it can, or the job names it.
+    private async Task NewFileHeld()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+
+        var hook = typeof(M4bCombiner).GetProperty("BeforeDelete", BindingFlags.Static | BindingFlags.NonPublic)!;
+        foreach (var forGood in new[] { false, true }) { await Held(forGood, h => hook.SetValue(null, h)); }
+
+        hook.SetValue(null, null);
+    }
+
+    private async Task Held(bool forGood, Action<Action<string>> set)
+    {
+        var (heldBook, heldFiles) = await MixedBook("Undone, a new file held " + forGood, new[] { (".mp3", mp3Tone), (".mp3", mp3Tone) }, 1);
+        var (one, two) = (Path.ChangeExtension(heldFiles[0], ".m4b"), Path.ChangeExtension(heldFiles[1], ".m4b"));
+        var comes = Path.Combine(work, "comes");
+        await WriteProgram(comes, $"#!/bin/sh\nffmpeg \"$@\" || exit\ncase \"$*\" in *-progress*\"02 Two\"*) echo other > '{two}' ;; esac\n");
+        var heldCombiner = NewCombiner(EncoderAt(comes));
+        var tries = 0;
+        set(f => { if (f == one && (++tries < 3 || forGood)) { throw new IOException("in use"); } });
+        await heldCombiner.StartAsync(heldBook, false, AudioFormat.Aac, default);
+        var status = await Done(heldBook, heldCombiner);
+        Check($"convert: undone with a new file held {(forGood ? "for good: the job names it" : "a moment: it is deleted")}",
+            status.State == "failed" && status.Message!.Contains(two, StringComparison.Ordinal) && status.Message.EndsWith("twice: " + one, StringComparison.Ordinal) == forGood
+            && File.Exists(one) == forGood && heldFiles.All(File.Exists), $"{status.State} {status.Message} {tries}");
     }
 
     // One of the files cut short (its header still says 20 s): the job stops, naming it, rather than leave out its end.
