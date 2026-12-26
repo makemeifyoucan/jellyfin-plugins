@@ -107,6 +107,25 @@ public sealed partial class M4bCombiner
         }
     }
 
+    // The match as it is once the files have moved: one saved since it was recorded isn't lost, and one saved after this finds
+    // the files being changed (EditController.ApplyMetadataAsync).
+    private void RecordMatchAgain(Book book, Guid id)
+    {
+        try
+        {
+            var match = BookMetadataService.IdsOf(_books.LiveItem(book.Representative));
+            lock (_pendingLock)
+            {
+                _pending.Where(m => m.Id == id).ToList().ForEach(m => m.Match = match);
+                SavePending();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't read the match of '{Title}' again: its new files get the one it had just before", book.Title);
+        }
+    }
+
     // A new file is a new item to Jellyfin, without the ids of the match its book had: looked up by its title, it could get
     // the edition an admin replaced in Identify, or none (dogear-bug-match-forgotten-by-convert). It gets them as it is
     // listed, saved (FolderListing.Added). Runs for every item Jellyfin adds, and almost always nothing is pending.
@@ -195,7 +214,7 @@ public sealed partial class M4bCombiner
             }
         }
 
-        _listing.Report(job.Folder);
+        _listing.Report(job.Folder, job.NewPaths);
         return false;
     }
 
@@ -203,13 +222,13 @@ public sealed partial class M4bCombiner
     // was lost with that, and it would find them at its next library scan, hours away.
     private void ReportPending()
     {
-        List<string> folders;
+        List<IGrouping<string, string>> folders;
         lock (_pendingLock)
         {
-            folders = _pending.SelectMany(m => m.Paths).Select(p => Path.GetDirectoryName(p) ?? string.Empty).Distinct().ToList();
+            folders = _pending.SelectMany(m => m.Paths).Distinct().GroupBy(p => Path.GetDirectoryName(p) ?? string.Empty).ToList();
         }
 
-        folders.Where(Directory.Exists).ToList().ForEach(_listing.Report);
+        folders.Where(f => Directory.Exists(f.Key)).ToList().ForEach(f => _listing.Report(f.Key, f.ToList()));
     }
 
     /// <summary>

@@ -258,9 +258,11 @@ var chapterMgr = Fake<IChapterManager>.Create((m, a) => m.Name switch
 });
 ISessionManager sessions = null!;
 var sessionList = new List<SessionInfo>();
+Action? asSessionsAsked = null; // runs as DogEar asks who is playing
+List<SessionInfo> SessionsNow() { asSessionsAsked?.Invoke(); return sessionList; }
 sessions = Fake<ISessionManager>.Create((m, a) => m.Name switch
 {
-    "get_Sessions" => sessionList,
+    "get_Sessions" => SessionsNow(),
     "SendPlayCommand" when a![1] is "s-diag" => Task.FromException(new InvalidOperationException("The device closed the connection.")),
     "SendPlayCommand" => Record(() => sentPlay.Add((PlayRequest)a![2]!)),
     "SendPlaystateCommand" => Record(() => sentState.Add((PlaystateRequest)a![2]!)),
@@ -2385,7 +2387,7 @@ var outProbe = await FfTools.ProbeAsync("ffprobe", outFile, default);
 Check("combine: length and chapters", outProbe is not null && Math.Abs(outProbe.DurationSeconds - 12) < 0.6 && outProbe.ChapterCount == 3 && outProbe.Codec == "aac", $"{outProbe?.DurationSeconds} {outProbe?.ChapterCount} {outProbe?.Codec}");
 var origDir = Path.Combine(bookDir, M4bCombiner.OriginalsFolder);
 Check("combine: originals moved aside with .ignore", File.Exists(Path.Combine(origDir, ".ignore")) && File.Exists(Path.Combine(origDir, "Disc 2", "03 Ending.mp3")) && !File.Exists(srcFiles[0]) && !Directory.Exists(Path.Combine(bookDir, "Disc 2")));
-Check("combine: Jellyfin told about the folder", reported.Contains(bookDir));
+Check("combine: Jellyfin told about the folder its one file is listed in, the one above", reported.Contains(Path.GetDirectoryName(bookDir)!)); // ! : it has one
 Check("combine: no partial file left", !Directory.EnumerateFiles(bookDir, "*.abp-partial").Any());
 var (oc, ob) = M4bCombiner.Originals(combBook);
 Check("combine: originals counted", oc == 3 && ob > 0);
@@ -3310,7 +3312,7 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
         {
             overrides.Update(oneBook.Key, o => { o!.Year = 1999; return o; }); // ! : set above
             listIndex.Invalidate();
-            asked = listIndex.FindListed(oneBook.Id) is { } found ? $"{found.Files.Count} files of {found.Author} in {found.Year}, {lister.Status(found).Message}, current {listIndex.IsCurrent}" : "no book";
+            asked = listIndex.FindListed(oneBook.Id) is { } found ? $"{(found.Id == oneBook.Id ? "the same id" : "another id")}, {found.Files.Count} files of {found.Author} in {found.Year}, {lister.Status(found).Message}, current {listIndex.IsCurrent}" : "no book";
         });
     var oneId = oneNow?.Id;
     listRows.Look(listRoot, recursive: true);
@@ -3319,7 +3321,7 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
         oneStatus.State == "done" && oneNow is { Files.Count: 1 } && Place(oneNow) == "file 1 at 140.0" && reported.Count == 0 && listIndex.GetBooks().Single(b => b.Title == "Listed One").Id == oneId,
         $"{oneStatus.State} {oneStatus.Message} {oneNow?.Files.Count} {Place(oneNow)} {reported.Count} {oneId}");
     Check("the book's page, asking while Jellyfin has the old files out and the new one not in yet, gets the book with the files it had, the edits made since, and its job",
-        asked == "2 files of Edited Since in 1999, Adding the new file to the library, current False" && listIndex.IsCurrent, asked);
+        asked == "the same id, 2 files of Edited Since in 1999, Adding the new file to the library, current False" && listIndex.IsCurrent, asked);
     Check("a page open on the book's old id finds the combined book and its job",
         oneNow is not null && oneNow.Id != oneBook.Id && listIndex.FindListed(oneBook.Id)?.Id == oneNow.Id && lister.Status(oneNow) is { State: "done" }, $"{listIndex.FindListed(oneBook.Id)?.Title}");
 
@@ -3352,24 +3354,33 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
 
     // The server restarted before Jellyfin had listed them: what it was told of the folder is lost, so it is told again.
     var restartDir = Path.Combine(listRoot, "Author", "Listed Each");
-    var restartData = DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(restartDir, "01 New.m4b"), Path.Combine(restartDir, "02 New.m4b") }, OldBookId = Guid.NewGuid() } })));
+    // Of one new file, of the folder above, where Jellyfin lists it: listed in its own, it would be another item at the next scan.
+    var restartData = DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[]
+    {
+        new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(restartDir, "01 New.m4b"), Path.Combine(restartDir, "02 New.m4b") }, OldBookId = Guid.NewGuid() },
+        new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(listRoot, "Author", "Listed One", "Listed One.m4b") }, OldBookId = Guid.NewGuid() }
+    })));
     reported.Clear();
     using (var restarted = LateCombiner(restartData, of: listIndex))
     {
         await restarted.StartAsync(default);
-        Check("the server started again before Jellyfin listed a book's new files: Jellyfin is told of the folder", reported.SequenceEqual(new[] { restartDir }), string.Join(",", reported));
+        Check("the server started again before Jellyfin listed a book's new files: Jellyfin is told of the folder", reported.SequenceEqual(new[] { restartDir, Path.Combine(listRoot, "Author") }), string.Join(",", reported));
         await restarted.StopAsync(default);
     }
 
     // The match picked in Identify goes on the new files, new items to Jellyfin, before Jellyfin first looks them up
     // (dogear-bug-match-forgotten-by-convert). It is saved, as Jellyfin reads an item in a disc folder again before that. It
-    // was picked while the job ran, and the index doesn't have it yet.
+    // was picked while the job ran, the last time as everyone's places had just been recorded: the job then asks who plays.
     var unmatched = await ListedBook("Listed Match", (".mp3", mp3Tone), (".mp3", mp3Tone));
-    listRows.WithId(unmatched.Id)!.ProviderIds = new() { [ProviderKeys.Match] = "OpenLibrary:OL42W", ["Imdb"] = "tt1" };
+    var (picks, unmatchedRow) = (0, (Folder)listRows.WithId(unmatched.Id)!); // ! : listed above
+    folders.Add(unmatchedRow); // as the library the job reads it in
+    asSessionsAsked = () => unmatchedRow.ProviderIds = new() { [ProviderKeys.Match] = $"OpenLibrary:OL{++picks}W", ["Imdb"] = "tt1" };
     var (matchStatus, matchNow) = await Change(unmatched, false);
+    asSessionsAsked = null;
+    folders.Remove(unmatchedRow);
     Check("a converted book's new files have the match their book had, and no other id",
-        matchStatus.State == "done" && matchNow is { Files.Count: 2 } && matchNow.Files.All(f => f.ProviderIds is { Count: 1 } ids && ids[ProviderKeys.Match] == "OpenLibrary:OL42W"),
-        $"{matchStatus.State} {matchStatus.Message} {string.Join(",", matchNow?.Files.Select(f => f.ProviderIds?.Count) ?? [])}");
+        matchStatus.State == "done" && matchNow is { Files.Count: 2 } && matchNow.Files.All(f => f.ProviderIds is { Count: 1 } ids && ids[ProviderKeys.Match] == $"OpenLibrary:OL{picks}W"),
+        $"{matchStatus.State} {matchStatus.Message} {string.Join(",", matchNow?.Files.Select(f => $"{f.ProviderIds?.Count} {f.GetProviderId(ProviderKeys.Match)}") ?? [])}, pick {picks}");
     await lister.StopAsync(default);
 }
 

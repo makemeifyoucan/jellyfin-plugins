@@ -185,7 +185,7 @@ public sealed partial class BookIndex : IDisposable
     }
 
     /// <summary>
-    /// Runs work that has Jellyfin list a book's new files, the index having the book with the files it had until it ends.
+    /// Runs work that has Jellyfin list a book's new files, the index having the book with the files and the id it had until it ends.
     /// Jellyfin takes the old files out before it puts the new ones in, and reads those one by one: a build in between would
     /// have no such book, or one whose files have no length yet. Edits show meanwhile, as for any book. It can have another id
     /// after it: requests for the one it had find it all the same (<see cref="FindListed"/>).

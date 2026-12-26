@@ -263,6 +263,8 @@ public sealed partial class M4bCombiner
 
             throw;
         }
+
+        RecordMatchAgain(book, job.Migration);
     }
 
     // What the job writes: one file of every source (combining), or one of each source not yet in the format, which
