@@ -6,55 +6,51 @@
 // for. On a slow connection the new episode is meanwhile skipped to where the last one's intro ended, or shows its
 // Skip button, for that place. Seen live on 12.4 with no plugin, the answer 1.5 s late. Fixed in Jellyfin's
 // release-12.z: the segments are forgotten as an item stops, and a late answer dropped.
-// Here the same: the manager is handed a list of ours for each answer (axios, which its request goes through, passes
-// on an answer read already as it is), which is emptied as the item stops; one answered after that is empty at once.
+// Here the same, from outside: the manager is handed a list of ours for each answer (axios, which its request goes
+// through, passes on an answer read already as it is), emptied as the item stops; a request not answered by then is
+// aborted, so its answer never comes.
 // The button's timer (skipsegment.ts 104-107) ends with the item too, or it would hide the next one's button early.
 // Not checked: whether Jellyfin forgets the list itself doesn't show. A plugin release retires it (FixedIn).
 var SEGMENTS_URL = /\/MediaSegments\/[^/?]+(\?|$)/i;
-var segmentLists = []; // the lists the manager was handed, or waits for, for the item playing: { items } each
+var segmentsAsked = []; // the requests for the segments of the item playing: { xhr, items: the list handed over }
 
-// A request for an item's segments: its answer's list is kept, or handed over empty once its item has stopped.
-function segmentsAsked(xhr, method, url) {
+function askingSegments(xhr, method, url) {
     if (method !== 'GET' || !SEGMENTS_URL.test(url)) {
         return;
     }
-    var list = { items: null, over: false };
-    segmentLists.push(list);
+    var asked = { xhr: xhr, items: null };
+    segmentsAsked.push(asked);
     xhr.addEventListener('load', function () { // before axios reads it, on loadend
-        attempt('the media segments\' answer', segmentsAnswered, [xhr, list]);
+        attempt('the media segments\' answer', keepSegments, [asked]);
     });
 }
 
-function segmentsAnswered(xhr, list) {
-    if (xhr.status !== 200 || typeof xhr.responseText !== 'string') {
-        return;
+function keepSegments(asked) {
+    var answer = asked.xhr.status === 200 ? JSON.parse(asked.xhr.responseText) : null;
+    if (answer && Array.isArray(answer.Items)) {
+        asked.items = answer.Items;
+        Object.defineProperty(asked.xhr, 'responseText', { configurable: true, value: answer });
     }
-    var answer = JSON.parse(xhr.responseText);
-    if (!answer || !Array.isArray(answer.Items)) {
-        return;
-    }
-    list.items = answer.Items;
-    if (list.over) {
-        forgetSegments(list);
-    }
-    Object.defineProperty(xhr, 'responseText', { configurable: true, value: answer });
 }
 
-function forgetSegments(list) {
-    list.over = true;
-    if (list.items && list.items.length) {
-        list.items.length = 0;
-        applied('old-segments', 'forgot an item\'s intro and other segments as it stopped, where jellyfin-web would have kept them into the next one');
+function forgetSegments(asked) {
+    if (asked.xhr.readyState !== 4) { // not answered, nor failed
+        asked.xhr.abort();
+    } else if (asked.items && asked.items.length) {
+        asked.items.length = 0;
+    } else {
+        return;
     }
+    applied('old-segments', 'forgot an item\'s intro and other segments as it stopped, where jellyfin-web would have kept them into the next one');
 }
 
 FIXES['old-segments'] = function () {
-    onXhrOpen(segmentsAsked);
+    onXhrOpen(askingSegments);
     withPlaybackManager(function (pm) {
         onPlaybackEvent(pm, 'playbackstop', function () {
-            var lists = segmentLists, button = pm._skipSegment;
-            segmentLists = [];
-            lists.forEach(forgetSegments);
+            var over = segmentsAsked, button = pm._skipSegment;
+            segmentsAsked = [];
+            over.forEach(forgetSegments);
             if (button && typeof button.clearHideTimeout === 'function') {
                 button.clearHideTimeout();
             }

@@ -6,22 +6,24 @@ const { appliedCount, jellyfinEvents, setup, test, wait } = require('../shared')
 // 87-145) asks for an item's segments at each start, keeps the list it has until one is answered, and skips a segment
 // the time is in; its Skip button (skipsegment.ts) has a timer (hideTimeout). The SDK's request is an XMLHttpRequest
 // answered by hand (answer(i, segments): the i-th one asked), read as axios does on loadend: text parsed, anything
-// else as it is. unread: axios's text, unparsed, for an answer that isn't JSON.
+// else as it is; aborted, it fails and is never answered.
 async function episodes(fixes) {
     const events = jellyfinEvents(), asked = [], seeks = [];
     const button = { hideTimeout: 1, clearHideTimeout() { this.hideTimeout = null; } };
     const pm = { play() {}, getCurrentPlayer() { return null; }, getPlayerState() { return {}; }, _skipSegment: button };
     class XMLHttpRequest {
-        constructor() { this.on = {}; this.status = 0; }
+        constructor() { this.on = {}; this.status = 0; this.readyState = 1; }
         open(method, url) { this.url = url; }
         addEventListener(type, fn) { (this.on[type] = this.on[type] || []).push(fn); }
         get responseText() { return this.text; }
-        done(status, text) { this.status = status; this.text = text; ['load', 'loadend'].forEach(t => (this.on[t] || []).forEach(fn => fn.call(this))); }
+        abort() { this.aborted = true; this.fail(); }
+        done(status, text) { if (this.aborted) { return; } this.readyState = 4; this.status = status; this.text = text; ['load', 'loadend'].forEach(t => (this.on[t] || []).forEach(fn => fn.call(this))); }
     }
     const { w } = await setup(fixes, { events, before: win => { win.XMLHttpRequest = XMLHttpRequest; } });
     const request = (url, then) => {
         const x = new w.XMLHttpRequest();
         x.open('GET', url);
+        x.fail = () => { Promise.resolve().then(() => then(null)); };
         x.addEventListener('loadend', () => {
             let data = x.responseText;
             if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) { /* the text, as axios leaves it */ } }
@@ -60,16 +62,18 @@ test('old-segments', async check => {
 });
 
 test('old-segments', async check => {
-    const late = async fixes => {
+    const late = async (fixes, refused) => {
         const p = await episodes(fixes);
         p.start('e1'); p.stop(); p.start('e2');
-        p.answer(1, LATER); p.answer(0, INTRO);
-        p.time(1);
+        await wait(0);
+        p.answer(1, LATER); if (refused) { p.asked[0].done(500, 'oops'); } else { p.answer(0, INTRO); }
+        p.time(1); p.time(65);
         return p;
     };
-    const off = await late([]), on = await late(['old-segments']);
+    const off = await late([]), on = await late(['old-segments']), refused = await late(['old-segments'], true);
     check('old-segments: off: the last episode\'s segments, answered late, replace the new one\'s (the bug)', off.seeks.join() === '50', off.seeks.join());
-    check('old-segments: such an answer skips nothing', !on.seeks.length && !on.failed(), on.seeks.join() + ' ' + on.failed());
+    check('old-segments: such an answer never comes, and the new one\'s own intro is skipped', on.seeks.join() === '70' && !on.failed(), on.seeks.join() + ' ' + on.failed());
+    check('old-segments: ...nor one refused late', refused.seeks.join() === '70' && !refused.failed(), refused.seeks.join() + ' ' + refused.failed());
 });
 
 test('old-segments', async check => {
