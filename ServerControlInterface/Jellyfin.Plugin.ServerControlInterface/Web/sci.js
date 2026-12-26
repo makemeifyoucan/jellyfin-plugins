@@ -1032,21 +1032,30 @@
     }
 
     // Its time doesn't count in a hidden tab: it starts once the tab is shown. Nor behind one of jellyfin-web's readers,
-    // which cover the page: it starts once the reader is closed.
+    // which cover the page: it starts once the reader is closed, and so does the time the report is kept (resume).
     function timeReport(which) {
-        var covered = readerOpen();
+        var from = Date.now();
+        var covered = false;
         clearTimeout(timer);
         timed = which;
-        timer = setTimeout(function () {
-            if (document.hidden) {
-                return;
-            }
-            if (covered || readerOpen()) {
-                timeReport(which);
-            } else {
-                dismissIf(which)();
-            }
-        }, covered ? T.poll : T.reportFor);
+        (function next() {
+            timer = setTimeout(function () {
+                if (document.hidden || mon !== which) {
+                    return;
+                }
+                if (readerOpen()) {
+                    covered = true;
+                } else if (covered) {
+                    covered = false;
+                    from = which.backAt = Date.now();
+                    save();
+                } else if (Date.now() - from >= T.reportFor) {
+                    dismissIf(which)();
+                    return;
+                }
+                next();
+            }, T.poll);
+        })();
     }
 
     // Each reader is a dialog that goes once closed (12.4's src/plugins/bookPlayer/plugin.js:286-300, and comicsPlayer's and

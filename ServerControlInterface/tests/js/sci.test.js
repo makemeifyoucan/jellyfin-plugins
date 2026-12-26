@@ -1595,9 +1595,19 @@ run(async () => {
         await wait(500);
         // It covers the card, whose time is counted from when it is closed: on the same page, which it is a step back to.
         const kept = offered(t);
+        await wait(100);
+        const closedAt = t.w.Date.now();
         reader.remove();
         await wait(20);
         const seen = offered(t);
+        await wait(60);
+        const saved = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
+        check('reading: ' + id + ' closed: the report is kept for a reload by hand from then on', saved.backAt >= closedAt, saved.backAt - closedAt);
+        t.doc.body.appendChild(reader); // opened again as the card shows, and closed before its time was up
+        await wait(180);
+        reader.remove();
+        await wait(150);
+        check('reading: ' + id + ' opened and closed while the card shows: its time starts again', offered(t), said(t));
         await until(() => !t.card(), 2500);
         const gone = !t.card();
         goTo(t, '#/home');
