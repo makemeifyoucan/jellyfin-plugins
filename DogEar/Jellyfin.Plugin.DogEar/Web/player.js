@@ -15,7 +15,7 @@
  * the volume, smart rewind after a pause, and the boost's sound path.
  *
  * It also works around the bugs of Jellyfin's that reach books in it (see "Jellyfin's bugs"), for this player and its
- * element only (letGoOther gets Jellyfin's audio player out of the way without acting on it): Jellyfin's own players
+ * element only (letGoOther gets another player out of the way without acting on it): Jellyfin's own players
  * are the Web Client Fixes plugin's to repair, and the two never look for each other. Each shared function hooked here
  * (playbackManager's play, nextTrack, previousTrack, setCurrentPlaylistItem, stop, seek, pause, unpause, playPause,
  * fastForward and rewind; Events.trigger) goes on to the one found there, and acts only for this player.
@@ -1088,15 +1088,17 @@
             };
         }
 
-        // Jellyfin's own player, stopped for a book after a song, stays current with nothing loaded until the book's
+        // Another player, stopped for a book after a song or a video, stays current with nothing loaded until the book's
         // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here, or stopped as its
         // file loads, never is, and every later play then throws there (3617): that player is let go, as
-        // removeCurrentPlayer would (945-950; root CLAUDE.md, One plugin per conversation). Only Jellyfin's own audio
-        // player, local and holding nothing: htmlaudioplayer, or the desktop's (native/mpvAudioPlayer.js v2.0.0 line 43).
+        // removeCurrentPlayer would (945-950; root CLAUDE.md, One plugin per conversation). Never a remote device's, nor one with
+        // its own queue: the Android app's video player doesn't tell what it plays (ExoPlayerPlugin.js v2.7.3). A video's
+        // only when emptied for a file of this player's (named): its own next video may still wait for the server.
         function leftBehind(pm) {
             try {
-                var cur = pm && pm._currentPlayer, audio = cur && (cur.id === 'htmlaudioplayer' || cur.id === 'mpvaudioplayer');
-                return audio && cur.isLocalPlayer && !pm.currentItem(cur) ? cur : null;
+                var cur = pm && pm._currentPlayer;
+                return cur && cur !== self && cur.isLocalPlayer && !cur.getPlaylist && !pm.currentItem(cur)
+                    && (!cur.canPlayMediaType('Video') || self.canPlayItem(named)) ? cur : null;
             } catch (e) {
                 return null;
             }
@@ -1821,7 +1823,7 @@
         }
 
         // Whether a play() that settled was overtaken and its element emptied: one whose stream is still this player's
-        // wasn't emptied (the Stop went to another player, a video player or a reader left current) and is a start.
+        // wasn't emptied (the Stop went to a player leftBehind doesn't take) and is a start.
         function emptied(streamInfo) {
             return opts !== streamInfo && (stoppedStream === streamInfo || overtaken(streamInfo)); // giveWay empties opts too
         }
@@ -1858,8 +1860,7 @@
             // cancelPlayback removes it (2419-2425). A newer play not yet at its onPlaybackChanging doesn't hold it back:
             // it would throw there on the empty player (3617), as would every later play. Limits: a newer change to the
             // same book isn't told from the refused play's own; a change past its stop that goes on after a Stop (4066)
-            // makes the player dropped current again; and one to a reader's item or a URL that fails reports nothing
-            // (2659-2672), so the player stays, as with no plugin (Web Client Fixes' bug).
+            // makes the player dropped current again; one to a reader's item or a URL may fail unreported (2659-2672).
             if (!way) {
                 hub.letGo();
             }
@@ -1873,9 +1874,9 @@
         //  - while this player is let go at its stop for an item another player plays (see "a leftover player after a
         //    video"): a Stop naming this player or none, or nothing would reset the queue or hide the bar;
         //  - while this player's stream starts from idle (no player is current until its start is reported, line 3366): a
-        //    Stop naming none. A theme song's on a page change (themeMediaPlayer.js stopIfPlaying) counts too: a Stop
-        //    lost would play the book after the listener stopped it;
-        //  - while this player's file loads after a song: a Stop naming none, or Jellyfin's player left current
+        //    Stop naming none. A theme's on a page change (themeMediaPlayer.js stopIfPlaying) counts too, here and below:
+        //    a Stop lost would play the book after the listener stopped it;
+        //  - while this player's file loads after a song or a video: a Stop naming none, or the player left current
         //    (leftBehind), which is let go; before the file's play() arrives, at the Stop itself, so a play picked
         //    before that doesn't throw there (3617). Not while a change of item past its stop names another player's
         //    item (`bound`): that play goes on after the Stop.
@@ -2278,7 +2279,7 @@
         // Until when jellyfin-web may still be changing items (see "changes of item"), 0 when it isn't.
         hub.changing = changeUnderWay;
 
-        // DogEar takes its start as lost: Jellyfin's player it left with nothing loaded goes, as for a play refused.
+        // DogEar takes its start as lost: the player it left with nothing loaded goes, as for a play refused.
         hub.letGo = function () {
             if (!changePastStop()) {
                 letGoOther(watchedPm);

@@ -6408,6 +6408,103 @@ run(async () => {
         done(t, 'stop: book to book');
     }
 
+    // ---------------------------------------------------------------- Jellyfin's bugs: a book started over a video, stopped on its way
+    // Its video player is left current with nothing loaded as after a song (3627, 3366): the Stop is the book's, and the
+    // player goes, or every later play throws there (3617) until the page is reloaded (dogear-bug-stop-over-video-leaves-player).
+    for (const when of ['before its play()', 'while its file loads']) {
+        const B = book('b2', 20), C = book('c3', 20), g = gatedNext('b2');
+        const t = await setup(Object.assign({ items: { b2: B, c3: C }, own: true, durationOf: heldFile('b2') }, when[0] === 'b' ? { profile: g.profile } : {}));
+        await t.pm.play({ items: [video('v1')] });
+        await turns();
+        t.pm.play({ items: [B] });
+        await turns();
+        const onItsWay = leftEmpty(t, t.own.video) && (when[0] === 'b' ? t.hub.item() === null : t.hub.item() === B);
+        await t.pm.stop();
+        g.release();
+        await turns();
+        const after = { item: t.hub.item(), current: who(t) };
+        await t.pm.play({ items: [video('v2')] });
+        await turns();
+        const film = t.own.plays.join();
+        await t.pm.play({ items: [C] });
+        await turns();
+        check(`a video, then a book, Stop ${when}: the book isn't played, no player left current, and a film and a book play after it`,
+            onItsWay && after.item === null && after.current === null && film === 'v1,v2' && t.hub.item() === C && t.pm.failedPlays.length === 0,
+            { onItsWay, item: after.item && after.item.Id, current: after.current, film, now: t.hub.item() && t.hub.item().Id, failed: t.pm.failedPlays });
+        done(t, 'stop: a book over a video, ' + when);
+    }
+
+    for (const seen of [true, false]) {
+        // DogEar takes a start as lost while a second video still waits for the server, more than 15 s on: the video player,
+        // emptied for that video, stays (dropped, a book sent again would play beside it), and the video plays. seen: a
+        // book had started in the page before, so the video's change was noted.
+        const A = book('a1', 30), t = await setup({ items: { a1: A }, own: true });
+        if (seen) {
+            await t.pm.play({ items: [A] });
+            await turns();
+            await t.pm.stop();
+        }
+        await t.pm.play({ items: [video('v1')] });
+        await turns();
+        const profile = t.own.video.getDeviceProfile;
+        let release;
+        const held = new Promise(r => { release = r; });
+        t.own.video.getDeviceProfile = (...args) => held.then(() => profile.apply(t.own.video, args));
+        t.pm.play({ items: [video('v2')] });
+        await turns();
+        const waits = leftEmpty(t, t.own.video);
+        t.clock(16000);
+        t.hub.watch(); // as DogEar's start does
+        t.hub.letGo();
+        const kept = who(t);
+        release();
+        await turns();
+        check(`a start taken as lost as a second video waits (${seen ? 'its change noted' : 'before the page\'s first book'}): the video player stays, and the video plays`,
+            waits && kept === 'other' && t.own.plays.join() === 'v1,v2' && who(t) === 'other', { waits, kept, plays: t.own.plays });
+        done(t, 'letGo: a second video on its way, ' + seen);
+    }
+
+    {
+        // ... and so at a Stop, and a Pause, with a book still counted as on its way (its server answer never came): they are
+        // the waiting video's player's, which stays.
+        const B = book('b2', 20), g = gatedNext('b2'), t = await setup({ items: { b2: B }, own: true, profile: g.profile });
+        t.pm.play({ items: [B] });
+        await turns();
+        await t.pm.play({ items: [video('v1')] });
+        await turns();
+        t.own.video.getDeviceProfile = () => new Promise(() => {});
+        t.pm.play({ items: [video('v2')] });
+        await turns();
+        const waits = leftEmpty(t, t.own.video);
+        t.clock(16000);
+        const asked = [];
+        ['pause', 'stop'].forEach(name => { t.own.video[name] = () => { asked.push(name); return Promise.resolve(); }; });
+        t.pm.pause();
+        t.pm.stop();
+        await turns();
+        check('a Pause and a Stop as a second video waits, an older book still counted as on its way: that player\'s, which stays',
+            waits && who(t) === 'other' && asked.includes('pause'), { waits, who: who(t), asked });
+        done(t, 'a Stop as a second video waits');
+    }
+    {
+        // ... but the song's player a video of the Android app's left empty goes (`jellyfin-web #8900`: that video's player
+        // never becomes current, so every later play throws): a song waits for no answer of the server.
+        const B = book('b2', 20), t = await setup({ items: { b2: B }, own: true, android: true });
+        t.hub.watch();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        await t.pm.play({ items: [video('v1')] });
+        await turns();
+        const stale = leftEmpty(t, t.own.audio);
+        t.clock(16000);
+        t.hub.letGo();
+        await t.pm.play({ items: [B] });
+        await turns();
+        check('a start taken as lost over the song\'s player a video of the Android app\'s left empty: that player goes, and the book plays',
+            stale && t.hub.item() === B && t.pm.failedPlays.length === 0, { stale, item: t.hub.item(), failed: t.pm.failedPlays });
+        done(t, 'letGo: a song\'s player left by the Android app\'s video');
+    }
+
     // ---------------------------------------------------------------- Jellyfin's bugs: a Stop while a book's file loads after a song
     // Jellyfin's player is left current with nothing loaded until the book's start is reported (3627, 3366), so a Stop
     // naming none or it stops nothing there, and the book plays when its file comes
@@ -6520,8 +6617,8 @@ run(async () => {
         done(t, `stop: after ${after}, a book, as its file loads, then another book, play() ${settles}`);
     }
     {
-        // ... but a Stop that went to another player (Jellyfin's video player or a reader left current with nothing
-        // loaded, which isn't left behind): the book's element isn't emptied, and its play() resolving is a start.
+        // ... but a Stop that went to another player (a remote device's, which isn't left behind): the book's
+        // element isn't emptied, and its play() resolving is a start.
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B }, own: true, durationOf: heldFile('b2') });
         const starts = [];
@@ -6537,13 +6634,14 @@ run(async () => {
         held.restore();
         const left = leftEmpty(t, t.own.video);
         const loading = t.hub.item() === B && left && !!held.resolve;
+        t.own.video.isLocalPlayer = false;
         await t.pm.stop();
         await turns();
         const kept = t.el().getAttribute('src') !== null;
         t.media.metadata(t.el(), 1200);
         held.resolve();
         await turns(10);
-        check('a Stop that goes to Jellyfin\'s video player left current as a book\'s file loads, the book\'s play() resolving: a start, reported',
+        check('a Stop that goes to a remote device\'s player, left current as a book\'s file loads, the book\'s play() resolving: a start, reported',
             loading && kept && last(starts) === 'b2 started' && reportsOf(t, 'start', 'b2').length === 1 && who(t) === 'dogear',
             { loading, kept, starts, cur: who(t) });
         done(t, 'stop: to another player as a book\'s file loads, play() resolved');
@@ -7699,31 +7797,32 @@ run(async () => {
             { onItsWay, item: t.hub.item() && t.hub.item().Id, paused: t.el().paused, keys: logged(t, 'pause key').length });
         done(t, 'pause key as a book comes');
     }
-    for (const [id, mine] of [['htmlvideoplayer', false], ['mpvaudioplayer', true]]) {
-        // Only Jellyfin's own audio player is taken for left behind (DogEar/CLAUDE.md), jellyfin-web's or the desktop
-        // app's (mpv): another local player of Jellyfin's left current with nothing loaded (its video player, a reader)
-        // keeps the Pause named for it.
+    for (const [id, mine] of [['htmlvideoplayer', true], ['mpvaudioplayer', true], ['a remote device', false]]) {
+        // Any local player left current with nothing loaded: its Pause would be lost there. Never a remote
+        // device's, nor one with a queue of its own ("a local player with a queue of its own", above).
         const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
         const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, own: true, durationOf: heldFile('b2') });
         await t.pm.play({ items: [A] });
         await turns();
         await t.pm.stop();
-        const left = mine ? t.own.audio : t.own.video;
+        const left = id === 'mpvaudioplayer' ? t.own.audio : t.own.video;
         left.id = id; // the audio player stands for mpv's; the video player has this id already
-        await t.pm.play({ items: [mine ? song('s1') : video('v1')] });
+        await t.pm.play({ items: [left === t.own.audio ? song('s1') : video('v1')] });
         await turns();
         t.pm.play({ items: [B] });
         await faded();
         const onItsWay = t.hub.item() === null && leftEmpty(t, left);
+        if (!mine) {
+            left.isLocalPlayer = false;
+        }
         t.pm.pause();
         await turns();
         const kept = t.player.paused();
         g.release();
         await turns();
-        check(mine ? 'the desktop app\'s audio player (mpv) left with nothing loaded: a Pause naming none is taken here'
-            : 'another local player of Jellyfin\'s left with nothing loaded: a Pause naming none goes to it, not taken here',
+        check(`${id} left with nothing loaded: a Pause naming none ${mine ? 'is taken here' : 'goes to it, not taken here'}`,
         onItsWay && kept === mine, { id, onItsWay, kept });
-        done(t, 'pause: only Jellyfin\'s audio players, ' + id);
+        done(t, 'pause: a player left with nothing loaded, ' + id);
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: KDE Plasma's media controls
