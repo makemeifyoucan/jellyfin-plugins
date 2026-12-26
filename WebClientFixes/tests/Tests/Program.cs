@@ -1632,12 +1632,13 @@ using (var dfHttp = new HttpClient())
         return video;
     }
 
-    async Task DfDelete(string url)
+    async Task<int> DfDelete(string url)
     {
         using var req = new HttpRequestMessage(HttpMethod.Delete, dfBase + url);
         req.Headers.Add("X-Test-User", Guid.NewGuid().ToString("N"));
         req.Headers.Add("X-Test-Device", "pc");
         using var resp = await dfHttp.SendAsync(req);
+        return (int)resp.StatusCode;
     }
 
     string DfPath(params string[] parts) => Path.Combine([dfRoot, .. parts]);
@@ -1741,6 +1742,9 @@ using (var dfHttp = new HttpClient())
     dfLone.ExtraType = MediaBrowser.Model.Entities.ExtraType.Clip;
     await DfDelete($"/Items/{dfLone.Id:N}");
     Check("delete-folder: a film's extra deleted: what lies in a folder of extras below it stays, it has none of its own", DfLeft("lone") == "interviews/Director.mkv" && DfStepped() == 26, $"{DfLeft("lone")} {DfStepped()}");
+    var dfRow = new[] { "row1", "row2", "row3" }.Select(f => DfVideo(f, "A.mkv", "Below/B.mkv").Id.ToString("N")).ToArray();
+    var dfAnswer = await DfDelete($"/Items?ids={string.Join("&ids=", dfRow)}&refuse={dfRow[1]}");
+    Check("delete-folder: several at once, one refused: Jellyfin's answer, and those from it on left, as without the fix", dfAnswer == 401 && DfLeft("row1") == "Below/B.mkv" && DfLeft("row2") == "A.mkv,Below/B.mkv" && DfLeft("row3") == "A.mkv,Below/B.mkv" && DfStepped() == 27, $"{dfAnswer} {DfLeft("row1")} {DfLeft("row2")} {DfLeft("row3")} {DfStepped()}");
     // One refused while another user deletes the same video: held in the action until both are in, or the second waits.
     var dfRace = DfVideo("race", "A.mkv", "Below/B.mkv");
     var dfRefusal = DfDelete($"/Items/{dfRace.Id:N}?refuse=true&hold=0");
@@ -1751,7 +1755,7 @@ using (var dfHttp = new HttpClient())
     await dfRefusal;
     dfWorld.Holds[1].SetResult();
     await dfAllowed;
-    Check("delete-folder: a refused delete beside another of the same video: the folder stays", DfLeft("race") == "Below/B.mkv" && DfStepped() == 27, $"{DfLeft("race")} {DfStepped()}");
+    Check("delete-folder: a refused delete beside another of the same video: the folder stays", DfLeft("race") == "Below/B.mkv" && DfStepped() == 28, $"{DfLeft("race")} {DfStepped()}");
     dfWorld.Fails = true;
     var dfFailed = await DfTry("failed", "A.mkv", "Below/B.mkv");
     dfWorld.Fails = false;
@@ -3433,6 +3437,11 @@ public sealed class LibraryController : ControllerBase
     {
         foreach (var id in ids)
         {
+            if (Request.Query["refuse"] == id.ToString("N"))
+            {
+                return Unauthorized();
+            }
+
             Delete(id);
         }
 
