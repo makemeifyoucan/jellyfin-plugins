@@ -266,7 +266,10 @@ public sealed partial class M4bCombiner
         // so nothing is undone.
         var undo = job.Committing && !finished && job.Originals.All(m => File.Exists(m.To) || File.Exists(m.From));
         KillWriters(job.Partials);
-        var left = undo ? DeleteNewFiles(placed) : []; // before the partial files, which the next start needs if this one is cut off too
+        // In an order that the next start can go on from when this one is cut off too: the originals first, the partial files last.
+        // An original aside whose place something else has taken can't go back: the undo says so (KeepUndo).
+        var allBack = !undo || UndoCommit(job.Folder, Aside(job), job.Migration, job.NewPaths);
+        var left = undo ? DeleteNewFiles(placed) : [];
         job.Partials.ForEach(f => TryDelete(f));
         TryDeleteWork(job.Work);
         string what;
@@ -281,10 +284,8 @@ public sealed partial class M4bCombiner
         }
         else if (undo)
         {
-            // An original aside whose place something else has taken can't go back: the undo says so (KeepUndo).
-            var back = UndoCommit(job.Folder, Aside(job), job.Migration, job.NewPaths);
             _listing.Report(job.Folder); // new files went, and originals came back, even when not all of them could
-            if (!back)
+            if (!allBack)
             {
                 KeepUndo(job);
                 _logger.LogError("DogEar: the server was stopped while it changed the files of {Folder}, and not every original could be put back yet: the next start tries again", job.Folder);
