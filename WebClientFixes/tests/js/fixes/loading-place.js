@@ -37,10 +37,8 @@ async function loadingAt(fixes, opts = {}) {
         await t.pick(item('first')); await t.loads(); await t.arrive(); await until(() => /first$/.test(t.startedItems()), 30000);
         await t.pick(again, { startPositionTicks: place }); await t.loads();
     };
-    t.stoppedAgain = async () => {
-        t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000);
-        await t.loads(); await t.pm.stop(); await followed();
-    };
+    t.letOn = async () => { t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads(); };
+    t.stoppedAgain = async () => { await t.letOn(); await t.pm.stop(); await followed(); };
     t.fails = async () => {
         for (let tries = 0; tries < 5 && !t.stopped(); tries++) {
             const el = t.loading().pop();
@@ -53,6 +51,7 @@ async function loadingAt(fixes, opts = {}) {
     return t;
 }
 const placeKept = (t, checked = '', at = FIVE_MINUTES) => t.stopped() === String(at) && appliedCount(t.w, 'loading-place') === 1 && checksOf(t) === checked && !t.w.__webClientFixes.failed.length;
+const keptAgain = t => t.stopped() === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(t.w, 'loading-place') === 1; // at its second stop too, counted once
 const untold = t => !appliedCount(t.w, 'loading-place') && !checksOf(t) && !t.w.__webClientFixes.failed.length; // nothing counted or judged
 test('loading-place', async check => {
     const [on, off, checked, watched, song, named, picked, failed] = await Promise.all([loadingAt('f=loading-place'), loadingAt('f='), loadingAt('f=&c=loading-place'), loadingAt('f=&c=&w=loading-place'),
@@ -206,9 +205,8 @@ test('loading-place', async check => {
     // second's loads. The plays' numbers (skipped-load's, next-stop's) tell the two apart; with neither, as before.
     const [numbered, stops, alone] = await Promise.all(['f=loading-place,skipped-load', 'f=loading-place,next-stop', 'f=loading-place'].map(f => loadingAt(f, { twice: true })));
     for (const t of [numbered, stops, alone]) { await t.begin(); await t.stoppedAgain(); }
-    const kept = t => t.stopped() === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(t.w, 'loading-place') === 1;
-    check('loading-place: an item resumed twice before the first press\'s stream reaches its player, that stream playing, stopped while the second loads: at its saved place', kept(numbered), numbered.told());
-    check('loading-place: ...the plays numbered for next-stop: the same', kept(stops), stops.told());
+    check('loading-place: an item resumed twice before the first press\'s stream reaches its player, that stream playing, stopped while the second loads: at its saved place', keptAgain(numbered), numbered.told());
+    check('loading-place: ...the plays numbered for next-stop: the same', keptAgain(stops), stops.told());
     check('loading-place: ...no fix that numbers the plays on: at 0:00 as without the fix, nothing counted or judged', alone.stopped() === `${FIVE_MINUTES},0` && untold(alone), alone.told());
 });
 test('loading-place', async check => {
@@ -216,16 +214,14 @@ test('loading-place', async check => {
     // stream, with no number of its own) loads; with stream-stop, without which Jellyfin reports no such Stop. back: the second's stream plays too, is gone back to its beginning and
     // stopped there.
     const [retried, back] = await Promise.all(['f=loading-place,skipped-load,stream-stop', 'f=&c=loading-place,skipped-load'].map(f => loadingAt(f, { twice: true })));
-    const again = async t => { await t.begin(); t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads(); };
-    await again(retried);
+    for (const t of [retried, back]) { await t.begin(); await t.letOn(); }
     retried.media.fail(retried.loading().pop(), 4); await followed();
     if (retried.pm.held('playbackInfo')) { await retried.fetched(); }
     await until(() => retried.loading().length > 0 && retried.video.streamInfo.resetSubtitleOffset === false, 30000);
     await retried.pm.stop(retried.video); await followed();
-    await again(back);
     back.media.metadata(back.loading().pop(), 600); await until(() => /second,second$/.test(back.startedItems()), 30000); await followed();
     back.pm.seek(0); await followed(); await back.pm.stop(); await followed();
-    check('loading-place: an item resumed twice, the first press\'s stream playing, the second\'s failing, stopped while Jellyfin\'s retry loads: at its saved place', retried.stopped() === `${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(retried.w, 'loading-place') === 1, retried.told());
+    check('loading-place: an item resumed twice, the first press\'s stream playing, the second\'s failing, stopped while Jellyfin\'s retry loads: at its saved place', keptAgain(retried), retried.told());
     check('loading-place: ...the second press\'s stream playing too, gone back to its beginning: stopped at 0:00, nothing counted or judged', back.stopped() === `${FIVE_MINUTES},0` && untold(back), back.told());
 });
 test('loading-place', async check => {
