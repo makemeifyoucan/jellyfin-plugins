@@ -1,10 +1,11 @@
 // ================================================================== shared: requests
 // Requests made with XMLHttpRequest (jellyfin-web's SDK, and the dashboard's own): each fn(xhr, method, url) hears
-// of every request as it is opened, all through one wrapper of open().
+// of every request as it is opened, all through one wrapper of open() (wrapXhrOpen).
 var xhrOpenFns = null;
 
-// Requests sent to another address: each fn(method, url) of onRequestUrl's runs as a fetch or an XMLHttpRequest is made
-// and returns the address to use instead, or nothing. The other hooks then hear of that one.
+// Requests sent to another address: each fn(method, url) of onRequestUrl's runs as an XMLHttpRequest or a fetch of an
+// address given as text (jellyfin-web's always are) is made, and returns the address to use instead, or nothing. The
+// other hooks then hear of that one.
 var urlFns = [];
 
 function urlToUse(method, url) {
@@ -15,38 +16,40 @@ function urlToUse(method, url) {
 }
 
 function onRequestUrl(fn) {
-    if (!urlFns.length) {
-        wrapFetch();
-        onXhrOpen(noop); // its wrapper asks urlToUse
-    }
+    wrapFetch();
+    wrapXhrOpen();
     urlFns.push(fn);
 }
 
 function onXhrOpen(fn) {
+    wrapXhrOpen();
+    xhrOpenFns.push(fn);
+}
+
+function wrapXhrOpen() {
+    if (xhrOpenFns) {
+        return;
+    }
+    xhrOpenFns = [];
     var proto = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
     if (!proto || typeof proto.open !== 'function') {
         return;
     }
-    if (!xhrOpenFns) {
-        var fns = xhrOpenFns = [];
-        beforeMethod(proto, 'open', function (self, args) {
-            // as open() itself turns them into strings; one that can't be fails there the same way, the caller's
-            // error and not a hook's, so it isn't listed
-            var m, u;
-            try {
-                m = String(args[0]).toUpperCase();
-                u = String(args[1]);
-            } catch (e) {
-                return;
-            }
-            var used = urlToUse(m, u);
-            if (used !== u) {
-                args[1] = u = used;
-            }
-            callEach(fns, [self, m, u], 'a request');
-        });
-    }
-    xhrOpenFns.push(fn);
+    beforeMethod(proto, 'open', function (self, args) {
+        // as open() itself turns them into strings; one that can't be fails there the same way, the caller's
+        // error and not a hook's, so it isn't listed
+        var m, u;
+        try {
+            m = String(args[0]).toUpperCase();
+            u = String(args[1]);
+        } catch (e) {
+            return;
+        }
+        if (!fetching) { // else the fetch wrapper has asked
+            args[1] = u = urlToUse(m, u);
+        }
+        callEach(xhrOpenFns, [self, m, u], 'a request');
+    });
 }
 
 // Requests answered by the server, from jellyfin-web's API client (fetch: 12.4's pages) and from its SDK
