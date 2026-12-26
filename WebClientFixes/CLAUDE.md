@@ -33,8 +33,8 @@ Brotli), to the nearest KB: the server tests print it on every build.
 - `Web/fixes.js` reaches devices as one script on purpose: each makes one cached request. It is written in parts (root
   README *A script in parts*): a file per fix in `Web/fixes/`, what the fixes share in `Web/fixes/shared/`. They are all
   in one function, so a name declared in one is every other's too: a helper two fixes use goes in `shared/`.
-  `tests/js/fixes.test.js` has a section per fix in the same order, which a set-up check holds it to, and the fixtures
-  two sections use in its shared helpers.
+- Its tests are laid out the same way: a file per fix in `tests/js/fixes/`, what two of them use in `tests/js/shared/`,
+  run by `tests/js/fixes.test.js` (`WCF_ONLY=<id>` runs one fix's while you work on it).
 - `Fixes.cs` lists every fix once; the switches, the server log, the settings page and retirement read it.
 - C#: `Retirement/` holds the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection and
   the fixes' parts on the server.
@@ -74,8 +74,7 @@ joining a chain, in the recorded list raises that budget: only on purpose, and s
 
 ## Agents
 
-Parallel fix agents each take one fix: its file, `Web/fixes/<id>.js`, and its section of `tests/js/fixes.test.js`, an
-exception to the root's *Lanes only where files don't overlap* as every fix's tests are in that one file. The
+Parallel fix agents each take one fix: its file, `Web/fixes/<id>.js`, and its tests', `tests/js/fixes/<id>.js`. The
 conversation writes the parts every fix touches (`Fixes.cs`, `PluginConfiguration`, `Web/fixes.js`, `Web/fixes/shared/`,
-the tests' shared helpers, README's table and its *After a Jellyfin upgrade*) itself, before or after the agents, and
+`tests/js/shared/`, README's table and its *After a Jellyfin upgrade*) itself, before or after the agents, and
 cherry-picks their commits.
