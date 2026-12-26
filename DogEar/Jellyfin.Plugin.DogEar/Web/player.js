@@ -2423,12 +2423,13 @@
 
     // ================================================================ the device profile
 
-    // The device's profile (appHost's) for the files this player plays, with three changes:
+    // The device's profile (appHost's) for the files this player plays, with these changes:
     // - Without HLS for audio: a progressive stream plays in a plain element, and a seek in a transcode asks for a new
     //   stream from there (seekable() is false for them).
     // - MP4 audio (m4b, m4a) in every codec the element plays there: jellyfin-web's own profile plays them only in AAC,
-    //   so an Opus m4b (what Combine or convert makes) or an MP3 or FLAC one would go to the server, which remuxes a
-    //   codec the profile names elsewhere into MPEG-TS, a stream an audio element can't play.
+    //   so an Opus m4b (what Combine or convert makes) or an MP3 or FLAC one would go to the server, which converts it.
+    // - Matroska audio (mka) where the element plays it, as Chromium does: jellyfin-web's own profile names none.
+    // - No file remuxed (listed).
     // - Where the profile lets every audio file play as it is (the desktop app's, made for its mpv player, which plays
     //   anything), what this element can play instead: Qt's official Windows and macOS builds have no AAC, for one.
     function deviceProfile(base) {
@@ -2438,11 +2439,11 @@
         var own = elementProfiles();
         var anything = !base || p.DirectPlayProfiles.some(function (d) { return d.Type === 'Audio' && !d.Container; });
         if (anything) {
-            p.DirectPlayProfiles = p.DirectPlayProfiles.filter(function (d) { return d.Type !== 'Audio'; }).concat(own.direct);
+            p.DirectPlayProfiles = p.DirectPlayProfiles.filter(function (d) { return d.Type !== 'Audio'; }).concat(own.direct).map(listed);
             p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) { return t.Type !== 'Audio'; }).concat(own.transcode);
             return p;
         }
-        p.DirectPlayProfiles = p.DirectPlayProfiles.concat(own.direct.filter(function (d) { return d.Container === MP4; }));
+        p.DirectPlayProfiles = p.DirectPlayProfiles.concat(own.direct.filter(function (d) { return d.Container === MP4 || d.Container === MKA; })).map(listed);
         p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) {
             return !(t.Type === 'Audio' && t.Protocol === 'hls');
         });
@@ -2452,7 +2453,15 @@
         return p;
     }
 
-    var MP4 = 'mp4,m4a,m4b,mov', CODEC_STRINGS = { aac: 'mp4a.40.2', mp3: 'mp4a.6B' };
+    // An audio entry with its container and codecs written as lists ("mp3,"), which takes the same files directly. Jellyfin
+    // remuxes a file no entry takes into MPEG-TS, which no audio element plays, once an entry's container or codec is
+    // exactly the file's codec (StreamBuilder.cs v12.4 lines 130-134, 2333-2336), and a list never is: each start and seek
+    // of an MP3 book with "Always remux MP3" failed once before its conversion came (dogear-bug-mka-fails-before-fallback).
+    function listed(d) {
+        return d.Type !== 'Audio' ? d : Object.assign({}, d, { Container: d.Container + ',', AudioCodec: d.AudioCodec && d.AudioCodec + ',' });
+    }
+
+    var MP4 = 'mp4,m4a,m4b,mov', MKA = 'mka', CODEC_STRINGS = { aac: 'mp4a.40.2', mp3: 'mp4a.6B' };
 
     // What an audio element here can play, asked of the element itself.
     function elementProfiles() {
@@ -2470,8 +2479,8 @@
             return played.length ? [{ Container: container, AudioCodec: played.join(','), Type: 'Audio' }] : [];
         };
         var whole = function (container, type) { return can(type) ? [{ Container: container, Type: 'Audio' }] : []; };
-        var direct = [].concat(holding(MP4, 'audio/mp4', ['aac', 'mp3', 'flac', 'opus', 'alac']), whole('mp3', 'audio/mpeg'),
-            whole('aac', 'audio/aac'), whole('flac', 'audio/flac'), holding('ogg,oga', 'audio/ogg', ['opus', 'vorbis']),
+        var direct = [].concat(holding(MP4, 'audio/mp4', ['aac', 'mp3', 'flac', 'opus', 'alac']), holding(MKA, 'audio/x-matroska', ['aac', 'mp3', 'flac', 'opus', 'vorbis']),
+            whole('mp3', 'audio/mpeg'), whole('aac', 'audio/aac'), whole('flac', 'audio/flac'), holding('ogg,oga', 'audio/ogg', ['opus', 'vorbis']),
             holding('webm', 'audio/webm', ['opus']), whole('wav', 'audio/wav'));
         var format = can('audio/aac') ? 'aac' : 'mp3';
         var transcode = ['Streaming', 'Static'].map(function (context) {

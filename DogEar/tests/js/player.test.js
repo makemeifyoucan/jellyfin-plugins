@@ -81,8 +81,24 @@ function desktopProfile() {
 const QT_NO_AAC = ['audio/mpeg', 'audio/flac', 'audio/wav', 'audio/mp4; codecs="flac"', 'audio/mp4; codecs="opus"',
     'audio/ogg; codecs="opus"', 'audio/ogg; codecs="vorbis"', 'audio/webm; codecs="opus"'];
 const WITH_AAC = QT_NO_AAC.concat(['audio/mp4; codecs="mp4a.40.2"', 'audio/mp4; codecs="mp4a.6B"', 'audio/aac']);
+const MATROSKA = ['mp4a.40.2', 'mp4a.6B', 'flac', 'opus', 'vorbis'].map(c => 'audio/x-matroska; codecs="' + c + '"'); // Chromium's
 function answerCanPlayType(w, types) {
     w.HTMLMediaElement.prototype.canPlayType = type => (types.includes(type) ? 'probably' : '');
+}
+
+// A profile's audio entries, each list without the comma the player ends it with.
+function audioEntries(profile) {
+    const plain = v => v && v.replace(/,$/, '');
+    return profile.DirectPlayProfiles.filter(x => x.Type === 'Audio')
+        .map(x => JSON.parse(JSON.stringify({ Container: plain(x.Container), AudioCodec: plain(x.AudioCodec), Type: x.Type })));
+}
+// How Jellyfin plays a file by a profile's audio entries: as it is, remuxed (into MPEG-TS, which no audio element plays), or
+// converted (StreamBuilder.cs v12.4 lines 2304-2337, ContainerHelper.cs lines 88-113).
+function serverPlays(profile, container, codec) {
+    const has = (list, one) => !list || list.toLowerCase().split(',').includes(one);
+    const audio = profile.DirectPlayProfiles.filter(x => x.Type === 'Audio');
+    if (audio.some(x => has(x.Container, container) && has(x.AudioCodec, codec))) { return 'as it is'; }
+    return audio.some(x => !has(x.Container, container) && (x.AudioCodec === codec || x.Container === codec)) ? 'remuxed' : 'converted';
 }
 
 // A jellyfin-web page with player.js registered as pluginManager does it, and playbackManager attached.
@@ -529,9 +545,24 @@ run(async () => {
         const p = await t.player.getDeviceProfile(item);
         check('profile (browser): the base object is not changed', JSON.stringify(base) === before && p !== base);
         check('profile (browser): the base\'s DirectPlayProfiles first, in order, then MP4 audio in every codec the element plays there',
-            JSON.stringify(p.DirectPlayProfiles.slice(0, base.DirectPlayProfiles.length)) === JSON.stringify(base.DirectPlayProfiles)
-            && JSON.stringify(p.DirectPlayProfiles.slice(base.DirectPlayProfiles.length)) === JSON.stringify([{ Container: 'mp4,m4a,m4b,mov', AudioCodec: 'aac,mp3,flac,opus', Type: 'Audio' }]),
-            p.DirectPlayProfiles.slice(base.DirectPlayProfiles.length));
+            JSON.stringify(audioEntries(p)) === JSON.stringify(audioEntries(base).concat({ Container: 'mp4,m4a,m4b,mov', AudioCodec: 'aac,mp3,flac,opus', Type: 'Audio' }))
+            && JSON.stringify(p.DirectPlayProfiles.filter(x => x.Type !== 'Audio')) === JSON.stringify(base.DirectPlayProfiles.filter(x => x.Type !== 'Audio')),
+            p.DirectPlayProfiles);
+        // An mka book, and an mp3 one with "Always remux MP3" (browserDeviceProfile.js v12.4 lines 810-833: mp3 in ts alone).
+        const inMka = profile => ['aac', 'mp3', 'flac', 'opus', 'vorbis'].map(c => serverPlays(profile, 'mka', c));
+        check('profile (browser): an mka file the element doesn\'t play is converted, never remuxed', inMka(p).every(x => x === 'converted'), inMka(p));
+        check('profile (browser): mp3, m4b and opus files play as they are', [['mp3', 'mp3'], ['m4b', 'aac'], ['m4b', 'opus'], ['opus', 'opus']]
+            .every(f => serverPlays(p, ...f) === 'as it is'), p.DirectPlayProfiles);
+        const remuxMp3 = browserProfile();
+        remuxMp3.DirectPlayProfiles = remuxMp3.DirectPlayProfiles.map(x => (x.Container === 'mp3' ? { Container: 'ts', AudioCodec: 'mp3', Type: 'Audio' } : x));
+        t.deps.appHost.getDeviceProfile = () => Promise.resolve(remuxMp3);
+        const always = serverPlays(await t.player.getDeviceProfile(item), 'mp3', 'mp3');
+        check('profile (browser, "Always remux MP3"): an mp3 file is converted, not remuxed', always === 'converted', always);
+        answerCanPlayType(t.w, WITH_AAC.concat(MATROSKA));
+        t.deps.appHost.getDeviceProfile = () => Promise.resolve(base);
+        const chromium = inMka(await t.player.getDeviceProfile(item));
+        check('profile (browser that plays Matroska): an mka file plays as it is', chromium.every(x => x === 'as it is'), chromium);
+        answerCanPlayType(t.w, WITH_AAC);
         check('profile (browser): no HLS for audio', !p.TranscodingProfiles.some(x => x.Type === 'Audio' && x.Protocol === 'hls'));
         check('profile (browser): the http audio and every video transcoding profile kept, in order',
             JSON.stringify(p.TranscodingProfiles) === JSON.stringify(base.TranscodingProfiles.filter(x => !(x.Type === 'Audio' && x.Protocol === 'hls'))));
@@ -551,7 +582,7 @@ run(async () => {
         t.deps.appHost.getDeviceProfile = () => Promise.resolve(desk);
         answerCanPlayType(t.w, QT_NO_AAC);
         const q = await t.player.getDeviceProfile(item);
-        const qAudio = q.DirectPlayProfiles.filter(x => x.Type === 'Audio');
+        const qAudio = audioEntries(q);
         const qTp = q.TranscodingProfiles.filter(x => x.Type === 'Audio');
         check('profile (desktop, Qt without AAC): base not changed', JSON.stringify(desk) === deskBefore);
         check('profile (desktop, Qt without AAC): every audio profile names its container', qAudio.length > 0 && qAudio.every(x => x.Container), qAudio);
@@ -567,7 +598,7 @@ run(async () => {
 
         answerCanPlayType(t.w, WITH_AAC);
         const r = await t.player.getDeviceProfile(item);
-        const rAudio = r.DirectPlayProfiles.filter(x => x.Type === 'Audio');
+        const rAudio = audioEntries(r);
         const rTp = r.TranscodingProfiles.filter(x => x.Type === 'Audio');
         check('profile (desktop, with AAC): m4b with aac', rAudio.some(x => /m4b/.test(x.Container) && x.AudioCodec === 'aac,mp3,flac,opus'), rAudio);
         check('profile (desktop, with AAC): an aac container', rAudio.some(x => x.Container === 'aac'));
