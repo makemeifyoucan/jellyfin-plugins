@@ -22,8 +22,7 @@
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
 var playsNumbered = 0; // the plays numbered so far
 var newestPlay = 0; // the highest number playbackManager has chosen a player for, unless its play then failed
-var newestHanded = false; // whether a player has been handed that one: it is no failed play
-var newestStarted = false; // whether something has started since it was chosen
+var newestHanded = false; // whether a player has been handed that one
 
 function numberIn(value) {
     var m = typeof value === 'string' && PLAY_NUMBER.exec(value);
@@ -41,14 +40,14 @@ function olderPlay(n) {
     }
     if (n > newestPlay) {
         newestPlay = n;
-        newestHanded = newestStarted = false;
+        newestHanded = false;
     }
     return false;
 }
 
-// Whether the newest play has yet to start: fetched, or handed to its player and loading.
+// Whether the newest play is still on its way to its player.
 function playPending() {
-    return !!newestPlay && !newestStarted;
+    return !!newestPlay && !newestHanded;
 }
 
 // Play n's stream is handed to a player.
@@ -58,10 +57,10 @@ function playHanded(n) {
     }
 }
 
-// A player reports a start. It counts as the newest play's: a player of another plugin's is handed its stream out of
-// sight, and a start names no play.
+// A player reports a start. It counts as the newest play's, which so is no failed one: a player of another plugin's is
+// handed its stream out of sight, and a start names no play.
 function playStarted() {
-    newestHanded = newestStarted = true;
+    newestHanded = true;
 }
 
 // Step 1.
@@ -85,7 +84,7 @@ function numberPlay(pm, play, self, args) {
         return afterSettling(function () {
             return play.apply(self, args);
         }, function () {
-            if (n === newestPlay && !newestHanded) {
+            if (n === newestPlay && playPending()) {
                 newestPlay = 0; // it failed before a player had it: an older one still on its way may play
             }
         });

@@ -51,8 +51,9 @@
 //    answers late takes the place of the song picked after it, or plays beside it, a Stop ending one.
 // 8. A play that finds the current player with no stream is lost (3617): a song playing, a film picked, and
 //    another song as the film is fetched. As the play is about to be handed on (playAsked), that player, one of
-//    Jellyfin's web players left so by a numbered play that hasn't started (not by Next, whose song has no number and
-//    would then play beside the pick), is let go of, without a word, as it is still the one jellyfin-web's pages show (67-77): the
+//    Jellyfin's web players left so by a numbered play still being fetched (not by Next, whose song has no number and
+//    would then play beside the pick; nor by a play handed to its player, whose load can't always be ended; nor by a
+//    channel's, whose stream is handed on), is let go of, without a word, as it is still the one jellyfin-web's pages show (67-77): the
 //    play goes on as over nothing, and the older one, bound for it or not, is refused as it comes (7). Not given a
 //    stream to hold its place (5): playbackManager would report the item it had as stopped again, at 0:00.
 // Left: one of the user's that has started, picked first or last, plays on beside the other, as Jellyfin has it:
@@ -60,9 +61,10 @@
 // another plugin's, Next) is told from the others by where it is, as before. A newer play that fails once the older one
 // was refused leaves nothing playing. A play is numbered as playbackManager.play is called: what jellyfin-web asks the
 // server for first (an instant mix, a trailer, a programme of a channel) counts as picked when that answer comes. A
-// channel has no number (channel): the server opens its stream, which only a stop report closes, so it can't be
-// withheld, and with one things are as before. Nor is any other stream the server opened (liveStream), which counts as
-// picked all the same: a song picked after it, as it is fetched over another song, plays beside it.
+// channel is refused only where the players are asked, before the server opens its stream, which only a stop report
+// closes: once fetched it is handed on, as is any other stream the server opened (liveStream), and something picked
+// meanwhile over a playing item is lost, as before; over nothing, the one whose stream comes last plays. Lost as before,
+// too: a pick made while the one before it, picked over a playing item, loads in its player.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
 // start; a Live TV channel, whose stream on the server only a stop report closes (liveStream); photos and books, which
@@ -71,6 +73,7 @@
 // Retired by a plugin release (FixedIn).
 var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (noteElement)
 var picksUnderWay = []; // when each play not of theme media was asked for, until it settles
+var newestChannel = false; // whether the newest numbered play asked about (playAsked) is a channel's
 var themeIds = null; // the items of the last theme media asked for, no song or video of the user's since
 var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
 
@@ -216,22 +219,23 @@ function noteStreams(player) {
 
 // Rules 7 and 8, as playbackManager is about to choose a player for play n: whether it goes no further.
 function playAsked(n, item) {
-    if (!playsHere(foundPm) || channel(item)) {
+    if (!playsHere(foundPm)) {
         return false;
     }
-    var pending = playPending(); // of the play before this one: olderPlay makes this one the newest
+    var fetched = playPending() && !newestChannel; // the play before this one: olderPlay makes this one the newest
     if (olderPlay(n)) {
         tellOlder();
         return true;
     }
+    newestChannel = channel(item);
     var current = currentPlayer(foundPm);
-    if (pending && webPlayer(current) && !current.streamInfo) {
+    if (fetched && webPlayer(current) && !current.streamInfo) {
         foundPm._currentPlayer = null;
     }
     return false;
 }
 
-// A Live TV channel (2680), which has no number: its stream, opened by the server, can't be withheld.
+// A Live TV channel (2680): its stream, which the server may have opened (liveStream), isn't withheld.
 function channel(item) {
     return !!item && (item.Type === 'TvChannel' || item.Type === 'LiveTvChannel');
 }
@@ -259,10 +263,10 @@ function withhold(player, stream, had, tell, current) {
 function firstPlay(stream, play, player) {
     var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = takeNumber(stream);
     var ours = !!foundPm && !foundPm.syncPlayEnabled;
-    if (n && ours && !liveStream(stream) && olderPlay(n)) {
+    if (n && ours && !liveStream(stream) && !channel(stream.item) && olderPlay(n)) {
         return withhold(player, stream, had, tellOlder);
     }
-    playHanded(n); // a channel's number is never the newest (playAsked)
+    playHanded(n);
     if (isReload(stream)) {
         if (place && place.item === stream.item && (had === place || !had || had.item !== stream.item)) {
             player.streamInfo = had || place;
