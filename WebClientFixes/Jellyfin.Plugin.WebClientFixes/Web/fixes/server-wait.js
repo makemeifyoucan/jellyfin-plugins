@@ -20,23 +20,21 @@
 // a place: a file converted as it is sent, or HLS played by the browser itself.
 // Left alone: playlists, which only a Live TV channel asks for again (the server has closed its stream by then), and
 // other addresses.
-// Examples: video.js's reloadSourceOnError (http-streaming, src/reload-source-on-error.js) loads the source again at its
-// place; PeerTube's player (hls-plugin.ts) goes on trying through a server's restart.
 // Not checked after an upgrade: a wait never shows whether Jellyfin would have gone on. Retired by a plugin release
 // (FixedIn).
-var AWAY = [0, 502, 503, 504]; // 0: no answer
 var ASK_EVERY = 2000;
 var passingOn = false; // an element's error handed on to jellyfin-web
 
 function serverIsAway(status) {
-    return AWAY.indexOf(status) >= 0;
+    return [0, 502, 503, 504].indexOf(status) >= 0; // 0: no answer
 }
 
-// Rule 1. shouldRetry hears of each failed try (hls.js 1.6.16, src/loader/xhr-loader.ts).
+// Rule 1. shouldRetry hears of each failed try that hasn't timed out, and alone decides (hls.js 1.6.16,
+// src/loader/xhr-loader.ts).
 var WAIT_FOR_SERVER = {
-    maxNumRetry: Infinity, retryDelayMs: ASK_EVERY, maxRetryDelayMs: ASK_EVERY, backoff: 'linear',
+    maxNumRetry: Infinity, retryDelayMs: ASK_EVERY, maxRetryDelayMs: ASK_EVERY,
     shouldRetry: function (policy, tries, timedOut, response) {
-        var wait = !timedOut && !!response && serverIsAway(response.code);
+        var wait = serverIsAway(response.code) && !!serverPath(response.url);
         if (wait && !tries) {
             applied('server-wait', 'waited for the server to answer (' + response.code + ') with more of a video');
         }
@@ -46,13 +44,10 @@ var WAIT_FOR_SERVER = {
 
 function waitingLoader(Loader) {
     return function (config) {
-        var loader = new Loader(config), load = loader.load;
-        loader.load = function (context, options) {
-            if (serverPath(context.url)) {
-                options.loadPolicy.errorRetry = WAIT_FOR_SERVER; // the fragment loader's own copy, its retries taken out
-            }
-            return load.apply(loader, arguments);
-        };
+        var loader = new Loader(config);
+        beforeMethod(loader, 'load', function (self, args) {
+            args[1].loadPolicy.errorRetry = WAIT_FOR_SERVER; // the fragment loader's own copy, its retries taken out
+        }, 'a video\'s segment');
         return loader;
     };
 }
@@ -60,11 +55,14 @@ function waitingLoader(Loader) {
 // Rule 2: a stream of jellyfin-web's own that has started. One still loading is left alone: load() would end its play,
 // which jellyfin-web takes for a start (playWithPromise, htmlMediaHelper.js 204-211).
 function onMediaError(e) {
-    var el = e.target, player = foundPm && currentPlayer(foundPm), stream = player && player.streamInfo;
-    if (!passingOn && el.error && el.error.code === 2 && webPlayer(player) && el === loadElement(player) && // MEDIA_ERR_NETWORK
-        stream && stream.started && !stream.ended && serverPath(el.src)) {
+    var el = e.target;
+    if (passingOn || !el.error || el.error.code !== 2) { // MEDIA_ERR_NETWORK
+        return;
+    }
+    var player = currentPlayer(foundPm), stream = player && player.streamInfo;
+    if (webPlayer(player) && el === loadElement(player) && stream && stream.started && !streamEnded(player) && serverPath(el.src)) {
         e.stopImmediatePropagation();
-        askForStream({ el: el, error: el.error, player: player, stream: stream });
+        askForStream({ el: el, error: el.error, player: player, stream: stream, wasAway: false });
     }
 }
 
@@ -72,34 +70,33 @@ function onMediaError(e) {
 function stillWaits(wait) {
     var player = wait.player;
     return wait.el.error === wait.error && player === currentPlayer(foundPm) && player.streamInfo === wait.stream &&
-        !wait.stream.ended && !player.isChangingStream;
+        !streamEnded(player) && !player.isChangingStream;
 }
 
 function askForStream(wait) {
-    var el = wait.el, answered = function (status) {
-        if (!stillWaits(wait)) {
-            return;
-        }
-        if (serverIsAway(status)) {
-            wait.long = true;
-            setTimeout(function () {
-                if (stillWaits(wait)) {
-                    askForStream(wait);
-                }
-            }, ASK_EVERY);
-        } else if (wait.long && status < 400 && takesPlace(el)) {
-            loadAgain(el);
-        } else {
-            passingOn = true;
-            el.dispatchEvent(new Event('error'));
-            passingOn = false;
-        }
-    };
-    window.fetch(el.src.split('#')[0], { method: 'HEAD' }).then(function (response) {
-        answered(response.status);
-    }, function () {
-        answered(0);
-    });
+    if (stillWaits(wait)) {
+        window.fetch(wait.el.src, { method: 'HEAD' }).then(function (response) {
+            streamAnswered(wait, response.status);
+        }, function () {
+            streamAnswered(wait, 0);
+        });
+    }
+}
+
+function streamAnswered(wait, status) {
+    if (!stillWaits(wait)) {
+        return;
+    }
+    if (serverIsAway(status)) {
+        wait.wasAway = true;
+        setTimeout(askForStream, ASK_EVERY, wait);
+    } else if (wait.wasAway && status < 400 && takesPlace(wait.el)) {
+        loadAgain(wait.el);
+    } else {
+        passingOn = true;
+        wait.el.dispatchEvent(new Event('error'));
+        passingOn = false;
+    }
 }
 
 function takesPlace(el) {
