@@ -1578,14 +1578,11 @@ var dfWorld = new DfWorld();
 var dfLibrary = Fake<ILibraryManager>.Of((m, a) => m.Name switch
 {
     "GetItemById" => dfWorld.Get((Guid)a![0]!),
-    "GetUserRootFolder" => new UserRootFolder { Children = [] },
-    "GetCollectionFolders" => new List<Folder>(),
     "GetContentType" => dfWorld.Fails ? throw new InvalidOperationException("no library") : dfWorld.Library,
     _ => null,
 });
-var dfStatics = (BaseItem.LibraryManager, BaseItem.FileSystem, BaseItem.MediaSourceManager, Video.RecordingsManager);
+var dfStatics = (BaseItem.LibraryManager, BaseItem.FileSystem, BaseItem.MediaSourceManager);
 BaseItem.LibraryManager = dfLibrary;
-Video.RecordingsManager = Fake<MediaBrowser.Controller.LiveTv.IRecordingsManager>.Of((_, _) => null); // nothing is being recorded
 BaseItem.FileSystem = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) => m.Name switch
 {
     "GetFileSystemInfo" => new MediaBrowser.Model.IO.FileSystemMetadata { FullName = (string)a![0]!, IsDirectory = Directory.Exists((string)a[0]!) },
@@ -1593,8 +1590,6 @@ BaseItem.FileSystem = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) => m.Nam
     _ => null,
 });
 BaseItem.MediaSourceManager = Fake<IMediaSourceManager>.Of((m, _) => m.Name == "GetPathProtocol" ? MediaBrowser.Model.MediaInfo.MediaProtocol.File : null);
-var dfDenied = new JfUser("dfdenied", "a", "b"); // may delete nothing
-dfDenied.AddDefaultPermissions();
 var dfLog = new FixLog(new ListLogger());
 var dfErrors = new List<string>();
 var (dfApp, dfBase) = await TestHost(
@@ -1603,7 +1598,6 @@ var (dfApp, dfBase) = await TestHost(
         services.AddSingleton(dfLog);
         services.AddSingleton(dfWorld);
         services.AddSingleton<Emby.Naming.Common.NamingOptions>(); // as Jellyfin has it
-        services.AddSingleton(Fake<IUserManager>.Of((m, a) => m.Name == nameof(IUserManager.GetUserById) && dfDenied.Id.Equals(a![0]) ? dfDenied : null));
         services.AddSingleton(Fake<MediaBrowser.Controller.IO.IPathManager>.Of((m, a) => m.Name == "GetExtractedDataPaths" ? DfWorld.Extracted((BaseItem)a![0]!) : null));
         services.AddSingleton(dfLibrary);
         services.AddSingleton<ILogger<DeleteFolderFilter>>(new Lines<DeleteFolderFilter>(dfErrors));
@@ -1637,10 +1631,10 @@ using (var dfHttp = new HttpClient())
         return video;
     }
 
-    async Task<int> DfDelete(string url, JfUser? by = null)
+    async Task<int> DfDelete(string url)
     {
         using var req = new HttpRequestMessage(HttpMethod.Delete, dfBase + url);
-        req.Headers.Add("X-Test-User", (by?.Id ?? Guid.NewGuid()).ToString("N"));
+        req.Headers.Add("X-Test-User", Guid.NewGuid().ToString("N"));
         req.Headers.Add("X-Test-Device", "pc");
         using var resp = await dfHttp.SendAsync(req);
         return (int)resp.StatusCode;
@@ -1757,20 +1751,18 @@ using (var dfHttp = new HttpClient())
     var dfSlow = DfDelete($"/Items/{DfVideo("slow", "A.mkv").Id:N}?hold=2");
     await dfWorld.Entered[2].Task.WaitAsync(TimeSpan.FromSeconds(10));
     var dfOther = DfTry("beside", "A.mkv", "Below/B.mkv");
-    var dfWaited = await Task.WhenAny(dfOther, Task.Delay(3000)) != dfOther;
+    var dfPassed = await Task.WhenAny(dfOther, Task.Delay(3000)) == dfOther;
     dfWorld.Holds[2].SetResult();
     await dfSlow;
-    Check("delete-folder: a delete that takes long holds up none in another folder", !dfWaited && await dfOther == "Below/B.mkv" && DfStepped() == 27, $"waited {dfWaited} {DfStepped()}");
+    Check("delete-folder: a delete that takes long holds up none in another folder", dfPassed && await dfOther == "Below/B.mkv" && DfStepped() == 27, $"passed {dfPassed} {DfStepped()}");
     dfWorld.Fails = true;
-    await DfDelete($"/Items/{DfVideo("denied", "A.mkv", "Below/B.mkv").Id:N}?refuse=true", dfDenied);
-    Check("delete-folder: for a user who may not delete, the folder isn't looked through", dfErrors.Count == 0, string.Join(" | ", dfErrors));
     var dfFailed = await DfTry("failed", "A.mkv", "Below/B.mkv");
     dfWorld.Fails = false;
     Check("delete-folder: looking failing: the folder is kept, and only then an error logged", dfFailed == "Below/B.mkv" && dfErrors.Count == 1, $"{dfFailed} {string.Join(" | ", dfErrors)}");
 }
 
 await dfApp.StopAsync();
-(BaseItem.LibraryManager, BaseItem.FileSystem, BaseItem.MediaSourceManager, Video.RecordingsManager) = dfStatics;
+(BaseItem.LibraryManager, BaseItem.FileSystem, BaseItem.MediaSourceManager) = dfStatics;
 Directory.Delete(dfRoot, true);
 
 // ---------------- library-add-scan on the server: a library added while a library scan runs is left unscanned

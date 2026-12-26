@@ -55,16 +55,14 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     // A small object stays for each folder a video was deleted from.
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _turns = new(StringComparer.Ordinal);
     private readonly ILibraryManager _library;
-    private readonly IUserManager _users;
     private readonly NamingOptions _naming;
     private readonly IPathManager _paths;
     private readonly FixLog _log;
     private readonly ILogger<DeleteFolderFilter> _logger;
 
-    public DeleteFolderFilter(ILibraryManager library, IUserManager users, NamingOptions naming, IPathManager paths, FixLog log, ILogger<DeleteFolderFilter> logger)
+    public DeleteFolderFilter(ILibraryManager library, NamingOptions naming, IPathManager paths, FixLog log, ILogger<DeleteFolderFilter> logger)
     {
         _library = library;
-        _users = users;
         _naming = naming;
         _paths = paths;
         _log = log;
@@ -88,6 +86,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
             return;
         }
 
+        var by = context.HttpContext.User;
         var arguments = context.ActionArguments;
         if (arguments.TryGetValue("ids", out var many) && many is Guid[] { Length: > 0 } ids)
         {
@@ -96,7 +95,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
             foreach (var id in ids[..^1])
             {
                 IActionResult? answer = null;
-                await Delete(id, context, () => Task.FromResult(answer = RunFor(id, context))).ConfigureAwait(false);
+                await Delete(id, by, () => Task.FromResult(answer = RunFor(id, context))).ConfigureAwait(false);
                 if (answer is not NoContentResult)
                 {
                     context.Result = answer; // refused, or not found: Jellyfin's loop ends there too
@@ -105,12 +104,12 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
             }
 
             arguments["ids"] = ids[^1..];
-            await Delete(ids[^1], context, () => next()).ConfigureAwait(false);
+            await Delete(ids[^1], by, () => next()).ConfigureAwait(false);
             arguments["ids"] = ids;
         }
         else if (arguments.TryGetValue("itemId", out var one) && one is Guid id)
         {
-            await Delete(id, context, () => next()).ConfigureAwait(false);
+            await Delete(id, by, () => next()).ConfigureAwait(false);
         }
         else
         {
@@ -122,7 +121,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         => (IActionResult)((ControllerActionDescriptor)context.ActionDescriptor).MethodInfo.Invoke(context.Controller, BindingFlags.DoNotWrapExceptions, null, [new[] { id }], null)!; // not async
 
     // Runs Jellyfin's delete of an item, a video marked for it where its folder holds others' files.
-    private async Task Delete(Guid id, ActionExecutingContext context, Func<Task> delete)
+    private async Task Delete(Guid id, ClaimsPrincipal by, Func<Task> delete)
     {
         if (_library.GetItemById(id) is not Video found)
         {
@@ -134,7 +133,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         await turn.WaitAsync().ConfigureAwait(false);
         try
         {
-            await DeleteVideo(id, context.HttpContext.User, delete).ConfigureAwait(false);
+            await DeleteVideo(id, by, delete).ConfigureAwait(false);
         }
         finally
         {
@@ -145,23 +144,22 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     private async Task DeleteVideo(Guid id, ClaimsPrincipal by, Func<Task> delete)
     {
         // Asked for again, after the wait: the item in memory now is the one Jellyfin deletes.
-        var marked = _library.GetItemById(id) is Video video && TakesOthers(video, by) ? video : null;
-        if (marked is null)
+        if (_library.GetItemById(id) is not Video video || !TakesOthers(video))
         {
             await delete().ConfigureAwait(false);
             return;
         }
 
-        marked.IsInMixedFolder = true;
+        video.IsInMixedFolder = true;
         try
         {
             await delete().ConfigureAwait(false);
         }
         finally
         {
-            if (Path.Exists(marked.Path))
+            if (Path.Exists(video.Path))
             {
-                marked.IsInMixedFolder = false; // not deleted (not allowed to, say): as the scan had it
+                video.IsInMixedFolder = false; // not deleted (not allowed to, say): as the scan had it
             }
             else
             {
@@ -170,13 +168,14 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         }
     }
 
-    // Whether deleting the video would delete its folder, and something in it that isn't the video's.
-    private bool TakesOthers(Video video, ClaimsPrincipal by)
+    // Whether deleting the video would delete its folder, and something in it that isn't the video's. Not whether the user may
+    // delete it: Jellyfin asks that after this, and a "no" here that is a "yes" there would take the folder.
+    private bool TakesOthers(Video video)
     {
         try
         {
             return !video.IsInMixedFolder && video.IsFileProtocol && video.GetDeletePaths().FirstOrDefault() is { IsDirectory: true, FullName: var folder }
-                && folder != video.Path && Directory.Exists(folder) && MayDelete(video, by) && HoldsOthers(folder, video);
+                && folder != video.Path && Directory.Exists(folder) && HoldsOthers(folder, video);
         }
         catch (Exception ex)
         {
@@ -184,10 +183,6 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
             return true;
         }
     }
-
-    // As Jellyfin's action asks (LibraryController.cs 369-389), which refuses the others. An API key has no user, and may.
-    private bool MayDelete(Video video, ClaimsPrincipal by)
-        => !Guid.TryParse(by.FindFirstValue(Claims.UserId), out var id) || id == Guid.Empty || _users.GetUserById(id) is not { } user || video.CanDelete(user);
 
     private bool HoldsOthers(string folder, Video video)
     {
