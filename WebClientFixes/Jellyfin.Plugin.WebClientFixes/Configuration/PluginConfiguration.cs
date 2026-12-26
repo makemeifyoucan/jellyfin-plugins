@@ -150,8 +150,11 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a favourite changed while its item plays is sent again when the server's stop report undid it (jellyfin #14981, jellyfin-web #8595).</summary>
     public bool FixPlayingFavorite { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether the server handles each sign-in's playback Starts and Stops in the order they arrive, and ends a Stop's transcode as it arrives, so that a transcoded item's Stop no longer clears the next item from the session (not reported to Jellyfin).</summary>
+    /// <summary>Gets or sets a value indicating whether the server puts the next item back on a session that a transcoded item's late Stop has cleared (not reported to Jellyfin).</summary>
     public bool FixLateStop { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether what plays is reported at once when the server answers an earlier play's Stop, so that a transcoded song played again doesn't show as not playing until the next progress report (not reported to Jellyfin).</summary>
+    public bool FixStopAnswered { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether jellyfin-web's audio player, when a stop cuts its fade-out short (something played within about 0.7 s of a stop), has its fade-out flag cleared and its volume put back, instead of no longer reporting its time or saving volume changes until the page is reloaded (not reported to Jellyfin).</summary>
     public bool FixAudioFade { get; set; } = true;
