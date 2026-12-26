@@ -14,7 +14,8 @@
 // item's contents are asked for as Jellyfin does for an item played by itself (translateItemsForPlayback).
 // They are fetched before play hears of the pick, which list-pick avoids: these take several requests, and play makes
 // one. The fixes that count plays (next-stop, skipped-load, early-pause) wrap play later, so around this one: each
-// sees one play, from the press on.
+// sees one play, from the press on. The plays' numbers are given under this one (play-numbers.js, step 1): the play
+// keeps the number of its press (keepPlayNumber), so that a Stop pressed while its queue is asked for comes after it.
 // Left alone: photos and their albums (play's own rules for them), another device's player and a SyncPlay group (the
 // ids go to the server in the address, too long with these). Not checked: these calls are the same once play copes.
 var FILTERED_QUEUE = 300; // the most items queued, as play asks for at most for a folder (getItemsForPlayback, 150)
