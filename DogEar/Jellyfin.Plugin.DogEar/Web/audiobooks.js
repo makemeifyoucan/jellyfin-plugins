@@ -2079,8 +2079,11 @@
         if (!start.overtaken()) {
             toast('Could not start playback'); // else the listener has gone on to something else
         }
-        if (notFound(err)) {
-            bookChanged(bookId); // a chapter of files it no longer has: combined or converted since the page loaded it
+        if (notFound(err)) { // a chapter of files it no longer has: combined or converted since the page loaded it
+            if (!start.overtaken()) {
+                unshowPicked(start.planned);
+            }
+            bookChanged(bookId);
         }
         start.planned.at = 0;
         tickSoon();
@@ -6297,7 +6300,12 @@
                     // This device's speed and boost stay: saveSettings changes them before the server has them, and an
                     // answer that left before a change was stored would put the old ones back.
                     fresh.Settings = state.detail.Settings;
+                    var at = place(), was = state.detail.Files[at.file], inBookAt = bookAt(at);
                     showDetail(fresh);
+                    var now = was ? fileIndexOf(normId(was.ItemId)) : -1;
+                    at = now < 0 ? placeAt(inBookAt) : { file: now, pos: at.pos }; // its file gone (combined): as far in the book
+                    state.fileIndex = at.file;
+                    state.pos = at.pos;
                     render();
                     tickSoon(); // its chapters, as the lock screen shows them and as moments to wake for
                 }

@@ -12696,6 +12696,44 @@ run(async () => {
             && plays[0].chapterIndex === String(rows.length - 1) && near(ticksOf(plays[2]), 12 * 60 + 30, 2), plays);
         t.w.close();
     }
+    // The book's three files made one while it is stopped 2 minutes into the second (7 in the book): the player is at the same
+    // place in the new file, where a skip counts from. Combined on this page, or elsewhere (a chapter of the old files is
+    // refused).
+    for (const here of [true, false]) {
+        const joined = Object.assign({}, multi, {
+            Book: Object.assign({}, multi.Book, { Id: 'book2n', FileCount: 1 }),
+            Files: [Object.assign({}, multiFiles[0], { ItemId: 'bbbb0009000000000000000000000000', RuntimeTicks: 15 * MIN })],
+            Chapters: multi.Chapters.map(c => Object.assign({}, c, { FileIndex: 0, ItemId: 'bbbb0009000000000000000000000000', StartTicks: c.BookStartTicks }))
+        });
+        const running = { State: 'running', Message: 'Combining', Percent: 10, FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 0, OriginalBytes: 0 };
+        const t = await stoppedBook({
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': running,
+            'Audiobooks/Books': [multi.Book],
+            'Audiobooks/Books/book2n': joined,
+            __play: (plan, q) => (q.chapterIndex ? Promise.reject({ status: 404 }) : plan)
+        }, MULTI_IDS[1], 2 * 60);
+        if (here) {
+            await openCombineScreen(t.doc, 'book2');
+        }
+        t.routes['Audiobooks/Books/book2'] = joined;
+        t.routes['Audiobooks/Books/book2/Combine'] = Object.assign({}, running, { State: 'done', Message: 'Done', Percent: 100 });
+        if (here) {
+            await wait(2500); // the next poll
+        } else {
+            const rows = t.player().querySelectorAll('[data-chapter]');
+            rows[rows.length - 1].click();
+            await wait(1500);
+        }
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(1500);
+        const plays = t.plays('book2n');
+        check(`a stopped book made one file (${here ? 'here' : 'elsewhere, then a chapter of the old files picked'}), a skip and Play: 30 s on from where it stopped`,
+            plays.length === 1 && near(ticksOf(plays[0]), 7 * 60 + 30, 2), { plays, old: t.plays('book2') });
+        t.w.close();
+    }
     {
         // The player's slider, after a render: the place shown and Play's place are where it was dragged.
         const t = await stoppedBook();

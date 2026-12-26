@@ -3386,15 +3386,21 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
 
     // Two of three files converted, the last one kept as it was. It is played on right after the job said done.
     var eachBook = await ListedBook("Listed Each", (".mp3", mp3Tone), (".mp3", mp3Tone), (".m4a", aac));
-    string? heldPlay = null, stateMeanwhile = null, textMeanwhile = null;
+    foreach (var f in eachBook.Files) { chapters[f.Id] = new[] { 0, 60 }.Select(s => new ChapterInfo { StartPositionTicks = TimeSpan.FromSeconds(s).Ticks, Name = $"{f.Name}, at {s}" }).ToList(); }
+    string? heldPlay = null, stateMeanwhile = null, textMeanwhile = null, chaptersMeanwhile = null;
     var (eachStatus, eachNow) = await Change(eachBook, false, () =>
     {
+        foreach (var f in eachBook.Files) { chapters.Remove(f.Id); } // Jellyfin takes them out with the files (ItemPersistenceService.cs 12.4)
+        BookService.ChaptersChanged(); // another book's
+        listIndex.Invalidate();
+        chaptersMeanwhile = string.Join(",", svc.GetChapters(listIndex.GetBook(eachBook.Id)!, out _).Select(c => c.Title)); // ! : kept
         heldPlay = svc.BuildPlan(eachBook, user, null, null, false).Error;
         stateMeanwhile = lister.Status(eachBook).State;
         listRows.WithId(eachBook.Id)!.Overview = "Edited meanwhile"; // ! : a book of several files is its folder, which stays
         listIndex.Invalidate();
         textMeanwhile = listIndex.GetBook(eachBook.Id)?.Representative.Overview;
     });
+    Check("the book's page, opened while the new files are being listed, has the chapters inside its files", chaptersMeanwhile == string.Join(",", eachBook.Files.SelectMany(f => new[] { $"{f.Name}, at 0", $"{f.Name}, at 60" })), chaptersMeanwhile);
     Check("a description edited while the new files are being listed shows", textMeanwhile == "Edited meanwhile", textMeanwhile);
     var eachFiles = eachNow is null ? "" : string.Join(",", eachNow.Files.Select(f => Path.GetExtension(f.Path)));
     Check("a converted book's new files are listed, and everyone's place and bookmarks in them, when the job says done",

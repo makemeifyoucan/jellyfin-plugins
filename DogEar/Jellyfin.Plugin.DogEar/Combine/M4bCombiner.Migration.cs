@@ -199,7 +199,8 @@ public sealed partial class M4bCombiner
     // the places move after its scan. Returns whether they have moved.
     private async Task<bool> MoveNowAsync(Book book, RunningJob job, CancellationToken ct)
     {
-        await _index.KeepWhileAsync(book, () => _listing.ListAsync(job.Folder, job.NewPaths, ct)).ConfigureAwait(false);
+        await _books.KeepChaptersAsync(book, () =>
+            _index.KeepWhileAsync(book, () => _listing.ListAsync(job.Folder, job.NewPaths, ct))).ConfigureAwait(false);
         try
         {
             await ApplyPendingAsync(_index.GetBooks()).ConfigureAwait(false);
