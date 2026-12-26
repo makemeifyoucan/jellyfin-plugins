@@ -95,9 +95,10 @@ step with the code. The open limits are in dogear-limit-stop-while-loading and d
   (`loses`); a file loading gives way to an item another local player starts (`giveWay`) and to another item's start
   in DogEar's player (`replaced`). What a play started isn't taken back, and Jellyfin's players aren't stopped: an
   older song that starts once a newer book plays, plays beside it (`wcf-bug-older-song-over-marked-play`). A theme
-  song, an e-book and photos count as no play (`themeSong`, `shown`). DogEar's player, left current with nothing
-  loaded by an older play, is let go for the newer one, which would throw on it (`stoppedForOlder`, `letGoBefore`),
-  but not for a pick as the queue's next file loads.
+  song, an e-book and photos are no play a file loses to (`themeSong`, `shown`), but a theme song that starts as a
+  book loads still ends the load. DogEar's player, left current with nothing loaded by an older play, is let go for
+  the newer one, which would throw on it (`stoppedFor`, `letGoBefore`), but not for a pick as the queue's next file
+  loads.
 - ***a pause between two files***: what `paused()` answers while the player holds nothing. `audiobooks.js`
   (`startMove`, `watchPauseBetween`) relies on it, and on the `unpause` a Play fires there.
 

@@ -6281,6 +6281,123 @@ run(async () => {
             { letGo, before, gone, item: t.hub.item() && t.hub.item().Id, logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go|announced/.test(e)) });
         done(t, 'the newest start wins: the newer play fails after the player was let go');
     }
+    {
+        // A Stop of the newer book doesn't make room for an older pick still on its way: its file, coming after, isn't
+        // played (only a stop for a numbered play's item means that play takes over what played).
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B } });
+        await watched(t);
+        t.pm.hold('precheck');
+        t.pm.play({ items: [A] });
+        await turns();
+        t.pm.unhold('precheck');
+        await t.pm.play({ items: [B] });
+        await turns();
+        const plays = t.hub.item() === B && !t.el().paused;
+        await t.pm.stop();
+        await turns();
+        const stopped = t.hub.item() === null;
+        t.pm.release('precheck');
+        await turns(40);
+        check('a book plays, Stop, then an older pick\'s file comes: it isn\'t played',
+            plays && stopped && t.hub.item() === null && reportsOf(t, 'start', 'a1').length === 0 && logged(t, 'a newer start since: not played').length === 1,
+            { plays, stopped, item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start').map(r => r.ItemId),
+                logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go/.test(e)) });
+        done(t, 'the newest start wins: a Stop, then an older pick\'s file');
+    }
+    {
+        // Nor does the queue's own move to the newer book's next file: an older pick's file, coming after it, isn't
+        // played over that file.
+        const A = book('a1', 30), B = book('b2', 20), B3 = book('b3', 20);
+        const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B, b3: B3 } });
+        await watched(t);
+        t.pm.hold('playbackInfo');
+        t.pm.play({ items: [A] });
+        await turns();
+        t.pm.unhold('playbackInfo');
+        await t.pm.play({ items: [B, B3] });
+        await turns();
+        t.pm.nextTrack();
+        await turns(40);
+        const next = t.hub.item() === B3 && !t.el().paused;
+        t.pm.release('playbackInfo');
+        await turns(40);
+        check('a book plays, Next, then an older pick\'s file comes: it isn\'t played over the next file',
+            next && t.hub.item() === B3 && !t.el().paused && reportsOf(t, 'start', 'a1').length === 0 && reportsOf(t, 'stopped', 'b3').length === 0
+            && logged(t, 'a newer start since: not played').length === 1,
+            { next, item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start').map(r => r.ItemId),
+                logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go/.test(e)) });
+        done(t, 'the newest start wins: Next, then an older pick\'s file');
+    }
+    {
+        // Two plays that each name a folder: which play a file is of isn't known, and each is taken to be the oldest
+        // such play's that hasn't come. Coming in order, the older one's isn't played, and the newer one's plays.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B }, pm: { library: { al1: A, al2: B } } });
+        await watched(t);
+        t.pm.hold('playbackInfo');
+        t.pm.play({ ids: ['al1'], serverId: 'srv1' });
+        await turns();
+        t.pm.play({ ids: ['al2'], serverId: 'srv1' });
+        await turns();
+        t.pm.release('playbackInfo');
+        await turns(10);
+        const loading = t.hub.item() && t.hub.item().Id;
+        t.pm.unhold('playbackInfo');
+        t.pm.release('playbackInfo');
+        await turns(20);
+        check('two folders picked from idle, their files coming in order: the newer one\'s plays',
+            loading === null && t.hub.item() && t.hub.item().Id === 'b2' && !t.el().paused && reportsOf(t, 'start', 'a1').length === 0
+            && reportsOf(t, 'start', 'b2').length === 1 && logged(t, 'a newer start since: not played').length === 1,
+            { loading, item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start').map(r => r.ItemId),
+                logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go/.test(e)) });
+        done(t, 'the newest start wins: two folder plays');
+    }
+    {
+        // Limits, pinned: a theme song is Jellyfin's player's, and what it started or stopped isn't taken back. One
+        // that starts as a book's file loads ends the load, as any player's start does...
+        const B = book('b2', 20), told = [];
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, own: true, durationOf: heldFile('b2') });
+        await watched(t);
+        t.hub.started = info => { told.push(info.itemId + ' ' + info.outcome); };
+        t.pm.play({ items: [B] });
+        await turns();
+        const loading = t.hub.item() === B && who(t) === null;
+        await t.pm.play({ items: [song('s1')], fullscreen: false, enableRemotePlayers: false });
+        await turns();
+        t.clock(2000);
+        await turns(20);
+        check('a book loads from idle, a theme song starts: the book\'s load ends, DogEar is told, and the theme plays on (a limit)',
+            loading && t.hub.item() === null && playsSong(t, 's1') && told.join() === 'b2 interrupted' && reportsOf(t, 'start', 'b2').length === 0
+            && logged(t, 'another player started as the file loaded: not played').length === 1,
+            { loading, item: t.hub.item() && t.hub.item().Id, cur: who(t), told, starts: reportsOf(t, 'start').map(r => r.ItemId) });
+        done(t, 'the newest start wins: a theme song starts as a book loads');
+    }
+    {
+        // ... and one asked as a book loads, whose play comes to its stop only once the book plays, stops the book.
+        const B = book('b2', 20);
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, own: true });
+        await watched(t);
+        t.pm.hold('playbackInfo');
+        t.pm.play({ items: [B] });
+        await turns();
+        t.pm.hold('precheck');
+        t.pm.play({ items: [song('s1')], fullscreen: false, enableRemotePlayers: false });
+        await turns();
+        t.pm.unhold('playbackInfo');
+        t.pm.release('playbackInfo');
+        await turns(20);
+        const bookOn = who(t) === 'dogear' && t.hub.item() === B && !t.el().paused;
+        t.pm.unhold('precheck');
+        t.pm.release('precheck');
+        await turns(20);
+        await faded();
+        await turns(40);
+        check('a book plays, then a theme song asked as it loaded comes to its stop: the book is stopped for it (a limit)',
+            bookOn && t.hub.item() === null && playsSong(t, 's1') && reportsOf(t, 'stopped', 'b2').length === 1,
+            { bookOn, item: t.hub.item() && t.hub.item().Id, cur: who(t), stops: reportsOf(t, 'stopped').map(r => r.ItemId) });
+        done(t, 'the newest start wins: a theme song stops the book it was asked before');
+    }
     for (const how of ['its item given', 'its id given']) {
         // An e-book or photos opened after a book's pick are handed to their own player, and nothing is stopped for
         // them (playOther, `playbackmanager.js` 12.4 lines 2343 and 2290-2298): no play the book's file loses to. The
