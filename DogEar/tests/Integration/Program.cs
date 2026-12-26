@@ -2354,7 +2354,7 @@ Check("series: titles and placeholders", entries[1].Title == "The Well of Ascens
 // Which series the books are in. Each book: its series and its number there, as Audible gives them ("" a box set: in none).
 async Task<string> SeriesOf(string? folder, params string[] held)
 {
-    var titles = held.SelectMany(b => b.Split("; ", StringSplitOptions.RemoveEmptyEntries)).Select(s => s.Split('#')[0]).Distinct().ToList();
+    var titles = held.SelectMany(b => b.Split("; ", StringSplitOptions.RemoveEmptyEntries)).Select(s => s.Split('#')[0]).Distinct().Order(StringComparer.Ordinal).ToList(); // a series' ASIN is the same in any order
     var answers = held.Select((b, i) => "{\"product\":{\"asin\":\"B0BOOK000" + i + "\",\"series\":[" + string.Join(",", b.Split("; ", StringSplitOptions.RemoveEmptyEntries).Select(s => (s + "#").Split('#'))
         .Select(s => $$"""{"asin":"B0SERIES0{{titles.IndexOf(s[0])}}","title":"{{s[0]}}","sequence":"{{s[1]}}"}""")) + "]}}").ToList();
     ResponseCache.Clear();
@@ -2392,6 +2392,8 @@ foreach (var (folder, wanted, held) in new (string, string, string[])[]
     (Realm + ": " + Farseer, Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2"]),
     ("City Watch - Discworld", Watch, ["Discworld#15; " + Watch + "#2"]),
     ("Cosmere", "The Mistborn Saga", ["The Cosmere#; The Mistborn Saga#1", "The Mistborn Saga#2; The Cosmere#"]), // Audible numbers no book of the Cosmere: it has no places to compare
+    ("Neither", "Tales Ax", ["Tales Ax#1; Tales Bx#1"]), // alike in all: the same one in either order, or the news would start over with each change
+    ("Neither", "Tales Ax", ["Tales Bx#1; Tales Ax#1"]),
     ("Pratchett's Best", "Discworld", ["Discworld#15; " + Watch + "#2", "Discworld#1"]), // a name like neither's
     ("The Farseer", Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2"]),
     ("Wax & Wayne", "Wax and Wayne", ["Wax and Wayne#1; The Cosmere#; The Mistborn Saga#4", "The Cosmere#; The Mistborn Saga#6; Wax and Wayne#3", "The Mistborn Saga#7; The Cosmere#; Wax and Wayne#4"]),
@@ -2404,18 +2406,6 @@ foreach (var (folder, wanted, held) in new (string, string, string[])[]
     Check($"series of the folder '{folder}' with {held.Length} books: {wanted}", got == wanted, got);
 }
 
-// Two series alike in all: the same one whichever Audible names first, or the news would start over with each change.
-var alike = new List<string>();
-foreach (var order in new[] { "AB", "BA" })
-{
-    ResponseCache.Clear();
-    var source = new AudibleSource(Http(new AnswerHandler(u => (System.Net.HttpStatusCode.OK, SeriesRecords.Of(u, asin =>
-            "{\"product\":{\"asin\":\"" + asin + "\",\"series\":[" + string.Join(",", order.Select(o => $$"""{"asin":"B0ALIKE00{{o}}","title":"Tales {{o}}x","sequence":"1"}""")) + "]}}")
-        ?? """{"product":{"relationships":[{"asin":"B0BOOK0001","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"1"}]},"products":[]}"""))), NullLogger<AudibleSource>.Instance);
-    alike.Add((await source.GetSeriesAsync(["B0BOOK0001"], "Neither", default))[0].AudibleSeries ?? "none");
-}
-
-Check("series: two alike in all: the same one in either order", alike[0] == alike[1] && alike[0] == "B0ALIKE00A", string.Join(",", alike));
 Check("series: one number is a place, a range isn't", AudibleSource.Number("Book 2") == 2 && AudibleSource.Number("3.5") == 3.5m && AudibleSource.Number(".5") == 0.5m && AudibleSource.Number("1-3") is null && AudibleSource.Number("") is null);
 var boxHttp = new RouteHandler(new Dictionary<string, string>
 {

@@ -72,10 +72,11 @@ public sealed partial class AudibleSource
         var found = (doc?.RootElement.Arr("products") ?? [])
             .SelectMany((p, book) => p.Arr("series").Select(s => (Asin: s.Str("asin"), Title: s.Str("title"), Number: s.Str("sequence"), Book: book)))
             .Where(s => !string.IsNullOrEmpty(s.Asin) && !string.IsNullOrWhiteSpace(s.Number)) // no number: no place to compare (ChildrenAsync)
-            .GroupBy(s => s.Asin, (asin, of) => { var all = of.ToList(); return (Asin: asin, Named: TextMatch.NamesSeries(seriesName, all[0].Title), Books: all.Select(s => s.Book).ToHashSet()); })
+            .GroupBy(s => s.Asin)
+            .Select(g => (Asin: g.Key, Named: TextMatch.NamesSeries(seriesName, g.First().Title), Books: g.Select(s => s.Book).ToHashSet()))
             .OrderByDescending(s => s.Books.Count).ThenByDescending(s => s.Named).ThenBy(s => s.Asin, StringComparer.Ordinal)
             .ToList();
-        return found.Where(s => s.Books.Count(found[0].Books.Contains) >= (s.Named.Rank == 4 ? 1 : found[0].Books.Count / 2.0))
+        return found.Where(s => s.Books.Count(found[0].Books.Contains) >= (s.Named.Rank == TextMatch.SameName ? 1 : found[0].Books.Count / 2.0))
             .OrderByDescending(s => s.Named.Rank).FirstOrDefault().Asin; // of one rank, the first: the one with most books
     }
 

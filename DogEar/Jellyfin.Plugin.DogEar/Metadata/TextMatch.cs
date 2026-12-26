@@ -14,6 +14,9 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// </summary>
 public static partial class TextMatch
 {
+    /// <summary>The rank of a series of the folder's very name (<see cref="NamesSeries"/>).</summary>
+    public const int SameName = 4;
+
     private const int MaxCompare = 200;
 
     // Names at least this alike are the same author's ("Leo Tolstoy", "Lev Tolstoi": 0.82). Of the 780 pairs of 40
@@ -262,18 +265,19 @@ public static partial class TextMatch
 
     /// <summary>
     /// How well a folder's name names the series <paramref name="title"/>, going by whole words (articles and "of" aside).
-    /// Rank 4: the same name; 3: every word of the folder's is in it ("City Watch", "Discworld: Ankh-Morpork City Watch");
+    /// Rank 4 (<see cref="SameName"/>): the same name; 3: every word of the folder's is in it ("City Watch", "Discworld: Ankh-Morpork City Watch");
     /// 2 and 1: the same for what follows the folder's dash or colon ("Realm of the Elderlings - The Farseer Trilogy");
     /// 0: neither. Shared: the share of both names' words that they have in common.
     /// </summary>
     public static (int Rank, double Shared) NamesSeries(string? folder, string? title)
     {
         var name = folder ?? string.Empty;
+        var ours = Tokens(Normalise(name));
         var theirs = Tokens(Normalise(title));
         var cut = Math.Max(SpacedDash(name), name.LastIndexOf(": ", StringComparison.Ordinal));
-        var whole = Names(Tokens(Normalise(name)), theirs);
-        var rank = whole > 0 ? whole + 2 : cut > 0 ? Names(Tokens(Normalise(name[(cut + 1)..])), theirs) : 0;
-        return (rank, Overlap(Tokens(Normalise(name)), theirs).Jaccard);
+        var after = cut > 0 ? Tokens(Normalise(name[(cut + 1)..])) : [];
+        var whole = Names(ours, theirs);
+        return (whole > 0 ? whole + 2 : Names(after, theirs), Overlap(ours, theirs).Jaccard);
     }
 
     // 2: the same words; 1: all of ours are among theirs; 0: neither.
