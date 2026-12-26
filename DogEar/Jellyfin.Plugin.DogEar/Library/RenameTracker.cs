@@ -44,8 +44,9 @@ public sealed class RenameTracker : IHostedService
     // key and length count here. Under _gate.
     private readonly Dictionary<Guid, Seen> _editKeys = new();
 
-    // The books Jellyfin is still reading (FilesByKey.BeingRead), and since when. Under _gate.
-    private readonly Dictionary<Guid, DateTime> _reading = new();
+    // The books Jellyfin is still reading (FilesByKey.BeingRead), since when, and their files' sizes on disk then: with others
+    // there, the wait is a new one. Under _gate.
+    private readonly Dictionary<Guid, (DateTime Since, string OnDisk)> _reading = new();
 
     // Whose state of which items Jellyfin has still to be given, as their places moved: one it couldn't save stays for the
     // next pass. Under _gate.
@@ -528,7 +529,7 @@ public sealed class RenameTracker : IHostedService
         {
             return File.Exists(path)
                 || (Directory.Exists(path) && Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
-                    .Any(f => Path.GetFileName(f).ToLowerInvariant() == first.Name && new FileInfo(f).Length == first.Size
+                    .Any(f => Path.GetFileName(f).ToLowerInvariant() == first.Name && FileKey.SizeOnDisk(f) == first.Size
                         && !to.Files.Any(moved => string.Equals(moved.Path, f, StringComparison.Ordinal))));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -575,7 +576,7 @@ public sealed class RenameTracker : IHostedService
 
     // The files of the index by their key as it is now, and by the one they had when their tags changed since the last pass
     // (lastKeys, by item). Every match shares the wanted size, so only that size's files need comparing.
-    private sealed class FilesByKey(Dictionary<Guid, (Book Book, int Index)> files, IReadOnlyDictionary<Guid, Seen> lastKeys, Dictionary<Guid, DateTime> reading)
+    private sealed class FilesByKey(Dictionary<Guid, (Book Book, int Index)> files, IReadOnlyDictionary<Guid, Seen> lastKeys, Dictionary<Guid, (DateTime Since, string OnDisk)> reading)
     {
         private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _now = new();
         private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _before = new();
@@ -653,10 +654,13 @@ public sealed class RenameTracker : IHostedService
         {
             if (!_beingRead.TryGetValue(book.Id, out var waits))
             {
-                bool unlike;
+                var unlike = false;
+                var onDisk = string.Empty;
                 try
                 {
-                    unlike = book.Files.Where((f, i) => book.KeyAt(i) is { } key && FileKey.SizeOnDisk(f.Path) is { } size && size != key.Size).Any();
+                    var sizes = book.Files.Select(f => FileKey.SizeOnDisk(f.Path)).ToList();
+                    unlike = sizes.Where((size, i) => size is not null && book.KeyAt(i) is { } key && size != key.Size).Any();
+                    onDisk = string.Join(' ', sizes);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -665,7 +669,12 @@ public sealed class RenameTracker : IHostedService
 
                 if (unlike)
                 {
-                    waits = reading.TryAdd(book.Id, DateTime.UtcNow) || DateTime.UtcNow - reading[book.Id] < ReadWithin;
+                    waits = !reading.TryGetValue(book.Id, out var wait) || wait.OnDisk != onDisk
+                        || DateTime.UtcNow - wait.Since < ReadWithin;
+                    if (wait.OnDisk != onDisk)
+                    {
+                        reading[book.Id] = (DateTime.UtcNow, onDisk);
+                    }
                 }
                 else
                 {

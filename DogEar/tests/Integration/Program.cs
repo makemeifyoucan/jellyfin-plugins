@@ -5358,6 +5358,16 @@ allItems.RemoveAll(catchParts.Contains);
     RenameTracker.ReadWithin = rnReadWithin;
     Check("... a file never read again: waited for a while only, then the others go by what Jellyfin has", rnKeyWaits == 2_500_003 && store.Get(user.Id, rnFiles[2].Id)?.S == 2_600_003, $"{rnKeyWaits} {store.Get(user.Id, rnFiles[2].Id)?.S}");
 
+    // That wait is over for the files as they were on disk then: renumbered after it, they are waited for anew.
+    RenameTracker.ReadWithin = TimeSpan.FromSeconds(1);
+    await Task.Delay(1100);
+    PutOnDisk(1_500_000, 2_500_001, 2_600_002, 2_600_003, 2_500_004);
+    await Sizes(1_500_000, 2_500_001, 2_600_002, 2_500_004, 2_500_004);
+    await Sizes(1_500_000, 2_500_001, 2_600_002, 2_600_003, 2_500_004);
+    RenameTracker.ReadWithin = rnReadWithin;
+    Check("... and renumbered after that wait: waited for anew, the place goes with its sound", store.Get(user.Id, rnFiles[3].Id)?.P == Min(3), PlacesNow());
+    File.Delete(Path.Combine(rnDisk, "05.mp3"));
+
     // A library of links: Jellyfin has the size of the file a link leads to (ManagedFileSystem.cs 12.4, lines 260-270).
     var rnFar = Path.Combine(rnRoot, "far.mp3");
     PutOnDisk(2_500_001, 2_500_002, 2_500_003, 2_500_004);
@@ -5493,7 +5503,25 @@ using (var nestIndex = new BookIndex(nestLibrary, overrides, NullLogger<BookInde
     Directory.CreateDirectory(coverFolder.Path);
     File.WriteAllBytes(Path.Combine(coverFolder.Path, "cover.jpg"), new byte[10]);
     nestItems.AddRange(new[] { coverFolder, coverNew, awayFolder, copyFolder });
-    foreach (var (at, from, size) in new[] { (coverNew, coverFolder, 2_310_001), (copyFolder, awayFolder, 2_340_001) })
+
+    // Files that are links, left out of the library in the settings, with another copy in it; and one Jellyfin has no size of.
+    var linkFolder = FolderAt(Path.Combine(nestRoot, "Author", "Linked"));
+    var linkCopy = FolderAt(Path.Combine(nestRoot, "Author", "Linked copy"));
+    var unreadFolder = FolderAt(Path.Combine(nestRoot, "Author", "Linked, unread"));
+    foreach (var part in new[] { 1, 2 })
+    {
+        var linkedTo = Path.Combine(nestRoot, $"linked to {part}.bin");
+        using (var f = File.Create(linkedTo)) { f.SetLength(2_350_000 + part); }
+        foreach (var of in new[] { linkFolder, unreadFolder })
+        {
+            File.CreateSymbolicLink(Path.Combine(Directory.CreateDirectory(of.Path).FullName, $"Part {part}.mp3"), linkedTo);
+        }
+    }
+
+    var unreadPart = UpPart(unreadFolder.Path, "Part 1.mp3", 0);
+    unreadPart.Size = null;
+    nestItems.AddRange(new BaseItem[] { linkFolder, linkCopy, unreadFolder, unreadPart });
+    foreach (var (at, from, size) in new[] { (coverNew, coverFolder, 2_310_001), (copyFolder, awayFolder, 2_340_001), (linkCopy, linkFolder, 2_350_001) })
     {
         nestItems.AddRange(new[] { UpPart(at.Path, "Part 1.mp3", size), UpPart(at.Path, "Part 2.mp3", size + 1) });
         store.AddBookmark(user.Id, from.Id, 1, TimeSpan.FromMinutes(4).Ticks, "moved", FileKey.From(size + 1, "Part 2.mp3"));
@@ -5512,6 +5540,8 @@ using (var nestIndex = new BookIndex(nestLibrary, overrides, NullLogger<BookInde
     await nestRenames.MigrateAsync();
     Check("a book's files moved, its old folder left behind with a cover: its bookmarks and speed follow", NestStored(coverNew) == "1 1.3" && store.GetBookmarks(user.Id, coverNew.Id)[0].FileIndex == 1, NestStored(coverNew));
     Check("a book whose drive is away: another copy of it doesn't take its bookmarks and speed", NestStored(awayFolder) == "1 1.3" && NestStored(copyFolder) == "0 ", $"{NestStored(awayFolder)} | {NestStored(copyFolder)}");
+    Check("a book of links still at its old path: another copy of it doesn't take its bookmarks and speed", NestStored(linkFolder) == "1 1.3" && NestStored(linkCopy) == "0 ", $"{NestStored(linkFolder)} | {NestStored(linkCopy)}");
+    Check("a link Jellyfin has no size of yet: the size of the file it leads to", nestIndex.GetBook(unreadFolder.Id)?.KeyAt(0)?.Size == 2_350_001, $"{nestIndex.GetBook(unreadFolder.Id)?.KeyAt(0)?.Size}");
 }
 
 Directory.Delete(nestRoot, true);
