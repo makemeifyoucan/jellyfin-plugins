@@ -9,7 +9,8 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 
 /// <summary>
 /// Copies a tracked position into Jellyfin's own watched state for an item that replaced another (a renamed or
-/// combined file), so native screens and other apps agree. Only fills in a blank state, never overwrites newer listening.
+/// combined file), so native screens and other apps agree. Only fills in a blank state, never overwrites newer listening,
+/// except where the item's own file is another one now (<see cref="Replace"/>).
 /// A favourite mark is copied the same way.
 /// The user's data is read and saved on the library's live item (live: BookService.LiveItem), read inside the copy's own
 /// try: the index's copy would read and save back the user's data as it was when the index was built, losing a favourite

@@ -5236,9 +5236,11 @@ allItems.RemoveAll(catchParts.Contains);
         await renames.MigrateAsync();
     }
     // Jellyfin's own state of a file, and DogEar's, as minutes in it, "all" for a finished one, "-" for none.
-    UserItemData Own(int i) => userData.TryGetValue((user.Id, rnFiles[i].Id), out var d) ? d : userData[(user.Id, rnFiles[i].Id)] = new UserItemData { Key = $"{rnFiles[i].Id}" };
+    UserItemData Own(int i) => userDataMgr.GetUserData(user, rnFiles[i])!; // ! : the fake makes one
     string OwnNow() => string.Join(" ", rnFiles.Select((_, i) => Own(i) is var d && d.Played ? "all" : d.PlaybackPositionTicks > 0 ? $"{d.PlaybackPositionTicks / Min(1)}" : "-"));
     string PlacesNow() => string.Join(" ", rnFiles.Select(f => store.Get(user.Id, f.Id) is not { } at ? "-" : at.F ? "all" : $"{at.P / Min(1)}"));
+    bool BothStart(string wanted) => PlacesNow().StartsWith(wanted, StringComparison.Ordinal) && OwnNow().StartsWith(wanted, StringComparison.Ordinal);
+    string BothNow() => $"{PlacesNow()} | {OwnNow()}";
     void HeardIn(int i, int? minutes) // null: finished
     {
         store.Set(user.Id, rnFiles[i].Id, Min(minutes ?? 0), minutes is null, FileKey.From(rnFiles[i].Size, rnFiles[i].Path));
@@ -5257,16 +5259,16 @@ allItems.RemoveAll(catchParts.Contains);
     var rnBefore = DateTime.UtcNow.AddMinutes(-1);
     await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
     Check("an intro put first and every file renumbered: places and finished marks stay with their sound, Jellyfin's own too",
-        PlacesNow() == "- all all 3 -" && OwnNow() == "- all all 3 -", $"{PlacesNow()} | {OwnNow()}");
+        PlacesNow() == "- all all 3 -" && OwnNow() == "- all all 3 -", BothNow());
     Check("... and when a place was last changed goes with it", store.ChangedByHandSince(user.Id, rnFiles[3].Id, rnBefore) && !store.ChangedByHandSince(user.Id, rnFiles[0].Id, rnBefore));
     await Sizes(2_500_001, 2_500_002, 2_500_003, 2_500_004);
-    Check("... and taken out again: back where they were", PlacesNow() == "all all 3 - -" && OwnNow().StartsWith("all all 3 -", StringComparison.Ordinal), $"{PlacesNow()} | {OwnNow()}");
+    Check("... and taken out again: back where they were", PlacesNow() == "all all 3 - -" && OwnNow().StartsWith("all all 3 -", StringComparison.Ordinal), BothNow());
     await Sizes(2_500_002, 2_500_003, 2_500_004);
-    Check("... and its first file taken out, the others renumbered: each keeps its own", PlacesNow() == "all 3 - - -" && OwnNow().StartsWith("all 3 -", StringComparison.Ordinal), $"{PlacesNow()} | {OwnNow()}");
+    Check("... and its first file taken out, the others renumbered: each keeps its own", PlacesNow() == "all 3 - - -" && OwnNow().StartsWith("all 3 -", StringComparison.Ordinal), BothNow());
 
     await Afresh();
     await Sizes(2_500_001, 2_500_003, 2_500_002, 2_500_004);
-    Check("two files change numbers: each keeps its own place", PlacesNow().StartsWith("all 3 all -", StringComparison.Ordinal) && OwnNow().StartsWith("all 3 all -", StringComparison.Ordinal), $"{PlacesNow()} | {OwnNow()}");
+    Check("two files change numbers: each keeps its own place", BothStart("all 3 all -"), BothNow());
 
     await Afresh();
     HeardIn(3, 5);
@@ -5276,7 +5278,7 @@ allItems.RemoveAll(catchParts.Contains);
     HeardIn(3, 5);
     HeardIn(2, 4);
     await Sizes(2_500_001, 2_500_002, 2_500_004);
-    Check("... heard later than it: the same", PlacesNow().StartsWith("all all 5", StringComparison.Ordinal) && OwnNow().StartsWith("all all 5", StringComparison.Ordinal), $"{PlacesNow()} | {OwnNow()}");
+    Check("... heard later than it: the same", BothStart("all all 5"), BothNow());
 
     await Afresh();
     await Sizes(2_510_001, 2_510_002, 2_510_003, 2_510_004);
@@ -5298,12 +5300,14 @@ allItems.RemoveAll(catchParts.Contains);
     libraryLocations.Add(rnRoot);
     PutOnDisk(2_500_001, 2_500_002, 2_500_003, 2_500_004);
     await Afresh();
+    store.AddBookmark(user.Id, rnFolder.Id, 0, Min(1), "in the first", index.GetBook(rnFolder.Id)!.KeyAt(0)); // ! : in the library
     PutOnDisk(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
     await Sizes(1_500_000, 2_500_002, 2_500_003, 2_500_004, 2_500_004);
     await Sizes(1_500_000, 2_500_001, 2_500_003, 2_500_004, 2_500_004);
     var rnHalf = PlacesNow();
     await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
-    Check("renumbered files read one by one, DogEar looking in between: each place is with its sound at the end", PlacesNow() == "- all all 3 -" && OwnNow() == "- all all 3 -", $"{rnHalf} then {PlacesNow()} | {OwnNow()}");
+    Check("renumbered files read one by one, DogEar looking in between: each place is with its sound at the end", PlacesNow() == "- all all 3 -" && OwnNow() == "- all all 3 -", $"{rnHalf} then {BothNow()}");
+    Check("... and each bookmark", store.GetBookmarks(user.Id, rnFolder.Id) is [{ FileIndex: 1 }], string.Join(",", store.GetBookmarks(user.Id, rnFolder.Id).Select(b => b.FileIndex)));
     libraryLocations.Remove(rnRoot);
     Directory.Delete(rnRoot, true);
     folders.Remove(rnFolder);

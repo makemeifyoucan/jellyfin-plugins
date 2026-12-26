@@ -204,12 +204,7 @@ public sealed class ProgressStore : IDisposable
         lock (_lock)
         {
             var u = GetOrCreate(userId);
-            if (!u.Bookmarks.TryGetValue(bookId, out var list))
-            {
-                list = new List<Bookmark>();
-                u.Bookmarks[bookId] = list;
-            }
-
+            var list = BookmarksIn(u, bookId);
             if (list.Count >= MaxBookmarksPerBook)
             {
                 return null;
@@ -348,29 +343,33 @@ public sealed class ProgressStore : IDisposable
         lock (_lock)
         {
             var touched = new HashSet<(Guid User, Guid Item)>();
-            var taken = new List<(UserProgress Of, Guid User, Guid To, TrackedPosition Entry, Change? Change)>();
+            var taken = new List<(Guid User, Guid To, TrackedPosition Entry, Change? Change)>();
             foreach (var (user, from, to) in moves)
             {
                 if (_users.TryGetValue(user, out var u) && u.Items.Remove(from, out var entry))
                 {
-                    taken.Add((u, user, to, entry, _changes.Remove((user, from), out var change) ? change : null));
+                    taken.Add((user, to, entry, _changes.Remove((user, from), out var change) ? change : null));
                     touched.Add((user, from));
                 }
             }
 
-            foreach (var (u, user, to, entry, change) in taken)
+            foreach (var (user, to, entry, change) in taken)
             {
-                if (u.Items.TryGetValue(to, out var there) && there.T >= entry.T
+                var items = _users[user].Items;
+                if (items.TryGetValue(to, out var there) && there.T >= entry.T
                     && (there.Key is not { } key || key.Size == entry.Key?.Size || key.Size == keyOf(to)?.Size))
                 {
                     continue;
                 }
 
-                u.Items[to] = entry;
-                _changes.Remove((user, to));
+                items[to] = entry;
                 if (change is { } at)
                 {
                     _changes[(user, to)] = at;
+                }
+                else
+                {
+                    _changes.Remove((user, to));
                 }
 
                 touched.Add((user, to));
@@ -404,11 +403,7 @@ public sealed class ProgressStore : IDisposable
         {
             var u = GetOrCreate(userId);
             u.Bookmarks.Remove(fromBook);
-            if (!u.Bookmarks.TryGetValue(toBook, out var list))
-            {
-                list = new List<Bookmark>();
-                u.Bookmarks[toBook] = list;
-            }
+            var list = BookmarksIn(u, toBook);
 
             foreach (var b in bookmarks)
             {
@@ -507,12 +502,7 @@ public sealed class ProgressStore : IDisposable
             from.Remove(mark);
             mark.FileIndex = fileIndex;
             mark.Follow(key);
-            if (!u.Bookmarks.TryGetValue(toBook, out var to))
-            {
-                u.Bookmarks[toBook] = to = new List<Bookmark>();
-            }
-
-            to.Add(mark);
+            BookmarksIn(u, toBook).Add(mark);
             MarkDirty();
             return true;
         }
@@ -576,6 +566,16 @@ public sealed class ProgressStore : IDisposable
         }
 
         return u;
+    }
+
+    private static List<Bookmark> BookmarksIn(UserProgress u, Guid book)
+    {
+        if (!u.Bookmarks.TryGetValue(book, out var list))
+        {
+            u.Bookmarks[book] = list = new List<Bookmark>();
+        }
+
+        return list;
     }
 
     // PlayedOn (a device's id: it outlives the device's session, which ends as its connection drops), PlayedAt: the last
