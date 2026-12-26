@@ -261,7 +261,12 @@ public sealed partial class M4bCombiner
         // The new files the commit placed: there, with their partial file gone (moved to them). A file of that name that
         // came since, with its partial still there, isn't the job's.
         var placed = job.Finals.Where((f, i) => File.Exists(f) && !File.Exists(job.Partials[i])).ToList();
+        var finished = placed.Count == job.Finals.Count && job.Originals.All(m => File.Exists(m.To) && !File.Exists(m.From));
+        // An original in neither place (removed by hand since, the record left behind): the new files may be all the book has,
+        // so nothing is undone.
+        var undo = job.Committing && !finished && job.Originals.All(m => File.Exists(m.To) || File.Exists(m.From));
         KillWriters(job.Partials);
+        var left = undo ? DeleteNewFiles(placed) : []; // before the partial files, which the next start needs if this one is cut off too
         job.Partials.ForEach(f => TryDelete(f));
         TryDeleteWork(job.Work);
         string what;
@@ -269,16 +274,15 @@ public sealed partial class M4bCombiner
         {
             what = "its unfinished new files were deleted, and the book is as it was";
         }
-        else if (placed.Count == job.Finals.Count && job.Originals.All(m => File.Exists(m.To) && !File.Exists(m.From)))
+        else if (finished)
         {
             _listing.Report(job.Folder, job.NewPaths); // the server may have stopped before the new files were listed
             what = "the change had finished, and is kept";
         }
-        else if (job.Originals.All(m => File.Exists(m.To) || File.Exists(m.From)))
+        else if (undo)
         {
             // An original aside whose place something else has taken can't go back: the undo says so (KeepUndo).
             var back = UndoCommit(job.Folder, Aside(job), job.Migration, job.NewPaths);
-            var left = DeleteNewFiles(placed);
             _listing.Report(job.Folder); // new files went, and originals came back, even when not all of them could
             if (!back)
             {
@@ -291,8 +295,6 @@ public sealed partial class M4bCombiner
         }
         else
         {
-            // An original in neither place (removed by hand since, the record left behind): the new files may be all the
-            // book has, so nothing is undone.
             what = "some of its original files are gone, so its new files were left as they are";
         }
 
