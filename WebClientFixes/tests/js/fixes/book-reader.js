@@ -41,6 +41,12 @@ test('book-reader', async check => {
         const may = await reader(['book-reader'], true);
         await may[by](BOOK);
         check('book-reader: ' + by + ': a user who may download is left to Jellyfin', may.asked.join() === 'GET ' + BOOK && may.count() === 0, may.asked.join());
+        const lost = await reader(['book-reader'], true), before = await lost[by](BOOK); // the fake server refuses it
+        check('book-reader: ' + by + ': downloads taken away on an open page: after one refusal, books open', before === 403 && await lost[by](BOOK) === 200 && lost.count() === 1, lost.asked.join());
+        lost.w.ApiClient.getCurrentUserId = () => 'other';
+        lost.w.localStorage.setItem('user-other-here', JSON.stringify({ Policy: { EnableContentDownloading: true } }));
+        await lost[by](BOOK);
+        check('book-reader: ' + by + ': one user\'s refusal is not the next user\'s', /Download/.test(lost.asked[2]), lost.asked.join());
         const same = await reader(['book-reader']);
         for (const [method, url] of OTHERS) {
             await same[by](url, method);
