@@ -610,16 +610,18 @@ test('skipped-load', async check => {
     // A song playing, a channel picked, then another song as the channel's stream is opened (live), or its stream is one
     // the server didn't open: as without the fix, the song is lost (Jellyfin's) and the channel plays alone, where a
     // Stop ends it. The player isn't let go of for the song: the channel's stream couldn't be withheld.
-    const tuned = async (fixes, live) => {
+    const tuned = async (fixes, live, twice) => {
         const t = await skips(fixes, { live });
         await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed();
         await t.pickHeld('info', Object.assign({}, film1, { Type: 'TvChannel' })); await wait(3000); t.pm.unhold('playbackInfo');
-        await t.ask(song2); await t.info(); await wait(1500);
+        await t.ask(song2); if (twice) { await t.ask(songItem('song3')); }
+        await t.info(); await wait(1500);
         t.playing = t.sounding() + ' ' + t.now();
         await t.pm.stop(); await wait(1500);
         return t;
     };
-    const [tunedOn, tunedOff, plain] = await Promise.all([tuned('f=skipped-load', true), tuned('f=', true), tuned('f=skipped-load', false)]);
+    const [tunedOn, tunedOff, plain, tunedTwice] = await Promise.all([tuned('f=skipped-load', true), tuned('f=', true), tuned('f=skipped-load', false), tuned('f=skipped-load', true, true)]);
+    check('skipped-load: ...and so with two songs picked as it is opened: the first one lost doesn\'t let the second play beside the channel', tunedTwice.playing === 'film1 film1' && !tunedTwice.sounding() && !tunedTwice.failed(), tunedTwice.playing + ' ' + tunedTwice.detail());
     check('skipped-load: a song picked as a channel picked over a playing song is opened: the channel plays alone, as without the fix, and a Stop ends it', tunedOn.playing === 'film1 film1' && tunedOff.playing === 'film1 film1' && plain.playing === 'film1 film1' && !plain.sounding() && !tunedOn.sounding() && !tunedOn.counted() && !tunedOn.failed(), tunedOn.playing + ' ' + tunedOn.detail() + ' | off ' + tunedOff.playing + ' ' + tunedOff.detail() + ' | not opened ' + plain.playing + ' ' + plain.detail());
     // A channel has a number as anything else: picked first and answered late, it is refused where the players are
     // asked, no stream of it opened yet; picked last, the song before it is.

@@ -74,7 +74,7 @@
 // Retired by a plugin release (FixedIn).
 var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (noteElement)
 var picksUnderWay = []; // when each play not of theme media was asked for, until it settles
-var newestChannel = false; // whether the newest numbered play asked about (playAsked) is a channel's
+var channelPlays = {}; // the numbers of the channels' plays asked about (playAsked)
 var themeIds = null; // the items of the last theme media asked for, no song or video of the user's since
 var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
 
@@ -223,12 +223,14 @@ function playAsked(n, item) {
     if (!playsHere(foundPm)) {
         return false;
     }
-    var fetched = playPending() && !newestChannel; // the play before this one: olderPlay makes this one the newest
+    var fetched = playPending() && !channelPlays[newestPlay]; // the play before this one: olderPlay makes this one the newest
     if (olderPlay(n)) {
         tellOlder();
         return true;
     }
-    newestChannel = channel(item);
+    if (channel(item)) {
+        channelPlays[n] = true;
+    }
     var current = currentPlayer(foundPm);
     if (fetched && webPlayer(current) && !current.streamInfo) {
         foundPm._currentPlayer = null;
