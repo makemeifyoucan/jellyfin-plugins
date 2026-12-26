@@ -1671,7 +1671,7 @@
             var o = Object.assign({}, m.options), ids = (o.items || o.ids || []).map(function (i) { return bareId(i.Id || i); });
             o.startIndex = Math.max(0, ids.indexOf(bareId(item.Id)));
             o.startPositionTicks = Math.floor(ticks);
-            log('an older start plays elsewhere: asked again', { item: item.Id });
+            log('an older start in its way: asked again', { item: item.Id });
             setTimeout(function () { Promise.resolve(deps.playbackManager.play(o)).catch(noop); }, 0);
         }
 
@@ -1727,10 +1727,17 @@
         }
 
         // playbackManager's 'playbackstop' naming a next item: this player, stopped for a play that isn't the newest, is
-        // let go, or the newer one would throw on it (see "a leftover player after a video").
+        // let go, or the newer one would throw on it (see "a leftover player after a video"). Should the newer one be
+        // what it played (the older play came to its stop only then: it fetches its items first, 12.4 lines 2139-2141),
+        // that is asked again, from the place jellyfin-web read as it stopped it: the older one's file won't be played.
         function stoppedForOlder(pm, info) {
-            if (info.player === self && startOf(named, 0, false, (named.playOptions || {}).aspectRatio).n < newest()) {
-                letGo(pm, 'stopped for an older start');
+            var older = startOf(named, 0, false, (named.playOptions || {}).aspectRatio).n, was = info.state || {};
+            if (info.player !== self || !(older < newest())) {
+                return;
+            }
+            letGo(pm, 'stopped for an older start');
+            if (older < playHere.n && was.NowPlayingItem) {
+                again(playHere, was.NowPlayingItem, (was.PlayState || {}).PositionTicks || 0);
             }
         }
 
@@ -1751,8 +1758,9 @@
                 again(m, streamInfo.item, streamInfo.playerStartPositionTicks || 0);
             }
             lost(streamInfo, m);
-            tellStart(streamInfo, 'interrupted', ++startsAsked); // untold, DogEar would send its own start again
-            if (older) {
+            if (!older) {
+                tellStart(streamInfo, 'interrupted', ++startsAsked); // untold, DogEar would send its own start again
+            } else {
                 // The change of item that named it is over with it, and no start will be reported to replace a player
                 // left current with nothing loaded for it: let go, as for a play a Stop overtook (see unanswered), or
                 // the newer play would throw on it.
