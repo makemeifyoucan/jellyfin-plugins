@@ -1539,104 +1539,77 @@ run(async () => {
         t.server.state = 'up';
         await until(() => t.card() && /Restarted in 34 seconds/.test(t.card().textContent) && !/Checking/.test(t.card().textContent), 1000);
     };
-    const HELD = /The page reloads when you open another page with nothing playing/;
+    const OFFER = /Something was playing, so the page wasn't reloaded/;
     const goTo = (t, hash) => { t.w.location.hash = hash; }; // hashchange follows
     const said = t => t.navigations.length + ' ' + (t.card() && t.card().textContent);
+    const offered = t => !!t.card() && OFFER.test(t.card().textContent) && !!t.card().querySelector('[data-sci="reload"]') && !!t.card().querySelector('[data-sci="done"]');
     {
-        // Held through the report's end, another page, and the playback's own end, when something may be being typed.
+        // The offer goes by itself, as over a film; comes again at the next page with nothing playing, and then stays.
         const t = await open();
         const el = playIn(t);
         await restartedWith(t);
-        check('playing: the card says how the restart went, and that the reload waits', !!t.card() && HELD.test(t.card().textContent) &&
-            !/Reloading the page/.test(t.card().textContent) && !!t.card().querySelector('[data-sci="done"]'), t.card() && t.card().textContent);
+        check('playing: the card says how the restart went, and offers the reload', offered(t) && !/Reloading the page/.test(t.card().textContent), said(t));
         await wait(500);
-        check('playing: no reload, and the report goes as it does without one', t.navigations.length === 0 && !t.card(), said(t));
+        check('playing: no reload, and the card goes', t.navigations.length === 0 && !t.card(), said(t));
+        t.doc.title = 'Home';
         goTo(t, '#/home');
         await wait(300);
-        check('playing: another page while it plays: still held', t.navigations.length === 0 && !t.card(), said(t));
+        check('playing: another page while it plays: no card', t.navigations.length === 0 && !t.card(), said(t));
         el.removeAttribute('src');
-        await wait(400);
-        check('playing: ended: the page stays as it is', t.navigations.length === 0 && !t.card(), said(t));
-        goTo(t, '#/home?query=star');
-        await wait(400);
-        check('playing: ...also as its search is typed, which changes the address', t.navigations.length === 0 && !t.card(), said(t));
+        t.doc.title = 'Movies';
         goTo(t, '#/movies');
-        const shown = await until(() => t.card() || t.navigations.length, 1000) && !!t.card();
-        await until(() => t.navigations.length, 1000);
-        check('playing: the next page: it reloads at once, with no countdown to begin typing in', t.navigations.length === 1 && !shown && t.errors.length === 0,
-            shown + ' ' + said(t) + ' ' + t.errors.join(' | '));
+        await until(() => t.card(), 1000);
+        await wait(500);
+        check('playing: ended, and another page: offered again until answered, no reload by itself', offered(t) && t.navigations.length === 0, said(t));
+        goTo(t, '#/home?query=star');
+        await wait(200);
+        check('playing: ...on the pages after too', offered(t) && t.navigations.length === 0, said(t));
+        t.click(t.card().querySelector('[data-sci="reload"]'));
+        const kept = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
+        check('playing: Reload now reloads, the tab\'s title then that of the page', t.navigations.length === 1 && kept.title === 'Movies' && t.errors.length === 0,
+            kept.title + ' ' + said(t) + ' ' + t.errors.join(' | '));
         await shut(t);
     }
     {
-        // The video page counts by its address, whatever its player holds. Left while the report still shows, its player
-        // stopping a moment later.
+        // The video page counts by its address, whatever its player holds. Left while the card still shows, its player
+        // stopping a moment later: the card stays past its time.
         const t = await open({ hash: '#/video' });
         const el = playIn(t, 'video');
         await restartedWith(t);
-        const waits = !!t.card() && HELD.test(t.card().textContent);
+        const waits = offered(t);
         goTo(t, '#/home');
         await wait(20);
         el.remove();
-        const reloaded = await until(() => t.navigations.length, 1500);
-        check('playing: the video page holds the reload, and leaving it reloads', waits && reloaded, waits + ' ' + said(t));
+        await wait(500);
+        check('playing: the video page counts, and leaving it keeps the offer', waits && offered(t) && t.navigations.length === 0, waits + ' ' + said(t));
         await shut(t);
     }
     {
-        // Something played during the countdown: held then.
+        // Something played during the countdown: offered then.
         const t = await open();
         await restartedWith(t);
         const counting = !!t.card() && /Reloading the page in/.test(t.card().textContent);
         playIn(t, 'video');
         await wait(250);
-        check('playing: begun during the countdown: held', counting && t.navigations.length === 0 && !!t.card() && HELD.test(t.card().textContent),
-            counting + ' ' + said(t));
+        check('playing: begun during the countdown: offered instead', counting && t.navigations.length === 0 && offered(t), counting + ' ' + said(t));
         await shut(t);
     }
-    {
-        // A book whose stream failed in the restart: Play brings it back, so the reload would still lose it.
+    for (const button of ['done', 'hide']) {
+        // Answered: not asked again.
         const t = await open();
         const el = playIn(t);
-        Object.defineProperty(el, 'error', { value: { code: 2 } });
         await restartedWith(t);
-        goTo(t, '#/home');
-        await wait(400);
-        check('playing: a player whose stream failed holds it too', t.navigations.length === 0, said(t));
-        await shut(t);
-    }
-    {
-        // Done takes the report, not the reload.
-        const t = await open();
-        const el = playIn(t);
-        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
-        const done = t.card().querySelector('[data-sci="done"]');
-        if (done) { t.click(done); }
+        const b = t.card().querySelector('[data-sci="' + button + '"]');
+        if (b) { t.click(b); }
         const gone = !t.card();
         el.removeAttribute('src');
-        t.doc.title = 'Movies';
-        goTo(t, '#/movies');
-        await until(() => t.navigations.length, 1000);
-        const kept = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
-        check('playing: Done takes the report, not the reload', !!done && gone && t.navigations.length === 1, gone + ' ' + said(t));
-        check('playing: ...and the tab\'s title is again that of the page it is on now', kept.title === 'Movies', kept.title);
-        await shut(t);
-    }
-    {
-        // Held for hours (a film): the report still shows after the reload, a plugin that failed with it.
-        const t = await open();
-        const el = playIn(t);
-        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
-        t.w.ServerControlInterface.state().mon.backAt -= 2 * 3600000;
-        el.removeAttribute('src');
         goTo(t, '#/home');
-        await until(() => t.navigations.length, 1000);
-        const session = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));
+        await wait(300);
+        check('playing: ' + button + ' ends the offer', gone && !t.card() && t.navigations.length === 0, gone + ' ' + said(t));
         await shut(t);
-        const t2 = await open({ session });
-        check('playing: held for two hours: the report shows after the reload', !!t2.card() && /Broken/.test(t2.card().textContent), t2.card() && t2.card().textContent);
-        await shut(t2);
     }
     {
-        // Not under a dialog, and once for two restarts.
+        // Not over a dialog, and one offer for two restarts.
         const t = await open();
         const el = playIn(t);
         await restartedWith(t);
@@ -1648,14 +1621,15 @@ run(async () => {
         el.removeAttribute('src');
         goTo(t, '#/dashboard/settings');
         await wait(400);
-        const underDialog = t.navigations.length === 0 && !!t.dialog();
+        const underDialog = !t.card() && !!t.dialog();
         t.click(t.dialog().querySelector('[data-act="cancel"]'));
         goTo(t, '#/home');
-        await until(() => t.navigations.length, 1500);
+        await until(() => t.card(), 1000);
+        const again = offered(t);
+        if (again) { t.click(t.card().querySelector('[data-sci="done"]')); }
         goTo(t, '#/movies');
-        await wait(400);
-        check('playing: the reload waits for a dialog, and comes once for two restarts', opened && underDialog && t.navigations.length === 1,
-            [opened, underDialog, t.navigations.length].join());
+        await wait(300);
+        check('playing: the offer waits for a dialog, and is one for two restarts', opened && underDialog && again && !t.card(), [opened, underDialog, again, said(t)].join());
         await shut(t);
     }
     {
@@ -1671,7 +1645,7 @@ run(async () => {
         el.removeAttribute('src');
         goTo(t, '#/home');
         await wait(400);
-        check('playing: signed in as a viewer since: no card of a restart, no reload', !t.card() && t.navigations.length === 0, t.navigations.length + ' ' + (t.card() && t.card().textContent));
+        check('playing: signed in as a viewer since: no card of a restart, no offer', !t.card() && t.navigations.length === 0, t.navigations.length + ' ' + (t.card() && t.card().textContent));
         await shut(t);
     }
     {

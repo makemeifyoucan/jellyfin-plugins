@@ -10,7 +10,7 @@
  *   held for the same dialog.
  * - The restart card: a card in the corner follows every restart (whoever started it) through its stages: shutting
  *   down, offline, starting, back. Then it reports how long it took and any plugin that failed to load, and reloads
- *   the page so it runs the server's current scripts: when something plays in it, at the next page opened once it doesn't.
+ *   the page so it runs the server's current scripts; when something plays in it, it offers that instead.
  *
  * - Health alerts: the server checks its health every few minutes, and administrators' dashboard pages say in the
  *   corner when a check turns bad, until it is dismissed on that device or changes.
@@ -33,7 +33,7 @@
  * - following a restart.
  *   - its stages: from the server's Ping, until it is back.
  *   - back: the report, the reload, the notification and the sound; leaving the page meanwhile.
- *   - a reload held: while something plays in this page.
+ *   - a reload offered: when something plays in this page.
  * - maintenance mode: the maintenance screen, its polling, and the notice on the sign-in page.
  * - the card: the corner card for a restart, a scheduled restart, maintenance mode and the health alerts; sci-status for
  *   the settings page.
@@ -106,9 +106,8 @@
     var statusTaken = 0; // the request whose answer status holds
     var alertsShown = []; // the keys of the alerts the card shows: Dismiss marks those
     var mon = null; // the restart being followed
-    var owed = null; // a restart whose reload waits for the next page opened with nothing playing
+    var owed = null; // a restart the page wasn't reloaded after, as something played: its card offers that
     var timer = null; // the restart's: its next look at the server, its reload or its report's end
-    var quietTimer = null; // a held reload's look, once on another page
     var ticks = 0; // tick()'s looks so far
     var reloading = false;
     var cardHidden = false;
@@ -922,7 +921,7 @@
     // -------------------------------- back
 
     function back(ping) {
-        owed = null; // an earlier restart's reload: this one's does for both
+        owed = null; // an earlier restart's reload: this one's, or its offer, does for both
         mon.phase = 'back';
         mon.backAt = Date.now();
         // Not of a restart noticed only once it was over.
@@ -1073,23 +1072,22 @@
         }
     });
 
-    // -------------------------------- a reload held
+    // -------------------------------- a reload offered
 
     // Players go on through a restart from what they have loaded, so the reload would be what stops them. Whether a
     // reload would stop something here: a player with an item loaded, playing or paused (jellyfin-web's own and DogEar's
     // take their element's source away at a stop: 12.4's src/components/htmlMediaHelper.js:188-192; in Safari hls.js
-    // gives it as a source inside), or its video page, whatever its player holds. One whose stream failed too: Play
-    // brings a book of DogEar's back, and jellyfin-web stops its own song itself. Only looked at, never acted on.
+    // gives it as a source inside), or its video page, whatever its player holds. Only looked at, never acted on.
     function playsHere() {
         return /^#!?\/video\b/i.test(location.hash) ||
             !!document.querySelector('audio[src]:not([src=""]),video[src]:not([src=""]),audio source,video source');
     }
 
-    // The countdown, or a hold when something plays, also when it began during the countdown.
+    // The countdown, or an offer when something plays, also when it began during the countdown.
     function reloadSoon(which) {
         if (playsHere()) {
             owed = which;
-            showReport(which);
+            showReport(which); // goes by itself: it may be over a film
             return;
         }
         which.phase = 'back';
@@ -1108,23 +1106,20 @@
         }, T.reloadIn);
     }
 
-    // Another page opened: a held reload comes if nothing plays there. Not the moment the playback ends, when something
-    // may be being typed; nor with a countdown, in which it could be begun. Only a moment later, as a player stops, and
-    // tells the server where, while its page goes. Else at the page after: also under this script's dialog, and while the
-    // card is another's, a dropped connection's or a later restart's, whose own reload then does for this one (back).
-    function reloadIfQuiet() {
-        clearTimeout(quietTimer);
-        quietTimer = setTimeout(function () {
+    // Shown again, until answered, at the next page opened with nothing playing. A moment later, as a player stops while
+    // its page goes. Never a reload by itself: no moment is known to be safe for one (something is being typed, or a play
+    // is on its way), and a card too early or too late does no harm.
+    function offerReload() {
+        setTimeout(function () {
             if (!owed || dialog || (mon && mon !== owed) || playsHere()) {
                 return;
             }
-            mon = owed; // its report may have gone
-            owed = null;
-            mon.backAt = Date.now(); // and shows after the reload however long that was held (resume)
             if (!OUR_TITLE.test(document.title)) {
-                mon.title = document.title;
+                owed.title = document.title;
             }
-            reloadNow();
+            mon = owed;
+            showReport(mon);
+            clearTimeout(timer);
         }, T.quietLook);
     }
 
@@ -1478,9 +1473,10 @@
         if (mon.stillWaiting && mon.stillWaiting.length) {
             html += '<p>Still waiting for another restart: ' + esc(mon.stillWaiting.join(', ')) + '.</p>';
         }
-        if (owed === mon || mon.reloadAt) {
-            html += '<p class="sciMuted">' + (owed === mon ? 'The page reloads when you open another page with nothing playing'
-                : 'Reloading the page<span class="sciLeft" aria-hidden="true"></span>') + ', so it runs the server\'s current scripts.</p>';
+        if (owed === mon) {
+            html += '<p class="sciMuted">Something was playing, so the page wasn\'t reloaded. Reload it so it runs the server\'s current scripts.</p>';
+        } else if (mon.reloadAt) {
+            html += '<p class="sciMuted">Reloading the page<span class="sciLeft" aria-hidden="true"></span>, so it runs the server\'s current scripts.</p>';
         }
         return html;
     }
@@ -1508,8 +1504,8 @@
             return '<li class="' + cls + '"' + (i === phaseAt ? ' aria-current="step"' : '') + '>' + s + '</li>';
         }).join('') + '</ol>';
         var actions = '';
-        if (mon.phase === 'back' && mon.reloadAt) {
-            actions = '<button type="button" class="sciButton" data-sci="stay">Stay on this page</button>' +
+        if (owed === mon || (mon.phase === 'back' && mon.reloadAt)) {
+            actions = '<button type="button" class="sciButton" data-sci="' + (owed === mon ? 'done">Done' : 'stay">Stay on this page') + '</button>' +
                 '<button type="button" class="sciButton sciPrimary" data-sci="reload">Reload now</button>';
         } else if ((mon.phase === 'back' && mon.failed !== undefined) || mon.without || mon.phase === 'report' || mon.phase === 'norestart') {
             actions = '<button type="button" class="sciButton sciPrimary" data-sci="done">Done</button>';
@@ -1632,6 +1628,7 @@
         } else if (what === 'stay') {
             showReport(mon);
         } else if (what === 'done') {
+            owed = null;
             dismiss();
         } else if (what === 'hide') {
             if (!mon) {
@@ -1641,6 +1638,7 @@
                 cardHidden = true;
                 render();
             } else {
+                owed = null;
                 dismiss();
             }
         } else if (what === 'cancelPlan' || what === 'dropMissed') {
@@ -2503,18 +2501,9 @@
     // back fires both.
     function moved() {
         if (location.href !== seenHref || token() !== seenToken) {
-            var from = route(seenHref);
             prepare();
-            if (owed && route(location.href) !== from) {
-                reloadIfQuiet();
-            }
+            offerReload();
         }
-    }
-
-    // An address without its query, which jellyfin-web changes under a page too: with each letter typed in its search
-    // (12.4's src/hooks/useSearchParam.ts:32-39).
-    function route(href) {
-        return String(href).replace(/^[^#]*|\?.*$/g, '');
     }
     REQUEST_HANDLERS.push({ answered: moved });
 
