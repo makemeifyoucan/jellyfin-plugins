@@ -1344,7 +1344,7 @@ run(async () => {
         player.querySelector('[data-act="next"]').click();
         await wait(50);
         const nextFile = calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').pop();
-        check('next chapter in next file -> Play chapterIndex, from the planned place', nextFile && nextFile.query.chapterIndex === '1', JSON.stringify(nextFile));
+        check('next chapter in next file -> Play chapterIndex, from the planned place', nextFile && nextFile.query.chapterIndex === '1' && nextFile.query.fileId === multiFiles[1].ItemId && nextFile.query.positionTicks === '0', JSON.stringify(nextFile));
         check('...told as pressed, not picked; the skip back isn\'t', nextFile && nextFile.query.pressed === 'true' && !cross.query.pressed, JSON.stringify([nextFile, cross]));
 
         // the chapters, listed like Now Playing's queue
@@ -5104,7 +5104,7 @@ run(async () => {
         q('[data-act="next"]').click();
         await wait(50);
         let m = sent().pop();
-        check('cast: next chapter is sent, for that book on that page there', m.op === 'chapter' && m.n === 2 && m.book === 'book1' && m.tab === 't1', JSON.stringify(m));
+        check('cast: next chapter is sent, for that book on that page there', m.op === 'chapter' && m.n === 2 && m.file === A1 && m.at === 20 * MIN && m.book === 'book1' && m.tab === 't1', JSON.stringify(m));
         check('cast: and shown at once', q('.abp-chapter-name').textContent.startsWith('Chapter 3') && el() === '0:00', el());
         // Jellyfin's own Previous and Next (its now-playing bar, the media keys) are chapters there too.
         let count = sent().length;
@@ -10138,6 +10138,77 @@ run(async () => {
         const toasts = [...doc.querySelectorAll('.abp-toast')].map(t => t.textContent);
         check('a chapter the book no longer has: told why', toasts.includes('The book\'s chapters have changed. Please pick one again.'), toasts);
         check('a chapter the book no longer has: the page loads the book again', asks() - before >= 2, asks() - before);
+        w.close();
+    }
+
+    // The server's plan for a chapter by its place, as the page names it, or by its number in the list it has now.
+    const byChapterPlace = now => (plan, q) => {
+        const c = q.fileId ? null : now.Chapters[Number(q.chapterIndex)];
+        return Object.assign(plan, { StartIndex: now.Files.findIndex(f => f.ItemId === (c ? c.ItemId : q.fileId)), StartPositionTicks: c ? c.StartTicks : Number(q.positionTicks) });
+    };
+    // book1 with a chapter added at 5:00: each one after it has another number.
+    const CH = (Index, Title, from, to, more) => Object.assign({ Index, Title, FileIndex: 0, ItemId: A1, StartTicks: from * MIN, BookStartTicks: from * MIN, DurationTicks: (to - from) * MIN }, more);
+    const added = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 5), CH(1, 'New', 5, 10), CH(2, 'Chapter 2', 10, 20), CH(3, 'Chapter 3', 20, 30)] });
+    // ---------------- chapters edited on another device since the page opened: a chapter tapped plays where the page has it,
+    // not the one with its number now (dogear-limit-chapter-list-stale 1); so does the next tap, the player's list newer than
+    // the page's
+    {
+        const { w, doc, hub, calls, routes } = await setup('#/home', { __play: byChapterPlace(added) });
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        routes['Audiobooks/Books/book1'] = added;
+        const tap = i => doc.querySelector(`.abp-book [data-chapter="${i}"]`).click();
+        tap(1);
+        await waitFor(() => hub.element() && !hub.element().paused, 5000);
+        await wait(500);
+        const ask = calls.filter(c => c.path === 'Audiobooks/Books/book1/Play').pop().query;
+        const first = hub.element() && hub.element().currentTime;
+        check('a chapter tapped on a page older than an edit: the place tapped plays', first >= 600 && first < 605, { first, ask });
+        const rows = doc.querySelectorAll('.abp-book [data-chapter]').length;
+        tap(2);
+        await wait(500);
+        const then = hub.element().currentTime;
+        check('...and the next one tapped there, while the book plays with its new chapters', rows === 3 && then >= 1200 && then < 1205, { rows, then });
+        w.close();
+    }
+
+    // ---------------- the credits' pick goes by that place too: a chapter that isn't credits doesn't let the credits play
+    // that have its number now
+    {
+        const before = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 10), CH(1, 'Chapter 2', 10, 28), CH(2, 'End Credits', 28, 30, { IsCredits: true })] });
+        const now = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 28), CH(1, 'End Credits', 28, 30, { IsCredits: true })] });
+        const { w, doc, hub, calls, routes } = await setup('#/home', { 'Audiobooks/Books/book1': before, __cfg: CFG16, __play: byChapterPlace(now) });
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        routes['Audiobooks/Books/book1'] = now;
+        doc.querySelector('.abp-book [data-chapter="1"]').click();
+        await waitFor(() => hub.element() && !hub.element().paused, 5000);
+        await wait(500);
+        w.__t.pm.seek(28 * MIN + TICKS); // Jellyfin's slider
+        await wait(1500);
+        check('a chapter tapped by a number the end credits have now: they are still skipped', calls.some(c => c.path === 'Audiobooks/Books/book1/Finished'), calls.slice(-4).map(c => c.path));
+        w.close();
+    }
+
+    // ---------------- a chapter picked on a device controlling this one, whose chapters are older or newer than this one's:
+    // its place there, in the book playing and as a start; from an older DogEar, which names only a number, that number
+    {
+        const subs = [];
+        const { w, hub, calls } = await setup('#/home', { 'Audiobooks/Books/book1': added, __api: castApi(subs, 'devB', 'sessB'), __play: byChapterPlace(added) });
+        await addAudio(w, A1, 60);
+        await wait(1300);
+        const send = (op, d) => castSend(subs, 'sessA', 'sessB', op, Object.assign({ book: 'book1' }, d));
+        const at = async (op, d) => { send(op, d); await wait(500); return hub.element().currentTime; };
+        const place = await at('chapter', { n: 1, file: A1, at: 10 * MIN }), number = await at('chapter', { n: 1 });
+        check('a chapter picked on another device: its place, not its number here', place === 600 && number === 300, { place, number });
+        await w.__t.pm.stop();
+        await wait(500);
+        send('play', { opts: { chapterIndex: 1, file: A1, pos: 10 * MIN } });
+        await waitFor(() => hub.element() && !hub.element().paused, 5000);
+        const q = calls.filter(c => c.path === 'Audiobooks/Books/book1/Play').pop().query;
+        check('...and a start of the book there', q.fileId === A1 && Number(q.positionTicks) === 10 * MIN && hub.element().currentTime >= 600, q);
         w.close();
     }
 
