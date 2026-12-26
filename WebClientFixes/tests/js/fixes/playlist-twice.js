@@ -10,7 +10,7 @@ const twice = async (fixes, opts = {}) => {
     const copies = pm => {
         const queue = pm._playQueueManager, setPlaylist = queue.setPlaylist;
         let n = 0;
-        queue.setPlaylist = function (items) { items.forEach(i => { i.PlaylistItemId = 'own' + n++; }); return setPlaylist.call(this, items); };
+        queue.setPlaylist = function (items) { return setPlaylist.call(this, items.map(i => Object.assign({}, i, { PlaylistItemId: 'own' + n++ }))); };
     };
     const t = await nextTwices(fixes, { made: opts.copies ? copies : undefined });
     await t.playing((opts.items || rows)(t));
@@ -43,6 +43,9 @@ test('playlist-twice', async check => {
     queue.queueNext(rows(t).slice(0, 1));
     check('playlist-twice: one played next, a copy of the one playing: the one playing keeps its id and its place', t.apart() && t.ids()[0] === 'song1' && t.place() === 0 && t.ids().length === 4 && appliedCount(t.w, 'playlist-twice') === 2, t.detail());
     check('playlist-twice: ...and the queue plays through', await through(t) === '0,1,2,3,3' && t.loads() === 'song1,song1,song2,song2' && quiet(t), t.detail());
+    const later = await twice('f=playlist-twice', { items: x => rows(x).filter((r, i) => i !== 2) });
+    later.pm._playQueueManager.queueNext(rows(later).slice(3));
+    check('playlist-twice: one played next, a copy of a later entry: the entry already queued keeps its id', later.apart() && later.ids()[0] === 'song1' && later.ids()[3] === 'song3' && quiet(later), later.detail());
     const plain = await twice('f=playlist-twice', { items: x => x.songs(3) });
     plain.pm._playQueueManager.queue(plain.songs(3).slice(0, 1));
     check('playlist-twice: items without an id from the server get Jellyfin\'s own: left alone', plain.apart() && !appliedCount(plain.w, 'playlist-twice') && plain.ids().every(id => /^playlistItem/.test(id)) && quiet(plain), plain.detail());

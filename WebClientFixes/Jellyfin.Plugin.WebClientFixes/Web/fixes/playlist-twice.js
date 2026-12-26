@@ -9,8 +9,8 @@
 // Seen live on 12.4 with no plugin. Jellyfin's pull request 8987 gives each entry put in the queue an id no other
 // has; so does this.
 // Here, once the queue's setPlaylist, queue or queueNext has taken its items, each entry that carries the id of
-// an entry before it gets one of its own. The first keeps its id, so the entry playing stays the one it was, and a
-// play reads its start's id only after setPlaylist (playbackmanager.js 2370-2372).
+// another gets one of its own. The one held before, or else the first, keeps its id, so the entry playing stays the
+// one it was, and a play reads its start's id only after setPlaylist (playbackmanager.js 2370-2372).
 // What it leaves: a copy queued while Shuffle is on isn't in the order Jellyfin puts back when Shuffle goes off, as
 // nothing queued then is (sortShuffledPlaylist, 70-77): turned off while that copy plays, the queue goes on from its
 // first entry (before, from the other copy's place).
@@ -33,20 +33,18 @@ function sharingEntries(list) {
     });
 }
 
-// Whether items about to go in the queue through its method name repeat an id (only checking asks).
-function repeatsId(queue, name, items) {
-    var held = name === 'setPlaylist' ? [] : queue.getPlaylist();
-    return checking('playlist-twice') && Array.isArray(items) && sharingEntries(held.concat(items)).length > 0;
-}
-
-// After the queue took items (repeated: ones that repeated an id): its entries sharing one given their own (the
-// bug), or none left noted (a clean pass).
-function setApart(queue, repeated) {
-    var sharing = sharingEntries(queue.getPlaylist());
-    if (!sharing.length && repeated) {
-        evidence('playlist-twice', 'clean', 'the queue gave an item put in twice an id for each');
-    }
-    if (sharing.length && bug('playlist-twice', 'the queue held one id for an item put in twice')) {
+// After the queue, holding held before, took items: its entries sharing an id told apart (the bug), or, where items
+// repeated one, none left sharing noted (a clean pass). An entry it held keeps its id wherever the new ones went: a
+// load under way is known by it (next-twice).
+function setApart(queue, held, items) {
+    var list = queue.getPlaylist();
+    if (!sharingEntries(list).length) {
+        if (checking('playlist-twice') && sharingEntries(held.concat(items)).length) {
+            evidence('playlist-twice', 'clean', 'the queue gave an item put in twice an id for each');
+        }
+    } else if (bug('playlist-twice', 'the queue held one id for an item put in twice')) {
+        var added = list.filter(function (item) { return held.indexOf(item) < 0; });
+        var sharing = sharingEntries(held.concat(added));
         sharing.forEach(function (item) {
             item.PlaylistItemId = 'wcfPlaylistItem' + playlistTwiceIds++;
         });
@@ -62,9 +60,9 @@ function hookPlaylistTwice(pm) {
     ['setPlaylist', 'queue', 'queueNext'].forEach(function (name) {
         chainMethod(queue, name, function (method) {
             return function (items) {
-                var what = 'the queue\'s ' + name, repeated = attempt(what, repeatsId, [queue, name, items]);
+                var held = name === 'setPlaylist' ? [] : queue.getPlaylist();
                 var result = method.apply(this, arguments);
-                attempt(what, setApart, [queue, repeated]);
+                attempt('the queue\'s ' + name, setApart, [queue, held, items]);
                 return result;
             };
         });
