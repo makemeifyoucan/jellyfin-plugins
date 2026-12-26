@@ -110,6 +110,7 @@
     // @include fixes/list-pick.js
     // @include fixes/deleted-rows.js
     // @include fixes/shuffle-order.js
+    // @include fixes/filtered-play.js
     // @include fixes/repeat-mode.js
     // @include fixes/library-flash.js
     // @include fixes/back-place.js

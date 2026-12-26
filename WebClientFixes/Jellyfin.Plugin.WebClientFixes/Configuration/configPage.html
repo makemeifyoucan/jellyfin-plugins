@@ -807,8 +807,26 @@
                                             <div class="fieldDescription checkboxFieldDescription">With a filter on, such as only unplayed movies or favourite songs, Shuffle plays the items in the order shown.</div>
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
-                                                <div>The Shuffle button asks for a random order, but for movies, episodes and songs Jellyfin plays the items it is handed as they come. The fix shuffles them before they play. Series and albums are left as Jellyfin plays them. Jellyfin issue:
+                                                <div>The Shuffle button asks for a random order, but for movies, episodes and songs Jellyfin plays the items it is handed as they come. The fix shuffles them before they play. Shows and albums are the next fix's. Jellyfin issue:
                                                     <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8617" target="_blank" rel="noopener">jellyfin-web #8617</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="filtered-play">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixFilteredPlay"><span>Shuffle and Play All play one show, or no album, when the view is filtered</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With a filter on in Shows, Shuffle and Play All play the first show only, in order. In Albums, with favourites or two genres picked, they often play nothing. The full list of favourite shows has the same bug.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin looks at the first item shown only, and looks for songs that match the filter themselves. With the fix, Shuffle plays a random mix from the shows or albums shown, and Play All plays them one after another, each show from its next unwatched episode. Up to 300 episodes or songs are queued, from the page shown; a show with 100 or more to watch ends the queue of Play All. In the list of favourite shows, Shuffle mixes the shows, not their episodes. Photos are left as Jellyfin plays them, and so is playing on another device. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8505" target="_blank" rel="noopener">jellyfin-web #8505</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8834" target="_blank" rel="noopener">#8834</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/6955" target="_blank" rel="noopener">#6955</a>.</div>
                                             </details>
                                         </div>
                                     </td>
