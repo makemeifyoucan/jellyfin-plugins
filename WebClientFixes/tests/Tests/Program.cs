@@ -1809,6 +1809,7 @@ rsServices.AddSingleton(rsLog);
 // was made; null: deleted.
 var rsReads = 0;
 var rsDatabaseLocked = false;
+var rsDatabaseSlow = new ManualResetEventSlim(true); // reset: a read waits
 var rsClock = new ManualClock();
 rsServices.AddSingleton<TimeProvider>(rsClock);
 rsServices.AddSingleton(Fake<IUserManager>.Of((m, a) =>
@@ -1818,7 +1819,8 @@ rsServices.AddSingleton(Fake<IUserManager>.Of((m, a) =>
         return null;
     }
 
-    rsReads++;
+    Interlocked.Increment(ref rsReads);
+    rsDatabaseSlow.Wait();
     return rsDatabaseLocked ? throw new InvalidOperationException("database is locked") : rsUsers.GetValueOrDefault((Guid)a![0]!);
 }));
 void RsSave(JfUser was, JfUser? now)
@@ -1866,15 +1868,29 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
         return string.Join(" | ", got);
     }
 
+    // The next message to hold just that (the user is read again meanwhile), or the last of those within a second.
+    async Task<string> Becomes(TestSocket to, string wanted)
+    {
+        var last = await Next(to);
+        for (var i = 0; i < 100 && last != wanted; i++)
+        {
+            await Task.Delay(10);
+            last = await Next(to);
+        }
+
+        return last;
+    }
+
     int RsStepped() => rsLog.Status().Single(x => x.Id == "remote-sessions").Count;
     var rsRetire = Retirement("remote-sessions");
     rsRetire.OnStartup(new Version(12, 4, 0), cfg);
     cfg.FixRemoteSessions = true;
     Check("remote-sessions: in the place of Jellyfin's listener alone, the others as they were", listeners.Count == 2 && (object)listeners[1] is RemoteSessionsListener);
     Check("remote-sessions: no class written for Jellyfin's web socket interfaces (one more member would turn the plugin off)", !typeof(Plugin).Assembly.GetTypes().Any(t => typeof(IWebSocketListener).IsAssignableFrom(t) || typeof(IWebSocketConnection).IsAssignableFrom(t)));
+    const string WithAll = "of-may,phone,tv,of-admin,of-shared,of-own";
     var may = await Subscribe(rsMay);
     var got = await Next(may);
-    Check("remote-sessions: a user who may control others': their devices and the shared one added, not one that can't be controlled or is barred to them", got == "of-may,phone,tv,of-admin,of-shared,of-own", got);
+    Check("remote-sessions: a user who may control others': their devices and the shared one added, not one that can't be controlled or is barred to them", got == WithAll, got);
     var hwSent = may.Last.Single(x => x.Id == "phone").TranscodingInfo!;
     Check("remote-sessions: another user's transcode as the cast menu's list shows it (no hardware acceleration), the live one untouched", hwSent.HardwareAccelerationType == HwAccel.none && hwSent.VideoCodec == "h264" && rsSessions[0].TranscodingInfo!.HardwareAccelerationType == HwAccel.qsv);
     await Next(may);
@@ -1883,18 +1899,24 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     got = await Next(sharer, own, admin, key);
     const string Everything = "phone,tv,api,barred,of-admin,of-may,of-shared,of-own";
     Check("remote-sessions: shared devices alone for a user who may control those; nothing added for a user who may control neither, an administrator or an API key", got == $"of-shared,tv | of-own | {Everything} | {Everything}" && RsStepped() == 2, $"{got} {RsStepped()}");
+    await Next(may);
+    await Task.Delay(50);
+    await Next(may);
     Check("remote-sessions: a user is read once in 5 seconds, not at every message", rsReads == 3, $"{rsReads}");
     RsSave(rsMay, RsUser("may", shared: true));
-    var taken = await Next(may);
+    var taken = await Becomes(may, "of-may,tv");
     RsSave(rsMay, RsUser("may", admin: true, others: true, shared: true));
-    var promoted = await Next(may);
+    var promoted = await Becomes(may, WithAll);
     var disabled = RsUser("may", others: true, shared: true);
     disabled.SetPermission(PermissionKind.IsDisabled, true);
     RsSave(rsMay, disabled);
-    var asDisabled = await Next(may);
-    RsSave(rsMay, null);
-    var asDeleted = await Next(may);
+    var asDisabled = await Becomes(may, "of-may");
     RsSave(rsMay, rsMay);
+    await Becomes(may, WithAll);
+    RsSave(rsMay, null);
+    var asDeleted = await Becomes(may, "of-may");
+    RsSave(rsMay, rsMay);
+    await Becomes(may, WithAll);
     Check("remote-sessions: the permission taken away: no longer added, on the same connection", taken == "of-may,tv", taken);
     Check("remote-sessions: disabled or deleted with the page open: nothing added", asDisabled == "of-may" && asDeleted == "of-may", $"{asDisabled} {asDeleted}");
     Check("remote-sessions: made an administrator with the page open: still added (Jellyfin goes by the user the connection was made with)", promoted.Contains("phone", StringComparison.Ordinal), promoted);
@@ -1910,28 +1932,26 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     var rsOn = await Next(may);
     Check("remote-sessions: switched off, the bug; back on, no restart: added", rsOff == "of-may" && rsOn.Contains("phone", StringComparison.Ordinal), $"{rsOff} {rsOn}");
 
-    // The database out of reach as the user is read again: the last message's sessions serve for a minute, tried again
-    // (and logged) every 5 seconds however many messages go out; then Jellyfin's own; then all again.
-    RsSave(rsMay, rsMay);
-    await Next(may);
-    rsDatabaseLocked = true;
+    // The database locked as the user is read again: no message waits for the read, everyone's go out, with the sessions
+    // the last read allows, while it waits and once it has failed; and a change counts once it can be read.
     rsClock.Now += TimeSpan.FromSeconds(6);
+    rsDatabaseSlow.Reset();
     rsReads = 0;
-    var locked = new List<string>();
-    for (var i = 0; i < 6; i++)
-    {
-        locked.Add(await Next(may));
-    }
-
+    var locked = new List<string> { await Next(may, own, admin), await Next(may, own, admin) };
     var readsLocked = rsReads;
-    rsClock.Now += TimeSpan.FromSeconds(30);
-    locked.Add(await Next(may));
-    rsClock.Now += TimeSpan.FromSeconds(30);
-    var lockedLong = await Next(may);
+    rsDatabaseLocked = true;
+    rsDatabaseSlow.Set();
+    await Task.Delay(50);
+    locked.Add(await Next(may, own, admin));
+    rsClock.Now += TimeSpan.FromMinutes(5);
+    locked.Add(await Next(may, own, admin));
+    await Task.Delay(50);
     rsDatabaseLocked = false;
-    rsClock.Now += TimeSpan.FromSeconds(6);
-    var unlocked = await Next(may);
-    Check("remote-sessions: they fail to be worked out: the last message's serve for a minute, read again once in 5 seconds for each of the three connections; then Jellyfin's own, and all again once they don't", locked.All(x => x.Contains("phone", StringComparison.Ordinal)) && readsLocked == 3 && lockedLong == "of-may" && unlocked.Contains("phone", StringComparison.Ordinal), $"{string.Join(" ", locked)} / {readsLocked} / {lockedLong} / {unlocked}");
+    RsSave(rsMay, RsUser("may", shared: true));
+    var unlocked = await Becomes(may, "of-may,tv");
+    RsSave(rsMay, rsMay);
+    await Becomes(may, WithAll);
+    Check("remote-sessions: the database locked: every message goes out at once, with the sessions the last read allows, one read a user under way; a change counts once it can be read", locked.All(x => x == $"{WithAll} | of-own | {Everything}") && readsLocked <= 3 && unlocked == "of-may,tv", $"{string.Join(" / ", locked)} / {readsLocked} / {unlocked}");
 
     // The connections so far closed: each new one tells once.
     foreach (var socket in sockets)

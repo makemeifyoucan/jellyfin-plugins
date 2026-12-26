@@ -2,6 +2,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
@@ -20,9 +22,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// <summary>remote-sessions (<see cref="RemoteSessions"/>): the sessions of others that a user may control, and what the fix tells.</summary>
 public sealed class ControllableSessions
 {
-    // A connection's own user is from when it was made, and GetUserById reads the database, while a message goes out
-    // several times a second: a user is read again once this old. Jellyfin tells of some changes only (OnUserUpdated: not
-    // of a deletion, nor of what UpdateUserAsync saves).
+    // A connection's own user is from when it was made, so a user is read again once this old. Jellyfin tells of some
+    // changes only (OnUserUpdated: not of a deletion, nor of what UpdateUserAsync saves).
     private static readonly TimeSpan ReadAgain = TimeSpan.FromSeconds(5);
 
     private readonly ISessionManager _sessions;
@@ -31,7 +32,7 @@ public sealed class ControllableSessions
     private readonly FixLog _log;
     private readonly ILogger<ControllableSessions> _logger;
     private readonly TimeProvider _time;
-    private readonly ConcurrentDictionary<Guid, (User? User, long At)> _read = new();
+    private readonly ConcurrentDictionary<Guid, Known> _known = new();
 
     public ControllableSessions(ISessionManager sessions, IUserManager users, IDeviceManager devices, FixLog log, ILogger<ControllableSessions> logger, TimeProvider? time = null)
     {
@@ -43,17 +44,13 @@ public sealed class ControllableSessions
         _time = time ?? TimeProvider.System;
     }
 
-    /// <summary>Gets a time that only goes forward, for <see cref="Since"/>.</summary>
-    internal long Now => _time.GetTimestamp();
-
-    internal TimeSpan Since(long then) => _time.GetElapsedTime(then);
-
     /// <summary>The sessions not the user's own that SessionManager.GetSessions (Jellyfin 12.4, 2117-2153) lists as theirs to control, as it shows them.</summary>
-    /// <param name="userId">A user whose connection was made as someone who isn't an administrator.</param>
+    /// <param name="to">Whose connection it is, made as a user who isn't an administrator.</param>
     /// <returns>The sessions; none for a user deleted or disabled with a page open (its connection stays).</returns>
-    internal List<SessionInfoDto> Of(Guid userId)
+    internal List<SessionInfoDto> Of(AuthorizationInfo to)
     {
-        if (Current(userId) is not { } user || user.HasPermission(PermissionKind.IsDisabled))
+        var userId = to.UserId;
+        if (Current(to) is not { } user || user.HasPermission(PermissionKind.IsDisabled))
         {
             return [];
         }
@@ -68,7 +65,7 @@ public sealed class ControllableSessions
                 && (string.IsNullOrWhiteSpace(s.DeviceId) || _devices.CanAccessDevice(user, s.DeviceId))).Select(Dto).ToList();
     }
 
-    internal void Failed(Exception ex) => _logger.LogError(ex, "Web Client Fixes: could not work out the sessions a user may control");
+    internal void Failed(Exception ex, string what) => _logger.LogError(ex, "Web Client Fixes: could not {What}", what);
 
     /// <summary>Tells of a message: a step-in and the bug, or a clean pass.</summary>
     /// <param name="by">Whose connection it went to.</param>
@@ -91,15 +88,33 @@ public sealed class ControllableSessions
         }
     }
 
-    // The user as they were at most ReadAgain ago; null for one deleted.
-    private User? Current(Guid userId)
+    // The user as last read, null for one deleted. Read again meanwhile, away from the message: GetUserById reads the
+    // database, up to a minute when it is locked, and Jellyfin sends everyone's Sessions messages from one loop. Until the
+    // first read is done, and while reads fail, the one there is serves, at first the connection's own.
+    private User? Current(AuthorizationInfo to)
     {
-        if (!_read.TryGetValue(userId, out var read) || Since(read.At) >= ReadAgain)
+        var known = _known.GetOrAdd(to.UserId, _ => new Known(to.User));
+        if (Volatile.Read(ref known.Reading) == 0 && (known.At is not { } at || _time.GetElapsedTime(at) >= ReadAgain) && Interlocked.Exchange(ref known.Reading, 1) == 0)
         {
-            _read[userId] = read = (_users.GetUserById(userId), Now);
+            _ = Task.Run(() => Read(to.UserId, known));
         }
 
-        return read.User;
+        return known.User;
+    }
+
+    private void Read(Guid userId, Known known)
+    {
+        try
+        {
+            known.User = _users.GetUserById(userId);
+        }
+        catch (Exception ex)
+        {
+            Failed(ex, "read a user's permissions again");
+        }
+
+        known.At = _time.GetTimestamp();
+        Volatile.Write(ref known.Reading, 0);
     }
 
     private SessionInfoDto Dto(SessionInfo session)
@@ -112,5 +127,15 @@ public sealed class ControllableSessions
         }
 
         return dto;
+    }
+
+    // A user as last read, and when (null: not yet). Reading: 1 while a read is under way, which alone writes the others.
+    private sealed class Known(User? user)
+    {
+        public int Reading;
+
+        public User? User { get; set; } = user;
+
+        public long? At { get; set; }
     }
 }

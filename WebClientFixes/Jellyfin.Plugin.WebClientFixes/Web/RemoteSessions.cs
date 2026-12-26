@@ -125,21 +125,12 @@ public class RemoteSessionsListener : DispatchProxy, IAsyncDisposable
 /// <summary>A connection as Jellyfin has it, but for the Sessions messages sent to it.</summary>
 public class RemoteSessionsConnection : DispatchProxy
 {
-    // Should the sessions to add fail to be worked out (a database locked for a moment), the ones of the last message
-    // serve: without the device being controlled, a message ends the remote control. For this long; then none are added.
-    private static readonly TimeSpan LastServe = TimeSpan.FromMinutes(1);
-
-    // After a failure, not tried (nor logged) again for this long.
-    private static readonly TimeSpan TryAgain = TimeSpan.FromSeconds(5);
-
     // Set as it is made (Before).
     private IWebSocketConnection _own = null!;
     private ControllableSessions _sessions = null!;
 
     // Jellyfin's listener sends its messages one after another.
-    private List<SessionInfoDto> _last = [];
-    private long _lastAt;
-    private long? _failedAt;
+    private bool _failed;
     private bool _toldLeftOut;
     private bool _toldAllThere;
 
@@ -186,22 +177,20 @@ public class RemoteSessionsConnection : DispatchProxy
 
     private List<SessionInfoDto> Others()
     {
-        if (_failedAt is not { } failed || _sessions.Since(failed) >= TryAgain)
+        try
         {
-            try
-            {
-                _last = _sessions.Of(_own.AuthorizationInfo.UserId);
-                _lastAt = _sessions.Now;
-                _failedAt = null;
-                return _last;
-            }
-            catch (Exception ex)
-            {
-                _sessions.Failed(ex);
-                _failedAt = _sessions.Now;
-            }
+            return _sessions.Of(_own.AuthorizationInfo);
         }
+        catch (Exception ex)
+        {
+            // Nothing in it reads the disk or waits: a Jellyfin it wasn't made for. Said once a connection.
+            if (!_failed)
+            {
+                _failed = true;
+                _sessions.Failed(ex, "work out the sessions a user may control");
+            }
 
-        return _sessions.Since(_lastAt) < LastServe ? _last : [];
+            return [];
+        }
     }
 }
