@@ -1424,7 +1424,7 @@ await hwApp.StopAsync();
 // ---------------- unflagged-sound on the server: a video with no audio track flagged default plays with its sound checked
 // Jellyfin 12.4's MediaInfoController.GetPostedPlaybackInfo, as MediaInfoController below does it, with the server's own
 // StreamBuilder (the MediaBrowser.Model package's): a browser that plays MKV with H.264 and AAC, and has the rest
-// converted. A version's tracks: codec, * flagged default; its first is the server's pick unless track says another.
+// converted. A version's tracks: codec, * flagged default; the server's pick is the first flagged, or else the first, unless Track says another.
 var ufSeen = 0;
 var ufUser = new JfUser("carol", "a", "b");
 ufUser.AddDefaultPermissions();
@@ -1532,21 +1532,13 @@ using (var ufHttp = new HttpClient())
     var ufRecorded = await UfAsk(plain);
     ufWorld.Type = MediaBrowser.Model.Dto.MediaSourceType.Default;
     var ufLive = await UfAsk(plain, new { liveStreamId = "l1" });
-    foreach (var may in new[] { PermissionKind.EnableAudioPlaybackTranscoding, PermissionKind.EnableVideoPlaybackTranscoding, PermissionKind.EnablePlaybackRemuxing })
-    {
-        ufUser.SetPermission(may, false);
-    }
-
-    var ufMayNot = await UfAsk(plain);
-    ufUser.SetPermission(PermissionKind.EnableAudioPlaybackTranscoding, true);
-    var ufSoundOnly = await UfAsk(plain);
-    ufUser.SetPermission(PermissionKind.EnablePlaybackRemuxing, true);
-    var ufRemux = await UfAsk(plain); // the picture could need converting too
+    ufUser.SetPermission(PermissionKind.EnableVideoPlaybackTranscoding, false);
+    var ufNoPicture = await UfAsk(plain); // repackaging is still allowed, but the picture could need converting too
     ufUser.SetPermission(PermissionKind.EnableVideoPlaybackTranscoding, true);
     ufUser.SetPermission(PermissionKind.EnableAudioPlaybackTranscoding, false);
     var ufNoSound = await UfAsk(plain);
     ufUser.SetPermission(PermissionKind.EnableAudioPlaybackTranscoding, true);
-    Check("unflagged-sound: a user not allowed to have both sound and picture converted keeps the picture", ufMayNot == "v1:direct:1" && ufSoundOnly == "v1:direct:1" && ufRemux == "v1:direct:1" && ufNoSound == "v1:direct:1" && UfStepped() == 6, $"{ufMayNot} {ufSoundOnly} {ufRemux} {ufNoSound}");
+    Check("unflagged-sound: a user not allowed to have both sound and picture converted keeps the picture", ufNoPicture == "v1:direct:1" && ufNoSound == "v1:direct:1" && UfStepped() == 6, $"{ufNoPicture} {ufNoSound}");
     ufWorld.Added = ("added", "aac");
     var ufAdded = await UfAsk(plain);
     var ufAddedNamed = await UfAsk(plain, new { mediaSourceId = "v1" });

@@ -98,11 +98,9 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
                 return false;
             }
 
-            var sources = _sources.GetStaticMediaSources(video, true, user);
             var version = Asked(arguments, "mediaSourceId") as string;
-            var source = string.IsNullOrWhiteSpace(version)
-                ? (sources.Count == 1 ? sources[0] : null)
-                : sources.FirstOrDefault(s => string.Equals(s.Id, version, StringComparison.OrdinalIgnoreCase));
+            bool Answered(MediaSourceInfo s) => string.IsNullOrWhiteSpace(version) || string.Equals(s.Id, version, StringComparison.OrdinalIgnoreCase);
+            var source = _sources.GetStaticMediaSources(video, true, user).FirstOrDefault(Answered);
             if (source?.DefaultAudioStreamIndex is not { } track || !Unchecked(source))
             {
                 return false;
@@ -111,7 +109,7 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
             // Only where Jellyfin's answer will hold that one version alone, those a provider (another plugin) adds as the
             // video is played counted: naming it leaves the others out, and the track would go to each with its id.
             var played = await _sources.GetPlaybackMediaSources(video, user, false, true, CancellationToken.None).ConfigureAwait(false);
-            if (played.Count(s => string.IsNullOrWhiteSpace(version) || string.Equals(s.Id, version, StringComparison.OrdinalIgnoreCase)) != 1)
+            if (played.Count(Answered) != 1)
             {
                 return false;
             }
