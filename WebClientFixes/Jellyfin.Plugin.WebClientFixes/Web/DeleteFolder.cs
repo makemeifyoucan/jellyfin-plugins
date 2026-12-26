@@ -163,9 +163,9 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         var marked = false;
         try
         {
-            if (item is Video)
+            if (item is Video video)
             {
-                marked = await DeleteVideo(id, names, Run).ConfigureAwait(false);
+                marked = await DeleteVideo(video, names, Run).ConfigureAwait(false);
             }
             else
             {
@@ -195,12 +195,11 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         && (item is Book or AudioBook && _books.Contains(extension) || (extension != ".cue" && IsMedia(file)));
 
     // Whether it was marked.
-    private async Task<bool> DeleteVideo(Guid id, NamedAfter names, Func<Task> delete)
+    private async Task<bool> DeleteVideo(Video found, NamedAfter names, Func<Task> delete)
     {
-        var others = _library.GetItemById(id) is Video looked && TakesOthers(looked, names);
-        // And after the look, which can take long: the library may have forgotten the item meanwhile (LibraryManager.cs 181), and
-        // the one in memory now is the one Jellyfin deletes. Marked by a scan, it needs nothing here.
-        if (!others || _library.GetItemById(id) is not Video { IsInMixedFolder: false } video)
+        // Asked for again after the look, which can take long: the library may have forgotten the item meanwhile (LibraryManager.cs
+        // 181), and the one in memory now is the one Jellyfin deletes. Marked by a scan, it needs nothing here.
+        if (!TakesOthers(found, names) || _library.GetItemById(found.Id) is not Video { IsInMixedFolder: false } video)
         {
             await delete().ConfigureAwait(false);
             return false;
