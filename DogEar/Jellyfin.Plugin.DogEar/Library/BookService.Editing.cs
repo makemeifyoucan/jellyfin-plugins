@@ -443,7 +443,7 @@ public sealed partial class BookService
     /// </summary>
     public async Task<bool> SaveCoverAsync(Book book, System.IO.Stream image, CancellationToken ct)
     {
-        var head = new byte[ImageHeadBytes];
+        var head = new byte[12];
         var read = await image.ReadAtLeastAsync(head, head.Length, throwOnEndOfStream: false, ct).ConfigureAwait(false);
         if (ImageExtensionOf(head.AsSpan(0, read)) is not { } extension)
         {
@@ -566,9 +566,6 @@ public sealed partial class BookService
             _logger.LogDebug(ex, "Could not delete the cover copy {Path}", path);
         }
     }
-
-    /// <summary>How many of an image's first bytes <see cref="ImageExtensionOf"/> needs.</summary>
-    internal const int ImageHeadBytes = 12;
 
     /// <summary>
     /// The extension a kept cover takes from its first bytes (<see cref="MimeFor"/> gives its type back), or null when

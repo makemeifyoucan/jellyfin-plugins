@@ -26,8 +26,8 @@ sealed class Covers : Shop
         }
 
         yield return t => t.NoImage();
-        yield return t => t.GivesWay("a damaged one", _ => null);
-        yield return t => t.GivesWay("one that can't be opened", path => new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None));
+        yield return t => t.GivesWay("a damaged one", locked: false);
+        yield return t => t.GivesWay("one that can't be opened", locked: true);
         yield return t => t.WorkFolder();
     }
 
@@ -53,7 +53,7 @@ sealed class Covers : Shop
     }
 
     // The book's own cover, a WebP by its first bytes alone, can't be used: the second file's is.
-    private async Task GivesWay(string kind, Func<string, IDisposable?> hold)
+    private async Task GivesWay(string kind, bool locked)
     {
         var book = await TwoFiles("Covered by a file");
         var broken = Path.Combine(work, "broken.webp");
@@ -62,7 +62,7 @@ sealed class Covers : Shop
         await Make(good, "color=c=red:s=64x64", "-frames:v", "1");
         book.Representative.ImageInfos = Image(broken);
         book.Files[1].ImageInfos = Image(good);
-        using var held = hold(broken);
+        using var held = locked ? new FileStream(broken, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null;
         var (ok, said, cover) = await Combined(book);
         Check($"cover: {kind} gives way to a file's own", ok && cover == "png", $"{said} {cover}");
     }

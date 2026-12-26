@@ -455,7 +455,8 @@ public sealed partial class M4bCombiner
 
     // The book's cover as a new file can hold it: a JPEG or PNG as it is, another kind made a JPEG. It is a copy without an
     // extension, in the work folder: ffmpeg goes by a path's name before the file's bytes when the path has a "?", "*" or
-    // "{" in it, and a name can be wrong. One that can't be read gives way to the next. Null: none can.
+    // "{" in it, and a name can be wrong. The copy also stays when the cover is changed while many files are made. One that
+    // can't be read gives way to the next. Null: none can.
     private async Task<string?> CoverAsync(Book book, string work, CancellationToken ct)
     {
         var copy = Path.Combine(work, "cover");
@@ -464,7 +465,9 @@ public sealed partial class M4bCombiner
         {
             try
             {
-                if (await CopyImageAsync(path, copy, ct).ConfigureAwait(false) is ".jpg" or ".png")
+                var image = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+                await File.WriteAllBytesAsync(copy, image, ct).ConfigureAwait(false); // not File.Copy: a read-only file's copy is read-only too, and Windows wouldn't delete it with the work folder
+                if (BookService.ImageExtensionOf(image) is ".jpg" or ".png")
                 {
                     return copy;
                 }
@@ -486,19 +489,6 @@ public sealed partial class M4bCombiner
         }
 
         return null;
-    }
-
-    // Returns the image's extension by its first bytes (BookService.ImageExtensionOf). Not File.Copy: a read-only file's
-    // copy is read-only too, and Windows wouldn't delete it with the work folder.
-    private static async Task<string?> CopyImageAsync(string from, string to, CancellationToken ct)
-    {
-        using var image = File.OpenRead(from);
-        var head = new byte[BookService.ImageHeadBytes];
-        var read = await image.ReadAtLeastAsync(head, head.Length, throwOnEndOfStream: false, ct).ConfigureAwait(false);
-        image.Position = 0;
-        using var copy = File.Create(to);
-        await image.CopyToAsync(copy, ct).ConfigureAwait(false);
-        return BookService.ImageExtensionOf(head.AsSpan(0, read));
     }
 
     private async Task EncodeAsync(Book book, Output o, AudioFormat format, string? cover, string work, Action<double> progressSeconds, CancellationToken ct)
