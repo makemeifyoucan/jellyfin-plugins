@@ -52,7 +52,7 @@ test('filtered-play', async check => {
     const played = t.pm.plays[0], of = played.items.map(i => i.of);
     check('filtered play: Shuffle queues the episodes of every show shown', t.pm.plays.length === 1 && played.items.length === 60 && new Set(ids(played).split(',')).size === 60);
     check('...mixed, not one show after another', of.filter((x, i) => x !== of[i - 1]).length > 10, of.join(''));
-    check('...from the first, with no filters left for play to put on them, the call\'s other options kept', played.startIndex === 0 && !played.queryOptions && played.autoplay === true);
+    check('...from the first, with no filters left for play to put on them, the call\'s other options kept', !('startIndex' in played) && !played.queryOptions && played.autoplay === true);
     check('...each show\'s episodes asked for at random, without the library\'s filters', t.asked.length === 3 && t.asked.every(a => a.how.SortBy === 'Random' && a.how.Recursive && !a.how.genres), JSON.stringify(t.asked));
     check('...the page\'s own items as they were', shown.map(i => i.Id + i.Type).join() === 'aSeries,bSeries,cSeries');
     check('...counted, with the spinner shown while it asks', appliedCount(t.w, 'filtered-play') === 1 && t.spinner.length === 1);
@@ -119,6 +119,14 @@ test('filtered-play', async check => {
     check('...a show\'s watched episodes too, the unwatched ones past its first 100 found', ids(t.pm.plays[3]) === ['some-1', 'some-2'].concat(inside('seen', 150).slice(110).map(i => i.Id), 'm-2', 'm-4').join(), ids(t.pm.plays[3]));
     await t.pm.play(unplayed(playAll([show('third'), album('m')])));
     check('...and a long show with one left unwatched doesn\'t end the queue', ids(t.pm.plays[4]) === 'third-3,m-2,m-4', ids(t.pm.plays[4]));
+    // Next up at its first episode, a watched special among the 100 from it on, an unwatched one before the rest.
+    const sp = inside('sp', 150).map((i, n) => n === 5 ? watched(Object.assign(i, { ParentIndexNumber: 0 })) : i);
+    const u = await filteredPage({ sp });
+    await u.pm.play(unplayed(playAll([show('sp')])));
+    check('...a long show with a watched special still plays from its next episode', u.pm.plays[0].items.length === 99 && u.pm.plays[0].items[0].Id === 'sp-1' && u.asked.length === 1, u.pm.plays[0].items.length + ' ' + u.asked.length);
+    const v = await filteredPage({ late: inside('late', 150).map((i, n) => n === 0 ? Object.assign(i, { ParentIndexNumber: 0 }) : n < 120 ? watched(i) : i) });
+    await v.pm.play(unplayed(playAll([show('late')])));
+    check('...and one asked for its unwatched ones plays its specials last', v.pm.plays[0].items.length === 31 && v.pm.plays[0].items[0].Id === 'late-121' && v.pm.plays[0].items[30].Id === 'late-1', ids(v.pm.plays[0]).slice(0, 40));
     t.asked.length = 0;
     await t.pm.play(shuffle([album('m')]));
     check('...where any other filter leaves them all in', t.pm.plays[5].items.length === 4 && t.asked[0].how.Filters === 'IsNotFolder');

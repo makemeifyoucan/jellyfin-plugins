@@ -66,10 +66,14 @@ function allOf(pm, item, filters) {
         var rest = list.slice(asked.startIndex || 0).filter(function (i) { // from a show's first unwatched episode (2049)
             return !unplayed || !(i.UserData && i.UserData.Played);
         });
-        if (cut && unplayed && rest.length < list.length) {
-            // Its first episodes, not those from its next one on: none comes after its last watched one
-            // (NextUpService.cs v12.4 113-115). So the unwatched ones, wherever they are.
-            return askInside(pm, item, filters, 'SortName', FILTERED_QUEUE);
+        // A watched episode among them: the show's first ones, not those from its next one on, as none comes after
+        // its last watched one (NextUpService.cs v12.4 113-115, which leaves specials out: 97). So the unwatched
+        // ones, wherever they are, specials last (they sort first).
+        if (cut && unplayed && list.some(function (i) { return i.ParentIndexNumber !== 0 && i.UserData && i.UserData.Played; })) {
+            return askInside(pm, item, filters, 'SortName', FILTERED_QUEUE).then(function (found) {
+                var special = function (i) { return i.ParentIndexNumber === 0; };
+                return found.filter(function (i) { return !special(i); }).concat(found.filter(special));
+            });
         }
         rest.last = cut;
         return rest;
@@ -120,9 +124,10 @@ function hookFilteredPlays(pm) {
                 if (!queue.length || !playsHere(pm)) { // another device picked meanwhile: as Jellyfin has it
                     return play.apply(self, args);
                 }
+                // No startIndex added (none, or 0, as it came: opensFiltered): to DogEar a play naming one is a pick in a list.
                 // One episode alone goes on with its show's next ones, as any episode played by itself (2056).
                 applied('filtered-play', (shuffle ? 'shuffled ' : 'played ') + queue.length + ' items of the ' + shown.length + ' shown');
-                return play.call(self, copyOf(options, { items: shuffle ? shuffled(queue) : queue, startIndex: 0, queryOptions: undefined }));
+                return play.call(self, copyOf(options, { items: shuffle ? shuffled(queue) : queue, queryOptions: undefined }));
             });
         };
     }, '__wcfFilteredPlay');
