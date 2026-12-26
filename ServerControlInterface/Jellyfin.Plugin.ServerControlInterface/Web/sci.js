@@ -108,6 +108,7 @@
     var mon = null; // the restart being followed
     var owed = null; // a restart the page wasn't reloaded after, as something played: its card offers that
     var timer = null; // the restart's: its next look at the server, its reload or its report's end
+    var timed = null; // the restart whose report goes after its time
     var ticks = 0; // tick()'s looks so far
     var reloading = false;
     var cardHidden = false;
@@ -767,13 +768,11 @@
         tick();
     }
 
-    // The report of a reload offered is kept once its card has gone by itself: a reload by hand shows it, however late
-    // (resume).
+    // The report of a reload offered is kept once its card has gone by itself: a reload by hand soon after shows it.
     function save() {
         var kept = mon || owed;
         try {
             if (kept) {
-                kept.owed = kept === owed;
                 sessionStorage.setItem(STORE, JSON.stringify(kept));
             } else {
                 sessionStorage.removeItem(STORE);
@@ -929,7 +928,6 @@
             owed = null;
         }
         dismiss();
-        save(); // also one kept for a reload that didn't come
     }
 
     // -------------------------------- back
@@ -1010,8 +1008,11 @@
         if (mon) {
             mon.phase = 'report';
             mon.reloadAt = null;
+            mon.backAt = Date.now(); // the report shows after it however late an offered one comes (resume)
             save();
+            restoreTitle(mon);
             mon = owed = null; // the next page's now: this one's timers go on until the server answers, and change nothing
+            render();
         }
         reloading = true;
         location.reload();
@@ -1026,12 +1027,19 @@
         save();
         render();
         if (owed === which || (!which.without && !(which.failed && which.failed.length) && !(which.stillWaiting && which.stillWaiting.length))) {
-            timer = setTimeout(function () {
-                if (!document.hidden) { // else its time starts once it is seen
-                    dismissIf(which)();
-                }
-            }, T.reportFor);
+            timeReport(which);
         }
+    }
+
+    // Its time doesn't count in a hidden tab: it starts once the tab is shown.
+    function timeReport(which) {
+        clearTimeout(timer);
+        timed = which;
+        timer = setTimeout(function () {
+            if (!document.hidden) {
+                dismissIf(which)();
+            }
+        }, T.reportFor);
     }
 
     function notify() {
@@ -1087,8 +1095,8 @@
     document.addEventListener('visibilitychange', function () {
         if (!document.hidden && mon && ACTIVE[mon.phase]) {
             tick();
-        } else if (!document.hidden && mon && mon.phase === 'report') {
-            showReport(mon);
+        } else if (!document.hidden && mon && mon === timed) {
+            timeReport(mon);
         }
     });
 
@@ -1139,6 +1147,7 @@
                 owed.title = document.title;
             }
             mon = owed;
+            mon.backAt = Date.now(); // kept a while from now (resume)
             showReport(mon);
         }, T.quietLook);
     }
@@ -2411,9 +2420,6 @@
         try {
             saved = JSON.parse(sessionStorage.getItem(STORE));
         } catch (e) { /* none */ }
-        if (saved && saved.owed) {
-            saved.backAt = Date.now();
-        }
         if (!saved || !saved.startedAt || Date.now() - (saved.backAt || saved.startedAt) > 30 * 60 * 1000 || saved.without) { // without: this script is here again, so is the plugin
             save();
             return;

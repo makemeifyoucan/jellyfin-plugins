@@ -1652,14 +1652,12 @@ run(async () => {
         await shut(t);
     }
     {
-        // Reload now, and the browser told to stop: the page goes on, its card closed for good, a later restart kept.
+        // Reload now, and the browser told to stop: the card is gone, the title the page's, and a later restart is kept.
         const t = await open();
         playIn(t);
         await restartedWith(t);
         t.click(t.card().querySelector('[data-sci="reload"]'));
-        await wait(100);
-        if (t.card()) { t.click(t.card().querySelector('[data-sci="done"]')); }
-        const closed = !t.card() && !t.w.sessionStorage.getItem('sci-restart');
+        const closed = !t.card() && t.doc.title === 'Dashboard';
         announce(t);
         await until(() => t.card());
         const kept = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
@@ -1675,29 +1673,34 @@ run(async () => {
         await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
         await wait(1000);
         const waited = !!t.card();
+        t.doc.title = 'Movies'; // another page's since
         hidden = false;
         t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
         await wait(200);
-        const seen = !!t.card();
+        const seen = !!t.card() && t.doc.title === 'Movies';
         await wait(300);
-        check('playing: a report in a hidden tab waits to be seen, then goes after its time', waited && seen && !t.card(), waited + ' ' + seen + ' ' + said(t));
+        check('playing: a report in a hidden tab waits to be seen, then goes after its time, the title the page\'s', waited && seen && !t.card(), waited + ' ' + seen + ' ' + said(t));
         delete t.doc.hidden;
         await shut(t);
     }
     {
         // The page reloaded by hand once the card has gone by itself: the report still shows, with the plugin that failed.
+        // Not one from long ago (a tab the browser brings back the next day).
         const t = await open();
         playIn(t);
         await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
         await until(() => !t.card(), 1000);
         const session = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));
-        session.backAt -= 2 * 3600000; // after a film
         await shut(t);
         const t2 = await open({ session });
         check('playing: reloaded by hand once the card has gone: the report shows', !!t2.card() && /Broken/.test(t2.card().textContent) && !offered(t2), t2.card() && t2.card().textContent);
         t2.click(t2.card() ? t2.card().querySelector('[data-sci="done"]') : t2.doc.body);
         check('playing: ...until it is closed', !t2.w.sessionStorage.getItem('sci-restart'));
         await shut(t2);
+        session.backAt -= 24 * 3600000;
+        const t3 = await open({ session });
+        check('playing: ...and not the next day', !t3.card(), t3.card() && t3.card().textContent);
+        await shut(t3);
     }
     {
         // Answered two hours later (a film): the report still shows after the reload, with the plugin that failed.
@@ -1708,11 +1711,15 @@ run(async () => {
         el.removeAttribute('src');
         goTo(t, '#/home');
         await wait(100);
+        const byHand = JSON.parse(t.w.sessionStorage.getItem('sci-restart')); // the page reloaded with the card showing
         t.click(t.card().querySelector('[data-sci="reload"]'));
         const session = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));
         await shut(t);
         const t2 = await open({ session });
         check('playing: Reload now two hours later: the report shows after the reload', !!t2.card() && /Broken/.test(t2.card().textContent), t2.card() && t2.card().textContent);
+        const t3 = await open({ session: byHand });
+        check('playing: ...and after a reload by hand', !!t3.card() && /Broken/.test(t3.card().textContent), t3.card() && t3.card().textContent);
+        await shut(t3);
         await shut(t2);
     }
     {
