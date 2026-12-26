@@ -26,6 +26,7 @@ sealed class Covers : Shop
         }
 
         yield return t => t.BytesAfterItsEnd();
+        yield return t => t.GoneMeanwhile();
         yield return t => t.NoImage();
         yield return t => t.GivesWay("a damaged one", locked: false);
         yield return t => t.GivesWay("one that can't be opened", locked: true);
@@ -55,6 +56,25 @@ sealed class Covers : Shop
         book.Representative.ImageInfos = Image(path);
         var (ok, said, cover) = await Combined(book);
         Check("cover: a JPEG with bytes after its end is in the combined file", ok && cover == "mjpeg", $"{said} {cover}");
+    }
+
+    // A new cover of another kind takes the old one's place while the first of two files is made: Jellyfin deletes the old one.
+    private async Task GoneMeanwhile()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+
+        var book = await TwoFiles("Covered");
+        var path = Path.Combine(work, "folder.jpg");
+        await Make(path, "color=c=red:s=64x64", "-frames:v", "1");
+        book.Representative.ImageInfos = Image(path);
+        var deletes = Path.Combine(work, "deletes");
+        await WriteProgram(deletes, $"#!/bin/sh\nffmpeg \"$@\" || exit\ncase \"$*\" in *-progress*) rm -f '{path}' ;; esac\n");
+        var deleting = NewCombiner(EncoderAt(deletes));
+        await deleting.StartAsync(book, false, AudioFormat.Aac, default);
+        var status = await Done(book, deleting);
+        var covers = new List<string>();
+        foreach (var made in Directory.GetFiles(book.FolderPath!, "*.m4b")) { covers.Add(CoverCodec(await ProbeAll(made))); }
+        Check("cover: one replaced during the change is in every new file", status.State == "done" && covers.SequenceEqual(["mjpeg", "mjpeg"]) && !File.Exists(path), $"{status.State} {status.Message} {string.Join(",", covers)}");
     }
 
     private async Task NoImage()

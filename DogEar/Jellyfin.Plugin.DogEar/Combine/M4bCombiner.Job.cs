@@ -449,17 +449,19 @@ public sealed partial class M4bCombiner
         return tags;
     }
 
-    // The book's cover as ffmpeg's arguments to read it: a JPEG or PNG as it is, another kind made a JPEG in the work folder.
+    // The book's cover as ffmpeg's arguments to read it: a copy in the work folder of a JPEG or PNG, another kind made a JPEG.
+    // The library's own can be changed during the hours a job takes, and Windows wouldn't let it be while ffmpeg reads it.
     // One that can't be read gives way to the next. Null: none can.
     private async Task<string[]?> CoverAsync(Book book, string work, CancellationToken ct)
     {
+        var copy = Path.Combine(work, "cover");
         var covers = new[] { book.Representative }.Concat(book.Files).Select(i => i.GetImageInfo(ImageType.Primary, 0)?.Path);
         foreach (var path in covers.OfType<string>().Where(File.Exists).Distinct())
         {
-            string? kind;
+            byte[] image;
             try
             {
-                kind = ImageKind(path);
+                image = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -467,13 +469,14 @@ public sealed partial class M4bCombiner
                 continue;
             }
 
-            if (kind is null)
+            if (ImageKind(image) is not { } kind)
             {
                 _logger.LogWarning("DogEar: the cover {Cover} of '{Title}' is no JPEG, PNG, WebP, GIF or BMP", path, book.Title);
                 continue;
             }
 
-            string[] input = ["-f", kind, "-i", path];
+            await File.WriteAllBytesAsync(copy, image, ct).ConfigureAwait(false); // a failure ends the job: the cover isn't at fault
+            string[] input = ["-f", kind, "-i", copy];
             if (kind is "jpeg_pipe" or "png_pipe")
             {
                 return input;
@@ -492,23 +495,16 @@ public sealed partial class M4bCombiner
         return null;
     }
 
-    // An image's kind by its first bytes, as ffmpeg's -f names it, or null. ffmpeg is always told it: left to itself it goes
-    // by the file's name, which can be wrong, when the path has a "?", "*" or "{" in it, and it takes some JPEGs with more
-    // bytes after their end for no image.
-    private static string? ImageKind(string path)
+    // An image's kind by its first bytes, as ffmpeg's -f names it, or null. ffmpeg is always told it: left to itself it
+    // takes some JPEGs with more bytes after their end for no image, and can go by the file's name.
+    private static string? ImageKind(ReadOnlySpan<byte> image) => BookService.ImageExtensionOf(image) switch
     {
-        using var file = File.OpenRead(path);
-        var head = new byte[12];
-        var read = head.AsSpan(0, file.ReadAtLeast(head, head.Length, throwOnEndOfStream: false));
-        return BookService.ImageExtensionOf(read) switch
-        {
-            ".jpg" => "jpeg_pipe",
-            ".png" => "png_pipe",
-            ".webp" => "webp_pipe",
-            ".gif" => "gif",
-            _ => read.StartsWith("BM"u8) ? "bmp_pipe" : null,
-        };
-    }
+        ".jpg" => "jpeg_pipe",
+        ".png" => "png_pipe",
+        ".webp" => "webp_pipe",
+        ".gif" => "gif",
+        _ => image.StartsWith("BM"u8) ? "bmp_pipe" : null,
+    };
 
     private async Task EncodeAsync(Book book, Output o, AudioFormat format, string[]? cover, string work, Action<double> progressSeconds, CancellationToken ct)
     {
