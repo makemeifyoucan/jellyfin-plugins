@@ -1,14 +1,14 @@
 // ================================================================ video-landscape (jellyfin-web #8974)
 'use strict';
-const { appliedDetails, jellyfinEvents, setup, test, wait } = require('../shared');
+const { appliedDetails, currentPm, htmlVideoPlayer, jellyfinEvents, setup, test, wait } = require('../shared');
 
 // A phone's browser with Jellyfin's video player on the page. screen.orientation is Chrome's on Android: lock is
 // refused outside fullscreen, and leaving fullscreen lets go. fullscreen(on): the player's fullscreen button; start():
 // playbackManager announcing the player's item; size(w, h): the video's own size (0 until it has loaded).
 // opts.layout, opts.before(window), opts.refuse (a computer's Chrome).
 const phone = async (fixes, opts = {}) => {
-    const events = jellyfinEvents(), player = { id: 'htmlvideoplayer', isLocalPlayer: true };
-    const pm = { play() {}, getCurrentPlayer: () => player, getPlayerState: () => ({}) };
+    const events = jellyfinEvents(), player = htmlVideoPlayer();
+    const pm = currentPm(player, { play() {} });
     const screenIs = { locked: '', locks: 0 };
     let full = null, dims = [1920, 800];
     const s = await setup(fixes, {
@@ -35,16 +35,16 @@ const phone = async (fixes, opts = {}) => {
     Object.defineProperty(video, 'videoWidth', { get: () => dims[0] });
     Object.defineProperty(video, 'videoHeight', { get: () => dims[1] });
     s.doc.body.appendChild(video);
-    s.w.Events.on(pm, 'x', () => {}); // jellyfin-web subscribing: the script finds playbackManager
+    events.on(pm, 'x', () => {}); // jellyfin-web subscribing: the script finds playbackManager
     const settled = () => wait(5).then(() => screenIs.locked);
-    const start = () => { s.w.Events.trigger(pm, 'playbackstart', [player, {}]); return settled(); };
+    const start = () => { events.trigger(pm, 'playbackstart', [player, {}]); return settled(); };
     const fullscreen = on => {
         full = on ? s.doc.documentElement : null;
         if (!on) { screenIs.locked = ''; }
-        s.doc.dispatchEvent(new s.w.Event('fullscreenchange', { bubbles: true }));
+        s.doc.dispatchEvent(new s.w.Event('fullscreenchange'));
         return settled();
     };
-    return Object.assign(s, { player, screenIs, start, fullscreen, size: (w, h) => { dims = [w, h]; }, told: () => appliedDetails(s.w, 'video-landscape') });
+    return Object.assign(s, { video, screenIs, start, fullscreen, size: (w, h) => { dims = [w, h]; }, told: () => appliedDetails(s.w, 'video-landscape') });
 };
 test('video-landscape', async check => {
     const p = await phone(['video-landscape']);
@@ -65,9 +65,9 @@ test('video-landscape', async check => {
     check('video-landscape: a tall video next lets go of it', await p.start() === '' && p.screenIs.locks === 1);
     p.size(1080, 1080);
     check('video-landscape: a square one leaves the screen as it is', await p.start() === '' && p.screenIs.locks === 1);
-    p.player.id = 'youtubeplayer';
+    p.video.remove();
     p.size(1920, 1080);
-    check('video-landscape: another player\'s video is left alone', await p.start() === '' && p.screenIs.locks === 1);
+    check('video-landscape: another player\'s video (Jellyfin\'s own gone from the page) is left alone', await p.start() === '' && p.screenIs.locks === 1);
 });
 test('video-landscape', async check => {
     for (const layout of ['layout-desktop', 'layout-tv']) {
