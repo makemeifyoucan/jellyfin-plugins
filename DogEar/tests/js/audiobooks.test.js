@@ -1258,6 +1258,16 @@ run(async () => {
             { opened: !!opened, kept, there: main.querySelectorAll(page).length });
         if (page === '.abp-player') {
             check('...: the player\'s height goes by the header there', /- 0px/.test(height) && /- 48px/.test(opened.style.height), [height, opened.style.height]);
+            // Replaced while the page is hidden (another tab, a locked phone): back as it shows again.
+            let hidden = true;
+            Object.defineProperty(doc, 'hidden', { configurable: true, get: () => hidden });
+            doc.dispatchEvent(new w.Event('visibilitychange'));
+            main.remove();
+            const later = layout();
+            await wait(100);
+            hidden = false;
+            doc.dispatchEvent(new w.Event('visibilitychange'));
+            check('...: the place replaced while the page is hidden: shown on as the page shows again', later.contains(opened));
         }
         w.close();
     }

@@ -9383,6 +9383,7 @@
         if (safely('page change', onLocation)) {
             safely('route', onRoute);
         }
+        safely('page host', keepHost); // its place can have gone while the page was hidden
         if (safely('home rows', shelfMisplaced)) {
             safely('home rows', placeShelf);
         }
