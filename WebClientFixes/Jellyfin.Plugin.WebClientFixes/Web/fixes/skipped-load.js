@@ -44,10 +44,20 @@
 //    (ending it at the Stop was tried: what still starts after one then played with the theme song). And theme media
 //    asked for first whose bitrate test ends once the pick loads or plays: Jellyfin stops that for it.
 //    playThePick and firstPlay run before every other fix's part, which so never hears of what isn't played (5, 6).
-// The item that reaches a player last wins, not the one picked last: nothing ties a stream to its pick. With nothing
-// playing, a film's request can answer after the song picked over it, which it then takes the place of. And one of the
-// user's that has started, picked first or last, plays on beside the other, as Jellyfin has it: stopping it could stop
-// the later pick, and would empty a queue both are in.
+// The item picked last wins, by the plays' numbers ("a number for each play"), whichever reaches a player last:
+// 7. A play older than the newest one playbackManager has chosen a player for goes no further (olderPlay): refused
+//    before the current player is stopped for it, or, past that, as its player is handed its stream, which is put
+//    back as for theme media (6). Seen live with no plugin: with nothing playing, a film whose items the server
+//    answers late takes the place of the song picked after it, or plays beside it, a Stop ending one.
+// 8. A play that finds the current player with no stream is lost (3617): a song playing, a film picked, and
+//    another song as the film is fetched. As the play is about to be handed on (playAsked), that player, one of
+//    Jellyfin's web players, is let go of, without a word, as it is still the one jellyfin-web's pages show (67-77): the
+//    play goes on as over nothing, and the older one, bound for it or not, is refused as it comes (7). Not given a
+//    stream to hold its place (5): playbackManager would report the item it had as stopped again, at 0:00.
+// Left: one of the user's that has started, picked first or last, plays on beside the other, as Jellyfin has it:
+// stopping it could stop the later pick, and would empty a queue both are in. A play with no number (theme media,
+// another plugin's, Next) is told from the others by where it is, as before. A newer play that fails once the older one
+// was refused leaves nothing playing.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
 // start; a Live TV channel, whose stream on the server only a stop report closes (liveStream); photos and books, which
@@ -199,18 +209,64 @@ function noteStreams(player) {
     });
 }
 
-// Rules 5 and 6: a stream reaching a player, before any other fix's part (onPlay).
+// Rule 7: whether play n is older than the newest one; if not, it is the newest.
+function olderPlay(n) {
+    if (n < newestPlay) {
+        return true;
+    }
+    if (n > newestPlay) {
+        newestPlay = n;
+        newestHanded = false;
+    }
+    return false;
+}
+
+// Rules 7 and 8, as playbackManager is about to choose a player for play n: whether it goes no further.
+function playAsked(n, options) {
+    if (!foundPm || !playsHere(foundPm)) {
+        return false;
+    }
+    if (!numberIn(options.aspectRatio)) {
+        options.aspectRatio = 'wcf-play-' + n; // an intro's play: the number goes on to its stream
+    }
+    if (olderPlay(n)) {
+        tellOlder();
+        return true;
+    }
+    var current = currentPlayer(foundPm);
+    if (webPlayer(current) && !current.streamInfo) {
+        foundPm._currentPlayer = null;
+    }
+    return false;
+}
+
+function tellOlder() {
+    applied('skipped-load', 'kept an item from playing: another was picked after it');
+}
+
+// Rules 5 to 7: a stream reaching a player, before any other fix's part (onPlay).
 function firstPlay(stream, play, player) {
-    var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream);
+    var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = takeNumber(stream);
+    var ours = !!foundPm && !foundPm.syncPlayEnabled, current = ours && currentPlayer(foundPm);
+    if (n && ours && olderPlay(n)) {
+        if (player.streamInfo === stream) {
+            player.streamInfo = had || null;
+        }
+        if (jellyfinPlayer(current) && !current.streamInfo && stream.item) {
+            holdPlace(current, stream);
+        }
+        tellOlder();
+        return new Promise(noop);
+    }
+    newestHanded = newestHanded || (!!n && n === newestPlay);
     if (isReload(stream)) {
         if (place && place.item === stream.item && (had === place || !had || had.item !== stream.item)) {
             player.streamInfo = had || place;
             player.isChangingStream = false; // set until the reload's play answers (1809), which it won't
             return new Promise(noop);
         }
-    } else if (theme && foundPm && !foundPm.syncPlayEnabled && !themeDue(stream)) {
+    } else if (theme && ours && !themeDue(stream)) {
         player.streamInfo = had || null;
-        var current = currentPlayer(foundPm);
         if (jellyfinPlayer(current) && !current.streamInfo) {
             holdPlace(current, stream);
         }
@@ -300,6 +356,7 @@ FIXES['skipped-load'] = function () {
     onEachPlayer(function (player) {
         if (jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'))) {
             onPlay(player, '__wcfSkipPlay', skipPlay);
+            onPlayAsked(player, '__wcfSkipAsked', playAsked);
             if (onPlay(player, '__wcfFirstPlay', firstPlay, true)) {
                 noteStreams(player);
             }
