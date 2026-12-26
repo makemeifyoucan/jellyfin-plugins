@@ -66,6 +66,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether an episode or song just deleted leaves the list it was deleted from, instead of staying there until the page is opened again (jellyfin discussion #10700).</summary>
     public bool FixDeletedRows { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether deleting a video leaves the other videos and photos in its folder and the folders below, instead of deleting that folder with all it holds (jellyfin #18919).</summary>
+    public bool FixDeleteFolder { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
     public bool FixShuffleOrder { get; set; } = true;
 
