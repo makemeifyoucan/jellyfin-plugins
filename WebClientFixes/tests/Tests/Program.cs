@@ -1586,7 +1586,8 @@ BaseItem.LibraryManager = dfLibrary;
 BaseItem.FileSystem = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) => m.Name switch
 {
     "GetFileSystemInfo" => new MediaBrowser.Model.IO.FileSystemMetadata { FullName = (string)a![0]!, IsDirectory = Directory.Exists((string)a[0]!) },
-    "GetFiles" => Directory.GetFiles((string)a![0]!).Where(f => ((IReadOnlyList<string>)a[1]!).Contains(Path.GetExtension(f))).Select(f => new MediaBrowser.Model.IO.FileSystemMetadata { FullName = f }).ToList(),
+    "GetFiles" => (Directory.Exists((string)a![0]!) ? Directory.GetFiles((string)a[0]!) : []) // none of a folder gone, as ManagedFileSystem
+        .Where(f => ((IReadOnlyList<string>)a[1]!).Contains(Path.GetExtension(f))).Select(f => new MediaBrowser.Model.IO.FileSystemMetadata { FullName = f }).ToList(),
     _ => null,
 });
 BaseItem.MediaSourceManager = Fake<IMediaSourceManager>.Of((m, _) => m.Name == "GetPathProtocol" ? MediaBrowser.Model.MediaInfo.MediaProtocol.File : null);
@@ -1832,6 +1833,14 @@ using (var dfHttp = new HttpClient())
     var dfEdition = await DfOther(new Book(), "alike-editions", dfEditions, "Dune.jpg") + " then " + await DfOther(new Book(), "alike-editions", dfEditions[1..], "Dune.jpg");
     var dfEncodes = await DfOther(new MediaBrowser.Controller.Entities.Audio.Audio(), "alike-encodes", ["Love.mp3", "Love.flac", "Love.lrc"]);
     Check("delete-folder: two books or songs of one name: what both use stays until the last goes", dfEdition == "Dune.jpg,Dune.mobi,Dune.txt then " && dfEncodes == "Love.flac,Love.lrc" && DfStepped() == 42, $"{dfEdition} {dfEncodes} {DfStepped()}");
+    var dfLost = DfVideo("alike-lost", "Love.mp3", "Love.lrc");
+    dfWorld.Items[dfLost.Id] = new MediaBrowser.Controller.Entities.Audio.Audio { Id = dfLost.Id, Path = dfLost.Path, IsInMixedFolder = true };
+    var dfLostFilm = DfVideo("alike-lost-film", "Film.mkv", "Two.mkv");
+    dfLostFilm.IsInMixedFolder = true;
+    Directory.Delete(DfPath("alike-lost"), true);
+    Directory.Delete(DfPath("alike-lost-film"), true);
+    var dfLostAnswer = $"{await DfDelete($"/Items/{dfLost.Id:N}")} {await DfDelete($"/Items/{dfLostFilm.Id:N}")}";
+    Check("delete-folder: a song or film whose folder is gone still leaves the library, not counted", dfLostAnswer == "204 204" && !dfWorld.Items.ContainsKey(dfLost.Id) && !dfWorld.Items.ContainsKey(dfLostFilm.Id) && DfStepped() == 42, $"{dfLostAnswer} {DfStepped()}");
     Check("delete-folder: outside a delete, Jellyfin's listing is whole", BaseItem.FileSystem.GetFiles(DfPath("alike"), [".jpg", ".bif"], false, false).Count() == 4, "listed");
     dfWorld.Library = null;
     dfWorld.Fails = true;
@@ -3559,7 +3568,7 @@ public sealed class LibraryController : ControllerBase
             {
                 Directory.Delete(path.FullName, true);
             }
-            else
+            else if (System.IO.File.Exists(path.FullName))
             {
                 System.IO.File.Delete(path.FullName);
             }

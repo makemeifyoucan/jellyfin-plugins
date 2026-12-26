@@ -65,10 +65,16 @@ public sealed class NamedAfter
     /// <returns>The item's own.</returns>
     public IReadOnlyList<FileSystemMetadata> Own(IEnumerable<FileSystemMetadata> files)
     {
+        var own = files.Where(f => f.FullName == _path || (IsAfter(f.FullName, _name) && (!IsPicture(f.FullName) || _pictures.Contains(f.FullName)))).ToList();
+        if (own.Count == 0)
+        {
+            return own; // the folder gone or not readable too, where Jellyfin lists nothing: looking through it would stop the delete
+        }
+
         var others = Directory.EnumerateFiles(_folder).Where(f => f != _path && BeginsWith(Path.GetFileNameWithoutExtension(f), _name) && _isItem(f))
             .Select(f => Path.GetFileNameWithoutExtension(f)).ToList();
-        return files.Where(f => f.FullName == _path
-            || (IsAfter(f.FullName, _name) && (!IsPicture(f.FullName) || _pictures.Contains(f.FullName)) && !others.Exists(name => IsAfter(f.FullName, name)))).ToList();
+        own.RemoveAll(f => f.FullName != _path && others.Exists(name => IsAfter(f.FullName, name)));
+        return own;
     }
 
     private static bool IsPicture(string file) => BaseItem.SupportedImageExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase);
