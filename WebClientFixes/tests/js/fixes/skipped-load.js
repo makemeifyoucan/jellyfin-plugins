@@ -503,8 +503,8 @@ test('skipped-load', async check => {
     // The plays by their numbers. A film picked whose play is held before playbackManager chooses its player (the
     // interceptors, the bitrate test), then a song, which starts; then the film's play goes on. over: a song playing
     // before both.
-    const early = async (fixes, over, opts) => {
-        const t = await skips(fixes, opts);
+    const early = async (fixes, over) => {
+        const t = await skips(fixes);
         if (over) { await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed(); }
         t.pm.hold('precheck'); await t.ask(film1); t.pm.unhold('precheck');
         await t.pick(song2); await until(() => t.now() === 'song2', 9000); await followed();

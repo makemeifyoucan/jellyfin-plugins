@@ -209,25 +209,10 @@ function noteStreams(player) {
     });
 }
 
-// Rule 7: whether play n is older than the newest one; if not, it is the newest.
-function olderPlay(n) {
-    if (n < newestPlay) {
-        return true;
-    }
-    if (n > newestPlay) {
-        newestPlay = n;
-        newestHanded = false;
-    }
-    return false;
-}
-
 // Rules 7 and 8, as playbackManager is about to choose a player for play n: whether it goes no further.
-function playAsked(n, options) {
-    if (!foundPm || !playsHere(foundPm)) {
+function playAsked(n) {
+    if (!playsHere(foundPm)) {
         return false;
-    }
-    if (!numberIn(options.aspectRatio)) {
-        options.aspectRatio = 'wcf-play-' + n; // an intro's play: the number goes on to its stream
     }
     if (olderPlay(n)) {
         tellOlder();
@@ -244,21 +229,29 @@ function tellOlder() {
     applied('skipped-load', 'kept an item from playing: another was picked after it');
 }
 
+// Rules 5 to 7: a stream a player is handed and isn't to play: the player keeps the one it had, the current one, left
+// with none, this one's to hold its place, and the play is never answered. A player with a queue of its own is handed
+// a list, which is no stream of its.
+function withhold(player, stream, had, tell) {
+    var current = currentPlayer(foundPm);
+    if (player.streamInfo === stream) {
+        player.streamInfo = had || null;
+    }
+    if (jellyfinPlayer(current) && !current.streamInfo && stream.item) {
+        holdPlace(current, stream);
+    }
+    tell();
+    return new Promise(noop);
+}
+
 // Rules 5 to 7: a stream reaching a player, before any other fix's part (onPlay).
 function firstPlay(stream, play, player) {
     var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = takeNumber(stream);
-    var ours = !!foundPm && !foundPm.syncPlayEnabled, current = ours && currentPlayer(foundPm);
+    var ours = !!foundPm && !foundPm.syncPlayEnabled;
     if (n && ours && olderPlay(n)) {
-        if (player.streamInfo === stream) {
-            player.streamInfo = had || null;
-        }
-        if (jellyfinPlayer(current) && !current.streamInfo && stream.item) {
-            holdPlace(current, stream);
-        }
-        tellOlder();
-        return new Promise(noop);
+        return withhold(player, stream, had, tellOlder);
     }
-    newestHanded = newestHanded || (!!n && n === newestPlay);
+    playHanded(n);
     if (isReload(stream)) {
         if (place && place.item === stream.item && (had === place || !had || had.item !== stream.item)) {
             player.streamInfo = had || place;
@@ -266,12 +259,7 @@ function firstPlay(stream, play, player) {
             return new Promise(noop);
         }
     } else if (theme && ours && !themeDue(stream)) {
-        player.streamInfo = had || null;
-        if (jellyfinPlayer(current) && !current.streamInfo) {
-            holdPlace(current, stream);
-        }
-        tellRefused();
-        return new Promise(noop);
+        return withhold(player, stream, had, tellRefused);
     } else {
         player.__wcfPlace = null;
     }

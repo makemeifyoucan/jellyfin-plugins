@@ -29,26 +29,51 @@ function numberIn(value) {
     return m ? +m[1] : 0;
 }
 
+function playMark(n) {
+    return 'wcf-play-' + n;
+}
+
+// Whether play n is older than the newest one; if not, it is the newest.
+function olderPlay(n) {
+    if (n < newestPlay) {
+        return true;
+    }
+    if (n > newestPlay) {
+        newestPlay = n;
+        newestHanded = false;
+    }
+    return false;
+}
+
+// Play n's stream is handed to a player.
+function playHanded(n) {
+    if (n && n === newestPlay) {
+        newestHanded = true;
+    }
+}
+
 // Step 1.
 function numberPlay(pm, play, self, args) {
-    var options = args[0], n = 0;
-    if (options && typeof options === 'object' && playsHere(pm) && (!options.aspectRatio || numberIn(options.aspectRatio))) {
-        var real, inside = true, mark = 'wcf-play-' + (playsNumbered + 1);
-        try {
-            Object.defineProperty(options, 'aspectRatio', {
-                configurable: true,
-                enumerable: true,
-                get: function () { return inside ? real : mark; },
-                set: function (value) { real = value; }
-            });
-            n = ++playsNumbered;
-        } catch (e) { /* options that can't be changed: a play with no number */ }
+    var options = args[0], n = playsNumbered + 1, mark = playMark(n), real, inside = true;
+    if (!options || typeof options !== 'object' || !playsHere(pm) || (options.aspectRatio && !numberIn(options.aspectRatio))) {
+        return play.apply(self, args);
     }
+    try {
+        Object.defineProperty(options, 'aspectRatio', {
+            configurable: true,
+            enumerable: true,
+            get: function () { return inside ? real : mark; },
+            set: function (value) { real = value; }
+        });
+    } catch (e) {
+        return play.apply(self, args); // options that can't be changed: a play with no number
+    }
+    playsNumbered = n;
     try {
         return afterSettling(function () {
             return play.apply(self, args);
         }, function () {
-            if (n && n === newestPlay && !newestHanded) {
+            if (n === newestPlay && !newestHanded) {
                 newestPlay = 0; // it failed before a player had it: an older one still on its way may play
             }
         });
@@ -58,10 +83,17 @@ function numberPlay(pm, play, self, args) {
 }
 
 // The number of the play these options (a play's, as a player is asked whether it can play its item) are of, or 0.
+// One found on the item picked is given to the options, an intro's, so that it goes on to the intro's stream.
 function numberAsked(options) {
     var n = numberIn(options.aspectRatio), items = options.items || [];
+    if (options.aspectRatio && !n) {
+        return 0; // theme media, another plugin's mark
+    }
     for (var i = 0; !n && i < items.length; i++) {
         n = numberIn(items[i] && items[i].playOptions && items[i].playOptions.aspectRatio);
+    }
+    if (n && !options.aspectRatio) {
+        options.aspectRatio = playMark(n);
     }
     return n;
 }
@@ -81,7 +113,7 @@ function firstAsked(options) {
     return true;
 }
 
-// Step 2, for one of Jellyfin's players of songs or videos (mark: set on it): asked(n, options) for each numbered play
+// Step 2, for one of Jellyfin's players of songs or videos (mark: set on it): asked(n) for each numbered play
 // playbackManager is about to choose a player for, once, whichever of the players is asked first. It answers true for
 // a play that isn't to go on. Jellyfin's web players have no canPlayItem (a player without one can play the item,
 // 3059-3062): they are given one that says so.
@@ -93,7 +125,7 @@ function onPlayAsked(player, mark, asked) {
     var make = function (before) {
         return function (item, options) {
             var n = firstAsked(options) ? numberAsked(options) : 0;
-            if (n && attempt('a player asked for an item', asked, [n, options]) === true) {
+            if (n && attempt('a player asked for an item', asked, [n]) === true) {
                 throw new Error('Web Client Fixes: a play that another was picked after');
             }
             return before ? before.apply(this, arguments) : true;
