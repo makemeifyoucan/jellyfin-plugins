@@ -50,19 +50,18 @@ public sealed class SeriesLookup
     }
 
     /// <summary>
-    /// The series' Audible listing, found through any of its books matched to Audible (none: empty). Kept for 12 hours;
+    /// The series' Audible listing, found through its books matched to Audible (none: empty). Kept for 12 hours;
     /// Audible not answering gives an empty listing, asked again next time.
     /// </summary>
     public async Task<IReadOnlyList<SeriesEntry>> ListingAsync(IReadOnlyCollection<Book> books, string series, CancellationToken ct)
     {
-        // Any matched book leads to the same listing; the smallest ASIN keeps the cache key stable.
-        var asin = AsinsOf(books).Min(StringComparer.Ordinal);
-        if (asin is null)
+        var asins = AsinsOf(books).Order(StringComparer.Ordinal).ToList(); // in order: the same books, the same listing kept
+        if (asins.Count == 0)
         {
             return Array.Empty<SeriesEntry>();
         }
 
-        var cacheKey = Regions.Code + "|" + asin + "|" + series;
+        var cacheKey = Regions.Code + "|" + string.Join(',', asins) + "|" + series;
         if (_listings.TryGet(cacheKey, out var hit))
         {
             return hit;
@@ -71,7 +70,7 @@ public sealed class SeriesLookup
         IReadOnlyList<SeriesEntry> entries;
         try
         {
-            entries = await _audible.GetSeriesAsync(asin, series, ct).ConfigureAwait(false);
+            entries = await _audible.GetSeriesAsync(asins, series, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

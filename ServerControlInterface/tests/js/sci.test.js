@@ -314,7 +314,7 @@ async function open(opts = {}) {
         beforeParse(w) {
             // Short waits, but with ownWaits: the script's own, as devices get them.
             w.SCI_TEST_TIMING = opts.ownWaits ? {}
-                : Object.assign({ poll: 20, reloadIn: 120, reportFor: 300, noRestartAfter: 300, lostCheck: 20, statusEvery: 100000, maintPoll: 30, answerIn: 1000 }, opts.timing);
+                : Object.assign({ poll: 20, reloadIn: 120, reportFor: 300, noRestartAfter: 300, lostCheck: 20, statusEvery: 100000, maintPoll: 30, answerIn: 1000, quietLook: 40 }, opts.timing);
             if (opts.session) {
                 w.sessionStorage.setItem('sci-restart', JSON.stringify(opts.session));
             }
@@ -1517,6 +1517,270 @@ run(async () => {
         await wait(250);
         check('hidden card: back, it shows again with the reload\'s countdown and Stay, which keeps the page',
             hidden && !!stay && t.navigations.length === 0 && !!t.card(), hidden + ' ' + !!stay + ' ' + t.navigations.length);
+        await shut(t);
+    }
+    // A reload offered when something plays in the page (a restart doesn't stop players: they go on from what they have
+    // loaded). A player as jellyfin-web leaves it: a source while an item is loaded, playing or paused, none after a stop.
+    const playIn = (t, tag = 'audio') => {
+        const el = t.doc.createElement(tag);
+        el.setAttribute('src', 'http://srv/Audio/1/stream.mp3');
+        t.doc.body.appendChild(el);
+        return el;
+    };
+    const restartedWith = async (t, failed) => {
+        announce(t);
+        await until(() => t.card());
+        t.server.state = 'down';
+        await wait(60);
+        t.server.boot = t.server.boot === 'boot-2' ? 'boot-3' : 'boot-2';
+        t.server.failed = failed || [];
+        t.server.waiting = [];
+        t.server.history = [{ Seconds: 34, Kind: 'restart', ReadyUtc: nowUtc() }];
+        t.server.state = 'up';
+        await until(() => t.card() && /Restarted in 34 seconds/.test(t.card().textContent) && !/Checking/.test(t.card().textContent), 1000);
+    };
+    const OFFER = /Something was playing, so the page wasn't reloaded/;
+    const goTo = (t, hash) => { t.w.location.hash = hash; }; // hashchange follows
+    const said = t => t.navigations.length + ' ' + (t.card() && t.card().textContent);
+    const offered = t => !!t.card() && OFFER.test(t.card().textContent) && !!t.card().querySelector('[data-sci="reload"]') && !!t.card().querySelector('[data-sci="done"]');
+    {
+        // The offer goes by itself, as over a film, and comes again at each page with nothing playing until it is answered.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t);
+        check('playing: the card says how the restart went, and offers the reload', offered(t) && !/Reloading the page/.test(t.card().textContent), said(t));
+        await wait(500);
+        check('playing: no reload, and the card goes', t.navigations.length === 0 && !t.card(), said(t));
+        goTo(t, '#/home');
+        await wait(300);
+        check('playing: another page while it plays: no card', t.navigations.length === 0 && !t.card(), said(t));
+        el.removeAttribute('src');
+        t.doc.title = 'Movies';
+        goTo(t, '#/movies');
+        const again = await until(() => offered(t), 1000);
+        await wait(500);
+        check('playing: ended, and another page: offered again, then gone again, no reload by itself', again && !t.card() && t.navigations.length === 0, again + ' ' + said(t));
+        goTo(t, '#/home');
+        await until(() => t.card(), 1000);
+        check('playing: ...and at the page after', offered(t) && t.navigations.length === 0, said(t));
+        t.click(t.card().querySelector('[data-sci="reload"]'));
+        const kept = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
+        check('playing: Reload now reloads, the tab\'s title then that of the page', t.navigations.length === 1 && kept.title === 'Movies' && t.errors.length === 0,
+            kept.title + ' ' + said(t) + ' ' + t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // The video page counts by its address, whatever its player holds. Left while the card still shows, its player
+        // stopping a moment later: the card stays its time from then.
+        const t = await open({ hash: '#/video' });
+        const el = playIn(t, 'video');
+        await restartedWith(t);
+        const waits = offered(t);
+        await wait(150);
+        goTo(t, '#/home');
+        await wait(20);
+        el.remove();
+        await wait(250);
+        check('playing: the video page counts, and leaving it keeps the offer', waits && offered(t) && t.navigations.length === 0, waits + ' ' + said(t));
+        await shut(t);
+    }
+    {
+        // Something played during the countdown: offered then.
+        const t = await open();
+        await restartedWith(t);
+        const counting = !!t.card() && /Reloading the page in/.test(t.card().textContent);
+        playIn(t, 'video');
+        await wait(250);
+        check('playing: begun during the countdown: offered instead', counting && t.navigations.length === 0 && offered(t), counting + ' ' + said(t));
+        await shut(t);
+    }
+    for (const button of ['done', 'hide']) {
+        // Answered: not asked again.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t);
+        const b = t.card().querySelector('[data-sci="' + button + '"]');
+        if (b) { t.click(b); }
+        const gone = !t.card();
+        el.removeAttribute('src');
+        goTo(t, '#/home');
+        await wait(300);
+        check('playing: ' + button + ' ends the offer', gone && !t.card() && t.navigations.length === 0, gone + ' ' + said(t));
+        await shut(t);
+    }
+    {
+        // Reload now, the server slow to answer: this page's timers go on meanwhile. The report is kept, and the reload one.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t);
+        t.click(t.card().querySelector('[data-sci="reload"]'));
+        await wait(500);
+        check('playing: Reload now, slow to come: the report is kept for it', t.navigations.length === 1 && !!t.w.sessionStorage.getItem('sci-restart'), said(t));
+        await shut(t);
+        const t2 = await open();
+        await restartedWith(t2);
+        t2.click(t2.card().querySelector('[data-sci="reload"]'));
+        await wait(500);
+        check('back: Reload now during the countdown, slow to come: one reload', t2.navigations.length === 1, said(t2));
+        await shut(t2);
+    }
+    {
+        // A plugin that failed keeps a report up, but not over a film: gone after its time, and offered again.
+        const t = await open({ hash: '#/video' });
+        const el = playIn(t, 'video');
+        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        const shown = offered(t);
+        await wait(500);
+        const gone = !t.card();
+        el.remove();
+        goTo(t, '#/home');
+        await until(() => t.card(), 1000);
+        check('playing: a plugin failed: the card goes all the same, and comes again', shown && gone && offered(t) && /Broken/.test(t.card().textContent), [shown, gone, said(t)].join());
+        await shut(t);
+    }
+    {
+        // ...pressed just as another page is opened: that page's look comes after the click.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t);
+        el.removeAttribute('src');
+        goTo(t, '#/home');
+        await wait(10);
+        t.click(t.card().querySelector('[data-sci="reload"]'));
+        await wait(600);
+        check('playing: Reload now as another page opens: the report is kept for it', t.navigations.length === 1 && !!t.w.sessionStorage.getItem('sci-restart'), said(t));
+        await shut(t);
+    }
+    {
+        // Reload now, and the browser told to stop: the card is gone, the title the page's, and a later restart is kept.
+        const t = await open();
+        playIn(t);
+        await restartedWith(t);
+        t.click(t.card().querySelector('[data-sci="reload"]'));
+        const closed = !t.card() && t.doc.title === 'Dashboard';
+        announce(t);
+        await until(() => t.card());
+        const kept = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
+        check('playing: Reload now, then stopped: the page goes on as before', closed && kept.phase === 'stopping', closed + ' ' + kept.phase);
+        await shut(t);
+    }
+    {
+        // A song in a hidden tab: the report's time runs once it can be seen.
+        const t = await open();
+        playIn(t);
+        let hidden = true;
+        Object.defineProperty(t.doc, 'hidden', { get: () => hidden, configurable: true });
+        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        await wait(1000);
+        const waited = !!t.card();
+        t.doc.title = 'Movies'; // another page's since
+        hidden = false;
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+        await wait(200);
+        const seen = !!t.card() && t.doc.title === 'Movies';
+        await wait(300);
+        check('playing: a report in a hidden tab waits to be seen, then goes after its time, the title the page\'s', waited && seen && !t.card(), waited + ' ' + seen + ' ' + said(t));
+        delete t.doc.hidden;
+        await shut(t);
+    }
+    {
+        // The page reloaded by hand once the card has gone by itself: the report still shows, with the plugin that failed.
+        // Not one from long ago (a tab the browser brings back the next day).
+        const t = await open();
+        playIn(t);
+        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        await until(() => !t.card(), 1000);
+        const session = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));
+        await shut(t);
+        const t2 = await open({ session });
+        check('playing: reloaded by hand once the card has gone: the report shows', !!t2.card() && /Broken/.test(t2.card().textContent) && !offered(t2), t2.card() && t2.card().textContent);
+        t2.click(t2.card() ? t2.card().querySelector('[data-sci="done"]') : t2.doc.body);
+        check('playing: ...until it is closed', !t2.w.sessionStorage.getItem('sci-restart'));
+        await shut(t2);
+        session.backAt -= 24 * 3600000;
+        const t3 = await open({ session });
+        check('playing: ...and not the next day', !t3.card(), t3.card() && t3.card().textContent);
+        await shut(t3);
+    }
+    {
+        // Answered two hours later (a film): the report still shows after the reload, with the plugin that failed.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        t.w.ServerControlInterface.state().mon.backAt -= 2 * 3600000;
+        el.removeAttribute('src');
+        goTo(t, '#/home');
+        await wait(100);
+        const byHand = JSON.parse(t.w.sessionStorage.getItem('sci-restart')); // the page reloaded with the card showing
+        t.click(t.card().querySelector('[data-sci="reload"]'));
+        const session = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));
+        await shut(t);
+        const t2 = await open({ session });
+        check('playing: Reload now two hours later: the report shows after the reload', !!t2.card() && /Broken/.test(t2.card().textContent), t2.card() && t2.card().textContent);
+        const t3 = await open({ session: byHand });
+        check('playing: ...and after a reload by hand', !!t3.card() && /Broken/.test(t3.card().textContent), t3.card() && t3.card().textContent);
+        await shut(t3);
+        await shut(t2);
+    }
+    {
+        // Another card closed in between, "Connected again", isn't its answer.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t);
+        await until(() => !t.card(), 1000);
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.state = 'down';
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost the connection/.test(t.card().textContent), 1000);
+        t.server.state = 'up';
+        const again = await until(() => t.card() && /Connected again/.test(t.card().textContent), 1000);
+        if (again) { t.click(t.card().querySelector('[data-sci="hide"]')); }
+        const gone = !t.card();
+        el.removeAttribute('src');
+        goTo(t, '#/home');
+        await until(() => t.card(), 1000);
+        check('playing: another card closed meanwhile doesn\'t end the offer', again && gone && offered(t), again + ' ' + gone + ' ' + said(t));
+        await shut(t);
+    }
+    {
+        // Not over a dialog, and one offer for two restarts.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t);
+        await until(() => !t.card(), 1000);
+        await restartedWith(t);
+        await until(() => !t.card(), 1000);
+        t.w.ServerControlInterface.openRestartDialog();
+        const opened = !!t.dialog();
+        el.removeAttribute('src');
+        goTo(t, '#/dashboard/settings');
+        await wait(400);
+        const underDialog = !t.card() && !!t.dialog();
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        goTo(t, '#/home');
+        await until(() => t.card(), 1000);
+        const again = offered(t);
+        if (again) { t.click(t.card().querySelector('[data-sci="done"]')); }
+        goTo(t, '#/movies');
+        await wait(300);
+        check('playing: the offer waits for a dialog, and is one for two restarts', opened && underDialog && again && !t.card(), [opened, underDialog, again, said(t)].join());
+        await shut(t);
+    }
+    {
+        // Signed out, then in as a viewer: the restart isn't theirs, nor the plugins its card names.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        await until(() => !t.card(), 1000);
+        t.server.userId = 'u2';
+        t.server.token = 'tok2';
+        t.server.admin = false;
+        t.w.dispatchEvent(new t.w.Event('hashchange'));
+        await wait(60);
+        el.removeAttribute('src');
+        goTo(t, '#/home');
+        await wait(400);
+        check('playing: signed in as a viewer since: no card of a restart, no offer, nothing kept', !t.card() && t.navigations.length === 0 && !t.w.sessionStorage.getItem('sci-restart'), said(t));
         await shut(t);
     }
     {

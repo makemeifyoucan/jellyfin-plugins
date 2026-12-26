@@ -54,6 +54,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the song or episode picked in a list is the one that plays, when others in the list are gone from the server or the list has more than 300 (jellyfin-web #8419, #5374).</summary>
     public bool FixListPick { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether an episode or song just deleted leaves the list it was deleted from, instead of staying there until the page is opened again (jellyfin discussion #10700).</summary>
+    public bool FixDeletedRows { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
     public bool FixShuffleOrder { get; set; } = true;
 
@@ -125,6 +128,12 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets a value indicating whether, in the phone layout, moving the mouse shows the pointer the video player hid (jellyfin-web #8716, jellyfin-android #2231).</summary>
     public bool FixMouseCursor { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether, in a phone's browser, a wide video in fullscreen turns the screen to landscape, which jellyfin-web's own try at it never does (jellyfin-web #8974).</summary>
+    public bool FixVideoLandscape { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether, in the phone layout, an item's description can be selected, as on a computer (jellyfin-web #8285).</summary>
+    public bool FixDescriptionSelect { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether a home screen request that jellyfin-web's query cache cancelled because the side menu changed under it (a phone turning, the window crossing 900 px) is made again, instead of leaving the home screen empty.</summary>
     public bool FixHomeEmpty { get; set; } = true;

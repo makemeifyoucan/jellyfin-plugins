@@ -84,6 +84,8 @@
     // @include fixes/app-notification.js
     // @include fixes/nowplaying-stop.js
     // @include fixes/mouse-cursor.js
+    // @include fixes/video-landscape.js
+    // @include fixes/description-select.js
     // @include fixes/home-empty.js
     // @include fixes/pause-key.js
     // @include fixes/tv-header.js
@@ -103,6 +105,7 @@
     // @include fixes/library-options.js
     // @include fixes/home-rows.js
     // @include fixes/list-pick.js
+    // @include fixes/deleted-rows.js
     // @include fixes/shuffle-order.js
     // @include fixes/repeat-mode.js
     // @include fixes/library-flash.js

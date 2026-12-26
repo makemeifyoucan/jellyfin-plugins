@@ -2348,9 +2348,69 @@ var seriesHttp = new RouteHandler(new Dictionary<string, string>
 });
 ResponseCache.Clear();
 var seriesSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(seriesHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance);
-var entries = await seriesSrc.GetSeriesAsync("B002V0QCYU", "The Mistborn Saga", default);
+var entries = await seriesSrc.GetSeriesAsync(["B002V0QCYU"], "The Mistborn Saga", default);
 Check("series: one entry per number, numbered only", entries.Select(e => e.Sequence).SequenceEqual(new[] { "1", "2", "3.5", "8" }), string.Join(",", entries.Select(e => e.Sequence)));
 Check("series: titles and placeholders", entries[1].Title == "The Well of Ascension" && entries[0].Asin == "B002V0QCYU" && entries[3].Upcoming && !entries[1].Upcoming);
+// Which series the books are in. Each book: its series and its number there, as Audible gives them ("" a box set: in none).
+async Task<string> SeriesOf(string? folder, params string[] held)
+{
+    var titles = held.SelectMany(b => b.Split("; ", StringSplitOptions.RemoveEmptyEntries)).Select(s => s.Split('#')[0]).Distinct().Order(StringComparer.Ordinal).ToList(); // a series' ASIN is the same in any order
+    var answers = held.Select((b, i) => "{\"product\":{\"asin\":\"B0BOOK000" + i + "\",\"series\":[" + string.Join(",", b.Split("; ", StringSplitOptions.RemoveEmptyEntries).Select(s => (s + "#").Split('#'))
+        .Select(s => $$"""{"asin":"B0SERIES0{{titles.IndexOf(s[0])}}","title":"{{s[0]}}","sequence":"{{s[1]}}"}""")) + "]}}").ToList();
+    ResponseCache.Clear();
+    var source = new AudibleSource(Http(new AnswerHandler(u => (System.Net.HttpStatusCode.OK, SeriesRecords.Of(u, asin => answers[asin[^1] - '0'])
+        ?? (u.AbsolutePath.Contains("/B0SERIES0", StringComparison.Ordinal) // the listing asked for: one book, its ASIN the series' own
+            ? $$$"""{"product":{"relationships":[{"asin":"{{{u.AbsolutePath[^1]}}}","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"1"}]}}"""
+            : """{"products":[]}""")))), NullLogger<AudibleSource>.Instance);
+    var listed = await source.GetSeriesAsync(held.Select((b, i) => b == "," ? b : "B0BOOK000" + i).ToList(), folder, default);
+    return listed.Count == 0 ? "none" : titles[listed[0].Asin[0] - '0'];
+}
+
+const string Watch = "Discworld: Ankh-Morpork City Watch", Farseer = "The Farseer Trilogy", Realm = "Realm of the Elderlings";
+foreach (var (folder, wanted, held) in new (string, string, string[])[]
+{
+    ("The Saga", "The Saga", ["", "The Saga#1"]), // the first matched to a box set
+    ("The Saga", "The Saga", ["Other#4", "The Saga#1"]), // ...or to a wrong book
+    ("Saga Books", "The Saga", ["Other#4", "The Saga#1", "The Saga#2"]),
+    ("The Saga", "Saga Chronicles", ["The Saga#1", .. Enumerable.Range(1, 6).Select(n => "Saga Chronicles#" + n)]), // a wrong book in a series of that very name
+    ("The Saga", "The Saga", ["The Saga (abridged)#1", "The Saga#1", "The Saga#2"]),
+    // Audible's own answers, 25 Dec 2026
+    ("City Watch", Watch, [Watch + "#1; Discworld#8", "Discworld#15; " + Watch + "#2", "Discworld#19; " + Watch + "#3", "Discworld#21; " + Watch + "#4", Watch + "#5; Discworld#24",
+        Watch + "#6; Discworld#29", "Discworld#34; " + Watch + "#7", "Discworld#39; " + Watch + "#8"]),
+    ("City Watch", Watch, [Watch + "#1; Discworld#8", "Discworld#15; " + Watch + "#2", "Discworld#19; " + Watch + "#3", "Discworld#21; " + Watch + "#4", Watch + "#5; Discworld#24", "Discworld#34"]),
+    ("Discworld - Ankh-Morpork City Watch", Watch, [Watch + "#1; Discworld#8", "Discworld#39", "Discworld#34"]),
+    ("Discworld", "Discworld", [Watch + "#1; Discworld#8", Watch + "#5; Discworld#24"]),
+    ("Discworld", "Discworld", [Watch + "#1; Discworld#8", Watch + "#5"]), // an edition listed in the sub-series alone
+    ("Discworld - City Watch", Watch, ["Discworld#15; " + Watch + "#2"]),
+    ("The Saga", "The Saga Trilogy", ["The Saga#1", "The Saga Trilogy#1", "The Saga Trilogy#2"]), // a wrong book in a series of that very name
+    ("The Saga", "Saga Chronicles", ["The Saga#1", "Saga Chronicles#1", "Saga Chronicles#2"]),
+    (Realm + " - " + Farseer, Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2", Farseer + "#3; " + Realm + "#3"]),
+    ("Saga", "Saga Chronicles", [.. Enumerable.Range(1, 7).Select(n => "Saga Chronicles#" + n), "Saga Chronicles#8; Saga: Side Stories#1"]), // one book in a side series too
+    ("Saga", "The Saga Cycle", [.. Enumerable.Range(1, 4).Select(n => "The Saga Cycle#" + n + "; Saga: Side Stories#" + n), .. Enumerable.Range(5, 4).Select(n => "The Saga Cycle#" + n)]), // ...or half of them
+    ("Saga", "The Saga Cycle", ["Saga: Side Stories#1; The Saga Cycle#1"]),
+    (Realm + " \u2013 " + Farseer, Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2"]),
+    (Realm + ": " + Farseer, Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2"]),
+    ("City Watch - Discworld", Watch, ["Discworld#15; " + Watch + "#2"]),
+    ("Cosmere", "The Mistborn Saga", ["The Cosmere#; The Mistborn Saga#1", "The Mistborn Saga#2; The Cosmere#"]), // Audible numbers no book of the Cosmere: it has no places to compare
+    ("Discworld Series", "Discworld", [Watch + "#1; Discworld#8", "Discworld#15; " + Watch + "#2", Watch + "#5"]), // a word that says only that it is a series
+    ("The Mistborn Trilogy", "The Mistborn Saga", ["The Cosmere#1; The Mistborn Saga#1", "The Cosmere#2"]),
+    ("The First Shannara Trilogy", "The Second Shannara Trilogy", ["The Second Shannara Trilogy#1; Shannara#4", "The Second Shannara Trilogy#2"]),
+    ("Dragonlance Chronicles", "Dragonlance Chronicles", ["Dragonlance Chronicles#1; Dragonlance#1", "Dragonlance#2; Dragonlance Chronicles#2", "Dragonlance#4"]), // the umbrella's name but for such a word
+    ("The Mistborn Saga", "The Mistborn Saga", ["The Mistborn Saga#; The Cosmere#"]), // an omnibus alone: no number, but the folder's very name
+    ("Neither", "Tales Ax", ["Tales Ax#1; Tales Bx#1"]), // alike in all: the same one in either order, or the news would start over with each change
+    ("Neither", "Tales Ax", ["Tales Bx#1; Tales Ax#1"]),
+    ("Pratchett's Best", "Discworld", ["Discworld#15; " + Watch + "#2", "Discworld#1"]), // a name like neither's
+    ("The Farseer", Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2"]),
+    ("Wax & Wayne", "Wax and Wayne", ["Wax and Wayne#1; The Cosmere#; The Mistborn Saga#4", "The Cosmere#; The Mistborn Saga#6; Wax and Wayne#3", "The Mistborn Saga#7; The Cosmere#; Wax and Wayne#4"]),
+    ("The Realm of the Elderlings", Realm, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2", Farseer + "#3; " + Realm + "#3", "The Liveship Traders#1; " + Realm + "#4"]),
+    ("The Saga", "none", [""]),
+    ("The Saga", "none", [","]), // typed as an ASIN: not asked for
+})
+{
+    var got = await SeriesOf(folder, held);
+    Check($"series of the folder '{folder}' with {held.Length} books: {wanted}", got == wanted, got);
+}
+
 Check("series: one number is a place, a range isn't", AudibleSource.Number("Book 2") == 2 && AudibleSource.Number("3.5") == 3.5m && AudibleSource.Number(".5") == 0.5m && AudibleSource.Number("1-3") is null && AudibleSource.Number("") is null);
 var boxHttp = new RouteHandler(new Dictionary<string, string>
 {
@@ -2359,7 +2419,7 @@ var boxHttp = new RouteHandler(new Dictionary<string, string>
     ["/1.0/catalog/products"] = """{"products":[{"asin":"B0BOXSET13","title":"Boxed: Books 1-3","release_date":"2020-01-01"},{"asin":"B0BOXBOOK1","title":"Boxed One","release_date":"2018-01-01"}]}"""
 });
 ResponseCache.Clear();
-var boxed = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(boxHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+var boxed = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(boxHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync(["B0BOXBOOK1"], "Boxed", default);
 Check("series: a box set keeps its own place beside book 1", boxed.Select(e => e.NumberKey).SequenceEqual(new[] { "1", "1-3" }) && boxed[0].Asin == "B0BOXBOOK1",
     string.Join(",", boxed.Select(e => e.NumberKey + "=" + e.Asin)));
 // The books' own lookup (?asins=) failing (a timeout, a 5xx): no listing, not every book as released and titled "Book N"
@@ -2370,7 +2430,7 @@ var noBatchHttp = new RouteHandler(new Dictionary<string, string>
     ["/1.0/catalog/products/B0BOXSERIE"] = """{"product":{"relationships":[{"asin":"B0BOXBOOK1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"2"}]}}""",
 });
 ResponseCache.Clear();
-var unlisted = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(noBatchHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+var unlisted = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(noBatchHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync(["B0BOXBOOK1"], "Boxed", default);
 Check("series: the books' lookup failing gives no listing, not books taken for released", unlisted.Count == 0, string.Join(",", unlisted.Select(e => e.Title)));
 // The region changed in the settings between two of its requests: the listing is one region's, not two's.
 var regionHosts = new List<string>();
@@ -2378,14 +2438,14 @@ var regionHttp = new AnswerHandler(u =>
 {
     regionHosts.Add(u.Host);
     Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "uk";
-    return (System.Net.HttpStatusCode.OK, u.AbsolutePath.EndsWith("B0BOXBOOK1", StringComparison.Ordinal)
-        ? """{"product":{"asin":"B0BOXBOOK1","series":[{"asin":"B0BOXSERIE","sequence":"1","title":"Boxed"}]}}"""
+    return (System.Net.HttpStatusCode.OK, SeriesRecords.Of(u, _ => """{"product":{"asin":"B0BOXBOOK1","series":[{"asin":"B0BOXSERIE","sequence":"1","title":"Boxed"}]}}""") is { } record
+        ? record
         : u.AbsolutePath.EndsWith("B0BOXSERIE", StringComparison.Ordinal)
         ? """{"product":{"relationships":[{"asin":"B0BOXBOOK1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"2"}]}}"""
         : """{"products":[{"asin":"B0BOXBOOK1","title":"Boxed One","release_date":"2018-01-01"}]}""");
 });
 ResponseCache.Clear();
-await new AudibleSource(Http(regionHttp), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+await new AudibleSource(Http(regionHttp), NullLogger<AudibleSource>.Instance).GetSeriesAsync(["B0BOXBOOK1"], "Boxed", default);
 Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "us";
 ResponseCache.Clear();
 Check("series: the region changed between two requests: one region's listing", regionHosts.Count == 3 && regionHosts.All(h => h == "api.audible.com"), string.Join(",", regionHosts));
@@ -6750,10 +6810,12 @@ Check("new in series: the test book is in a series", ctBook.Series == "Children 
 string Child(string asin, string seq, string sku, int sort) => $$"""{"asin":"{{asin}}","relationship_to_product":"child","relationship_type":"series","sequence":"{{seq}}","sku":"{{sku}}","sort":"{{sort}}"}""";
 string Product(string asin, string title, string date) => $$$"""{"asin":"{{{asin}}}","title":"{{{title}}}","release_date":"{{{date}}}","product_images":{"500":"https://m.media-amazon.com/images/I/{{{asin}}}._SL500_.jpg"}}""";
 var tomorrow = DateTime.UtcNow.AddDays(1).ToString("yyyy-MM-dd");
+var lastYear = DateTime.UtcNow.AddYears(-1).ToString("yyyy-MM-dd");
+var listedSeries = "B0CTSERIES"; // the Audible series the list comes from
 void Listing(params (string Asin, string Seq, string Sku, string Title, string Date)[] books)
 {
-    newsRoutes["/1.0/catalog/products/B0CTIME001"] = """{"product":{"asin":"B0CTIME001","series":[{"asin":"B0CTSERIES","sequence":"1","title":"Children of Time"}]}}""";
-    newsRoutes["/1.0/catalog/products/B0CTSERIES"] = "{\"product\":{\"relationships\":[" + string.Join(",", books.Select((b, i) => Child(b.Asin, b.Seq, b.Sku, i + 1))) + "]}}";
+    newsRoutes["/1.0/catalog/products/B0CTIME001"] = $$$"""{"product":{"asin":"B0CTIME001","series":[{"asin":"{{{listedSeries}}}","sequence":"1","title":"Children of Time"}]}}""";
+    newsRoutes["/1.0/catalog/products/" + listedSeries] = "{\"product\":{\"relationships\":[" + string.Join(",", books.Select((b, i) => Child(b.Asin, b.Seq, b.Sku, i + 1))) + "]}}";
     newsRoutes["/1.0/catalog/products"] = "{\"products\":[" + string.Join(",", books.Select(b => Product(b.Asin, b.Title, b.Date))) + "]}";
     ResponseCache.Clear();
 }
@@ -6767,17 +6829,17 @@ Check("new in series: nobody has started the series: nothing looked at", await n
 Raise("PlaybackProgress", Prog(ctFile, 10));
 Check("new in series: the first look only records what is there", await news.CheckAsync(default) == 0 && news.For(user, 10).Count == 0);
 Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
-    ("B0CMEM0003", "3", "BK_A", "Children of Memory", "2023-01-19"), ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow));
+    ("B0CMEM0003", "3", "BK_A", "Children of Memory", lastYear), ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow));
 Check("new in series: a book released since is new", await news.CheckAsync(default) == 1);
 var freshNews = news.For(user, 10);
 Check("new in series: shown to the listener, with its place and cover",
-    freshNews is [{ Title: "Children of Memory", Sequence: "3", Series: "Children of Time", Asin: "B0CMEM0003", Year: 2023 } nb] && nb.CoverUrl!.Contains("B0CMEM0003"), string.Join(",", freshNews.Select(n => n.Title)));
+    freshNews is [{ Title: "Children of Memory", Sequence: "3", Series: "Children of Time", Asin: "B0CMEM0003" } nb] && nb.Year == DateTime.UtcNow.Year - 1 && nb.CoverUrl!.Contains("B0CMEM0003"), string.Join(",", freshNews.Select(n => n.Title)));
 Check("new in series: not to someone who hasn't started the series", svc.GetSeriesBooks(stranger, "Children of Time", ctBook.Author).Count == 1 && news.For(stranger, 10).Count == 0);
 Check("new in series: once (the next day's check finds nothing more)", await news.CheckAsync(default) == 0 && news.For(user, 10).Count == 1);
 Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
-    ("B0CMEM0003", "3", "BK_A", "Children of Memory", "2023-01-19"), ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0CREAL004", "4", "BK_A", "Children of Strife", "2025-03-01"),
+    ("B0CMEM0003", "3", "BK_A", "Children of Memory", lastYear), ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0COLD0006", "6", "BK_A", "Children of Old", "2001-03-01"), ("B0CREAL004", "4", "BK_A", "Children of Strife", lastYear),
     ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow));
-Check("new in series: an announced book is new once it's out, the newest found first", await news.CheckAsync(default) == 1 && news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4", "3" }),
+Check("new in series: an announced book is new once it's out, the newest found first; one out for years, listed since, isn't", await news.CheckAsync(default) == 1 && news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4", "3" }),
     string.Join(",", news.For(user, 10).Select(n => n.Sequence)));
 var homeNews = (controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as HomeDto;
 Check("new in series: on the home request", homeNews?.NewInSeries.Count == 2);
@@ -6806,10 +6868,10 @@ Check("delete originals API: a refusal answers 409 with its reason",
     ((noOriginals as Microsoft.AspNetCore.Mvc.ConflictObjectResult)?.Value as CombineStatusDto)?.Message == "This book has no original files to delete.", noOriginals.GetType().Name);
 var missingNews = (await tools.GetMissingAsync("Children of Time", ctBook.Author, default)).Value!;
 Check("new in series: marked New among the series page's missing books",
-    string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
+    string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5,6", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
 var missingAnyAuthor = (await tools.GetMissingAsync("Children of Time", null, default)).Value!;
 Check("new in series: marked New on the series page opened without an author too",
-    string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
+    string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5,6", string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
 var ctMemory = Ab($"{Root}/Adrian Tchaikovsky/Children of Time/3 - Children of Memory/Children of Memory.m4b", 300, mixed: false, name: "Children of Memory"); ctMemory.Size = 55_000_003;
 allItems.Add(ctMemory);
 index.Invalidate();
@@ -6823,12 +6885,57 @@ Check("daily tasks: at a time of day, so a restart every day doesn't put them of
 var newsAgain = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: kept across restarts", newsAgain.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }) && await newsAgain.CheckAsync(default) == 0);
 Release(newsAgain);
-// A box set ("1-3") listed before box sets had their own key was recorded under its first number: not news after the update.
+// The list comes from another Audible series than before (a wrong match put right): what it holds is that series' back
+// catalogue, its next book is news whatever number the old list had it under, and a book gone from the list for a day isn't
+// news again.
+(string, string, string, string, string)[] wrongSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0COTHER09", "9", "BK_A", "Another Series", "2001-01-01")];
+(string, string, string, string, string)[] rightSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CLAST008", "8", "BK_A", "Children of Last", lastYear),
+    ("B0CBOTH003", "6", "BK_A", "Children of Both", lastYear), ("B0CUSED004", "4", "BK_A", "Children of Two Lands", lastYear),
+    ("B0CPART001", "7", "BK_A", "Children of Parts (1 of 2)", lastYear)];
+(string, string, string, string, string)[] rightWithNext = [.. rightSeries, ("B0CNEXT009", "9", "BK_A", "Children of Next", lastYear)];
+var switched = new NewInSeries(newsLookup, svc, everyone, PathsAt(DataDirWith()), NullLogger<NewInSeries>.Instance);
+var switchNews = new List<string>();
+foreach (var (fromSeries, itsBooks) in new (string, (string, string, string, string, string)[])[]
+{
+    ("B0CWRONGSE", wrongSeries),
+    ("B0CWRONGSE", [.. wrongSeries, ("B0COTHER10", "10", "BK_A", "Another Next", lastYear),
+        ("B0CBOTH003", "11", "BK_A", "Children of Both", lastYear), ("B0CUKED012", "12", "BK_A", "Children of Two Lands", lastYear),
+        ("B0CPART002", "13", "BK_A", "Children of Parts (2 of 2)", lastYear)]),
+    ("B0CTSERIES", rightSeries),
+    ("B0CTSERIES", rightWithNext),
+    ("B0CTSERIES", rightSeries),
+    ("B0CTSERIES", rightWithNext),
+})
+{
+    listedSeries = fromSeries;
+    Listing(itsBooks);
+    switchNews.Add(await switched.CheckAsync(default) + ":" + string.Join("+", switched.For(user, 10).Select(n => n.Sequence + " " + n.Title).Order(StringComparer.Ordinal)));
+}
+
+Check("new in series: the list from another series now: its back catalogue isn't news, its next book is, once",
+    switchNews.SequenceEqual(new[]
+    {
+        "0:", "4:10 Another Next+11 Children of Both+12 Children of Two Lands+13 Children of Parts (2 of 2)",
+        "0:4 Children of Two Lands+6 Children of Both", // of the old series' news, the books this one lists too, under its numbers (one as another edition)
+        "1:4 Children of Two Lands+6 Children of Both+9 Children of Next", "0:4 Children of Two Lands+6 Children of Both+9 Children of Next", "0:4 Children of Two Lands+6 Children of Both+9 Children of Next"
+    }), string.Join(" | ", switchNews));
+Release(switched);
+// Announced by an older version, though out for years: not news in the new watch either.
+var oldNewsDir = DataDirWith(("new-in-series.json", JsonSerializer.Serialize(new NewInSeriesData
+{
+    Series = { [NewInSeries.KeyOf(ctBook.Series, ctBook.Author)] = new SeriesWatch { Series = ctBook.Series!, Author = ctBook.Author, New = [new NewBook { Asin = "B0COLD0006", Sequence = "6", Number = 6, Title = "Children of Old", Year = 2001, FoundUtc = DateTime.UtcNow }] } } // ! : checked above
+})));
+Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0COLD0006", "6", "BK_A", "Children of Old", "2001-03-01"));
+var oldNews = new NewInSeries(newsLookup, svc, everyone, PathsAt(oldNewsDir), NullLogger<NewInSeries>.Instance);
+Check("new in series: a book out for years that an older version announced goes with the first look", oldNews.For(user, 10).Count == 1 && await oldNews.CheckAsync(default) == 0 && oldNews.For(user, 10).Count == 0,
+    string.Join(",", oldNews.For(user, 10).Select(n => n.Title)));
+Release(oldNews);
+// Recorded before the list's Audible series was kept, and a box set ("1-3") under its first number: not news after the update.
 var newsFile = Path.Combine(tmp, "Audiobooks", "new-in-series.json");
-File.WriteAllText(newsFile, File.ReadAllText(newsFile).Replace("\"RangesKeyed\":true", "\"RangesKeyed\":false", StringComparison.Ordinal));
+File.WriteAllText(newsFile, File.ReadAllText(newsFile).Replace("\"AudibleSeries\":\"B0CTSERIES\",", string.Empty, StringComparison.Ordinal));
 Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
-    ("B0CMEM0003", "3", "BK_A", "Children of Memory", "2023-01-19"), ("B0CREAL004", "4", "BK_A", "Children of Strife", "2025-03-01"),
-    ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow), ("B0CBOXED13", "1-3", "BK_A", "The Children of Time Trilogy", "2024-01-01"));
+    ("B0CMEM0003", "3", "BK_A", "Children of Memory", lastYear), ("B0CREAL004", "4", "BK_A", "Children of Strife", lastYear),
+    ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow), ("B0CBOXED13", "1-3", "BK_A", "The Children of Time Trilogy", lastYear));
 var newsUpdated = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: a box set recorded before the update isn't news", await newsUpdated.CheckAsync(default) == 0 && newsUpdated.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }));
 Release(newsUpdated);
@@ -8191,17 +8298,21 @@ using (var cutNews = new CancellationTokenSource())
     var cutSeries = new HashSet<string>();
     var cutAudible = new AnswerHandler(u =>
     {
-        // Each series is asked for by its own book, whatever order they come in: the second one asked for cuts it off.
-        if (u.AbsolutePath.Split('/')[^1] is var asked && asked.StartsWith("B0C", StringComparison.Ordinal) && !asked.EndsWith("SERIES", StringComparison.Ordinal) && cutSeries.Add(asked) && cutSeries.Count == 2)
+        // Each series is asked for by its own books, whatever order they come in: the second one asked for cuts it off.
+        var asked = u.AbsolutePath.Split('/')[^1];
+        if (SeriesRecords.Of(u, asin => $$$"""{"product":{"asin":"{{{asin}}}","series":[{"asin":"B0CXSERIES","sequence":"1","title":"Series of {{{asin}}}"}]}}""") is { } record)
         {
-            cutNews.Cancel();
-            throw new OperationCanceledException(cutNews.Token);
+            if (cutSeries.Add(record) && cutSeries.Count == 2)
+            {
+                cutNews.Cancel();
+                throw new OperationCanceledException(cutNews.Token);
+            }
+
+            return (System.Net.HttpStatusCode.OK, record);
         }
 
-        var name = asked == "B0CTIME001" ? "Children of Time" : asked == "B0CHILLS01" ? "Singing Hills" : "Saga";
         return (System.Net.HttpStatusCode.OK, asked == "products" ? "{\"products\":[" + Product("B0CTIME001", "Book One", "2016-06-02") + "]}"
-            : asked.EndsWith("SERIES", StringComparison.Ordinal) ? "{\"product\":{\"relationships\":[" + Child("B0CTIME001", "1", "BK_A", 1) + "]}}"
-            : $$$"""{"product":{"asin":"{{{asked}}}","series":[{"asin":"B0CXSERIES","sequence":"1","title":"{{{name}}}"}]}}""");
+            : "{\"product\":{\"relationships\":[" + Child("B0CTIME001", "1", "BK_A", 1) + "]}}");
     });
     ResponseCache.Clear();
     var cutLookup = new SeriesLookup(new AudibleSource(Http(cutAudible), NullLogger<AudibleSource>.Instance), svc, NullLogger<SeriesLookup>.Instance);
@@ -10028,9 +10139,32 @@ public class RouteHandler : System.Net.Http.HttpMessageHandler
     protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Calls++;
-        return Task.FromResult(_routes.TryGetValue(request.RequestUri!.AbsolutePath, out var body)
+        var url = request.RequestUri!;
+        return Task.FromResult((SeriesRecords.Of(url, asin => _routes.GetValueOrDefault(url.AbsolutePath + "/" + asin)) ?? _routes.GetValueOrDefault(url.AbsolutePath)) is { } body
             ? new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StringContent(body) }
             : new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+    }
+}
+
+// Audible's answer to the series of several books asked for at once (?asins=...&response_groups=series), from each book's
+// own answer (null: Audible doesn't know the book). Null for any other request, and when it knows none of them.
+public static class SeriesRecords
+{
+    public static string? Of(Uri url, Func<string, string?> bookAnswer)
+    {
+        var query = System.Web.HttpUtility.ParseQueryString(url.Query);
+        if (query["response_groups"] != "series" || query["asins"] is not { } asins)
+        {
+            return null;
+        }
+
+        if (asins.Trim(',', ' ').Length == 0)
+        {
+            return """{"products":[{"asin":"B0NEWEST01","series":[{"asin":"B0SAGA","sequence":"1","title":"In Death"}]}]}"""; // as Audible: its newest
+        }
+
+        var products = asins.Split(',').Select(bookAnswer).OfType<string>().Select(b => System.Text.Json.Nodes.JsonNode.Parse(b)!["product"]!.ToJsonString()).ToList();
+        return products.Count == 0 ? null : "{\"products\":[" + string.Join(",", products) + "]}";
     }
 }
 
