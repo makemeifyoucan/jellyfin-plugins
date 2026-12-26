@@ -8,14 +8,14 @@
 // Checking: a letter bar shown whose letters don't fit its box is the situation. Jellyfin's own layout is looked at
 // with the rule taken off for a moment (within one script step, so nothing is drawn without it): letters running
 // out of the box are the bug, letters kept inside it (or scrolling in it) are a clean pass. Watching (off): the bug
-// is reported, and the rule is on from then. A bar is noticed as it is shown, through a 1 ms style animation of this
-// script's (animationstart), and looked at that once; the rule mattering then counts as stepping in (with the fix
-// simply on, that is the letters scrolling in their space: Jellyfin's own layout is looked at only for checks). The
-// letters are the bar's one child (MUI's Paper), found by jellyfin-web's own class for the bar, not MUI's.
+// is reported, and the rule is on from then. A bar is noticed as it is shown (onShown), and looked at that once; the
+// rule mattering then counts as stepping in (with the fix simply on, that is the letters scrolling in their space:
+// Jellyfin's own layout is looked at only for checks). The letters are the bar's one child (MUI's Paper), found by
+// jellyfin-web's own class for the bar, not MUI's.
 var LETTER_BAR = 'wcf-letter-bar', LETTER_BAR_SHOWN = 'wcf-letter-bar-shown';
 
-function letterBarShown(e) {
-    var letters = e.animationName === LETTER_BAR_SHOWN && e.target ? e.target.firstElementChild : null, box = e.target;
+function letterBarShown(box) {
+    var letters = box.firstElementChild;
     if (!letters) {
         return;
     }
@@ -46,9 +46,8 @@ function letterBarShown(e) {
 FIXES['letter-bar'] = function () {
     // The class on <html> beats MUI's overflow: hidden on the bar's Paper.
     addStyle('.' + LETTER_BAR + ' .alphaPicker-fixed-right > * { max-height: 100%; overflow-y: auto; overflow-x: hidden; }\n' +
-        '@keyframes ' + LETTER_BAR_SHOWN + ' { from { opacity: 1; } to { opacity: 1; } }\n' +
         '.alphaPicker-fixed-right { animation: ' + LETTER_BAR_SHOWN + ' 1ms; }');
     ruleOn('letter-bar');
     // Each bar shown is looked at once: for checks, and to count the times the rule mattered.
-    document.addEventListener('animationstart', letterBarShown, true);
+    onShown(LETTER_BAR_SHOWN, letterBarShown);
 };
