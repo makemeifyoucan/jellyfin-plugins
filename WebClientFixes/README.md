@@ -671,9 +671,10 @@ services after Jellyfin's, so it takes the place of Jellyfin's `SessionInfoWebSo
 reference; none for an administrator, whose messages hold every session), and the wrapper adds the sessions as a
 `Sessions` message is sent. Both stand-ins are `DispatchProxy`s: a class written for one of these interfaces, once a
 Jellyfin adds a member to it, would have Jellyfin turn the whole plugin off. It works the sessions out itself: asking
-`GetSessions` would set live transcodes' hardware acceleration to `none` for everyone (`sessions-hardware`). The user's
-permissions are read once and again as Jellyfin says they were saved, so one taken away counts at the next message. A
-message whose sessions fail to be worked out isn't sent: without the device it would end the remote control.
+`GetSessions` would set live transcodes' hardware acceleration to `none` for everyone (`sessions-hardware`). The user is
+read again at most every 5 seconds, so a permission taken away counts within that. A message whose sessions fail to be
+worked out isn't sent (without the device it would end the remote control), but after three in a row Jellyfin's own
+goes out again. Should the stand-in fail to be made, Jellyfin's own listener stays, and the log says so.
 
 `late-stop` works there alone too (`Web/LateStop.cs`: one listener of Jellyfin's `PlaybackStartEventArgs`,
 `PlaybackProgressEventArgs` and `PlaybackStopEventArgs`, which Jellyfin awaits inside its handling of each start,

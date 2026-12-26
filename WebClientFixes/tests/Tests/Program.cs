@@ -1781,7 +1781,7 @@ JfUser RsUser(string name, bool admin = false, bool others = false, bool shared 
 }
 
 var (rsAdmin, rsMay, rsShared, rsOwn, rsTarget) = (RsUser("admin", admin: true, others: true, shared: true), RsUser("may", others: true, shared: true), RsUser("shared", shared: true), RsUser("own"), RsUser("target"));
-var rsUsers = new[] { rsAdmin, rsMay, rsShared, rsOwn, rsTarget };
+var rsUsers = new[] { rsAdmin, rsMay, rsShared, rsOwn, rsTarget }.ToDictionary(u => u.Id, u => (JfUser?)u);
 void RsSession(string id, Guid user, bool remote = true) => rsSessions.Add(new SessionInfo(rsManager, NullLogger.Instance)
 {
     Id = id,
@@ -1795,7 +1795,7 @@ RsSession("phone", rsTarget.Id);
 RsSession("tv", Guid.Empty);
 RsSession("api", rsTarget.Id, remote: false);
 RsSession("barred", rsTarget.Id);
-foreach (var u in rsUsers.Take(4))
+foreach (var u in new[] { rsAdmin, rsMay, rsShared, rsOwn })
 {
     RsSession("of-" + u.Username, u.Id);
 }
@@ -1805,34 +1805,27 @@ var rsServices = new ServiceCollection();
 rsServices.AddLogging();
 rsServices.AddSingleton(rsManager);
 rsServices.AddSingleton(rsLog);
-// Jellyfin's users: read from the database (counted), a copy each time, and told of as a policy is saved.
-EventHandler<Jellyfin.Data.Events.GenericEventArgs<JfUser>>? rsUpdated = null;
-int rsReads = 0;
+// Jellyfin's users, read from the database (counted). A change makes another object, a connection's own staying as it
+// was made; null: deleted.
+var rsReads = 0;
 var rsDatabaseLocked = false;
+var rsClock = new ManualClock();
+rsServices.AddSingleton<TimeProvider>(rsClock);
 rsServices.AddSingleton(Fake<IUserManager>.Of((m, a) =>
 {
-    if (m.Name == "add_OnUserUpdated")
-    {
-        rsUpdated += (EventHandler<Jellyfin.Data.Events.GenericEventArgs<JfUser>>)a![0]!;
-    }
-
     if (m.Name != nameof(IUserManager.GetUserById))
     {
         return null;
     }
 
     rsReads++;
-    return rsDatabaseLocked ? throw new InvalidOperationException("database is locked") : rsUsers.FirstOrDefault(u => u.Id.Equals((Guid)a![0]!));
+    return rsDatabaseLocked ? throw new InvalidOperationException("database is locked") : rsUsers.GetValueOrDefault((Guid)a![0]!);
 }));
-// A policy saved: the user as it is from now on, a connection's own staying as it was made.
-void RsSave(JfUser was, bool admin = false, bool others = false, bool shared = false)
+void RsSave(JfUser was, JfUser? now)
 {
-    var u = RsUser(was.Username, admin, others, shared);
-    u.Id = was.Id;
-    rsUsers[Array.FindIndex(rsUsers, x => x.Id.Equals(was.Id))] = u;
-    rsUpdated?.Invoke(null, new Jellyfin.Data.Events.GenericEventArgs<JfUser>(u));
+    rsUsers[was.Id] = now;
+    rsClock.Now += TimeSpan.FromSeconds(6);
 }
-
 
 rsServices.AddSingleton(Fake<MediaBrowser.Controller.Devices.IDeviceManager>.Of((m, a) => m.Name == nameof(MediaBrowser.Controller.Devices.IDeviceManager.CanAccessDevice) ? !Equals(a![1], "barred-device") : null));
 rsServices.AddSingleton<IWebSocketListener, OtherListener>();
@@ -1890,13 +1883,20 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     got = await Next(sharer, own, admin, key);
     const string Everything = "phone,tv,api,barred,of-admin,of-may,of-shared,of-own";
     Check("remote-sessions: shared devices alone for a user who may control those; nothing added for a user who may control neither, an administrator or an API key", got == $"of-shared,tv | of-own | {Everything} | {Everything}" && RsStepped() == 2, $"{got} {RsStepped()}");
-    Check("remote-sessions: a user is read once, not at every message", rsReads == 3, $"{rsReads}");
-    RsSave(rsMay, shared: true);
+    Check("remote-sessions: a user is read once in 5 seconds, not at every message", rsReads == 3, $"{rsReads}");
+    RsSave(rsMay, RsUser("may", shared: true));
     var taken = await Next(may);
-    RsSave(rsMay, admin: true, others: true, shared: true);
+    RsSave(rsMay, RsUser("may", admin: true, others: true, shared: true));
     var promoted = await Next(may);
-    RsSave(rsMay, others: true, shared: true);
+    var disabled = RsUser("may", others: true, shared: true);
+    disabled.SetPermission(PermissionKind.IsDisabled, true);
+    RsSave(rsMay, disabled);
+    var asDisabled = await Next(may);
+    RsSave(rsMay, null);
+    var asDeleted = await Next(may);
+    RsSave(rsMay, rsMay);
     Check("remote-sessions: the permission taken away: no longer added, on the same connection", taken == "of-may,tv", taken);
+    Check("remote-sessions: disabled or deleted with the page open: nothing added", asDisabled == "of-may" && asDeleted == "of-may", $"{asDisabled} {asDeleted}");
     Check("remote-sessions: made an administrator with the page open: still added (Jellyfin goes by the user the connection was made with)", promoted.Contains("phone", StringComparison.Ordinal), promoted);
     Check("remote-sessions: Jellyfin's other listeners hear of the connection itself", other.Heard.Count == 5 && other.Heard.All(c => c is TestSocket));
     await Tell(may, SessionMessageType.SessionsStop);
@@ -1916,8 +1916,13 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     rsDatabaseLocked = true;
     var lockedOut = await Next(late);
     rsDatabaseLocked = false;
-    RsSave(rsTarget, others: true);
+    RsSave(rsTarget, RsUser("target", others: true));
     var after = await Next(late);
+    rsDatabaseLocked = true;
+    rsClock.Now += TimeSpan.FromSeconds(6);
+    var lasting = $"{await Next(late)} {await Next(late)} {await Next(late)} {await Next(late)}";
+    rsDatabaseLocked = false;
+    Check("remote-sessions: failing for good: Jellyfin's own message again after three not sent", lasting == "- - - phone,api,barred", lasting);
     Check("remote-sessions: the sessions fail to be worked out: that message isn't sent, the next one is", lockedOut == "-" && after.Contains("another", StringComparison.Ordinal), $"{lockedOut} {after}");
 
     // The connections so far closed: each new one tells once.
@@ -1931,7 +1936,7 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     SessionInfoWebSocketListener.Fixed = true;
     await Next(await Subscribe(rsMay), await Subscribe(rsOwn), await Subscribe(rsAdmin));
     var demoted = await Subscribe(rsAdmin);
-    RsSave(rsAdmin, others: true);
+    RsSave(rsAdmin, RsUser("admin", others: true));
     await Next(demoted);
     var rsClean = S(rsRetire, "remote-sessions");
     SessionInfoWebSocketListener.Fixed = false;
@@ -1942,6 +1947,17 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     var rsRetired = RetiredByJellyfin("remote-sessions");
     got = await Next(bug);
     Check("remote-sessions: retired: left alone", S(rsRetired, "remote-sessions").Mode == FixMode.Retired && got == "of-may", got);
+}
+
+// A Jellyfin without a service the stand-in needs: its own listener, as it was.
+var rsLacking = new ServiceCollection();
+rsLacking.AddLogging();
+rsLacking.AddSingleton(rsManager);
+rsLacking.AddSingleton<IWebSocketListener, SessionInfoWebSocketListener>();
+RemoteSessions.Register(rsLacking);
+await using (var rsProvider = rsLacking.BuildServiceProvider())
+{
+    Check("remote-sessions: the stand-in can't be made: Jellyfin's own listener stays", rsProvider.GetServices<IWebSocketListener>().Single() is SessionInfoWebSocketListener);
 }
 
 // ---------------- late-stop on the server: the next item, cleared by a transcoded item's late Stop, put back

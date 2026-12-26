@@ -7,7 +7,6 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data;
-using Jellyfin.Data.Events;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.WebClientFixes.Api;
@@ -58,11 +57,23 @@ public static class RemoteSessions
         {
             if (services[i] is { IsKeyedService: false, ImplementationType: { Name: Listener } type } own && own.ServiceType == typeof(IWebSocketListener))
             {
-                services[i] = new ServiceDescriptor(
-                    typeof(IWebSocketListener),
-                    sp => RemoteSessionsListener.Before((IWebSocketListener)ActivatorUtilities.CreateInstance(sp, type), ActivatorUtilities.CreateInstance<ControllableSessions>(sp)),
-                    own.Lifetime);
+                services[i] = new ServiceDescriptor(typeof(IWebSocketListener), sp => Before((IWebSocketListener)ActivatorUtilities.CreateInstance(sp, type), sp), own.Lifetime);
             }
+        }
+    }
+
+    // Should it fail (a service a later Jellyfin has changed), Jellyfin's own listener: failing here would end every web
+    // socket on the server.
+    private static IWebSocketListener Before(IWebSocketListener own, IServiceProvider services)
+    {
+        try
+        {
+            return RemoteSessionsListener.Before(own, ActivatorUtilities.CreateInstance<ControllableSessions>(services));
+        }
+        catch (Exception ex)
+        {
+            services.GetRequiredService<ILogger<PluginServiceRegistrator>>().LogError(ex, "Web Client Fixes: remote-sessions can't work with this Jellyfin");
+            return own;
         }
     }
 }
@@ -89,7 +100,6 @@ public class RemoteSessionsListener : DispatchProxy, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         GC.SuppressFinalize(this);
-        _sessions.Dispose();
         if (_own is IAsyncDisposable own)
         {
             await own.DisposeAsync().ConfigureAwait(false);
@@ -122,10 +132,15 @@ public class RemoteSessionsListener : DispatchProxy, IAsyncDisposable
 /// <summary>A connection as Jellyfin has it, but for the Sessions messages sent to it.</summary>
 public class RemoteSessionsConnection : DispatchProxy
 {
+    // A message whose sessions fail to be worked out isn't sent: without the device being controlled it would end the
+    // remote control, and the next comes within a second. After this many in a row, Jellyfin's own are sent again.
+    private const int NotSent = 3;
+
     // Set as it is made (Before).
     private IWebSocketConnection _own = null!;
     private ControllableSessions _sessions = null!;
     private int _reported; // 1: a message with nothing left out; 2: one with something
+    private int _failed; // messages in a row whose sessions couldn't be worked out
 
     public static IWebSocketConnection Before(IWebSocketConnection own, ControllableSessions sessions)
     {
@@ -140,12 +155,14 @@ public class RemoteSessionsConnection : DispatchProxy
     {
         if (args is [OutboundWebSocketMessage<IEnumerable<SessionInfoDto>> { MessageType: SessionMessageType.Sessions, Data: { } listed } message, CancellationToken])
         {
-            if (_sessions.With(listed, _own.AuthorizationInfo, First) is not { } all)
+            var all = _sessions.With(listed, _own.AuthorizationInfo, First);
+            var failed = all is null ? Interlocked.Increment(ref _failed) : Interlocked.Exchange(ref _failed, 0);
+            if (all is null && failed <= NotSent)
             {
                 return Task.CompletedTask;
             }
 
-            args[0] = new OutboundWebSocketMessage<IEnumerable<SessionInfoDto>> { MessageType = message.MessageType, ServerId = message.ServerId, MessageId = message.MessageId, Data = all };
+            args[0] = new OutboundWebSocketMessage<IEnumerable<SessionInfoDto>> { MessageType = message.MessageType, ServerId = message.ServerId, MessageId = message.MessageId, Data = all ?? listed };
         }
 
         return targetMethod!.Invoke(_own, BindingFlags.DoNotWrapExceptions, null, args, null); // as RemoteSessionsListener's
@@ -160,35 +177,36 @@ public class RemoteSessionsConnection : DispatchProxy
 }
 
 /// <summary>The sessions of others that a user may control, and the Sessions messages with them added.</summary>
-public sealed class ControllableSessions : IDisposable
+public sealed class ControllableSessions
 {
+    // A connection's own user is from when it was made, and GetUserById reads the database, while a message goes out
+    // several times a second: a user is read again once this old. Jellyfin tells of some changes only (OnUserUpdated: not
+    // of a deletion, nor of what UpdateUserAsync saves).
+    private static readonly TimeSpan ReadAgain = TimeSpan.FromSeconds(5);
+
     private readonly ISessionManager _sessions;
     private readonly IUserManager _users;
     private readonly IDeviceManager _devices;
     private readonly FixLog _log;
     private readonly ILogger<ControllableSessions> _logger;
+    private readonly TimeProvider _time;
+    private readonly ConcurrentDictionary<Guid, (User? User, DateTimeOffset At)> _read = new();
 
-    // The users as they are now, a connection's own being from when it was made. GetUserById reads the database, and a
-    // message goes out several times a second: read once, then as Jellyfin says a user's policy was saved.
-    private readonly ConcurrentDictionary<Guid, User> _current = new();
-
-    public ControllableSessions(ISessionManager sessions, IUserManager users, IDeviceManager devices, FixLog log, ILogger<ControllableSessions> logger)
+    public ControllableSessions(ISessionManager sessions, IUserManager users, IDeviceManager devices, FixLog log, ILogger<ControllableSessions> logger, TimeProvider? time = null)
     {
         _sessions = sessions;
         _users = users;
         _devices = devices;
         _log = log;
         _logger = logger;
-        _users.OnUserUpdated += OnUserUpdated;
+        _time = time ?? TimeProvider.System;
     }
-
-    public void Dispose() => _users.OnUserUpdated -= OnUserUpdated;
 
     /// <summary>The sessions of a Sessions message, with those its user may control.</summary>
     /// <param name="listed">The sessions Jellyfin sends, to a user who isn't an administrator.</param>
     /// <param name="to">Whose connection it sends them to.</param>
     /// <param name="first">Whether the connection had none like it before, with sessions left out or without.</param>
-    /// <returns>The sessions to send; null, should they fail to be worked out, for no message: one without the device being controlled would end the remote control, and the next comes within a second.</returns>
+    /// <returns>The sessions to send; null should they fail to be worked out.</returns>
     public IEnumerable<SessionInfoDto>? With(IEnumerable<SessionInfoDto> listed, AuthorizationInfo to, Func<bool, bool> first)
     {
         if (!Plugin.Config.FixRemoteSessions || FixRetirement.ModeNow(RemoteSessions.FixId) is not { } mode)
@@ -222,19 +240,12 @@ public sealed class ControllableSessions : IDisposable
         }
     }
 
-    private void OnUserUpdated(object? sender, GenericEventArgs<User> e) => _current[e.Argument.Id] = e.Argument;
-
     // The sessions not the user's own that SessionManager.GetSessions lists as theirs to control (2117-2153).
     private List<SessionInfo> Controllable(Guid userId)
     {
-        if (!_current.TryGetValue(userId, out var user))
+        if (Current(userId) is not { } user || user.HasPermission(PermissionKind.IsDisabled))
         {
-            if (_users.GetUserById(userId) is not { } read)
-            {
-                return [];
-            }
-
-            user = _current.GetOrAdd(userId, read); // one saved meanwhile stays
+            return []; // deleted or disabled with a page open: its connection stays
         }
 
         var others = user.HasPermission(PermissionKind.EnableRemoteControlOfOtherUsers);
@@ -245,6 +256,18 @@ public sealed class ControllableSessions : IDisposable
                 && !s.ContainsUser(userId)
                 && (s.UserId.Equals(Guid.Empty) ? shared : others)
                 && (string.IsNullOrWhiteSpace(s.DeviceId) || _devices.CanAccessDevice(user, s.DeviceId))).ToList();
+    }
+
+    // The user as they were at most ReadAgain ago; null for one deleted.
+    private User? Current(Guid userId)
+    {
+        var now = _time.GetUtcNow();
+        if (!_read.TryGetValue(userId, out var read) || now - read.At >= ReadAgain)
+        {
+            _read[userId] = read = (_users.GetUserById(userId), now);
+        }
+
+        return read.User;
     }
 
     private SessionInfoDto Dto(SessionInfo session)
