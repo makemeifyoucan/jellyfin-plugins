@@ -45,11 +45,11 @@ what it replaces, what stays real and what stops a run.
 
 ## Budgets (sci.js, loaded by every device)
 
-- **Size:** 18 KB as devices get it, stripped by the build and then Brotli (`ScriptBudgetKb` in
-  `tests/Tests/Program.cs`; lowered from 25 KB, with the user, when stripping took the script to 12.9 KB). Every build
-  prints it on the C# suite's last line, and `ServerControlInterface/tools/live-pages.js` checks what a real Jellyfin
-  sends against it. Comments cost devices nothing, so write them where they help. A change to the stripping rule
-  (`tools/strip.js`) goes through an `all-` item.
+- **Size:** 24 KB as devices get it, stripped by the build and then Brotli (`ScriptBudgetKb` in
+  `tests/Tests/Program.cs`; raised from 18 KB, with the user, when the script reached it). Every build prints it on the
+  C# suite's last line, and `ServerControlInterface/tools/live-pages.js` checks what a real Jellyfin sends against it.
+  Comments cost devices nothing, so write them where they help. A change to the stripping rule (`tools/strip.js`) goes
+  through an `all-` item.
 - **Wraps:** XMLHttpRequest's `open` and `send`, `fetch`, `WebSocket` (`WRAPS` in `tests/js/sci.test.js`). Every test
   window, as it closes, fails on any other change to the page's shared objects (`surfacesOf` lists them), besides the
   script's own global.
