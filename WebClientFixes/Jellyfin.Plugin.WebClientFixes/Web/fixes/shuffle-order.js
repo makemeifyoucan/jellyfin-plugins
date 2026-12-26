@@ -4,7 +4,7 @@
 // playbackManager.play({ items: <the items shown, in view order>, queryOptions: { SortBy: ['Random'], ... } })
 // without shuffle: true. For movies, episodes and songs play() takes the items as they come (the random sort only
 // applies when a folder's contents are fetched), so Shuffle plays the view top to bottom. Such a queue is shuffled
-// before it plays. Folders (series, albums) are left as they are. Play All in a view sorted by Random makes the same
+// before it plays. Folders (shows, albums) are filtered-play's. Play All in a view sorted by Random makes the same
 // call with the view's sort order as well (SortOrder, which Shuffle doesn't send): it plays the order shown, and is
 // left alone. Checking: Shuffle's call is the bug; a random-sorted play that also asks for shuffle is a clean pass.
 // Watching (off): the call goes through as it is, and is reported.
