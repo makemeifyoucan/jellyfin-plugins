@@ -19,7 +19,9 @@
 //   isn't told the place the server has for it by then). The mark names the play that played, by its number (shared:
 //   a number for each play): one item pressed twice has the second press's playOptions before the first's stream
 //   reaches its player, so the two share them, and the second press hasn't played because the first has. With no
-//   number (neither skipped-load nor next-stop on), it counts as played;
+//   number (neither skipped-load nor next-stop on), it counts as played. An item picked from the queue while a press
+//   of it is still on its way is that press's play, as its stream copies the press's number (2761): not played yet,
+//   so kept at the place fetched with it, and the press's own stream, left with no number, counts as played;
 // - one opened at its beginning (its playOptions' start, not its stream's: a change made before anything loaded has
 //   its stream start at 0 wherever the item was opened), or with no saved place;
 // - one with several versions: the server books the stop on the version played, UserData may be another one's;

@@ -258,6 +258,30 @@ test('loading-place', async check => {
     }
 });
 test('loading-place', async check => {
+    // The same two presses, the first's stream playing to 5:30, and the item picked from the queue while the second
+    // press is still held: the queue's stream is made with the item's playOptions (playbackmanager.js v12.4 3100), which
+    // have the second press's number, and is that press's play for every fix that reads the numbers. Stopped as it
+    // loads; then the second press let on (its own stream has no number by then) and stopped as it loads. A limit.
+    // With next-stop, without which that first Stop leaves the film shown as playing, and reported stopped once more.
+    const HALF_A_MINUTE = 300000000;
+    const [numbered, stops, alone] = await Promise.all(['f=loading-place,skipped-load,next-stop', 'f=loading-place,next-stop', 'f=loading-place'].map(async f => {
+        const t = await loadingAt(f, { twice: true });
+        await t.begin(); t.media.advance(t.el, 30);
+        t.pm.unhold('precheck'); // the held press stays held
+        t.pm.setCurrentPlaylistItem(t.pm.streamInfos[1].item.PlaylistItemId); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads();
+        await t.pm.stop(t.video); await followed();
+        t.first = `${t.stopped()} counted ${appliedCount(t.w, 'loading-place')}`;
+        if (f === 'f=loading-place') { return t; }
+        t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads();
+        await t.pm.stop(t.video); await followed();
+        return t;
+    }));
+    const taken = t => t.first === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES} counted 1` && t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES},0` && appliedCount(t.w, 'loading-place') === 1;
+    check('loading-place: an item resumed twice, picked from the queue while the second press is on its way, stopped while it loads: that press\'s play, at the place fetched with the item; the press\'s own stream then at 0:00', taken(numbered), `first ${numbered.first}; ${numbered.told()}`);
+    check('loading-place: ...next-stop\'s numbers alone: the same', taken(stops), `first ${stops.first}; ${stops.told()}`);
+    check('loading-place: ...no fix that numbers the plays on: the queue\'s stream at 0:00 as without the fix, nothing counted or judged', alone.first === `${FIVE_MINUTES + HALF_A_MINUTE},0 counted 0` && untold(alone), `first ${alone.first}; ${alone.told()}`);
+});
+test('loading-place', async check => {
     // Nothing playing, next-stop's numbers alone (skipped-load would refuse the first press's stream): a film's Resume
     // pressed twice before the server answers the first, each press's stream handed to the player in turn, the second's
     // file playing. Jellyfin's late start of the first press makes that one the player's stream again

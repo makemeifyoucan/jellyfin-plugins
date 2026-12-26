@@ -26,6 +26,8 @@
 // press of it left, a later play holding the same item object where it isn't first), has that number on its stream
 // (3222, 2761) and is taken for that play there, once: step 3 takes the number out. That play is over by then
 // (numberUnderWay).
+// Played from the queue while a press of it is still on its way, it has that press's number the same way: it is that
+// press's play for the fixes from then on, and the press's own stream has no number.
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
 // a Stop pressed with nothing playing goes no further: playsNumbered at that Stop). loading-place reads them, where
