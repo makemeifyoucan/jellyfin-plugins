@@ -11,8 +11,16 @@ async function film(fixes, { ua = UA.chrome, mkv = 'aac,mp3,mp2,flac', mp4 = 'aa
     const t = await jellyfinPlayback(fixes, {
         registered: true, ua,
         profile: () => ({ DirectPlayProfiles: [entry('mp4,m4v', mp4)].concat(mkv === null ? [] : [entry('mkv', mkv)]), TranscodingProfiles: [] }),
-        players: p => [p.audio, other ? p.another('otherplayer', 'video') : p.video]
+        players: p => {
+            const used = other ? p.another('otherplayer', 'video') : p.video, play = used.play;
+            used.play = function ({ mediaSource }) { // the server's reasons, which the fake server doesn't work out
+                mediaSource.TranscodingUrl = mediaSource.TranscodingUrl && mediaSource.TranscodingUrl.replace(/TranscodeReasons=\w+/, 'TranscodeReasons=' + t.reasons);
+                return play.apply(this, arguments);
+            };
+            return [p.audio, used];
+        }
     });
+    t.reasons = 'AudioCodecNotSupported';
     t.play = async (id, fields) => {
         const starts = t.starts();
         t.pm.play({ items: [Object.assign(filmItem(id), { Container: 'mkv', AudioCodec: 'mp2' }, fields)] });
@@ -35,6 +43,13 @@ test('mkv-sound', async check => {
     check('mkv-sound: an MKV with other sound is sent as it is, not counted', t.method === 'DirectPlay' && appliedCount(t.w, 'mkv-sound') === 2, t.method);
     await t.play('fourth', { Container: 'mp4' });
     check('mkv-sound: an MP4 with MP2 is sent as it is, not counted', t.method === 'DirectPlay' && appliedCount(t.w, 'mkv-sound') === 2, t.method);
+    // Films whose sound the server converted without the fix too.
+    t.reasons = 'VideoCodecNotSupported,%20AudioCodecNotSupported';
+    await t.play('fifth', { VideoCodec: 'mpeg2video' });
+    check('mkv-sound: a film converted for its picture too isn\'t counted', t.method === 'Transcode' && appliedCount(t.w, 'mkv-sound') === 2, String(appliedCount(t.w, 'mkv-sound')));
+    t.reasons = 'AudioCodecNotSupported';
+    await t.play('sixth', { MediaStreams: [{ Type: 'Video', Codec: 'h264', Index: 0 }, { Type: 'Audio', Codec: 'aac', Index: 1 }, { Type: 'Audio', Codec: 'mp2', Index: 2 }], DefaultAudioStreamIndex: 2 });
+    check('mkv-sound: a second audio track, which no browser direct-plays, isn\'t counted', t.method === 'Transcode' && appliedCount(t.w, 'mkv-sound') === 2, String(appliedCount(t.w, 'mkv-sound')));
 });
 test('mkv-sound', async check => {
     for (const [name, ua] of [['LG\'s webOS', UA.webos], ['Firefox', UA.firefox], ['Android', UA.android]]) {
@@ -53,4 +68,13 @@ test('mkv-sound', async check => {
     check('mkv-sound check: no MKV entry: nothing told', checksOf(none) === '', checksOf(none));
     const noMp2 = await film('f=&c=mkv-sound', { mkv: 'aac,mp3', mp4: 'aac,mp3' });
     check('mkv-sound check: no MP2 anywhere: nothing told', checksOf(noMp2) === '', checksOf(noMp2));
+});
+test('mkv-sound', async check => {
+    // Another script's wrapper over the player's getDeviceProfile, which carries none of its marks: the profile trimmed here
+    // isn't taken for one Jellyfin fixed.
+    const t = await film('f=&c=mkv-sound'), under = t.video.getDeviceProfile;
+    t.video.getDeviceProfile = function () { return under.apply(this, arguments); };
+    await t.play('second');
+    await t.play('third');
+    check('mkv-sound check: another script\'s wrapper over the player\'s: never told "fixed", the film still converted', checksOf(t) === 'mkv-sound:bug' && t.method === 'Transcode' && modeOf(t.w, 'mkv-sound') !== 'off', checksOf(t) + ' ' + modeOf(t.w, 'mkv-sound'));
 });

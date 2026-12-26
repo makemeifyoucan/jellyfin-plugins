@@ -34,11 +34,16 @@ function mkvWithoutMp2(profile) {
     }
 }
 
-// An MKV video with MP2 sound starting, which the server converts: counted.
+// Counted: an MKV video starting that the server converts for its MP2 sound alone. One converted for its picture, for a
+// bitrate limit, or because the track isn't its first (a browser direct-plays only that one) had its sound converted
+// without the fix too: the server takes no MP2 for HLS (StreamBuilder.cs 12.4, 34 and 1002).
 function countMkvSound(player) {
-    var stream = mp2Taken && player.id === 'htmlvideoplayer' && player.streamInfo, source = stream && stream.mediaSource;
-    if (source && source.Container === 'mkv' && stream.playMethod !== 'DirectPlay'
-        && (source.MediaStreams || []).some(function (s) { return s.Index === source.DefaultAudioStreamIndex && s.Codec === 'mp2'; })) {
+    var source = mp2Taken && player.id === 'htmlvideoplayer' && player.streamInfo && player.streamInfo.mediaSource;
+    if (!source || source.Container !== 'mkv' || !/[?&]TranscodeReasons=AudioCodecNotSupported(&|$)/.test(source.TranscodingUrl)) {
+        return;
+    }
+    var first = (source.MediaStreams || []).filter(function (stream) { return stream.Type === 'Audio'; })[0];
+    if (first && first.Codec === 'mp2' && first.Index === source.DefaultAudioStreamIndex) {
         applied('mkv-sound', 'had the server convert the MP2 sound of an MKV video');
     }
 }
@@ -48,8 +53,11 @@ FIXES['mkv-sound'] = function () {
         return;
     }
     onEachPlayer(function (player) {
-        if (player && player.id === 'htmlvideoplayer' && !player.getDeviceProfile.__wcfMkvSound) {
-            afterMethod(player, 'getDeviceProfile', '__wcfMkvSound', function (self, args, result) {
+        // Marked on the player, not on its method: another script's wrapper over it wouldn't carry the mark, and a second
+        // look at a profile already trimmed here would read as Jellyfin's own fix.
+        if (player && player.id === 'htmlvideoplayer' && !player.__wcfMkvSound) {
+            player.__wcfMkvSound = true;
+            afterMethod(player, 'getDeviceProfile', null, function (self, args, result) {
                 // Heard before the caller hears it, and changed in place: the player keeps the same object.
                 result.then(function (profile) { attempt('mkv-sound', mkvWithoutMp2, [profile]); }, noop);
             });
