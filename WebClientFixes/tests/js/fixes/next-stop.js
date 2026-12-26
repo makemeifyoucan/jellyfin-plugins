@@ -549,6 +549,25 @@ test('next-stop', async check => {
     check('next-stop: a Stop while a book opens in Jellyfin\'s book player is left to Jellyfin: its play answers, nothing counted or judged', answered && !appliedCount(t.w, 'next-stop') && !checksOf(t) && !t.w.__webClientFixes.failed.length, `answered ${answered} ${t.detail()}`);
 });
 test('next-stop', async check => {
+    // A play refused where the players are asked leaves no number on its item: the page's one item, pressed twice in
+    // Jellyfin Desktop, the first press left to Jellyfin in mpv's video player, the second refused. The film, played
+    // again from the queue (Repeat One), starts.
+    const t = await firstStop('f=next-stop', { slow: true, film: true, registered: true, players: p => [p.another('mpvaudioplayer'), p.another('mpvvideoplayer', 'video')] });
+    await t.pick(); await t.fetched(); await until(() => t.loading().length > 0, 30000);
+    t.pm.hold('precheck');
+    t.pm.play({ items: [t.item] }).catch(() => {});
+    await until(() => t.pm.held('precheck') > 0, 30000);
+    await t.pm.stop(); t.pm.unhold('precheck'); t.pm.release('precheck'); await followed();
+    const refused = !t.pm.held('playbackInfo') && appliedCount(t.w, 'next-stop') === 1;
+    await t.arriveAll();
+    const plays = t.startedItems() === 'film1' && t.plays();
+    t.pm.setRepeatMode('RepeatOne'); t.pm.unhold('playbackInfo'); t.media.defaultDuration = 180;
+    t.media.finish(t.element());
+    await until(() => t.startedItems() === 'film1,film1', 5000).catch(() => {});
+    check('next-stop: one item pressed twice, the first press left to Jellyfin and the second refused: the film, played again from the queue, starts', refused && plays && t.startedItems() === 'film1,film1' && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length,
+        `refused ${refused} plays ${plays} ${t.detail()}`);
+});
+test('next-stop', async check => {
     // Stop in a picked song's gap, then Stop again with nothing playing: the song's play, refused by its number, was
     // the held gap's one play too. A film whose intro is that song, picked after, plays.
     const t = await firstStop('f=next-stop', { registered: true, pm: { intros: () => [songItem('song2')] } });

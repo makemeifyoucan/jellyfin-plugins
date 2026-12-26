@@ -15,9 +15,10 @@
 //    a play is just before it stops the current player for it (2638-2646). Refused there, the play ends with nothing
 //    stopped or changed: the throw is caught where a play's failure is (2412), which only hides the spinner. An intro
 //    played first has no options of the play's (2357): the number is read from the item picked (2353, 2366), and
-//    given to the intro's.
+//    given to the intro's. A play refused here leaves its number on neither (forgetNumber).
 // 3. As a player is handed the stream (playNumber), where the number is taken out of it and of its item's options: an
-//    item played again from the queue has none.
+//    item played again from the queue has none. (One exception: an item picked twice, whose newer play fails after
+//    step 2 with no stream made, while the older one plays: the newer number stays on the item, see playNumber.)
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
 // a Stop pressed with nothing playing goes no further: playsNumbered at that Stop).
@@ -167,6 +168,7 @@ function numberAskedPlays(player) {
             if (n && playAskedFns.some(function (asked) {
                 return attempt('a player asked for an item', asked, [n, item]) === true;
             })) {
+                forgetNumber(options, n);
                 throw new Error('Web Client Fixes: a play that isn\'t to go on');
             }
             return before ? before.apply(this, arguments) : true;
@@ -174,6 +176,17 @@ function numberAskedPlays(player) {
     };
     if (!chainMethod(player, 'canPlayItem', make)) {
         player.canPlayItem = make(null);
+    }
+}
+
+// A play refused in step 2 makes no stream to take its number out of: taken out here, of the options asked about
+// (its item's, or an intro's) and of the item picked behind an intro. Left there, it would go to the stream of that
+// item played again from another play's queue (3222, 2761), and to whatever that number is held to.
+function forgetNumber(options, n) {
+    options.aspectRatio = undefined;
+    var picked = numberedOptions(options.items);
+    if (picked && numberIn(picked.aspectRatio) === n) {
+        picked.aspectRatio = undefined;
     }
 }
 
