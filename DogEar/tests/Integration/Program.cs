@@ -2106,6 +2106,10 @@ var hs = Home(50, true);
 var upNext = hs.ContinueListening.Where(b => b.Series == "Earthsea").ToList();
 Check("series up next", upNext.Count == 1 && upNext[0].Id == ser[1].Id && upNext[0].NextInSeries, string.Join(",", upNext.Select(b => b.Title)));
 Check("series up next not in recently added twice", hs.RecentlyAdded.Count(b => b.Id == ser[1].Id) <= 1);
+
+Book Loose(string title) => new() { Key = "loose", Id = Guid.NewGuid(), LibraryId = libId, Representative = ser[0], Files = [ser[0]], Title = title, FolderTitle = title };
+Check("a book outside its series folder, its number kept in its title: owned, not missing from its series",
+    SeriesLookup.Owns([Loose("The Well of Ascension, Book 2")])(new SeriesEntry("B0OTHER001", "2", 2, "The Well of Ascension", null, false, null)));
 Check("option off: no up next", !Home(50, false).ContinueListening.Any(b => b.Series == "Earthsea"));
 Raise("PlaybackProgress", Prog(ser[1], 5));
 var hs2 = Home(50, true).ContinueListening.Where(b => b.Series == "Earthsea").ToList();
@@ -5903,6 +5907,16 @@ var lookupAnswer = await Asked(() => lookupProvider.GetMetadata(lookupInfo, defa
 var lookupImages = await CoversOffered(lookupIds, lookupHttp);
 Check("a stored match that can't be asked: Jellyfin's refresh is told so, and offered no other edition's fields or cover",
     lookupAnswer.StartsWith("threw", StringComparison.Ordinal) && lookupImages.Length == 0, $"{lookupAnswer} | {lookupImages}");
+// A part of a book outside a series folder keeps its number in its name; the sources, which don't know it, are asked
+// without it, by Jellyfin's refresh and by the scan. A title edited in DogEar is asked for as it is.
+var partAsked = "";
+ResponseCache.Clear();
+await ProviderWith(new AnswerHandler(u => { partAsked += u.AbsolutePath == "/search.json" ? u.Query : ""; return (System.Net.HttpStatusCode.OK, """{"docs":[]}"""); }))
+    .GetMetadata(new SongInfo { Path = Root + "/Stephen King/It, Part 2/01.mp3", Name = "01" }, default);
+Check("a part of a book: the sources are asked for the book, without the part's number", partAsked.Contains("&title=It&", StringComparison.Ordinal), partAsked);
+Book PartBook(string title, bool inSeries = false) => new() { Key = "part", Id = Guid.NewGuid(), LibraryId = libId, Representative = ch[0], Files = [ch[0]], Title = title, FolderTitle = "It, Part 2", SeriesFromFolders = inSeries, FolderSeries = inSeries ? "Series" : null };
+Check("...by the scan too; an edited title, or one in a series folder, is asked for as it is",
+    PartBook("It, Part 2").SearchTitle == "It" && PartBook("It, Part 3").SearchTitle == "It, Part 3" && PartBook("It, Part 2", true).SearchTitle == "It, Part 2");
 // The search found the match itself: its cover is the book's own, and is offered (alone).
 var ownHttp = new AnswerHandler(u => u.AbsolutePath == "/search.json"
     ? (System.Net.HttpStatusCode.OK, """{"docs":[{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":77},{"key":"/works/OL8W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":88}]}""")
