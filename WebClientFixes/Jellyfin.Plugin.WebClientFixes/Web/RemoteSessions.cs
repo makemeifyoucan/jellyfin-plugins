@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -7,17 +6,11 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data;
-using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
-using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
-using MediaBrowser.Controller.Devices;
-using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Net.WebSocketMessages;
-using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
-using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Session;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -132,15 +125,23 @@ public class RemoteSessionsListener : DispatchProxy, IAsyncDisposable
 /// <summary>A connection as Jellyfin has it, but for the Sessions messages sent to it.</summary>
 public class RemoteSessionsConnection : DispatchProxy
 {
-    // A message whose sessions fail to be worked out isn't sent: without the device being controlled it would end the
-    // remote control, and the next comes within a second. After this many in a row, Jellyfin's own are sent again.
-    private const int NotSent = 3;
+    // Should the sessions to add fail to be worked out (a database locked for a moment), the ones of the last message
+    // serve: without the device being controlled, a message ends the remote control. For this long; then none are added.
+    private static readonly TimeSpan LastServe = TimeSpan.FromMinutes(1);
+
+    // After a failure, not tried (nor logged) again for this long.
+    private static readonly TimeSpan TryAgain = TimeSpan.FromSeconds(5);
 
     // Set as it is made (Before).
     private IWebSocketConnection _own = null!;
     private ControllableSessions _sessions = null!;
-    private int _reported; // 1: a message with nothing left out; 2: one with something
-    private int _failed; // messages in a row whose sessions couldn't be worked out
+
+    // Jellyfin's listener sends its messages one after another.
+    private List<SessionInfoDto> _last = [];
+    private long _lastAt;
+    private long? _failedAt;
+    private bool _toldLeftOut;
+    private bool _toldAllThere;
 
     public static IWebSocketConnection Before(IWebSocketConnection own, ControllableSessions sessions)
     {
@@ -155,147 +156,52 @@ public class RemoteSessionsConnection : DispatchProxy
     {
         if (args is [OutboundWebSocketMessage<IEnumerable<SessionInfoDto>> { MessageType: SessionMessageType.Sessions, Data: { } listed } message, CancellationToken])
         {
-            var all = _sessions.With(listed, _own.AuthorizationInfo, First);
-            var failed = all is null ? Interlocked.Increment(ref _failed) : Interlocked.Exchange(ref _failed, 0);
-            if (all is null && failed <= NotSent)
-            {
-                return Task.CompletedTask;
-            }
-
-            args[0] = new OutboundWebSocketMessage<IEnumerable<SessionInfoDto>> { MessageType = message.MessageType, ServerId = message.ServerId, MessageId = message.MessageId, Data = all ?? listed };
+            args[0] = new OutboundWebSocketMessage<IEnumerable<SessionInfoDto>> { MessageType = message.MessageType, ServerId = message.ServerId, MessageId = message.MessageId, Data = WithOthers(listed) };
         }
 
         return targetMethod!.Invoke(_own, BindingFlags.DoNotWrapExceptions, null, args, null); // as RemoteSessionsListener's
     }
 
-    // Whether this is the connection's first message with sessions left out, or its first without.
-    private bool First(bool leftOut)
+    // Jellyfin's sessions for a user who isn't an administrator, with the others they may control.
+    private IEnumerable<SessionInfoDto> WithOthers(IEnumerable<SessionInfoDto> listed)
     {
-        var kind = leftOut ? 2 : 1;
-        return (Interlocked.Or(ref _reported, kind) & kind) == 0;
-    }
-}
-
-/// <summary>The sessions of others that a user may control, and the Sessions messages with them added.</summary>
-public sealed class ControllableSessions
-{
-    // A connection's own user is from when it was made, and GetUserById reads the database, while a message goes out
-    // several times a second: a user is read again once this old. Jellyfin tells of some changes only (OnUserUpdated: not
-    // of a deletion, nor of what UpdateUserAsync saves).
-    private static readonly TimeSpan ReadAgain = TimeSpan.FromSeconds(5);
-
-    private readonly ISessionManager _sessions;
-    private readonly IUserManager _users;
-    private readonly IDeviceManager _devices;
-    private readonly FixLog _log;
-    private readonly ILogger<ControllableSessions> _logger;
-    private readonly TimeProvider _time;
-    private readonly ConcurrentDictionary<Guid, (User? User, DateTimeOffset At)> _read = new();
-
-    public ControllableSessions(ISessionManager sessions, IUserManager users, IDeviceManager devices, FixLog log, ILogger<ControllableSessions> logger, TimeProvider? time = null)
-    {
-        _sessions = sessions;
-        _users = users;
-        _devices = devices;
-        _log = log;
-        _logger = logger;
-        _time = time ?? TimeProvider.System;
-    }
-
-    /// <summary>The sessions of a Sessions message, with those its user may control.</summary>
-    /// <param name="listed">The sessions Jellyfin sends, to a user who isn't an administrator.</param>
-    /// <param name="to">Whose connection it sends them to.</param>
-    /// <param name="first">Whether the connection had none like it before, with sessions left out or without.</param>
-    /// <returns>The sessions to send; null should they fail to be worked out.</returns>
-    public IEnumerable<SessionInfoDto>? With(IEnumerable<SessionInfoDto> listed, AuthorizationInfo to, Func<bool, bool> first)
-    {
-        if (!Plugin.Config.FixRemoteSessions || FixRetirement.ModeNow(RemoteSessions.FixId) is not { } mode)
+        if (!Plugin.Config.FixRemoteSessions || FixRetirement.ModeNow(RemoteSessions.FixId) is not { } mode || Others() is not { Count: > 0 } others)
         {
             return listed;
         }
 
-        try
+        var all = listed.ToList();
+        var ids = all.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var left = others.Where(s => !ids.Contains(s.Id)).ToList();
+        all.AddRange(left);
+        ref var told = ref left.Count > 0 ? ref _toldLeftOut : ref _toldAllThere;
+        if (!told)
         {
-            var others = Controllable(to.UserId);
-            if (others.Count == 0)
+            told = true;
+            _sessions.Report(_own.AuthorizationInfo, mode, left.Count > 0);
+        }
+
+        return all;
+    }
+
+    private List<SessionInfoDto> Others()
+    {
+        if (_failedAt is not { } failed || _sessions.Since(failed) >= TryAgain)
+        {
+            try
             {
-                return listed;
+                _last = _sessions.Of(_own.AuthorizationInfo.UserId);
+                _lastAt = _sessions.Now;
+                _failedAt = null;
+                return _last;
             }
-
-            var all = listed.ToList();
-            var ids = all.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
-            var left = others.Where(s => !ids.Contains(s.Id)).ToList();
-            all.AddRange(left.Select(Dto));
-            if (first(left.Count > 0))
+            catch (Exception ex)
             {
-                Report(to, mode, left.Count > 0);
+                _sessions.Failed(ex);
+                _failedAt = _sessions.Now;
             }
-
-            return all;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Web Client Fixes: could not add the sessions a user may control");
-            return null;
-        }
-    }
-
-    // The sessions not the user's own that SessionManager.GetSessions lists as theirs to control (2117-2153).
-    private List<SessionInfo> Controllable(Guid userId)
-    {
-        if (Current(userId) is not { } user || user.HasPermission(PermissionKind.IsDisabled))
-        {
-            return []; // deleted or disabled with a page open: its connection stays
         }
 
-        var others = user.HasPermission(PermissionKind.EnableRemoteControlOfOtherUsers);
-        var shared = user.HasPermission(PermissionKind.EnableSharedDeviceControl);
-        return !others && !shared
-            ? []
-            : _sessions.Sessions.Where(s => s.SupportsRemoteControl
-                && !s.ContainsUser(userId)
-                && (s.UserId.Equals(Guid.Empty) ? shared : others)
-                && (string.IsNullOrWhiteSpace(s.DeviceId) || _devices.CanAccessDevice(user, s.DeviceId))).ToList();
-    }
-
-    // The user as they were at most ReadAgain ago; null for one deleted.
-    private User? Current(Guid userId)
-    {
-        var now = _time.GetUtcNow();
-        if (!_read.TryGetValue(userId, out var read) || now - read.At >= ReadAgain)
-        {
-            _read[userId] = read = (_users.GetUserById(userId), now);
-        }
-
-        return read.User;
-    }
-
-    private SessionInfoDto Dto(SessionInfo session)
-    {
-        var dto = _sessions.ToSessionInfoDto(session);
-        if (dto.TranscodingInfo is { } info)
-        {
-            dto.TranscodingInfo = SessionsHardwareFilter.Copy(info);
-            dto.TranscodingInfo.HardwareAccelerationType = HardwareAccelerationType.none;
-        }
-
-        return dto;
-    }
-
-    private void Report(AuthorizationInfo by, FixMode mode, bool leftOut)
-    {
-        if (leftOut)
-        {
-            if (mode != FixMode.Active)
-            {
-                FixRetirement.Current?.Record(RemoteSessions.FixId, CheckResult.Bug, by.DeviceId, by.Device, "Jellyfin left sessions a user may control out of the ones it keeps their remote control up to date with");
-            }
-
-            _log.Record(RemoteSessions.FixId, by.Device, by.Client, "sent a user who isn't an administrator the sessions of others they may control, which Jellyfin had left out");
-        }
-        else if (mode == FixMode.Checking)
-        {
-            FixRetirement.Current?.Record(RemoteSessions.FixId, CheckResult.Clean, by.DeviceId, by.Device, "Jellyfin sent a user who isn't an administrator the sessions of others they may control");
-        }
+        return _sessions.Since(_lastAt) < LastServe ? _last : [];
     }
 }

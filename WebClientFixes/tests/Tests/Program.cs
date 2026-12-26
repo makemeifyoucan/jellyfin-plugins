@@ -1910,20 +1910,28 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     var rsOn = await Next(may);
     Check("remote-sessions: switched off, the bug; back on, no restart: added", rsOff == "of-may" && rsOn.Contains("phone", StringComparison.Ordinal), $"{rsOff} {rsOn}");
 
-    // The database out of reach as a user is first read: no message, rather than one that ends the remote control.
-    var late = await Subscribe(rsTarget);
-    RsSession("another", rsOwn.Id);
-    rsDatabaseLocked = true;
-    var lockedOut = await Next(late);
-    rsDatabaseLocked = false;
-    RsSave(rsTarget, RsUser("target", others: true));
-    var after = await Next(late);
+    // The database out of reach as the user is read again: the last message's sessions serve for a minute, tried again
+    // (and logged) every 5 seconds however many messages go out; then Jellyfin's own; then all again.
+    RsSave(rsMay, rsMay);
+    await Next(may);
     rsDatabaseLocked = true;
     rsClock.Now += TimeSpan.FromSeconds(6);
-    var lasting = $"{await Next(late)} {await Next(late)} {await Next(late)} {await Next(late)}";
+    rsReads = 0;
+    var locked = new List<string>();
+    for (var i = 0; i < 6; i++)
+    {
+        locked.Add(await Next(may));
+    }
+
+    var readsLocked = rsReads;
+    rsClock.Now += TimeSpan.FromSeconds(30);
+    locked.Add(await Next(may));
+    rsClock.Now += TimeSpan.FromSeconds(30);
+    var lockedLong = await Next(may);
     rsDatabaseLocked = false;
-    Check("remote-sessions: failing for good: Jellyfin's own message again after three not sent", lasting == "- - - phone,api,barred", lasting);
-    Check("remote-sessions: the sessions fail to be worked out: that message isn't sent, the next one is", lockedOut == "-" && after.Contains("another", StringComparison.Ordinal), $"{lockedOut} {after}");
+    rsClock.Now += TimeSpan.FromSeconds(6);
+    var unlocked = await Next(may);
+    Check("remote-sessions: they fail to be worked out: the last message's serve for a minute, read again once in 5 seconds for each of the three connections; then Jellyfin's own, and all again once they don't", locked.All(x => x.Contains("phone", StringComparison.Ordinal)) && readsLocked == 3 && lockedLong == "of-may" && unlocked.Contains("phone", StringComparison.Ordinal), $"{string.Join(" ", locked)} / {readsLocked} / {lockedLong} / {unlocked}");
 
     // The connections so far closed: each new one tells once.
     foreach (var socket in sockets)
@@ -2841,7 +2849,11 @@ sealed class ManualClock : TimeProvider
 {
     public DateTimeOffset Now { get; set; } = new(2026, 12, 4, 20, 0, 0, TimeSpan.Zero);
 
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
     public override DateTimeOffset GetUtcNow() => Now;
+
+    public override long GetTimestamp() => Now.Ticks;
 }
 
 // 0.17: the Jellyfin of the parental-refusal test: its users, whether requests come from outside the network, and how

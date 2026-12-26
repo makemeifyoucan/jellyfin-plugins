@@ -664,7 +664,7 @@ failed checks nothing, but its owed scans are still asked for. Errors are logged
 the add and from Jellyfin's task manager. Stopping the server (Restart too) drops an ask still waiting. *Stepped in*
 counts the libraries whose scan was asked for, each for the device that added it.
 
-`remote-sessions` works there alone too (`Web/RemoteSessions.cs`; no section in `fixes.js`). Plugins register their
+`remote-sessions` works there alone too (`Web/RemoteSessions.cs`, `Web/ControllableSessions.cs`; no section in `fixes.js`). Plugins register their
 services after Jellyfin's, so it takes the place of Jellyfin's `SessionInfoWebSocketListener` among the
 `IWebSocketListener`s, makes that one itself and passes everything on to it. A signed-in user's `SessionsStart` and
 `SessionsStop` reach it with their connection wrapped (one wrapper a connection, as Jellyfin's listener finds it by
@@ -672,9 +672,9 @@ reference; none for an administrator, whose messages hold every session), and th
 `Sessions` message is sent. Both stand-ins are `DispatchProxy`s: a class written for one of these interfaces, once a
 Jellyfin adds a member to it, would have Jellyfin turn the whole plugin off. It works the sessions out itself: asking
 `GetSessions` would set live transcodes' hardware acceleration to `none` for everyone (`sessions-hardware`). The user is
-read again at most every 5 seconds, so a permission taken away counts within that. A message whose sessions fail to be
-worked out isn't sent (without the device it would end the remote control), but after three in a row Jellyfin's own
-goes out again. Should the stand-in fail to be made, Jellyfin's own listener stays, and the log says so.
+read again at most every 5 seconds, so a permission taken away counts within that. Should they fail to be worked
+out, the ones of the connection's last message serve for up to a minute (without the device, a message would end the
+remote control), and it tries again every 5 seconds. Should the stand-in fail to be made, Jellyfin's own listener stays, and the log says so.
 
 `late-stop` works there alone too (`Web/LateStop.cs`: one listener of Jellyfin's `PlaybackStartEventArgs`,
 `PlaybackProgressEventArgs` and `PlaybackStopEventArgs`, which Jellyfin awaits inside its handling of each start,
