@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Playback;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Session;
 
@@ -54,7 +55,7 @@ public sealed partial class BookService
             if (file >= 0 && positionTicks >= 0 && !(book.Files[file].RunTimeTicks is > 0 and var length && positionTicks >= length))
             {
                 plan.StartIndex = file;
-                plan.StartPositionTicks = positionTicks;
+                plan.StartPositionTicks = bookPositionTicks is null ? positionTicks : ShortOfEnd(book.Files[file], positionTicks);
                 return plan;
             }
 
@@ -94,7 +95,7 @@ public sealed partial class BookService
             {
                 var (i, at) = book.Locate(bp);
                 plan.StartIndex = i;
-                plan.StartPositionTicks = Math.Min(at, Math.Max(0, (book.Files[i].RunTimeTicks ?? 0) - TimeSpan.TicksPerSecond));
+                plan.StartPositionTicks = ShortOfEnd(book.Files[i], at);
             }
 
             return plan;
@@ -119,6 +120,11 @@ public sealed partial class BookService
         plan.StartPositionTicks = SmartRewind.ResumeAt(rp, DateTime.UtcNow);
         return plan;
     }
+
+    // A place in a file, at least a second before its end: that can come sooner than Jellyfin measured. As it is in a file
+    // Jellyfin hasn't measured, and not for a chapter, which can be shorter than that.
+    private static long ShortOfEnd(BaseItem file, long at) =>
+        file.RunTimeTicks is > 0 and var length ? Math.Min(at, Math.Max(0, length - TimeSpan.TicksPerSecond)) : at;
 
     // A plan of the whole book's files, from its first.
     private static PlayPlanDto NewPlan(Book book) => new() { BookId = book.Id, ItemIds = book.Files.Select(f => f.Id).ToArray() };

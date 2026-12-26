@@ -4117,6 +4117,10 @@ foreach (var at in new[] { 1, againFiles.Count - 1 })
     part.RunTimeTicks = length;
 }
 
+var fileEnd = againFiles[0].RunTimeTicks!.Value; // measured, as every file of this book
+Check("... in a file's last second: a second before its end, which can come sooner than Jellyfin measured; a chapter there stays where it is",
+    await PlayPlace(null, againFiles[0].Id, (fileEnd - 1000000d) / TimeSpan.TicksPerMinute, fileEnd - 1000000) is { Error: null, StartIndex: 0 } lastSecond && lastSecond.StartPositionTicks == fileEnd - TimeSpan.TicksPerSecond
+    && await PlayPlace(0, againFiles[0].Id, (fileEnd - 1000000d) / TimeSpan.TicksPerMinute) is { Error: null, StartIndex: 0 } chapterThere && chapterThere.StartPositionTicks > fileEnd - TimeSpan.TicksPerSecond);
 Check("... in a file the book no longer has (combined or converted since), or past its end: by its place in the book, not refused",
     await PlayPlace(null, Guid.NewGuid(), 4, relisten.StartOf(1) + TimeSpan.TicksPerMinute) is { Error: null, StartIndex: 1, StartPositionTicks: TimeSpan.TicksPerMinute }
     && await PlayPlace(null, secondFile, 10000, relisten.StartOf(1) + TimeSpan.TicksPerMinute) is { Error: null, StartIndex: 1, StartPositionTicks: TimeSpan.TicksPerMinute });
