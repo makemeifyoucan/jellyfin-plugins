@@ -1437,10 +1437,17 @@
             return letGoChange && !pm._currentPlayer && changePastStop();
         }
 
+        // This player was let go, at its stop for an item another player plays or for a play (letGoPlay), and no
+        // player is current yet. Asked at a cancelled play and at a Stop, which announce that it is gone: once.
+        function letGoUntold(pm) {
+            var untold = letGoUnderWay(pm) || (letGoPlay && !pm._currentPlayer);
+            letGoPlay = false;
+            return untold;
+        }
+
         // playbackManager's 'playbackcancelled' (before the change is noted as over): see the top of this section.
         function cancelledAfterLetGo(pm) {
-            if (letGoUnderWay(pm) || (letGoPlay && !pm._currentPlayer)) {
-                letGoPlay = false;
+            if (letGoUntold(pm)) {
                 log('player change announced after a cancelled play');
                 tellPlayerGone(pm, self);
             }
@@ -1669,19 +1676,17 @@
         // mark, however long ago it was asked; the queue may bring its item again, mark and all, which is no play's.
         // Jellyfin's own have none: of those under way that haven't come, one that starts with the item: the one that
         // named this very item (a play's items are handed on as they are, `playbackmanager.js` 12.4 lines 1835-1839),
-        // or else the oldest asked from the place it starts at (ticks, when known), or else the oldest. Or else the
-        // oldest that named the item's album, and is handed what the server lists for it (translateItemsForPlayback,
-        // 1824; a song or a book's file always names its album, jellyfin-server 12.4 DtoService.cs lines 1310-1315).
-        // Limit: a file handed to a play that named a playlist or a plain folder doesn't name it (its ParentId comes
-        // only when asked for, 1237, and jellyfin-web doesn't ask): it is of no play known, and is played.
+        // or else the oldest asked from the place it starts at (ticks, when known), or else the oldest. Limit: a file
+        // handed to a play that named a folder, an album or a playlist (translateItemsForPlayback, 1824) doesn't name
+        // it (a book's file names no album, jellyfin-server 12.4 Audio.cs line 61, and its ParentId comes only when
+        // asked for, DtoService.cs line 1237): it is of no play known, and is played, as with no numbers.
         function startOf(item, ticks, seen, mark) {
-            var ids = [item && item.Id, item && item.AlbumId].map(bareId), own = /^dogear-/.test(mark);
+            var id = bareId(item && item.Id), own = /^dogear-/.test(mark);
             var open = own ? [] : starts.filter(function (s) { return underWay(s) && !s.came && !s.start; });
             var first = function (fits) { return open.filter(fits)[0]; };
             var m = own ? marked[mark] : first(function (s) { return s.first === item; })
-                || first(function (s) { return s.id === ids[0] && s.ticks === ticks; })
-                || first(function (s) { return s.id === ids[0]; })
-                || first(function (s) { return !!s.id && s.id === ids[1]; });
+                || first(function (s) { return s.id === id && s.ticks === ticks; })
+                || first(function (s) { return s.id === id; });
             if (m && seen) {
                 m.came = true;
                 delete marked[mark];
@@ -1978,7 +1983,9 @@
                 log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
             }
             var f = fileOf(streamInfo.item);
-            f.coming = f.coming && !way && !!f.by; // else this start's own (a play's ends as it settles)
+            // Else this start's own (a play's ends as it settles). One that lost leaves a newer play's note, for the
+            // same file, as it is: its own play has settled (lost).
+            f.coming = f.coming && !!f.by && !(way && f.by.settled);
             self.streamInfo = opts;
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
                 deps.loading.hide();
@@ -2008,8 +2015,9 @@
         // Stop is noted, and lets this player's stop() know whether it ended a change. A stop of a player that isn't
         // current (one left for a remote device, a play that failed) isn't a Stop of what plays.
         // But these go to this player, as jellyfin-web's stop would find nobody or nothing to stop (line 4066):
-        //  - while this player is let go at its stop for an item another player plays (see "a leftover player after a
-        //    video"): a Stop naming this player or none, or nothing would reset the queue or hide the bar;
+        //  - while this player is let go at its stop for an item another player plays, or for a newer play (see "a
+        //    leftover player after a video"): a Stop naming this player or none, or nothing would reset the queue or
+        //    hide the bar;
         //  - while this player's stream starts from idle (no player is current until its start is reported, line 3366): a
         //    Stop naming none. A theme's on a page change (themeMediaPlayer.js stopIfPlaying) counts too, here and below:
         //    a Stop lost would play the book after the listener stopped it;
@@ -2026,7 +2034,7 @@
                 return;
             }
             pm.stop = function (player) {
-                var first = coming(), cur = pm._currentPlayer, letGoStop = (!player || player === self) && letGoUnderWay(pm);
+                var first = coming(), cur = pm._currentPlayer, letGoStop = (!player || player === self) && letGoUntold(pm);
                 var none = !player || (player === self && !cur && pauseIsMine(pm)); // its file on its way, as for a Pause
                 var bound = changePastStop() && !self.canPlayItem(named); // a play past its stop, another player's
                 var ends = none || player === cur || letGoStop;
