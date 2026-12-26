@@ -19,12 +19,15 @@
 // 3. As a player is handed the stream (playNumber), where the number is taken out of it and of its item's options: an
 //    item played again from the queue has none.
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
+// Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
+// a Stop pressed with nothing playing goes no further: playStopped).
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
 var playsNumbered = 0; // the plays numbered so far
 var newestPlay = 0; // the highest number playbackManager has chosen a player for, unless its play then failed
 var newestHanded = false; // whether a player has been handed that one
 var earlierPlays = []; // the newest ones before it, oldest first: [number, handed], for when it fails
 var EARLIER_PLAYS_AT_MOST = 8;
+var stoppedPlays = 0; // the plays numbered when Stop was last pressed with nothing playing (stopPlays)
 var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
 
 function numberIn(value) {
@@ -75,6 +78,16 @@ function playHanded(n) {
     }
 }
 
+
+// Every play numbered so far was asked for before a Stop.
+function stopPlays() {
+    stoppedPlays = playsNumbered;
+}
+
+// Whether play n is one of those.
+function playStopped(n) {
+    return n > 0 && n <= stoppedPlays;
+}
 
 // Step 1.
 function numberPlay(pm, play, self, args) {
@@ -200,7 +213,7 @@ function playNumber(stream) {
 
 // The plays numbered, from the first play after playbackManager is found, for the fixes that go by the numbers: this
 // step into play is the first, so under every fix's.
-if (on['skipped-load']) {
+if (on['skipped-load'] || on['next-stop']) {
     withPlaybackManager(function (pm) {
         chainMethod(pm, 'play', function (play) {
             return function () {

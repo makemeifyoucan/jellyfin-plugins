@@ -169,9 +169,14 @@ const nextStopDetail = t => `stops ${t.stops()} queue ${t.pm.playlist.length} cu
 // firstStop(fixes, opts): opts.film plays a film, else a song; opts.slow holds the element's load, so that the
 // player's play is under way until arrive(). fetched(): the server's answer before the player's play (the gate
 // playbackInfo, held from the start). startedItems(): the start reports' items. opts.converted: the songs are
-// converted ones, played through hls.js.
+// converted ones, played through hls.js. opts.app: the Android app's page, its own player (exo) taking the films.
+// opts.registered: the players registered once the fixes are there (jellyfinPlayback); opts.players: its players.
+// spinner: jellyfin-web's (shown: whether it turns).
 async function firstStop(fixes, opts = {}) {
-    const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made, updateVideoUrl: opts.updateVideoUrl }, opts.head ? { hls: true, head: opts.head } : {}, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {}));
+    const spinner = { shown: false, show() { this.shown = true; }, hide() { this.shown = false; } };
+    const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made, updateVideoUrl: opts.updateVideoUrl, registered: opts.registered, before: win => { win.Loading = spinner; }, pm: { loading: spinner } },
+        opts.app ? { app: true, players: p => [p.audio, p.video, p.exo] } : {}, opts.players ? { players: opts.players } : {}, opts.head ? { hls: true, head: opts.head } : {}, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {}));
+    t.spinner = spinner;
     t.pm.hold('playbackInfo');
     if (opts.slow) {
         t.media.defaultDuration = undefined;
@@ -187,7 +192,7 @@ async function firstStop(fixes, opts = {}) {
     // Makes what the audio player (or player) is handed next a live stream's, as the server's PlaybackInfo does for a channel.
     // Called after the pick: over the fix's wrapper, put there at the pick.
     t.goLive = (player = t.audio) => { const play = player.play; player.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); }; };
-    t.detail = () => `started ${t.startedItems()} plays ${t.plays()} current ${!!t.pm.getCurrentPlayer()} counted ${appliedCount(t.w, 'next-stop')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
+    t.detail = () => `started ${t.startedItems()} plays ${t.plays()} current ${!!t.pm.getCurrentPlayer()} spinner ${spinner.shown} counted ${appliedCount(t.w, 'next-stop')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
     return t;
 }
 
