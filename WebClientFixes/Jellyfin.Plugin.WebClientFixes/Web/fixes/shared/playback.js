@@ -233,6 +233,19 @@ function themeStream(stream) {
     return asked.aspectRatio === 'cover' && asked.fullscreen === false;
 }
 
+// Whether a play's queryOptions (q) ask for a random order.
+function randomSort(q) {
+    var by = q && (q.SortBy || q.sortBy);
+    return (Array.isArray(by) ? by : [by]).some(function (x) { return String(x).toLowerCase() === 'random'; });
+}
+
+// Whether a play's options are those of a library's Shuffle button with a filter on: a random sort and no sort order,
+// which its Play All sends with the view's sort (ShuffleButton.tsx v12.4 lines 46-53, PlayAllButton.tsx 54-63).
+function shufflePressed(options) {
+    var q = options.queryOptions;
+    return randomSort(q) && q.SortOrder === undefined && q.sortOrder === undefined;
+}
+
 // Ticks (1/10,000,000 s) as m:ss.
 function clock(ticks) {
     var s = Math.max(0, Math.round((ticks || 0) / 10000000));
