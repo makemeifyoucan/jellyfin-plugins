@@ -9,11 +9,9 @@
 // and leaves a few rare orders of requests to the next report too.
 // Here the Stop's answer says that the server has handled it: what plays by then is reported at once, and the server
 // handles that report after the Stop, whatever the Stop cleared. The report is playbackManager's own, sent as it hears
-// a player's 'repeatmodechange' (3679-3682): of those that jellyfin-apiclient sends without waiting (a 'timeupdate'
-// waits out the 10 s, a 'volumechange' 3 s), the one that changes nothing on the page (the bar shows the repeat mode it
-// reads again).
-// Only for Jellyfin's own players. A Stop answered with nothing playing sends nothing, as most are: only a transcode
-// holds up its answer.
+// a player's 'repeatmodechange' (3679-3682): that one goes at once, where jellyfin-apiclient can hold a 'timeupdate' or
+// a 'volumechange' back (10 s, 3 s), and it changes nothing on the page, which only reads the repeat mode again.
+// Only for Jellyfin's own players. Most Stops are answered before anything plays: nothing is sent.
 // Not checked after an upgrade: the page isn't told what the session shows. Retired by a plugin release (FixedIn).
 var STOP_URL = /\/Sessions\/Playing\/Stopped(?:[?#]|$)/i;
 
