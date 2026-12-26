@@ -18,11 +18,11 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 /// <param name="files">Every file of the index, by its item.</param>
 /// <param name="lastKeys">The files as the last whole pass saw them, by item (<see cref="Remember"/>).</param>
-/// <param name="reading">The books waited for since an earlier pass, and their files' sizes on disk then.</param>
+/// <param name="reading">The books waited for since an earlier pass, and their files' sizes then, on disk and in Jellyfin.</param>
 internal sealed class FilesByKey(
     Dictionary<Guid, (Book Book, int Index)> files,
     IReadOnlyDictionary<Guid, FilesByKey.Seen> lastKeys,
-    Dictionary<Guid, (DateTime Since, string OnDisk)> reading)
+    Dictionary<Guid, (DateTime Since, string Sizes)> reading)
 {
     private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _now = new();
     private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _before = new();
@@ -102,6 +102,18 @@ internal sealed class FilesByKey(
         return Before(wanted, book.Id) is Guid was && SameSound(was) ? null : id;
     }
 
+    // The items of a book whose file has gone to another item since the last pass, by the key it had here.
+    public IEnumerable<(int Index, FileKey Was)> Left(Book book)
+    {
+        for (var i = 0; i < book.Files.Count; i++)
+        {
+            if (Last(book.Files[i].Id)?.Key is { } was && was.Size != book.KeyAt(i)?.Size && (InBook(was, book) ?? Elsewhere(was, book)) is not null)
+            {
+                yield return (i, was);
+            }
+        }
+    }
+
     // ---------- what the last pass saw
 
     // A file as the last pass had it; null when that pass didn't. (Add and Since take one gone for longer too: its
@@ -131,8 +143,9 @@ internal sealed class FilesByKey(
     // The new keys, for the next pass. Not of a book being read: that pass has then the same changes to tell.
     public void Remember(Dictionary<Guid, Seen> keys)
     {
-        // One not in the index now is not listed: only the last pass's files tell what changed.
-        foreach (var (id, last) in keys.Where(k => k.Value.Listed && !files.ContainsKey(k.Key)).ToList())
+        // One not in the index now is not listed: only the last pass's files tell what changed. A book being read keeps
+        // those too.
+        foreach (var (id, last) in keys.Where(k => k.Value.Listed && !files.ContainsKey(k.Key) && !_beingRead.GetValueOrDefault(k.Value.Book)).ToList())
         {
             // One that moved is forgotten: back at its first place, it came there as any other (Since).
             if (_now.TryGetValue(last.Key.Size, out var bucket) && bucket.Any(f => CameLately(f.Id, last.Key.Size)))
@@ -161,18 +174,19 @@ internal sealed class FilesByKey(
 
     // Whether Jellyfin has yet to read some of a book's files as they are on disk now. It reads them one by one, and a
     // pass can come in between: files renumbered in place then look half as they were. Looked up once a pass, and only
-    // for a book that changed. A file that isn't there (its drive away) says nothing. After ReadWithin it is taken as it is.
+    // for a book that changed. A file that isn't there (its drive away) says nothing. Once nothing changed for
+    // ReadWithin, on disk or in Jellyfin, it is taken as it is.
     public bool BeingRead(Book book)
     {
         if (!_beingRead.TryGetValue(book.Id, out var waits))
         {
             var unlike = false;
-            var onDisk = string.Empty;
+            var now = string.Empty;
             try
             {
                 var sizes = book.Files.Select(f => FileKey.SizeOnDisk(f.Path)).ToList();
                 unlike = sizes.Where((size, i) => size is not null && book.KeyAt(i) is { } key && size != key.Size).Any();
-                onDisk = string.Join(' ', sizes);
+                now = string.Join(' ', sizes.Select((size, i) => $"{size}/{book.KeyAt(i)?.Size}"));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -181,11 +195,11 @@ internal sealed class FilesByKey(
 
             if (unlike)
             {
-                waits = !reading.TryGetValue(book.Id, out var wait) || wait.OnDisk != onDisk
+                waits = !reading.TryGetValue(book.Id, out var wait) || wait.Sizes != now
                     || DateTime.UtcNow - wait.Since < RenameTracker.ReadWithin;
-                if (wait.OnDisk != onDisk)
+                if (wait.Sizes != now)
                 {
-                    reading[book.Id] = (DateTime.UtcNow, onDisk);
+                    reading[book.Id] = (DateTime.UtcNow, now);
                 }
             }
             else
@@ -199,9 +213,11 @@ internal sealed class FilesByKey(
         return waits;
     }
 
+    // Nothing more is done with a book in this pass, as if it were being read: the next one has the same changes to tell.
+    public void Hold(Book book) => _beingRead[book.Id] = true;
+
     // Whether what is stored for a book (from) can't go to another yet, as that one is being read: what is stored there may
-    // still have to make room. Then from counts as being read too for the rest of the pass: it keeps its keys, and the next
-    // pass has the same changes to tell.
+    // still have to make room. Then from is held too.
     public bool WaitsFor(Book other, Book from)
     {
         if (!BeingRead(other))
@@ -209,7 +225,7 @@ internal sealed class FilesByKey(
             return false;
         }
 
-        _beingRead[from.Id] = true;
+        Hold(from);
         return true;
     }
 

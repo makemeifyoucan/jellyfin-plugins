@@ -44,9 +44,9 @@ public sealed class RenameTracker : IHostedService
     // key and length count here. Under _gate.
     private readonly Dictionary<Guid, FilesByKey.Seen> _editKeys = new();
 
-    // The books Jellyfin is still reading (FilesByKey.BeingRead), since when, and their files' sizes on disk then: with others
-    // there, the wait is a new one. Under _gate.
-    private readonly Dictionary<Guid, (DateTime Since, string OnDisk)> _reading = new();
+    // The books Jellyfin is still reading (FilesByKey.BeingRead), since when, and their files' sizes then, on disk and in
+    // Jellyfin: once one changes, the wait is a new one. Under _gate.
+    private readonly Dictionary<Guid, (DateTime Since, string Sizes)> _reading = new();
 
     // Whose state of which items Jellyfin has still to be given, as their places moved: one it couldn't save stays for the
     // next pass. Under _gate.
@@ -199,6 +199,7 @@ public sealed class RenameTracker : IHostedService
             (int Index, FileKey? Key)? Now(Guid bookId, FileKey key) =>
                 keyed.Find(key, bookId) is Guid id && files[id] is var (book, index) && !keyed.SeenBeingRead(book) ? (index, book.KeyAt(index)) : null;
 
+            TakeOverJellyfins(books, keyed);
             var moved = MovePositions(files, keyed); // before RefreshKeys: by the keys the places were stored with
             RefreshKeys(byId, byPath, files, keyed, Now);
             keyed.Remember(_editKeys);
@@ -303,6 +304,41 @@ public sealed class RenameTracker : IHostedService
         files.ContainsKey(bookId)
         || (TryGetItem(bookId, out var item)
             && (item is null || (item is Folder folder && Directory.Exists(folder.Path) && !StillThere(folder.Path, tied, to))));
+
+    // What only Jellyfin knows of a file that has another number now (heard before DogEar was there) becomes DogEar's own, to
+    // go with the file as its places do (MovePositions): Jellyfin keeps it with the item, which has another file's sound.
+    private void TakeOverJellyfins(IReadOnlyList<Book> books, FilesByKey keyed)
+    {
+        foreach (var book in books.Where(b => !keyed.SeenBeingRead(b)))
+        {
+            var left = keyed.Left(book).ToList();
+            if (left.Count == 0)
+            {
+                continue;
+            }
+
+            try
+            {
+                foreach (var user in _users.GetUsers())
+                {
+                    foreach (var (index, was) in left)
+                    {
+                        var file = book.Files[index];
+                        if (_store.Get(user.Id, file.Id) is null && _userData.GetUserData(user, _books.LiveItem(file)) is { } had && (had.Played || had.PlaybackPositionTicks > 0))
+                        {
+                            _store.Set(user.Id, file.Id, had.Played ? 0 : had.PlaybackPositionTicks, had.Played, was, had.LastPlayedDate ?? (had.Played ? ResumeCalculator.PlayedWithoutDate : ResumeCalculator.StartedWithoutDate));
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "DogEar couldn't read from Jellyfin what was heard of '{Title}', whose files are renumbered: it tries again in a minute", book.Title);
+                keyed.Hold(book);
+                _unread = true;
+            }
+        }
+    }
 
     // A place goes with its file: when its item is gone (renamed or moved), and when its item has another file's sound now
     // (a book's files renumbered in place, 01.mp3 the intro and 02.mp3 what 01.mp3 was: each path keeps its item). That

@@ -5298,6 +5298,20 @@ allItems.RemoveAll(catchParts.Contains);
     await Sizes(2_520_000, 2_510_001, 2_510_002, 2_510_003, 2_510_004);
     Check("... and renumbered later, they go with the sizes the files have since", PlacesNow() == "- all all 3 -", PlacesNow());
 
+    // Heard before DogEar was there: only Jellyfin has it, by item.
+    async Task<string> OnlyJellyfins(int? place)
+    {
+        await Afresh();
+        store.Remove(user.Id, rnFiles.Select(f => f.Id));
+        (Own(0).Played, Own(0).PlaybackPositionTicks, Own(2).PlaybackPositionTicks) = (place is null, Min(place ?? 0), 0);
+        if (place is not null) { HeardIn(0, place); }
+        await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+        return BothNow();
+    }
+    var rnTheirs = new[] { await OnlyJellyfins(null), await OnlyJellyfins(3) };
+    Check("renumbered files heard before DogEar was there: Jellyfin's finished marks stay with their sound too",
+        rnTheirs[0] == "- all all - - | - all all - -" && rnTheirs[1] == "- 3 all - - | - 3 all - -", string.Join(" / ", rnTheirs));
+
     // Heard on under its new number as the pass asks Jellyfin about another book's old item: that place is the new file's.
     await Afresh();
     var rnGone = Guid.NewGuid();
@@ -5375,6 +5389,22 @@ allItems.RemoveAll(catchParts.Contains);
     RenameTracker.ReadWithin = rnReadWithin;
     Check("... and renumbered after that wait: waited for anew, the place goes with its sound", store.Get(user.Id, rnFiles[3].Id)?.P == Min(3), PlacesNow());
     File.Delete(Path.Combine(rnDisk, "05.mp3"));
+
+    // Looked at long before Jellyfin reads the files again (something else stored fits one of them): the wait is from when
+    // Jellyfin starts to.
+    PutOnDisk(2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    await Afresh();
+    var rnEarly = Guid.NewGuid();
+    store.Set(user.Id, rnEarly, Min(6), false, FileKey.From(2_500_004, "/away/04.mp3"));
+    PutOnDisk(2_500_001, 2_500_003, 2_500_002, 2_500_004);
+    RenameTracker.ReadWithin = TimeSpan.FromSeconds(1);
+    await renames.MigrateAsync();
+    await Task.Delay(1100);
+    await Sizes(2_500_001, 2_500_003, 2_500_003, 2_500_004);
+    await Sizes(2_500_001, 2_500_003, 2_500_002, 2_500_004);
+    RenameTracker.ReadWithin = rnReadWithin;
+    Check("... looked at long before the scan: each place goes with its sound all the same", PlacesNow() == "all 3 all 6 -", PlacesNow());
+    store.Remove(user.Id, new[] { rnEarly });
 
     // A library of links: Jellyfin has the size of the file a link leads to (ManagedFileSystem.cs 12.4, lines 260-270).
     var rnFar = Path.Combine(rnRoot, "far.mp3");
@@ -5622,10 +5652,15 @@ allItems.RemoveAll(catchParts.Contains);
     long[][] joinBefore = { new long[] { 2_710_001, 2_710_002, 2_710_003 }, new long[] { 2_720_001, 2_720_002 } };
     long[][] joinAfter = { new long[] { 2_710_002, 2_710_003 }, new long[] { 2_710_001, 2_720_001, 2_720_002 } };
     string JoinPlaces() => string.Join(" | ", joinFiles.Select(PlacesIn));
+    void JoinClear() // nothing heard in them, for DogEar or for Jellyfin
+    {
+        foreach (var f in joinFiles.SelectMany(b => b)) { userData.Remove((user.Id, f.Id)); }
+        store.Remove(user.Id, joinFiles.SelectMany(b => b).Select(f => f.Id));
+    }
     // Heard in the first of each, and later in the second of the first one too, stored before the others or after.
     async Task<string> Join(bool secondFirst)
     {
-        store.Remove(user.Id, joinFiles.SelectMany(b => b).Select(f => f.Id));
+        JoinClear();
         JoinOnDisk(joinBefore);
         await JoinRead(joinBefore);
         foreach (var i in secondFirst ? new[] { 1, 0 } : new[] { 0, 1 })
@@ -5646,7 +5681,7 @@ allItems.RemoveAll(catchParts.Contains);
     // its list that copy still has a file of the same name and size, the only one until the new folder is listed too.
     var (goneItem, goneFolder) = (Guid.NewGuid(), FolderAt($"{Root}/Naomi Novik/Moved"));
     var goneThere = UpPart(goneFolder.Path, "02.mp3", 2_710_002);
-    store.Remove(user.Id, joinFiles.SelectMany(b => b).Select(f => f.Id));
+    JoinClear();
     JoinOnDisk(joinBefore);
     await JoinRead(joinBefore);
     store.Set(user.Id, goneItem, Min(6), false, FileKey.From(2_710_002, "/away/02.mp3"));
@@ -5703,6 +5738,34 @@ allItems.RemoveAll(catchParts.Contains);
     Check("a book split over two others, one of them still being read: each bookmark goes to its own file", splitWaits == 2 && MarksOf(joinFolders[1]) == "second at 3", $"{splitWaits} | {MarksOf(joinFolders[1])}");
     folders.Remove(oneFolder);
     allItems.Remove(oneFile);
+
+
+    // Half a book of files as long as each other moved out, the rest renumbered, one of them still to be read.
+    var evenDirs = new[] { "Even parts", "Even parts, One" }.Select(n => Directory.CreateDirectory(Path.Combine(joinRoot, "Naomi Novik", n)).FullName).ToArray();
+    var evenFolders = evenDirs.Select(FolderAt).ToArray();
+    var evenFiles = Enumerable.Range(1, 4).Select(n => UpPart(evenDirs[0], $"0{n}.mp3", 2_740_000 + n)).ToArray();
+    var evenMoved = Enumerable.Range(1, 2).Select(n => UpPart(evenDirs[1], $"0{n}.mp3", 2_740_000 + n)).ToArray();
+    folders.AddRange(evenFolders);
+    allItems.AddRange(evenFiles);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    store.Set(user.Id, evenFiles[0].Id, Min(4), false, FileKey.From(2_740_001, "01.mp3"));
+    store.AddBookmark(user.Id, evenFolders[0].Id, 0, Min(1), "in file 1", index.GetBook(evenFolders[0].Id)!.KeyAt(0)); // ! : just added
+    FilesOnDisk(evenDirs[0], 2_740_003, 2_740_004);
+    FilesOnDisk(evenDirs[1], 2_740_001, 2_740_002);
+    allItems.RemoveAll(i => i == evenFiles[2] || i == evenFiles[3]);
+    allItems.AddRange(evenMoved);
+    foreach (var i in new[] { 0, 1 })
+    {
+        evenFiles[i].Size = 2_740_003 + i;
+        index.Invalidate();
+        await renames.MigrateAsync();
+    }
+
+    Check("half a book moved out, the rest renumbered and read one by one: its place and bookmark go along",
+        PlacesIn(evenFiles) == "- - - -" && PlacesIn(evenMoved) == "4 -" && MarksOf(evenFolders[1]) == "in file 1 at 1", $"{PlacesIn(evenFiles)} | {PlacesIn(evenMoved)} | {MarksOf(evenFolders[0])} | {MarksOf(evenFolders[1])}");
+    folders.RemoveAll(evenFolders.Contains);
+    allItems.RemoveAll(i => evenFiles.Contains(i) || evenMoved.Contains(i));
 
     folders.RemoveAll(f => copiedFolders.Contains(f) || joinFolders.Contains(f));
     allItems.RemoveAll(i => copiedFiles.Concat(joinFiles).Any(b => b.Contains(i)));
