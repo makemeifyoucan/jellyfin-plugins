@@ -1095,6 +1095,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="stop-answered">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixStopAnswered"><span>Song played again shown as not playing</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">When a song that the server converts is picked again while it plays, or repeats, it plays, but the dashboard and other devices show nothing playing for up to 10 seconds.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The server takes 1.5 seconds to record the stop of a converted (transcoded) song, and that late stop clears the song from the device's session, though it plays again by then. The server can't tell the two plays of one song apart, so the fix above doesn't help here. This one has the web client report what plays as soon as the server has answered the stop. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="audio-fade">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
