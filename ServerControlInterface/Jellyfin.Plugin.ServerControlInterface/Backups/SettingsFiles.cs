@@ -44,7 +44,11 @@ public static class SettingsFiles
     private static readonly JsonDocumentOptions Json = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
     /// <summary>Every settings file with what is in it, by path, and those left out.</summary>
-    public static async Task<(List<(string Path, byte[] Bytes)> Files, List<SettingsBackupLeftOut> LeftOut)> ReadAsync(IServerApplicationPaths paths, CancellationToken cancellationToken)
+    /// <param name="paths">Where the server keeps them.</param>
+    /// <param name="plugins">The plugins, for the names of the files they read; null when they aren't known.</param>
+    /// <param name="cancellationToken">Gives it up.</param>
+    /// <param name="exists">Whether the disk has a file by this name. Given by tests alone, for a disk that ignores case.</param>
+    public static async Task<(List<(string Path, byte[] Bytes)> Files, List<SettingsBackupLeftOut> LeftOut)> ReadAsync(IServerApplicationPaths paths, IEnumerable<SettingsBackupPlugin>? plugins, CancellationToken cancellationToken, Func<string, bool>? exists = null)
     {
         var files = new List<(string Path, byte[] Bytes)>();
         var leftOut = new List<SettingsBackupLeftOut>();
@@ -73,7 +77,7 @@ public static class SettingsFiles
 
         // Jellyfin and most plugins write a settings file in place: it is cut short while they do. Those are read again, all
         // after one wait, so a disk that has filled up and cut many short doesn't use up the time a stop gives this.
-        var cutShort = await TakeAsync(Find(paths), false).ConfigureAwait(false);
+        var cutShort = await TakeAsync(Find(paths, plugins ?? [], exists ?? File.Exists), false).ConfigureAwait(false);
         if (cutShort.Count > 0)
         {
             await Task.Delay(Again, cancellationToken).ConfigureAwait(false);
@@ -90,11 +94,11 @@ public static class SettingsFiles
     [
         // Each task's triggers, JSON in a file named <task id>.js (12.4's ScheduledTaskWorker.cs:403-425).
         new(TasksPrefix, paths => Path.Combine(paths.ConfigurationDirectoryPath, "ScheduledTasks"), 1, [".js"]),
-        new(ConfigPrefix, paths => paths.ConfigurationDirectoryPath, 1, [".xml", ".json"]),
+        new(ConfigPrefix, paths => paths.ConfigurationDirectoryPath, 1, [".xml", ".json"]) { Reads = SettingsParts.ServerFiles },
 
         // A library is a folder: its options, a .mblink file for each of its media folders and an empty file naming its
         // type (12.4's LibraryManager.AddVirtualFolder).
-        new(LibrariesPrefix, paths => paths.DefaultUserViewsPath, 2, [".xml", ".mblink", ".collection"]),
+        new(LibrariesPrefix, paths => paths.DefaultUserViewsPath, 2, [".xml", ".mblink", ".collection"]) { Reads = ["options.xml"] },
         new(PluginsPrefix, paths => paths.PluginConfigurationsPath, 1, [".xml"])
     ];
 
@@ -102,10 +106,25 @@ public static class SettingsFiles
     /// The settings files, each with its name in a copy. A folder that can't be listed is thrown: a copy without it would
     /// look whole.
     /// </summary>
-    private static IEnumerable<(string Name, string File)> Find(IServerApplicationPaths paths)
-        => Places.SelectMany(place => place.Depth == 1
-            ? FilesIn(place.Folder(paths), place.Extensions).Select(f => (place.Prefix + Path.GetFileName(f), f))
-            : Libraries(paths).SelectMany(l => FilesIn(Path.Combine(place.Folder(paths), l), place.Extensions).Select(f => (place.Prefix + l + "/" + Path.GetFileName(f), f))));
+    private static IEnumerable<(string Name, string File)> Find(IServerApplicationPaths paths, IEnumerable<SettingsBackupPlugin> plugins, Func<string, bool> exists)
+    {
+        var pluginFiles = plugins.Select(p => p.File).OfType<string>().ToArray();
+        return Places.SelectMany(place => (place.Depth == 1 ? [string.Empty] : Libraries(paths).Select(l => l + "/")).SelectMany(inner =>
+            Named(FilesIn(Path.Combine(place.Folder(paths), inner), place.Extensions), place.Prefix == PluginsPrefix ? pluginFiles : place.Reads, exists)
+                .Select(f => (place.Prefix + inner + f.Name, f.File))));
+    }
+
+    // Each file of a folder with the name it goes by: the one it is read by, whatever its case on a disk that ignores that
+    // (Windows; System.xml, renamed by hand). Everything here knows the files by those names. Which kind of disk it is, the
+    // disk says: only one that ignores case has a file by a name it doesn't list.
+    private static IEnumerable<(string Name, string File)> Named(string[] files, string[] reads, Func<string, bool> exists)
+        => files.Select(file =>
+        {
+            var name = Path.GetFileName(file);
+            var read = Array.Find(reads, r => string.Equals(r, name, StringComparison.OrdinalIgnoreCase)
+                && !files.Any(f => Path.GetFileName(f) == r) && exists(Path.Combine(Path.GetDirectoryName(file)!, r))); // a listed file is in a folder
+            return (read ?? name, file);
+        });
 
     /// <summary>The libraries, by their folders' names.</summary>
     public static IEnumerable<string> Libraries(IServerApplicationPaths paths)
@@ -138,10 +157,10 @@ public static class SettingsFiles
         return names.Length != place.Depth || names.Any(n => n is "" or "." or ".." || Path.GetFileName(n) != n) ? null : (place, names);
     }
 
-    private static IEnumerable<string> FilesIn(string folder, params string[] extensions)
+    private static string[] FilesIn(string folder, string[] extensions)
         => Directory.Exists(folder)
-            ? Directory.GetFiles(folder).Where(f => extensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
-            : Array.Empty<string>();
+            ? Directory.GetFiles(folder).Where(f => extensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase)).ToArray()
+            : [];
 
     /// <summary>What is in a file, or why it is left out; neither when it has gone (a library deleted meanwhile).</summary>
     private static async Task<(byte[]? Bytes, string? Why)> ReadOneAsync(string file, CancellationToken cancellationToken)
@@ -225,5 +244,9 @@ public static class SettingsFiles
     /// <param name="Folder">Where it is on a server.</param>
     /// <param name="Depth">How many names follow the prefix.</param>
     /// <param name="Extensions">Its files' extensions.</param>
-    private sealed record Place(string Prefix, Func<IServerApplicationPaths, string> Folder, int Depth, string[] Extensions);
+    private sealed record Place(string Prefix, Func<IServerApplicationPaths, string> Folder, int Depth, string[] Extensions)
+    {
+        /// <summary>Gets the names Jellyfin reads there, where they are always the same.</summary>
+        public string[] Reads { get; init; } = [];
+    }
 }

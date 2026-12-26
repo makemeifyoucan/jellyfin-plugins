@@ -31,6 +31,7 @@ static class PutBack
             Folders(check);
             Unread(check);
             Recased(check);
+            await Renamed(check, Path.Combine(root, "renamed"));
             await Running(check, Path.Combine(root, "running"));
             await AtTheStop(check, Path.Combine(root, "stop"));
             await TurnedOff(check, Path.Combine(root, "off"));
@@ -214,6 +215,45 @@ static class PutBack
         // Its own file so named on the disk (Windows: a plugin's program renamed since it was first saved): one rule everywhere.
         told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, plugins, [], new() { ["plugins/configurations/Dogear.xml"] = Bytes("<B/>") })));
         check("put back: nor where the server has a plugin's file under that name too", told.StartsWith("DogEar!case, ", StringComparison.Ordinal), told);
+    }
+
+    // The server's own files renamed by hand. A disk that ignores case (Windows) still has each by the name it is read by, and
+    // the folders General and Transcoding settings name stay; on any other disk such a file is a stray one.
+    private static async Task Renamed(Action<string, bool, string?> check, string root)
+    {
+        const string Transcoding = "config/encoding.xml";
+        const string Options = "root/default/Films/Options.xml";
+        Backups.Put(root, "config/System.xml", Naming("CachePath", "/ssd/cache"));
+        Backups.Put(root, "config/Encoding.xml", Naming("TranscodingTempPath", "/ssd/transcodes"));
+        Backups.Put(root, "config/Mine.xml", "<A/>");
+        Backups.Put(root, Options, "<LibraryOptions/>");
+        Backups.Put(root, "plugins/configurations/jellyfin.plugin.dogear.xml", "<PluginConfiguration/>");
+        List<SettingsBackupPlugin> plugins = [new() { Id = Guid.NewGuid(), Name = "DogEar", Version = "1.0", File = Path.GetFileName(DogEar) }, new() { Id = Guid.NewGuid(), Name = "Off", Version = "1.0" }];
+        async Task<Dictionary<string, byte[]>> Read(Func<string, bool>? exists)
+            => (await SettingsFiles.ReadAsync(TwoCopies.PathsIn(root), plugins, default, exists)).Files.ToDictionary(f => f.Path, f => f.Bytes);
+        bool IgnoringCase(string file) => Directory.GetFiles(Path.GetDirectoryName(file)!).Contains(file, StringComparer.OrdinalIgnoreCase);
+
+        var files = await Read(IgnoringCase);
+        check("backup: on a disk that ignores case, a file renamed in other capitals goes by the name it is read by",
+            files.Keys.SequenceEqual(new[] { General, Transcoding, "config/Mine.xml", Films, DogEar }.Order(StringComparer.Ordinal)), string.Join(" ", files.Keys));
+
+        var then = new Dictionary<string, byte[]> { [General] = Bytes(Naming("CachePath", "/then")), [Transcoding] = Bytes(Naming("TranscodingTempPath", "/then")) };
+        var copy = new SettingsBackupManifest { Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
+        var now = new SettingsNow(string.Empty, plugins, [], files);
+        var written = string.Concat(then.Select(f => Encoding.UTF8.GetString(SettingsPutBackRules.Content(f.Key, f.Value, now))));
+        var others = SettingsPutBackRules.Choices(copy, then, now).Sum(c => c.OtherFolders.Count);
+        check("put back: over General and Transcoding settings so renamed, the folders in use stay, and the copy's are named",
+            written.Contains("<CachePath>/ssd/cache<", StringComparison.Ordinal) && written.Contains("<TranscodingTempPath>/ssd/transcodes<", StringComparison.Ordinal) && !written.Contains("/then", StringComparison.Ordinal) && others == 2, written);
+
+        Backups.Put(root, General, Backups.System12);
+        files = await Read(IgnoringCase);
+        check("backup: with the exact name there too (a disk that minds case, whatever it answers), each file keeps its own", files.ContainsKey(General) && files.ContainsKey("config/System.xml"), string.Join(" ", files.Keys));
+        File.Delete(Path.Combine(root, General));
+        if (!File.Exists(Path.Combine(root, General))) // this disk minds case
+        {
+            files = await Read(null);
+            check("backup: on a disk that minds case, a file in other capitals is a stray one, by its own name", files.ContainsKey("config/System.xml") && !files.ContainsKey(General) && files.ContainsKey(Options), string.Join(" ", files.Keys));
+        }
     }
 
     private static void Libraries(Action<string, bool, string?> check)
