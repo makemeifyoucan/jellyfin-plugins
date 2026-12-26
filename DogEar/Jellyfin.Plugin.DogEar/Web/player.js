@@ -1438,17 +1438,16 @@
         }
 
         // Whether this player was let go, at its stop for an item another player plays or for a play (letGoPlay),
-        // and no player is current yet. Asked at a cancelled play, which announces that it is gone, and at a Stop,
-        // which goes to it: once, so letGoPlay is cleared.
+        // and no player is current yet. A cancelled play then announces that it is gone, and a Stop goes to it: once,
+        // so each clears letGoPlay, the Stop only when it ends something (else nothing is reported for it).
         function letGoUntold(pm) {
-            var untold = letGoUnderWay(pm) || (letGoPlay && !pm._currentPlayer);
-            letGoPlay = false;
-            return untold;
+            return letGoUnderWay(pm) || (letGoPlay && !pm._currentPlayer);
         }
 
         // playbackManager's 'playbackcancelled' (before the change is noted as over): see the top of this section.
         function cancelledAfterLetGo(pm) {
             if (letGoUntold(pm)) {
+                letGoPlay = false;
                 log('player change announced after a cancelled play');
                 tellPlayerGone(pm, self);
             }
@@ -1677,17 +1676,20 @@
         // mark, however long ago it was asked; the queue may bring its item again, mark and all, which is no play's.
         // Jellyfin's own have none: of those under way that haven't come, one that starts with the item: the one that
         // named this very item (a play's items are handed on as they are, `playbackmanager.js` 12.4 lines 1835-1839),
-        // or else the oldest asked from the place it starts at (ticks, when known), or else the oldest. Limit: a file
-        // handed to a play that named a folder, an album or a playlist (translateItemsForPlayback, 1824) doesn't name
-        // it (a book's file names no album, jellyfin-server 12.4 Audio.cs line 61, and its ParentId comes only when
-        // asked for, DtoService.cs line 1237): it is of no play known, and is played, as with no numbers.
+        // or else the oldest asked from the place it starts at (ticks, when known), or else the oldest. Or else, for a
+        // song another player starts, the oldest that named its album (handed what the server lists for it,
+        // translateItemsForPlayback, 1824; a song always names its album, jellyfin-server 12.4 DtoService.cs lines
+        // 1310-1315). Limit: a book's file handed to a play that named a folder or a playlist doesn't name it (it
+        // names no album, Audio.cs line 61, and its ParentId comes only when asked for, DtoService.cs line 1237), nor
+        // does a playlist's song: it is of no play known, and a book's file is then played, as with no numbers.
         function startOf(item, ticks, seen, mark) {
-            var id = bareId(item && item.Id), own = /^dogear-/.test(mark);
+            var id = bareId(item && item.Id), album = bareId(item && item.AlbumId), own = /^dogear-/.test(mark);
             var open = own ? [] : starts.filter(function (s) { return underWay(s) && !s.came && !s.start; });
             var first = function (fits) { return open.filter(fits)[0]; };
             var m = own ? marked[mark] : first(function (s) { return s.first === item; })
                 || first(function (s) { return s.id === id && s.ticks === ticks; })
-                || first(function (s) { return s.id === id; });
+                || first(function (s) { return s.id === id; })
+                || first(function (s) { return !!album && s.id === album; });
             if (m && seen) {
                 m.came = true;
                 delete marked[mark];
@@ -1986,8 +1988,9 @@
             }
             var f = fileOf(streamInfo.item);
             // The file's note stays only when it is a play's (a play's ends as it settles), and, for a stream that
-            // lost, another play's than its own: a newer start of the same file, still on its way.
-            f.coming = f.coming && !!f.by && !(way && (!f.by.settle || f.by === gaveWayBy));
+            // lost, another play's than its own: a newer start of the same file, still on its way. A stream of no
+            // play known may be the note's own play's: the note ends.
+            f.coming = f.coming && !!f.by && !(way && !(gaveWayBy.settle && f.by.settle && f.by !== gaveWayBy));
             self.streamInfo = opts;
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
                 deps.loading.hide();
@@ -2041,6 +2044,7 @@
                 var bound = changePastStop() && !self.canPlayItem(named); // a play past its stop, another player's
                 var ends = none || player === cur || letGoStop;
                 stopAsked = ends && endChange();
+                letGoPlay = letGoPlay && !(letGoStop && stopAsked);
                 var toSelf = letGoStop || (ends && (!cur || afterOther && leftBehind(pm)) && !!opts && !errorsLive && overtaken(opts));
                 try {
                     return stop.apply(this, toSelf ? [self] : none ? [] : arguments);

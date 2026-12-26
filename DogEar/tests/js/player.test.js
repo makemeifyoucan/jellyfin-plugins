@@ -6433,6 +6433,59 @@ run(async () => {
             { lost, item: t.hub.item() && t.hub.item().Id, paused: t.el().paused, at: t.el().currentTime });
         done(t, 'the newest start wins: a Pause between two starts of one file');
     }
+    {
+        // A song names its album (jellyfin-server 12.4 DtoService.cs lines 1310-1315): the start of an album's first
+        // song in Jellyfin's player is the album's play's, the newer, having reached a player. An older book's file,
+        // coming once that player holds nothing (between two songs; here as the song ends), isn't played.
+        const A = book('a1', 30), S = Object.assign(song('s1'), { AlbumId: 'al1' });
+        const t = await setup({ items: { w0: book('w0', 30), a1: A }, own: true, pm: { library: { al1: S } } });
+        await watched(t);
+        t.pm.hold('playbackInfo');
+        t.pm.play({ items: [A] });
+        await turns();
+        t.pm.unhold('playbackInfo');
+        await t.pm.play({ ids: ['al1'], serverId: 'srv1' });
+        await turns();
+        const songOn = playsSong(t, 's1');
+        t.own.end();
+        await turns(10);
+        t.pm.release('playbackInfo');
+        await turns(20);
+        check('a book picked, then an album whose song plays in Jellyfin\'s player and ends, then the book\'s file comes: it isn\'t played',
+            songOn && t.hub.item() === null && reportsOf(t, 'start', 'a1').length === 0 && logged(t, 'a newer start since: not played').length === 1,
+            { songOn, item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start').map(r => r.ItemId),
+                logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go/.test(e)) });
+        done(t, 'the newest start wins: an album of songs after a book');
+    }
+    {
+        // A file of no play known (asked over 15 s before), refused as another player plays: the note that it is
+        // coming, its own play's, ends with it. Left, a Pause with nothing playing would be taken for that file's.
+        const B = book('b2', 20);
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, own: true });
+        await watched(t);
+        t.pm.hold('playbackInfo');
+        t.pm.play({ items: [B] });
+        await turns();
+        t.pm.unhold('playbackInfo');
+        t.clock(16000);
+        await turns();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        const songOn = playsSong(t, 's1');
+        t.pm.release('playbackInfo');
+        await turns(20);
+        const refused = logged(t, 'another player plays as the file comes: not played').length === 1;
+        t.own.end();
+        await turns(10);
+        t.clock(16000);
+        await turns();
+        t.pm.pause();
+        await turns();
+        check('a book asked long ago is refused as a song plays: its file is no longer noted as coming, and a Pause later isn\'t kept for it',
+            songOn && refused && t.hub.item() === null && !t.hub.changing() && t.player.paused() === false,
+            { songOn, refused, item: t.hub.item() && t.hub.item().Id, changing: !!t.hub.changing(), paused: t.player.paused() });
+        done(t, 'the newest start wins: a refused file of no play known');
+    }
     for (const how of ['its item given', 'its id given']) {
         // An e-book or photos opened after a book's pick are handed to their own player, and nothing is stopped for
         // them (playOther, `playbackmanager.js` 12.4 lines 2343 and 2290-2298): no play the book's file loses to. The
