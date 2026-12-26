@@ -28,8 +28,18 @@ sealed class Covers : Shop
         yield return t => t.BytesAfterItsEnd();
         yield return t => t.GoneMeanwhile();
         yield return t => t.NoImage();
-        yield return t => t.GivesWay("a damaged one", locked: false);
-        yield return t => t.GivesWay("one that can't be opened", locked: true);
+        foreach (var (kind, start, locked) in new (string, byte[], bool)[]
+        {
+            ("a damaged JPEG", [0xFF, 0xD8, 0xFF, 0xE0, 0, 16, .. "JFIF"u8], false),
+            ("a damaged PNG", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, .. "nothing"u8], false),
+            ("a damaged WebP", [.. "RIFF    WEBPnothing"u8], false),
+            ("a GIF with no picture", [.. "GIF89a"u8, 1, 0, 1, 0, 0, 0, 0], false),
+            ("one that can't be opened", [.. "RIFF    WEBPnothing"u8], true),
+        })
+        {
+            yield return t => t.GivesWay(kind, start, locked);
+        }
+
         yield return t => t.FullDisk();
         yield return t => t.WorkFolder();
     }
@@ -88,12 +98,12 @@ sealed class Covers : Shop
         Check("cover: one that is no image is left out, and the book combined", ok && cover == "", $"{said} {cover}");
     }
 
-    // The book's own cover, a WebP by its first bytes alone, can't be used: the second file's is.
-    private async Task GivesWay(string kind, bool locked)
+    // The book's own cover, an image by its first bytes alone, can't be used: the second file's is.
+    private async Task GivesWay(string kind, byte[] start, bool locked)
     {
         var book = await TwoFiles("Covered by a file");
         var broken = Path.Combine(work, "broken.webp");
-        await File.WriteAllTextAsync(broken, "RIFF    WEBPnothing");
+        await File.WriteAllBytesAsync(broken, start);
         var good = Path.Combine(work, "good.png");
         await Make(good, "color=c=red:s=64x64", "-frames:v", "1");
         book.Representative.ImageInfos = Image(broken);

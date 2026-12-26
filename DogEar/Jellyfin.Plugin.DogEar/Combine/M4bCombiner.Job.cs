@@ -476,16 +476,18 @@ public sealed partial class M4bCombiner
             }
 
             await File.WriteAllBytesAsync(copy, image, ct).ConfigureAwait(false); // a failure ends the job: the cover isn't at fault
-            if (kind is "jpeg_pipe" or "png_pipe")
-            {
-                return ["-f", kind, "-i", copy];
-            }
 
-            // Written here, not by ffmpeg: its failure would be the same for a full disk as for a cover it can't read.
+            // Every kind is tried, as good first bytes can start a damaged one; of a GIF with no picture ffmpeg makes nothing and
+            // says it went well. Written here, not by ffmpeg: a full disk would look the same as a cover it can't read.
             using var jpeg = new MemoryStream();
             var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, ["-hide_banner", "-nostdin", "-v", "error", "-f", kind, "-i", copy, "-frames:v", "1", "-q:v", "2", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"], null, ct, read: (from, token) => from.CopyToAsync(jpeg, token)).ConfigureAwait(false);
-            if (code == 0)
+            if (code == 0 && jpeg.Length > 0)
             {
+                if (kind is "jpeg_pipe" or "png_pipe")
+                {
+                    return ["-f", kind, "-i", copy];
+                }
+
                 await File.WriteAllBytesAsync(copy, jpeg.ToArray(), ct).ConfigureAwait(false);
                 return ["-f", "jpeg_pipe", "-i", copy];
             }
