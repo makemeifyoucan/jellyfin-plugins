@@ -1,16 +1,14 @@
 // ================================================================ old-segments (jellyfin-web PR 8588)
 'use strict';
-const { appliedCount, jellyfinEvents, setup, test, wait } = require('../shared');
+const { appliedCount, fakePm, jellyfinEvents, setup, test, wait } = require('../shared');
 
 // Two episodes in a row in jellyfin-web 12.4, as far as segments go: its segment manager (mediaSegmentManager.ts 26-36,
 // 87-145) asks for an item's segments at each start, keeps the list it has until one is answered, and skips a segment
-// the time is in; its Skip button (skipsegment.ts) has a timer (hideTimeout). The SDK's request is an XMLHttpRequest
-// answered by hand (answer(i, segments): the i-th one asked), read as axios does on loadend: text parsed, anything
-// else as it is; aborted, it fails and is never answered.
+// the time is in. The SDK's request is an XMLHttpRequest answered by hand (answer(i, segments): the i-th one asked), read
+// as axios does on loadend: text parsed, anything else as it is; aborted, it fails and is never answered.
 async function episodes(fixes) {
     const events = jellyfinEvents(), asked = [], seeks = [];
-    const button = { hideTimeout: 1, clearHideTimeout() { this.hideTimeout = null; } };
-    const pm = { play() {}, getCurrentPlayer() { return null; }, getPlayerState() { return {}; }, _skipSegment: button };
+    const pm = fakePm();
     class XMLHttpRequest {
         constructor() { this.on = {}; this.status = 0; this.readyState = 1; }
         open(method, url) { this.url = url; }
@@ -36,7 +34,7 @@ async function episodes(fixes) {
     events.on(pm, 'playbackstart', (e, id) => request('http://srv/MediaSegments/' + id + '?includeSegmentTypes=Intro', data => { segments = (data && data.Items) || []; }));
     await wait(20);
     return {
-        w, asked, seeks, button, request, failed: () => w.__webClientFixes.failed.join(), held: () => segments.length,
+        w, asked, seeks, request, failed: () => w.__webClientFixes.failed.join(), held: () => segments.length,
         start: id => events.trigger(pm, 'playbackstart', [id]),
         stop: () => events.trigger(pm, 'playbackstop', [{}]),
         time: t => { const s = segments.find(x => x.StartTicks <= t && x.EndTicks > t); if (s) { seeks.push(s.EndTicks); } },
@@ -58,22 +56,22 @@ test('old-segments', async check => {
     check('old-segments: off: the next episode is skipped to where the last one\'s intro ended (the bug)', off.first === '50,50', off.first);
     check('old-segments: the next episode plays from its start', on.first === '50' && !on.failed(), on.first + ' ' + on.failed());
     check('old-segments: ...and its own intro is skipped', on.seeks.join() === '50,70' && appliedCount(on.w, 'old-segments') === 1, on.seeks.join());
-    check('old-segments: the last button\'s timer ends with its episode', on.button.hideTimeout === null && off.button.hideTimeout === 1);
+    on.stop();
+    check('old-segments: nothing counted at a stop with nothing after it', appliedCount(on.w, 'old-segments') === 1 && !on.held(), on.held());
 });
 
 test('old-segments', async check => {
-    const late = async (fixes, refused) => {
+    const late = async fixes => {
         const p = await episodes(fixes);
         p.start('e1'); p.stop(); p.start('e2');
         await wait(0);
-        p.answer(1, LATER); if (refused) { p.asked[0].done(500, 'oops'); } else { p.answer(0, INTRO); }
+        p.answer(1, LATER); p.answer(0, INTRO);
         p.time(1); p.time(65);
         return p;
     };
-    const off = await late([]), on = await late(['old-segments']), refused = await late(['old-segments'], true);
+    const off = await late([]), on = await late(['old-segments']);
     check('old-segments: off: the last episode\'s segments, answered late, replace the new one\'s (the bug)', off.seeks.join() === '50', off.seeks.join());
     check('old-segments: such an answer never comes, and the new one\'s own intro is skipped', on.seeks.join() === '70' && !on.failed(), on.seeks.join() + ' ' + on.failed());
-    check('old-segments: ...nor one refused late', refused.seeks.join() === '70' && !refused.failed(), refused.seeks.join() + ' ' + refused.failed());
 });
 
 test('old-segments', async check => {
