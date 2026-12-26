@@ -219,6 +219,13 @@ function streamItem(streamInfo) {
     return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
 }
 
+var PLAY_SETTLES = 15000; // a play not settled this long after it was asked for no longer counts as under way
+
+// Whether a play is jellyfin-web's theme media (themeMediaPlayer.js playThemeMedia's options).
+function themePlay(options) {
+    return !!options && !!options.items && options.enableRemotePlayers === false && themeStream(options);
+}
+
 // Whether a stream, or a play's options, is of jellyfin-web's theme media (themeMediaPlayer.js v12.4 34-47). A reload's
 // stream isn't marked, its item is (playbackmanager.js v12.4 1743-1767, 2353).
 function themeStream(stream) {
