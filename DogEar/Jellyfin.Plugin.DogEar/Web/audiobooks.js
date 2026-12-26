@@ -2969,12 +2969,13 @@
         return { chapterIndex: c.Index, file: c.ItemId, pos: c.StartTicks };
     }
 
-    // Where such a start is in the book loaded, as {file, pos}; null: nowhere in its files, as this page has them. One
-    // that names no place, from such an older DogEar, goes by its number.
+    // Where such a start is in the book loaded, as {file, pos}; null: nowhere in its files, as this page has them (a file
+    // since replaced, or shorter: a seek past its end would end the book). One that names no place, from such an older
+    // DogEar, goes by its number.
     function pickedAt(start) {
         var s = start.file ? start : chapterStart(chapters()[start.chapterIndex] || {});
-        var file = fileIndexOf(normId(s.file));
-        return file < 0 ? null : { file: file, pos: s.pos };
+        var file = fileIndexOf(normId(s.file)), f = file >= 0 && state.detail.Files[file];
+        return !f || (measured(f) && s.pos >= f.RuntimeTicks) ? null : { file: file, pos: s.pos };
     }
 
     // how: 'auto', a skip made by the player itself (credits), or 'pressed', by Next or Previous, which can be a mistake: for

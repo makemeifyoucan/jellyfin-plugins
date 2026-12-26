@@ -4100,8 +4100,10 @@ async Task<PlayPlanDto?> PlayPlace(int? chapter, Guid file, double minutes) =>
 var secondFile = againFiles[1].Id;
 Check("play: a chapter named by its place plays there, whichever has its number now", await PlayPlace(0, secondFile, 4) is { Error: null, StartIndex: 1 } placed && placed.StartPositionTicks == TimeSpan.FromMinutes(4).Ticks);
 Check("... also with a number the book no longer has, and is noted as picked", await PlayPlace(chapterCount, secondFile, 4) is { Error: null, StartIndex: 1 } && svc.TakePick(user.Id, relisten, secondFile, null) is { Ticks: 4 * TimeSpan.TicksPerMinute });
-Check("... a place the book no longer has is refused: another file, past its file's end, before its start",
-    await PlayPlace(0, Guid.NewGuid(), 0) is { Error: "chapters-changed" } && await PlayPlace(0, secondFile, 10000) is { Error: "chapters-changed" } && await PlayPlace(0, secondFile, -1) is { Error: "chapters-changed" });
+Check("... in a file the book no longer has (renamed or converted since: a new id): the chapter with its number, if it starts where that one did",
+    await PlayPlace(lastPart, Guid.NewGuid(), 0) is { Error: null, StartPositionTicks: 0 } byNumber && byNumber.StartIndex == againFiles.Count - 1);
+Check("... a place the book no longer has is refused: in another file, past its file's end, before its start",
+    await PlayPlace(0, Guid.NewGuid(), 4) is { Error: "chapters-changed" } && await PlayPlace(null, Guid.NewGuid(), 0) is { Error: "chapters-changed" } && await PlayPlace(0, secondFile, 10000) is { Error: "chapters-changed" } && await PlayPlace(0, secondFile, -1) is { Error: "chapters-changed" });
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("play: refused, it drops a \"Play from beginning\" still waiting", svc.GetResume(relisten, user).BookPositionTicks == placeBefore);

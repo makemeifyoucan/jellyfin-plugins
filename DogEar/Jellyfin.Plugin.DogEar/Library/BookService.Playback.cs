@@ -48,10 +48,9 @@ public sealed partial class BookService
             return StartOfStory(book, plan);
         }
 
-        if (fileId is Guid picked)
+        if (fileId is Guid picked && book.IndexOf(picked) is >= 0 and var file)
         {
-            var file = book.IndexOf(picked);
-            if (file < 0 || positionTicks < 0 || (book.Files[file].RunTimeTicks is > 0 and var length && positionTicks >= length))
+            if (positionTicks < 0 || (book.Files[file].RunTimeTicks is > 0 and var length && positionTicks >= length))
             {
                 plan.Error = "chapters-changed"; // the book no longer has that place
                 return plan;
@@ -62,21 +61,24 @@ public sealed partial class BookService
             return plan;
         }
 
-        if (chapterIndex is int ci)
+        if (chapterIndex is not null || fileId is not null)
         {
+            var ci = chapterIndex ?? -1;
             var chapters = GetChapters(book, out _, out var unread);
             if (unread)
             {
                 plan.Error = "chapters-unread"; // the stand-in list, a chapter a file, has another chapter at that number
             }
-            else if (ci >= 0 && ci < chapters.Count)
+            else if (ci >= 0 && ci < chapters.Count && (fileId is null || chapters[ci].StartTicks == positionTicks))
             {
+                // With a file: one the book no longer has. Renamed or converted, a file has a new id, and its chapters the
+                // same numbers and starts.
                 plan.StartIndex = chapters[ci].FileIndex;
                 plan.StartPositionTicks = chapters[ci].StartTicks;
             }
             else
             {
-                // From a page of an earlier DogEar, which names only the number: its list can have been edited since.
+                // An open page names a chapter of the list it loaded, which can have been edited since.
                 plan.Error = "chapters-changed";
             }
 

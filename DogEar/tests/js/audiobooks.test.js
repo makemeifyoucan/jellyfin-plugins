@@ -10172,6 +10172,30 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- the playing file replaced by a shorter one, the page older: a chapter past its end asks the server, which
+    // refuses it; a seek there would end the book
+    {
+        const shorter = Object.assign({}, single, { Book: Object.assign({}, single.Book, { DurationTicks: 15 * MIN }), Files: [Object.assign({}, single.Files[0], { RuntimeTicks: 15 * MIN })],
+            Chapters: [CH(0, 'Chapter 1', 0, 10), CH(1, 'Chapter 2', 10, 15)] });
+        const plan = byPlace(shorter);
+        const { w, doc, hub, calls, routes } = await setup('#/home', { __play: (p, q) => (Number(q.positionTicks) >= 15 * MIN ? Object.assign(p, { ItemIds: [], Error: 'chapters-changed' }) : plan(p, q)) });
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        routes['Audiobooks/Books/book1'] = shorter;
+        const tap = i => doc.querySelector(`.abp-book [data-chapter="${i}"]`).click();
+        tap(0);
+        await waitFor(() => hub.element() && !hub.element().paused, 5000);
+        await wait(500);
+        tap(2);
+        await wait(500);
+        const asked = calls.filter(c => c.path === 'Audiobooks/Books/book1/Play').pop().query;
+        const toasts = [...doc.querySelectorAll('.abp-toast')].map(t => t.textContent);
+        check('a chapter past the end of the playing file as it is now: refused, not a seek past its end', Number(asked.positionTicks) === 20 * MIN && hub.element() && hub.element().currentTime < 60
+            && toasts.includes('The book\'s chapters have changed. Please pick one again.'), { asked, at: hub.element() && hub.element().currentTime, toasts });
+        w.close();
+    }
+
     // ---------------- the credits' pick goes by that place too: a chapter that isn't credits doesn't let the credits play
     // that have its number now
     {
