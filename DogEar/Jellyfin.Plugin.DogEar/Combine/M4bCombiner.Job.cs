@@ -451,25 +451,29 @@ public sealed partial class M4bCombiner
     // bytes, whatever its name says. Null: it has none of these.
     private async Task<string?> CoverAsync(Book book, string work, CancellationToken ct)
     {
-        foreach (var path in new[] { book.Representative }.Concat(book.Files).Select(i => i.GetImageInfo(ImageType.Primary, 0)?.Path).Distinct())
+        var covers = new[] { book.Representative }.Concat(book.Files).Select(i => i.GetImageInfo(ImageType.Primary, 0)?.Path);
+        foreach (var path in covers.OfType<string>().Where(File.Exists).Distinct())
         {
-            var kind = File.Exists(path) ? BookService.ImageExtensionOf(FirstBytes(path)) : null;
+            var kind = BookService.ImageExtensionOf(FirstBytes(path));
             if (kind is ".jpg" or ".png")
             {
                 return path;
             }
 
-            if (kind is not null)
+            if (kind is null)
             {
-                var made = Path.Combine(work, "cover.jpg");
-                var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, ["-hide_banner", "-nostdin", "-y", "-v", "error", "-i", path!, "-frames:v", "1", "-q:v", "2", made], null, ct).ConfigureAwait(false); // ! : it exists
-                if (code == 0)
-                {
-                    return made;
-                }
-
-                _logger.LogWarning("DogEar: ffmpeg can't read the cover {Cover} of '{Title}': {Error}", path, book.Title, LastLines(err));
+                _logger.LogWarning("DogEar: the cover {Cover} of '{Title}' is no JPEG, PNG, WebP or GIF, so the new file goes without it", path, book.Title);
+                continue;
             }
+
+            var made = Path.Combine(work, "cover.jpg");
+            var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, ["-hide_banner", "-nostdin", "-y", "-v", "error", "-i", path, "-frames:v", "1", "-q:v", "2", made], null, ct).ConfigureAwait(false);
+            if (code == 0)
+            {
+                return made;
+            }
+
+            _logger.LogWarning("DogEar: ffmpeg can't read the cover {Cover} of '{Title}': {Error}", path, book.Title, LastLines(err));
         }
 
         return null;
@@ -478,7 +482,7 @@ public sealed partial class M4bCombiner
     private static byte[] FirstBytes(string path)
     {
         using var file = File.OpenRead(path);
-        var head = new byte[12];
+        var head = new byte[BookService.ImageHeadBytes];
         return head[..file.ReadAtLeast(head, head.Length, throwOnEndOfStream: false)];
     }
 

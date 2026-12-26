@@ -3,6 +3,7 @@ using Jellyfin.Plugin.DogEar.Combine;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Model.Entities;
 using static Sound;
+using Book = Jellyfin.Plugin.DogEar.Library.Book;
 
 sealed class Covers : Shop
 {
@@ -21,58 +22,68 @@ sealed class Covers : Shop
         }
 
         yield return t => t.NoImage();
+        yield return t => t.Damaged();
         yield return t => t.WorkFolder();
     }
 
     private async Task InTheNewFile(string kind, string name, string[] encode, string codec)
     {
-        var (book, _) = await MixedBook("Covered", new[] { (".mp3", mp3Tone), (".mp3", mp3Tone) });
-        var cover = Path.Combine(work, name);
-        await Make(cover, "color=c=red:s=64x64", new[] { "-frames:v", "1" }.Concat(encode).ToArray());
-        var (state, made) = await Combined(book, cover);
-        var video = made is { } probe && Cover(probe) ? probe.GetProperty("streams").EnumerateArray().First(s => s.GetProperty("codec_type").GetString() == "video").GetProperty("codec_name").GetString() : "none";
-        Check($"cover: {kind} is in the combined file", state.StartsWith("done", StringComparison.Ordinal) && video == codec, $"{state} {video}");
+        var book = await TwoFiles("Covered");
+        var path = Path.Combine(work, name);
+        await Make(path, "color=c=red:s=64x64", new[] { "-frames:v", "1" }.Concat(encode).ToArray());
+        book.Representative.ImageInfos = Image(path);
+        var (ok, said, cover) = await Combined(book);
+        Check($"cover: {kind} is in the combined file", ok && cover == codec, $"{said} {cover}");
     }
 
     private async Task NoImage()
     {
-        var (book, _) = await MixedBook("Not covered", new[] { (".mp3", mp3Tone), (".mp3", mp3Tone) });
-        var cover = Path.Combine(work, "folder.jpg");
-        await File.WriteAllTextAsync(cover, "<html>Not found</html>");
-        var (state, made) = await Combined(book, cover);
-        Check("cover: one that is no image is left out, and the book combined", state.StartsWith("done", StringComparison.Ordinal) && made is { } probe && !Cover(probe), state);
+        var book = await TwoFiles("Not covered");
+        var path = Path.Combine(work, "folder.jpg");
+        await File.WriteAllTextAsync(path, "<html>Not found</html>");
+        book.Representative.ImageInfos = Image(path);
+        var (ok, said, cover) = await Combined(book);
+        Check("cover: one that is no image is left out, and the book combined", ok && cover == "", $"{said} {cover}");
+    }
 
-        var (second, _) = await MixedBook("Covered by a file", new[] { (".mp3", mp3Tone), (".mp3", mp3Tone) });
+    private async Task Damaged()
+    {
+        var book = await TwoFiles("Covered by a file");
         var broken = Path.Combine(work, "broken.webp");
         await File.WriteAllTextAsync(broken, "RIFF    WEBPnothing");
         var good = Path.Combine(work, "good.png");
         await Make(good, "color=c=red:s=64x64", "-frames:v", "1");
-        second.Files[0].ImageInfos = new[] { new ItemImageInfo { Path = good, Type = ImageType.Primary } };
-        (state, made) = await Combined(second, broken);
-        Check("cover: a damaged one gives way to a file's own", state.StartsWith("done", StringComparison.Ordinal) && made is { } covered && Cover(covered), state);
+        book.Representative.ImageInfos = Image(broken);
+        book.Files[1].ImageInfos = Image(good);
+        var (ok, said, cover) = await Combined(book);
+        Check("cover: a damaged one gives way to a file's own", ok && cover == "png", $"{said} {cover}");
     }
 
     // Another user of the server's computer made the folder first, under the name a change of this book used to take, with a
     // link in it to a file of the server's.
     private async Task WorkFolder()
     {
-        var (book, _) = await MixedBook("Watched", new[] { (".mp3", mp3Tone), (".mp3", mp3Tone) });
+        var book = await TwoFiles("Watched");
         var theirs = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "abp-combine-" + book.Id.ToString("N"))).FullName;
         var file = Path.Combine(work, "of-the-server.txt");
         await File.WriteAllTextAsync(file, "kept");
         File.CreateSymbolicLink(Path.Combine(theirs, "metadata.txt"), file);
-        var (state, _) = await Combined(book, null);
+        var (ok, said, _) = await Combined(book);
         var text = await File.ReadAllTextAsync(file);
-        Check("work folder: a link put in one of the old name is not written through", state.StartsWith("done", StringComparison.Ordinal) && text == "kept", $"{state} {text}");
+        Check("work folder: a link put in one of the old name is not written through", ok && text == "kept", $"{said} {text}");
         if (Directory.Exists(theirs)) { Directory.Delete(theirs, true); }
     }
 
-    private async Task<(string State, System.Text.Json.JsonElement? Made)> Combined(Jellyfin.Plugin.DogEar.Library.Book book, string? cover)
+    private async Task<Book> TwoFiles(string title) => (await MixedBook(title, new[] { (".mp3", mp3Tone), (".mp3", mp3Tone) }, 1)).Item1;
+
+    private static ItemImageInfo[] Image(string path) => new[] { new ItemImageInfo { Path = path, Type = ImageType.Primary } };
+
+    // Whether the combine was done, what it said, and the kind of cover in the new file ("": none).
+    private async Task<(bool Ok, string Said, string Cover)> Combined(Book book)
     {
-        if (cover is not null) { book.Representative.ImageInfos = new[] { new ItemImageInfo { Path = cover, Type = ImageType.Primary } }; }
         var refused = await combiner.StartAsync(book, true, AudioFormat.Aac, default);
         var status = await Done(book);
         var made = Path.Combine(book.FolderPath!, book.Title + ".m4b");
-        return ($"{status.State} {refused} {status.Message}", File.Exists(made) ? await ProbeAll(made) : null);
+        return (status.State == "done", $"{status.State} {refused} {status.Message}", File.Exists(made) ? CoverCodec(await ProbeAll(made)) : "no file");
     }
 }
