@@ -9,7 +9,8 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 
 /// <summary>
 /// Copies a tracked position into Jellyfin's own watched state for an item that replaced another (a renamed or
-/// combined file), so native screens and other apps agree. Only fills in a blank state, never overwrites newer listening.
+/// combined file), so native screens and other apps agree. Only fills in a blank state, never overwrites newer listening,
+/// except where the item's own file is another one now (<see cref="Replace"/>).
 /// A favourite mark is copied the same way.
 /// The user's data is read and saved on the library's live item (live: BookService.LiveItem), read inside the copy's own
 /// try: the index's copy would read and save back the user's data as it was when the index was built, losing a favourite
@@ -74,8 +75,22 @@ public static class WatchSync
     public static void PushFavorite(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item) =>
         Update(users, userData, live, logger, userId, item, "favourite mark", ud => ud.IsFavorite = true);
 
-    // Saves the user's data on the live item when change says it changed it.
-    private static void Update(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item, string what, Func<UserItemData, bool> change)
+    /// <summary>
+    /// Gives an item the place its file has (null: none), whatever it had: its path has another file's sound now, and what it
+    /// had was of the one before (files renumbered in place). False: Jellyfin couldn't save it.
+    /// </summary>
+    public static bool Replace(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem file, TrackedPosition? pos) =>
+        Update(users, userData, live, logger, userId, file, "place and played mark", ud =>
+        {
+            ud.Played = pos is { F: true };
+            ud.PlaybackPositionTicks = pos is { F: false } ? pos.P : 0;
+            ud.PlayCount = Math.Max(ud.PlayCount, ud.Played ? 1 : 0);
+            ud.LastPlayedDate = pos is null ? null : ResumeCalculator.Known(pos.T);
+            return true;
+        });
+
+    // Saves the user's data on the live item when change says it changed it. False: that failed.
+    private static bool Update(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item, string what, Func<UserItemData, bool> change)
     {
         try
         {
@@ -84,10 +99,13 @@ public static class WatchSync
             {
                 userData.SaveUserData(user, item, ud, UserDataSaveReason.Import, CancellationToken.None);
             }
+
+            return true;
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "DogEar couldn't copy the {What} of user {User} to {Item} ('{Name}')", what, userId, item.Id, item.Name); // once only: not tried again
+            logger.LogWarning(ex, "DogEar couldn't copy the {What} of user {User} to {Item} ('{Name}')", what, userId, item.Id, item.Name);
+            return false;
         }
     }
 }
