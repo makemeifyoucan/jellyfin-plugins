@@ -1609,20 +1609,26 @@ run(async () => {
         // It covers the card, whose time is counted from when it is closed: on the same page, which it is a step back to.
         const kept = offered(t);
         await wait(100);
-        const closedAt = t.w.Date.now();
+        // Read on for long, then reloaded by hand, the reader still open.
+        t.w.ServerControlInterface.state().mon.backAt -= 2 * 3600000;
+        t.w.sessionStorage.setItem('sci-restart', JSON.stringify(t.w.ServerControlInterface.state().mon));
+        t.w.dispatchEvent(new t.w.Event('pagehide'));
+        const saved = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
+        check('reading: ' + id + ' open: the report is kept for a reload by hand, however long after the restart', Date.now() - saved.backAt < 60000, saved.backAt);
         reader.remove();
         await wait(20);
         const seen = offered(t);
         await wait(60);
-        const saved = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
-        check('reading: ' + id + ' closed: the report is kept for a reload by hand from then on', saved.backAt >= closedAt, saved.backAt - closedAt);
         t.doc.body.appendChild(reader); // opened again as the card shows, and closed before its time was up
         await wait(180);
         reader.remove();
         await wait(150);
         check('reading: ' + id + ' opened and closed while the card shows: its time starts again', offered(t), said(t));
+        t.w.ServerControlInterface.state().mon.backAt -= 2 * 3600000;
         await until(() => !t.card(), 2500);
         const gone = !t.card();
+        const after = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
+        check('reading: ' + id + ' closed and the card gone by itself: the report is kept a while from then', Date.now() - after.backAt < 60000, after.backAt);
         goTo(t, '#/home');
         await until(() => t.card(), 1000);
         check('reading: ' + id + ' open: the reload is offered, once it is closed too, and again on the next page', waits && kept && seen && gone && offered(t) && t.navigations.length === 0, [waits, kept, seen, gone, said(t)].join(' '));
@@ -1755,6 +1761,7 @@ run(async () => {
         el.removeAttribute('src');
         goTo(t, '#/home');
         await wait(100);
+        t.w.dispatchEvent(new t.w.Event('pagehide'));
         const byHand = JSON.parse(t.w.sessionStorage.getItem('sci-restart')); // the page reloaded with the card showing
         t.click(t.card().querySelector('[data-sci="reload"]'));
         const session = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));

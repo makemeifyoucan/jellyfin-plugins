@@ -1032,11 +1032,10 @@
     }
 
     // Its time doesn't count in a hidden tab: it starts once the tab is shown. Nor behind one of jellyfin-web's readers,
-    // which cover the page: it starts once the reader is closed, and so does the time the report is kept (resume).
-    // Counted in looks, not by the clock, which jumps as a computer wakes from sleep.
+    // which cover the page: it starts once the reader is closed. Counted in looks, not by the clock, which jumps as a
+    // computer wakes from sleep.
     function timeReport(which) {
         var left = T.reportFor;
-        var covered = false;
         clearTimeout(timer);
         timed = which;
         (function next() {
@@ -1044,18 +1043,13 @@
                 if (document.hidden || mon !== which) {
                     return;
                 }
-                if (readerOpen()) {
-                    covered = true;
-                } else if (covered) {
-                    covered = false;
-                    left = T.reportFor;
-                    which.backAt = Date.now();
-                    save();
-                } else if ((left -= T.poll) <= 0) {
-                    dismissIf(which)();
-                    return;
+                left = readerOpen() ? T.reportFor : left - T.poll;
+                if (left > 0) {
+                    next();
+                } else {
+                    which.backAt = Date.now(); // kept a while from now (resume)
+                    dismiss();
                 }
-                next();
             }, T.poll);
         })();
     }
@@ -1113,6 +1107,15 @@
             return '';
         }
         return undefined;
+    });
+
+    // A report still showing as the page goes (reloaded by hand) is kept a while from now (resume), however long it waited
+    // behind a reader, in a hidden tab or through the computer's sleep.
+    window.addEventListener('pagehide', function () {
+        if (mon && mon.phase === 'report') {
+            mon.backAt = Date.now();
+            save();
+        }
     });
 
     // A background tab's timers slow down: look again the moment it is shown.
@@ -1176,7 +1179,6 @@
                 owed.title = document.title;
             }
             mon = owed;
-            mon.backAt = Date.now(); // kept a while from now (resume)
             showReport(mon);
         }, T.quietLook);
     }
