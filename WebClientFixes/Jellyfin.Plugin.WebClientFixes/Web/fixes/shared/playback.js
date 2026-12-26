@@ -141,6 +141,16 @@ function currentPlayer(pm) {
     }
 }
 
+// Has playbackManager let go of its current player, one of Jellyfin's own with nothing to play, as its
+// removeCurrentPlayer does (playbackmanager.js v12.4 945-951). The target goes with it (setActivePlayer with no player
+// current clears it, 805-812): with it kept, that player becoming current again would be announced to nobody
+// (triggerPlayerChange, 67-77), and what it plays would have no now-playing bar and no notification.
+function letGoOfPlayer(pm, player) {
+    pm._currentPlayer = null;
+    pm.setActivePlayer('localplayer');
+    window.Events.trigger(pm, 'playerchange', [null, null, player]);
+}
+
 // Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
 // and still holds. currentSrc alone doesn't say: jellyfin-web empties an element by setting src to '' and removing the
 // attribute (htmlMediaHelper's resetSrc, at every stop), and Chromium keeps the old address in currentSrc (an empty src

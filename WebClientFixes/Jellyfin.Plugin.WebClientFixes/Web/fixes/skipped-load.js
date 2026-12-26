@@ -27,8 +27,8 @@
 //    - or it was passed, or its player is no longer current (let go for the app's player: stale-player); not when it
 //      has taken the element from the item its player was handed after it: Jellyfin then shows it, and can stop it.
 //    Else on to Jellyfin: that late start moves the queue's place (next-stop, "a load a stop ended").
-// 5. A player still current with no stream as its load is dropped is given that load's, as its late start gave it:
-//    playbackManager can't stop a player with none for the next pick, and that pick is lost (3617).
+// 5. A player still current with no stream, as its load is dropped or theme media kept from playing in it (7), is let
+//    go of: playbackManager can't stop a player with none for the next pick, and that pick is lost (3617).
 // jellyfin-web's theme media isn't the user's pick: it passes over nothing but theme media. So:
 // 6. Theme media that has started, the current item as another of Jellyfin's players is handed a stream, is stopped in
 //    its player, and Jellyfin hears it as any stop: reported, its queue emptied, no player current. Without the
@@ -124,8 +124,13 @@ function dropLoad(load) {
     if (holdsElement(load)) {
         tearDown(player);
     }
+    letGoOfIdle(player);
+}
+
+// Rule 5.
+function letGoOfIdle(player) {
     if (!player.streamInfo && player === currentPlayer(foundPm)) {
-        player.streamInfo = load.stream;
+        letGoOfPlayer(foundPm, player);
     }
 }
 
@@ -163,9 +168,8 @@ function skipPlay(stream, play, player) {
     }
     var ours = !!foundPm && !foundPm.syncPlayEnabled;
     if (ours && themeStream(stream) && userPlaysBeside()) {
-        if (player !== currentPlayer(foundPm)) { // the current one needs a stream for the next pick (rule 5)
-            player.streamInfo = null;
-        }
+        player.streamInfo = null;
+        letGoOfIdle(player);
         applied('skipped-load', 'kept a theme song or video from playing beside what was picked');
         return new Promise(noop);
     }
