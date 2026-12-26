@@ -137,6 +137,11 @@ test('filtered-play', async check => {
     await moved;
     check('filtered play: another device picked meanwhile gets the call as Jellyfin has it', s.pm.plays.length === 1 && s.pm.plays[0] === call);
     check('...and the spinner isn\'t left on', !s.spinner.length);
+    const r = await filteredPage({ a: inside('a', 3) }, { wait: 20 }), dropped = r.pm.play(shuffle([show('a')]));
+    r.pm.getCurrentPlayer = () => ({ isLocalPlayer: false });
+    r.pm.play({ items: [film('f')] });
+    await dropped;
+    check('...nor when something was played on that device meanwhile', r.pm.plays.length === 1 && !r.spinner.length);
     const q = await filteredPage({ a: inside('a', 3) });
     await q.pm.play(shuffle([show('a')], { fullscreen: false }));
     check('filtered play: no spinner for a play that isn\'t full screen, as Jellyfin shows none', q.pm.plays.length === 1 && !q.spinner.length);

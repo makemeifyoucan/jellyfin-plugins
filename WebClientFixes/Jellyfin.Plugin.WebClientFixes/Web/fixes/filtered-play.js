@@ -120,15 +120,17 @@ function hookFilteredPlays(pm) {
             };
             spinner('showLoadingMsg');
             return filteredQueue(pm, options, shown, shuffle, wanted).then(function (queue) {
+                // Whatever follows, a spinner shown here isn't left on once another device's player is the current one:
+                // its plays show none, and hide none (2118-2125). A play here hides it as its item plays.
+                if (!playsHere(pm)) {
+                    spinner('hideLoadingMsg');
+                }
                 if (!wanted()) {
                     // Another play came meanwhile. A queue entry picked doesn't count: this play replaces it, as any
                     // play Jellyfin still fetches items for does.
                     return undefined;
                 }
-                if (!playsHere(pm)) {
-                    spinner('hideLoadingMsg'); // another device picked meanwhile: its player shows none, and hides none
-                }
-                if (!queue.length || !playsHere(pm)) { // as Jellyfin has it
+                if (!queue.length || !playsHere(pm)) { // nothing found, or another device picked meanwhile: as Jellyfin has it
                     return play.apply(self, args);
                 }
                 // No startIndex added (none, or 0, as it came: opensFiltered): to DogEar a play naming one is a pick in a list.
