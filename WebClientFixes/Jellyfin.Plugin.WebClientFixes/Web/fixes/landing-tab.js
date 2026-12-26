@@ -17,7 +17,8 @@ var USER_SETTINGS_URL = /\/DisplayPreferences\/usersettings\?(?:.*&)?userId=([0-
 // The device's default screens (appSettings.js 6-12: <user id>-landing-<library>) made the server's. One the server
 // doesn't have was set back to the library's usual screen (saved as an empty value, which the server drops,
 // DisplayPreferencesController.cs v12.4 197-201), so the device's goes too, but for Music Videos: the server refuses
-// that one (ViewType.cs has no such screen), so only the device can keep it.
+// that one (ViewType.cs has no such screen), so only the device can keep it. Live TV's Series was refused before 12 too,
+// but is stored now: one from then is chosen once more, as sparing it would keep a Series set back elsewhere for good.
 function copyLandings(userId, prefs) {
     var own = window.localStorage, start = userId + '-', changed = 0;
     Object.keys(prefs).forEach(function (name) {
