@@ -1609,6 +1609,36 @@ run(async () => {
         await shut(t);
     }
     {
+        // Reload now, the server slow to answer: this page's timers go on meanwhile. The report is kept, and the reload one.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t);
+        t.click(t.card().querySelector('[data-sci="reload"]'));
+        await wait(500);
+        check('playing: Reload now, slow to come: the report is kept for it', t.navigations.length === 1 && !!t.w.sessionStorage.getItem('sci-restart'), said(t));
+        await shut(t);
+        const t2 = await open();
+        await restartedWith(t2);
+        t2.click(t2.card().querySelector('[data-sci="reload"]'));
+        await wait(500);
+        check('back: Reload now during the countdown, slow to come: one reload', t2.navigations.length === 1, said(t2));
+        await shut(t2);
+    }
+    {
+        // A plugin that failed keeps a report up, but not over a film: gone after its time, and offered again.
+        const t = await open({ hash: '#/video' });
+        const el = playIn(t, 'video');
+        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        const shown = offered(t);
+        await wait(500);
+        const gone = !t.card();
+        el.remove();
+        goTo(t, '#/home');
+        await until(() => t.card(), 1000);
+        check('playing: a plugin failed: the card goes all the same, and comes again', shown && gone && offered(t) && /Broken/.test(t.card().textContent), [shown, gone, said(t)].join());
+        await shut(t);
+    }
+    {
         // Answered two hours later (a film): the report still shows after the reload, with the plugin that failed.
         const t = await open();
         const el = playIn(t);

@@ -1002,6 +1002,7 @@
 
     function reloadNow() {
         reloading = true;
+        clearTimeout(timer); // this page's go on until the server answers with the next
         if (mon) {
             mon.phase = 'report';
             mon.reloadAt = null;
@@ -1011,14 +1012,15 @@
         location.reload();
     }
 
-    // After the reload (or with reloading off): the report stays a while, longer if something needs a look.
+    // After the reload (or with reloading off, or offered): the report stays a while, longer if something needs a look.
+    // Not longer with a reload offered: it may be over a film, and comes again.
     function showReport(which) {
         clearTimeout(timer); // the countdown's, or an earlier report's
         which.phase = 'report';
         which.reloadAt = null;
         save();
         render();
-        if (!which.without && !(which.failed && which.failed.length) && !(which.stillWaiting && which.stillWaiting.length)) {
+        if (owed === which || (!which.without && !(which.failed && which.failed.length) && !(which.stillWaiting && which.stillWaiting.length))) {
             timer = setTimeout(dismissIf(which), T.reportFor);
         }
     }
@@ -1094,7 +1096,7 @@
     function reloadSoon(which) {
         if (playsHere()) {
             owed = which;
-            showReport(which); // goes by itself: it may be over a film
+            showReport(which);
             return;
         }
         which.reloadAt = Date.now() + T.reloadIn;
