@@ -32,15 +32,16 @@
 // jellyfin-web's theme media isn't the user's pick: it passes over nothing but theme media. So:
 // 6. Theme media that has started, the current item as another of Jellyfin's players is handed a stream, is stopped in
 //    its player, and Jellyfin hears it as any stop: reported, its queue emptied, no player current. Without the
-//    fade-out, which would end, and empty the queue, once the new item had started. Not while Jellyfin is stopping it
-//    for something else (it then doesn't listen for its 'stopped': 3623), a fade-out cut short never ending; nor
-//    while it changes its stream, a stop Jellyfin ignores (3539).
+//    fade-out, which would end, and empty the queue, once the new item had started. Not while it fades out already:
+//    cut short, that stop never ends, nor does a pick waiting for it (audio-fade); nor while it changes its stream,
+//    when Jellyfin ignores a stop (3539).
 // 7. Theme media reaching its player as a song or video of the user's loads or plays in another never plays. Nor does
 //    it once that item is stopped as it loads, until its play answers: Jellyfin can still start it (next-stop's first
 //    part).
 // The item that reaches a player last wins, not the one picked last: nothing ties a stream to its pick. With nothing
-// playing, a film's request can answer after the song picked over it. Jellyfin then plays both; here the film takes
-// the place of a song still loading, and one that has started plays on with it.
+// playing, a film's request can answer after the song picked over it, which it then takes the place of. And one of the
+// user's that has started, picked first or last, plays on beside the other, as Jellyfin has it: stopping it could stop
+// the later pick, and would empty a queue both are in.
 // In one player a later item, theme media too, takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
 // start; a Live TV channel, whose stream on the server only a stop report closes (liveStream); photos and books, which
@@ -136,7 +137,7 @@ function streamPlays(stream) {
 function stopTheme() {
     var player = currentPlayer(foundPm);
     if (webPlayer(player) && streamPlays(player.streamInfo) && themeStream(player.streamInfo) &&
-        !player.isChangingStream && listening(player, 'stopped')) {
+        !player.isChangingStream && !player._isFadingOut) {
         foundPm._playNextAfterEnded = false; // as before the stop of any pick (2645): not on to the next theme song
         player.stop(false);
         applied('skipped-load', 'stopped a theme song or video as another item began to load');

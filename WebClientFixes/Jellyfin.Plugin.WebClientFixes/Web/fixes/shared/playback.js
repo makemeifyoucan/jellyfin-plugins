@@ -219,9 +219,11 @@ function streamItem(streamInfo) {
     return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
 }
 
-// A stream of jellyfin-web's theme media, as next-stop's themePlay for its play.
+// Whether a stream, or a play's options, is of jellyfin-web's theme media (themeMediaPlayer.js v12.4 34-47). A reload's
+// stream isn't marked, its item is (playbackmanager.js v12.4 1743-1767, 2353).
 function themeStream(stream) {
-    return stream.aspectRatio === 'cover' && stream.fullscreen === false;
+    var asked = (stream.item && stream.item.playOptions) || stream;
+    return asked.aspectRatio === 'cover' && asked.fullscreen === false;
 }
 
 // Ticks (1/10,000,000 s) as m:ss.
