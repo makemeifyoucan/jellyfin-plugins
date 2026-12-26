@@ -56,6 +56,9 @@ public sealed class RenameTracker : IHostedService
     // again. Under _gate.
     private bool _unread;
 
+    // When the last whole pass was made. Under _gate.
+    private DateTime _lastPass = DateTime.MinValue;
+
     // How long after such a pass the next one comes, and the latest rebuild's run (OnRebuilt), the only one that makes it.
     private static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(1);
     private int _run;
@@ -217,6 +220,7 @@ public sealed class RenameTracker : IHostedService
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
             if (!_unread)
             {
+                _lastPass = DateTime.UtcNow;
                 keyed.Remember(_lastKeys); // last: a pass that fails is made again, and tells the same changes
             }
 
@@ -307,6 +311,8 @@ public sealed class RenameTracker : IHostedService
 
     // What only Jellyfin knows of a file that has another number now (heard before DogEar was there) becomes DogEar's own, to
     // go with the file as its places do (MovePositions): Jellyfin keeps it with the item, which has another file's sound.
+    // Not what Jellyfin dates since the last pass: that was played since, so it is of the file there now. Nor the state of
+    // an item it has still to be given (_unsaved): that is the old one, of a place that moved already.
     private void TakeOverJellyfins(IReadOnlyList<Book> books, FilesByKey keyed)
     {
         foreach (var book in books.Where(b => !keyed.SeenBeingRead(b)))
@@ -324,9 +330,12 @@ public sealed class RenameTracker : IHostedService
                     foreach (var (index, was) in left)
                     {
                         var file = book.Files[index];
-                        if (_store.Get(user.Id, file.Id) is null && _userData.GetUserData(user, _books.LiveItem(file)) is { } had && (had.Played || had.PlaybackPositionTicks > 0))
+                        if (!_unsaved.Contains((user.Id, file.Id)) && _store.Get(user.Id, file.Id) is null
+                            && _userData.GetUserData(user, _books.LiveItem(file)) is { } had && (had.Played || had.PlaybackPositionTicks > 0)
+                            && !(had.LastPlayedDate > _lastPass))
                         {
-                            _store.Set(user.Id, file.Id, had.Played ? 0 : had.PlaybackPositionTicks, had.Played, was, had.LastPlayedDate ?? (had.Played ? ResumeCalculator.PlayedWithoutDate : ResumeCalculator.StartedWithoutDate));
+                            var heard = had.LastPlayedDate ?? (had.Played ? ResumeCalculator.PlayedWithoutDate : ResumeCalculator.StartedWithoutDate);
+                            _store.SetIfNone(user.Id, file.Id, had.Played ? 0 : had.PlaybackPositionTicks, had.Played, was, heard);
                         }
                     }
                 }

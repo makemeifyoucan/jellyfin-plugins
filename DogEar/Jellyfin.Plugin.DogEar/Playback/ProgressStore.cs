@@ -102,6 +102,18 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
+    /// <summary>Records a place heard at a time past, unless the file has one: a play can have set it meanwhile.</summary>
+    public void SetIfNone(Guid userId, Guid itemId, long positionTicks, bool finished, Library.FileKey key, DateTime heardUtc)
+    {
+        lock (_lock)
+        {
+            if (!_users.TryGetValue(userId, out var u) || !u.Items.ContainsKey(itemId))
+            {
+                Set(userId, itemId, positionTicks, finished, key, heardUtc);
+            }
+        }
+    }
+
     /// <summary>
     /// Whether the user's place in any of these files (a book's) was changed after <paramref name="at"/> by another
     /// device's play than <paramref name="device"/>'s, or, with <paramref name="byHand"/>, by hand (Mark played or

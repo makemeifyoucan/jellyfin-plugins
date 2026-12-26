@@ -5336,6 +5336,26 @@ allItems.RemoveAll(catchParts.Contains);
     await renames.MigrateAsync();
     Check("Jellyfin can't save the state of a file whose place has gone: tried again at the next pass", rnFailed.StartsWith("all", StringComparison.Ordinal) && Own(3) is { Played: false, PlaybackPositionTicks: 0 }, $"{rnFailed} then {OwnNow()}");
 
+    // ... and its copy of that file, still the old one and dated later than DogEar's place, isn't taken for a new record.
+    await Afresh();
+    HeardIn(0, 3);
+    (Own(0).Played, Own(0).LastPlayedDate) = (true, DateTime.UtcNow.AddMilliseconds(5));
+    await Task.Delay(20);
+    await renames.MigrateAsync();
+    failUserDataSaveOf = rnFiles[0].Id;
+    await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    failUserDataSaveOf = null;
+    await renames.MigrateAsync();
+    Check("... the state Jellyfin couldn't save isn't taken for something heard: the place that moved stays", PlacesNow() == "- 3 all 3 -", BothNow());
+
+    // A file played in Jellyfin's own app since the last pass: what Jellyfin has of it is of the file there now.
+    await Afresh();
+    store.Remove(user.Id, new[] { rnFiles[2].Id });
+    await Task.Delay(20);
+    Own(2).LastPlayedDate = DateTime.UtcNow;
+    await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    Check("renumbered files, one played since in Jellyfin's own app: its state there isn't moved away", PlacesNow() == "- all all - -", BothNow());
+
     // Jellyfin reads the files one by one, and DogEar can look in between: nothing moves until Jellyfin has them all as they
     // are on disk, or a place would go onto one still to move.
     var rnRoot = Directory.CreateTempSubdirectory("abp-renumbered").FullName;
