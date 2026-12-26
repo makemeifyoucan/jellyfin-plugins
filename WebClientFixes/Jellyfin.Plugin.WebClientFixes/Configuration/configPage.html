@@ -734,6 +734,39 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="landing-tab">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixLandingTab"><span>A library's default screen is followed on one device only</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">The Default screen you choose for a library (Settings, Home) only counts on the device you chose it on: your others open the library on its usual first tab.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin saves the choice on the server, but its modern layout only looks at the device's own copy. The fix copies the server's choice to the device each time Jellyfin loads your settings. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8814" target="_blank" rel="noopener">jellyfin-web #8814</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/18159" target="_blank" rel="noopener">jellyfin #18159</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="book-reader">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixBookReader"><span>Books don't open for users who may not download</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">When "Allow media downloads" is off for a user, their e-books, PDFs and comics open to an empty page.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin's readers ask for the book at the address made for downloads, which the server refuses to these users. The fix asks at the server's address for reading the same file, open to everyone who can see the book. Downloading stays refused, and users who may download are left alone. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/8187" target="_blank" rel="noopener">jellyfin #8187</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="list-pick">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -902,6 +935,21 @@
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
                                                 <div>Jellyfin notes the stream it started once that stream begins to play. A change made before then plays its own stream, which cuts the first one short, and Jellyfin notes the first one anyway, over the change. From then on it reports the first stream's playback method and session, at the next change stops the first stream's conversion instead of the one playing, and in a conversion that starts where it was asked to, shows and saves positions off by the gap between the two. The fix keeps the change's stream as the one playing, with the audio and subtitle tracks and the quality it asked for. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="server-wait">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixServerWait"><span>Playback lost when Jellyfin restarts</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">When Jellyfin restarts, or can't be reached for a while, a video can freeze for good and go back to the beginning the next time you open it, and a song can stop. With this on, it plays what it has loaded, waits for the server, then goes on by itself where it was.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin's player gives a stream up at the first refusal, and a server that is starting refuses everything for a few seconds. For a video converted on the fly, nothing notices: the picture stands still, and the place saved is 0:00. The fix asks again every two seconds for as long as the server is away, and keeps the same stream. Stop, or another song or video, ends the wait as usual. Live TV channels are left as they are, since the server closes them when it stops. Every browser, and the apps that use the web player. The Android app's own video player and players that convert HLS themselves (Safari's) aren't covered. Not reported to Jellyfin.</div>
                                             </details>
                                         </div>
                                     </td>
