@@ -89,6 +89,42 @@ test('filtered-play', async check => {
     check('...but seasons, and a list played from an item in it, as Jellyfin has them', t.pm.plays[1] === seasons && t.pm.plays[2] === from);
 });
 test('filtered-play', async check => {
+    // Favourite artists: one with a folder of its own, one known from its songs' tags alone (IsFolder false).
+    const artists = [{ Id: 'b', Type: 'MusicArtist', IsFolder: false }, { Id: 'a', Type: 'MusicArtist', IsFolder: true }];
+    const t = await filteredPage({ a: inside('a', 2), b: inside('b', 2) });
+    await t.pm.play({ items: artists });
+    await t.pm.play({ items: [artists[0], artists[0]] });
+    check('filtered play: artists, with a folder or without, all play', ids(t.pm.plays[0]) === 'b-1,b-2,a-1,a-2', ids(t.pm.plays[0]));
+    check('...with none that has a folder too', ids(t.pm.plays[1]) === 'b-1,b-2', JSON.stringify(t.pm.plays[1]));
+});
+test('filtered-play', async check => {
+    const t = await filteredPage({ set: [film('x'), film('y')] });
+    await t.pm.play({ items: [film('x'), { Id: 'set', Type: 'BoxSet', IsFolder: true }, film('y'), film('z')] });
+    check('filtered play: a film shown both by itself and in its collection is queued once', ids(t.pm.plays[0]) === 'x,y,z', ids(t.pm.plays[0]));
+});
+test('filtered-play', async check => {
+    // The Unplayed filter, on the shows or albums, is on what is in them too.
+    const half = inside('m', 4).map((i, n) => Object.assign(i, { UserData: { Played: n % 2 === 0 } })), unplayed = call => { call.queryOptions.filters = ['IsUnplayed']; return call; };
+    const t = await filteredPage({ m: half });
+    await t.pm.play(unplayed(playAll([album('m')])));
+    check('filtered play: with Unplayed on, Play All leaves out the songs played already', ids(t.pm.plays[0]) === 'm-2,m-4', ids(t.pm.plays[0]));
+    await t.pm.play(unplayed(shuffle([album('m')])));
+    check('...and Shuffle asks for the others alone', t.asked[1].how.Filters === 'IsNotFolder,IsUnplayed');
+    await t.pm.play(shuffle([album('m')]));
+    check('...where any other filter leaves them all in', t.pm.plays[2].items.length === 4 && t.asked[2].how.Filters === 'IsNotFolder');
+});
+test('filtered-play', async check => {
+    const t = await filteredPage({ a: inside('a', 3) }, { wait: 20, pm: { picked: [], setCurrentPlaylistItem(id) { this.picked.push(id); } } });
+    const late = t.pm.play(shuffle([show('a')]));
+    t.pm.setCurrentPlaylistItem('entry');
+    await late;
+    check('filtered play: an entry picked in the queue meanwhile stays the one that plays', !t.pm.plays.length && t.pm.picked.join() === 'entry');
+    const s = await filteredPage({ a: inside('a', 3) }, { wait: 20 }), call = shuffle([show('a')]), moved = s.pm.play(call);
+    s.pm.getCurrentPlayer = () => ({ isLocalPlayer: false });
+    await moved;
+    check('filtered play: another device picked meanwhile gets the call as Jellyfin has it', s.pm.plays.length === 1 && s.pm.plays[0] === call);
+});
+test('filtered-play', async check => {
     const t = await filteredPage({ b: inside('b', 3) });
     await t.pm.play(playAll([album('gone'), album('b')]));
     check('filtered play: an album the server no longer has is passed over', ids(t.pm.plays[0]) === 'b-1,b-2,b-3');

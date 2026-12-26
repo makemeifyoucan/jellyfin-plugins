@@ -9,7 +9,8 @@
 // Favourites, or a filter on in a collection) hand play the items they fetched, no queryOptions (list.js 762-768,
 // 793-799): the first show alone, too. Seen live on 12.4.
 // Here play is handed what is in the items shown: Shuffle a random mix, Play All each in the order shown, a show from
-// its next unwatched episode. The filters chose the items, and aren't put on what is in them. For Play All each
+// its next unwatched episode. The filters chose the items, and aren't put on what is in them, but for Unplayed, which
+// is as much about an episode or a song: what is played already is left out. For Play All each
 // item's contents are asked for as Jellyfin does for an item played by itself (translateItemsForPlayback).
 // They are fetched before play hears of the pick, which list-pick avoids: these take several requests, and play makes
 // one. The fixes that count plays (next-stop, skipped-load, early-pause) wrap play later, so around this one: each
@@ -20,7 +21,13 @@ var FILTERED_QUEUE = 300; // the most items queued, as play asks for at most for
 var FILTERED_AT_ONCE = 6; // the items whose contents are asked for at a time
 var FILTERED_MIN = 10; // Shuffle: at least so many of an item's (up to 30 items make up a queue)
 var SHOW_ASKED = 100; // the episodes Jellyfin asks for of a show played in order (2018)
-var filteredPlays = 0; // plays asked for, theme media apart: one asked for later goes first
+var filteredPlays = 0; // plays and queue picks asked for, theme media apart: one asked for later goes first
+
+// Whether play opens an item: a folder, or an artist, which has no folder of its own if known from songs' tags alone
+// (MusicArtist.cs v12.4 30-33).
+function opens(item) {
+    return item.IsFolder || item.Type === 'MusicArtist';
+}
 
 // Whether a play is of several items (or of a library's page of one, its filters with it) from the first, with one
 // among them that play opens. Not of seasons: play goes on from the one picked by itself (2001).
@@ -31,39 +38,49 @@ function opensFiltered(pm, options) {
         typeof pm.translateItemsForPlayback !== 'function' || typeof pm.getItemsForPlayback !== 'function') {
         return false;
     }
-    return items.some(function (i) { return i.IsFolder; }) && !items.some(function (i) {
+    return items.some(opens) && !items.some(function (i) {
         return i.Type === 'Season' || i.Type === 'PhotoAlbum' || i.MediaType === 'Photo';
     });
 }
 
+// Whether the Unplayed filter is on: a library page's (getFiltersQuery, items.ts v12.4 152).
+function unplayedOnly(options) {
+    var q = options.queryOptions;
+    return [].concat((q && q.filters) || []).indexOf('IsUnplayed') >= 0;
+}
+
 // What is in an item shown, for Shuffle: at most limit of its episodes or songs, at random.
-function someOf(pm, item, limit) {
-    return pm.getItemsForPlayback(item.ServerId, { ParentId: item.Id, Filters: 'IsNotFolder', Recursive: true, SortBy: 'Random', MediaTypes: 'Audio,Video', Limit: limit }).then(function (result) {
+function someOf(pm, item, limit, unplayed) {
+    return pm.getItemsForPlayback(item.ServerId, { ParentId: item.Id, Filters: unplayed ? 'IsNotFolder,IsUnplayed' : 'IsNotFolder', Recursive: true, SortBy: 'Random', MediaTypes: 'Audio,Video', Limit: limit }).then(function (result) {
         return result.Items;
     });
 }
 
 // What is in it for Play All: what Jellyfin plays for the item by itself. last: whether it is a show cut short.
-function allOf(pm, item) {
+function allOf(pm, item, unplayed) {
     var asked = {};
     return pm.translateItemsForPlayback([item], asked).then(function (list) {
-        var rest = list.slice(asked.startIndex || 0); // from a show's first unwatched episode (2049)
+        var rest = list.slice(asked.startIndex || 0).filter(function (i) { // from a show's first unwatched episode (2049)
+            return !unplayed || !(i.UserData && i.UserData.Played);
+        });
         rest.last = item.Type === 'Series' && list.length >= SHOW_ASKED;
         return rest;
     });
 }
 
 // The queue for the items shown (a promise): each itself or what is in it, a few items at a time until the queue is
-// full or wanted() says no more. An item the server doesn't answer for gives none.
-function filteredQueue(pm, shown, shuffle, wanted) {
-    var queue = [], next = 0, limit = Math.max(FILTERED_MIN, Math.ceil(FILTERED_QUEUE / shown.length));
+// full or wanted() says no more. An item the server doesn't answer for gives none, and one queued already (a film
+// shown, and in a collection shown) isn't queued again.
+function filteredQueue(pm, options, shown, shuffle, wanted) {
+    var queue = [], queued = {}, next = 0, unplayed = unplayedOnly(options), limit = Math.max(FILTERED_MIN, Math.ceil(FILTERED_QUEUE / shown.length));
     var step = function () {
         var group = shown.slice(next, next += FILTERED_AT_ONCE);
         return Promise.all(group.map(function (item) {
-            return !item.IsFolder ? [item] : (shuffle ? someOf(pm, item, limit) : allOf(pm, item)).catch(function () { return []; });
+            return !opens(item) ? [item] : (shuffle ? someOf(pm, item, limit, unplayed) : allOf(pm, item, unplayed)).catch(function () { return []; });
         })).then(function (lists) {
             var full = lists.some(function (list) {
-                queue = queue.concat(list);
+                queue = queue.concat(list.filter(function (i) { return !queued[i.Id]; }));
+                list.forEach(function (i) { queued[i.Id] = true; });
                 return list.last || queue.length >= FILTERED_QUEUE; // last: no other show before the rest of this one
             });
             return full || next >= shown.length || !wanted() ? queue.slice(0, FILTERED_QUEUE) : step();
@@ -86,11 +103,11 @@ function hookFilteredPlays(pm) {
             attempt('playbackManager.play', function () {
                 window.Dashboard.showLoadingMsg(); // as play does; hidden as the item plays
             }, []);
-            return filteredQueue(pm, shown, shuffle, wanted).then(function (queue) {
+            return filteredQueue(pm, options, shown, shuffle, wanted).then(function (queue) {
                 if (!wanted()) {
                     return undefined; // something else picked meanwhile
                 }
-                if (!queue.length) {
+                if (!queue.length || !playsHere(pm)) { // another device picked meanwhile: as Jellyfin has it
                     return play.apply(self, args);
                 }
                 applied('filtered-play', (shuffle ? 'shuffled ' : 'played ') + queue.length + ' items of the ' + shown.length + ' shown');
@@ -98,6 +115,8 @@ function hookFilteredPlays(pm) {
             });
         };
     }, '__wcfFilteredPlay');
+    // An entry picked in the queue. Not Next: Jellyfin makes the same call as an item ends.
+    beforeMethod(pm, 'setCurrentPlaylistItem', function () { filteredPlays++; });
 }
 
 FIXES['filtered-play'] = function () {
