@@ -61,7 +61,7 @@ function playHanded(n) {
 // A player reports a start. It counts as the newest play's: a player of another plugin's is handed its stream out of
 // sight, and a start names no play.
 function playStarted() {
-    newestHanded = newestStarted = !!newestPlay;
+    newestHanded = newestStarted = true;
 }
 
 // Step 1.

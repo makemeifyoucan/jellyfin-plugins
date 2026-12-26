@@ -259,12 +259,10 @@ function withhold(player, stream, had, tell, current) {
 function firstPlay(stream, play, player) {
     var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = takeNumber(stream);
     var ours = !!foundPm && !foundPm.syncPlayEnabled;
-    if (n && ours && !liveStream(stream)) {
-        if (olderPlay(n)) {
-            return withhold(player, stream, had, tellOlder);
-        }
-        playHanded(n);
+    if (n && ours && !liveStream(stream) && olderPlay(n)) {
+        return withhold(player, stream, had, tellOlder);
     }
+    playHanded(n); // a channel's number is never the newest (playAsked)
     if (isReload(stream)) {
         if (place && place.item === stream.item && (had === place || !had || had.item !== stream.item)) {
             player.streamInfo = had || place;
