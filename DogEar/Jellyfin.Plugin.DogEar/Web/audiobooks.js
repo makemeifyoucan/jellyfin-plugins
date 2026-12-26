@@ -24,7 +24,8 @@
  *              home rows [where the rows go on Jellyfin's home page] · the Favorites tab ·
  *              the book page · a chapter's menu and the chapter editor · the series page ·
  *              the library page [drawing its groups, and the page's clicks] · listening stats ·
- *              the player page [drawing the player · the player's menus] · the now-playing bar · up next · edit metadata ·
+ *              the player page [drawing the player · the player's menus] ·
+ *              the way back after a jump [seeing the jump · the button] · the now-playing bar · up next · edit metadata ·
  *              identify · combine or convert a book's files · Jellyfin's own detail pages
  *   start-up   routing · sizes, styles and the stop button from the settings · live updates ·
  *              start-up and boot [the user's settings · boot]
@@ -94,7 +95,7 @@
     };
     var resolveCache = {};     // itemId -> bookId | false
     var detailCache = {};      // bookId -> {t, detail}
-    var sleep = null;          // {mode:'time', endAt | left + pausedAt} | {mode:'chapter', book, chapter}: the chapter it ends with
+    var sleep = null;          // {mode:'time', endAt | left + pausedAt} | {mode:'chapter', book, chapter, bedtime}: the chapter it ends with, whether bedtime set it
     // Continue Listening (top of home), Recently Added (above Jellyfin's "Latest" rows), New in Your Series and Listen
     // Again (after them), Audiobooks (Favorites tab)
     var shelves = { cl: null, ra: null, ns: null, la: null, fav: null };
@@ -556,7 +557,11 @@
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
             // none in unheard end credits: it isn't a move back into the book (backFromEnd)
-            return cfg && state.detail && fileIndexOf(playingId()) >= 0 && !creditsUnheard() ? rewindSeconds(awayMs) : 0;
+            var back = cfg && state.detail && fileIndexOf(playingId()) >= 0 && !creditsUnheard() ? rewindSeconds(awayMs) : 0;
+            if (back > JUMP_S) {
+                noJump(state.detail.Book.Id);
+            }
+            return back;
         };
         hub.playAsked = playAsked;
         hub.pauseAsked = pauseAsked;
@@ -1306,6 +1311,11 @@
         return { file: i, pos: t - fileStart(i) };
     }
 
+    // ... and back: a place in a file ({file, pos}) as one in the book.
+    function bookAt(p) {
+        return fileStart(p.file) + p.pos;
+    }
+
     // A place in the playing book, kept short of its end (a seek to the very end would end it), where that is known: a file
     // Jellyfin hasn't measured counts for nothing in the book's length.
     function inBook(bookTicks) {
@@ -1336,7 +1346,7 @@
 
     function bookPos() {
         var at = place();
-        return fileStart(at.file) + at.pos;
+        return bookAt(at);
     }
 
     function currentChapter() {
@@ -1398,6 +1408,7 @@
 
     function onFileEnded(info) {
         fileEnded = true;
+        noJump(state.detail && state.detail.Book.Id);
         playedOut = normId(info.itemId);
         queueMoved = false; // it went nowhere: what comes now follows this file's end
         var d = state.detail, i = fileIndexOf(playedOut), f = d && d.Files[i];
@@ -1544,6 +1555,7 @@
         } else {
             clearSleep();
         }
+        heardAt = jump = null; // Play starts it at the place it was stopped at
         render();
         updateBar();
         if (state.detail) {
@@ -1647,6 +1659,9 @@
         var to = skipCreditsTo(chapters());
         if (c && c.Index < to && !(allowed && allowed.index === c.Index)) {
             if (skipNow(d, c)) {
+                if (heardAt && bookAt(heardAt) < chapters()[to].BookStartTicks) {
+                    noJump(d.Book.Id); // from a place in them
+                }
                 goChapter(to, 'auto'); // opening credits: on to the first real chapter
                 skipTried.plan = state.planned;
             }
@@ -2059,6 +2074,23 @@
         return q;
     }
 
+    // The Play request failed: nothing starts.
+    function playRefused(start, bookId, err) {
+        var gone = notFound(err); // a chapter of files it no longer has: combined or converted since the page loaded it
+        if (!start.overtaken()) { // else the listener has gone on to something else
+            toast('Could not start playback');
+            if (gone) {
+                unshowPicked(start.planned);
+            }
+        }
+        if (gone) {
+            bookChanged(bookId);
+        }
+        start.planned.at = 0;
+        tickSoon();
+        return false;
+    }
+
     function playBook(bookId, opts) {
         opts = opts || {};
         // A Play of a stopped book with no place of its own (DogEar's button, the book page's Play) starts at the place
@@ -2102,9 +2134,7 @@
         var there = chosen ? { file: chosen.FileIndex, pos: chosen.StartTicks }
             : here && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks)
                 : here && opts.fromStart ? { file: 0, pos: 0 } : null;
-        if (there) {
-            showPicked(planned, there, before);
-        }
+        showPicked(planned, there, before);
         var pm = localPlayer();
         var q = playQuery(opts, !!pm);
         // The player's sound path, wherever Android put it to sleep: woken while the tap still counts (the book plays
@@ -2130,19 +2160,21 @@
         }
         return answer.then(function (plan) {
             return planAnswered(start, plan);
-        }, function () {
-            if (!overtaken()) {
-                toast('Could not start playback'); // else the listener has gone on to something else
-            }
-            planned.at = 0;
-            tickSoon();
-            return false;
+        }, function (err) {
+            return playRefused(start, bookId, err);
         });
     }
 
-    // The book shown at the place a start goes to (there), before the server's answer. planned.from is the place it was
-    // at: the one before the start this one overtakes (before), if that one had moved it too and wasn't answered.
+    // The book shown at the place a start goes to (there), before the server's answer; null: it goes where the server has
+    // the book, which is no jump. planned.from is the place it was at: the one before the start this one overtakes
+    // (before), if that one had moved it too and wasn't answered.
     function showPicked(planned, there, before) {
+        if (!there || !heardAt) {
+            noJump(planned.book); // stopped, it has left no place either
+        }
+        if (!there) {
+            return;
+        }
         planned.from = before && before.from && before.book === planned.book && !before.file ? before.from
             : { file: state.fileIndex, pos: state.pos };
         state.fileIndex = there.file;
@@ -2668,7 +2700,11 @@
             remoteDo('skip', { n: seconds }, { pos: Math.max(0, bookPos() + seconds * TICKS) }); // from where it really is there
             return;
         }
-        seekBook(bookPos() + seconds * TICKS);
+        var was = bookPos();
+        seekBook(was + seconds * TICKS);
+        if (heardAt) {
+            heardAt.skipped += bookPos() - was; // no jump, however many in a row (noteHeard)
+        }
     }
 
     // ---- play and pause
@@ -3236,7 +3272,7 @@
             return null;
         }
         if (option === 'chapter') {
-            return { mode: 'chapter', book: state.detail.Book.Id, chapter: sleepChapter(bedtime) };
+            return { mode: 'chapter', book: state.detail.Book.Id, chapter: sleepChapter(bedtime), bedtime: bedtime };
         }
         var t = { mode: 'time', endAt: now + option * 60000 };
         return state.paused ? Object.assign(t, { left: option * 60000, pausedAt: now }) : t;
@@ -4942,6 +4978,21 @@
         return null;
     }
 
+    // Between its dashboard and its other pages jellyfin-web builds the place of its pages anew after the address has
+    // changed (each layout has an AppBody of its own: 12.4 AppBody.tsx line 16), and the host goes with the old one, a page
+    // just opened in it: back at once, before anything is painted (the page watcher's), beside Jellyfin's pages, or in
+    // the body until their new place is there. The player is built again: its height goes by the header above it.
+    function keepHost() {
+        var top = topScreen(), was = host && host.parentNode;
+        if (top && (!host.isConnected || was === document.body) && pageHost().parentNode !== was) {
+            if (top.kind === 'player') {
+                top.onShow();
+            }
+            remeasure(top.el);
+            focusPage(top);
+        }
+    }
+
     // opts.bound: the page stands in for the current route (no history entry of its own); opts.replay: reopened by
     // Back/Forward under its old key.
     function openScreen(kind, arg, opts) {
@@ -6108,7 +6159,7 @@
             var c = d.Chapters[parseInt(mark.getAttribute('data-mark'), 10)];
             // A place only picked on the stopped player (seekBook) isn't heard: the server has the one before it.
             var before = state.pickedBook;
-            if (chapterHeard(c, heardTo(d, before && fileStart(before.file) + before.pos))) {
+            if (chapterHeard(c, heardTo(d, before && bookAt(before)))) {
                 toast('Already listened to ' + c.Title); // its place is kept: the chapter's menu can still go back there
             } else {
                 markListened(d.Book, c);
@@ -6255,6 +6306,24 @@
         });
     }
 
+    // The loaded book's details as they are now, the player at the same place in them: in its file, whichever number that
+    // has now, or in the file of the same number when the files are others but as many (converted one by one). Combined, it
+    // is where the server has the book: the old files' lengths can have been guesses, and what was picked was in those files.
+    function showAgain(fresh) {
+        var at = place(), old = state.detail.Files, p = fresh.Book.Progress;
+        showDetail(fresh);
+        var i = old[at.file] ? fileIndexOf(normId(old[at.file].ItemId)) : -1;
+        if (i >= 0) {
+            at.file = i;
+        } else if (fresh.Files.length !== old.length || !fresh.Files[at.file]) {
+            var on = p && p.IsStarted && !p.IsFinished;
+            at = { file: on ? p.FileIndex : 0, pos: on ? p.PositionTicks : 0 };
+            state.pickedBook = null;
+        }
+        state.fileIndex = at.file;
+        state.pos = at.pos;
+    }
+
     // After a change to a book (its progress, favourite, bookmarks, an admin's edit): its cached details are dropped, the
     // player's copy is loaded afresh if it is that book, and every page showing books redraws.
     function bookChanged(id) {
@@ -6265,7 +6334,7 @@
                     // This device's speed and boost stay: saveSettings changes them before the server has them, and an
                     // answer that left before a change was stored would put the old ones back.
                     fresh.Settings = state.detail.Settings;
-                    showDetail(fresh);
+                    showAgain(fresh);
                     render();
                     tickSoon(); // its chapters, as the lock screen shows them and as moments to wake for
                 }
@@ -6862,7 +6931,7 @@
 
     function chapterMenu(d, c, anchor) {
         var playingThis = playingBook(d.Book.Id), at = placeToSend();
-        var here = at.pos, hereInBook = playingThis ? fileStart(at.file) + at.pos : 0, firstOfFile = !d.Chapters[c.Index - 1] || d.Chapters[c.Index - 1].FileIndex !== c.FileIndex;
+        var here = at.pos, hereInBook = playingThis ? bookAt(at) : 0, firstOfFile = !d.Chapters[c.Index - 1] || d.Chapters[c.Index - 1].FileIndex !== c.FileIndex;
         var items = [
             { id: 'play', name: L('Play', 'Play'), icon: 'play_arrow' },
             { id: 'mark', name: 'Mark listened up to here', icon: 'check' },
@@ -7673,6 +7742,7 @@
         if (s && state.detail) {
             renderPlayer(s);
         }
+        safely('way back', showWayBack);
         var page = topScreen();
         if (page && page.kind === 'book' && page.detail && state.detail && page.detail.Book.Id === state.detail.Book.Id) {
             markNowPlaying(page.el.querySelector('.abp-chapters .itemsContainer'), page.detail); // the rows, not the heading
@@ -7915,7 +7985,160 @@
             return Promise.resolve();
         }
         var at = placeToSend(), c = currentChapter();
-        return saveBookmark(state.detail, at.file, at.pos, c ? c.Title + ' @ ' + fmt(fileStart(at.file) + at.pos - c.BookStartTicks) : '');
+        return saveBookmark(state.detail, at.file, at.pos, c ? c.Title + ' @ ' + fmt(bookAt(at) - c.BookStartTicks) : '');
+    }
+
+    // ------------------------------------------------------------------ the way back after a jump ("Back to 1:23:45")
+
+    // A Next, a Previous, a chapter or the slider touched by mistake takes the book's place with it. After a move of more
+    // than a minute, whatever made it (a headset, the lock screen, another device's page), a button goes back to where it
+    // began. It stays 10 s, counted while the page is seen: after a press on the lock screen it is there as the app opens.
+    // Limits: none for a stopped book, on a device that controls this one, or in a SyncPlay group.
+
+    // ---- seeing the jump
+
+    // A jump is two places in a row, as the player reports them (timeupdate, on a hidden page too, and each seek as it is
+    // made), further apart than listening goes between them. Nothing else tells it: no clock, speed or pause is reckoned
+    // with, and no command needs a wrapper of its own. A place is one in a file: where that is in the book changes as
+    // Jellyfin measures the files before it.
+    var JUMP_S = 60, BACK_SHOWN_S = 10;
+    // The place last reported: {book, file, pos, skipped: how far DogEar's skip buttons were to move it since (one into
+    // another file can fail), known: whether it is the listener's, credits: the pick of credits then}. Null as a start of
+    // Jellyfin's own comes: one at a book's beginning is there until the server moves it to the listener's place
+    // (auto-resume).
+    var heardAt = null;
+    var jump = null; // {from: the place it began at, heard: the ticks heard since, shown: the seconds seen since, tapped}
+
+    onPlayer('timeupdate seeking', noteHeard);
+
+    function noteHeard() {
+        var i = cfg && state.playing ? fileIndexOf(playingId()) : -1;
+        if (i < 0 || planPending()) {
+            return; // between two files, or the old one while a start is on its way: the place gone to is told once it plays
+        }
+        if (!heardHere()) {
+            heardAt = jump = null;
+            return;
+        }
+        var id = normId(state.detail.Book.Id), was = heardAt && heardAt.book === id ? heardAt : {}, pos = filePos(i);
+        heardAt = { book: id, file: i, pos: pos, skipped: 0, known: was.known || pos >= 10 * TICKS, credits: state.creditsAllowed };
+        if (jump && jump.from.book !== id) {
+            jump = null;
+        }
+        if (was.file == null) {
+            return;
+        }
+        var within = function (ticks, s) { return Math.abs(ticks) <= s * TICKS; };
+        var now = bookAt(heardAt), moved = now - bookAt(was), listened = moved >= 0 && moved < 5 * TICKS;
+        var still = within(moved, JUMP_S) || within(moved - was.skipped, JUMP_S);
+        // Back where it began: by the button, the slider or listening. Within a minute when a jump leads there.
+        var back = !!jump && within(now - bookAt(jump.from), still ? 5 : JUMP_S);
+        if (back && jump.tapped && !listened && sleep && sleep.mode === 'chapter' && currentChapter()) {
+            sleep.chapter = sleepChapter(sleep.bedtime); // "End of chapter": as if set anew where the button led
+        }
+        if (back && (still || jump.heard < JUMP_S * TICKS)) {
+            jump = null; // a jump back after more listening leaves a place of its own
+        } else if (still) {
+            if (jump && listened) {
+                jump.heard += moved;
+            }
+            return;
+        } else if (jump && jump.heard < 10 * TICKS) {
+            jump = { from: jump.from, heard: 0, shown: 0 }; // jumps in a row are one, from where the first began
+        } else {
+            // None from a file of unknown length, where no place in the book leads (seekBook).
+            jump = was.known && placeAt(bookAt(was)).file === was.file ? { from: was, heard: 0, shown: 0 } : null;
+        }
+        showWayBack();
+    }
+
+    // The next place reported in that book is the listener's, and no jump, wherever it is: the next file after one played
+    // to its end (whose measured length can be wrong by minutes), a start at the place the server has, opening credits
+    // skipped, a step back after a pause set to more than a minute.
+    function noJump(bookId) {
+        heardAt = { book: normId(bookId), known: true };
+    }
+
+    // Whether the book plays on this page's own player, outside a SyncPlay group.
+    function heardHere() {
+        var pm = localPlayer();
+        return !!pm && forOurPlayer(pm) && !remoteDogEar();
+    }
+
+    // ---- the button
+
+    var backEl = null, backGone = null;
+
+    // Whether there is one to show: not while a file is on its way, the one of the way back too. It shows again if that
+    // fails, for as long as it had left (a tap: its 10 s anew).
+    function wayBackOpen() {
+        return !!jump && heardHere() && !planPending()
+            && heardAt.file === fileIndexOf(playingId()) && jump.from.book === normId(state.detail.Book.Id);
+    }
+
+    // Each second of a shown page.
+    function countWayBack() {
+        if (wayBackOpen() && ++jump.shown > BACK_SHOWN_S) {
+            jump = null;
+        }
+        showWayBack();
+    }
+
+    function showWayBack() {
+        if (!wayBackOpen()) {
+            fadeWayBack();
+            return;
+        }
+        if (document.hidden) {
+            return;
+        }
+        if (!backEl) {
+            backEl = el('<div class="abp-back-to" role="status"><button type="button" class="raised emby-button">' + icon('undo') + '<span></span></button></div>');
+            backEl.firstChild.addEventListener('click', function () {
+                if (wayBackOpen()) {
+                    state.creditsAllowed = jump.from.credits || state.creditsAllowed; // picked then: not skipped now
+                    jump.shown = 0;
+                    jump.tapped = true;
+                    seekBook(bookAt(jump.from)); // the jump is over once the book is there (noteHeard)
+                }
+            });
+        }
+        clearTimeout(backGone);
+        backGone = null;
+        backEl.classList.remove('abp-back-gone');
+        placeWayBack();
+        setText(backEl.querySelector('button').lastChild, 'Back to ' + fmt(bookAt(jump.from)));
+    }
+
+    // On a phone's player page at the bottom of the cover's box, clear of the controls under it. Elsewhere at the bottom of
+    // the page, above Jellyfin's now-playing bar and the Up next card.
+    function placeWayBack() {
+        var s = playerScreen(), box = s && isMobileLayout() && s.el.querySelector('.nowPlayingPageImageContainer');
+        var host = box || document.body, bottom = '';
+        if (backEl.parentNode !== host) {
+            host.appendChild(backEl);
+        }
+        if (!box) {
+            var under = upNextShown() ? upNextEl : barNode('bar', '.nowPlayingBar'); // the card is above the bar
+            var at = under && !under.matches('.hide, .nowPlayingBar-hidden') && under.getBoundingClientRect();
+            bottom = (at && at.height ? window.innerHeight - at.top : 0) + 16 + 'px';
+        }
+        backEl.style.bottom = bottom;
+    }
+
+    function fadeWayBack() {
+        if (!backEl || backGone) {
+            return;
+        }
+        if (backEl.contains(document.activeElement)) {
+            releaseFocus();
+            focusShowing();
+        }
+        backEl.classList.add('abp-back-gone');
+        backGone = setTimeout(function () {
+            backEl.remove();
+            backEl = backGone = null;
+        }, 400);
     }
 
     // ------------------------------------------------------------------ the now-playing bar
@@ -8416,13 +8639,14 @@
             } else if (watching) {
                 watching = false;
                 if (s.State === 'done') {
-                    toast(oneFile ? 'Combined. Jellyfin will pick up the new file shortly.' : 'Converted. Jellyfin will pick up the change shortly.');
+                    toast(oneFile ? 'Combined' : 'Converted');
+                    bookChanged(book.Id); // the page behind shows its new files
                 }
             }
         };
         var ask = function () {
             api.get('Books/' + book.Id + '/Combine').then(show, function (err) {
-                if (!d.closed && watching) { // a 404: over, how isn't known (the new file is another item, say)
+                if (!d.closed && watching) { // a 404: over, how isn't known (the server restarted meanwhile, say)
                     return notFound(err) ? show({ CannotConvert: 'The files have changed. Open the book again from your library.' }) : poll.soon();
                 }
             });
@@ -9130,6 +9354,7 @@
         // bar redraws each 700 ms while a book plays).
         var moQueued = false, placedAt = 0;
         pageWatcher = new MutationObserver(function (records) {
+            safely('page host', keepHost);
             if (!moQueued) { // the checks first, set even when placing the rows below throws (another script's DOM)
                 moQueued = true;
                 setTimeout(function () {
@@ -9158,6 +9383,7 @@
         if (safely('page change', onLocation)) {
             safely('route', onRoute);
         }
+        safely('page host', keepHost); // its place can have gone while the page was hidden
         if (safely('home rows', shelfMisplaced)) {
             safely('home rows', placeShelf);
         }
@@ -9244,6 +9470,7 @@
             }
             safely('favorites', watchFavorites); // tab switches only change classes, which the DOM observer doesn't see
             safely('book buttons', detailButtons);
+            safely('way back', countWayBack);
             // Live updates keep the rows current; polling is the fallback for when the connection is down, and a failed
             // request is asked again sooner (refreshShelf).
             if (isHome() && (elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)

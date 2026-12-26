@@ -51,10 +51,10 @@ static class Sound
 
     // What a book's job has come to, once it has ended (or after a minute). It says so first, and only then deletes what
     // it leaves unfinished and lets go of its turn.
-    public static async Task<CombineStatusDto> Ended(M4bCombiner by, Guid bookId)
+    public static async Task<CombineStatusDto> Ended(M4bCombiner by, Book book)
     {
-        for (var w = 0; w < 3000 && (by.Status(bookId).State is "queued" or "running" or "verifying" || JobLock(by) == 0); w++) { await Task.Delay(20); }
-        return by.Status(bookId);
+        for (var w = 0; w < 3000 && (by.Status(book).State is "queued" or "running" or "verifying" || JobLock(by) == 0); w++) { await Task.Delay(20); }
+        return by.Status(book);
     }
 
     // 0 while a job has its turn, or a hold keeps the next from it.

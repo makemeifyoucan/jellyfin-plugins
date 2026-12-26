@@ -71,8 +71,10 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
 `player.js` never acts on them (the root's *One plugin per conversation*). How it behaves there, with Jellyfin's lines,
 the reasons and the known limits, is in its comments, at the names below. Read them before changing it, and keep them in
 step with the code. The open limits are in dogear-limit-stop-while-loading and dogear-limit-start-on-its-way.
-- **Jellyfin's audio player left behind** (`leftBehind`, `letGoOther`): after a song, `htmlaudioplayer` (the desktop
-  app's `mpvaudioplayer`), never the video player or a reader, can stay current with nothing loaded as a book starts.
+- **Another player left behind** (`leftBehind`, `letGoOther`): after a song or a video, its local player can stay current
+  with nothing loaded as a book starts. Never one with a queue of its own: the Android app's video player doesn't tell
+  jellyfin-web what it plays. A video's player only when it was emptied for a book: its own next video may still be on
+  its way, and nothing tells that from a player left empty for good (dogear-limit-stop-while-loading 6).
   When the book's start never comes, DogEar has playbackManager drop it:
   - at the Stop that ends the start (`watchStop`), unless a change of item past its stop is bound for another player;
   - when the book's late `play()` isn't played (`unanswered`), unless a newer change of item is past its stop. Not when

@@ -66,9 +66,10 @@ abstract class Shop : IDisposable
         var listening = new ListeningLog(paths, NullLogger<ListeningLog>.Instance);
         var covers = new CoverDownloader(Fake<IHttpClientFactory>.Create(Nothing), Fake<IProviderManager>.Create(Nothing));
         var books = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, Fake<IImageProcessor>.Create(Nothing), Fake<IProviderManager>.Create(Nothing), covers, overrides, watch, listening, NullLogger<BookService>.Instance);
+        var listing = new FolderListing(library, Fake<ILibraryMonitor>.Create(Nothing), Fake<MediaBrowser.Model.IO.IFileSystem>.Create(Nothing), NullLogger<FolderListing>.Instance);
         NewCombiner = encoder =>
         {
-            var made = new M4bCombiner(index, books, store, overrides, users, userDataMgr, encoder, Fake<ILibraryMonitor>.Create(Nothing), sessions, Paths(), NullLogger<M4bCombiner>.Instance);
+            var made = new M4bCombiner(index, books, store, overrides, users, userDataMgr, encoder, listing, sessions, Paths(), NullLogger<M4bCombiner>.Instance);
             _made.Add(made);
             return made;
         };
@@ -87,7 +88,7 @@ abstract class Shop : IDisposable
     // The book's folder holds its files and nothing else.
     protected static bool Untouched(Book b, string[] files) => Directory.EnumerateFileSystemEntries(b.FolderPath!).Order().SequenceEqual(files);
 
-    protected Task<CombineStatusDto> Done(Guid bookId, M4bCombiner? by = null) => Ended(by ?? combiner, bookId);
+    protected Task<CombineStatusDto> Done(Book book, M4bCombiner? by = null) => Ended(by ?? combiner, book);
 
     // A book of files made with the given extensions and codecs, each a tone of its own.
     protected async Task<(Book Book, string[] Files)> MixedBook(string title, (string Ext, string[] Args)[] files, int seconds = 3)
@@ -141,7 +142,7 @@ abstract class Shop : IDisposable
         var (book, files) = await MixedBook(title, mixed, seconds);
         await change(files[0]);
         var refused = await combiner.StartAsync(book, oneFile, AudioFormat.Aac, default);
-        var status = await Done(book.Id);
+        var status = await Done(book);
         var made = oneFile ? Path.Combine(book.FolderPath!, title + ".m4b") : Path.ChangeExtension(files[0], ".m4b");
         return (refused + status.Message, status.State, File.Exists(made) ? await FfTools.ProbeAsync("ffprobe", made, default) : null, made, Untouched(book, files));
     }

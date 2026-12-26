@@ -328,6 +328,17 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   way out named by what stays ("Keep playing"). The field takes the focus. While the form is open, refreshing leaves
   that table alone. A row that can't take the action says why in faded words instead of a button ("Takes no
   commands").
+- **A button that picks a file** (Server Control Interface's **Upload a copy…** on *Settings backups*): a `raised`
+  button like the ones beside it, with an ellipsis because it opens the browser's file picker. The file input itself is
+  hidden (`class="hide"`) and offers only the page's kind of file (`accept=".zip"`); the server still checks what it
+  gets. The input is emptied before the picker opens, so the same file can be picked again. Picking a file sends it at
+  once, as base64 text (`ApiClient.ajax` can't send a file); in a form it goes with Save instead (DogEar's *Upload
+  cover*, by `fetch`). While the file is sent the button is disabled; after that it takes the focus back only if it had
+  it and nothing else has it now. The page's result line (`role="status"`) says how it goes: "Uploading *file name*…",
+  then what came of it and where it is ("Uploaded. The copy is at the top."), or, in error-light text, why it wasn't
+  taken and what to do ("That isn't a settings copy. Choose the zip that Download saved, as it was saved."). A file over
+  the server's limit is refused before it is sent. When a file could do harm, the page says which ones to trust ("Upload
+  only copies you downloaded yourself").
 - **Facts:** names and values (a version, a path, "Running for") are a two-column `detailTable` with no header row,
   the name in the first column; they stay two columns on phones.
 - **Phones.** Long checkbox labels wrap (`.emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em;
@@ -358,6 +369,18 @@ sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, fir
   error-light on a failure), a tabular clock and a × to hide it. Steps under it are a row of labels on 3px bars:
   done in the accent, the current one in warning with its label in `ink` and `aria-current="step"`. Actions sit bottom
   right, the main one in the accent. It is `role="status"`, so screen readers hear each change.
+- **A short-lived button over the page** (DogEar's **Back to 1:23:45**, after a jump of more than a minute in a book,
+  but not by its skip buttons): it offers to undo what may have been a mistake, and goes by itself. Jellyfin's `raised`
+  button as a pill (2em radius) with a soft shadow (`0 2px 8px rgba(0, 0, 0, 0.5)`), a Material icon (`undo`) in the
+  words' own colour before words that name where it leads. It is over the page and a phone's chapter list (`z-index:
+  1001`), under dialogs. It is centred, 16px above Jellyfin's now-playing bar, DogEar's Up next card while that shows,
+  or the bottom of the window when neither shows. On a phone's player page it sits at the bottom of the cover's box,
+  clear of the controls; with the controls beside the cover (a phone on its side, a tablet) it is no wider than that
+  box, its words on two lines if need be. It shows for 10 seconds, counted only while the page is seen, then fades out
+  over 0.3 seconds. It goes sooner once there is nothing to undo: the listener is back at that place, by the button or
+  not, or the book no longer plays here. It is in a `role="status"`, for screen readers. It doesn't take the focus as it
+  comes; if it has the focus as it goes, a TV remote's focus moves on to the page. Only for an undo the user can do
+  without: what they must see or answer goes in the page, a dialog or the corner card.
 - **A screen over everything:** when the page can't be used at all (Server Control Interface's maintenance screen),
   *A dialog of the plugin's own*'s panel centred on Jellyfin's page ground (`--jf-palette-background-default`, not a
   dimmed backdrop: what's behind is broken), with a 1px divider border, above everything jellyfin-web shows, its

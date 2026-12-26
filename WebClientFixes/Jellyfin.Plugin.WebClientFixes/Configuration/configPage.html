@@ -359,6 +359,38 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="video-landscape">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixVideoLandscape"><span>Videos don't turn to landscape (phone browsers)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">In a phone's browser, with the phone's own rotation off, a video stays upright and small between black bars. With the fix, the screen turns to landscape when you make the video fullscreen.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin tries to turn the screen when a video starts, but its call always fails, and phone browsers only allow it in fullscreen anyway. The fix turns it as the video goes fullscreen, for videos wider than they are tall, and the browser lets go of the screen when you leave fullscreen. The Android app turns by itself and is left alone. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8974" target="_blank" rel="noopener">jellyfin-web #8974</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="description-select">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixDescriptionSelect"><span>Descriptions can't be selected (phones)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">On a phone or tablet, holding down on a film's or show's description selects nothing, so you can't copy it or look a word up.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin turns off selecting for the whole page in the phone layout, because holding down opens menus there. The fix allows it again for the description and the tagline, where no menu opens. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8285" target="_blank" rel="noopener">jellyfin-web #8285</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="home-empty">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -702,6 +734,39 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="landing-tab">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixLandingTab"><span>A library's default screen is followed on one device only</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">The Default screen you choose for a library (Settings, Home) only counts on the device you chose it on: your others open the library on its usual first tab.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin saves the choice on the server, but its modern layout only looks at the device's own copy. The fix copies the server's choice to the device each time Jellyfin loads your settings. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8814" target="_blank" rel="noopener">jellyfin-web #8814</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/18159" target="_blank" rel="noopener">jellyfin #18159</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="book-reader">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixBookReader"><span>Books don't open for users who may not download</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">When "Allow media downloads" is off for a user, their e-books, PDFs and comics open to an empty page.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin's readers ask for the book at the address made for downloads, which the server refuses to these users. The fix asks at the server's address for reading the same file, open to everyone who can see the book. Downloading stays refused, and users who may download are left alone. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/8187" target="_blank" rel="noopener">jellyfin #8187</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="list-pick">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -712,6 +777,22 @@
                                                 <div>Jellyfin fetches the list again by its items' ids, 300 at most, and starts the one at the picked row's place, which has moved when an item before it is gone. The fix finds the picked item's place among those the server still has, and past the 300th asks for the 300 around it. Jellyfin issues:
                                                     <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8419" target="_blank" rel="noopener">jellyfin-web #8419</a>,
                                                     <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5374" target="_blank" rel="noopener">jellyfin-web #5374</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="deleted-rows">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixDeletedRows"><span>Deleted episodes and songs stay in the list</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After you delete an episode on its season's page or a song on its album's, it stays in the list until you open the page again.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin asks the list to refresh, but the lists on an item's page have nothing to refresh with. The fix takes the deleted item out of the list once the server has deleted it. The play queue is left alone, and so are TVs. Jellyfin discussion:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/discussions/10700" target="_blank" rel="noopener">jellyfin #10700</a>.</div>
                                             </details>
                                         </div>
                                     </td>
@@ -861,6 +942,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="server-wait">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixServerWait"><span>Playback lost when Jellyfin restarts</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">When Jellyfin restarts, or can't be reached for a while, a video can freeze for good and go back to the beginning the next time you open it, and a song can stop. With this on, it plays what it has loaded, waits for the server, then goes on by itself where it was.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin's player gives a stream up at the first refusal, and a server that is starting refuses everything for a few seconds. For a video converted on the fly, nothing notices: the picture stands still, and the place saved is 0:00. The fix asks again every two seconds for as long as the server is away, and keeps the same stream. Stop, or another song or video, ends the wait as usual. Live TV channels are left as they are, since the server closes them when it stops. Every browser, and the apps that use the web player. The Android app's own video player and players that convert HLS themselves (Safari's) aren't covered. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="next-twice">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -896,10 +992,10 @@
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
                                             <label><input is="emby-checkbox" type="checkbox" id="FixSkippedLoad"><span>Skipped song or video playing anyway</span></label>
-                                            <div class="fieldDescription checkboxFieldDescription">When you skip a song, or pick something else while a song or video is still loading, the first one can start all the same a moment later. It replaces what you picked, or both play at once and Stop ends only one of them.</div>
+                                            <div class="fieldDescription checkboxFieldDescription">When you skip a song, or pick something else while a song or video is still loading, the first one can start all the same a moment later. It replaces what you picked, or both play at once and Stop ends only one of them. A page's theme song can play on over a film started just after opening the page.</div>
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
-                                                <div>Jellyfin asks the server about a song before playing it, and doesn't drop that request when another song or video is picked: the skipped song plays as soon as the answer comes, which takes longer on a slow connection. With nothing playing yet, a song and a video picked one after the other both play. In the Android app, a song still loading when a video opens in the app's own player is shown as playing. The fix drops a song or video that is still loading when the next one begins to load; theme songs never count as a pick. It leaves one case: with nothing playing, a video picked just before a song can still take its place or play along with it, when the server is slow to answer for the video. Live TV channels and a SyncPlay group are left as they are. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                                <div>Jellyfin asks the server about a song before playing it, and doesn't drop that request when another song or video is picked: the skipped song plays as soon as the answer comes, which takes longer on a slow connection. With nothing playing yet, a song and a video picked one after the other both play. In the Android app, a song still loading when a video opens in the app's own player is shown as playing. A theme song that starts between pressing Play on a film and the film's start plays on in the same way. The fix drops a song or video that is still loading when the next one begins to load; theme songs never count as a pick, and one that would start after you press Play on something else doesn't start. It leaves one case: with nothing playing, a song and a video picked one right after the other, and the server slow to answer for one of them. The two can still play together, or the video take the place of a song picked after it. Live TV channels and a SyncPlay group are left as they are. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
                                             </details>
                                         </div>
                                     </td>

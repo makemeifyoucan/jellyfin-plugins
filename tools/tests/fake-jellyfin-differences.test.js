@@ -920,6 +920,32 @@ async function aspectRatioReachesThePlayer() {
     check(name + 'a change of stream has none', given() === 'b1 mine-1,b2 undefined,b1 mine-1,b1 undefined', given());
 }
 
+// ---- whether a player that stops goes on to the next item: _playNextAfterEnded
+
+// playbackManager's own field (729): set as an item starts (3384), cleared before the stop of any pick (2645, 3814) and
+// by a Stop (4070), read as a player's 'stopped' comes (3550). So a script that clears it, then stops the player itself,
+// has the queue end there.
+async function aStopThatGoesNowhere() {
+    const name = '_playNextAfterEnded: ';
+    const t = beside();
+    await t.pm.play({ items: [song('s1'), song('s2')] });
+    await turns();
+    const started = t.pm._playNextAfterEnded;
+    t.pm._playNextAfterEnded = false;
+    t.own.stop(false);
+    await turns();
+    const stop = t.pm.stops[t.pm.stops.length - 1];
+    check(name + 'cleared by the page, a stop of the player ends the queue', started === true && stop.nextItem === null
+        && t.pm.playlist.length === 0 && t.pm.getCurrentPlayer() === null, { started, next: stop.nextItem, queue: t.pm.playlist.length });
+    await t.pm.play({ items: [song('s1'), song('s2')] });
+    await turns();
+    const again = t.pm._playNextAfterEnded;
+    t.own.stop(false);
+    await turns();
+    const next = t.pm.stops[t.pm.stops.length - 1].nextItem;
+    check(name + 'set again as an item starts: the same stop goes on to the next item', again === true && next && next.Id === 's2', { again, next });
+}
+
 // ---- the items' wait: only where 12.4 asks the server before the start
 
 // play() (playbackmanager.js 2115-2160) fetches only a play's ids. Of items given, it asks for more only for some:
@@ -1033,7 +1059,7 @@ const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stop
     failingPlayGivesUp, hlsTranscodeUrl, aPlayWhoseSourceFails, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
     leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, stopWithNothingNextDestroys,
-    skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, aspectRatioReachesThePlayer,
+    skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, aspectRatioReachesThePlayer, aStopThatGoesNowhere,
     theItemsWait, playbackMovesToTheRemotePlayer];
 
 run(async () => {

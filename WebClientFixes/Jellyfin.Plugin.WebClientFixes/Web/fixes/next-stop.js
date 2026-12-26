@@ -292,11 +292,6 @@ function beginMove(pm, first) {
     }
 }
 
-// Whether a play is jellyfin-web's theme media (themeMediaPlayer.js playThemeMedia's options).
-function themePlay(options) {
-    return !!options && !!options.items && options.enableRemotePlayers === false && themeStream(options);
-}
-
 // The move over (its new item started, failed or was cancelled, another begun, or its time up): a Stop still waiting
 // for onPlaybackChanging's stop goes to Jellyfin now, unless dropped.
 function endMove(m, drop) {

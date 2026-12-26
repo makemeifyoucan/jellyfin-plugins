@@ -84,6 +84,8 @@
     // @include fixes/app-notification.js
     // @include fixes/nowplaying-stop.js
     // @include fixes/mouse-cursor.js
+    // @include fixes/video-landscape.js
+    // @include fixes/description-select.js
     // @include fixes/home-empty.js
     // @include fixes/pause-key.js
     // @include fixes/tv-header.js
@@ -102,7 +104,10 @@
     // @include fixes/dashboard-live.js
     // @include fixes/library-options.js
     // @include fixes/home-rows.js
+    // @include fixes/landing-tab.js
+    // @include fixes/book-reader.js
     // @include fixes/list-pick.js
+    // @include fixes/deleted-rows.js
     // @include fixes/shuffle-order.js
     // @include fixes/repeat-mode.js
     // @include fixes/library-flash.js
@@ -112,6 +117,7 @@
     // @include fixes/stream-speed.js
     // @include fixes/stream-stop.js
     // @include fixes/stream-early.js
+    // @include fixes/server-wait.js
     // @include fixes/next-twice.js
     // @include fixes/next-repeat.js
     // @include fixes/skipped-load.js

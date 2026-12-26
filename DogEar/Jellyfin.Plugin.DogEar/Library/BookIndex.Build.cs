@@ -126,9 +126,19 @@ public sealed partial class BookIndex
             });
 
             Dictionary<string, BaseItem>? folders = null; // loaded once, only if a multi-file book needs it
-            foreach (var group in GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, locations))
+            var kept = _kept;
+            var groups = GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, locations).Where(g => g.Key != kept?.Key);
+            if (kept?.LibraryId == libId)
             {
-                books.Add(BookOf(libId, group, () => folders ??= LoadFolders(libId)));
+                groups = groups.Concat(GroupFiles(kept.Files, i => i.Path, locations));
+            }
+
+            foreach (var group in groups)
+            {
+                // The kept book keeps its item, and so its id, too: as it is saved (an edit), or as it was once Jellyfin has
+                // taken it out with the files.
+                var item = group.Key == kept?.Key ? _libraryManager.RetrieveItem(kept.Representative.Id) ?? kept.Representative : null;
+                books.Add(BookOf(libId, group, item, () => folders ??= LoadFolders(libId)));
             }
         }
 
@@ -138,11 +148,11 @@ public sealed partial class BookIndex
     }
 
     // One book, from its files as Jellyfin has them: what its folders say, then what Jellyfin or an edit says instead.
-    private Book BookOf(Guid libId, IEnumerable<(BaseItem Item, BookLocation Loc)> group, Func<Dictionary<string, BaseItem>> folders)
+    private Book BookOf(Guid libId, IEnumerable<(BaseItem Item, BookLocation Loc)> group, BaseItem? representative, Func<Dictionary<string, BaseItem>> folders)
     {
         var loc = group.First().Loc;
         var files = OrderFiles(group.Select(g => g.Item), i => i.Path, i => i.ParentIndexNumber, i => i.IndexNumber);
-        var rep = PickRepresentative(loc, files, folders);
+        var rep = representative ?? PickRepresentative(loc, files, folders);
         var first = files[0];
 
         var author = loc.Author;

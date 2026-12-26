@@ -357,7 +357,7 @@ public sealed class BooksController : DogEarControllerBase
     [HttpPost("Books/{id}/Bookmarks")]
     public ActionResult<BookmarkDto> AddBookmark([FromRoute] Guid id, [FromBody] BookmarkRequest request)
     {
-        if (!TryResolve(id, out var user, out var book, out var error))
+        if (!TryResolve(id, out var user, out var book, out var error, sameFiles: true))
         {
             return error;
         }
