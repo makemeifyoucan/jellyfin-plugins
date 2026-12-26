@@ -307,6 +307,13 @@ test('skipped-load', async check => {
     const quality = async t => { await t.info(); await wait(500); const n = t.handed(); newQuality(t); await wait(1000); t.again = t.handed() - n; t.shown = t.now(); await t.pm.stop(); await wait(1500); };
     const [others, desktop] = await Promise.all([beside(quality, EVERY), beside(quality, EVERY, { players: p => [p.another('mpvaudioplayer'), p.video] })]);
     check('skipped-load: ...and a new quality of it loads', [others, desktop].every(t => t.again === 1 && t.shown === 'song1' && t.stoppedItems() === 'song1' && !/theme/.test(t.startedItems()) && !t.failed()), others.detail() + ' | ' + desktop.detail());
+    // The next song, late, starts once a theme song was asked for and before that reaches the player: still the one shown.
+    const slow = await skips(EVERY);
+    await slow.pick(song1, { items: [song1, song2] }); await until(() => slow.now() === 'song1', 9000); await followed();
+    slow.heldBack.head = true; slow.pm.nextTrack(); await until(() => slow.handed() === 2, 9000); await followed(); slow.heldBack.head = false;
+    await slow.pickHeld('info', ...THEMES); await slow.head(); await until(() => slow.now() === 'song2', 9000); await followed();
+    await slow.info(); await wait(500);
+    check('skipped-load: ...where a song has started since a theme song was asked for: the same', slow.sounding() === 'song2' && slow.now() === 'song2' && !slow.failed(), slow.detail());
     // A theme video over a film: the film keeps its subtitles.
     const tracks = await skips(EVERY);
     await tracks.pickHeld('info', filmItem('themevideo'), THEME_PLAY); await tracks.pick(film1); await until(() => tracks.now() === 'film1', 9000); await followed();
@@ -350,6 +357,11 @@ test('skipped-load', async check => {
     fading.pm.unhold('playbackInfo'); while (fading.pm.held('playbackInfo')) { await fading.info(); }
     await until(() => fading.now() === 'film1', 3000); await followed();
     check('skipped-load: a film picked as a theme song fades out for the next page\'s theme video plays', fading.sounding() === 'film1' && fading.now() === 'film1' && !fading.failed(), fading.detail());
+    // A Pause pressed then is for what comes next.
+    const paused = await skips('f=skipped-load,early-pause');
+    await paused.pick(songItem('theme3'), THEME_PLAY); await until(() => paused.now() === 'theme3', 9000); await followed();
+    await paused.pickHeld('info', ...THEMES); await wait(1000); paused.pm.playPause(); await paused.info(); await until(() => paused.now() === 'theme1', 9000); await followed();
+    check('skipped-load: a Pause pressed as one page\'s theme song has stopped for the next one\'s pauses that one', paused.now() === 'theme1' && !paused.sounding() && paused.audio.paused() && !paused.failed(), paused.detail());
     const [one, eight, lost] = await Promise.all([between('f=skipped-load'), between(EVERY), between('f=')]);
     check('skipped-load: a film picked as one page\'s theme video has stopped for the next page\'s theme song plays, and so does a song after it', [one, eight].every(t => t.heard === 'film1' && t.sounding() === 'song3' && t.startedItems() === 'themevideo,film1,song3' && !t.failed()), one.detail() + ' | ' + eight.detail());
     check('skipped-load: off: the film is lost, and the theme song plays (the bug)', lost.heard === 'theme1' && !/film1/.test(lost.startedItems()), lost.heard + ' ' + lost.detail());

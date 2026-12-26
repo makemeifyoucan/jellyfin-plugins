@@ -140,9 +140,9 @@ function dropLoad(load) {
     }
 }
 
-// Rule 5.
+// Rule 5: stream, as one that hasn't started: the other fixes would take it for what plays (early-pause: a Pause).
 function holdPlace(player, stream) {
-    player.streamInfo = player.__wcfPlace = stream;
+    player.streamInfo = player.__wcfPlace = copyOf(stream, { started: false });
 }
 
 // Rule 6: whether something of the user's is under way.
@@ -264,8 +264,11 @@ function hookSkippedLoads(pm) {
         }
     });
     onPlaybackEvent(pm, 'playbackstart', function (e, player) { // rule 6: in another plugin's player too
-        if (player && player.streamInfo && !themeStream(player.streamInfo)) {
-            themeIds = null;
+        var stream = player && player.streamInfo;
+        if (stream) {
+            player.__wcfHanded = stream; // one started after a stop too
+            player.__wcfPlace = null;
+            themeIds = themeStream(stream) ? themeIds : null;
         }
     });
     chainMethod(pm, 'play', function (play) {
