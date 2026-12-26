@@ -12,6 +12,12 @@ public interface IBookMetadataSource
 {
     string Name { get; }
 
+    /// <summary>
+    /// Whether a search returns the wanted author's books only, by every name the source knows them by (a pen name, another
+    /// script). The names of one that searches by words, as iTunes does, are compared here (<see cref="TextMatch.CanBeBy"/>).
+    /// </summary>
+    bool KeepsToAuthor { get; }
+
     Task<IReadOnlyList<BookCandidate>> SearchAsync(string title, string? author, CancellationToken ct);
 
     Task<BookCandidate?> GetAsync(string id, CancellationToken ct);

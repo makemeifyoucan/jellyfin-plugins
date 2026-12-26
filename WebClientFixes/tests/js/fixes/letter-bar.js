@@ -1,6 +1,6 @@
 // ================================================================ letter-bar (jellyfin-web #8562)
 'use strict';
-const { appliedCount, checksOf, fixStyles, logDetail, modeOf, setup, test } = require('../shared');
+const { animationStart, appliedCount, checksOf, fixStyles, logDetail, modeOf, setup, test } = require('../shared');
 
 // AlphabetPicker.tsx: a fixed box from 96 px down to the window's bottom, its MUI Paper of letters centred in it.
 // jsdom lays nothing out: the sizes are a 1366×768 laptop's (673 px of letters, 561 px of room in a 657 px window),
@@ -27,9 +27,7 @@ const letterBar = async (fixes, opts = {}) => {
     Object.defineProperty(paper, 'clientHeight', { get: () => paper.getBoundingClientRect().height });
     const show = (name = 'wcf-letter-bar-shown') => {
         if (!box.isConnected) { doc.body.appendChild(box); }
-        const e = new w.Event('animationstart', { bubbles: true });
-        Object.defineProperty(e, 'animationName', { value: name });
-        box.dispatchEvent(e);
+        animationStart(w, box, name);
     };
     const inside = () => { const b = box.getBoundingClientRect(), p = paper.getBoundingClientRect(); return p.top >= b.top && p.bottom <= b.bottom; };
     const styles = () => fixStyles(doc);
