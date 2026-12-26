@@ -6292,16 +6292,18 @@
     }
 
     // The loaded book's details as they are now, the player at the same place in them: in its file, whichever number that
-    // has now, or in the file of the same number when the files are others but as many (converted one by one). Combined: where
-    // the server has it, as the lengths of the old files can have been guesses; a place picked here since, as far in the book.
+    // has now, or in the file of the same number when the files are others but as many (converted one by one). Combined, it
+    // is where the server has the book: the old files' lengths can have been guesses, and what was picked was in those files.
     function showAgain(fresh) {
-        var at = place(), old = state.detail.Files, far = bookAt(at), p = fresh.Book.Progress;
+        var at = place(), old = state.detail.Files, p = fresh.Book.Progress;
         showDetail(fresh);
         var i = old[at.file] ? fileIndexOf(normId(old[at.file].ItemId)) : -1;
         if (i >= 0) {
             at.file = i;
-        } else if (fresh.Files.length !== old.length) {
-            at = !state.pickedBook && p && p.IsStarted && !p.IsFinished ? { file: p.FileIndex, pos: p.PositionTicks } : placeAt(far);
+        } else if (fresh.Files.length !== old.length || !fresh.Files[at.file]) {
+            var on = p && p.IsStarted && !p.IsFinished;
+            at = { file: on ? p.FileIndex : 0, pos: on ? p.PositionTicks : 0 };
+            state.pickedBook = null;
         }
         state.fileIndex = at.file;
         state.pos = at.pos;

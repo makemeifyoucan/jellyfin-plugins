@@ -12698,18 +12698,15 @@ run(async () => {
     }
     // The book's three files made one while it is stopped 2 minutes into the second (7 in the book): the player is at the same
     // place in the new file, where a skip counts from. Combined on this page, or elsewhere (a chapter of the old files is
-    // refused). The lengths Jellyfin had can have been guesses, the first file's 10 minutes for 5: the place is the server's
-    // then. Converted one by one, it is in the same file.
-    for (const how of ['here', 'elsewhere, then a chapter of the old files picked', 'here, of a guessed length', 'here, but converted one by one, of a guessed length']) {
-        const here = /^here/.test(how), each = /one by one/.test(how), guessed = /guessed/.test(how);
+    // refused). The lengths Jellyfin had can have been guesses, the first file's 10 minutes for 5. Converted one by one, it is in
+    // the same file. A chapter tapped just before is refused once the page has the new file.
+    for (const how of ['here', 'elsewhere, then a chapter of the old files picked', 'here, of a guessed length', 'here, but converted one by one, of a guessed length', 'here, a chapter of the old files picked just before']) {
+        const here = /^here/.test(how), each = /one by one/.test(how), guessed = /guessed/.test(how), before = /before/.test(how);
         const joined = Object.assign({}, multi, {
-            Book: Object.assign({}, multi.Book, { Id: 'book2n', FileCount: 1 }),
+            Book: Object.assign({}, multi.Book, { Id: 'book2n', FileCount: 1, Progress: { IsStarted: true, IsFinished: false, FileIndex: 0, PositionTicks: 7 * MIN, BookPositionTicks: 7 * MIN } }),
             Files: [Object.assign({}, multiFiles[0], { ItemId: 'bbbb0009000000000000000000000000', RuntimeTicks: 15 * MIN })],
             Chapters: multi.Chapters.map(c => Object.assign({}, c, { FileIndex: 0, ItemId: 'bbbb0009000000000000000000000000', StartTicks: c.BookStartTicks }))
         });
-        if (guessed) {
-            joined.Book.Progress = { IsStarted: true, IsFinished: false, FileIndex: 0, PositionTicks: 7 * MIN, BookPositionTicks: 7 * MIN };
-        }
         const now = !each ? joined : Object.assign({}, multi, { Files: multiFiles.map(f => Object.assign({}, f, { ItemId: f.ItemId.replace('bbbb', 'cccc') })) });
         const old = JSON.parse(JSON.stringify(multi));
         if (guessed) {
@@ -12724,20 +12721,18 @@ run(async () => {
             'Audiobooks/Books': [multi.Book],
             'Audiobooks/Books/book2': old,
             'Audiobooks/Books/book2n': joined,
-            __play: (plan, q) => (q.chapterIndex ? Promise.reject({ status: 404 }) : plan)
+            __play: (plan, q) => (q.chapterIndex ? wait(before ? 4000 : 0).then(() => Promise.reject({ status: 404 })) : plan)
         }, MULTI_IDS[1], 2 * 60);
+        const pickLast = () => [...t.player().querySelectorAll('[data-chapter]')].pop().click();
         if (here) {
             await openCombineScreen(t.doc, 'book2');
         }
         t.routes['Audiobooks/Books/book2'] = now;
         t.routes['Audiobooks/Books/book2/Combine'] = Object.assign({}, running, { State: 'done', Message: 'Done', Percent: 100 });
-        if (here) {
-            await wait(2500); // the next poll
-        } else {
-            const rows = t.player().querySelectorAll('[data-chapter]');
-            rows[rows.length - 1].click();
-            await wait(1500);
+        if (!here || before) {
+            pickLast();
         }
+        await wait(before ? 5000 : 2500); // the next poll, and the refusal
         t.player().querySelector('[data-act="fwd"]').click();
         await wait(300);
         t.player().querySelector('[data-act="play"]').click();
