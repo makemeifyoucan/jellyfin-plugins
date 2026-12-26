@@ -32,7 +32,7 @@ public sealed partial class M4bCombiner
         }
 
         var folder = book.FolderPath!; // ! : CannotConvert refuses a book without its own folder
-        var work = Path.Combine(Path.GetTempPath(), "abp-combine-" + book.Id.ToString("N"));
+        var work = string.Empty; // the job's work folder, once made
         var outputs = new List<Output>();
         var noted = false; // this job's record is written: the job deletes it when it ends
         var keepRecord = false; // an undo that couldn't put every original back: the next start tries again
@@ -44,10 +44,12 @@ public sealed partial class M4bCombiner
             }
 
             book = Unchanged(book); // it may have waited its turn for hours
-            Directory.CreateDirectory(work);
             status.State = "running";
             status.Message = "Reading the files";
             (outputs, var startOf) = await PlanJobAsync(book, oneFile, format, status, ct).ConfigureAwait(false);
+
+            // A name nobody can know, and closed to others: the temporary folder is every local user's.
+            work = Directory.CreateTempSubdirectory("abp-combine-").FullName;
 
             // On record before the first file is written, so a start after the server was killed finds what to clean up.
             var job = new RunningJob { Folder = folder, Work = work, Partials = outputs.Select(o => o.Partial).ToList(), Finals = outputs.Select(o => o.Final).ToList() };
@@ -156,7 +158,7 @@ public sealed partial class M4bCombiner
     // Each new file in turn, the job's percent following the whole book's length.
     private async Task EncodeAllAsync(Book book, List<Output> outputs, AudioFormat format, string work, CombineStatusDto status, CancellationToken ct)
     {
-        var cover = CoverPath(book);
+        var cover = await CoverAsync(book, work, ct).ConfigureAwait(false);
         var total = outputs.Sum(o => o.Seconds);
         var before = 0.0;
         for (var n = 0; n < outputs.Count; n++)
@@ -445,19 +447,39 @@ public sealed partial class M4bCombiner
         return tags;
     }
 
-    private static string? CoverPath(Book book)
+    // The book's cover as a new file can hold it: a JPEG or PNG as it is, a WebP or GIF made a JPEG, each told by its first
+    // bytes, whatever its name says. Null: it has none of these.
+    private async Task<string?> CoverAsync(Book book, string work, CancellationToken ct)
     {
-        foreach (var item in new[] { book.Representative }.Concat(book.Files))
+        foreach (var path in new[] { book.Representative }.Concat(book.Files).Select(i => i.GetImageInfo(ImageType.Primary, 0)?.Path).Distinct())
         {
-            var path = item.GetImageInfo(ImageType.Primary, 0)?.Path;
-            if (!string.IsNullOrEmpty(path) && File.Exists(path)
-                && (path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)))
+            var kind = File.Exists(path) ? BookService.ImageExtensionOf(FirstBytes(path)) : null;
+            if (kind is ".jpg" or ".png")
             {
                 return path;
+            }
+
+            if (kind is not null)
+            {
+                var made = Path.Combine(work, "cover.jpg");
+                var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, ["-hide_banner", "-nostdin", "-y", "-v", "error", "-i", path!, "-frames:v", "1", "-q:v", "2", made], null, ct).ConfigureAwait(false); // ! : it exists
+                if (code == 0)
+                {
+                    return made;
+                }
+
+                _logger.LogWarning("DogEar: ffmpeg can't read the cover {Cover} of '{Title}': {Error}", path, book.Title, LastLines(err));
             }
         }
 
         return null;
+    }
+
+    private static byte[] FirstBytes(string path)
+    {
+        using var file = File.OpenRead(path);
+        var head = new byte[12];
+        return head[..file.ReadAtLeast(head, head.Length, throwOnEndOfStream: false)];
     }
 
     private async Task EncodeAsync(Book book, Output o, AudioFormat format, string? cover, string work, Action<double> progressSeconds, CancellationToken ct)
