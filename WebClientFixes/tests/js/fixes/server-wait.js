@@ -2,7 +2,7 @@
 'use strict';
 const { appliedCount, appliedDetails, filmItem, jellyfinPlayback, setup, songItem, test, until, wait } = require('../shared');
 
-// hls.js's segment loader as 1.6.16 has it (src/loader/xhr-loader.ts), its requests answered by answer(url): a status.
+// hls.js's segment loader as 1.6.16 has it (src/utils/xhr-loader.ts), its requests answered by answer(url): a status.
 // Its fragment loader hands it a policy with the retries taken out (loader/fragment-loader.ts).
 function hlsWith(answer) {
     const asked = [];
@@ -62,9 +62,9 @@ test('server-wait', async check => {
 });
 test('server-wait', async check => {
     // The server stopping ends a conversion first, and answers 500 for the segment asked for: asked for once more.
-    const answers = [500, 0, 503, 200], s = await segmentAsked(() => answers.shift());
+    const answers = [500, 0, 500, 503, 200], s = await segmentAsked(() => answers.shift());
     await wait(10000);
-    check('hls: a segment refused as the server stops is waited for', s.heard.join() === 'loaded' && s.asked.length === 4 && appliedCount(s.w, 'server-wait') === 1, s.heard.join() + ' ' + s.asked.length);
+    check('hls: a segment refused as the server stops is waited for', s.heard.join() === 'loaded' && s.asked.length === 5 && appliedCount(s.w, 'server-wait') === 1, s.heard.join() + ' ' + s.asked.length);
 });
 test('server-wait', async check => {
     // Failures that aren't the server's being away, other servers' addresses, a stream that hasn't started (its play is
@@ -73,7 +73,7 @@ test('server-wait', async check => {
         ['a conversion that failed', 500, 2], ['a segment that is gone', 404, 2],
         ['another server', 503, 1, { url: 'http://elsewhere/hls/1.ts' }],
         ['a stream still loading', 503, 1, { before: t => { t.video.streamInfo.started = false; } }],
-        ['a player that isn\'t the current one', 503, 1, { before: t => { t.video._hlsPlayer = null; } }]
+        ['an hls.js that isn\'t the player\'s', 503, 1, { before: t => { t.video._hlsPlayer = { config: {}, destroy() {} }; } }]
     ]) {
         const s = await segmentAsked(() => code, opts);
         await wait(5000);
@@ -197,21 +197,20 @@ test('server-wait', async check => {
 });
 test('server-wait', async check => {
     // Handed on to Jellyfin, once.
-    const none = t => t.media.setSeekable(t.el, []);
-    for (const [name, answers, opts, before, code] of [
+    for (const [name, answers, opts = {}] of [
         ['the server is there: another failure', [200]],
         ['the stream is gone once the server is back', [503, 404]],
-        ['a stream with no places to go to', [503, 200], {}, none],
+        ['a stream with no places to go to', [503, 200], { before: t => t.media.setSeekable(t.el, []) }],
         ['HLS the browser plays itself', [503, 200], { src: 'http://srv/videos/f1/master.m3u8?api_key=k' }],
-        ['a file that can\'t be decoded', [503], {}, null, 3],
+        ['a file that can\'t be decoded', [503], { code: 3 }],
         ['another address', [503], { src: 'http://elsewhere/a.mp3' }],
-        ['a change of stream under way', [503], {}, t => { t.audio.isChangingStream = true; }],
-        ['a stream still loading', [503], {}, t => { t.audio.streamInfo.started = false; }],
+        ['a change of stream under way', [503], { before: t => { t.audio.isChangingStream = true; } }],
+        ['a stream still loading', [503], { before: t => { t.audio.streamInfo.started = false; } }],
         ['another plugin\'s player', [503], { players: p => [p.another('otherplayer')] }]
     ]) {
         const t = await playing(answers, opts);
-        if (before) { before(t); }
-        t.media.fail(t.el, code || 2);
+        if (opts.before) { opts.before(t); }
+        t.media.fail(t.el, opts.code || 2);
         await wait(2500);
         check('element: ' + name + ': Jellyfin hears of it', t.pm.errors.length === 1 && !appliedCount(t.w, 'server-wait'), t.heard() + ' ' + appliedCount(t.w, 'server-wait'));
     }
