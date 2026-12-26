@@ -4915,6 +4915,23 @@ PausedReport(1, 6, playId: TabA);
 IdleStop(1, 6);
 Check("two tabs: Jellyfin's idle Stop of the tab left paused, which names no play, doesn't take the place back", PlaceNow() == "1 9", PlaceNow());
 
+// A file's last places are kept for eight pages of a session (PlaybackMonitor's PagesKept): the tab left paused is still
+// told apart after seven others played on since its last report, and no longer after an eighth.
+async Task<string> AfterOtherTabs(int tabs)
+{
+    await PausedInTab(1, 6);
+    for (var i = 0; i < tabs; i++)
+    {
+        InOtherTab(1, 6 + i, 7 + i, playId: $"dogear-tab{i}-1");
+    }
+
+    PausedReport(1, 6, playId: TabA);
+    return PlaceNow();
+}
+
+Check("two tabs: the same after seven other tabs played on", await AfterOtherTabs(7) == "1 13", PlaceNow());
+Check("two tabs: ...but after an eighth, the last place of the tab left paused is forgotten, and its report is the place (known limit)", await AfterOtherTabs(8) == "1 6", PlaceNow());
+
 // One page is one player: its own next start is no other tab's.
 await PausedInTab(1, 6);
 Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: TabA));
