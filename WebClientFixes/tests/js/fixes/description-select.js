@@ -12,14 +12,15 @@ const itemPage = async (fixes, opts = {}) => {
     const real = w.getComputedStyle;
     const text = doc.querySelector('.overview');
     w.getComputedStyle = (el, ...rest) => (el === text ? { userSelect: ruled() || opts.fixed ? 'text' : 'none' } : real.call(w, el, ...rest));
-    const show = (name = 'wcf-description-select-shown') => animationStart(w, text, name);
+    const show = () => animationStart(w, text, 'wcf-description-select-shown');
     return Object.assign(s, { ruled, show, count: () => appliedCount(w, 'description-select') });
 };
 test('description-select', async check => {
     const p = await itemPage('f=description-select'), css = fixStyles(p.doc).join('|');
     check('description-select: the rule, for the phone layout only', p.ruled() && /\.wcf-description-select\.layout-mobile \.overview, \.wcf-description-select\.layout-mobile \.tagline \{ -webkit-user-select: text; user-select: text; \}/.test(css) && /\.layout-mobile \.overview \{ animation: wcf-description-select-shown 1ms; \}/.test(css), css);
     p.show();
-    check('description-select: a description shown counts, nothing told', p.count() === 1 && checksOf(p) === '');
+    p.show();
+    check('description-select: descriptions shown count once per page load, nothing told', p.count() === 1 && checksOf(p) === '');
     const off = await itemPage('');
     off.show();
     check('description-select: off: no style, no selecting (the bug)', !fixStyles(off.doc).length && !off.ruled() && off.count() === 0);

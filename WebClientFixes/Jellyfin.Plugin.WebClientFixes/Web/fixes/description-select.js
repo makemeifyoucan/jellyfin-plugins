@@ -7,8 +7,9 @@
 // selected in the mobile layout, as on a computer: one style rule. A TV has no way to select.
 // Checking: each time a description comes to show in the mobile layout (onShown), its own style is looked at with the
 // rule taken off for a moment: no selecting is the bug, selecting a clean pass. Watching (off): the bug is reported,
-// and the rule is on from then. With the fix simply on nothing is looked at: each such time counts as stepping in.
-var DESCRIPTION_SELECT = 'wcf-description-select', DESCRIPTION_SHOWN = 'wcf-description-select-shown';
+// and the rule is on from then. With the fix simply on nothing is looked at. Stepping in counts once per page load: every
+// item's page has a description, and would push the other fixes' entries out of the log.
+var DESCRIPTION_SELECT = 'wcf-description-select', DESCRIPTION_SHOWN = 'wcf-description-select-shown', descriptionCounted = false;
 
 function jellyfinSelects(text) {
     return withoutClass(DESCRIPTION_SELECT, function () {
@@ -20,7 +21,8 @@ function jellyfinSelects(text) {
 function descriptionShown(text) {
     if (!fixing('description-select') && jellyfinSelects(text)) {
         evidence('description-select', 'clean', 'Jellyfin let a description be selected in the phone layout');
-    } else if (bug('description-select', 'a description couldn\'t be selected in the phone layout') && ruleOn('description-select')) {
+    } else if (bug('description-select', 'a description couldn\'t be selected in the phone layout') && ruleOn('description-select') && !descriptionCounted) {
+        descriptionCounted = true;
         applied('description-select', 'let a description be selected in the phone layout');
     }
 }
