@@ -10,7 +10,7 @@
  *   held for the same dialog.
  * - The restart card: a card in the corner follows every restart (whoever started it) through its stages: shutting
  *   down, offline, starting, back. Then it reports how long it took and any plugin that failed to load, and reloads
- *   the page so it runs the server's current scripts.
+ *   the page so it runs the server's current scripts; when something plays in it, it offers that instead.
  *
  * - Health alerts: the server checks its health every few minutes, and administrators' dashboard pages say in the
  *   corner when a check turns bad, until it is dismissed on that device or changes.
@@ -33,6 +33,7 @@
  * - following a restart.
  *   - its stages: from the server's Ping, until it is back.
  *   - back: the report, the reload, the notification and the sound; leaving the page meanwhile.
+ *   - a reload offered: when something plays in this page.
  * - maintenance mode: the maintenance screen, its polling, and the notice on the sign-in page.
  * - the card: the corner card for a restart, a scheduled restart, maintenance mode and the health alerts; sci-status for
  *   the settings page.
@@ -71,7 +72,7 @@
         server: (param('s') || '').toLowerCase() // this server's id
     };
     // Timings, in milliseconds; tests shorten them.
-    var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000, answerIn: 10000 };
+    var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000, answerIn: 10000, quietLook: 1000 };
     for (var timing in window.SCI_TEST_TIMING) {
         T[timing] = window.SCI_TEST_TIMING[timing];
     }
@@ -105,7 +106,9 @@
     var statusTaken = 0; // the request whose answer status holds
     var alertsShown = []; // the keys of the alerts the card shows: Dismiss marks those
     var mon = null; // the restart being followed
-    var timer = null;
+    var owed = null; // a restart the page wasn't reloaded after, as something played: its card offers that
+    var timer = null; // the restart's: its next look at the server, its reload or its report's end
+    var timed = null; // the restart whose report goes after its time
     var ticks = 0; // tick()'s looks so far
     var reloading = false;
     var cardHidden = false;
@@ -765,10 +768,12 @@
         tick();
     }
 
+    // The report of a reload offered is kept once its card has gone by itself: a reload by hand soon after shows it.
     function save() {
+        var kept = mon || owed;
         try {
-            if (mon) {
-                sessionStorage.setItem(STORE, JSON.stringify(mon));
+            if (kept) {
+                sessionStorage.setItem(STORE, JSON.stringify(kept));
             } else {
                 sessionStorage.removeItem(STORE);
             }
@@ -893,6 +898,8 @@
 
     // A finished restart's card names plugins: only an administrator's to see.
     function dropReport() {
+        owed = null;
+        save();
         if (mon && !following()) {
             dismiss();
         }
@@ -915,9 +922,18 @@
         render();
     }
 
+    // Closed by hand: the reload it offered is answered too (not one offered for an earlier restart).
+    function closeReport() {
+        if (owed === mon) {
+            owed = null;
+        }
+        dismiss();
+    }
+
     // -------------------------------- back
 
     function back(ping) {
+        owed = null; // an earlier restart's reload: this one's, or its offer, does for both
         mon.phase = 'back';
         mon.backAt = Date.now();
         // Not of a restart noticed only once it was over.
@@ -936,18 +952,9 @@
             if (mon !== which) {
                 return;
             }
-            save();
-            render();
             // Not without this plugin: the page loaded again wouldn't have this script, and what the card says would go.
             if (OPT.reload && !which.without) {
-                which.reloadAt = Date.now() + T.reloadIn;
-                save();
-                render();
-                setTimeout(function () {
-                    if (mon === which && which.reloadAt) {
-                        reloadNow();
-                    }
-                }, T.reloadIn);
+                reloadSoon(which);
             } else {
                 showReport(which);
             }
@@ -998,24 +1005,41 @@
     }
 
     function reloadNow() {
-        reloading = true;
         if (mon) {
             mon.phase = 'report';
             mon.reloadAt = null;
+            mon.backAt = Date.now(); // the report shows after it however late an offered one comes (resume)
             save();
+            restoreTitle(mon);
+            mon = owed = null; // the next page's now: this one's timers go on until the server answers, and change nothing
+            render();
         }
+        reloading = true;
         location.reload();
     }
 
-    // After the reload (or with reloading off): the report stays a while, longer if something needs a look.
+    // After the reload (or with reloading off, or offered): the report stays a while, longer if something needs a look.
+    // Not longer with a reload offered: it may be over a film, and comes again.
     function showReport(which) {
+        clearTimeout(timer); // the countdown's, or an earlier report's
         which.phase = 'report';
         which.reloadAt = null;
         save();
         render();
-        if (!which.without && !(which.failed && which.failed.length) && !(which.stillWaiting && which.stillWaiting.length)) {
-            setTimeout(dismissIf(which), T.reportFor);
+        if (owed === which || (!which.without && !(which.failed && which.failed.length) && !(which.stillWaiting && which.stillWaiting.length))) {
+            timeReport(which);
         }
+    }
+
+    // Its time doesn't count in a hidden tab: it starts once the tab is shown.
+    function timeReport(which) {
+        clearTimeout(timer);
+        timed = which;
+        timer = setTimeout(function () {
+            if (!document.hidden) {
+                dismissIf(which)();
+            }
+        }, T.reportFor);
     }
 
     function notify() {
@@ -1071,8 +1095,62 @@
     document.addEventListener('visibilitychange', function () {
         if (!document.hidden && mon && ACTIVE[mon.phase]) {
             tick();
+        } else if (!document.hidden && mon && mon === timed) {
+            timeReport(mon);
         }
     });
+
+    // -------------------------------- a reload offered
+
+    // Players go on through a restart from what they have loaded, so the reload would be what stops them. Whether a
+    // reload would stop something here: a player with an item loaded, playing or paused (jellyfin-web's own and DogEar's
+    // take their element's source away at a stop: 12.4's src/components/htmlMediaHelper.js:188-192; in Safari hls.js
+    // gives it as a source inside), or its video page, whatever its player holds. Only looked at, never acted on.
+    function playsHere() {
+        return /^#!?\/video\b/i.test(location.hash) ||
+            !!document.querySelector('audio[src]:not([src=""]),video[src]:not([src=""]),audio source,video source');
+    }
+
+    // The countdown, or an offer when something plays, also when it began during the countdown.
+    function reloadSoon(which) {
+        if (playsHere()) {
+            owed = which;
+            showReport(which);
+            return;
+        }
+        which.reloadAt = Date.now() + T.reloadIn;
+        save();
+        render();
+        timer = setTimeout(function () {
+            if (mon === which) {
+                if (playsHere()) {
+                    reloadSoon(which);
+                } else {
+                    reloadNow();
+                }
+            }
+        }, T.reloadIn);
+    }
+
+    // Shown again at each page opened with nothing playing, until answered. A moment later, as a player stops while its
+    // page goes. Never a reload by itself: no moment is known to be safe for one (something is being typed, or a play is
+    // on its way), and a card too early or too late does no harm.
+    function offerReload() {
+        if (!owed) {
+            return;
+        }
+        setTimeout(function () {
+            if (!owed || dialog || (mon && mon !== owed) || playsHere()) {
+                return;
+            }
+            if (!OUR_TITLE.test(document.title)) {
+                owed.title = document.title;
+            }
+            mon = owed;
+            mon.backAt = Date.now(); // kept a while from now (resume)
+            showReport(mon);
+        }, T.quietLook);
+    }
 
     // ---------------------------------------------------------------- maintenance mode
 
@@ -1424,7 +1502,9 @@
         if (mon.stillWaiting && mon.stillWaiting.length) {
             html += '<p>Still waiting for another restart: ' + esc(mon.stillWaiting.join(', ')) + '.</p>';
         }
-        if (mon.phase === 'back' && mon.reloadAt) {
+        if (owed === mon) {
+            html += '<p class="sciMuted">Something was playing, so the page wasn\'t reloaded. Reload it so it runs the server\'s current scripts.</p>';
+        } else if (mon.reloadAt) {
             html += '<p class="sciMuted">Reloading the page<span class="sciLeft" aria-hidden="true"></span>, so it runs the server\'s current scripts.</p>';
         }
         return html;
@@ -1453,8 +1533,9 @@
             return '<li class="' + cls + '"' + (i === phaseAt ? ' aria-current="step"' : '') + '>' + s + '</li>';
         }).join('') + '</ol>';
         var actions = '';
-        if (mon.phase === 'back' && mon.reloadAt) {
-            actions = '<button type="button" class="sciButton" data-sci="stay">Stay on this page</button>' +
+        if (owed === mon || mon.reloadAt) {
+            actions = (owed === mon ? '<button type="button" class="sciButton" data-sci="done">Done</button>'
+                : '<button type="button" class="sciButton" data-sci="stay">Stay on this page</button>') +
                 '<button type="button" class="sciButton sciPrimary" data-sci="reload">Reload now</button>';
         } else if ((mon.phase === 'back' && mon.failed !== undefined) || mon.without || mon.phase === 'report' || mon.phase === 'norestart') {
             actions = '<button type="button" class="sciButton sciPrimary" data-sci="done">Done</button>';
@@ -1474,7 +1555,7 @@
             left.textContent = ' in ' + Math.max(0, Math.ceil((mon.reloadAt - Date.now()) / 1000)) + ' s';
         }
         // The clock runs between the server's answers too.
-        if (ACTIVE[mon.phase] || (mon.phase === 'back' && mon.reloadAt)) {
+        if (ACTIVE[mon.phase] || mon.reloadAt) {
             render.timer = setTimeout(render, 1000);
         }
     }
@@ -1577,7 +1658,7 @@
         } else if (what === 'stay') {
             showReport(mon);
         } else if (what === 'done') {
-            dismiss();
+            closeReport();
         } else if (what === 'hide') {
             if (!mon) {
                 noticeHidden = true; // the sign-in page's notice: nothing else hides with it
@@ -1586,7 +1667,7 @@
                 cardHidden = true;
                 render();
             } else {
-                dismiss();
+                closeReport();
             }
         } else if (what === 'cancelPlan' || what === 'dropMissed') {
             b.disabled = true;
@@ -2449,6 +2530,7 @@
     function moved() {
         if (location.href !== seenHref || token() !== seenToken) {
             prepare();
+            offerReload();
         }
     }
     REQUEST_HANDLERS.push({ answered: moved });

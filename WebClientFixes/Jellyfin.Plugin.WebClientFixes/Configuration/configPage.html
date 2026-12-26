@@ -359,6 +359,38 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="video-landscape">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixVideoLandscape"><span>Videos don't turn to landscape (phone browsers)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">In a phone's browser, with the phone's own rotation off, a video stays upright and small between black bars. With the fix, the screen turns to landscape when you make the video fullscreen.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin tries to turn the screen when a video starts, but its call always fails, and phone browsers only allow it in fullscreen anyway. The fix turns it as the video goes fullscreen, for videos wider than they are tall, and the browser lets go of the screen when you leave fullscreen. The Android app turns by itself and is left alone. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8974" target="_blank" rel="noopener">jellyfin-web #8974</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="description-select">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixDescriptionSelect"><span>Descriptions can't be selected (phones)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">On a phone or tablet, holding down on a film's or show's description selects nothing, so you can't copy it or look a word up.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin turns off selecting for the whole page in the phone layout, because holding down opens menus there. The fix allows it again for the description and the tagline, where no menu opens. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8285" target="_blank" rel="noopener">jellyfin-web #8285</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="home-empty">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
