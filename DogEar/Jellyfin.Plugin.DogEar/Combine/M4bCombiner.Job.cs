@@ -48,7 +48,9 @@ public sealed partial class M4bCombiner
             status.Message = "Reading the files";
             (outputs, var startOf) = await PlanJobAsync(book, oneFile, format, status, ct).ConfigureAwait(false);
 
-            // A name nobody can know, and closed to others: the temporary folder is every local user's.
+            // A name nobody can know, and closed to others: the temporary folder is every local user's. That
+            // one is made first when it is missing (a cache cleared at a restart): .NET doesn't, except on Windows.
+            Directory.CreateDirectory(Path.GetTempPath());
             work = Directory.CreateTempSubdirectory("abp-combine-").FullName;
 
             // On record before the first file is written, so a start after the server was killed finds what to clean up.
@@ -447,27 +449,34 @@ public sealed partial class M4bCombiner
         return tags;
     }
 
-    // The book's cover as a new file can hold it: a JPEG or PNG as it is, a WebP or GIF made a JPEG, each told by its first
-    // bytes, whatever its name says. Null: it has none of these.
+    // The kinds of image made a JPEG for a new file, as ffmpeg names them. It refuses any other file: one called a cover
+    // could be a playlist, which names more files to open.
+    private const string OtherImages = "gif,gif_pipe,webp_pipe,bmp_pipe,tiff_pipe";
+
+    // The book's cover as a new file can hold it: a JPEG or PNG as it is, another kind made a JPEG. It is a copy without an
+    // extension, in the work folder: ffmpeg goes by a path's name before the file's bytes when the path has a "?", "*" or
+    // "{" in it, and a name can be wrong. One that can't be read gives way to the next. Null: none can.
     private async Task<string?> CoverAsync(Book book, string work, CancellationToken ct)
     {
+        var copy = Path.Combine(work, "cover");
         var covers = new[] { book.Representative }.Concat(book.Files).Select(i => i.GetImageInfo(ImageType.Primary, 0)?.Path);
         foreach (var path in covers.OfType<string>().Where(File.Exists).Distinct())
         {
-            var kind = BookService.ImageExtensionOf(FirstBytes(path));
-            if (kind is ".jpg" or ".png")
+            try
             {
-                return path;
+                if (await CopyImageAsync(path, copy, ct).ConfigureAwait(false) is ".jpg" or ".png")
+                {
+                    return copy;
+                }
             }
-
-            if (kind is null)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _logger.LogWarning("DogEar: the cover {Cover} of '{Title}' is no JPEG, PNG, WebP or GIF, so the new file goes without it", path, book.Title);
+                _logger.LogWarning(ex, "DogEar: can't read the cover {Cover} of '{Title}'", path, book.Title);
                 continue;
             }
 
             var made = Path.Combine(work, "cover.jpg");
-            var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, ["-hide_banner", "-nostdin", "-y", "-v", "error", "-i", path, "-frames:v", "1", "-q:v", "2", made], null, ct).ConfigureAwait(false);
+            var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, ["-hide_banner", "-nostdin", "-y", "-v", "error", "-format_whitelist", OtherImages, "-i", copy, "-frames:v", "1", "-q:v", "2", made], null, ct).ConfigureAwait(false);
             if (code == 0)
             {
                 return made;
@@ -479,11 +488,17 @@ public sealed partial class M4bCombiner
         return null;
     }
 
-    private static byte[] FirstBytes(string path)
+    // Returns the image's extension by its first bytes (BookService.ImageExtensionOf). Not File.Copy: a read-only file's
+    // copy is read-only too, and Windows wouldn't delete it with the work folder.
+    private static async Task<string?> CopyImageAsync(string from, string to, CancellationToken ct)
     {
-        using var file = File.OpenRead(path);
+        using var image = File.OpenRead(from);
         var head = new byte[BookService.ImageHeadBytes];
-        return head[..file.ReadAtLeast(head, head.Length, throwOnEndOfStream: false)];
+        var read = await image.ReadAtLeastAsync(head, head.Length, throwOnEndOfStream: false, ct).ConfigureAwait(false);
+        image.Position = 0;
+        using var copy = File.Create(to);
+        await image.CopyToAsync(copy, ct).ConfigureAwait(false);
+        return BookService.ImageExtensionOf(head.AsSpan(0, read));
     }
 
     private async Task EncodeAsync(Book book, Output o, AudioFormat format, string? cover, string work, Action<double> progressSeconds, CancellationToken ct)

@@ -16,13 +16,18 @@ sealed class Covers : Shop
             ("a WebP named .jpg", "folder.jpg", new[] { "-c:v", "libwebp", "-f", "webp" }, "mjpeg"),
             ("a WebP", "folder.webp", new[] { "-c:v", "libwebp", "-f", "webp" }, "mjpeg"),
             ("a GIF named .jpg", "folder.jpg", new[] { "-f", "gif" }, "mjpeg"),
+            ("a BMP named .jpg", "folder.jpg", new[] { "-c:v", "bmp", "-f", "image2" }, "mjpeg"),
+            // ffmpeg goes by the name of a file whose path has a "?" in it, without a look at its bytes.
+            ("a WebP named .jpg in a folder with a ?", "Who?/folder.jpg", new[] { "-c:v", "libwebp", "-f", "webp" }, "mjpeg"),
+            ("a PNG named .jpg in a folder with a ?", "Who?/folder.jpg", new[] { "-c:v", "png", "-f", "image2pipe" }, "png"),
         })
         {
             yield return t => t.InTheNewFile(kind, name, encode, codec);
         }
 
         yield return t => t.NoImage();
-        yield return t => t.Damaged();
+        yield return t => t.GivesWay("a damaged one", _ => null);
+        yield return t => t.GivesWay("one that can't be opened", path => new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None));
         yield return t => t.WorkFolder();
     }
 
@@ -30,6 +35,7 @@ sealed class Covers : Shop
     {
         var book = await TwoFiles("Covered");
         var path = Path.Combine(work, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await Make(path, "color=c=red:s=64x64", new[] { "-frames:v", "1" }.Concat(encode).ToArray());
         book.Representative.ImageInfos = Image(path);
         var (ok, said, cover) = await Combined(book);
@@ -46,7 +52,8 @@ sealed class Covers : Shop
         Check("cover: one that is no image is left out, and the book combined", ok && cover == "", $"{said} {cover}");
     }
 
-    private async Task Damaged()
+    // The book's own cover, a WebP by its first bytes alone, can't be used: the second file's is.
+    private async Task GivesWay(string kind, Func<string, IDisposable?> hold)
     {
         var book = await TwoFiles("Covered by a file");
         var broken = Path.Combine(work, "broken.webp");
@@ -55,8 +62,26 @@ sealed class Covers : Shop
         await Make(good, "color=c=red:s=64x64", "-frames:v", "1");
         book.Representative.ImageInfos = Image(broken);
         book.Files[1].ImageInfos = Image(good);
+        using var held = hold(broken);
         var (ok, said, cover) = await Combined(book);
-        Check("cover: a damaged one gives way to a file's own", ok && cover == "png", $"{said} {cover}");
+        Check($"cover: {kind} gives way to a file's own", ok && cover == "png", $"{said} {cover}");
+    }
+
+    // The temporary folder is gone (a cache cleared at a restart). Run by itself: it is the whole program's.
+    public async Task NoTemporaryFolder()
+    {
+        var book = await TwoFiles("Nowhere to work");
+        var before = Environment.GetEnvironmentVariable("TMPDIR");
+        Environment.SetEnvironmentVariable("TMPDIR", Path.Combine(work, "gone", "tmp"));
+        try
+        {
+            var (ok, said, _) = await Combined(book);
+            Check("work folder: made though the temporary folder is missing", ok, said);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TMPDIR", before);
+        }
     }
 
     // Another user of the server's computer made the folder first, under the name a change of this book used to take, with a

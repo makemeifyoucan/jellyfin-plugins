@@ -7,6 +7,7 @@ var tests = MixedFormats.Tests().Select(Alone).Concat(GuessedLengths.Tests().Sel
 var most = Math.Max(2, Environment.ProcessorCount / 2);
 var atOnce = new ParallelOptions { MaxDegreeOfParallelism = int.TryParse(Environment.GetEnvironmentVariable("BUILD_JOBS"), out var jobs) ? Math.Clamp(jobs, 1, most) : most };
 await Parallel.ForEachAsync(DamagedFiles.Tests().Select(Alone).Concat(tests), atOnce, async (test, _) => await test());
+await Alone<Covers>(t => t.NoTemporaryFolder())();
 return Results.End();
 
 static Func<Task> Alone<T>(Func<T, Task> test) where T : Shop, new() => async () =>
