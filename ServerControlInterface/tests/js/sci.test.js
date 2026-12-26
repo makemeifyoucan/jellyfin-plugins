@@ -1593,11 +1593,16 @@ run(async () => {
         await restartedWith(t);
         const waits = offered(t);
         await wait(500);
-        const read = !t.card() && t.navigations.length === 0;
+        // It covers the card, whose time is counted from when it is closed: on the same page, which it is a step back to.
+        const kept = offered(t);
         reader.remove();
+        await wait(20);
+        const seen = offered(t);
+        await until(() => !t.card(), 2500);
+        const gone = !t.card();
         goTo(t, '#/home');
         await until(() => t.card(), 1000);
-        check('reading: ' + id + ' open: the reload is offered, and again on the next page once it is closed', waits && read && offered(t) && t.navigations.length === 0, waits + ' ' + read + ' ' + said(t));
+        check('reading: ' + id + ' open: the reload is offered, once it is closed too, and again on the next page', waits && kept && seen && gone && offered(t) && t.navigations.length === 0, [waits, kept, seen, gone, said(t)].join(' '));
         await shut(t);
     }
     {

@@ -1031,15 +1031,28 @@
         }
     }
 
-    // Its time doesn't count in a hidden tab: it starts once the tab is shown.
+    // Its time doesn't count in a hidden tab: it starts once the tab is shown. Nor behind one of jellyfin-web's readers,
+    // which cover the page: it starts once the reader is closed.
     function timeReport(which) {
+        var covered = readerOpen();
         clearTimeout(timer);
         timed = which;
         timer = setTimeout(function () {
-            if (!document.hidden) {
+            if (document.hidden) {
+                return;
+            }
+            if (covered || readerOpen()) {
+                timeReport(which);
+            } else {
                 dismissIf(which)();
             }
-        }, T.reportFor);
+        }, covered ? T.poll : T.reportFor);
+    }
+
+    // Each reader is a dialog that goes once closed (12.4's src/plugins/bookPlayer/plugin.js:286-300, and comicsPlayer's and
+    // pdfPlayer's alike).
+    function readerOpen() {
+        return !!document.querySelector('#bookPlayer,#comicsPlayer,#pdfPlayer');
     }
 
     function notify() {
@@ -1105,12 +1118,10 @@
     // Players go on through a restart from what they have loaded, so the reload would be what stops them. Whether a
     // reload would stop something here: a player with an item loaded, playing or paused (jellyfin-web's own and DogEar's
     // take their element's source away at a stop: 12.4's src/components/htmlMediaHelper.js:188-192; in Safari hls.js
-    // gives it as a source inside), its video page, whatever its player holds, or one of its readers: each is a dialog
-    // that goes once closed (12.4's src/plugins/bookPlayer/plugin.js:286-300, and comicsPlayer's and pdfPlayer's alike).
-    // A player whose stream broke off counts too unless `whole`: Play can bring a book of DogEar's back. Only looked at,
-    // never acted on.
+    // gives it as a source inside), its video page, whatever its player holds, or one of its readers. A player whose
+    // stream broke off counts too unless `whole`: Play can bring a book of DogEar's back. Only looked at, never acted on.
     function playsHere(whole) {
-        return /^#!?\/video\b/i.test(location.hash) || document.querySelector('#bookPlayer,#comicsPlayer,#pdfPlayer') ||
+        return /^#!?\/video\b/i.test(location.hash) || readerOpen() ||
             [].some.call(document.querySelectorAll('audio,video'), function (player) {
                 return (player.getAttribute('src') || player.querySelector('source')) && !(whole && player.error);
             });
