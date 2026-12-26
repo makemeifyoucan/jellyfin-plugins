@@ -402,12 +402,12 @@ test('skipped-load', async check => {
     check('skipped-load: a theme song asked for after a Stop as a film loaded doesn\'t play beside the film that starts all the same', silent && left.sounding() === 'film1' && left.startedItems() === 'film1' && left.counted() === 1 && !left.failed(), left.detail());
     await left.pm.stop(); await wait(500); await left.pick(songItem('theme1'), THEME_PLAY); await until(() => left.now() === 'theme1', 9000);
     check('skipped-load: ...and plays once that film is stopped', left.sounding() === 'theme1', left.detail());
-    // Android app: a song skipped for a film whose request answered late, in the app's player, its own stream still the
-    // audio player's: a new quality or a seek doesn't bring it back.
+    // Android app: a song skipped for a film in the app's player, its own stream still the audio player's: a new
+    // quality or a seek doesn't bring it back.
     const skipped = await skips('f=skipped-load', APP);
-    await skipped.pickHeld('info', film1); await skipped.pick(song1); await until(() => skipped.now() === 'song1', 9000); await followed();
-    await skipped.pickHeld('head', song2); await skipped.info(); await skipped.head(); await reloads(skipped);
-    check('skipped-load: Android app: a song dropped for a film picked before it isn\'t heard at a new quality or a seek', skipped.exo.played.join() === 'film1' && !skipped.sounding() && !skipped.failed(), skipped.detail());
+    await skipped.pick(song1); await until(() => skipped.now() === 'song1', 9000); await followed();
+    await skipped.pickHeld('head', song2); await skipped.pick(film1); await skipped.head(); await reloads(skipped);
+    check('skipped-load: Android app: a song dropped for a film picked after it isn\'t heard at a new quality or a seek', skipped.exo.played.join() === 'film1' && !skipped.sounding() && !skipped.failed(), skipped.detail());
 });
 test('skipped-load', async check => {
     // A third pick while the second is fetched, the first one's HEAD answered meanwhile: the player gets a stream
@@ -565,4 +565,40 @@ test('skipped-load', async check => {
     const introAlone = await skips('f=skipped-load', { pm: { intros: () => [filmItem('filmintro')] } });
     await introAlone.pick(film1); await until(() => introAlone.now() === 'filmintro', 9000); await followed();
     check('skipped-load: a film with an intro alone: the intro plays, handed no number', introAlone.sounding() === 'filmintro' && introAlone.ratios() === 'undefined' && !introAlone.counted() && !introAlone.failed(), introAlone.detail() + ' ' + introAlone.ratios());
+});
+test('skipped-load', async check => {
+    // Round 1 of the review. A channel picked, its stream opened by the server, then a song: the channel's stream is
+    // handed on (only a stop report closes it).
+    const live = await skips('f=skipped-load', { live: true });
+    await live.pickHeld('info', film1); live.pm.unhold('playbackInfo');
+    await live.pick(song2); await until(() => live.now() === 'song2', 9000); await followed();
+    await live.info(); await wait(1500);
+    check('skipped-load: a Live TV channel picked before a song is handed to its player all the same', /handed song2,film1/.test(live.detail()) && !live.counted() && !live.failed(), live.detail());
+    // Next, the coming song being fetched (the audio player current with no stream), then a film: as without the fix,
+    // the film is lost (Jellyfin's) and the song plays alone; the player isn't let go of for a play with no number.
+    const next = async fixes => {
+        const t = await skips(fixes);
+        t.media.defaultDuration = 180;
+        t.pm.play({ items: [Object.assign({}, song1), Object.assign({}, song2)], fullscreen: true }).catch(() => {});
+        await until(() => t.now() === 'song1', 9000); await followed();
+        t.pm.hold('playbackInfo'); t.pm.nextTrack(); await wait(3000); t.pm.unhold('playbackInfo');
+        await t.ask(film1); await t.info(); await wait(1500);
+        return t;
+    };
+    const [nextOn, nextOff] = await Promise.all([next('f=skipped-load'), next('f=')]);
+    check('skipped-load: a film picked while Next\'s song is fetched: the song plays alone, as without the fix', nextOn.sounding() === 'song2' && nextOn.now() === 'song2' && nextOff.sounding() === 'song2' && !nextOn.failed(), nextOn.detail() + ' | off ' + nextOff.detail());
+    // A newer pick that another plugin's player plays is no failed one: the older song, fetched meanwhile, isn't played.
+    const book = Object.assign(songItem('songbook1'));
+    const other = await skips('f=skipped-load', { players: p => [Object.assign(p.another('dogearplayer'), { canPlayItem: item => /book/.test(item.Id) }), p.audio, p.video] });
+    await other.pick(song1); await until(() => other.now() === 'song1', 9000); await followed();
+    await other.pickHeld('info', song2); await wait(3000); other.pm.unhold('playbackInfo');
+    await other.pick(book); await until(() => other.now() === 'songbook1', 9000); await followed(); await wait(500);
+    await other.info(); await wait(1500);
+    check('skipped-load: a newer pick played by another plugin\'s player: the older song fetched meanwhile isn\'t played beside it', other.sounding() === 'songbook1' && other.now() === 'songbook1' && other.counted() === 1 && !other.failed(), other.detail());
+    // Android app: a film picked for the app's player, its list held up, then a song: the film isn't opened over it.
+    const app = await skips('f=skipped-load', APP);
+    await app.pickHeld('info', film1); app.pm.unhold('playbackInfo');
+    await app.pick(song2); await until(() => app.now() === 'song2', 9000); await followed();
+    await app.info(); await wait(1500);
+    check('skipped-load: Android app: a film picked for the app\'s player before a song isn\'t opened over the song', !app.exo.played.length && app.sounding() === 'song2' && app.counted() === 1 && !app.failed() && film1.playOptions === undefined, `${app.exo.played} ${app.detail()}`);
 });

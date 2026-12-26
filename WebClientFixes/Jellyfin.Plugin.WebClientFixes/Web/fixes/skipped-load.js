@@ -51,13 +51,16 @@
 //    answers late takes the place of the song picked after it, or plays beside it, a Stop ending one.
 // 8. A play that finds the current player with no stream is lost (3617): a song playing, a film picked, and
 //    another song as the film is fetched. As the play is about to be handed on (playAsked), that player, one of
-//    Jellyfin's web players, is let go of, without a word, as it is still the one jellyfin-web's pages show (67-77): the
+//    Jellyfin's web players left so by a numbered play still on its way (not by Next, whose song has no number and
+//    would then play beside the pick), is let go of, without a word, as it is still the one jellyfin-web's pages show (67-77): the
 //    play goes on as over nothing, and the older one, bound for it or not, is refused as it comes (7). Not given a
 //    stream to hold its place (5): playbackManager would report the item it had as stopped again, at 0:00.
 // Left: one of the user's that has started, picked first or last, plays on beside the other, as Jellyfin has it:
 // stopping it could stop the later pick, and would empty a queue both are in. A play with no number (theme media,
 // another plugin's, Next) is told from the others by where it is, as before. A newer play that fails once the older one
-// was refused leaves nothing playing.
+// was refused leaves nothing playing. A play is numbered as playbackManager.play is called: what jellyfin-web asks the
+// server for first (an instant mix, a trailer, a programme of a channel) counts as picked when that answer comes. A
+// channel's stream, older or not, is handed on: the server has opened it by then, and only a stop report closes it.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
 // start; a Live TV channel, whose stream on the server only a stop report closes (liveStream); photos and books, which
@@ -214,12 +217,13 @@ function playAsked(n) {
     if (!playsHere(foundPm)) {
         return false;
     }
+    var pending = playPending();
     if (olderPlay(n)) {
         tellOlder();
         return true;
     }
     var current = currentPlayer(foundPm);
-    if (webPlayer(current) && !current.streamInfo) {
+    if (pending && webPlayer(current) && !current.streamInfo) {
         foundPm._currentPlayer = null;
     }
     return false;
@@ -229,11 +233,12 @@ function tellOlder() {
     applied('skipped-load', 'kept an item from playing: another was picked after it');
 }
 
-// Rules 5 to 7: a stream a player is handed and isn't to play: the player keeps the one it had, the current one, left
-// with none, this one's to hold its place, and the play is never answered. A player with a queue of its own is handed
-// a list, which is no stream of its.
-function withhold(player, stream, had, tell) {
-    var current = currentPlayer(foundPm);
+// Rules 6 and 7: a stream a player is handed and isn't to play: the player keeps the one it had (a player with a queue
+// of its own is handed a list, no stream of its), and the play is never answered. hold: the current player, left with
+// no stream, is given this one's to hold its place (5). Not for an older play's (rule 8 sees to that player at the
+// next play): playbackManager would report that item as stopped, at 0:00.
+function withhold(player, stream, had, tell, hold) {
+    var current = hold && currentPlayer(foundPm);
     if (player.streamInfo === stream) {
         player.streamInfo = had || null;
     }
@@ -248,7 +253,7 @@ function withhold(player, stream, had, tell) {
 function firstPlay(stream, play, player) {
     var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = takeNumber(stream);
     var ours = !!foundPm && !foundPm.syncPlayEnabled;
-    if (n && ours && olderPlay(n)) {
+    if (n && ours && !liveStream(stream) && olderPlay(n)) {
         return withhold(player, stream, had, tellOlder);
     }
     playHanded(n);
@@ -259,7 +264,7 @@ function firstPlay(stream, play, player) {
             return new Promise(noop);
         }
     } else if (theme && ours && !themeDue(stream)) {
-        return withhold(player, stream, had, tellRefused);
+        return withhold(player, stream, had, tellRefused, true);
     } else {
         player.__wcfPlace = null;
     }
@@ -327,6 +332,7 @@ function hookSkippedLoads(pm) {
         if (stream && !themeStream(stream)) {
             themeIds = null;
         }
+        playHanded(newestPlay); // rule 7: the newest play is no failed one
     });
     chainMethod(pm, 'play', function (play) {
         return function () {

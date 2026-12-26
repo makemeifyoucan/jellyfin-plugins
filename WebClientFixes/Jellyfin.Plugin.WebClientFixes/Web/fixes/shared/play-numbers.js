@@ -3,7 +3,7 @@
 // jellyfin-web ties no stream to the playbackManager.play that asked for it: of two picks made one after the other, a
 // fix can't tell whose stream a player is handed. Here each play has a number, in the order it was asked for (as Shaka
 // Player's operationId_ and librespot's play_request_id have it), carried in the one field playbackManager copies from
-// a play to its stream, aspectRatio (playbackmanager.js v12.4 663 and 2761; to a player with a queue of its own, 2701).
+// a play to its stream, aspectRatio (playbackmanager.js v12.4 663 and 2761).
 // Only the video player reads that field, as it is handed the stream (htmlVideoPlayer/plugin.js v12.4 517), and the
 // number is taken out before that:
 // 1. At playbackManager.play (numberPlay, under every other step of the script's): the number is what the play's
@@ -45,7 +45,13 @@ function olderPlay(n) {
     return false;
 }
 
-// Play n's stream is handed to a player.
+// Whether the newest play is still on its way to its player.
+function playPending() {
+    return !!newestPlay && !newestHanded;
+}
+
+// Play n's stream is handed to a player (the newest one's, as any player reports a start: a player of another plugin's
+// is handed its stream out of sight).
 function playHanded(n) {
     if (n && n === newestPlay) {
         newestHanded = true;
@@ -82,17 +88,27 @@ function numberPlay(pm, play, self, args) {
     }
 }
 
+// The options of the first of items that have a play's number, or null.
+function numberedOptions(items) {
+    for (var i = 0; i < (items || []).length; i++) {
+        var asked = items[i] && items[i].playOptions;
+        if (asked && numberIn(asked.aspectRatio)) {
+            return asked;
+        }
+    }
+    return null;
+}
+
 // The number of the play these options (a play's, as a player is asked whether it can play its item) are of, or 0.
 // One found on the item picked is given to the options, an intro's, so that it goes on to the intro's stream.
 function numberAsked(options) {
-    var n = numberIn(options.aspectRatio), items = options.items || [];
+    var n = numberIn(options.aspectRatio);
     if (options.aspectRatio && !n) {
         return 0; // theme media, another plugin's mark
     }
-    for (var i = 0; !n && i < items.length; i++) {
-        n = numberIn(items[i] && items[i].playOptions && items[i].playOptions.aspectRatio);
-    }
-    if (n && !options.aspectRatio) {
+    var picked = n ? null : numberedOptions(options.items);
+    if (picked) {
+        n = numberIn(picked.aspectRatio);
         options.aspectRatio = playMark(n);
     }
     return n;
@@ -136,16 +152,16 @@ function onPlayAsked(player, mark, asked) {
     }
 }
 
-// Step 3: the number of the stream a player is handed (the list, for a player with a queue of its own), taken out.
+// Step 3: the number of the stream a player is handed, taken out of it and of its item's options. A player with a
+// queue of its own is handed a list, with none of the play's options (2493-2505): the number is its items'.
 function takeNumber(stream) {
-    var n = numberIn(stream.aspectRatio);
-    if (n) {
+    var asked = stream.item ? stream.item.playOptions : numberedOptions(stream.items);
+    var n = numberIn(stream.aspectRatio) || numberIn(asked && asked.aspectRatio);
+    if (numberIn(stream.aspectRatio)) {
         stream.aspectRatio = undefined;
-        var item = stream.item || (stream.items || [])[stream.startIndex || 0];
-        var asked = item && item.playOptions;
-        if (asked && numberIn(asked.aspectRatio)) {
-            asked.aspectRatio = undefined;
-        }
+    }
+    if (asked && numberIn(asked.aspectRatio)) {
+        asked.aspectRatio = undefined;
     }
     return n;
 }
