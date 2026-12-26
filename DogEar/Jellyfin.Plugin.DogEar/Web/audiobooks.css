@@ -607,9 +607,9 @@ button.abp-card {
 }
 
 /* "Back to 1:23:45" after a jump: a button over the page, in the middle (audiobooks.js, "the way back after a jump",
-   sets how high), or at the bottom of the cover's box on a phone's player page: below it where the controls are beside
-   the cover (any but a narrow upright screen: remotecontrol.scss 12.4, line 272), as a long time is wider than the
-   cover there and would lie over the skip back button. */
+   sets how high), or at the bottom of the cover's box on a phone's player page. Where the controls are beside the cover
+   (any but a narrow upright screen: remotecontrol.scss 12.4, line 272), that box is a sixth of the screen, and a low
+   window has no room below it either: there the button keeps to the box's width, on two lines. */
 .abp-back-to {
     position: fixed;
     left: 50%;
@@ -621,14 +621,6 @@ button.abp-card {
 
 .nowPlayingPageImageContainer .abp-back-to {
     position: absolute;
-}
-
-@media not all and (orientation: portrait) and (max-width: 43em) {
-    .nowPlayingPageImageContainer .abp-back-to {
-        top: 100%;
-        bottom: auto;
-        margin-top: 0.75em;
-    }
 }
 
 .abp-back-to.abp-back-gone {
@@ -645,6 +637,19 @@ button.abp-card {
 
 .abp-back-to .material-icons {
     margin-right: 0.4em;
+}
+
+@media not all and (orientation: portrait) and (max-width: 43em) {
+    .nowPlayingPageImageContainer .abp-back-to {
+        width: 100%;
+        text-align: center;
+    }
+
+    .nowPlayingPageImageContainer .abp-back-to button {
+        max-width: 100%;
+        padding: 0.5em;
+        white-space: normal;
+    }
 }
 
 /* Up next: Jellyfin's card, above the now-playing bar. */

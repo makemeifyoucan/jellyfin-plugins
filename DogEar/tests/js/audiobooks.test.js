@@ -15825,6 +15825,9 @@ run(async () => {
         t.doc.querySelector('.abp-player .btnPlayPause').click();
         await wait(1300);
         const plays = !a.paused && a.currentTime < 11 * 60;
+        // Played there in two steps: in one it is a jump back to the chapter's end, where bedtime's timer is set anew.
+        playTo(t.w, a, 19 * 60);
+        await wait(1300);
         playTo(t.w, a, 20 * 60 - 0.4);
         await wait(1300);
         check('bedtime, "End of chapter" paused the book, gone back to the start of that chapter: it pauses at its end again', slept && plays && a.paused, { slept, plays, paused: a.paused, at: a.currentTime });
@@ -16888,19 +16891,25 @@ run(async () => {
             check('way back: not over another book before its first place is reported', shown === 'Back to 12:05' && playingItem(t) === multiFiles[0].ItemId && wayBack(doc) === null, shown + ' ' + wayBack(doc));
             w.close();
         }
-        {
-            // Bedtime's timer, set so near a chapter's end that it ends with the next one.
+        // Bedtime's timer, set so near a chapter's end that it ends with the next one: after a jump into another chapter,
+        // and after a Previous, which stays in the chapter.
+        for (const how of ['the slider', 'Previous']) {
             const book = Object.assign({}, single, { Settings: { SleepTimer: 'chapter', BedtimeHour: new Date().getHours() } });
-            const t = await playingAt(A1, 9 * 60 + 40, { 'Audiobooks/Books/book1': book, __cfg: { SmartRewind: true } }), { w, doc, hub, a } = t;
+            const t = await playingAt(A1, 9 * 60 + 40, { 'Audiobooks/Books/book1': book, __cfg: { SmartRewind: true } }), { w, doc, hub, pm, a } = t;
             await openQueue(w);
             const label = doc.querySelector('.abp-player .abp-sleep-label').textContent;
             await landed(t);
-            hub.seek(25 * MIN);
+            if (how === 'Previous') {
+                pm.previousTrack();
+            } else {
+                hub.seek(25 * MIN);
+            }
             await landed(t);
+            const shown = wayBack(doc);
             tapBack(doc);
             await landed(t);
             const back = a.currentTime;
-            check('way back: bedtime\'s "End of chapter" ends with the chapter it was set for', label === 'End of ch.' && Math.abs(back - 9 * 60 - 45) < 1 && !await pausesBy(t, 10 * 60 + 5), label + ' ' + back + ' ' + a.currentTime);
+            check('way back: bedtime\'s "End of chapter" ends with the chapter it was set for (' + how + ')', label === 'End of ch.' && /^Back to 9:4/.test(shown) && Math.abs(back - 9 * 60 - 45) < 1 && !await pausesBy(t, 10 * 60 + 5), label + ' ' + shown + ' ' + back + ' ' + a.currentTime);
             w.close();
         }
 

@@ -8001,11 +8001,12 @@
         heardAt = { book: normId(bookId), known: true };
     }
 
-    // Back where a jump began: "End of chapter" with another chapter than the one playing is set there anew.
+    // Back where a jump began: "End of chapter" ends with the chapter gone back to, as after a Previous, and bedtime's as if
+    // set there anew (sleepChapter), whichever chapter the jump left it with.
     function sleepBack() {
-        var c = sleep && sleep.mode === 'chapter' && currentChapter();
-        if (c && (!sleep.chapter || sleep.chapter.Index !== c.Index)) {
-            sleep.chapter = sleepChapter(sleep.bedtime);
+        retargetSleep();
+        if (sleep && sleep.bedtime && currentChapter()) {
+            sleep.chapter = sleepChapter(true);
         }
     }
 
