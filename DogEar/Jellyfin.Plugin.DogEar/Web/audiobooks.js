@@ -4889,6 +4889,9 @@
         if (location.href === pageHref) {
             return false;
         }
+        if (/#\/configurationpage/i.test(pageHref)) {
+            forgetUnknown();
+        }
         pageHref = location.href;
         // Each through safely: one that throws (another script's broken DOM) leaves the rest to close, and the page
         // change still reported, so that its route runs (pageChecks, popstate, hashchange); the next call sees the same
@@ -8834,6 +8837,26 @@
                 refreshStaleShelf();
             }
         });
+        onServerMessage(['LibraryChanged'], forgetUnknown);
+    }
+
+    // Items DogEar didn't know are asked about again: one may have become a book since, by a scan (LibraryChanged) or by a
+    // library ticked in DogEar's settings (onLocation). New caches, so that an older answer still on its way lands in the
+    // old ones.
+    function forgetUnknown() {
+        resolveCache = known(resolveCache);
+        resolvePending = {};
+        locateCache = known(locateCache);
+    }
+
+    function known(cache) {
+        var kept = {};
+        Object.keys(cache).forEach(function (id) {
+            if (cache[id] !== false) {
+                kept[id] = cache[id];
+            }
+        });
+        return kept;
     }
 
     // ------------------------------------------------------------------ start-up and boot
