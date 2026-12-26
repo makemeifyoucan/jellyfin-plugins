@@ -77,8 +77,8 @@ step with the code. The open limits are in dogear-limit-stop-while-loading and d
   its way, and nothing tells that from a player left empty for good (dogear-limit-stop-while-loading 6).
   When the book's start never comes, DogEar has playbackManager drop it:
   - at the Stop that ends the start (`watchStop`), unless a change of item past its stop is bound for another player;
-  - when the book's late `play()` isn't played (`unanswered`), unless a newer change of item is past its stop. Not when
-    the book gave way to another item (`gaveWay`);
+  - when the book's late `play()` isn't played (`unanswered`), or loses to a newer play still under way (`loses`),
+    unless a newer change of item is past its stop. Not when the book lost to an item that plays (`gaveWay`);
   - when `audiobooks.js` takes its start as lost (`startTimedOut`, `hub.letGo`), unless a change of item is past its
     stop.
 - **Jellyfin's controls while the book's file is on its way.** These reach the book though no player, or the one left
@@ -89,8 +89,16 @@ step with the code. The open limits are in dogear-limit-stop-while-loading and d
     `play()` has come.
 - ***a stop between two items***: a Stop ends every file on its way (`filesAsked`), not only the latest. Its `play()`
   isn't played, and is never answered: jellyfin-web would report a start, and the stopped book would show as playing.
-- ***a start elsewhere as a file loads***: a book started with no player current gives way to an item another local
-  player plays, whichever was picked first, and to another item's start in DogEar's player (`replaced`).
+- ***the newest start wins***: every play asked of playbackManager has a number (`noteStart`; DogEar's plays of one
+  start share one), and a play asked with no player current, which jellyfin-web stops for nothing, wins or loses by
+  it. A file's `play()` isn't played while a newer play is under way or one that reached a player plays there
+  (`loses`); a file loading gives way to an item another local player starts (`giveWay`) and to another item's start
+  in DogEar's player (`replaced`). What a play started isn't taken back, and Jellyfin's players aren't stopped: an
+  older song that starts once a newer book plays, plays beside it (`wcf-bug-older-song-over-marked-play`). A theme
+  song, an e-book and photos are no play a file loses to (`themeSong`, `shown`), but a theme song that starts as a
+  book loads still ends the load. DogEar's player, left current with nothing loaded by an older play, is let go for
+  the newer one, which would throw on it (`stoppedForPlay`, `letGoBefore`), but not for a pick as the queue's next file
+  loads.
 - ***a pause between two files***: what `paused()` answers while the player holds nothing. `audiobooks.js`
   (`startMove`, `watchPauseBetween`) relies on it, and on the `unpause` a Play fires there.
 
@@ -137,7 +145,7 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
 
 The root's *Scripts every device loads* budgets; README *Budgets for the device scripts* gives the numbers.
 - **Size**, of both scripts as DogEar sends them: `tests/Harness`. Every build prints both.
-- **Wraps:** `tests/js/audiobooks.test.js` (*budgets*). It also holds `player.js` at 2,500 lines at most (the
+- **Wraps:** `tests/js/audiobooks.test.js` (*budgets*). It also holds `player.js` at 3,000 lines at most (the
   user's decision; the root says 2,000): past them it needs a start-up budget of its own.
 - **Start-up** of `audiobooks.js`: run this live with DogEar alone whenever it changes, and with `--together` in the
   final check before a release: `node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js
