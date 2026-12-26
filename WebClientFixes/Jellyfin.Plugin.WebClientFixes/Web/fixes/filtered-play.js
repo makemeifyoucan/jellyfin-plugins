@@ -10,8 +10,7 @@
 // 793-799): the first show alone, too. Seen live on 12.4.
 // Here play is handed what is in the items shown: Shuffle a random mix, Play All each in the order shown, a show from
 // its next unwatched episode. The filters chose the items, and aren't put on what is in them, but for Unplayed, which
-// is as much about an episode or a song: with it on, what is played already is left out (Play All goes through a show
-// from its next unwatched episode, whatever the filter). For Play All each
+// is as much about an episode or a song: with it on, what is played already is left out. For Play All each
 // item's contents are asked for as Jellyfin does for an item played by itself (translateItemsForPlayback).
 // They are fetched before play hears of the pick, which list-pick avoids: these take several requests, and play makes
 // one. The fixes that count plays (next-stop, skipped-load, early-pause) wrap play later, so around this one: each
@@ -58,12 +57,15 @@ function someOf(pm, item, filters, limit) {
     });
 }
 
-// What is in it for Play All: what Jellyfin plays for the item by itself. last: whether it is a show cut short.
+// What is in it for Play All: what Jellyfin plays for the item by itself. A show's request takes no filters (1997-2022):
+// its watched episodes are left out here, if they are to be. last: whether it is a show cut short, with some to play.
 function allOf(pm, item, filters) {
-    var asked = { queryOptions: { Filters: filters } }; // not used for a show (1997-2053)
+    var asked = { queryOptions: { Filters: filters } }, unplayed = filters !== 'IsNotFolder';
     return pm.translateItemsForPlayback([item], asked).then(function (list) {
-        var rest = list.slice(asked.startIndex || 0); // from a show's first unwatched episode (2049)
-        rest.last = item.Type === 'Series' && list.length >= SHOW_ASKED;
+        var rest = list.slice(asked.startIndex || 0).filter(function (i) { // from a show's first unwatched episode (2049)
+            return !unplayed || !(i.UserData && i.UserData.Played);
+        });
+        rest.last = item.Type === 'Series' && rest.length > 0 && list.length >= SHOW_ASKED;
         return rest;
     });
 }
