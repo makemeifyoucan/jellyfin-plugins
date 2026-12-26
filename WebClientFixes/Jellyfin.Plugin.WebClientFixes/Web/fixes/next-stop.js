@@ -357,10 +357,9 @@ function stopInMove(m, p, run) {
 // noted (left), and isn't refused later.
 // While the fix only watches, nothing is torn down at the Stop: the bug shows as the item is about to play.
 
-// Which of the rules above a play under way in a player (handed stream) meets at a Stop before a first start: 2
-// (ended at the Stop), 3 (its answer withheld), or 0, left to Jellyfin. Rule 3 is for a song's stream alone: a
-// photo, book, PDF or comics player is handed the play's options, which name no media type (playbackmanager.js
-// v12.4 2290-2298).
+// Which rule above (2 or 3) a play under way in a player (handed stream) meets at a Stop before a first start; 0:
+// left to Jellyfin. Rule 3 is for a song's stream alone: a photo, book, PDF or comics player is handed the play's
+// options, which name no media type (playbackmanager.js v12.4 2290-2298).
 function firstStopRule(player, stream) {
     if (liveStream(stream)) {
         return 0;

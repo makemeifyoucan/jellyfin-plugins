@@ -517,12 +517,13 @@ test('next-stop', async check => {
     const off = await same('f=skipped-load', false);
     check('next-stop: ...off: the film plays after the Stop (Jellyfin\'s bug)', off.plays() && !!off.startedItems(), off.detail());
 });
+// A first Stop with Jellyfin Desktop's players (mpv's), whose queue playbackManager runs as it does jellyfin-web's.
+const desktop = (fixes, opts) => firstStop(fixes, Object.assign({ slow: true, registered: true, players: p => [p.another('mpvaudioplayer'), p.another('mpvvideoplayer', 'video')] }, opts));
 test('next-stop', async check => {
     // Jellyfin Desktop's players (mpv's), whose queue playbackManager runs as it does jellyfin-web's. A first song
     // under way in the audio one at the Stop: its answer withheld, the player torn down. A film's intro under way in
     // the video one is left to Jellyfin (it can't be kept from asking for the video page): the Stop is lost, and the
     // film, of the same play, follows its intro.
-    const desktop = (fixes, opts) => firstStop(fixes, Object.assign({ slow: true, registered: true, players: p => [p.another('mpvaudioplayer'), p.another('mpvvideoplayer', 'video')] }, opts));
     const [song, off, film] = await Promise.all([desktop('f=next-stop'), desktop('f='), desktop('f=next-stop', { film: true, pm: { intros: () => [filmItem('film0')] } })]);
     for (const t of [song, off, film]) { await t.pick(); await t.fetched(); await until(() => t.loading().length > 0, 30000); await t.pm.stop(); await followed(); await t.arriveAll(); }
     check('next-stop: a Stop while a first song loads in Jellyfin Desktop\'s audio player: not reported playing, torn down, counted once', allStopped(song), song.detail());
@@ -552,7 +553,7 @@ test('next-stop', async check => {
     // A play refused where the players are asked leaves no number on its item: the page's one item, pressed twice in
     // Jellyfin Desktop, the first press left to Jellyfin in mpv's video player, the second refused. The film, played
     // again from the queue (Repeat One), starts.
-    const t = await firstStop('f=next-stop', { slow: true, film: true, registered: true, players: p => [p.another('mpvaudioplayer'), p.another('mpvvideoplayer', 'video')] });
+    const t = await desktop('f=next-stop', { film: true });
     await t.pick(); await t.fetched(); await until(() => t.loading().length > 0, 30000);
     t.pm.hold('precheck');
     t.pm.play({ items: [t.item] }).catch(() => {});
