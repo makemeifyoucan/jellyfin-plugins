@@ -360,9 +360,10 @@ function handOver(what, run, next) {
 // items it plays itself): each fix that steps into it does so once per player (mark: set on the player), every fix
 // through the player's one wrapper of it (chainMethod; a second one over another script's wrapper put in between).
 // handler(streamInfo, play, player) runs for each play, play() being the play before it (Jellyfin's own, or an
-// earlier fix's part) for that very call; the handler's answer is the play's. A later fix's handler runs first. A
+// earlier fix's part) for that very call; the handler's answer is the play's. A later fix's handler runs first, and
+// one asked to be (first) before them all. A
 // handler failing lets the play go on as if that fix weren't there (handOver). Whether it stepped in now.
-function onPlay(player, mark, handler) {
+function onPlay(player, mark, handler, first) {
     if (!player || typeof player.play !== 'function' || player[mark]) {
         return false;
     }
@@ -376,7 +377,7 @@ function onPlay(player, mark, handler) {
                 return before.apply(self, args);
             });
         };
-    });
+    }, null, first);
 }
 
 // A play's answer (result, a promise), unless withheld() says as it comes that Jellyfin isn't to have it: then none
