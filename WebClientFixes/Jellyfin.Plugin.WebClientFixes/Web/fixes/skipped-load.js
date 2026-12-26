@@ -64,10 +64,10 @@
 //    stopped again, at 0:00.
 //    A play with another plugin's mark, a book of DogEar's, makes older ones go no further the same way.
 // 9. A song or film picked while a book loads in another plugin's player, whose play is out of sight (2), plays, and
-//    that plugin ends the book's load as the song starts (DogEar: giveWay). Where the book starts first, while the
-//    song is fetched, both would play, and a Stop would end the song alone (seen live on 12.4): playbackManager
-//    stopped nothing for the song, asked for with no player current. The book isn't this fix's to stop, so the song
-//    isn't started.
+//    that plugin ends the book's load as the song starts (DogEar: giveWay). Where the book starts first, both
+//    would play, and a Stop would end the song alone (seen live on 12.4): playbackManager stopped nothing for the
+//    song, asked for with no player current. The book isn't this fix's to stop, so the song goes: its load as the book
+//    starts (playbackstart), or, still being fetched then, as its player is handed its stream (startedElsewhere).
 // Left: the song or film rule 9 drops, though picked last. One of the user's that has started in Jellyfin's players,
 // picked first or last, plays on beside the other, as Jellyfin has it: stopping it could stop the later pick, and
 // would empty a queue both are in. A play with no number (theme media, Next) is told from the others by where it is,
@@ -160,7 +160,8 @@ function holdsElement(load) {
 function tookElement(load) {
     var player = load.player;
     var hls = player._hlsPlayer;
-    return !!hls && hls.media === loadElement(player) && isStreamUrl(player.currentSrc(), load);
+    var el = loadElement(player); // none, as a destroyed hls.js has: the player holds nothing
+    return !!hls && !!el && hls.media === el && isStreamUrl(player.currentSrc(), load);
 }
 
 // Whether a load is over (rules 2 and 6).
@@ -301,11 +302,12 @@ function withhold(player, stream, had, tell, current) {
     return new Promise(noop);
 }
 
-// Rule 9: whether another plugin's player is current with an item that has started. Not one playbackManager stopped for
-// the item now handed over: it has taken that player's stream away (3627).
+// Rule 9: whether another plugin's player is current with an item that has started, its stream being changed or not (a
+// reload's is marked started only as it plays: 1810). Not one playbackManager stopped for the item now handed over: it
+// has taken that player's stream away (3627).
 function startedElsewhere() {
-    var current = currentPlayer(foundPm);
-    return otherLocalPlayer(current) && !!current.streamInfo && current.streamInfo.started === true;
+    var current = currentPlayer(foundPm), stream = current && current.streamInfo;
+    return otherLocalPlayer(current) && !!stream && (stream.started === true || isReload(stream));
 }
 
 // Rules 5 to 7, and 9: a stream reaching a player, before any other fix's part (onPlay).
@@ -400,6 +402,9 @@ function hookSkippedLoads(pm) {
         // Rules 7 and 8: a start names no play, and counts as the newest one's, which so is no failed one (a player
         // of another plugin's is handed its stream out of sight).
         playHanded(newestPlay);
+        if (otherLocalPlayer(player)) { // rule 9: what one of Jellyfin's players still loads
+            passLoads(openLoads, player);
+        }
     });
     chainMethod(pm, 'play', function (play) {
         return function () {

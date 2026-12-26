@@ -821,3 +821,42 @@ test('skipped-load', async check => {
     waiting.forEach(fn => fn()); await wait(1500);
     check('skipped-load: a converted film whose hls.js comes once a newer film plays in the same player isn\'t started beside it', waiting.length === 1 && two.sounding() === 'film2' && two.now() === 'film2' && two.startedItems() === 'film2' && !two.failed(), `${waiting.length} ${two.detail()}`);
 });
+test('skipped-load', async check => {
+    // Round 5. A book loading in another plugin's player as a song or film is picked, whose player has it, held at what
+    // (its HEAD request or its file) as the book starts: it isn't played beside the book.
+    const raced = async (what, next = song3, over) => {
+        const t = await besideBooks('f=skipped-load');
+        if (over) { await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed(); }
+        await t.pickHeld('file', book, MARK); await until(() => t.loading().length, 9000);
+        await t.pickHeld(what, next); if (what === 'file') { await until(() => t.loading().length > 1, 9000); }
+        await t.file('songbook1'); await until(() => t.now() === 'songbook1', 9000); await followed();
+        if (what === 'head') { t.media.defaultDuration = 180; await t.head(); } else { await t.file(next.Id); }
+        await wait(1500);
+        t.heard = t.sounding(); t.shown = t.now(); t.said = t.detail();
+        await t.pm.stop(); await wait(1500);
+        return t;
+    };
+    for (const t of await Promise.all([raced('file'), raced('head'), raced('file', film1), raced('file', song3, true)])) {
+        check('skipped-load: a song or film picked as another plugin\'s book loads, still loading as the book starts: the book alone plays, and a Stop ends it', t.heard === 'songbook1' && t.shown === 'songbook1' && !t.sounding() && !t.pm.getCurrentPlayer() && t.counted() === 1 && !t.failed(), t.said + ' | after a Stop ' + t.detail());
+    }
+    // The book's stream being changed (a new quality) as the song reaches its player: it plays all the same.
+    const changing = await besideBooks('f=skipped-load');
+    await changing.pickHeld('file', book, MARK); await until(() => changing.loading().length, 9000);
+    await changing.pickHeld('info', song3); changing.pm.unhold('playbackInfo');
+    await changing.file('songbook1'); await until(() => changing.now() === 'songbook1', 9000); await followed();
+    changing.media.defaultDuration = undefined; newQuality(changing); await until(() => changing.loading().length, 9000);
+    const other = changing.pm.getCurrentPlayer(), change = other.streamInfo.started;
+    changing.media.defaultDuration = 180; await changing.info(); await changing.file('songbook1'); await wait(1500);
+    check('skipped-load: a song fetched as a book\'s stream is being changed isn\'t played beside it', !change && changing.sounding() === 'songbook1' && changing.now() === 'songbook1' && changing.startedItems() === 'songbook1' && changing.counted() === 1 && !changing.failed(), `${change} ${changing.detail()}`);
+    // A converted film waiting for hls.js, then a book or a song that plays; hls.js comes, and its playlist fails.
+    const profile = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', VideoCodec: 'h264', AudioCodec: 'aac', Context: 'Streaming' }] };
+    for (const next of [book, song2]) {
+        const t = await besideBooks('f=skipped-load', { profile }), waiting = holdHls(t);
+        t.media.defaultDuration = 180;
+        t.pm.play({ items: [Object.assign({}, film1)], fullscreen: true }).catch(() => {}); await until(() => waiting.length, 9000);
+        await t.pick(next, next === book ? MARK : {}); await until(() => t.now() === next.Id, 9000); await followed();
+        t.Hls.hold = true; waiting.forEach(fn => fn()); await wait(300);
+        t.Hls.instances.forEach(h => h.fail({ type: 'networkError', fatal: true, response: { code: 404 } })); await wait(1500);
+        check(`skipped-load: a dropped film whose late hls.js fails isn't shown as playing over ${next.Id}`, waiting.length === 1 && t.Hls.instances.length === 1 && t.sounding() === next.Id && t.now() === next.Id && t.startedItems() === next.Id && !t.failed(), `${waiting.length} ${t.Hls.instances.length} ${t.detail()}`);
+    }
+});
