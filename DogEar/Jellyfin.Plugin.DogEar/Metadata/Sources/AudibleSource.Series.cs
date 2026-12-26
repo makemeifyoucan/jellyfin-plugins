@@ -54,11 +54,10 @@ public sealed partial class AudibleSource
             .ToList();
     }
 
-    // The series these books are in: by how many of them are in it with a number, and how close its title is to the folder's.
-    // Audible gives a book every series it is in, in no order: a sub-series ("Discworld: Ankh-Morpork City Watch") and the
-    // one around it hold the same books, bar an edition listed in one of them alone. So the name tells those two apart, and
-    // the count leaves out a book matched to a wrong one, another edition or a box set. Of two that share a book, one of
-    // exactly the folder's name is the one: a wrong match's series shares none.
+    // The series these books are in: the one most of them are in with a number, which leaves out a book matched to a wrong
+    // one, another edition or a box set. Audible gives a book every series it is in, in no order: a sub-series ("Discworld:
+    // Ankh-Morpork City Watch") and the one around it hold the same books, bar an edition listed in one of them alone. So of
+    // that one and those it shares a book with, the one whose title is closest to the folder's name.
     private async Task<string?> SeriesAsinAsync(string catalog, IEnumerable<string> bookAsins, string? seriesName, CancellationToken ct)
     {
         // Asked for none, or for something that is no ASIN (typed as one), Audible answers with its newest releases.
@@ -70,12 +69,21 @@ public sealed partial class AudibleSource
 
         using var doc = await GetJsonAsync($"{catalog}?asins={string.Join(',', asins.Select(Q))}&response_groups=series", ct).ConfigureAwait(false);
         var found = (doc?.RootElement.Arr("products") ?? [])
-            .SelectMany((p, book) => p.Arr("series").Select(s => (Asin: s.Str("asin"), Closeness: TextMatch.Similarity(seriesName, s.Str("title")), Numbered: !string.IsNullOrEmpty(s.Str("sequence")), Book: book)))
+            .SelectMany((p, book) => p.Arr("series").Select(s => (Asin: s.Str("asin"), Closeness: Closeness(seriesName, s.Str("title")), Numbered: !string.IsNullOrEmpty(s.Str("sequence")), Book: book)))
             .Where(s => !string.IsNullOrEmpty(s.Asin) && (s.Numbered || s.Closeness == 1))
             .GroupBy(s => s.Asin, (asin, of) => { var all = of.ToList(); return (Asin: asin, all[0].Closeness, Books: all.Select(s => s.Book).ToHashSet()); })
-            .OrderByDescending(s => ((double)s.Books.Count / asins.Count) + s.Closeness)
+            .OrderByDescending(s => s.Books.Count).ThenByDescending(s => s.Closeness)
             .ToList();
-        return found.FirstOrDefault(s => s.Closeness == 1 && s.Books.Overlaps(found[0].Books)).Asin ?? found.FirstOrDefault().Asin;
+        return found.Where(s => s.Books.Overlaps(found[0].Books)).OrderByDescending(s => s.Closeness).FirstOrDefault().Asin;
+    }
+
+    // How close a series' title is to the folder's name, or to what follows its dash ("Realm of the Elderlings - The Farseer
+    // Trilogy"). Less than two words in five in common is no likeness, but chance.
+    private static double Closeness(string? folder, string? title)
+    {
+        var dash = folder?.LastIndexOf(" - ", StringComparison.Ordinal) ?? -1;
+        var alike = Math.Max(TextMatch.Similarity(folder, title), dash > 0 ? TextMatch.Similarity(folder![(dash + 3)..], title) : 0); // ! : it has a dash
+        return alike < 0.4 ? 0 : alike;
     }
 
     private async Task<List<(string Asin, string Sequence, int Sort, bool Placeholder)>> ChildrenAsync(string catalog, string seriesAsin, CancellationToken ct)

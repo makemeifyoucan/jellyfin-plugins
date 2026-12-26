@@ -158,7 +158,8 @@ public sealed class NewInSeries : IDisposable
                         }
                     }
 
-                    watch.Released = known.ToList();
+                    // Only what is listed now: with the list of another series, the old one's numbers would hide its next books.
+                    watch.Released = released.Select(e => e.NumberKey).Distinct().ToList();
                     watch.New.RemoveAll(n => !n.ShownAt(now) || owns(n.ToEntry()));
                 }
 

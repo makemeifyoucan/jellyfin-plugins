@@ -2283,6 +2283,9 @@ foreach (var (folder, wanted, held) in new (string, string, string[])[]
     ("Discworld", "Discworld", [Watch + "#1; Discworld#8", Watch + "#5"]), // an edition listed in the sub-series alone
     ("Discworld - City Watch", Watch, ["Discworld#15; " + Watch + "#2"]),
     ("The Saga", "The Saga Trilogy", ["The Saga#1", "The Saga Trilogy#1", "The Saga Trilogy#2"]), // a wrong book in a series of that very name
+    ("The Saga", "Saga Chronicles", ["The Saga#1", "Saga Chronicles#1", "Saga Chronicles#2"]),
+    (Realm + " - " + Farseer, Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2", Farseer + "#3; " + Realm + "#3"]),
+    ("Pratchett's Best", "Discworld", ["Discworld#15; " + Watch + "#2", "Discworld#1"]), // a name like neither's
     ("The Farseer", Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2"]),
     ("Wax & Wayne", "Wax and Wayne", ["Wax and Wayne#1; The Cosmere#; The Mistborn Saga#4", "The Cosmere#; The Mistborn Saga#6; Wax and Wayne#3", "The Mistborn Saga#7; The Cosmere#; Wax and Wayne#4"]),
     ("The Realm of the Elderlings", Realm, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2", Farseer + "#3; " + Realm + "#3", "The Liveship Traders#1; " + Realm + "#4"]),
@@ -6727,6 +6730,18 @@ Check("daily tasks: at a time of day, so a restart every day doesn't put them of
 var newsAgain = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: kept across restarts", newsAgain.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }) && await newsAgain.CheckAsync(default) == 0);
 Release(newsAgain);
+// The list comes from another series than before (a wrong match put right): its next book is news, whatever number the old
+// list had it under.
+Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"), ("B0COTHER09", "9", "BK_A", "Another Series", "2001-01-01"));
+var switchDir = DataDirWith();
+var switched = new NewInSeries(newsLookup, svc, everyone, PathsAt(switchDir), NullLogger<NewInSeries>.Instance);
+var switchNews = new List<int> { await switched.CheckAsync(default) };
+Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"));
+switchNews.Add(await switched.CheckAsync(default));
+Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"), ("B0CNEXT009", "9", "BK_A", "Children of Next", lastYear));
+switchNews.Add(await switched.CheckAsync(default));
+Check("new in series: the list from another series now: a number only the old one had is news once it's out", switchNews.SequenceEqual(new[] { 0, 0, 1 }), string.Join(",", switchNews));
+Release(switched);
 // A box set ("1-3") listed before box sets had their own key was recorded under its first number: not news after the update.
 var newsFile = Path.Combine(tmp, "Audiobooks", "new-in-series.json");
 File.WriteAllText(newsFile, File.ReadAllText(newsFile).Replace("\"RangesKeyed\":true", "\"RangesKeyed\":false", StringComparison.Ordinal));
