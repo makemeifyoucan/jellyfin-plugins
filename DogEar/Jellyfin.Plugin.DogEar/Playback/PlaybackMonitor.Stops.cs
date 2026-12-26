@@ -160,7 +160,12 @@ public sealed partial class PlaybackMonitor
                 continue;
             }
 
-            SetProgress(user, e, ref book, finished ? runtime : ticks, finished, HeardBefore(e, user, ref book, last));
+            SetProgress(user, e, ref book, finished ? runtime : ticks, finished);
+            if (HeardBefore(e, user, ref book, last) is { } heard && _store.Get(user.Id, e.Item.Id)?.T != prior?.T)
+            {
+                // Dated anew only now, so that a finish counted above.
+                _books.SetFileProgress(book, user, e.Item.Id, finished ? runtime : ticks, finished, e.Session?.DeviceId, heard);
+            }
         }
 
         return true;
@@ -169,10 +174,11 @@ public sealed partial class PlaybackMonitor
     // When what a late Stop tells was heard: just before the book's next start in this session, if one came since this
     // file's last report; null: now. A transcoded file's Stop is handled only once its transcode has ended
     // (PlaystateController.cs v12.4 lines 251-258), and dated then it would be the place over the file playing since
-    // (dogear-bug-converted-pick-late-stop).
+    // (dogear-bug-converted-pick-late-stop). Such a Stop always carries a play session id (lines 252-255), one of a file
+    // played directly none: that one may be another tab's, whose play has gone on.
     private DateTime? HeardBefore(PlaybackStopEventArgs e, User user, ref Book? book, LastPlace? last)
     {
-        if (e.Session is not { } session || last is not { At: var heard } || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known)
+        if (string.IsNullOrEmpty(e.PlaySessionId) || e.Session is not { } session || last is not { At: var heard } || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known)
         {
             return null;
         }

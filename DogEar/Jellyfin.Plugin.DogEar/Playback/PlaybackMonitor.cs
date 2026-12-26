@@ -431,14 +431,14 @@ public sealed partial class PlaybackMonitor : IHostedService
         string.IsNullOrEmpty(e.PlaySessionId) ? e.Session?.Id ?? e.DeviceId ?? string.Empty : e.PlaySessionId;
 
     // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
-    private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished, DateTime? heardUtc = null)
+    private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished)
     {
         if (finished)
         {
             book ??= _books.Index.FindByAnyId(e.Item.Id);
         }
 
-        _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.DeviceId, heardUtc);
+        _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.DeviceId);
     }
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
