@@ -76,8 +76,10 @@ public sealed class PlaybackController : DogEarControllerBase
     }
 
     /// <summary>
-    /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart. pressed: Next,
-    /// Previous or the player itself came to that chapter, the listener didn't pick it (<see cref="BookService.NotePick"/>).
+    /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart. fileId and
+    /// positionTicks: where the page has that chapter, which counts before its number (<see cref="BookService.BuildPlan"/>).
+    /// pressed: Next, Previous or the player itself came to that chapter, the listener didn't pick it
+    /// (<see cref="BookService.NotePick"/>).
     /// </summary>
     [HttpPost("Books/{id}/Play")]
     public async Task<ActionResult<PlayPlanDto>> PlayAsync(
@@ -88,9 +90,11 @@ public sealed class PlaybackController : DogEarControllerBase
         [FromQuery] string? sessionId = null,
         [FromQuery] bool deliver = true,
         [FromQuery] bool pressed = false,
+        [FromQuery] Guid? fileId = null,
+        [FromQuery] long positionTicks = 0,
         CancellationToken ct = default)
     {
-        if (!TryResolve(id, out var user, out var book, out var error, sameFiles: chapterIndex is not null))
+        if (!TryResolve(id, out var user, out var book, out var error, sameFiles: chapterIndex is not null || fileId is not null))
         {
             return error;
         }
@@ -102,13 +106,20 @@ public sealed class PlaybackController : DogEarControllerBase
             Books.CancelStartOver(book, user);
         }
 
-        var plan = Books.BuildPlan(book, user, chapterIndex, bookPositionTicks, fromStart);
+        if (pressed && fileId is Guid known && book.IndexOf(known) < 0)
+        {
+            // Next into a file with a new id (renamed or converted as the book plays): by its number, as nobody picked one
+            // from a list, or could pick again on a locked phone.
+            fileId = null;
+        }
+
+        var plan = Books.BuildPlan(book, user, chapterIndex, bookPositionTicks, fromStart, fileId, positionTicks);
         if (plan.Error is not null)
         {
             return Ok(plan); // nothing to start: the page says why
         }
 
-        var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null) && plan.ItemIds.Length > 0;
+        var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null || fileId is not null) && plan.ItemIds.Length > 0;
         // What the book's start on that device finds waiting. Before a send: the start can come back first.
         void AwaitStart(string? device)
         {

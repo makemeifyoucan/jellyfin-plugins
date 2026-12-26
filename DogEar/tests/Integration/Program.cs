@@ -4093,6 +4093,17 @@ foreach (var reached in new[] { true, false })
 
 connected = true;
 Check("play: a chapter the book no longer has is refused, not the book from its start", goneChapter is { Error: "chapters-changed", Sent: false } && goneBefore is { Error: "chapters-changed" }, goneChapter?.Error);
+// A chapter named by its place, as the pages do: the chapters can have been edited since the page read them, so its number
+// can be another chapter's, or none's (dogear-limit-chapter-list-stale 1).
+async Task<PlayPlanDto?> PlayPlace(int? chapter, Guid file, double minutes) =>
+    PlanOf(await playback.PlayAsync(relisten.Id, chapter, null, deliver: false, fileId: file, positionTicks: TimeSpan.FromMinutes(minutes).Ticks));
+var secondFile = againFiles[1].Id;
+Check("play: a chapter named by its place plays there, whichever has its number now", await PlayPlace(0, secondFile, 4) is { Error: null, StartIndex: 1 } placed && placed.StartPositionTicks == TimeSpan.FromMinutes(4).Ticks);
+Check("... also with a number the book no longer has, and is noted as picked", await PlayPlace(chapterCount, secondFile, 4) is { Error: null, StartIndex: 1 } && svc.TakePick(user.Id, relisten, secondFile, null) is { Ticks: 4 * TimeSpan.TicksPerMinute });
+Check("... by Next in a file it doesn't have (renamed or converted since: a new id): the chapter with its number, nobody picked one",
+    PlanOf(await playback.PlayAsync(relisten.Id, lastPart, null, deliver: false, pressed: true, fileId: Guid.NewGuid())) is { Error: null, StartPositionTicks: 0 } nextTo && nextTo.StartIndex == againFiles.Count - 1);
+Check("... a place the book no longer has is refused: a file it doesn't have (whose id can be new), even if the chapter with its number starts alike, past its file's end, before its start",
+    await PlayPlace(lastPart, Guid.NewGuid(), 0) is { Error: "chapters-changed" } && await PlayPlace(0, secondFile, 10000) is { Error: "chapters-changed" } && await PlayPlace(0, secondFile, -1) is { Error: "chapters-changed" });
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("play: refused, it drops a \"Play from beginning\" still waiting", svc.GetResume(relisten, user).BookPositionTicks == placeBefore);

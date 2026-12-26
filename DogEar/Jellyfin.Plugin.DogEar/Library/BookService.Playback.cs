@@ -29,9 +29,12 @@ public sealed partial class BookService
     private readonly Storage.ExpiringCache<(Guid User, Guid Book), string> _startOvers = new(TimeSpan.FromMinutes(2), 1000);
 
     /// <summary>
-    /// Builds the queue and start point for a book.
+    /// Builds the queue and start point for a book. <paramref name="fileId"/>: a chapter picked on a page, by its place (the
+    /// file it is in and <paramref name="positionTicks"/> into it), as Jellyfin's own chapter cards start one
+    /// (<c>chaptercardbuilder.js:92</c>, <c>shortcuts.js:262</c> at 12.4). It goes before <paramref name="chapterIndex"/>:
+    /// the page's list can be older than an edit, and its number another chapter's by now.
     /// </summary>
-    public PlayPlanDto BuildPlan(Book book, User user, int? chapterIndex, long? bookPositionTicks, bool fromStart)
+    public PlayPlanDto BuildPlan(Book book, User user, int? chapterIndex, long? bookPositionTicks, bool fromStart, Guid? fileId = null, long positionTicks = 0)
     {
         var plan = NewPlan(book);
         if (FilesChanging(book)) // what is heard now would be undone as everyone's places move to the new files
@@ -43,6 +46,22 @@ public sealed partial class BookService
         if (fromStart)
         {
             return StartOfStory(book, plan);
+        }
+
+        if (fileId is Guid picked)
+        {
+            var file = book.IndexOf(picked);
+            if (file < 0 || positionTicks < 0 || (book.Files[file].RunTimeTicks is > 0 and var length && positionTicks >= length))
+            {
+                // The book no longer has that place. Not the chapter with its number instead, for a file renamed or
+                // converted since (a new id): where each file is a chapter, nothing tells that it is the same one.
+                plan.Error = "chapters-changed";
+                return plan;
+            }
+
+            plan.StartIndex = file;
+            plan.StartPositionTicks = positionTicks;
+            return plan;
         }
 
         if (chapterIndex is int ci)
@@ -59,7 +78,7 @@ public sealed partial class BookService
             }
             else
             {
-                // An open page names a chapter of the list it loaded, which can have been edited since.
+                // From a page of an earlier DogEar, which names only the number: its list can have been edited since.
                 plan.Error = "chapters-changed";
             }
 
