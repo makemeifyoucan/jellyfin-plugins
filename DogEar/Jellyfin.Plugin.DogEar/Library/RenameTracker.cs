@@ -239,8 +239,7 @@ public sealed class RenameTracker : IHostedService
     // same order. Null when they aren't its files: one replaced by another encode keeps its item, not its length.
     private List<int>? PlacesNow(Book book, IReadOnlyList<FileKey?> stored)
     {
-        var then = book.Files.Select((f, i) => _editKeys.TryGetValue(f.Id, out var last) && last.Length is { } was && f.RunTimeTicks is { } now
-            && Math.Abs(was - now) < TimeSpan.TicksPerSecond ? last.Key : book.KeyAt(i)).ToList();
+        var then = book.Files.Select((f, i) => _editKeys.TryGetValue(f.Id, out var last) && last.SameLength(f) ? last.Key : book.KeyAt(i)).ToList();
         var at = stored.Select(k => k is null ? -1 : then.IndexOf(k)).ToList();
         if (at.Count == then.Count && !at.Contains(-1) && at.Distinct().Count() == at.Count)
         {
@@ -293,7 +292,8 @@ public sealed class RenameTracker : IHostedService
             var key = pos.Key!; // ! : picked
             if (files.TryGetValue(item, out var at))
             {
-                if (!keyed.BeingRead(at.Book) && (keyed.InBook(key, at.Book) ?? keyed.Elsewhere(key, at.Book)) is Guid other)
+                if (!keyed.BeingRead(at.Book) && (keyed.InBook(key, at.Book) ?? keyed.Elsewhere(key, at.Book)) is Guid other
+                    && !keyed.WaitsFor(files[other].Book, at.Book))
                 {
                     moves.Add((user, item, other, key));
                 }
@@ -572,7 +572,11 @@ public sealed class RenameTracker : IHostedService
 
     // A file as a pass found it: its key, its length, since when a file of that size is at its item, and whether the last
     // pass had it.
-    private sealed record Seen(FileKey Key, long? Length, DateTime Since, bool Listed = true);
+    private sealed record Seen(FileKey Key, long? Length, DateTime Since, bool Listed = true)
+    {
+        // Whether the item has a file as long as then: its tags changed (its size), it isn't another encode.
+        public bool SameLength(BaseItem now) => Length is { } was && now.RunTimeTicks is { } length && Math.Abs(was - length) < TimeSpan.TicksPerSecond;
+    }
 
     // The files of the index by their key as it is now, and by the one they had when their tags changed since the last pass
     // (lastKeys, by item). Every match shares the wanted size, so only that size's files need comparing.
@@ -581,6 +585,8 @@ public sealed class RenameTracker : IHostedService
         private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _now = new();
         private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _before = new();
         private readonly Dictionary<Guid, bool> _beingRead = new();
+        private readonly bool _firstPass = lastKeys.Count == 0;
+        private HashSet<long>? _lastSizes;
 
         public bool IsEmpty => _now.Count == 0;
 
@@ -632,11 +638,12 @@ public sealed class RenameTracker : IHostedService
         // it can't be told.
         public Guid? InBook(FileKey wanted, Book book) => Find(wanted, book.Id) is Guid id && KeyOf(id)?.Size == wanted.Size ? id : null;
 
-        // The file of that size in another book, when the book it was in has none, and it came there lately: one that was
-        // there all along is another copy's.
+        // The file of that size in another book, when it went there from this one: this book has none of that size, nor that
+        // file with other tags, and the other got it lately. One that was there all along is another copy's.
         public Guid? Elsewhere(FileKey wanted, Book book)
         {
-            if (!_now.TryGetValue(wanted.Size, out var bucket) || bucket.Any(f => files[f.Id].Book.Id == book.Id))
+            if (!_now.TryGetValue(wanted.Size, out var bucket) || bucket.Any(f => files[f.Id].Book.Id == book.Id)
+                || (FindIn(_before, wanted, book.Id) is Guid was && Retagged(was)))
             {
                 return null;
             }
@@ -644,8 +651,15 @@ public sealed class RenameTracker : IHostedService
             return Match(bucket, wanted) is Guid id && Since(id, wanted.Size) > DateTime.UtcNow - Recent ? id : null;
         }
 
-        // Since when a file of this size is at this item, as far as the passes since the start know.
-        private DateTime Since(Guid id, long size) => Last(id) is { } last && last.Key.Size == size ? last.Since : DateTime.UtcNow;
+        // Whether only the tags of the file at an item changed since the last pass: it is as long as it was, and no file had
+        // the size it has now (a file renumbered has the size it had under its old number).
+        private bool Retagged(Guid id) => files[id] is var (book, index) && Last(id)?.SameLength(book.Files[index]) == true
+            && !(_lastSizes ??= lastKeys.Values.Where(k => k.Listed).Select(k => k.Key.Size).ToHashSet()).Contains(KeyOf(id)?.Size ?? 0);
+
+        // Since when a file of this size is at this item. For all along when the first pass after a start finds it there, for
+        // all that is known; and one whose drive was away was there before.
+        private DateTime Since(Guid id, long size) => lastKeys.TryGetValue(id, out var last) && last.Key.Size == size ? last.Since
+            : _firstPass ? DateTime.MinValue : DateTime.UtcNow;
 
         // Whether Jellyfin has yet to read some of a book's files as they are on disk now. It reads them one by one, and a
         // pass can come in between: files renumbered in place then look half as they were. Looked up once a pass, and only
@@ -686,6 +700,10 @@ public sealed class RenameTracker : IHostedService
 
             return waits;
         }
+
+        // Whether what is stored for a book (from) can't go to another yet, as that one is being read: what is stored there may
+        // still have to make room. Then nothing changes for either, as if both were being read.
+        public bool WaitsFor(Book other, Book from) => BeingRead(other) && (_beingRead[from.Id] = true);
 
         // BeingRead's answer for a book looked up already; false for any other. No disk: it is asked under the store's lock.
         public bool SeenBeingRead(Book book) => _beingRead.GetValueOrDefault(book.Id);
