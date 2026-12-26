@@ -1695,6 +1695,86 @@ Raise("PlaybackStart", StartOf(ch[1]));
 Raise("PlaybackStopped", StopOf(ch[1], 0, ""));
 var laterNext = Picked();
 Check("a file picked, another file of the book started instead, then Next to the first: not a pick any more", laterNext == "2@720", laterNext);
+// Transcoded, the Stop of the file before is handled only once the next has started (PlaystateController.cs v12.4 lines
+// 251-258): what it tells was heard before that start (dogear-bug-converted-pick-late-stop). late: that Stop, before or
+// after file 3's first report; playsOn: file 2 has gone on in another tab, one session with this one.
+string PickedOverLateStop(bool picked, bool afterReport, bool playsOn = false)
+{
+    ResetLateStop();
+    _ = PressedNext(null);
+    ResetLateStop();
+    Raise("PlaybackStart", StartOf(ch[1], 12));
+    Raise("PlaybackProgress", Prog(ch[1], 12.5, playSessionId: "file2"));
+    if (picked) { svc.NotePick(user.Id, mist, 2, 0, session.DeviceId); }
+    Raise("PlaybackStart", StartOf(ch[2]));
+    void Late() => Raise("PlaybackStopped", StopOf(ch[1], (12.6 * 60) + (playsOn ? 60 : 0), "file2"));
+    if (!afterReport) { Late(); }
+    Raise("PlaybackProgress", Prog(ch[2], 0, playSessionId: "file3"));
+    if (playsOn) { Raise("PlaybackProgress", Prog(ch[1], 13, playSessionId: "file2")); }
+    if (afterReport) { Late(); }
+    Raise("PlaybackStopped", StopOf(ch[2], 4, "file3"));
+    return FilePlace();
+}
+
+foreach (var (what, got, want) in new[]
+{
+    ("picked, the Stop after its first report", PickedOverLateStop(true, true), "3@4"),
+    ("picked, the Stop before its first report", PickedOverLateStop(true, false), "3@4"),
+    ("come to with Next, the Stop after its first report", PickedOverLateStop(false, true), "2@756"),
+    ("come to with Next, the Stop before its first report", PickedOverLateStop(false, false), "2@756"),
+    ("picked, file 2 playing on in another tab, then stopped there", PickedOverLateStop(true, true, true), "2@816"),
+})
+{
+    Check($"file 3 {what} of a transcoded file 2, stopped in its first seconds: the place is {want}", got == want, got);
+}
+
+// Played directly (no play session id), a Stop isn't held back: file 2 went on in another tab, with no report since.
+ResetLateStop();
+_ = PressedNext(null);
+Raise("PlaybackStart", StartOf(ch[1], 12));
+svc.NotePick(user.Id, mist, 2, 0, session.DeviceId);
+Raise("PlaybackStart", StartOf(ch[2]));
+Raise("PlaybackStopped", StopOf(ch[2], 3, ""));
+Raise("PlaybackStopped", StopOf(ch[1], 12.2 * 60, ""));
+Check("a file 2 played directly, stopped in another tab after file 3 was picked and stopped here: the place is file 2's", FilePlace() == "2@732", FilePlace());
+
+// Paused for hours, then left for another file: the late Stop at the same place doesn't date it anew (smart rewind).
+ResetLateStop();
+_ = PressedNext(null);
+var pausedAt = DateTime.UtcNow.AddHours(-8);
+store.Set(user.Id, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false, heardUtc: pausedAt);
+Raise("PlaybackStart", StartOf(ch[1], 12));
+Raise("PlaybackStart", StartOf(ch[2]));
+Raise("PlaybackStopped", StopOf(ch[1], 12 * 60, "file2"));
+Check("a late Stop at the place the file was left paused at keeps when it was heard", store.Get(user.Id, ch[1].Id)?.T == pausedAt, store.Get(user.Id, ch[1].Id)?.T.ToString("O"));
+
+// The last file's late Stop at its end: the listen is finished, though a chapter of file 1 was picked in its last seconds.
+ResetLateStop();
+foreach (var file in ch.SkipLast(1)) { svc.SetFileProgress(mist, user, file.Id, file.RunTimeTicks ?? 0, true); }
+svc.SetFileProgress(mist, user, ch[^1].Id, (ch[^1].RunTimeTicks ?? 0) - TimeSpan.FromMinutes(2).Ticks, false);
+svc.Listening.Add(user.Id, mist.Id, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow, heard: TimeSpan.FromTicks(mist.DurationTicks)); // heard whole since any finish
+var finishes = svc.Listening.TimesFinished(user.Id, mist.Id);
+Raise("PlaybackStart", StartOf(ch[^1], 1));
+svc.NotePick(user.Id, mist, 0, 0, session.DeviceId);
+Raise("PlaybackStart", StartOf(ch[0]));
+Raise("PlaybackProgress", Prog(ch[0], 0, playSessionId: "file1"));
+Raise("PlaybackStopped", StopOf(ch[^1], TimeSpan.FromTicks(ch[^1].RunTimeTicks ?? 0).TotalSeconds, "last"));
+var (counted, placeAfter) = (svc.Listening.TimesFinished(user.Id, mist.Id) - finishes, FilePlace());
+Check("a chapter of file 1 picked in the last file's last seconds, its Stop late: the finish counts, and the place is in file 1", counted == 1 && placeAfter == "1@0", $"{counted} {placeAfter}");
+Raise("PlaybackStopped", StopOf(ch[0], 0, "file1"));
+store.Remove(user.Id, ch.Select(c => c.Id));
+
+// A place dated back is the play's own: one set or cleared by hand between the two writes stays the listener's.
+var (dated, heardAt) = (Guid.NewGuid(), DateTime.UtcNow.AddMinutes(-1));
+store.Set(user.Id, dated, 5, true, playedOn: "phone");
+store.Set(user.Id, dated, 7, false);
+var byHandAt = store.Get(user.Id, dated)?.T;
+store.DateBack(user.Id, dated, "phone", null, heardAt);
+Check("a place set by hand just after a play's isn't dated back", store.Get(user.Id, dated) is { P: 7 } byHand && byHand.T == byHandAt, store.Get(user.Id, dated)?.T.ToString("O"));
+store.Remove(user.Id, new[] { dated });
+store.DateBack(user.Id, dated, "phone", null, heardAt);
+Check("a place cleared by hand just after a play's stays cleared", store.Get(user.Id, dated) is null, store.Get(user.Id, dated)?.P.ToString());
+
 ResetLateStop();
 if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
 store.Remove(user.Id, new[] { ch[1].Id }); // written anew, last: the same place again keeps its old time
