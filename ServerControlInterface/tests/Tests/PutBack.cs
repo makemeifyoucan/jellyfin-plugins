@@ -16,6 +16,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 static class PutBack
 {
     private const string General = "config/system.xml";
+    private const string Transcoding = "config/encoding.xml";
     private const string DogEar = "plugins/configurations/Jellyfin.Plugin.DogEar.xml";
     private const string Off = "plugins/configurations/Jellyfin.Plugin.Off.xml";
     private const string Films = "root/default/Films/options.xml";
@@ -146,24 +147,22 @@ static class PutBack
 
         // With the file lost, the ffmpeg in use is the one Jellyfin runs with: the copy's may have gone, or work no more, and
         // Jellyfin may find none without the one chosen (MediaEncoder.cs:179-207).
-        const string Lost = "config/encoding.xml";
         var running = new SettingsNow(string.Empty, [], [], new()) { Ffmpeg = "/opt/ffmpeg7/ffmpeg" };
         foreach (var chosen in new[] { Environment.ProcessPath!, "/opt/ffmpeg7/ffmpeg" }) // one that is there, but isn't ffmpeg; the same
         {
             var then = Bytes(Naming("EncoderAppPath", chosen));
-            var choice = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Lost }] }, new Dictionary<string, byte[]> { [Lost] = then }, running)[0];
+            var choice = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Transcoding }] }, new Dictionary<string, byte[]> { [Transcoding] = then }, running)[0];
             check($"put back: with the file lost, the ffmpeg Jellyfin runs with stays, not {chosen} of the copy",
-                XDocument.Parse(Encoding.UTF8.GetString(SettingsPutBackRules.Content(Lost, then, running))).Root!.Element("EncoderAppPath")?.Value == running.Ffmpeg
+                XDocument.Parse(Encoding.UTF8.GetString(SettingsPutBackRules.Content(Transcoding, then, running))).Root!.Element("EncoderAppPath")?.Value == running.Ffmpeg
                 && string.Join(",", choice.OtherFolders) == (chosen == running.Ffmpeg ? string.Empty : chosen), string.Join(",", choice.OtherFolders));
         }
 
         // What Jellyfin found ffmpeg at, which it writes as it starts (12.4's MediaEncoder.cs:212-215): never the copy's, and nothing to say of it.
-        const string Encoding12 = "config/encoding.xml";
         var found = Bytes(Naming("EncoderAppPathDisplay", "/then"));
-        var today = new SettingsNow(string.Empty, [], [], new() { [Encoding12] = Bytes(Naming("EncoderAppPathDisplay", "/now")) });
-        var transcoding = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Encoding12 }] }, new Dictionary<string, byte[]> { [Encoding12] = found }, today)[0];
+        var today = new SettingsNow(string.Empty, [], [], new() { [Transcoding] = Bytes(Naming("EncoderAppPathDisplay", "/now")) });
+        var transcoding = SettingsPutBackRules.Choices(new SettingsBackupManifest { Files = [new() { Path = Transcoding }] }, new Dictionary<string, byte[]> { [Transcoding] = found }, today)[0];
         check("put back: where Jellyfin found ffmpeg stays as it is now, and is neither named nor a change",
-            Encoding.UTF8.GetString(SettingsPutBackRules.Content(Encoding12, found, today)).Contains("/now", StringComparison.Ordinal) && transcoding.Same && transcoding.OtherFolders.Count == 0, string.Join(",", transcoding.OtherFolders) + " " + transcoding.Same);
+            Encoding.UTF8.GetString(SettingsPutBackRules.Content(Transcoding, found, today)).Contains("/now", StringComparison.Ordinal) && transcoding.Same && transcoding.OtherFolders.Count == 0, string.Join(",", transcoding.OtherFolders) + " " + transcoding.Same);
     }
 
     // The ffmpeg Jellyfin runs with is asked of its settings in memory.
@@ -221,7 +220,6 @@ static class PutBack
     // the folders General and Transcoding settings name stay; on any other disk such a file is a stray one.
     private static async Task Renamed(Action<string, bool, string?> check, string root)
     {
-        const string Transcoding = "config/encoding.xml";
         const string Options = "root/default/Films/Options.xml";
         Backups.Put(root, "config/System.xml", Naming("CachePath", "/ssd/cache"));
         Backups.Put(root, "config/Encoding.xml", Naming("TranscodingTempPath", "/ssd/transcodes"));
