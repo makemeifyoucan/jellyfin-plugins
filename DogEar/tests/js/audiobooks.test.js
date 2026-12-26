@@ -1233,6 +1233,45 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a page opened from the dashboard: jellyfin-web replaces the place of its pages after the address changed
+    // (each layout has an AppBody of its own, 12.4 AppBody.tsx line 16 and dashboard/AppLayout.tsx), DogEar's with it
+    for (const [hash, page] of [['#/queue', '.abp-player'], ['#/details?id=fedc0000000000000000000000000001&serverId=srv1', '.abp-book']]) {
+        const { w, doc } = await setup('#/dashboard');
+        const layout = () => doc.body.appendChild(Object.assign(doc.createElement('main'), { innerHTML: '<div class="mainAnimatedPages skinBody"></div>' }));
+        doc.querySelectorAll('.mainAnimatedPages').forEach(p => p.classList.remove('mainAnimatedPages'));
+        doc.documentElement.classList.add('layout-mobile');
+        const dashboard = layout();
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        w.location.hash = hash;
+        await wait(150);
+        const opened = dashboard.querySelector(page), height = opened && opened.style.height;
+        // The player's height goes by the header above it, 48 px here and none before.
+        w.HTMLElement.prototype.getBoundingClientRect = function () { return { top: dashboard.contains(this) ? 0 : 48, left: 0, width: 0, height: 0 }; };
+        dashboard.remove();
+        await null; // before anything is painted, or an answer arrives for a page out of the document
+        const kept = !!opened && opened.isConnected;
+        const main = layout(); // the new layout's script can still have been on its way
+        await null;
+        check(`opened from the dashboard, ${page} shows on, then beside Jellyfin's own pages, whose place is built anew`,
+            kept && main.contains(opened) && doc.querySelectorAll('.abp-host').length === 1,
+            { opened: !!opened, kept, there: main.querySelectorAll(page).length });
+        if (page === '.abp-player') {
+            check('...: the player\'s height goes by the header there', /- 0px/.test(height) && /- 48px/.test(opened.style.height), [height, opened.style.height]);
+            // Replaced while the page is hidden (another tab, a locked phone): back as it shows again.
+            let hidden = true;
+            Object.defineProperty(doc, 'hidden', { configurable: true, get: () => hidden });
+            doc.dispatchEvent(new w.Event('visibilitychange'));
+            main.remove();
+            const later = layout();
+            await wait(100);
+            hidden = false;
+            doc.dispatchEvent(new w.Event('visibilitychange'));
+            check('...: the place replaced while the page is hidden: shown on as the page shows again', later.contains(opened));
+        }
+        w.close();
+    }
+
     // ---------------- the player's play button pauses and plays through DogEar's player, as Jellyfin's own controls do
     {
         const { w, doc, pm, hub, media } = await setup('#/home');
