@@ -48,11 +48,14 @@ public sealed partial class BookService
             return StartOfStory(book, plan);
         }
 
-        if (fileId is Guid picked && book.IndexOf(picked) is >= 0 and var file)
+        if (fileId is Guid picked)
         {
-            if (positionTicks < 0 || (book.Files[file].RunTimeTicks is > 0 and var length && positionTicks >= length))
+            var file = book.IndexOf(picked);
+            if (file < 0 || positionTicks < 0 || (book.Files[file].RunTimeTicks is > 0 and var length && positionTicks >= length))
             {
-                plan.Error = "chapters-changed"; // the book no longer has that place
+                // The book no longer has that place. Not the chapter with its number instead, for a file renamed or
+                // converted since (a new id): where each file is a chapter, nothing tells that it is the same one.
+                plan.Error = "chapters-changed";
                 return plan;
             }
 
@@ -61,24 +64,21 @@ public sealed partial class BookService
             return plan;
         }
 
-        if (chapterIndex is not null || fileId is not null)
+        if (chapterIndex is int ci)
         {
-            var ci = chapterIndex ?? -1;
             var chapters = GetChapters(book, out _, out var unread);
             if (unread)
             {
                 plan.Error = "chapters-unread"; // the stand-in list, a chapter a file, has another chapter at that number
             }
-            else if (ci >= 0 && ci < chapters.Count && (fileId is null || chapters[ci].StartTicks == positionTicks))
+            else if (ci >= 0 && ci < chapters.Count)
             {
-                // With a file: one the book no longer has. Renamed or converted, a file has a new id, and its chapters the
-                // same numbers and starts.
                 plan.StartIndex = chapters[ci].FileIndex;
                 plan.StartPositionTicks = chapters[ci].StartTicks;
             }
             else
             {
-                // An open page names a chapter of the list it loaded, which can have been edited since.
+                // From a page of an earlier DogEar, which names only the number: its list can have been edited since.
                 plan.Error = "chapters-changed";
             }
 
