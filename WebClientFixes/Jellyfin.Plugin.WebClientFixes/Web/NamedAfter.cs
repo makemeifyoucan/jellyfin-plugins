@@ -62,17 +62,16 @@ public sealed class NamedAfter
     /// <returns>The item's own.</returns>
     public IReadOnlyList<FileSystemMetadata> Own(IEnumerable<FileSystemMetadata> files)
     {
-        var own = files.Where(f => IsPicture(f.FullName) ? _pictures.Contains(f.FullName) : IsAfter(f.FullName, _name)).ToList();
+        var all = files.ToLookup(f => BaseItem.SupportedImageExtensions.Contains(Path.GetExtension(f.FullName), StringComparer.OrdinalIgnoreCase));
+        var own = all[false].Where(f => IsAfter(f.FullName, _name)).ToList();
         if (own.Exists(f => IsLonger(f.FullName)))
         {
             var others = Directory.EnumerateFiles(_folder).Where(f => IsLonger(f) && _isItem(f)).Select(f => Path.GetFileNameWithoutExtension(f)).ToList();
-            own.RemoveAll(f => !IsPicture(f.FullName) && others.Exists(name => IsAfter(f.FullName, name)));
+            own.RemoveAll(f => others.Exists(name => IsAfter(f.FullName, name)));
         }
 
-        return own;
+        return [.. own, .. all[true].Where(f => _pictures.Contains(f.FullName))];
     }
-
-    private static bool IsPicture(string file) => BaseItem.SupportedImageExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase);
 
     private static bool BeginsWith(string name, string with) => name.StartsWith(with, StringComparison.OrdinalIgnoreCase);
 

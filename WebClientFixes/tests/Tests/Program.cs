@@ -1777,7 +1777,8 @@ using (var dfHttp = new HttpClient())
     Check("delete-folder: in a library of no one type, a film in two files goes whole; what is named after the second may be the user's, and keeps the folder", dfParts == "gone Film cd2 cake.jpg,Film cd2.mkv" && DfStepped() == 30, $"{dfParts} {DfStepped()}");
     // Named after the item: beside another video, in a folder kept, and beside a song.
     // artwork: what the scan found of it; and a video's sound, as the scan takes every audio file named after it with a dot.
-    async Task<string> DfShared(string folder, string[] files, params string[] artwork) => await DfOther(new Video { AudioFiles = files.Where(f => f.EndsWith(".ac3", StringComparison.Ordinal) || f.EndsWith(".mp3", StringComparison.Ordinal)).Select(f => DfPath(folder, f)).ToArray() }, folder, files, artwork);
+    async Task<string> DfShared(string folder, string[] files, params string[] artwork) 
+        => await DfOther(new Video { AudioFiles = files.Where(f => Path.GetExtension(f) is ".ac3" or ".mp3").Select(f => DfPath(folder, f)).ToArray() }, folder, files, artwork);
 
     async Task<string> DfOther(BaseItem item, string folder, string[] files, params string[] artwork)
     {

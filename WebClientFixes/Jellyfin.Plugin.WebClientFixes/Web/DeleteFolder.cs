@@ -252,10 +252,8 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     private static bool IsOrIsIn(string file, string path) => path.Length > 0 && file.StartsWith(path, StringComparison.Ordinal)
         && (file.Length == path.Length || file[path.Length] == Path.DirectorySeparatorChar);
 
-    private bool IsMedia(string file) => IsVideo(file) || AudioFileParser.IsAudioFile(file, _naming);
-
     // As the scan tells them, .strm (a video elsewhere, by its address), disc images and .disc (a disc on a shelf) included.
-    private bool IsVideo(string file) => VideoResolver.IsVideoFile(file, _naming) || VideoResolver.IsStubFile(file, _naming);
+    private bool IsMedia(string file) => VideoResolver.IsVideoFile(file, _naming) || VideoResolver.IsStubFile(file, _naming) || AudioFileParser.IsAudioFile(file, _naming);
 
     // An extra or a sample, where the scan looks for a film's: in its folder, or in one of extras right below (LibraryManager.cs
     // 3453-3480); an extra has none itself. By name, not from the library, which forgets a film's extras once one of its versions is deleted.
