@@ -5,6 +5,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Encodings.Web;
 using Jellyfin.Data;
+using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.WebClientFixes;
 using Jellyfin.Plugin.WebClientFixes.Api;
@@ -55,7 +56,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,landing-tab,book-reader,list-pick,deleted-rows,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,skipped-load,next-stop,loading-place,early-tracks,unflagged-sound,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,skipped-load,next-stop,loading-place,early-tracks,unflagged-sound,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -77,11 +78,11 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
 // Every fix is named and logged with the issue it works around (twenty-five were never reported to Jellyfin), and checked for
 // evidence before it retires but for those with nothing to watch without letting the bug happen (app-links,
-// app-notification, video-landscape, dashboard-pages, sidebar-links, landing-tab, book-reader, list-pick, deleted-rows, filtered-play, server-wait, next-repeat, old-segments, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, keep-sign-in); native-subtitles' and mkv-sound's checks are settled by one look,
+// app-notification, video-landscape, dashboard-pages, sidebar-links, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, filtered-play, server-wait, next-repeat, old-segments, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, keep-sign-in); native-subtitles' and mkv-sound's checks are settled by one look,
 // which their Waiting says they wait for.
 var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "server-wait", "next-stop", "loading-place", "early-tracks", "early-pause", "next-twice", "skipped-load", "queue-space", "sessions-hardware", "library-add-scan", "late-stop", "stop-answered", "unflagged-sound" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
-CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, video-landscape, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, filtered-play, server-wait, next-repeat, old-segments, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,video-landscape:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,skipped-load:none,unflagged-sound:none,early-pause:none,stop-answered:none,still-watching:none,keep-sign-in:none");
+CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, video-landscape, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, filtered-play, server-wait, next-repeat, old-segments, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,video-landscape:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,delete-folder:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,skipped-load:none,unflagged-sound:none,early-pause:none,stop-answered:none,still-watching:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles and mkv-sound are settled by one look, and say what they wait for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer,mkv-sound:a video played in a Chromium browser on a computer");
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
@@ -737,7 +738,7 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
-var serverOnly = new[] { "playing-favorite", "late-stop", "remote-sessions", "app-script-cache", "sessions-hardware", "library-add-scan", "unflagged-sound" };
+var serverOnly = new[] { "playing-favorite", "late-stop", "remote-sessions", "app-script-cache", "sessions-hardware", "library-add-scan", "delete-folder", "unflagged-sound" };
 Check("catalogue: the fixes made on the server alone are those marked OnServer", string.Join(",", FixCatalog.All.Where(f => f.OnServer).Select(f => f.Id).Order(StringComparer.Ordinal)) == string.Join(",", serverOnly.Order(StringComparer.Ordinal)));
 // A fix checked by clean passes whose section in fixes.js sends none has them recorded by the server (CleanOnServer),
 // and only such a fix: a device's clean of it is refused, so one marked by mistake could never be switched off.
@@ -932,7 +933,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-script-cache,app-notification,video-landscape,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,filtered-play,server-wait,next-repeat,old-segments,skipped-load,unflagged-sound,early-pause,stop-answered,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-script-cache", "app-notification", "video-landscape", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "filtered-play", "server-wait", "next-repeat", "old-segments", "skipped-load", "unflagged-sound", "early-pause", "stop-answered", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-script-cache,app-notification,video-landscape,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,filtered-play,server-wait,next-repeat,old-segments,skipped-load,unflagged-sound,early-pause,stop-answered,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-script-cache", "app-notification", "video-landscape", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "delete-folder", "filtered-play", "server-wait", "next-repeat", "old-segments", "skipped-load", "unflagged-sound", "early-pause", "stop-answered", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
@@ -1566,6 +1567,157 @@ using (var ufHttp = new HttpClient())
 }
 
 await ufApp.StopAsync();
+
+// ---------------- delete-folder on the server: a deleted video doesn't take what else its folder holds
+// Jellyfin 12.4's LibraryController.DeleteItem and DeleteItems, as LibraryController below does them, on real folders:
+// the item from the library's memory, its own GetDeletePaths (the MediaBrowser.Controller package's), each deleted as
+// LibraryManager.DeleteItem does. DfTry: a folder of these files, its first the video deleted; what is left.
+var dfRoot = Directory.CreateTempSubdirectory("wcf-delete-").FullName;
+var dfWorld = new DfWorld();
+var dfLibrary = Fake<ILibraryManager>.Of((m, a) => m.Name switch
+{
+    "GetItemById" => dfWorld.Items.GetValueOrDefault((Guid)a![0]!),
+    "GetContentType" => dfWorld.Library,
+    "GetLinkedAlternateVersions" => Array.Empty<Video>(),
+    "GetLocalAlternateVersionIds" => Array.Empty<Guid>(),
+    "GetItemList" => dfWorld.ExtrasFail ? throw new InvalidOperationException("no database") : dfWorld.Extras,
+    _ => null,
+});
+var dfStatics = (BaseItem.LibraryManager, BaseItem.FileSystem, BaseItem.MediaSourceManager);
+BaseItem.LibraryManager = dfLibrary;
+BaseItem.FileSystem = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) => m.Name switch
+{
+    "GetFileSystemInfo" => new MediaBrowser.Model.IO.FileSystemMetadata { FullName = (string)a![0]!, IsDirectory = Directory.Exists((string)a[0]!) },
+    "GetFiles" => Directory.GetFiles((string)a![0]!).Where(f => ((IReadOnlyList<string>)a[1]!).Contains(Path.GetExtension(f))).Select(f => new MediaBrowser.Model.IO.FileSystemMetadata { FullName = f }).ToList(),
+    _ => null,
+});
+BaseItem.MediaSourceManager = Fake<IMediaSourceManager>.Of((m, _) => m.Name == "GetPathProtocol" ? MediaBrowser.Model.MediaInfo.MediaProtocol.File : null);
+var dfLog = new FixLog(new ListLogger());
+var dfErrors = new ListLogger();
+var (dfApp, dfBase) = await TestHost(
+    services =>
+    {
+        services.AddSingleton(dfLog);
+        services.AddSingleton(dfWorld);
+        services.AddSingleton(dfLibrary);
+        services.AddSingleton<ILogger<DeleteFolderFilter>>(dfErrors);
+        services.AddSingleton<DeleteFolderFilter>(); // as PluginServiceRegistrator registers it
+        services.Configure<MvcOptions>(DeleteFolderFilter.Register);
+        services.AddControllers();
+        services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
+    },
+    df =>
+    {
+        df.UseRouting();
+        df.UseAuthentication();
+        df.MapControllers();
+    });
+var dfRetire = Retirement("delete-folder");
+dfRetire.OnStartup(new Version(12, 4, 0), cfg);
+cfg.FixDeleteFolder = true;
+using (var dfHttp = new HttpClient())
+{
+    int DfStepped() => dfLog.Status().Single(x => x.Id == "delete-folder").Count;
+    T DfVideo<T>(string folder, params string[] files)
+        where T : Video, new()
+    {
+        foreach (var file in files.Select(f => Path.Combine(dfRoot, folder, f)))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "x");
+        }
+
+        var video = new T { Id = Guid.NewGuid(), Name = files[0], Path = Path.Combine(dfRoot, folder, files[0]) };
+        dfWorld.Items[video.Id] = video;
+        return video;
+    }
+
+    async Task DfDelete(string url)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Delete, dfBase + url);
+        req.Headers.Add("X-Test-User", Guid.NewGuid().ToString("N"));
+        req.Headers.Add("X-Test-Device", "pc");
+        using var resp = await dfHttp.SendAsync(req);
+    }
+
+    string DfLeft(string folder) => Directory.Exists(Path.Combine(dfRoot, folder))
+        ? string.Join(",", Directory.GetFiles(Path.Combine(dfRoot, folder), "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(Path.Combine(dfRoot, folder), f).Replace('\\', '/')).Order(StringComparer.Ordinal))
+        : "gone";
+
+    async Task<string> DfTry<T>(string folder, params string[] files)
+        where T : Video, new()
+    {
+        var video = DfVideo<T>(folder, files);
+        await DfDelete($"/Items/{video.Id:N}");
+        return DfLeft(folder);
+    }
+
+    string[] home = ["Clip.mp4", "Clip.srt", "Videos/Holiday.mp4", "Photos/Beach/1.jpg"];
+    cfg.FixDeleteFolder = false;
+    var dfBug = await DfTry<Video>("bug", home);
+    Check("delete-folder: switched off, the bug: the folder goes, other videos and photos with it", dfBug == "gone" && DfStepped() == 0, dfBug);
+    cfg.FixDeleteFolder = true;
+    var dfHome = await DfTry<Video>("home", home);
+    Check("delete-folder: other videos and photos in the folders below stay; the video and its subtitles go; counted", dfHome == "Photos/Beach/1.jpg,Videos/Holiday.mp4" && DfStepped() == 1, $"{dfHome} stepped {DfStepped()}");
+    var dfPhoto = await DfTry<Video>("photo", "Clip.mp4", "beach.jpg");
+    var dfPaper = await DfTry<Video>("paper", "Clip.mp4", "Letters/a.pdf");
+    Check("delete-folder: a home video's folder is personal: a photo beside it, any file below", dfPhoto == "beach.jpg" && dfPaper == "Letters/a.pdf" && DfStepped() == 3, $"{dfPhoto} {dfPaper}");
+    var dfAlone = await DfTry<Video>("alone", "Clip.mp4", "Clip.en.srt", "Clip-poster.jpg", "Clip.trickplay/320/0.jpg", "Thumbs.db", ".DS_Store");
+    Check("delete-folder: a home video alone with its own files: the folder goes, as before, not counted", dfAlone == "gone" && DfStepped() == 3, dfAlone);
+    dfWorld.Library = CollectionType.movies;
+    var dfSet = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("set", "One.mkv", "Two (2021)/Two.mkv");
+    // Jellyfin's query by owner gives a film's other versions too (LibraryManager.cs 2477), with no ExtraType: seen live.
+    dfWorld.Extras = [new MediaBrowser.Controller.Entities.Movies.Movie { Path = Path.Combine(dfRoot, "version", "Film - 720p.mkv") }];
+    var dfVersion = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("version", "Film - 1080p.mkv", "Film - 720p.mkv", "poster.jpg");
+    dfWorld.Extras = [];
+    var dfSong = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("song", "Film.mkv", "Soundtrack/01.flac");
+    var dfStrm = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("strm", "One.strm", "Two/Two.strm");
+    Check("delete-folder: a film: another film below, its other version, music and a link to a video stay", dfSet == "Two (2021)/Two.mkv" && dfVersion == "Film - 720p.mkv,poster.jpg" && dfSong == "Soundtrack/01.flac" && dfStrm == "Two/Two.strm" && DfStepped() == 7, $"{dfSet} {dfVersion} {dfSong} {dfStrm} stepped {DfStepped()}");
+    var dfOwn = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("own", "Film (2019).mkv", "movie.nfo", "poster.jpg", "NOTES.txt", "Subs/2_English.srt", "trailers/Teaser.mkv", "theme.mp3", "Sample/film.mkv", "film-sample.mkv", "film.sample.mkv", "cd2.mkv", "Film (2019).nl.ac3");
+    dfOwn.AudioFiles = [Path.Combine(dfRoot, "own", "Film (2019).nl.ac3")];
+    dfOwn.AdditionalParts = [Path.Combine(dfRoot, "own", "cd2.mkv")];
+    dfWorld.Extras = [new Trailer { ExtraType = MediaBrowser.Model.Entities.ExtraType.Trailer, Path = Path.Combine(dfRoot, "own", "trailers", "Teaser.mkv") }, new MediaBrowser.Controller.Entities.Audio.Audio { ExtraType = MediaBrowser.Model.Entities.ExtraType.ThemeSong, Path = Path.Combine(dfRoot, "own", "theme.mp3") }];
+    await DfDelete($"/Items/{dfOwn.Id:N}");
+    dfWorld.Extras = [];
+    Check("delete-folder: a film's own folder (parts, extras, theme song, sound of its own, subtitles, samples): goes whole, not counted", DfLeft("own") == "gone" && DfStepped() == 7, DfLeft("own"));
+    var dfDisc = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("disc/Film", "BDMV/STREAM/1.m2ts", "BDMV/index.bdmv");
+    dfDisc.Path = Path.Combine(dfRoot, "disc", "Film");
+    dfDisc.VideoType = MediaBrowser.Model.Entities.VideoType.BluRay;
+    await DfDelete($"/Items/{dfDisc.Id:N}");
+    var dfMixed = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("mixed", "One.mkv", "Two.mkv");
+    dfMixed.IsInMixedFolder = true;
+    await DfDelete($"/Items/{dfMixed.Id:N}");
+    Check("delete-folder: a disc's folder goes; one of several videos in a folder: Jellyfin's own, not counted", DfLeft("disc/Film") == "gone" && DfLeft("mixed") == "Two.mkv" && DfStepped() == 7, $"{DfLeft("disc")} {DfLeft("mixed")}");
+    var dfDiscs = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("discs", "Film cd1/BDMV/STREAM/1.m2ts", "Film cd2/BDMV/STREAM/1.m2ts", "poster.jpg");
+    dfDiscs.Path = Path.Combine(dfRoot, "discs", "Film cd1");
+    dfDiscs.AdditionalParts = [Path.Combine(dfRoot, "discs", "Film cd2")];
+    dfDiscs.VideoType = MediaBrowser.Model.Entities.VideoType.BluRay;
+    await DfDelete($"/Items/{dfDiscs.Id:N}");
+    Check("delete-folder: a film on several discs, a folder each: goes whole, not counted", DfLeft("discs") == "gone" && DfStepped() == 7, DfLeft("discs"));
+    dfWorld.Library = null;
+    var dfUnsorted = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("unsorted", "Clip.mp4", "Photos/Beach/1.jpg");
+    Check("delete-folder: a library of no one type, where a home video is taken for a film: photos stay", dfUnsorted == "Photos/Beach/1.jpg" && DfStepped() == 8, dfUnsorted);
+    var dfPoster = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("poster", "Film.mkv", "poster.jpg", "movie.nfo", "2_English.srt");
+    dfPoster.ImageInfos = [new ItemImageInfo { Path = Path.Combine(dfRoot, "poster", "poster.jpg") }];
+    dfPoster.SubtitleFiles = [Path.Combine(dfRoot, "poster", "2_English.srt")];
+    await DfDelete($"/Items/{dfPoster.Id:N}");
+    Check("delete-folder: there, a film with the artwork and subtitles Jellyfin knows as its own: the folder goes", DfLeft("poster") == "gone" && DfStepped() == 8, DfLeft("poster"));
+    dfWorld.Library = CollectionType.movies;
+    var (dfA, dfB) = (DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("many-a", "A.mkv", "Other/B.mkv"), DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("many-b", "B.mkv"));
+    await DfDelete($"/Items?ids={dfA.Id:N}&ids={dfB.Id:N}");
+    Check("delete-folder: several deleted at once: each folder looked at", DfLeft("many-a") == "Other/B.mkv" && DfLeft("many-b") == "gone" && DfStepped() == 9, $"{DfLeft("many-a")} {DfLeft("many-b")}");
+    var dfRefused = DfVideo<MediaBrowser.Controller.Entities.Movies.Movie>("refused", "A.mkv", "Other/B.mkv");
+    await DfDelete($"/Items/{dfRefused.Id:N}?refuse=true");
+    Check("delete-folder: a delete refused: the video as it was, not counted", DfLeft("refused") == "A.mkv,Other/B.mkv" && !dfRefused.IsInMixedFolder && DfStepped() == 9, DfLeft("refused"));
+    dfWorld.ExtrasFail = true;
+    var dfFailed = await DfTry<MediaBrowser.Controller.Entities.Movies.Movie>("failed", "A.mkv", "Other/B.mkv");
+    dfWorld.ExtrasFail = false;
+    Check("delete-folder: looking failing: the folder is kept, and only then an error logged", dfFailed == "Other/B.mkv" && dfErrors.Lines.Count == 1, $"{dfFailed} {string.Join(" | ", dfErrors.Lines)}");
+}
+
+await dfApp.StopAsync();
+(BaseItem.LibraryManager, BaseItem.FileSystem, BaseItem.MediaSourceManager) = dfStatics;
+Directory.Delete(dfRoot, true);
 
 // ---------------- library-add-scan on the server: a library added while a library scan runs is left unscanned
 // Jellyfin 12.4's LibraryManager.AddVirtualFolder with StartScanInBackground (3939-3949), as LibraryStructureController
@@ -2791,7 +2943,7 @@ using (var registeredServices = registered.BuildServiceProvider())
         .Where(t => t.Name.StartsWith("OnAction", StringComparison.Ordinal)).Select(t => t.GetGenericArguments()[0].Name).Order(StringComparer.Ordinal));
     var lateStopHears = new[] { typeof(PlaybackStartEventArgs), typeof(PlaybackProgressEventArgs), typeof(PlaybackStopEventArgs) }
         .Count(heard => registered.Any(d => d.ServiceType == typeof(MediaBrowser.Controller.Events.IEventConsumer<>).MakeGenericType(heard) && d.Lifetime == ServiceLifetime.Singleton));
-    Check("server fixes: the plugin's registration puts sessions-hardware's, library-add-scan's and unflagged-sound's filters on their actions, and one late-stop among Jellyfin's start, report and stop listeners", onActions == "LibraryAddScanFilter,SessionsHardwareFilter,UnflaggedSoundFilter" && lateStopHears == 3 && registered.Count(d => d.ServiceType == typeof(LateStopRepair) && d.Lifetime == ServiceLifetime.Singleton) == 1, $"{onActions} {lateStopHears}");
+    Check("server fixes: the plugin's registration puts sessions-hardware's, library-add-scan's, delete-folder's and unflagged-sound's filters on their actions, and one late-stop among Jellyfin's start, report and stop listeners", onActions == "DeleteFolderFilter,DeleteFolderFilter,LibraryAddScanFilter,SessionsHardwareFilter,UnflaggedSoundFilter" && lateStopHears == 3 && registered.Count(d => d.ServiceType == typeof(LateStopRepair) && d.Lifetime == ServiceLifetime.Singleton) == 1, $"{onActions} {lateStopHears}");
 }
 var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
 Type In(System.Reflection.Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
@@ -2995,7 +3147,7 @@ sealed class CountingLogger : ILogger
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => Interlocked.Increment(ref _count);
 }
 
-sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>, ILogger<PlayingFavoriteService>
+sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>, ILogger<PlayingFavoriteService>, ILogger<DeleteFolderFilter>
 {
     public List<string> Lines { get; } = new();
 
@@ -3168,6 +3320,66 @@ public sealed class TestSocket : IWebSocketConnection
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+// delete-folder's test world: the items the library keeps in memory, and the extras it finds for any video.
+public sealed class DfWorld
+{
+    public Dictionary<Guid, BaseItem> Items { get; } = new();
+
+    public IReadOnlyList<BaseItem> Extras { get; set; } = [];
+
+    public bool ExtrasFail { get; set; }
+
+    // The library's type; null: mixed films and shows.
+    public CollectionType? Library { get; set; } = CollectionType.homevideos;
+}
+
+// As Jellyfin 12.4's LibraryController.DeleteItem and DeleteItems (367-444), deleting as LibraryManager.DeleteItem does
+// (585-593, 627-645). Named as Jellyfin's, which the filter's convention goes by. refuse: the user may not delete.
+public sealed class LibraryController : ControllerBase
+{
+    private readonly DfWorld _world;
+
+    public LibraryController(DfWorld world) => _world = world;
+
+    [HttpDelete("Items/{itemId}")]
+    public ActionResult DeleteItem([FromRoute] Guid itemId)
+    {
+        if (Request.Query.ContainsKey("refuse"))
+        {
+            return Unauthorized();
+        }
+
+        Delete(itemId);
+        return NoContent();
+    }
+
+    [HttpDelete("Items")]
+    public ActionResult DeleteItems([FromQuery] Guid[] ids)
+    {
+        foreach (var id in ids)
+        {
+            Delete(id);
+        }
+
+        return NoContent();
+    }
+
+    private void Delete(Guid id)
+    {
+        foreach (var path in _world.Items[id].GetDeletePaths())
+        {
+            if (path.IsDirectory)
+            {
+                Directory.Delete(path.FullName, true);
+            }
+            else
+            {
+                System.IO.File.Delete(path.FullName);
+            }
+        }
+    }
 }
 
 // unflagged-sound's test world: the films with their versions' tracks ("ac3*,aac": codecs, * flagged default; after a /, the

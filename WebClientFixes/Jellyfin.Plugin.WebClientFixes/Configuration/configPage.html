@@ -816,6 +816,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="delete-folder">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixDeleteFolder"><span>Deleting a video deletes its whole folder</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Deleting the only video in a folder also deletes the videos and photos in the folders below it, the photos beside it, and the film's other versions.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin takes a folder with one video in it as that video's own and deletes it with all it holds. With the fix, on the server, only the video and the files named after it go when the folder holds anything else of yours. A folder that is only the video's (its posters, subtitles, extras) still goes whole. To delete every version of a film, delete each one. Reported to Jellyfin:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/18919" target="_blank" rel="noopener">jellyfin #18919</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="shuffle-order">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
