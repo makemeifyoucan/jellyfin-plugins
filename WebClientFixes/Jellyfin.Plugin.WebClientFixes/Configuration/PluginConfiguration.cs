@@ -135,6 +135,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a card's overlay fades once the mouse leaves after a click on one of its buttons (jellyfin-web #8542).</summary>
     public bool FixCardOverlay { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the now-playing bar keeps Previous, play/pause and Next in a narrow window on a computer, where jellyfin-web hides them (jellyfin-web #8685).</summary>
+    public bool FixNarrowBar { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether jellyfin-web's page-change pagehide event is kept from the window, where the Plasma Browser Integration takes it for the page closing and greys out Next and Previous in KDE Plasma's media controls (jellyfin-web #5208, #5087).</summary>
     public bool FixKdeMediaKeys { get; set; } = true;
 
