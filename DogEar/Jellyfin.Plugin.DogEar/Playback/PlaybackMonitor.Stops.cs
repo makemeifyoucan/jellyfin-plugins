@@ -160,11 +160,12 @@ public sealed partial class PlaybackMonitor
                 continue;
             }
 
-            SetProgress(user, e, ref book, finished ? runtime : ticks, finished);
-            if (HeardBefore(e, user, ref book, last) is { } heard && _store.Get(user.Id, e.Item.Id)?.T != prior?.T)
+            var place = finished ? runtime : ticks;
+            SetProgress(user, e, ref book, place, finished);
+            // A late Stop's place is dated back only now, so that a finish counted above. The same place again kept its date.
+            if (_store.Get(user.Id, e.Item.Id)?.T != prior?.T && HeardBefore(e, user, ref book, last) is { } heard)
             {
-                // Dated anew only now, so that a finish counted above.
-                _books.SetFileProgress(book, user, e.Item.Id, finished ? runtime : ticks, finished, e.Session?.DeviceId, heard);
+                _store.Set(user.Id, e.Item.Id, place, finished, heardUtc: heard, playedOn: e.Session?.DeviceId);
             }
         }
 
@@ -178,7 +179,10 @@ public sealed partial class PlaybackMonitor
     // played directly none: that one may be another tab's, whose play has gone on.
     private DateTime? HeardBefore(PlaybackStopEventArgs e, User user, ref Book? book, LastPlace? last)
     {
-        if (string.IsNullOrEmpty(e.PlaySessionId) || e.Session is not { } session || last is not { At: var heard } || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known)
+        if (string.IsNullOrEmpty(e.PlaySessionId)
+            || e.Session is not { } session
+            || last is not { At: var heard }
+            || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known)
         {
             return null;
         }

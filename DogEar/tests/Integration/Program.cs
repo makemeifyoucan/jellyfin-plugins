@@ -1750,8 +1750,8 @@ Check("a late Stop at the place the file was left paused at keeps when it was he
 
 // The last file's late Stop at its end: the listen is finished, though a chapter of file 1 was picked in its last seconds.
 ResetLateStop();
-var placesKept = ch.Select(c => (c.Id, At: store.Get(user.Id, c.Id))).ToList();
-foreach (var file in ch) { svc.SetFileProgress(mist, user, file.Id, (file.RunTimeTicks ?? 0) - (file.Id == ch[^1].Id ? TimeSpan.FromMinutes(2).Ticks : 0), file.Id != ch[^1].Id); }
+foreach (var file in ch.SkipLast(1)) { svc.SetFileProgress(mist, user, file.Id, file.RunTimeTicks ?? 0, true); }
+svc.SetFileProgress(mist, user, ch[^1].Id, (ch[^1].RunTimeTicks ?? 0) - TimeSpan.FromMinutes(2).Ticks, false);
 svc.Listening.Add(user.Id, mist.Id, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow, heard: TimeSpan.FromTicks(mist.DurationTicks)); // heard whole since any finish
 var finishes = svc.Listening.TimesFinished(user.Id, mist.Id);
 Raise("PlaybackStart", StartOf(ch[^1], 1));
@@ -1763,7 +1763,6 @@ var (counted, placeAfter) = (svc.Listening.TimesFinished(user.Id, mist.Id) - fin
 Check("a chapter of file 1 picked in the last file's last seconds, its Stop late: the finish counts, and the place is in file 1", counted == 1 && placeAfter == "1@0", $"{counted} {placeAfter}");
 Raise("PlaybackStopped", StopOf(ch[0], 0, "file1"));
 store.Remove(user.Id, ch.Select(c => c.Id));
-foreach (var (id, at) in placesKept.Where(p => p.At is not null)) { store.Set(user.Id, id, at!.P, at.F, heardUtc: at.T); }
 
 ResetLateStop();
 if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
