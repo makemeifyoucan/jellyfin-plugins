@@ -363,7 +363,8 @@ var svc = new BookService(index, store, userDataMgr, chapterMgr, sessions, libra
 var monitor = Arrivals.Monitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance);
 svc.JustFinishedLifetime = TimeSpan.Zero; // reports right after a Mark played count at once here; the window has its own checks
 var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? userRef : m.Name == "GetUsers" ? new[] { userRef } : Common(m, a));
-var renames = new RenameTracker(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+RenameTracker Tracker() => new(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+var renames = Tracker();
 await monitor.StartAsync(default);
 
 var user = new User("listener", "Default", "Default");
@@ -5466,7 +5467,7 @@ allItems.RemoveAll(catchParts.Contains);
 
     // The server started again: what the first pass finds was there before, for all it knows. So was a copy whose drive
     // was away for a while.
-    var restarted = new RenameTracker(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+    var restarted = Tracker();
     await restarted.MigrateAsync();
     await restarted.MigrateAsync();
     var twinStarted = MarksOf(twinFolders[0]);
@@ -5498,8 +5499,74 @@ allItems.RemoveAll(catchParts.Contains);
     index.Invalidate();
     await renames.MigrateAsync();
     Check("a file moved to a folder of its own, listed there before it is gone here: its bookmark goes along", MarksOf(slowFolders[0]).Length == 0 && MarksOf(slowFolders[1]) == "in file 3 at 1", $"{MarksOf(slowFolders[0])} | {MarksOf(slowFolders[1])}");
+    // And moved back, by a tracker that found it at its first place: back is moved too, not a copy there all along.
+    async Task SlowNow(RenameTracker tracker, params AudioBook[] files)
+    {
+        allItems.RemoveAll(i => slowFiles.Contains(i) || slowThere.Contains(i));
+        allItems.AddRange(files);
+        index.Invalidate();
+        await tracker.MigrateAsync();
+    }
+    var slowTwo = UpPart(slowDirs[1], "09.mp3", 2_760_009); // the second folder stays a book
+    allItems.Add(slowTwo);
+    foreach (var b in slowFolders.SelectMany(f => store.GetBookmarks(user.Id, f.Id).Select(m => (f.Id, Mark: m.Id)))) { store.DeleteBookmark(user.Id, b.Id, b.Mark); }
+    var slowTracker = Tracker();
+    await SlowNow(slowTracker, slowFiles);
+    store.AddBookmark(user.Id, slowFolders[0].Id, 2, Min(1), "in file 3", index.GetBook(slowFolders[0].Id)!.KeyAt(2)); // ! : just added
+    await SlowNow(slowTracker, slowFiles[0], slowFiles[1], slowThere[0]);
+    var slowOut = MarksOf(slowFolders[1]);
+    await SlowNow(slowTracker, slowFiles);
+    Check("... and moved back later: its bookmark comes back", slowOut == "in file 3 at 1" && MarksOf(slowFolders[0]) == "in file 3 at 3", $"{slowOut} | {MarksOf(slowFolders[0])}");
     folders.RemoveAll(slowFolders.Contains);
-    allItems.RemoveAll(i => slowFiles.Contains(i) || slowThere.Contains(i));
+    allItems.RemoveAll(i => slowFiles.Contains(i) || slowThere.Contains(i) || i == slowTwo);
+
+    // A server that has just started, DogEar not opened yet: it has looked at the library all the same when a file is moved.
+    var startDirs = new[] { "Started", "Started, Part Two" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
+    var startFolders = startDirs.Select(FolderAt).ToArray();
+    var startFiles = new[] { UpPart(startDirs[0], "01.mp3", 2_770_001), UpPart(startDirs[0], "02.mp3", 2_770_002), UpPart(startDirs[1], "02.mp3", 2_770_002) };
+    folders.AddRange(startFolders);
+    allItems.AddRange(startFiles.Take(2));
+    index.Invalidate();
+    var startFirst = RenameTracker.FirstPassAfter;
+    RenameTracker.FirstPassAfter = TimeSpan.Zero;
+    var startGone = Guid.NewGuid();
+    store.Set(user.Id, startGone, Min(2), false, FileKey.From(2_770_001, "/away/01.mp3")); // moves at the first pass
+    store.AddBookmark(user.Id, startFolders[0].Id, 1, Min(1), "in file 2", FileKey.From(2_770_002, "02.mp3"));
+    var startTracker = Tracker();
+    await startTracker.StartAsync(default);
+    for (var i = 0; i < 100 && store.Get(user.Id, startFiles[0].Id) is null; i++) { await Task.Delay(20); }
+    await startTracker.StopAsync(default);
+    RenameTracker.FirstPassAfter = startFirst;
+    allItems.Remove(startFiles[1]);
+    allItems.Add(startFiles[2]);
+    index.Invalidate();
+    await startTracker.MigrateAsync();
+    Check("a file moved to a folder of its own soon after the server started: its bookmark goes along", MarksOf(startFolders[1]) == "in file 2 at 1", $"{MarksOf(startFolders[0])} | {MarksOf(startFolders[1])}");
+    folders.RemoveAll(startFolders.Contains);
+    allItems.RemoveAll(startFiles.Contains);
+
+    // One file's tags changed so that it is as large as another of the book: not that one renumbered. The book renamed later.
+    var evenedDirs = new[] { "Evened", "Evened (2015)" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
+    var evenedFolders = evenedDirs.Select(FolderAt).ToArray();
+    var evened = evenedDirs.Select(d => new[] { UpPart(d, "01.mp3", 2_780_010), UpPart(d, "02.mp3", 2_780_010) }).ToArray();
+    evened[0][0].Size = 2_780_000;
+    folders.Add(evenedFolders[0]);
+    allItems.AddRange(evened[0]);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    store.SaveSettings(user.Id, evenedFolders[0].Id, 1.3, null, null, FileKey.From(2_780_000, "01.mp3"));
+    evened[0][0].Size = 2_780_010;
+    index.Invalidate();
+    await renames.MigrateAsync();
+    folders[folders.IndexOf(evenedFolders[0])] = evenedFolders[1];
+    allItems.RemoveAll(evened[0].Contains);
+    allItems.AddRange(evened[1]);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    Check("a file's tags changed to another one's size, the book renamed later: its speed goes along", store.GetSettings(user.Id, evenedFolders[1].Id).Book.Speed == 1.3, $"{store.GetSettings(user.Id, evenedFolders[1].Id).Book.Speed}");
+    folders.Remove(evenedFolders[1]);
+    allItems.RemoveAll(evened[1].Contains);
+
 
     // A book copied, and the tags of the first changed soon after: what is stored for it isn't the new copy's.
     var copiedDirs = new[] { "Copied", "Copied, the copy" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
@@ -5616,6 +5683,23 @@ allItems.RemoveAll(catchParts.Contains);
     Check("... that copy read again, a third one as it was: its place waits until it can be told", goneYet == "- - - | - - -" && goneStill == goneYet && store.Get(user.Id, goneThere.Id)?.P == Min(6), $"{goneYet} / {goneStill} | {store.Get(user.Id, goneThere.Id)?.P / Min(1)}");
     folders.Remove(goneFolder);
     allItems.Remove(goneThere);
+
+    // A book gone, its files in two others now, one of which Jellyfin is still reading: its bookmarks wait together.
+    var (splitBook, oneFolder) = (Guid.NewGuid(), FolderAt($"{Root}/Naomi Novik/First of two"));
+    var oneFile = UpPart(oneFolder.Path, "01.mp3", 2_730_001);
+    folders.Add(oneFolder);
+    allItems.Add(oneFile);
+    JoinOnDisk(joinBefore);
+    await JoinRead(joinBefore);
+    store.AddBookmark(user.Id, splitBook, 0, Min(1), "first", FileKey.From(2_730_001, "01.mp3"));
+    store.AddBookmark(user.Id, splitBook, 1, Min(1), "second", FileKey.From(2_720_002, "02.mp3"));
+    JoinOnDisk(joinAfter);
+    await JoinRead(joinBefore);
+    var splitWaits = store.GetBookmarks(user.Id, splitBook).Count;
+    await JoinRead(joinAfter);
+    Check("a book split over two others, one of them still being read: each bookmark goes to its own file", splitWaits == 2 && MarksOf(joinFolders[1]) == "second at 3", $"{splitWaits} | {MarksOf(joinFolders[1])}");
+    folders.Remove(oneFolder);
+    allItems.Remove(oneFile);
 
     folders.RemoveAll(f => copiedFolders.Contains(f) || joinFolders.Contains(f));
     allItems.RemoveAll(i => copiedFiles.Concat(joinFiles).Any(b => b.Contains(i)));

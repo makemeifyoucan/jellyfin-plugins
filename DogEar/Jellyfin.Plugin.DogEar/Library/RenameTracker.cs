@@ -60,6 +60,15 @@ public sealed class RenameTracker : IHostedService
     private static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(1);
     private int _run;
 
+    // Jellyfin stops: nothing more is looked at.
+    private volatile bool _stopped;
+
+    /// <summary>
+    /// Gets or sets how long after the start the library is looked at, though DogEar isn't opened: what a pass can tell goes
+    /// by what the one before it saw. By then Jellyfin is done starting.
+    /// </summary>
+    public static TimeSpan FirstPassAfter { get; set; } = TimeSpan.FromMinutes(1);
+
     /// <summary>
     /// Gets or sets how long a book whose files Jellyfin has yet to read is waited for. Jellyfin reads a file again only when
     /// its date has changed by over a second (BaseItemExtensions.HasChanged, v12.4 line 129), so for some that is never.
@@ -100,12 +109,31 @@ public sealed class RenameTracker : IHostedService
         }
 
         _index.Rebuilt += OnRebuilt;
+        _ = Task.Run(FirstPassAsync);
         return Task.CompletedTask;
+    }
+
+    // Reading the index makes the pass (OnRebuilt), unless something read it already.
+    private async Task FirstPassAsync()
+    {
+        try
+        {
+            await Task.Delay(FirstPassAfter).ConfigureAwait(false);
+            if (!_stopped)
+            {
+                _index.GetBooks();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't look at the library after the start: it does at the next change in it");
+        }
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _index.Rebuilt -= OnRebuilt;
+        _stopped = true;
         Interlocked.Increment(ref _run); // no pass is made again from here on
         return Task.CompletedTask;
     }
@@ -143,7 +171,6 @@ public sealed class RenameTracker : IHostedService
             _unread = false;
             var books = _index.GetBooks();
             var files = new Dictionary<Guid, (Book Book, int Index)>();
-            var keyed = new FilesByKey(files, _lastKeys, _reading);
             var byId = new Dictionary<Guid, Book>();
             var byPath = new Dictionary<string, Book>(StringComparer.Ordinal);
             foreach (var b in books)
@@ -153,13 +180,13 @@ public sealed class RenameTracker : IHostedService
                 for (var i = 0; i < b.Files.Count; i++)
                 {
                     files[b.Files[i].Id] = (b, i);
-                    if (b.KeyAt(i) is { } k)
-                    {
-                        keyed.Add(b.Files[i].Id, k);
-                    }
                 }
+            }
 
-                keyed.LookIfChanged(b);
+            var keyed = new FilesByKey(files, _lastKeys, _reading);
+            foreach (var b in books)
+            {
+                keyed.Add(b);
             }
 
             if (keyed.IsEmpty)
@@ -368,6 +395,11 @@ public sealed class RenameTracker : IHostedService
         var moved = 0;
         foreach (var (userId, bookId, list) in _store.AllBookmarks(id => !books.ContainsKey(id)))
         {
+            if (list.Exists(bm => bm.Key is { } its && keyed.Waits(its)))
+            {
+                continue; // together: one left alone would be taken for one whose file isn't known
+            }
+
             // Each bookmark goes to the book its file is in now (a book split across folders keeps all of them).
             var targets = new Dictionary<Guid, BookmarkTarget>();
             var unmatched = new List<Bookmark>();
@@ -589,29 +621,42 @@ public sealed class RenameTracker : IHostedService
         // Taken before the pass: Remember fills lastKeys as it asks Since.
         private readonly bool _firstPass = lastKeys.Count == 0;
 
-        // The sizes each book's files had at the last pass, once Add needs them.
+        // The sizes each book's files had at the last pass that aren't at their items any more, once Add needs them.
         private HashSet<(Guid Book, long Size)>? _lastSizes;
 
         public bool IsEmpty => _now.Count == 0;
 
-        public void Add(Guid id, FileKey key)
+        // Once `files` has every book: what became of a book's other files says whether one is renumbered.
+        public void Add(Book book)
         {
-            AddTo(_now, id, key);
-            if (lastKeys.TryGetValue(id, out var last) && last.Key != key && !Renumbered(id, key))
+            for (var i = 0; i < book.Files.Count; i++)
             {
-                AddTo(_before, id, last.Key);
+                if (book.KeyAt(i) is not { } key)
+                {
+                    continue;
+                }
+
+                var id = book.Files[i].Id;
+                AddTo(_now, id, key);
+                if (lastKeys.TryGetValue(id, out var last) && last.Key != key && !Renumbered(book, key))
+                {
+                    AddTo(_before, id, last.Key);
+                }
             }
+
+            LookIfChanged(book);
         }
 
-        // Whether the file at an item that changed is another one of the book by now, not the same with other tags: one of the
-        // book's files had its size at the last pass.
-        private bool Renumbered(Guid id, FileKey key) =>
-            (_lastSizes ??= lastKeys.Values.Select(k => (k.Book, k.Key.Size)).ToHashSet()).Contains((files[id].Book.Id, key.Size));
+        // Whether a file that is new at its item is another one of the book, not the one that was there with other tags: one of
+        // the book's files had its size at the last pass, and hasn't at its item now.
+        private bool Renumbered(Book book, FileKey key) =>
+            (_lastSizes ??= lastKeys.Where(k => KeyOf(k.Key)?.Size != k.Value.Key.Size).Select(k => (k.Value.Book, k.Value.Key.Size)).ToHashSet())
+                .Contains((book.Id, key.Size));
 
         // Looks up whether a book with a file that changed, or came to it, since the last pass is being read: the answer is
         // asked under the store's lock too (SeenBeingRead). Not a book of new files only (a new or renamed one,
         // a drive that is back, the first pass): the whole library isn't looked at on disk.
-        public void LookIfChanged(Book book)
+        private void LookIfChanged(Book book)
         {
             int listed = 0, same = 0;
             for (var i = 0; i < book.Files.Count; i++)
@@ -652,7 +697,10 @@ public sealed class RenameTracker : IHostedService
 
         // The file a key is of whose item is gone (renamed or moved). None in a book that is being read: a file Jellyfin has
         // there may be another by now, and what is stored there may still have to make room.
-        public Guid? FindGone(FileKey wanted) => Find(wanted) is Guid id && !BeingRead(files[id].Book) ? id : null;
+        public Guid? FindGone(FileKey wanted) => Waits(wanted) ? null : Find(wanted);
+
+        // Whether that file is in such a book.
+        public bool Waits(FileKey wanted) => Find(wanted) is Guid id && BeingRead(files[id].Book);
 
         // The one file of a book that has the size stored with something now, its name before others. Null: there is none, or
         // it can't be told.
@@ -663,13 +711,15 @@ public sealed class RenameTracker : IHostedService
         public Guid? Elsewhere(FileKey wanted, Book book)
         {
             if (!_now.TryGetValue(wanted.Size, out var bucket) || bucket.Any(f => files[f.Id].Book.Id == book.Id)
-                || Match(bucket, wanted) is not Guid id || Since(id, wanted.Size) <= DateTime.UtcNow - Recent)
+                || Match(bucket, wanted) is not Guid id || !CameLately(id, wanted.Size))
             {
                 return null;
             }
 
             return Before(wanted, book.Id) is Guid was && SameSound(was) ? null : id;
         }
+
+        private bool CameLately(Guid id, long size) => Since(id, size) > DateTime.UtcNow - Recent;
 
         // Since when a file of this size is at this item, as far as the passes know. One whose drive was away counts from before
         // that. What the first pass after a start finds may have been there all along: it counts as old.
@@ -747,14 +797,22 @@ public sealed class RenameTracker : IHostedService
             // One not in the index now is not listed: only the last pass's files tell what changed.
             foreach (var (id, last) in keys.Where(k => k.Value.Listed && !files.ContainsKey(k.Key)).ToList())
             {
-                keys[id] = last with { Listed = false };
+                // One that moved is forgotten: back at its first place, it came there as any other (Since).
+                if (_now.TryGetValue(last.Key.Size, out var bucket) && bucket.Any(f => CameLately(f.Id, last.Key.Size)))
+                {
+                    keys.Remove(id);
+                }
+                else
+                {
+                    keys[id] = last with { Listed = false };
+                }
             }
 
             foreach (var (id, key) in _now.Values.SelectMany(f => f))
             {
                 var (book, index) = files[id];
                 var length = book.Files[index].RunTimeTicks;
-                var same = keys.TryGetValue(id, out var last) && last.Listed && last.Key == key && last.Length == length;
+                var same = keys.TryGetValue(id, out var last) && last.Listed && last.Key == key && last.Length == length && last.Book == book.Id;
                 if (!same && !SeenBeingRead(book))
                 {
                     keys[id] = new Seen(key, book.Id, length, Since(id, key.Size));
