@@ -1008,8 +1008,7 @@
         if (mon) {
             mon.phase = 'report';
             mon.reloadAt = null;
-            mon.backAt = Date.now(); // the report shows after it however late an offered one comes (resume)
-            save();
+            keepReport(); // it shows after the reload however late an offered one comes
             restoreTitle(mon);
             mon = owed = null; // the next page's now: this one's timers go on until the server answers, and change nothing
             render();
@@ -1031,15 +1030,33 @@
         }
     }
 
-    // Its time doesn't count in a hidden tab: it starts once the tab is shown.
+    // Its time doesn't count in a hidden tab: it starts once the tab is shown. Nor behind one of jellyfin-web's readers,
+    // which cover the page: it starts once the reader is closed. Counted in looks, not by the clock, which jumps as a
+    // computer wakes from sleep.
     function timeReport(which) {
+        var left = T.reportFor;
         clearTimeout(timer);
         timed = which;
-        timer = setTimeout(function () {
-            if (!document.hidden) {
-                dismissIf(which)();
-            }
-        }, T.reportFor);
+        (function next() {
+            timer = setTimeout(function () {
+                if (document.hidden || mon !== which) {
+                    return;
+                }
+                left = readerOpen() ? T.reportFor : left - T.poll;
+                if (left > 0) {
+                    next();
+                } else {
+                    which.backAt = Date.now(); // kept a while from now (resume)
+                    dismiss();
+                }
+            }, T.poll);
+        })();
+    }
+
+    // Each reader is a dialog that goes once closed (12.4's src/plugins/bookPlayer/plugin.js:286-300, and comicsPlayer's and
+    // pdfPlayer's alike).
+    function readerOpen() {
+        return document.querySelector('#bookPlayer,#comicsPlayer,#pdfPlayer');
     }
 
     function notify() {
@@ -1091,6 +1108,18 @@
         return undefined;
     });
 
+    // A report still showing as the page goes (reloaded by hand) is kept a while from now (resume), however long it waited
+    // behind a reader, in a hidden tab or through the computer's sleep. As its tab is hidden too: a phone can throw such a
+    // page out without a pagehide.
+    function keepReport() {
+        if (mon && mon.phase === 'report') {
+            mon.backAt = Date.now();
+            save();
+        }
+    }
+    window.addEventListener('pagehide', keepReport);
+    document.addEventListener('visibilitychange', keepReport);
+
     // A background tab's timers slow down: look again the moment it is shown.
     document.addEventListener('visibilitychange', function () {
         if (!document.hidden && mon && ACTIVE[mon.phase]) {
@@ -1105,10 +1134,10 @@
     // Players go on through a restart from what they have loaded, so the reload would be what stops them. Whether a
     // reload would stop something here: a player with an item loaded, playing or paused (jellyfin-web's own and DogEar's
     // take their element's source away at a stop: 12.4's src/components/htmlMediaHelper.js:188-192; in Safari hls.js
-    // gives it as a source inside), or its video page, whatever its player holds. One whose stream broke off counts too
-    // unless `whole`: Play can bring a book of DogEar's back. Only looked at, never acted on.
+    // gives it as a source inside), its video page, whatever its player holds, or one of its readers. A player whose
+    // stream broke off counts too unless `whole`: Play can bring a book of DogEar's back. Only looked at, never acted on.
     function playsHere(whole) {
-        return /^#!?\/video\b/i.test(location.hash) ||
+        return /^#!?\/video\b/i.test(location.hash) || readerOpen() ||
             [].some.call(document.querySelectorAll('audio,video'), function (player) {
                 return (player.getAttribute('src') || player.querySelector('source')) && !(whole && player.error);
             });
@@ -1152,7 +1181,6 @@
                 owed.title = document.title;
             }
             mon = owed;
-            mon.backAt = Date.now(); // kept a while from now (resume)
             showReport(mon);
         }, T.quietLook);
     }
@@ -1508,7 +1536,7 @@
             html += '<p>Still waiting for another restart: ' + esc(mon.stillWaiting.join(', ')) + '.</p>';
         }
         if (owed === mon) {
-            html += '<p class="sciMuted">Something was playing, so the page wasn\'t reloaded. Reload it so it runs the server\'s current scripts.</p>';
+            html += '<p class="sciMuted">Something was playing or open, so the page wasn\'t reloaded. Reload it so it runs the server\'s current scripts.</p>';
         } else if (mon.reloadAt) {
             html += '<p class="sciMuted">Reloading the page<span class="sciLeft" aria-hidden="true"></span>, so it runs the server\'s current scripts.</p>';
         }

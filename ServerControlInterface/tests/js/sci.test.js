@@ -1539,7 +1539,7 @@ run(async () => {
         t.server.state = 'up';
         await until(() => t.card() && /Restarted in 34 seconds/.test(t.card().textContent) && !/Checking/.test(t.card().textContent), 1000);
     };
-    const OFFER = /Something was playing, so the page wasn't reloaded/;
+    const OFFER = /Something was playing or open, so the page wasn't reloaded/;
     const goTo = (t, hash) => { t.w.location.hash = hash; }; // hashchange follows
     const said = t => t.navigations.length + ' ' + (t.card() && t.card().textContent);
     const offered = t => !!t.card() && OFFER.test(t.card().textContent) && !!t.card().querySelector('[data-sci="reload"]') && !!t.card().querySelector('[data-sci="done"]');
@@ -1582,6 +1582,56 @@ run(async () => {
         el.remove();
         await wait(250);
         check('playing: the video page counts, and leaving it keeps the offer', waits && offered(t) && t.navigations.length === 0, waits + ' ' + said(t));
+        await shut(t);
+    }
+    {
+        // The computer sleeps while the card shows: its clock jumps, and the card's time hasn't been seen.
+        const t = await open();
+        playIn(t);
+        await restartedWith(t);
+        const now = t.w.Date.now;
+        t.w.Date.now = () => now.call(t.w.Date) + 3600000;
+        await wait(100);
+        const stays = offered(t);
+        await until(() => !t.card(), 2500);
+        check('playing: the computer slept while the card shows: it stays its time, then goes', stays && !t.card(), stays + ' ' + said(t));
+        await shut(t);
+    }
+    for (const id of ['bookPlayer', 'comicsPlayer', 'pdfPlayer']) {
+        // One of jellyfin-web's readers open over the page: a dialog of its own, gone once it is closed.
+        const t = await open();
+        const reader = t.doc.createElement('div');
+        reader.id = id;
+        t.doc.body.appendChild(reader);
+        await restartedWith(t);
+        const waits = offered(t);
+        await wait(500);
+        // It covers the card, whose time is counted from when it is closed: on the same page, which it is a step back to.
+        const kept = offered(t);
+        await wait(100);
+        // Read on for long, then reloaded by hand, the reader still open.
+        t.w.ServerControlInterface.state().mon.backAt -= 2 * 3600000;
+        t.w.sessionStorage.setItem('sci-restart', JSON.stringify(t.w.ServerControlInterface.state().mon));
+        t.w.dispatchEvent(new t.w.Event('pagehide'));
+        const saved = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
+        check('reading: ' + id + ' open: the report is kept for a reload by hand, however long after the restart', Date.now() - saved.backAt < 60000, saved.backAt);
+        reader.remove();
+        await wait(20);
+        const seen = offered(t);
+        await wait(60);
+        t.doc.body.appendChild(reader); // opened again as the card shows, and closed before its time was up
+        await wait(180);
+        reader.remove();
+        await wait(150);
+        check('reading: ' + id + ' opened and closed while the card shows: its time starts again', offered(t), said(t));
+        t.w.ServerControlInterface.state().mon.backAt -= 2 * 3600000;
+        await until(() => !t.card(), 2500);
+        const gone = !t.card();
+        const after = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
+        check('reading: ' + id + ' closed and the card gone by itself: the report is kept a while from then', Date.now() - after.backAt < 60000, after.backAt);
+        goTo(t, '#/home');
+        await until(() => t.card(), 1000);
+        check('reading: ' + id + ' open: the reload is offered, once it is closed too, and again on the next page', waits && kept && seen && gone && offered(t) && t.navigations.length === 0, [waits, kept, seen, gone, said(t)].join(' '));
         await shut(t);
     }
     {
@@ -1711,6 +1761,11 @@ run(async () => {
         el.removeAttribute('src');
         goTo(t, '#/home');
         await wait(100);
+        // The app put away with the card showing, and its page then thrown out: no pagehide comes.
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange', { bubbles: true }));
+        const discarded = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));
+        t.w.ServerControlInterface.state().mon.backAt -= 2 * 3600000;
+        t.w.dispatchEvent(new t.w.Event('pagehide'));
         const byHand = JSON.parse(t.w.sessionStorage.getItem('sci-restart')); // the page reloaded with the card showing
         t.click(t.card().querySelector('[data-sci="reload"]'));
         const session = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));
@@ -1718,6 +1773,9 @@ run(async () => {
         const t2 = await open({ session });
         check('playing: Reload now two hours later: the report shows after the reload', !!t2.card() && /Broken/.test(t2.card().textContent), t2.card() && t2.card().textContent);
         const t3 = await open({ session: byHand });
+        const t4 = await open({ session: discarded });
+        check('playing: ...and after its tab was put away and thrown out', !!t4.card() && /Broken/.test(t4.card().textContent), t4.card() && t4.card().textContent);
+        await shut(t4);
         check('playing: ...and after a reload by hand', !!t3.card() && /Broken/.test(t3.card().textContent), t3.card() && t3.card().textContent);
         await shut(t3);
         await shut(t2);
