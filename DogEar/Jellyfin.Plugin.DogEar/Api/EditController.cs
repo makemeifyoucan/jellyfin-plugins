@@ -51,7 +51,7 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult SaveChapters([FromRoute] Guid id, [FromBody] ChaptersEditRequest request)
     {
-        if (!TryResolveToChange(id, out _, out var book, out var error, sameFiles: true))
+        if (!TryResolveToChange(id, out _, out var book, out var error))
         {
             return error;
         }
@@ -157,11 +157,11 @@ public sealed class EditController : DogEarControllerBase
         }
 
         // The new files of a change get the match the book had at the change: one picked after it would be lost. Asked again
-        // once it is saved, as the look-up and the cover's download can take long.
-        const string FilesChanging = "The book's files are being changed, so the match wasn't kept. Pick it again in a moment.";
+        // once it is saved, as the cover's download can take long.
+        const string NotKept = "The book's files are being changed, so the match wasn't kept. Pick it again in a moment.";
         if (Books.FilesChanging(book))
         {
-            return Unavailable(FilesChanging);
+            return Unavailable(NotKept);
         }
 
         // Once it starts writing, the match goes on whole, as Jellyfin's own Identify does
@@ -174,7 +174,7 @@ public sealed class EditController : DogEarControllerBase
         await _metadata.ApplyAsync(book.Representative, c, ApplyMode.Replace, CancellationToken.None, coverCt: ct,
             saved: (_, coverSaved) => Books.ForgetItemEdits(book, coverReplaced: coverSaved)).ConfigureAwait(false);
         Books.Index.Invalidate();
-        return Books.FilesChanging(book) ? Unavailable(FilesChanging) : Saved();
+        return Books.FilesChanging(book) ? Unavailable(NotKept) : Saved();
     }
 
     // An edit DogEar couldn't write to disk applies until the server restarts, and is then lost: the page says it wasn't

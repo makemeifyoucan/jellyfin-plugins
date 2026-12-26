@@ -57,8 +57,8 @@ public sealed partial class M4bCombiner
             status.State = "verifying";
             status.Message = outputs.Count > 1 ? "Checking the new files" : "Checking the new file";
             await VerifyAsync(book, outputs, format, ct).ConfigureAwait(false);
-            book = Unchanged(book); // files can be added to it while hours of it are encoded, or the book edited
             outputs.ForEach(o => ToDisk(o.Partial));
+            book = Unchanged(book); // files can be added to it while hours of it are encoded, or the book edited or matched
             Commit(book, folder, oneFile, outputs, startOf, job, ref keepRecord);
             status.Message = outputs.Count > 1 ? "Adding the new files to the library" : "Adding the new file to the library";
             var listed = await MoveNowAsync(book, job, ct).ConfigureAwait(false);
@@ -89,9 +89,10 @@ public sealed partial class M4bCombiner
 
     // Everyone's places move to a book of exactly the files the job was given (ApplyPendingAsync): one with a file added,
     // removed or renamed since would never be found, and they would be lost. Looked up by its files first: a second file gives
-    // a one-file book another id (its folder's). Returns the book as the index has it now, its edits and match since included.
+    // a one-file book another id (its folder's). Returns the book as it is now, its edits and match since included.
     private Book Unchanged(Book book)
     {
+        _index.Invalidate(); // as Jellyfin has it now, or as it was last read when Jellyfin's database can't be
         var listed = book.Files.Select(f => _index.FindByAnyId(f.Id)).FirstOrDefault(b => b is not null) ?? _index.GetBook(book.Id);
         if (listed is not null && !listed.Files.Select(f => f.Path).SequenceEqual(book.Files.Select(f => f.Path)))
         {

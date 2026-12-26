@@ -3300,9 +3300,8 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     Check("Play while the new files are being listed says so, and the job isn't done yet",
         heldPlay?.Contains("being changed", StringComparison.Ordinal) == true && stateMeanwhile == "verifying" && eachNow is not null && svc.BuildPlan(eachNow, user, null, null, false).Error is null, $"{heldPlay} {stateMeanwhile}");
 
-    // Made one file: the book is another item, listed where Jellyfin's next scan leaves it. Its page asks for it while the
-    // old files are out of the library and the new one isn't in yet.
-    // Edited since the job was started, and while they are.
+    // Made one file: the book is another item, listed where Jellyfin's next scan leaves it. It is edited after the job
+    // was given it, and again while the old files are out of the library and the new one isn't in yet, as its page asks for it.
     var oneBook = await ListedBook("Listed One", (".mp3", mp3Tone), (".mp3", mp3Tone));
     overrides.Set(oneBook.Key, new BookOverride { Author = "Edited Since" });
     string? asked = null;
@@ -3364,13 +3363,10 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
 
     // The match picked in Identify goes on the new files, new items to Jellyfin, before Jellyfin first looks them up
     // (dogear-bug-match-forgotten-by-convert). It is saved, as Jellyfin reads an item in a disc folder again before that. It
-    // was picked while the job ran, and the book's item can't be read as it is noted: the index's copy has it.
+    // was picked while the job ran, and the index doesn't have it yet.
     var unmatched = await ListedBook("Listed Match", (".mp3", mp3Tone), (".mp3", mp3Tone));
     listRows.WithId(unmatched.Id)!.ProviderIds = new() { [ProviderKeys.Match] = "OpenLibrary:OL42W", ["Imdb"] = "tt1" };
-    listIndex.Invalidate();
-    failRead = unmatched.Id;
     var (matchStatus, matchNow) = await Change(unmatched, false);
-    failRead = null;
     Check("a converted book's new files have the match their book had, and no other id",
         matchStatus.State == "done" && matchNow is { Files.Count: 2 } && matchNow.Files.All(f => f.ProviderIds is { Count: 1 } ids && ids[ProviderKeys.Match] == "OpenLibrary:OL42W"),
         $"{matchStatus.State} {matchStatus.Message} {string.Join(",", matchNow?.Files.Select(f => f.ProviderIds?.Count) ?? [])}");
@@ -3763,18 +3759,20 @@ Check("start over: a Resume after it cancels it", svc.GetResume(relisten, user).
 var playback = new PlaybackController(svc, users, NullLogger<PlaybackController>.Instance) { ControllerContext = controller.ControllerContext };
 
 // A page open since before a combine gave the book another id: what it asks for the old one is answered for the book as it
-// is, but not what names a file or a chapter by its number, which the new files needn't have.
+// is, but not what names a file or a chapter by its number, which the new files needn't have (chapters edited there come
+// with the list they were edited from: BookService.EditChapters).
 {
     var (nowBook, oldId) = (index.GetBooks().First(b => b.FolderPath is not null), Guid.NewGuid());
-    index.Follow(oldId, nowBook.FolderPath!); // ! : asked for above
-    var oldPlay = (await playback.PlayAsync(oldId, null, null, deliver: false)).Result as Microsoft.AspNetCore.Mvc.OkObjectResult;
+    var oldBook = new Book { Key = nowBook.Key, Id = oldId, LibraryId = nowBook.LibraryId, Representative = nowBook.Representative, Files = nowBook.Files, Title = nowBook.Title, FolderTitle = nowBook.FolderTitle, FolderPath = nowBook.FolderPath, DateAdded = nowBook.DateAdded };
+    await index.KeepWhileAsync(oldBook, () => Task.CompletedTask);
+    var oldPlay = PlanOf(await playback.PlayAsync(oldId, null, null, deliver: false));
     var oldChapter = (await playback.PlayAsync(oldId, 0, null, deliver: false)).Result;
     var oldBookmark = controller.AddBookmark(oldId, new BookmarkRequest { FileIndex = 0 }).Result;
-    var oldChapters = new EditController(svc, users, meta) { ControllerContext = controller.ControllerContext }.SaveChapters(oldId, new ChaptersEditRequest());
     Check("a page open on the id a book had before a combine: it plays, and its old address finds it",
-        (oldPlay?.Value as PlayPlanDto)?.BookId == nowBook.Id && L(oldId)?.BookId == nowBook.Id, $"{(oldPlay?.Value as PlayPlanDto)?.BookId} {L(oldId)?.BookId}, wanted {nowBook.Id}");
-    Check("... a chapter picked there, a bookmark and the chapters edited there are refused",
-        new object?[] { oldChapter, oldBookmark, oldChapters }.All(r => r is Microsoft.AspNetCore.Mvc.NotFoundResult), $"{oldChapter} {oldBookmark} {oldChapters}");
+        oldPlay?.BookId == nowBook.Id && L(oldId)?.BookId == nowBook.Id, $"{oldPlay?.BookId} {L(oldId)?.BookId}, wanted {nowBook.Id}");
+    Check("... a chapter picked there, and a bookmark, are refused",
+        oldChapter is Microsoft.AspNetCore.Mvc.NotFoundResult && oldBookmark is Microsoft.AspNetCore.Mvc.NotFoundResult, $"{oldChapter} {oldBookmark}");
+    relisten = index.GetBook(relisten.Id)!; // ! : listed above; the index has been built again
 }
 static PlayPlanDto? PlanOf(Microsoft.AspNetCore.Mvc.ActionResult<PlayPlanDto> answer) => (answer.Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
 var undelivered = PlanOf(await playback.PlayAsync(relisten.Id, null, null, fromStart: true, sessionId: "gone"));
@@ -7296,11 +7294,10 @@ foreach (var from in new[] { 1, 2 })
     Func<Book, bool> changing = _ => ++changingAsks >= from;
     ResponseCache.Clear();
     svc.FilesHeld += changing;
-    var matchHeld = await new EditController(svc, users, MetaWith(olHttp)) { ControllerContext = controller.ControllerContext }
-        .ApplyMetadataAsync(edBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, default);
+    var matchHeld = await turnEdits.ApplyMetadataAsync(edBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, default);
     svc.FilesHeld -= changing;
     Check($"Identify while the book's files are being changed (seen at ask {from}): told to pick again, as the new files get the match the book had",
-        matchHeld is Microsoft.AspNetCore.Mvc.ObjectResult { StatusCode: 503 } && changingAsks == from, $"{matchHeld} {changingAsks}");
+        Code(matchHeld) == 503 && changingAsks == from, $"{Code(matchHeld)} {changingAsks}");
 }
 Check("chapter editor: the endpoint refuses a bad list", edits.SaveChapters(edBook.Id, new ChaptersEditRequest()) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult);
 Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or \"chapter\", and a bedtime past 23",

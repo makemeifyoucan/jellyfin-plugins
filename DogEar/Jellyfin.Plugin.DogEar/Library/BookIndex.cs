@@ -45,7 +45,7 @@ public sealed partial class BookIndex : IDisposable
     // Invalidate came since it began (new settings saved meanwhile: what it read may be from the settings before).
     private readonly object _listLock = new();
     private long _invalidations; // counts Invalidate (under _listLock)
-    // The ids books had before a job changed their files, with each book's folder (Follow). In memory: for pages open meanwhile.
+    // The ids books had before a job changed their files, with each book's folder (KeepWhileAsync). In memory: for pages open meanwhile.
     private readonly ConcurrentDictionary<Guid, string> _changedIds = new();
     private volatile Book? _kept; // KeepWhileAsync under way: this book keeps the files it has here
 
@@ -136,7 +136,10 @@ public sealed partial class BookIndex : IDisposable
     /// </summary>
     public IReadOnlyList<Book> GetBooks(Guid? libraryId = null) => BooksIn(GetSnapshot(), libraryId);
 
-    /// <summary>Gets a value indicating whether the index holds every library change counted (its last build worked, and no book is kept with the files it had: <see cref="KeepWhileAsync"/>).</summary>
+    /// <summary>
+    /// Gets a value indicating whether the index holds every library change counted: its last build worked, and no book is
+    /// kept with the files it had (<see cref="KeepWhileAsync"/>).
+    /// </summary>
     public bool IsCurrent => _kept is null && Interlocked.Read(ref _changes) == Interlocked.Read(ref _builtFrom);
 
     /// <summary>
@@ -168,7 +171,7 @@ public sealed partial class BookIndex : IDisposable
     /// </summary>
     /// <param name="id">The id.</param>
     /// <param name="sameFiles">Only a book with the files it had under this id, for a request that names a file or a chapter
-    /// by its number. Otherwise an id the book had before a job changed its files finds it too (<see cref="Follow"/>).</param>
+    /// by its number, without the list it goes by. Otherwise an id the book had before a job changed its files finds it too (<see cref="KeepWhileAsync"/>).</param>
     public Book? FindListed(Guid id, bool sameFiles = false)
     {
         var snap = GetSnapshot();
@@ -182,18 +185,14 @@ public sealed partial class BookIndex : IDisposable
     }
 
     /// <summary>
-    /// The files of the book in this folder are changed, and it can have another id for it: requests for the one it had
-    /// (<paramref name="id"/>) find it all the same (<see cref="FindListed"/>).
-    /// </summary>
-    public void Follow(Guid id, string folder) => _changedIds[id] = folder;
-
-    /// <summary>
     /// Runs work that has Jellyfin list a book's new files, the index having the book with the files it had until it ends.
     /// Jellyfin takes the old files out before it puts the new ones in, and reads those one by one: a build in between would
-    /// have no such book, or one whose files have no length yet. Edits show meanwhile, as for any book.
+    /// have no such book, or one whose files have no length yet. Edits show meanwhile, as for any book. It can have another id
+    /// after it: requests for the one it had find it all the same (<see cref="FindListed"/>).
     /// </summary>
     public async Task KeepWhileAsync(Book book, Func<Task> work)
     {
+        _changedIds[book.Id] = book.FolderPath!; // ! : a book without its own folder isn't changed (M4bCombiner.CannotConvert)
         lock (_lock) // no build under way, which would not have it
         {
             _kept = book;

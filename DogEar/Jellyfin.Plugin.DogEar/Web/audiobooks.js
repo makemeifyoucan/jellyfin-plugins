@@ -2059,6 +2059,19 @@
         return q;
     }
 
+    // The Play request failed: nothing starts.
+    function playRefused(start, bookId, err) {
+        if (!start.overtaken()) {
+            toast('Could not start playback'); // else the listener has gone on to something else
+        }
+        if (notFound(err)) {
+            bookChanged(bookId); // a chapter of files it no longer has: combined or converted since the page loaded it
+        }
+        start.planned.at = 0;
+        tickSoon();
+        return false;
+    }
+
     function playBook(bookId, opts) {
         opts = opts || {};
         // A Play of a stopped book with no place of its own (DogEar's button, the book page's Play) starts at the place
@@ -2131,15 +2144,7 @@
         return answer.then(function (plan) {
             return planAnswered(start, plan);
         }, function (err) {
-            if (!overtaken()) {
-                toast('Could not start playback'); // else the listener has gone on to something else
-            }
-            if (notFound(err)) {
-                bookChanged(bookId); // a chapter of files it no longer has: combined or converted since the page loaded it
-            }
-            planned.at = 0;
-            tickSoon();
-            return false;
+            return playRefused(start, bookId, err);
         });
     }
 

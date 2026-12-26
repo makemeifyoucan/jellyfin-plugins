@@ -49,8 +49,8 @@ public abstract class DogEarControllerBase : ControllerBase
         TryResolve(id, out user, out book, out error, out _, sameFiles);
 
     /// <summary>As the other, for a request that changes something: refused too while DogEar holds its work (<see cref="WhileHeld"/>).</summary>
-    protected bool TryResolveToChange(Guid id, [NotNullWhen(true)] out User? user, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error, bool lookup = false, bool sameFiles = false) =>
-        TryResolve(id, out user, out book, out error, sameFiles) && (error = WhileHeld(lookup)) is null;
+    protected bool TryResolveToChange(Guid id, [NotNullWhen(true)] out User? user, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error, bool lookup = false) =>
+        TryResolve(id, out user, out book, out error) && (error = WhileHeld(lookup)) is null;
 
     /// <summary>
     /// A 503 for a request that would act outside DogEar's own files while it holds its work (Storage.DataHold), before

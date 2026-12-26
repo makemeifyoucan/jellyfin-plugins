@@ -129,7 +129,11 @@ public sealed partial class BookIndex
             var groups = GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, locations);
             if (_kept is { } kept)
             {
-                groups = groups.Where(g => g.Key != kept.Key).Concat(GroupFiles(kept.Files.Where(_ => kept.LibraryId == libId), i => i.Path, locations));
+                groups = groups.Where(g => g.Key != kept.Key);
+                if (kept.LibraryId == libId)
+                {
+                    groups = groups.Concat(GroupFiles(kept.Files, i => i.Path, locations));
+                }
             }
 
             foreach (var group in groups)

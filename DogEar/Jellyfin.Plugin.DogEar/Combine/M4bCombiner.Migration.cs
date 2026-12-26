@@ -13,6 +13,7 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 using AudioBook = MediaBrowser.Controller.Entities.AudioBook;
+using BaseItem = MediaBrowser.Controller.Entities.BaseItem;
 
 namespace Jellyfin.Plugin.DogEar.Combine;
 
@@ -49,7 +50,7 @@ public sealed partial class M4bCombiner
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
             OldKeys = book.FileKeys(),
             OldStarts = Enumerable.Range(0, book.Files.Count).Select(startOf).ToList(),
-            Match = MatchOf(book)
+            Match = BookMetadataService.IdsOf(book.Representative)
         };
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
@@ -103,21 +104,6 @@ public sealed partial class M4bCombiner
                 _pending.AddRange(replaced);
                 throw new InvalidOperationException("DogEar couldn't save everyone's places for the new files (see the server log), so nothing was changed.");
             }
-        }
-    }
-
-    // The ids of the book's match as it is now: the job can have taken hours. Jellyfin's database failing to be read isn't
-    // worth failing the job over, after its whole encode: then as the index has them.
-    private Dictionary<string, string> MatchOf(Book book)
-    {
-        try
-        {
-            return BookMetadataService.IdsOf(_books.LiveItem(book.Representative));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "DogEar couldn't read the match of '{Title}' again", book.Title);
-            return BookMetadataService.IdsOf(book.Representative);
         }
     }
 
@@ -191,7 +177,6 @@ public sealed partial class M4bCombiner
     // the places move after its scan. Returns whether they have moved.
     private async Task<bool> MoveNowAsync(Book book, RunningJob job, CancellationToken ct)
     {
-        _index.Follow(book.Id, job.Folder);
         await _index.KeepWhileAsync(book, () => _listing.ListAsync(job.Folder, job.NewPaths, ct)).ConfigureAwait(false);
         try
         {
@@ -370,9 +355,9 @@ public sealed partial class M4bCombiner
         // did before, and Jellyfin's date isn't set from it (WatchSync).
         // Whatever was heard or set in the book's files between the change and here is undone. That is a second or so
         // (MoveNowAsync), or up to 30 days (ApplyPendingAsync) when Jellyfin doesn't list the new files at once, one stays
-        // unmeasured or a move fails. DogEar doesn't play the book until they are listed and measured (FilesHeld), but other players can, perhaps
-        // from the wrong place, as the file that has the right one isn't listed yet, and nothing tells that from a listener
-        // who meant it. Known limit; a player still on the book sets its place again as it reports.
+        // unmeasured or a move fails. DogEar doesn't play the book until they are listed and measured (FilesHeld), but other
+        // players can, perhaps from the wrong place, as the file that has the right one isn't listed yet, and nothing tells
+        // that from a listener who meant it. Known limit; a player still on the book sets its place again as it reports.
         MoveEach(m.Positions, p =>
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
@@ -476,15 +461,15 @@ public sealed partial class M4bCombiner
             return false; // nearly always
         }
 
-        bool changed, unmeasured;
+        List<PendingMigration> changes;
         lock (_pendingLock)
         {
-            bool New(MediaBrowser.Controller.Entities.BaseItem file) => _pending.Any(m => m.Paths.Contains(file.Path) && !m.OldFileIds.Contains(file.Id));
-            changed = book.Files.Any(f => New(f) || _pending.Any(m => m.OldFileIds.Contains(f.Id)));
-            unmeasured = changed && book.Files.Any(f => f.RunTimeTicks is null or 0 && New(f));
+            changes = _pending.Where(m => book.Files.Any(f => m.Paths.Contains(f.Path) || m.OldFileIds.Contains(f.Id))).ToList();
         }
 
-        return unmeasured || (changed && book.Files.Any(f => !File.Exists(f.Path))); // the disk can be slow: asked outside the lock
+        // Outside the lock, as the disk can be slow: a record's files never change once it is made.
+        bool Unmeasured(BaseItem file) => file.RunTimeTicks is null or 0 && changes.Any(m => m.Paths.Contains(file.Path) && !m.OldFileIds.Contains(file.Id));
+        return changes.Count > 0 && book.Files.Any(f => Unmeasured(f) || !File.Exists(f.Path));
     }
 
     // An admin's edits of the book, moved to its new files and put on them.
