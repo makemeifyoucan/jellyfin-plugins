@@ -19,6 +19,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.MediaInfo;
 using MediaBrowser.Model.Serialization;
 using MediaBrowser.Model.Session;
 using Microsoft.AspNetCore.Authentication;
@@ -54,7 +55,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,landing-tab,book-reader,list-pick,deleted-rows,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,skipped-load,next-stop,loading-place,early-tracks,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,landing-tab,book-reader,list-pick,deleted-rows,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,skipped-load,next-stop,loading-place,early-tracks,unflagged-sound,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -74,13 +75,13 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 }
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
-// Every fix is named and logged with the issue it works around (twenty-four were never reported to Jellyfin), and checked for
+// Every fix is named and logged with the issue it works around (twenty-five were never reported to Jellyfin), and checked for
 // evidence before it retires but for those with nothing to watch without letting the bug happen (app-links,
-// app-notification, video-landscape, dashboard-pages, sidebar-links, landing-tab, book-reader, list-pick, deleted-rows, filtered-play, server-wait, next-repeat, old-segments, skipped-load, early-pause, stop-answered, still-watching, keep-sign-in); native-subtitles' and mkv-sound's checks are settled by one look,
+// app-notification, video-landscape, dashboard-pages, sidebar-links, landing-tab, book-reader, list-pick, deleted-rows, filtered-play, server-wait, next-repeat, old-segments, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, keep-sign-in); native-subtitles' and mkv-sound's checks are settled by one look,
 // which their Waiting says they wait for.
-var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "server-wait", "next-stop", "loading-place", "early-tracks", "early-pause", "next-twice", "skipped-load", "queue-space", "sessions-hardware", "library-add-scan", "late-stop", "stop-answered" };
+var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "server-wait", "next-stop", "loading-place", "early-tracks", "early-pause", "next-twice", "skipped-load", "queue-space", "sessions-hardware", "library-add-scan", "late-stop", "stop-answered", "unflagged-sound" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
-CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, video-landscape, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, filtered-play, server-wait, next-repeat, old-segments, skipped-load, early-pause, stop-answered, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,video-landscape:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,skipped-load:none,early-pause:none,stop-answered:none,still-watching:none,keep-sign-in:none");
+CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, video-landscape, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, filtered-play, server-wait, next-repeat, old-segments, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,video-landscape:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,skipped-load:none,unflagged-sound:none,early-pause:none,stop-answered:none,still-watching:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles and mkv-sound are settled by one look, and say what they wait for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer,mkv-sound:a video played in a Chromium browser on a computer");
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
@@ -736,7 +737,7 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
-var serverOnly = new[] { "playing-favorite", "late-stop", "remote-sessions", "app-script-cache", "sessions-hardware", "library-add-scan" };
+var serverOnly = new[] { "playing-favorite", "late-stop", "remote-sessions", "app-script-cache", "sessions-hardware", "library-add-scan", "unflagged-sound" };
 Check("catalogue: the fixes made on the server alone are those marked OnServer", string.Join(",", FixCatalog.All.Where(f => f.OnServer).Select(f => f.Id).Order(StringComparer.Ordinal)) == string.Join(",", serverOnly.Order(StringComparer.Ordinal)));
 // A fix checked by clean passes whose section in fixes.js sends none has them recorded by the server (CleanOnServer),
 // and only such a fix: a device's clean of it is refused, so one marked by mistake could never be switched off.
@@ -931,7 +932,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-script-cache,app-notification,video-landscape,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,filtered-play,server-wait,next-repeat,old-segments,skipped-load,early-pause,stop-answered,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-script-cache", "app-notification", "video-landscape", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "filtered-play", "server-wait", "next-repeat", "old-segments", "skipped-load", "early-pause", "stop-answered", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-script-cache,app-notification,video-landscape,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,filtered-play,server-wait,next-repeat,old-segments,skipped-load,unflagged-sound,early-pause,stop-answered,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-script-cache", "app-notification", "video-landscape", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "filtered-play", "server-wait", "next-repeat", "old-segments", "skipped-load", "unflagged-sound", "early-pause", "stop-answered", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
@@ -1419,6 +1420,152 @@ using (var hwHttp = new HttpClient())
 }
 
 await hwApp.StopAsync();
+
+// ---------------- unflagged-sound on the server: a video with no audio track flagged default plays with its sound checked
+// Jellyfin 12.4's MediaInfoController.GetPostedPlaybackInfo, as MediaInfoController below does it, with the server's own
+// StreamBuilder (the MediaBrowser.Model package's): a browser that plays MKV with H.264 and AAC, and has the rest
+// converted. A version's tracks: codec, * flagged default; the server's pick is the first flagged, or else the first, unless Track says another.
+var ufSeen = 0;
+var ufUser = new JfUser("carol", "a", "b");
+ufUser.AddDefaultPermissions();
+var ufWorld = new UfWorld { User = ufUser };
+MediaBrowser.Model.Dlna.DeviceProfile? ufRegistered = null; // the profile the device registered with its capabilities
+var ufFails = false;
+MediaBrowser.Controller.Entities.Movies.Movie UfFilm(string name, params string[] versions)
+{
+    var film = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Name = name, Path = "/films/" + name + ".mkv" };
+    ufWorld.Films[film.Id] = (film, versions);
+    return film;
+}
+
+var ufLog = new FixLog(new ListLogger());
+var (ufApp, ufBase) = await TestHost(
+    services =>
+    {
+        services.AddSingleton(ufLog);
+        services.AddSingleton(ufWorld);
+        services.AddSingleton(Fake<ILibraryManager>.Of((m, a) => m.Name == "GetItemById" && a![0] is Guid id && ufWorld.Films.TryGetValue(id, out var film) ? film.Film : null));
+        services.AddSingleton(Fake<IMediaSourceManager>.Of((m, a) =>
+        {
+            ufSeen++;
+            return ufFails ? throw new InvalidOperationException("no database") : m.Name switch
+            {
+                "GetStaticMediaSources" => ufWorld.Sources(((BaseItem)a![0]!).Id),
+                "GetPlaybackMediaSources" => Task.FromResult(ufWorld.Playable(((BaseItem)a![0]!).Id)),
+                _ => null,
+            };
+        }));
+        services.AddSingleton(Fake<IUserManager>.Of((m, a) => m.Name == "GetUserById" && ufUser.Id.Equals(a![0]) ? ufUser : null));
+        services.AddSingleton(Fake<MediaBrowser.Controller.Devices.IDeviceManager>.Of((m, a) =>
+            m.Name == "GetCapabilities" ? new MediaBrowser.Model.Session.ClientCapabilities { DeviceProfile = Equals(a![0], "id-carol-pc") ? ufRegistered : null } : null));
+        services.AddSingleton<UnflaggedSoundFilter>(); // as PluginServiceRegistrator registers it
+        services.Configure<MvcOptions>(UnflaggedSoundFilter.Register);
+        services.AddControllers();
+        services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
+    },
+    uf =>
+    {
+        uf.UseRouting();
+        uf.UseAuthentication();
+        uf.MapControllers();
+    });
+var ufRetire = Retirement("unflagged");
+ufRetire.OnStartup(new Version(12, 4, 0), cfg);
+cfg.FixUnflaggedSound = true;
+using (var ufHttp = new HttpClient())
+{
+    // How the server has the film played, and the track: "<version>:direct|converted:<track>", for each version answered.
+    async Task<string> UfAsk(BaseItem film, object? body = null, string query = "")
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{ufBase}/Items/{film.Id:N}/PlaybackInfo{query}");
+        req.Headers.Add("X-Test-User", ufUser.Id.ToString("N"));
+        req.Headers.Add("X-Test-Device", "carol-pc");
+        var sent = System.Text.Json.JsonSerializer.SerializeToNode(body ?? new { })!.AsObject();
+        sent.TryAdd("deviceProfile", System.Text.Json.JsonSerializer.SerializeToNode(MediaInfoController.Browser())); // as jellyfin-web posts it
+        req.Content = System.Net.Http.Json.JsonContent.Create(sent);
+        using var resp = await ufHttp.SendAsync(req);
+        using var json = System.Text.Json.JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        return string.Join(",", json.RootElement.GetProperty("mediaSources").EnumerateArray().Select(v => $"{v.GetProperty("id")}:{(v.GetProperty("supportsDirectPlay").GetBoolean() ? "direct" : "converted")}:"
+            + (v.GetProperty("defaultAudioStreamIndex") is { ValueKind: System.Text.Json.JsonValueKind.Number } n ? n.ToString() : "-")));
+    }
+
+    int UfStepped() => ufLog.Status().Single(x => x.Id == "unflagged-sound").Count;
+    var plain = UfFilm("plain", "ac3");
+    cfg.FixUnflaggedSound = false;
+    var ufBug = await UfAsk(plain);
+    Check("unflagged-sound: switched off, the bug: AC3 not flagged default is sent as it is; nothing looked at", ufBug == "v1:direct:1" && ufSeen == 0 && UfStepped() == 0, ufBug);
+    cfg.FixUnflaggedSound = true;
+    var ufFixed = await UfAsk(plain);
+    Check("unflagged-sound: no track named, none flagged default: the sound is checked, and converted; counted", ufFixed == "v1:converted:1" && UfStepped() == 1, $"{ufFixed} stepped {UfStepped()}");
+    var ufMinus = await UfAsk(plain, new { audioStreamIndex = -1 });
+    var ufNamedVersion = await UfAsk(plain, new { mediaSourceId = "v1", userId = ufUser.Id });
+    Check("unflagged-sound: a track of -1 names none; the version named: the same", ufMinus == "v1:converted:1" && ufNamedVersion == "v1:converted:1" && UfStepped() == 3, $"{ufMinus} {ufNamedVersion}");
+    var ufAac = await UfAsk(UfFilm("aac", "aac"));
+    Check("unflagged-sound: sound the browser plays is still sent as it is, not counted", ufAac == "v1:direct:1" && UfStepped() == 3, ufAac);
+    var ufFlagged = await UfAsk(UfFilm("flagged", "ac3*"));
+    Check("unflagged-sound: a track flagged default: Jellyfin's own check, not counted", ufFlagged == "v1:converted:1" && UfStepped() == 3, ufFlagged);
+    var ufSecond = UfFilm("second", "aac,ac3");
+    ufWorld.Track = 2;
+    var ufSecondPicked = await UfAsk(ufSecond);
+    ufWorld.Track = null;
+    var ufAsked = await UfAsk(ufSecond, new { audioStreamIndex = 1, mediaSourceId = "v1" });
+    var ufAskedInQuery = await UfAsk(ufSecond, null, "?audioStreamIndex=2&mediaSourceId=v1");
+    Check("unflagged-sound: the track the server picks (the user's language) is the one that plays", ufSecondPicked == "v1:converted:2" && UfStepped() == 4, ufSecondPicked);
+    Check("unflagged-sound: a track named by the request is left as asked, not counted", ufAsked == "v1:direct:1" && ufAskedInQuery == "v1:converted:2" && UfStepped() == 4, $"{ufAsked} {ufAskedInQuery}");
+    var ufMpeg = await UfAsk(UfFilm("mpeg", "ac3/mpeg2video"));
+    Check("unflagged-sound: a film converted for its picture too isn't counted", ufMpeg == "v1:converted:1" && UfStepped() == 4, ufMpeg);
+    var ufTwo = UfFilm("two", "ac3", "aac");
+    var ufTwoNone = await UfAsk(ufTwo);
+    var ufTwoNamed = await UfAsk(ufTwo, new { mediaSourceId = "v1" });
+    Check("unflagged-sound: several versions: both answered where none is named (as Jellyfin has them), the named one checked", ufTwoNone == "v1:direct:1,v2:direct:1" && ufTwoNamed == "v1:converted:1" && UfStepped() == 5, $"{ufTwoNone} {ufTwoNamed}");
+    var ufSilent = await UfAsk(UfFilm("silent", string.Empty));
+    ufWorld.Source = AudioIndexSource.User;
+    var ufRemembered = await UfAsk(plain);
+    ufWorld.Source = AudioIndexSource.None;
+    var ufAnyTrack = await UfAsk(plain);
+    ufWorld.Source = AudioIndexSource.Default | AudioIndexSource.Language;
+    var ufLanguage = await UfAsk(plain);
+    ufWorld.Source = AudioIndexSource.Default;
+    Check("unflagged-sound: no sound at all, a track remembered, or a user without the setting: Jellyfin's own, not counted", ufSilent == "v1:direct:-" && ufRemembered == "v1:converted:1" && ufAnyTrack == "v1:converted:1", $"{ufSilent} {ufRemembered} {ufAnyTrack}");
+    Check("unflagged-sound: with a language preferred too: checked, counted", ufLanguage == "v1:converted:1" && UfStepped() == 6, $"{ufLanguage} stepped {UfStepped()}");
+    ufWorld.Type = MediaBrowser.Model.Dto.MediaSourceType.Placeholder;
+    var ufRecorded = await UfAsk(plain);
+    ufWorld.Type = MediaBrowser.Model.Dto.MediaSourceType.Default;
+    var ufLive = await UfAsk(plain, new { liveStreamId = "l1" });
+    ufUser.SetPermission(PermissionKind.EnableVideoPlaybackTranscoding, false);
+    var ufNoPicture = await UfAsk(plain); // repackaging is still allowed, but the picture could need converting too
+    ufUser.SetPermission(PermissionKind.EnableVideoPlaybackTranscoding, true);
+    ufUser.SetPermission(PermissionKind.EnableAudioPlaybackTranscoding, false);
+    var ufNoSound = await UfAsk(plain);
+    ufUser.SetPermission(PermissionKind.EnableAudioPlaybackTranscoding, true);
+    Check("unflagged-sound: a user not allowed to have both sound and picture converted keeps the picture", ufNoPicture == "v1:direct:1" && ufNoSound == "v1:direct:1" && UfStepped() == 6, $"{ufNoPicture} {ufNoSound}");
+    ufWorld.Added = ("added", "aac");
+    var ufAdded = await UfAsk(plain);
+    var ufAddedNamed = await UfAsk(plain, new { mediaSourceId = "v1" });
+    ufWorld.Added = ("v1", "ac3,aac*");
+    var ufAddedSame = await UfAsk(plain);
+    var ufAddedSameNamed = await UfAsk(plain, new { mediaSourceId = "v1" });
+    ufWorld.Added = null;
+    Check("unflagged-sound: a second source from a provider (a plugin's) stays in the answer", ufAdded == "v1:direct:1,added:direct:1" && ufAddedNamed == "v1:converted:1" && UfStepped() == 7, $"{ufAdded} {ufAddedNamed}");
+    Check("unflagged-sound: a provider's source with the video's own id keeps its own track: neither is given one", ufAddedSame == "v1:direct:1,v1:direct:2" && ufAddedSameNamed == ufAddedSame && UfStepped() == 7, $"{ufAddedSame} {ufAddedSameNamed}");
+    var ufPlaysOnly = MediaInfoController.Browser();
+    ufPlaysOnly.TranscodingProfiles = [];
+    var ufNothingToConvertTo = await UfAsk(plain, new { deviceProfile = ufPlaysOnly });
+    var ufNoProfile = await UfAsk(plain, new { deviceProfile = (object?)null });
+    var ufNoConversion = await UfAsk(plain, new { enableTranscoding = false });
+    var ufNoConversionInQuery = await UfAsk(plain, null, "?enableTranscoding=false");
+    Check("unflagged-sound: an app that takes no converted video, or is known by no profile, keeps the picture", ufNothingToConvertTo == "v1:direct:1" && ufNoProfile == "v1:direct:1" && ufNoConversion == "v1:direct:1" && ufNoConversionInQuery == "v1:direct:1" && UfStepped() == 7, $"{ufNothingToConvertTo} {ufNoProfile} {ufNoConversion} {ufNoConversionInQuery}");
+    ufRegistered = MediaInfoController.Browser();
+    var ufRegisteredOnly = await UfAsk(plain, new { deviceProfile = (object?)null });
+    ufRegistered = null;
+    Check("unflagged-sound: a profile the device registered counts as a posted one", ufRegisteredOnly == "v1:converted:1" && UfStepped() == 8, $"{ufRegisteredOnly} stepped {UfStepped()}");
+    ufFails = true;
+    var ufFailed = await UfAsk(plain);
+    ufFails = false;
+    Check("unflagged-sound: still being recorded, a live stream, or looking failing: as Jellyfin answers", ufRecorded == "v1:direct:1" && ufLive == "v1:direct:1" && ufFailed == "v1:direct:1" && UfStepped() == 8, $"{ufRecorded} {ufLive} {ufFailed}");
+}
+
+await ufApp.StopAsync();
 
 // ---------------- library-add-scan on the server: a library added while a library scan runs is left unscanned
 // Jellyfin 12.4's LibraryManager.AddVirtualFolder with StartScanInBackground (3939-3949), as LibraryStructureController
@@ -2644,7 +2791,7 @@ using (var registeredServices = registered.BuildServiceProvider())
         .Where(t => t.Name.StartsWith("OnAction", StringComparison.Ordinal)).Select(t => t.GetGenericArguments()[0].Name).Order(StringComparer.Ordinal));
     var lateStopHears = new[] { typeof(PlaybackStartEventArgs), typeof(PlaybackProgressEventArgs), typeof(PlaybackStopEventArgs) }
         .Count(heard => registered.Any(d => d.ServiceType == typeof(MediaBrowser.Controller.Events.IEventConsumer<>).MakeGenericType(heard) && d.Lifetime == ServiceLifetime.Singleton));
-    Check("server fixes: the plugin's registration puts sessions-hardware's and library-add-scan's filters on their actions, and one late-stop among Jellyfin's start, report and stop listeners", onActions == "LibraryAddScanFilter,SessionsHardwareFilter" && lateStopHears == 3 && registered.Count(d => d.ServiceType == typeof(LateStopRepair) && d.Lifetime == ServiceLifetime.Singleton) == 1, $"{onActions} {lateStopHears}");
+    Check("server fixes: the plugin's registration puts sessions-hardware's, library-add-scan's and unflagged-sound's filters on their actions, and one late-stop among Jellyfin's start, report and stop listeners", onActions == "LibraryAddScanFilter,SessionsHardwareFilter,UnflaggedSoundFilter" && lateStopHears == 3 && registered.Count(d => d.ServiceType == typeof(LateStopRepair) && d.Lifetime == ServiceLifetime.Singleton) == 1, $"{onActions} {lateStopHears}");
 }
 var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
 Type In(System.Reflection.Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
@@ -3023,7 +3170,102 @@ public sealed class TestSocket : IWebSocketConnection
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 
-// Jellyfin's sign-in as its claims come out (the user, administrator or not, the device), from the test's headers.
+// unflagged-sound's test world: the films with their versions' tracks ("ac3*,aac": codecs, * flagged default; after a /, the
+// picture's codec), and how the server picks a track (Source, Track).
+// Type: a video still being recorded is a Placeholder. Added: the id and tracks of a source a provider adds as the video is played.
+public sealed class UfWorld
+{
+    public Dictionary<Guid, (BaseItem Film, string[] Versions)> Films { get; } = new();
+
+    public AudioIndexSource Source { get; set; } = AudioIndexSource.Default;
+
+    public int? Track { get; set; }
+
+    public MediaBrowser.Model.Dto.MediaSourceType Type { get; set; }
+
+    public required JfUser User { get; init; }
+
+    public (string Id, string Tracks)? Added { get; set; }
+
+    public IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> Sources(Guid film) => Films[film].Versions.Select((version, i) => Version("v" + (i + 1), version)).ToList();
+
+    // As GetPlaybackMediaSources (MediaSourceManager.cs 177-234): the providers' sources too.
+    public IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> Playable(Guid film) => Added is { } added ? [.. Sources(film), Version(added.Id, added.Tracks)] : Sources(film);
+
+    private MediaBrowser.Model.Dto.MediaSourceInfo Version(string id, string version)
+    {
+        var parts = version.Split('/');
+        var tracks = parts[0].Split(',', StringSplitOptions.RemoveEmptyEntries);
+        var streams = new List<MediaBrowser.Model.Entities.MediaStream> { new() { Type = MediaBrowser.Model.Entities.MediaStreamType.Video, Index = 0, Codec = parts.Length > 1 ? parts[1] : "h264" } };
+        streams.AddRange(tracks.Select((track, n) => new MediaBrowser.Model.Entities.MediaStream { Type = MediaBrowser.Model.Entities.MediaStreamType.Audio, Index = n + 1, Codec = track.TrimEnd('*'), IsDefault = track.EndsWith('*'), Channels = 2 }));
+        return new MediaBrowser.Model.Dto.MediaSourceInfo
+        {
+            Id = id, Type = Type, Container = "mkv", Bitrate = 1_000_000, RunTimeTicks = 600_000_000, SupportsDirectPlay = true, MediaStreams = streams,
+            SupportsTranscoding = User.HasPermission(PermissionKind.EnableVideoPlaybackTranscoding), SupportsDirectStream = User.HasPermission(PermissionKind.EnablePlaybackRemuxing), // MediaSourceManager.cs 415-416
+            DefaultAudioStreamIndex = tracks.Length == 0 ? null : Track ?? Math.Max(1, Array.FindIndex(tracks, track => track.EndsWith('*')) + 1), DefaultAudioIndexSource = Source
+        };
+    }
+}
+
+// The body as Jellyfin.Api's PlaybackInfoDto has it, as far as the test asks.
+public sealed class UfBody
+{
+    public Guid? UserId { get; set; }
+
+    public int? AudioStreamIndex { get; set; }
+
+    public string? MediaSourceId { get; set; }
+
+    public string? LiveStreamId { get; set; }
+
+    public bool? EnableTranscoding { get; set; }
+
+    public MediaBrowser.Model.Dlna.DeviceProfile? DeviceProfile { get; set; }
+}
+
+// As Jellyfin 12.4's MediaInfoController.GetPostedPlaybackInfo (119-250) with MediaInfoHelper: the item's versions, or the
+// one named, each put to the server's own StreamBuilder, which hears of the track only for a version that is named
+// (MediaInfoHelper.cs 218-223). Named as Jellyfin's, which the filter's convention goes by.
+public sealed class MediaInfoController : ControllerBase
+{
+    private readonly UfWorld _world;
+
+    public MediaInfoController(UfWorld world) => _world = world;
+
+    public static MediaBrowser.Model.Dlna.DeviceProfile Browser() => new()
+    {
+        MaxStreamingBitrate = 100_000_000,
+        DirectPlayProfiles = [new() { Type = MediaBrowser.Model.Dlna.DlnaProfileType.Video, Container = "mkv", VideoCodec = "h264", AudioCodec = "aac" }],
+        TranscodingProfiles = [new() { Type = MediaBrowser.Model.Dlna.DlnaProfileType.Video, Container = "ts", Protocol = Jellyfin.Data.Enums.MediaStreamProtocol.hls, VideoCodec = "h264", AudioCodec = "aac", Context = MediaBrowser.Model.Dlna.EncodingContext.Streaming }]
+    };
+
+    [HttpPost("Items/{itemId}/PlaybackInfo")]
+    public async Task<ActionResult<PlaybackInfoResponse>> GetPostedPlaybackInfo([FromRoute] Guid itemId, [FromQuery] Guid? userId, [FromQuery] int? audioStreamIndex, [FromQuery] string? mediaSourceId, [FromQuery] string? liveStreamId, [FromQuery] bool? enableTranscoding, [FromBody] UfBody? playbackInfoDto)
+    {
+        await Task.Yield();
+        audioStreamIndex ??= playbackInfoDto?.AudioStreamIndex;
+        mediaSourceId ??= playbackInfoDto?.MediaSourceId;
+        var sources = _world.Playable(itemId).Where(s => string.IsNullOrEmpty(mediaSourceId) || s.Id == mediaSourceId).ToArray();
+        foreach (var source in sources)
+        {
+            var options = new MediaBrowser.Model.Dlna.MediaOptions { MediaSources = [source], ItemId = itemId, DeviceId = "d", Profile = playbackInfoDto?.DeviceProfile ?? Browser(), Context = MediaBrowser.Model.Dlna.EncodingContext.Streaming, EnableDirectStream = false };
+            source.SupportsTranscoding &= enableTranscoding ?? playbackInfoDto?.EnableTranscoding ?? true;
+            if (source.Id == mediaSourceId)
+            {
+                options.MediaSourceId = mediaSourceId;
+                options.AudioStreamIndex = audioStreamIndex;
+            }
+
+            var made = new MediaBrowser.Model.Dlna.StreamBuilder(Fake<MediaBrowser.Model.Dlna.ITranscoderSupport>.Of((m, _) => m.ReturnType == typeof(bool) ? true : null), NullLogger.Instance).GetOptimalVideoStream(options)!;
+            source.SupportsDirectPlay = made.PlayMethod == PlayMethod.DirectPlay;
+            source.TranscodeReasons = made.TranscodeReasons;
+            source.DefaultAudioStreamIndex = made.AudioStreamIndex;
+        }
+
+        return new PlaybackInfoResponse { MediaSources = sources };
+    }
+}
+
 // sessions-hardware's test world: the sessions SessionManager holds, and the waits a test sets the listing to.
 public sealed class HwWorld
 {
@@ -3100,6 +3342,7 @@ sealed class HwSlowAnswer : Microsoft.AspNetCore.Mvc.Filters.IAsyncResultFilter
     }
 }
 
+// Jellyfin's sign-in as its claims come out (the user, administrator or not, the device), from the test's headers.
 sealed class TestSignIn : AuthenticationHandler<AuthenticationSchemeOptions>
 {
     public TestSignIn(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
