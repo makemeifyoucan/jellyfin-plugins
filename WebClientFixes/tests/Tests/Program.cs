@@ -1757,9 +1757,9 @@ using (var dfHttp = new HttpClient())
     dfWorld.Holds[2].SetResult();
     await dfSlow;
     Check("delete-folder: a delete that takes long holds up none in another folder", dfPassed && await dfOther == "Below/B.mkv" && DfStepped() == 28, $"passed {dfPassed} {DfStepped()}");
-    dfWorld.ForgetsLooking = true;
+    dfWorld.Forgets = true;
     var dfForgotten = await DfTry("forgotten", "A.mkv", "Below/B.mkv");
-    dfWorld.ForgetsLooking = false;
+    dfWorld.Forgets = false;
     Check("delete-folder: the video forgotten by the library while its folder is looked through: the folder stays", dfForgotten == "Below/B.mkv" && DfStepped() == 29, $"{dfForgotten} {DfStepped()}");
     dfWorld.Fails = true;
     var dfFailed = await DfTry("failed", "A.mkv", "Below/B.mkv");
@@ -3381,11 +3381,8 @@ public sealed class DfWorld
 
     public Dictionary<Guid, Video> Items { get; } = new();
 
-    // Whether it keeps only the item asked for last, and reads any other anew.
+    // Whether it keeps only the item asked for last, until a folder is looked through, and reads any other anew.
     public bool Forgets { get; set; }
-
-    // Whether it forgets them all while a folder is looked through (a scan takes in others).
-    public bool ForgetsLooking { get; set; }
 
     public bool Fails { get; set; }
 
@@ -3407,7 +3404,7 @@ public sealed class DfWorld
     {
         if (Forgets && id != _last && Items.TryGetValue(id, out var item))
         {
-            Items[id] = Anew(item);
+            Items[id] = new Video { Id = id, Name = item.Name, Path = item.Path };
         }
 
         _last = id;
@@ -3417,18 +3414,9 @@ public sealed class DfWorld
     // GetContentType, which the filter asks as it looks through a folder.
     public CollectionType? Looked()
     {
-        if (ForgetsLooking)
-        {
-            foreach (var (id, item) in Items.ToArray())
-            {
-                Items[id] = Anew(item);
-            }
-        }
-
+        _last = Guid.Empty; // a scan took in others meanwhile
         return Fails ? throw new InvalidOperationException("no library") : Library;
     }
-
-    private static Video Anew(Video item) => new() { Id = item.Id, Name = item.Name, Path = item.Path };
 }
 
 // Another plugin's filter on DeleteItems, put inside the filters with no order of their own.

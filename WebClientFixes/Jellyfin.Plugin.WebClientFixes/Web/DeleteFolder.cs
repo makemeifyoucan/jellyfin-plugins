@@ -143,9 +143,11 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
 
     private async Task DeleteVideo(Guid id, ClaimsPrincipal by, Func<Task> delete)
     {
-        // Asked for again after the wait, and once more after the look, which can take long: the library may have forgotten the
-        // item meanwhile (LibraryManager.cs 181), and the one in memory now is the one Jellyfin deletes.
-        if (_library.GetItemById(id) is not Video looked || !TakesOthers(looked) || _library.GetItemById(id) is not Video { IsInMixedFolder: false } video)
+        // Asked for again after the wait, as it is now.
+        var others = _library.GetItemById(id) is Video looked && TakesOthers(looked);
+        // And after the look, which can take long: the library may have forgotten the item meanwhile (LibraryManager.cs 181), and
+        // the one in memory now is the one Jellyfin deletes. Marked by a scan, it needs nothing here.
+        if (!others || _library.GetItemById(id) is not Video { IsInMixedFolder: false } video)
         {
             await delete().ConfigureAwait(false);
             return;
