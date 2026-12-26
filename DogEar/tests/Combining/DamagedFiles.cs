@@ -254,7 +254,7 @@ sealed class DamagedFiles : Shop
     private async Task<byte[]> Minutes(string[] encode)
     {
         var minutes = Path.Combine(work, "minutes.mp3");
-        await Make(minutes, "anoisesrc=duration=300:sample_rate=44100:amplitude=0.3,volume='if(lt(mod(t,20),1),1,0.01)':eval=frame", encode);
+        await Make(minutes, "anoisesrc=duration=300:sample_rate=44100:amplitude=0.3:seed=1,volume='if(lt(mod(t,20),1),1,0.01)':eval=frame", encode);
         return await File.ReadAllBytesAsync(minutes);
     }
 
