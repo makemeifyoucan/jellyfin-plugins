@@ -19,10 +19,11 @@
 // 1. Each song or video playbackManager hands jellyfin-web's audio or video player is a load, until its play answers.
 // 2. A load is over once playbackManager has stopped its player for another item (the playbackstop naming one), and
 //    passed once one of Jellyfin's players, the apps' included, is handed another song or video. Passed, and in another
-//    player than that one and the current one (which playbackManager has stopped itself), it is torn down. A load is
-//    over, too, once playbackManager has chosen a player for a newer play (7), and passed once that one has started in
-//    another plugin's player, whose play is out of sight: a song whose file came late played beside the DogEar book
-//    picked after it, out of reach of the book's Stop (seen live on 12.4).
+//    player than that one and the current one (which playbackManager has stopped itself), it is torn down. An older
+//    play's load is passed already as playbackManager chooses a player for a newer one (7), which may be another
+//    plugin's, whose play is out of sight: a song whose file came late played beside the DogEar book picked after it,
+//    out of reach of the book's Stop (seen live on 12.4). And a film ended only as it began to play would have asked
+//    for the video page (htmlVideoPlayer/plugin.js v12.4 1107-1127). Not when that newer play is itself lost (8).
 // 3. The answer to an over load's HEAD request never comes, so its player never gets the source.
 // 4. An over load's play answers all the same: aborted, or playing (it waited for something else: hls.js, on its way
 //    the first time a page needs it, 179-196). dropLoad (withheld), when
@@ -57,14 +58,15 @@
 //    Jellyfin's web players left so by a numbered play still being fetched, is let go of, without a word, as it is
 //    still the one jellyfin-web's pages show (67-77): the play goes on as over nothing, and the older one, bound for
 //    it or not, is refused as it comes (7). Not when left so by Next, whose song has no number and would then play
-//    beside the pick; nor by a play handed to its player, whose load can't always be ended; nor by a channel's, whose
-//    stream is handed on. Not given a stream to hold its place (5): playbackManager would report the item it had as
-//    stopped again, at 0:00.
+//    beside the pick; nor by a play handed to its player, whose load can't always be ended (another plugin's player,
+//    whose hand-over isn't seen, is left to end its own: DogEar does, seen live); nor by a channel's, whose stream is
+//    handed on. Not given a stream to hold its place (5): playbackManager would report the item it had as stopped
+//    again, at 0:00.
 //    A play with another plugin's mark, a book of DogEar's, makes older ones go no further the same way.
 // Left: one of the user's that has started, picked first or last, plays on beside the other, as Jellyfin has it:
 // stopping it could stop the later pick, and would empty a queue both are in. A play with no number (theme media,
-// Next) is told from the others by where it is, as before. A newer play that fails once the older one
-// was refused leaves nothing playing. A play is numbered as playbackManager.play is called: what jellyfin-web asks the
+// Next) is told from the others by where it is, as before. A newer play that fails once the older one was refused or
+// dropped leaves nothing playing. A play is numbered as playbackManager.play is called: what jellyfin-web asks the
 // server for first (an instant mix, a trailer, a programme of a channel) counts as picked when that answer comes. A
 // channel is refused only where the players are asked, before the server opens its stream, which only a stop report
 // closes: once fetched it is handed on, as is any other stream the server opened (liveStream), and something picked
@@ -108,30 +110,18 @@ function tellDropped(load) {
     }
 }
 
-// Rule 7: whether a load is of a play older than the newest one a player was chosen for.
-function olderLoad(load) {
-    return isOlder(playNumber(load.stream));
-}
-
-// A load's player, its stream still there, left with none, as onPlaybackChanging leaves a player it stops.
-function letStreamGo(load) {
-    if (load.player.streamInfo === load.stream) {
-        load.player.streamInfo = null;
-    }
-}
-
-// Rule 2: next, one of Jellyfin's players, is handed a stream; or another plugin's has started one, which passes over
-// the loads of older plays alone (it may be that plugin's queue going on).
-function passLoads(next, stream) {
-    var theirs = !jellyfinPlayer(next);
-    openLoads.forEach(function (load) {
+// Rule 2: loads, which another item passes over: next is the player it is handed to (none if not known yet).
+function passLoads(loads, next) {
+    loads.forEach(function (load) {
         var player = load.player;
-        if (load.passed || !endedBy(stream, load) || (theirs && !olderLoad(load))) {
+        if (load.passed) {
             return;
         }
         load.over = load.passed = true;
         if (player !== next && player !== currentPlayer(foundPm)) {
-            letStreamGo(load);
+            if (player.streamInfo === load.stream) {
+                player.streamInfo = null; // as onPlaybackChanging leaves a player it stops
+            }
             noteElement(load);
             tellDropped(load);
             attempt('a player\'s play', tearDown, [player]);
@@ -151,10 +141,10 @@ function tookElement(load) {
     return !!player._hlsPlayer && isStreamUrl(player.currentSrc(), load);
 }
 
-// Whether a load is over (rules 2, 6 and 7). By a newer play, only while that one hasn't failed (playSettled).
+// Whether a load is over (rules 2 and 6).
 function isOver(load) {
     load.over = load.over || (themeStream(load.stream) && !themeDue(load.stream));
-    return load.over || olderLoad(load);
+    return load.over;
 }
 
 // Rule 4: whether a load's answer is withheld.
@@ -174,8 +164,6 @@ function dropLoad(load) {
     }
     if (player === currentPlayer(foundPm) && (!player.streamInfo || player.streamInfo === load.stream)) {
         holdPlace(player, load.stream);
-    } else {
-        letStreamGo(load);
     }
 }
 
@@ -258,6 +246,12 @@ function playChosen(n, item) {
     if (fetched && webPlayer(current) && !current.streamInfo) {
         foundPm._currentPlayer = null;
     }
+    current = currentPlayer(foundPm);
+    if (!current || current.streamInfo) { // else this play is lost (3617)
+        passLoads(openLoads.filter(function (load) { // rule 2; playbackManager stops the current player itself
+            return load.player !== current && isOlder(playNumber(load.stream));
+        }));
+    }
 }
 
 // A Live TV channel (2680): its stream, which the server may have opened (liveStream), isn't withheld.
@@ -319,7 +313,9 @@ function skipPlay(stream, play, player) {
     if (!ours) {
         return play();
     }
-    passLoads(player, stream);
+    passLoads(openLoads.filter(function (load) {
+        return endedBy(stream, load);
+    }), player);
     if (!webPlayer(player) || liveStream(stream)) {
         return play();
     }
@@ -370,9 +366,6 @@ function hookSkippedLoads(pm) {
         // Rules 7 and 8: a start names no play, and counts as the newest one's, which so is no failed one (a player
         // of another plugin's is handed its stream out of sight).
         playHanded(newestPlay);
-        if (stream && !jellyfinPlayer(player) && !foundPm.syncPlayEnabled) { // rule 2
-            passLoads(player, stream);
-        }
     });
     chainMethod(pm, 'play', function (play) {
         return function () {

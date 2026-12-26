@@ -731,15 +731,33 @@ test('skipped-load', async check => {
     check('skipped-load: another plugin\'s marked play that comes after a newer song reaches its player all the same', older.now() === 'songbook1' && older.sounding() === 'songbook1' && !older.counted() && !older.failed(), older.detail());
     // One that fails gives the newest place back: the older song, held up, plays.
     const failed = await besideBooks('f=skipped-load');
-    await failed.pickHeld('file', song2);
+    failed.pm.hold('precheck'); await failed.ask(song2); failed.pm.unhold('precheck');
     await failed.pickHeld('info', book, MARK); failed.pm.unhold('playbackInfo');
     failed.pm.release('playbackInfo', new Error('the server failed')); await followed(); await wait(300);
-    await failed.file('song2'); await until(() => failed.now() === 'song2', 3000).catch(() => {}); await followed();
-    check('skipped-load: another plugin\'s marked play that fails: the older song still loading plays', failed.sounding() === 'song2' && failed.now() === 'song2' && !failed.counted() && !failed.failed(), failed.detail());
+    failed.pm.release('precheck'); await until(() => failed.now() === 'song2', 3000).catch(() => {}); await followed();
+    check('skipped-load: another plugin\'s marked play that fails: the older song, held up, plays', failed.sounding() === 'song2' && failed.now() === 'song2' && !failed.counted() && !failed.failed(), failed.detail());
     // Theme media picked first is no play of the user's: the mark of its own keeps it uncounted.
     const theme = await besideBooks('f=skipped-load');
     await theme.pickHeld('info', ...THEMES); theme.pm.unhold('playbackInfo');
     await theme.pick(book, MARK); await until(() => theme.now() === 'songbook1', 9000); await followed();
     await theme.info(); await wait(1500);
     check('skipped-load: a theme song being fetched, then another plugin\'s marked book: the book alone plays', theme.sounding() === 'songbook1' && theme.now() === 'songbook1' && theme.counted() === 1 && !theme.failed(), theme.detail());
+});
+test('skipped-load', async check => {
+    // Round 1 of this fix's review. A film loading its file, then a book: the film never begins to play, or it would
+    // ask for the video page, which would then show nothing.
+    const film = await besideBooks('f=skipped-load');
+    await film.pickHeld('file', film1); await until(() => film.loading().length, 9000);
+    const el = film.loading()[0]; let began = 0; el.addEventListener('playing', () => { began++; });
+    await film.pickHeld('info', book, MARK);
+    const left = film.loading().length;
+    await film.file('film1'); await wait(500);
+    film.media.defaultDuration = 180; film.pm.unhold('playbackInfo'); await film.info(); await until(() => film.now() === 'songbook1', 9000); await followed();
+    check('skipped-load: a film loading as a book is picked is ended before it begins to play', !left && !began && film.sounding() === 'songbook1' && film.startedItems() === 'songbook1' && film.counted() === 1 && !film.failed(), `${left} ${began} ${film.detail()}`);
+    // A channel whose stream the server didn't open, picked before a song and fetched as that one loads: handed on, it plays.
+    const tuned = await skips('f=skipped-load');
+    await tuned.pickHeld('info', Object.assign({}, film1, { Type: 'TvChannel' })); tuned.pm.unhold('playbackInfo');
+    await tuned.pickHeld('file', song2); await until(() => tuned.loading().length, 9000);
+    tuned.media.defaultDuration = 180; await tuned.info(); await until(() => tuned.now(), 9000).catch(() => {}); await followed();
+    check('skipped-load: a channel picked before a song and handed on as the song loads plays, not nothing', tuned.sounding() === 'film1' && tuned.now() === 'film1' && !tuned.failed(), tuned.detail());
 });
