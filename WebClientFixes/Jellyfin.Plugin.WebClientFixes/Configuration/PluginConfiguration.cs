@@ -129,6 +129,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a stream change made while a new item's first stream loads (a seek in a transcode, a quality, audio or subtitle change) asks for that item's audio and subtitle tracks, instead of the previous item's (not reported).</summary>
     public bool FixEarlyTracks { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a video with no audio track flagged as the default has its sound checked before it plays, so that it isn't sent with sound the player can't play (not reported).</summary>
+    public bool FixUnflaggedSound { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a Pause pressed after a song or video is picked, but before it starts, makes the item come paused, instead of being lost while the item plays (not reported).</summary>
     public bool FixEarlyPause { get; set; } = true;
 
