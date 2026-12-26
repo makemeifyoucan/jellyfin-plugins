@@ -15,7 +15,11 @@
 // - an item that has played since it was opened (a new stream of it, a change's, is no new opening): its saved place
 //   is out of date by then, and a 0 may be the user's, gone back to the beginning. An opening is the item's
 //   playOptions, made anew at each play it is picked for (playbackmanager.js v12.4 2353), so the mark is on them; an
-//   item picked again from the queue keeps those of its first opening (3100, 3222), and so stays marked;
+//   item picked again from the queue keeps those of its first opening (3100, 3222), and so stays marked (the page
+//   isn't told the place the server has for it by then). The mark names the play that played, by its number (shared:
+//   a number for each play): one item pressed twice has the second press's playOptions before the first's stream
+//   reaches its player, so the two share them, and the second's stream hasn't played because the first's has. With
+//   no number (neither skipped-load nor next-stop on), it counts as played;
 // - one opened at its beginning (its playOptions' start, not its stream's: a change made before anything loaded has
 //   its stream start at 0 wherever the item was opened), or with no saved place;
 // - one with several versions: the server books the stop on the version played, UserData may be another one's;
@@ -32,20 +36,36 @@ function loadingPlayer(player) {
 
 // The opening stream plays for (above): its item's playOptions, kept on it as its player is handed it (or, for a player
 // stepped into later, first says 'playing'), as the item can be picked again, with new ones, while it loads or plays.
-// Picked again before that, while the server is asked for the stream, it counts for the second pick.
+// Picked again before that, while the server is asked for the stream, it has the second pick's.
 function openingOf(stream) {
     return stream.__wcfOpened || (stream.item && stream.item.playOptions);
 }
 
+// The play a stream handed to its player is of, by its number, kept on it: a change's stream (isReload) has none of
+// its own, and is of the play these playOptions' last stream was of. 0: no number, as an item played again from the
+// queue.
 function openedPlay(stream, play) {
-    stream.__wcfOpened = openingOf(stream);
+    var opened = stream.__wcfOpened = openingOf(stream), n = playNumber(stream);
+    if (opened) {
+        if (n) {
+            opened.__wcfLast = n;
+        }
+        stream.__wcfOf = n || (isReload(stream) && opened.__wcfLast) || 0;
+    }
     return play();
+}
+
+// Whether the play stream is of has played since the item was opened with these playOptions (opened): the mark is
+// the number of the play that did, or true for one with none. A stream with no number has played if any has.
+function openingPlayed(stream, opened) {
+    var by = opened.__wcfPlayed, n = stream.__wcfOf;
+    return !!by && (!n || by === n);
 }
 
 // The saved place of the item player loads, to keep (above); else 0.
 function unplayedPlace(player) {
     var stream = loadingPlayer(player) && player.streamInfo, opened = stream && openingOf(stream);
-    if (!opened || opened.__wcfPlayed || !opened.startPositionTicks || stream.transcodingOffsetTicks ||
+    if (!opened || openingPlayed(stream, opened) || !opened.startPositionTicks || stream.transcodingOffsetTicks ||
         (stream.mediaSource && stream.mediaSource.hasAlternateVersions)) {
         return 0;
     }
@@ -104,7 +124,7 @@ FIXES['loading-place'] = function () {
         var stream = player && player.streamInfo, opened = stream && openingOf(stream);
         if (opened) {
             stream.__wcfOpened = opened;
-            opened.__wcfPlayed = true;
+            opened.__wcfPlayed = stream.__wcfOf || true;
         }
         return dispatch();
     });
