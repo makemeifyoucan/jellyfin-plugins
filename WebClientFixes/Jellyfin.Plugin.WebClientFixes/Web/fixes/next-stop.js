@@ -357,11 +357,18 @@ function stopInMove(m, p, run) {
 // noted (left), and isn't refused later.
 // While the fix only watches, nothing is torn down at the Stop: the bug shows as the item is about to play.
 
-// Whether a play under way in a player has its answer withheld after a Stop before a first start (rule 3): a song's
-// stream. Not what a photo, book, PDF or comics player is handed, the play's options (playbackmanager.js v12.4
-// 2290-2298): those are left to Jellyfin.
-function answerHeld(player, stream) {
-    return queuedPlayer(player) && !webPlayer(player) && stream.mediaType === 'Audio' && !liveStream(stream);
+// Which of the rules above a play under way in a player (handed stream) meets at a Stop before a first start: 2
+// (ended at the Stop), 3 (its answer withheld), or 0, left to Jellyfin. Rule 3 is for a song's stream alone: a
+// photo, book, PDF or comics player is handed the play's options, which name no media type (playbackmanager.js
+// v12.4 2290-2298).
+function firstStopRule(player, stream) {
+    if (liveStream(stream)) {
+        return 0;
+    }
+    if (webPlayer(player)) {
+        return player.__wcfLoad ? 2 : 0;
+    }
+    return queuedPlayer(player) && stream.mediaType === 'Audio' ? 3 : 0;
 }
 
 // A Stop naming no player, with none current, that is the user's (no theme played on this page, no SyncPlay group).
@@ -371,16 +378,18 @@ function stopFirst(pm) {
     s.plays = playsNumbered;
     s.left = [];
     pm.getPlayers().forEach(function (player) {
-        var stream = player.streamInfo, load = webPlayer(player) && player.__wcfLoad;
+        var stream = player.streamInfo;
         if (!stream || stream.started) {
             return;
         }
-        if (!load || liveStream(stream)) {
-            if (!answerHeld(player, stream)) {
-                s.left.push(stream.__wcfPlay || numberIn(stream.aspectRatio)); // another plugin's player still has it there
-            }
-            return;
+        var rule = firstStopRule(player, stream);
+        if (!rule) {
+            s.left.push(stream.__wcfPlay || numberIn(stream.aspectRatio)); // another plugin's player still has it there
         }
+        if (rule !== 2) {
+            return; // left, or rule 3: nextPlay withholds its answer
+        }
+        var load = player.__wcfLoad;
         load.stopped = s;
         endLoads(player);
         if (repairing('next-stop')) {
@@ -618,7 +627,7 @@ function nextPlay(streamInfo, begin, player) {
     var g = gap;
     if (!g || item !== g.item) {
         mine.n = playNumber(streamInfo);
-        return answerHeld(player, streamInfo) ? answerUnless(play(), function () {
+        return firstStopRule(player, streamInfo) === 3 ? answerUnless(play(), function () {
             var s = stoppedBefore(mine.n); // a Stop before a first start, since this play began (rule 3)
             return !!s && withheldAnswer(s, player, streamInfo, null, 'Stop pressed while an item loaded: Jellyfin was about to have it playing', 'kept an item, loading at a Stop, from playing');
         }) : play();
