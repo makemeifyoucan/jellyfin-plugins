@@ -10,7 +10,10 @@
 //   no player is current until a start is reported (playbackmanager.js v12.4 2642-2648, 3366). A Stop then ends one;
 // - Android app, a song's file loading, a video picked for the app's player: the stop ends the song's load, whose
 //   play answers as if it had started (htmlMediaHelper.js v12.4 204-211), and the song is shown as playing during
-//   the video and after it.
+//   the video and after it;
+// - a film picked as its page's theme song is about to start: its play finds no player current either, and the two
+//   play together to the end of the song, the server having them playing in turn. The song started after the film: a
+//   Stop is for the song, and the film plays on, its page left or not.
 // Here an item still loading as another reaches its player is dropped (as librespot's play_request_id and Shaka
 // Player's operationId_ have it):
 // 1. Each song or video playbackManager hands jellyfin-web's audio or video player is a load, until its play answers.
@@ -24,18 +27,36 @@
 //    - or it was passed, or its player is no longer current (let go for the app's player: stale-player); not when it
 //      has taken the element from the item its player was handed after it: Jellyfin then shows it, and can stop it.
 //    Else on to Jellyfin: that late start moves the queue's place (next-stop, "a load a stop ended").
-// 5. A player still current with no stream as its load is dropped is given that load's, as its late start gave it:
-//    playbackManager can't stop a player with none for the next pick, and that pick is lost (3617).
+// 5. A player still current with no stream, or a dropped load's, or theme media kept from playing (6), is given that
+//    one's: playbackManager can't stop a player with none for the next pick, which is lost (3617). Nor can it add
+//    to the queue (3274) or go to the next item (3214) with no player current, so it isn't let go of. That stream only
+//    holds the player's place: a reload of its item (a seek, a new quality) isn't played either, and leaves it there.
+// jellyfin-web's theme media isn't the user's pick: it passes over nothing but theme media. And:
+// 6. Theme media plays only as the last thing asked of playbackManager.play. While something of the user's is under way
+//    (its play not settled, 15 s at most), a play of theme media isn't passed on (playThePick): Jellyfin would stop the
+//    item loading for it. Nor does theme media asked for before start then, or once a song or video of the user's has
+//    reached a player or started (themeDue): a load of it is over, a stream of it yet to come isn't played, and its
+//    player gets back the stream it had (firstPlay). Started before the pick, it is the current item, which Jellyfin
+//    stops for the pick (2646). A photo or a book, which plays beside it, only holds it back while asked for.
+//    One page's theme media stopped for the next page's leaves its player current with no stream until that one plays:
+//    given its last one, so that a pick meanwhile isn't lost (5).
+//    Left: a pick stopped or dropped as it loads never settles, so theme media stays silent for the rest of its 15 s
+//    (ending it at the Stop was tried: what still starts after one then played with the theme song). And theme media
+//    asked for first whose bitrate test ends once the pick loads or plays: Jellyfin stops that for it.
+//    playThePick and firstPlay run before every other fix's part, which so never hears of what isn't played (5, 6).
 // The item that reaches a player last wins, not the one picked last: nothing ties a stream to its pick. With nothing
-// playing, a film's request can answer after the song picked over it. Jellyfin then plays both; here the film takes
-// the place of a song still loading, and one that has started plays on with it.
-// jellyfin-web's theme media passes over nothing but theme media: it isn't the user's pick. Left alone: a stream's
-// reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each start; a Live TV channel,
-// whose stream on the server only a stop report closes (liveStream); photos and books, which play beside a song;
-// another plugin's player. A Stop while an item loads is next-stop's.
+// playing, a film's request can answer after the song picked over it, which it then takes the place of. And one of the
+// user's that has started, picked first or last, plays on beside the other, as Jellyfin has it: stopping it could stop
+// the later pick, and would empty a queue both are in.
+// In one player a later item takes the place of the other, as Jellyfin has it.
+// Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
+// start; a Live TV channel, whose stream on the server only a stop report closes (liveStream); photos and books, which
+// play beside a song; another plugin's player. A Stop while an item loads is next-stop's.
 // Not checked after an upgrade: a load dropped here never gets to show whether Jellyfin would have dropped it.
 // Retired by a plugin release (FixedIn).
 var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (noteElement)
+var picksUnderWay = []; // when each play not of theme media was asked for, until it settles
+var themeIds = null; // the items of the last theme media asked for, no song or video of the user's since
 var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
 
 // Whether a load is ended by a stream one of Jellyfin's players goes on to: theme media ends theme media alone.
@@ -95,9 +116,15 @@ function tookElement(load) {
     return !!player._hlsPlayer && isStreamUrl(player.currentSrc(), load);
 }
 
+// Whether a load is over (rules 2 and 6).
+function isOver(load) {
+    load.over = load.over || (themeStream(load.stream) && !themeDue(load.stream));
+    return load.over;
+}
+
 // Rule 4: whether a load's answer is withheld.
 function dropsAnswer(load) {
-    return load.over && (holdsElement(load) ||
+    return isOver(load) && (holdsElement(load) ||
         ((load.passed || load.player !== currentPlayer(foundPm)) && !tookElement(load)));
 }
 
@@ -110,9 +137,92 @@ function dropLoad(load) {
     if (holdsElement(load)) {
         tearDown(player);
     }
-    if (!player.streamInfo && player === currentPlayer(foundPm)) {
-        player.streamInfo = load.stream;
+    if (player === currentPlayer(foundPm) && (!player.streamInfo || player.streamInfo === load.stream)) {
+        holdPlace(player, load.stream);
     }
+}
+
+// Rule 5: stream, as one that hasn't started or ended: the other fixes would take it for what plays, or has just ended
+// (early-pause: a Pause lost).
+function holdPlace(player, stream) {
+    player.streamInfo = player.__wcfPlace = copyOf(stream, { started: false, ended: false });
+}
+
+// Rule 6: whether something of the user's is under way.
+function pickUnderWay() {
+    var now = Date.now();
+    picksUnderWay = picksUnderWay.filter(function (at) { return now - at < PLAY_SETTLES; });
+    return picksUnderWay.length > 0;
+}
+
+// Rule 6: whether theme media may start.
+function themeDue(stream) {
+    return !!themeIds && themeIds.indexOf(streamItem(stream)) >= 0 && !pickUnderWay();
+}
+
+// Rule 6, at each playbackManager.play: run, the play below, or theme media's never answered.
+function playThePick(options, run) {
+    if (!themePlay(options)) {
+        var at = Date.now();
+        picksUnderWay.push(at);
+        return afterSettling(run, function () {
+            var i = picksUnderWay.indexOf(at);
+            if (i >= 0) {
+                picksUnderWay.splice(i, 1);
+            }
+        });
+    }
+    if (pickUnderWay() && !foundPm.syncPlayEnabled) {
+        tellRefused();
+        return new Promise(noop);
+    }
+    themeIds = options.items.map(function (item) { return item.Id; });
+    return run();
+}
+
+function tellRefused() {
+    applied('skipped-load', 'kept a theme song or video from playing beside what was picked');
+}
+
+// Notes on a player the stream it had (__wcfHad) each time it is given another: playbackManager gives it the new one
+// just before its play (1806, 2768), and none just before a playbackstop naming a next item (3635).
+function noteStreams(player) {
+    var stream = player.streamInfo;
+    Object.defineProperty(player, 'streamInfo', {
+        configurable: true,
+        enumerable: true,
+        get: function () { return stream; },
+        set: function (next) {
+            player.__wcfHad = stream;
+            stream = next;
+        }
+    });
+}
+
+// Rules 5 and 6: a stream reaching a player, before any other fix's part (onPlay).
+function firstPlay(stream, play, player) {
+    var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream);
+    if (isReload(stream)) {
+        if (place && place.item === stream.item && (had === place || !had || had.item !== stream.item)) {
+            player.streamInfo = had || place;
+            player.isChangingStream = false; // set until the reload's play answers (1809), which it won't
+            return new Promise(noop);
+        }
+    } else if (theme && foundPm && !foundPm.syncPlayEnabled && !themeDue(stream)) {
+        player.streamInfo = had || null;
+        var current = currentPlayer(foundPm);
+        if (jellyfinPlayer(current) && !current.streamInfo) {
+            holdPlace(current, stream);
+        }
+        tellRefused();
+        return new Promise(noop);
+    } else {
+        player.__wcfPlace = null;
+    }
+    if (!theme) {
+        themeIds = null;
+    }
+    return play();
 }
 
 // The play of one of Jellyfin's players of songs or videos (onPlay).
@@ -120,8 +230,9 @@ function skipPlay(stream, play, player) {
     if (isReload(stream)) {
         return play();
     }
+    var ours = !!foundPm && !foundPm.syncPlayEnabled;
     var load = player.__wcfLastLoad = { stream: stream, player: player }; // a group's too: dropLoad leaves it playing
-    if (!foundPm || foundPm.syncPlayEnabled) {
+    if (!ours) {
         return play();
     }
     passLoads(player, stream);
@@ -143,22 +254,44 @@ function skipHead(input, init, result) {
     }
     var load = openLoads.filter(function (l) { return isStreamUrl(input, l); })[0];
     return load && answerUnless(result, function () {
-        if (load.over) {
+        var over = isOver(load);
+        if (over) {
             attempt('a player\'s play', dropLoad, [load]);
         }
-        return load.over;
+        return over;
     });
 }
 
 function hookSkippedLoads(pm) {
-    onPlaybackEvent(pm, 'playbackstop', function (e, info) { // rule 2
-        if (info && info.nextItem) {
+    onPlaybackEvent(pm, 'playbackstop', function (e, info) {
+        if (!info || !info.player) {
+            return;
+        }
+        var player = info.player, had = player.__wcfHad;
+        if (info.nextItem) {
             var next = info.nextItem.playOptions || {}; // what its stream copies: theme media's look
-            openLoads.forEach(function (load) {
-                load.over = load.over || (load.player === info.player && endedBy(next, load));
+            openLoads.forEach(function (load) { // rule 2
+                load.over = load.over || (load.player === player && endedBy(next, load));
             });
+            if (had && themeStream(had) && themeStream(next) && !player.streamInfo) { // rule 6
+                holdPlace(player, had);
+            }
         }
     });
+    onPlaybackEvent(pm, 'playbackstart', function (e, player) { // rule 6: in another plugin's player too
+        var stream = player && player.streamInfo;
+        if (stream && !themeStream(stream)) {
+            themeIds = null;
+        }
+    });
+    chainMethod(pm, 'play', function (play) {
+        return function () {
+            var self = this, args = arguments;
+            return playThePick(args[0], function () {
+                return play.apply(self, args);
+            });
+        };
+    }, null, true);
     onFetchResult(skipHead);
 }
 
@@ -167,6 +300,9 @@ FIXES['skipped-load'] = function () {
     onEachPlayer(function (player) {
         if (jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'))) {
             onPlay(player, '__wcfSkipPlay', skipPlay);
+            if (onPlay(player, '__wcfFirstPlay', firstPlay, true)) {
+                noteStreams(player);
+            }
         }
     });
     onTrigger('stopped', function (player, args, dispatch) { // before the player's destroy
