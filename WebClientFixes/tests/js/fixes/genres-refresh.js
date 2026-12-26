@@ -6,7 +6,7 @@ const { appliedCount, checksOf, libraryPage, modeOf, mountQuery, playedC, test, 
 // (opts.rows, 3), each with a useGetItems of its own (useFetchItems.ts v12.4 54-72: random, kept) and, once it has an
 // answer, the ItemsContainer round it, which calls invalidateQueries({ queryKey: undefined }) at each UserDataChanged
 // message, after the page's other handlers, or before them (opts.ahead). opts.keyed: a Jellyfin that gives each row its
-// key; opts.quiet: one whose rows don't call. asked: the fetches begun since the last change, stopped: those cancelled.
+// key; opts.shared: one that gives every row this key; opts.quiet: one whose rows don't call. asked: the fetches begun since the last change, stopped: those cancelled.
 async function genresTab(fixes, opts = {}) {
     const p = await libraryPage(fixes), { client } = p, seen = { asked: 0, stopped: 0 };
     const fetching = answer => ({ signal }) => {
@@ -18,7 +18,7 @@ async function genresTab(fixes, opts = {}) {
     const leave = [mountQuery(client, { queryKey: ['Genres', 'X'], queryFn: fetching({ pages: [] }) })];
     keys.forEach(queryKey => {
         const call = () => {
-            if (!opts.quiet && client.getQueryData(queryKey)) { client.invalidateQueries({ queryKey: opts.keyed ? queryKey : undefined }); }
+            if (!opts.quiet && client.getQueryData(queryKey)) { client.invalidateQueries({ queryKey: opts.keyed ? queryKey : opts.shared }); }
         };
         p.handlers[opts.ahead ? 'unshift' : 'push'](call);
         leave.push(mountQuery(client, { queryKey, queryFn: fetching({ Items: [] }), gcTime: Infinity, refetchOnMount: false }));
@@ -74,6 +74,10 @@ test('genres-refresh', async check => {
     mountQuery(s.client, { queryKey: ['Items', { sortBy: ['Random'], genreIds: ['g4'], limit: 25 }], queryFn: async () => ({ Items: [] }) });
     await wait(20);
     check('genres-refresh check: another server: its messages heard as its rows show', other.length === 1, other.length + ' ' + said(s));
+    const half = await genresTab(on, { shared: ['Items'] });
+    await half.change();
+    await wait(1600);
+    check('genres-refresh check: a key the rows share: the bug as well, no clean pass', checksOf(half) === 'genres-refresh:bug' && half.seen.asked === 3, said(half));
     const w = await genresTab('f=&w=genres-refresh');
     await w.change();
     check('genres-refresh watch: the bug reported, and the fix back on at once', checksOf(w) === 'genres-refresh:bug' && modeOf(w.w, 'genres-refresh') === 'fix' && w.seen.asked === 4, said(w));

@@ -351,8 +351,8 @@ What counts, for each fix:
   while Jellyfin's own options don't keep it (no `staleTime: 'static'` of its own) is the bug (and kept, as the fix
   always does); a `UserDataChanged` message after which Jellyfin leaves it alone for 1.5 s, or either with a
   `staleTime: 'static'` of Jellyfin's own, is a clean pass.
-- `genres-refresh`: two `invalidateQueries` calls in one task with nothing but an undefined key are the bug (the second
-  dropped, as the fix always does). A clean pass: a `UserDataChanged` message with two Genres rows or more showing, and
+- `genres-refresh`: two `invalidateQueries` calls in one task with nothing but the same key, undefined or one the rows
+  share (`['Items']`), are the bug (the second dropped, as the fix always does). A clean pass: a `UserDataChanged` message with two Genres rows or more showing, and
   no such pair around it.
 - `stream-position`: a quality, audio or subtitle change while a reload from an earlier one runs (until the last
   change's reload plays, so a third quick change counts too). Jellyfin reading a position more than 10 s off the one

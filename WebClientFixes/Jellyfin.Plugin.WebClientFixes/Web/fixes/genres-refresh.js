@@ -9,25 +9,32 @@
 // Here the first such call runs, and the same call again within its task does nothing: everything is marked stale and
 // being fetched already. The rows are fetched once a message, as Jellyfin means them to be.
 // What it leaves: the rows then come back in a new order (they are Random), as Jellyfin has it.
-// Checking: the same call twice in a task is the bug (and dropped, as the fix always does); a UserDataChanged message
-// with two Genres rows or more showing and no such call around it, a clean pass. Watching (off): Jellyfin's calls run
+// Checking: the same call twice in a task is the bug (and dropped, as the fix always does), also with a key that the
+// rows share (a Jellyfin that half fixes it); a UserDataChanged message with two Genres rows or more showing and no
+// such pair around it, a clean pass. Watching (off): Jellyfin's calls run
 // until the bug is seen.
-var genresCalled = false; // a call without a key has run in this task
+var genresCalled = {}; // the calls for every row that have run in this task, by their key
 var genresRepeatedAt = 0; // when one last came again in its task
 
-// A call through the client's invalidateQueries, before it runs: NO_REFRESH for one without a key that repeats the
-// one before it in this task. One with more in it than the key isn't a row's (the Played and Favourite buttons').
+// Whether a key marks every Genres row, not one: none, or the start of theirs (['Items'], or more without a genre).
+function genresKey(key) {
+    return key === undefined || (Array.isArray(key) && key[0] === 'Items' && !(key[1] && key[1].genreIds));
+}
+
+// A call through the client's invalidateQueries, before it runs: NO_REFRESH for one for every row that has run in this
+// task already. One with more in it than the key isn't a row's (the Played and Favourite buttons').
 function genresInvalidating(filters) {
-    if (!filters || filters.queryKey !== undefined || Object.keys(filters).join() !== 'queryKey') {
+    if (!filters || !genresKey(filters.queryKey) || Object.keys(filters).join() !== 'queryKey') {
         return null;
     }
-    if (!genresCalled) {
-        genresCalled = true;
-        Promise.resolve().then(function () { genresCalled = false; });
+    var called = JSON.stringify([filters.queryKey]);
+    if (!genresCalled[called]) {
+        genresCalled[called] = true;
+        Promise.resolve().then(function () { genresCalled = {}; });
         return null;
     }
     var now = Date.now();
-    if (now - genresRepeatedAt > 1000 && bug('genres-refresh', 'the rows of a Genres tab each marked everything on the page stale')) {
+    if (now - genresRepeatedAt > 1000 && bug('genres-refresh', 'the rows of a Genres tab each marked every row stale')) {
         applied('genres-refresh', 'fetched a Genres tab once, not once more for each of its rows');
     }
     genresRepeatedAt = now;
