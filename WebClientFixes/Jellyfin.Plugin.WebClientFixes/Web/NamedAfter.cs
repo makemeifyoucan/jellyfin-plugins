@@ -36,8 +36,8 @@ public sealed partial class NamedAfter
         _isItem = isItem;
     }
 
-    /// <summary>Gets the files the last look left out, which Jellyfin would have deleted.</summary>
-    public IReadOnlyList<string> Kept { get; private set; } = [];
+    /// <summary>Gets a value indicating whether Jellyfin would have deleted more files than the item's own.</summary>
+    public bool KeptSome { get; private set; }
 
     /// <summary>Whether Jellyfin's listing of a folder is the one it deletes by, of this item's folder.</summary>
     /// <param name="folder">The folder listed.</param>
@@ -45,22 +45,38 @@ public sealed partial class NamedAfter
     /// <returns>Whether it is; .bif is asked for there alone.</returns>
     public bool IsAskedFor(string folder, IReadOnlyList<string> extensions) => folder == _folder && extensions.Contains(".bif");
 
-    /// <summary>Leaves out the files whose names only begin with the item's.</summary>
+    /// <summary>What Jellyfin is to delete of the files it listed.</summary>
     /// <param name="files">The files listed.</param>
     /// <returns>The item's own.</returns>
-    public IEnumerable<FileSystemMetadata> Own(IEnumerable<FileSystemMetadata> files)
+    public IReadOnlyList<FileSystemMetadata> ToDelete(IEnumerable<FileSystemMetadata> files)
     {
-        var others = Directory.EnumerateFiles(_folder).Where(_isItem).Select(f => Path.GetFileNameWithoutExtension(f)).Where(n => n.Length > _name.Length).ToList();
-        var alike = files.Where(f => Path.GetFileNameWithoutExtension(f.FullName).StartsWith(_name, StringComparison.OrdinalIgnoreCase)).ToList();
-        var own = alike.Where(f => IsAfter(f.FullName, _name) && !others.Exists(n => IsAfter(f.FullName, n))).ToList();
-        Kept = alike.Except(own).Select(f => f.FullName).ToList();
+        var alike = files.Where(f => BeginsWith(Path.GetFileNameWithoutExtension(f.FullName), _name)).ToList();
+        var own = Own(alike);
+        KeptSome = own.Count < alike.Count;
         return own;
     }
+
+    /// <summary>Leaves out the files not named after the item, or named after another beside it.</summary>
+    /// <param name="files">The files.</param>
+    /// <returns>The item's own.</returns>
+    public IReadOnlyList<FileSystemMetadata> Own(IEnumerable<FileSystemMetadata> files)
+    {
+        var own = files.Where(f => IsAfter(f.FullName, _name)).ToList();
+        if (own.Exists(f => IsLonger(f.FullName)))
+        {
+            var others = Directory.EnumerateFiles(_folder).Where(f => IsLonger(f) && _isItem(f)).Select(f => Path.GetFileNameWithoutExtension(f)).ToList();
+            own.RemoveAll(f => others.Exists(name => IsAfter(f.FullName, name)));
+        }
+
+        return own;
+    }
+
+    private static bool BeginsWith(string name, string with) => name.StartsWith(with, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsAfter(string file, string name)
     {
         var its = Path.GetFileNameWithoutExtension(file);
-        if (!its.StartsWith(name, StringComparison.OrdinalIgnoreCase))
+        if (!BeginsWith(its, name))
         {
             return false;
         }
@@ -69,6 +85,8 @@ public sealed partial class NamedAfter
         return rest.Length == 0
             || (BaseItem.SupportedImageExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase) ? Artwork().IsMatch(rest) : rest[0] == '.');
     }
+
+    private bool IsLonger(string file) => Path.GetFileNameWithoutExtension(file) is var its && its.Length > _name.Length && BeginsWith(its, _name);
 
     // What LocalImageProvider looks for beside an item (36-62, 210-420) and ImageSaver writes there (500-560), an episode's -thumb too.
     [GeneratedRegex(@"^-(poster|folder|cover|default|movie|logo|clearlogo|clearart|disc|cdart|discart|banner|landscape|thumb|back|(fanart|background|art|backdrop)-?\d{0,2})$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -112,7 +130,7 @@ public class DeletingFileSystem : DispatchProxy
         var answer = targetMethod!.Invoke(_own, BindingFlags.DoNotWrapExceptions, null, args, null);
         return _deleting.Value is { } names && answer is IEnumerable<FileSystemMetadata> files
             && args is [string folder, IReadOnlyList<string> extensions, bool, bool] && names.IsAskedFor(folder, extensions)
-                ? names.Own(files)
+                ? names.ToDelete(files)
                 : answer;
     }
 }

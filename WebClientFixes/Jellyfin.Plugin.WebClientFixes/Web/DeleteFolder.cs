@@ -137,44 +137,50 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
 
         _ = _names.Value;
         var names = new NamedAfter(item.Path, f => IsKind(item, f));
-        DeletingFileSystem.Delete(names);
         var marked = false;
         try
         {
             if (item is Video video)
             {
-                marked = await DeleteInTurn(video, delete).ConfigureAwait(false);
+                marked = await DeleteInTurn(video, names, Run).ConfigureAwait(false);
             }
             else
             {
-                await delete().ConfigureAwait(false);
+                await Run().ConfigureAwait(false);
             }
         }
         finally
         {
-            if ((marked || names.Kept.Any(File.Exists)) && !Path.Exists(item.Path))
+            if ((marked || names.KeptSome) && !Path.Exists(item.Path))
             {
-                _log.Record(FixId, by.FindFirstValue(Claims.Device), by.FindFirstValue(Claims.Client), marked ? "deleted a video alone, and kept the other files in its folder" : "kept files whose names only begin with the deleted one's");
+                var what = marked ? "deleted a video alone, and kept the other files in its folder" : "kept files whose names only begin with the deleted one's";
+                _log.Record(FixId, by.FindFirstValue(Claims.Device), by.FindFirstValue(Claims.Client), what);
             }
+        }
+
+        async Task Run()
+        {
+            DeletingFileSystem.Delete(names);
+            await delete().ConfigureAwait(false);
         }
     }
 
     // Another item of the same kind, which may have files named after it.
     private bool IsKind(BaseItem item, string file) => item switch
     {
-        Video => VideoResolver.IsVideoFile(file, _naming) || VideoResolver.IsStubFile(file, _naming),
+        Video => IsVideo(file),
         Audio => AudioFileParser.IsAudioFile(file, _naming),
         _ => Path.GetExtension(file).Equals(Path.GetExtension(item.Path), StringComparison.OrdinalIgnoreCase),
     };
 
     // Whether it was marked.
-    private async Task<bool> DeleteInTurn(Video found, Func<Task> delete)
+    private async Task<bool> DeleteInTurn(Video found, NamedAfter names, Func<Task> delete)
     {
         var turn = _turns.GetOrAdd(found.ContainingFolderPath ?? string.Empty, _ => new SemaphoreSlim(1));
         await turn.WaitAsync().ConfigureAwait(false);
         try
         {
-            return await DeleteVideo(found.Id, delete).ConfigureAwait(false);
+            return await DeleteVideo(found.Id, names, delete).ConfigureAwait(false);
         }
         finally
         {
@@ -182,10 +188,10 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         }
     }
 
-    private async Task<bool> DeleteVideo(Guid id, Func<Task> delete)
+    private async Task<bool> DeleteVideo(Guid id, NamedAfter names, Func<Task> delete)
     {
         // Asked for again after the wait, as it is now.
-        var others = _library.GetItemById(id) is Video looked && TakesOthers(looked);
+        var others = _library.GetItemById(id) is Video looked && TakesOthers(looked, names);
         // And after the look, which can take long: the library may have forgotten the item meanwhile (LibraryManager.cs 181), and
         // the one in memory now is the one Jellyfin deletes. Marked by a scan, it needs nothing here.
         if (!others || _library.GetItemById(id) is not Video { IsInMixedFolder: false } video)
@@ -211,12 +217,12 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
 
     // Whether deleting the video would delete its folder, and something in it that isn't the video's. Not whether the user may
     // delete it: Jellyfin asks that after this, and a "no" here that is a "yes" there would take the folder.
-    private bool TakesOthers(Video video)
+    private bool TakesOthers(Video video, NamedAfter names)
     {
         try
         {
             return !video.IsInMixedFolder && video.IsFileProtocol && video.GetDeletePaths().FirstOrDefault() is { IsDirectory: true, FullName: var folder }
-                && folder != video.Path && Directory.Exists(folder) && HoldsOthers(folder, video);
+                && folder != video.Path && Directory.Exists(folder) && HoldsOthers(folder, video, names);
         }
         catch (Exception ex)
         {
@@ -225,12 +231,12 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         }
     }
 
-    private bool HoldsOthers(string folder, Video video)
+    private bool HoldsOthers(string folder, Video video, NamedAfter names)
     {
         string[] own =
         [
             // What Jellyfin deletes with the video from a folder it shares: files (Video.cs 741), and its trickplay images there.
-            .. new Video { Path = video.Path, IsInMixedFolder = true }.GetDeletePaths().Select(p => p.FullName),
+            .. names.Own(new Video { Path = video.Path, IsInMixedFolder = true }.GetDeletePaths()).Select(p => p.FullName),
             .. _paths.GetExtractedDataPaths(video),
             // Of a film on several discs, each disc's folder. Not what is named after a further part: Jellyfin leaves that in a
             // folder it shares, so it may be the user's.
@@ -248,8 +254,10 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     private static bool IsOrIsIn(string file, string path) => path.Length > 0 && file.StartsWith(path, StringComparison.Ordinal)
         && (file.Length == path.Length || file[path.Length] == Path.DirectorySeparatorChar);
 
+    private bool IsMedia(string file) => IsVideo(file) || AudioFileParser.IsAudioFile(file, _naming);
+
     // As the scan tells them, .strm (a video elsewhere, by its address), disc images and .disc (a disc on a shelf) included.
-    private bool IsMedia(string file) => VideoResolver.IsVideoFile(file, _naming) || VideoResolver.IsStubFile(file, _naming) || AudioFileParser.IsAudioFile(file, _naming);
+    private bool IsVideo(string file) => VideoResolver.IsVideoFile(file, _naming) || VideoResolver.IsStubFile(file, _naming);
 
     // An extra or a sample, where the scan looks for a film's: in its folder, or in one of extras right below (LibraryManager.cs
     // 3453-3480); an extra has none itself. By name, not from the library, which forgets a film's extras once one of its versions is deleted.
