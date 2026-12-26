@@ -2296,11 +2296,11 @@
             state.pickedBook = null;
             // Only a chapter picked sets or clears a pick of credits: a skip within them since keeps it (creditsPick drops
             // it once the place leaves them).
-            var picked = opts.chapterIndex != null && chapterAt({ file: state.fileIndex, pos: state.pos });
-            if (picked) {
-                state.creditsAllowed = picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
-            }
             if (opts.chapterIndex != null) {
+                var picked = chapterAt({ file: state.fileIndex, pos: state.pos });
+                if (picked) {
+                    state.creditsAllowed = picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
+                }
                 retargetSleep(); // a chapter picked
             } else {
                 sleepJumped(); // a start at another place (a seek across files, a bookmark)
@@ -2965,16 +2965,16 @@
     // A chapter as a start names it (playBook's opts, and a remote's message): by its place, the file it is in and where
     // in it. Its number alone is another chapter's once the chapters were edited elsewhere since this page, or the
     // device controlled from here, loaded them. chapterIndex: for a DogEar loaded before this one, which reads only that.
-    function chapterStart(c, pressed) {
-        return { chapterIndex: c.Index, file: c.ItemId, pos: c.StartTicks, pressed: pressed };
+    function chapterStart(c) {
+        return { chapterIndex: c.Index, file: c.ItemId, pos: c.StartTicks };
     }
 
     // Where such a start is in the book loaded, as {file, pos}; null: nowhere in its files, as this page has them. One
     // that names no place, from such an older DogEar, goes by its number.
     function pickedAt(start) {
-        var c = !start.file && chapters()[start.chapterIndex];
-        var file = fileIndexOf(normId(c ? c.ItemId : start.file));
-        return file < 0 ? null : { file: file, pos: c ? c.StartTicks : start.pos };
+        var s = start.file ? start : chapterStart(chapters()[start.chapterIndex] || {});
+        var file = fileIndexOf(normId(s.file));
+        return file < 0 ? null : { file: file, pos: s.pos };
     }
 
     // how: 'auto', a skip made by the player itself (credits), or 'pressed', by Next or Previous, which can be a mistake: for
@@ -2983,13 +2983,13 @@
     function goChapter(index, how) {
         var c = chapters()[index];
         if (c) {
-            goTo(chapterStart(c, !!how), how);
+            goTo(chapterStart(c), how);
         }
     }
 
     // The same for a chapter of any list (a page's, or that of the device controlling this one), as chapterStart names it.
     function goTo(start, how) {
-        var at = state.detail && pickedAt(start), c = at && chapterAt(at);
+        var at = pickedAt(start), c = at && chapterAt(at);
         if (how !== 'auto' && c && c.IsCredits) {
             state.creditsAllowed = { book: state.detail.Book.Id, index: c.Index };
         }
@@ -3001,7 +3001,8 @@
         if (at && at.file === place().file && audioEl() && !planPlaced()) { // see seekBook
             seekInFile(at.pos);
             retargetSleep();
-        } else if (state.detail) {
+        } else {
+            start.pressed = !!how;
             startMove(start); // in none of the files known here: the server knows, or says the chapters have changed
         }
     }
@@ -4250,7 +4251,7 @@
             switch (op) {
                 case 'seek': if (isFinite(n)) { seekBook(n); } break;
                 case 'skip': if (isFinite(n)) { skip(n); } break;
-                case 'chapter': if (isFinite(n)) { goTo({ chapterIndex: n, file: d.file, pos: Number(d.at) || 0, pressed: d.pressed === true }, d.pressed === true && 'pressed'); } break;
+                case 'chapter': if (isFinite(n)) { goTo({ chapterIndex: n, file: d.file, pos: Number(d.at) || 0 }, d.pressed === true && 'pressed'); } break;
                 case 'next': nextChapter(); break;
                 // Which of the two (its own Pause can cross the remote's); an older DogEar's message doesn't say.
                 case 'playpause': togglePlay(d.paused); break;

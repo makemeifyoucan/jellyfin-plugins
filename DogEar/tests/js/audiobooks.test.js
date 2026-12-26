@@ -483,8 +483,12 @@ function pauses(w, a) {
 // What the way back after a jump says ("Back to 1:23:45"), or null when none shows.
 const wayBack = doc => { const b = doc.querySelector('.abp-back-to:not(.abp-back-gone) button'); return b ? b.textContent : null; };
 
-// The server's plan for a start of book d by the place asked for (a chapter's or a place in the book), at once.
+// The server's plan for a start of book d by the place asked for (a chapter's place in its file, its number, or a place
+// in the book), at once.
 const byPlace = d => (plan, q) => {
+    if (q.fileId) {
+        return Object.assign(plan, { StartIndex: d.Files.findIndex(f => f.ItemId === q.fileId), StartPositionTicks: Number(q.positionTicks) });
+    }
     const pos = q.chapterIndex != null ? d.Chapters[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0);
     const f = d.Files.filter(x => x.BookStartTicks <= pos).pop();
     return Object.assign(plan, { StartIndex: f.Index, StartPositionTicks: pos - f.BookStartTicks });
@@ -10141,11 +10145,6 @@ run(async () => {
         w.close();
     }
 
-    // The server's plan for a chapter by its place, as the page names it, or by its number in the list it has now.
-    const byChapterPlace = now => (plan, q) => {
-        const c = q.fileId ? null : now.Chapters[Number(q.chapterIndex)];
-        return Object.assign(plan, { StartIndex: now.Files.findIndex(f => f.ItemId === (c ? c.ItemId : q.fileId)), StartPositionTicks: c ? c.StartTicks : Number(q.positionTicks) });
-    };
     // book1 with a chapter added at 5:00: each one after it has another number.
     const CH = (Index, Title, from, to, more) => Object.assign({ Index, Title, FileIndex: 0, ItemId: A1, StartTicks: from * MIN, BookStartTicks: from * MIN, DurationTicks: (to - from) * MIN }, more);
     const added = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 5), CH(1, 'New', 5, 10), CH(2, 'Chapter 2', 10, 20), CH(3, 'Chapter 3', 20, 30)] });
@@ -10153,7 +10152,7 @@ run(async () => {
     // not the one with its number now (dogear-limit-chapter-list-stale 1); so does the next tap, the player's list newer than
     // the page's
     {
-        const { w, doc, hub, calls, routes } = await setup('#/home', { __play: byChapterPlace(added) });
+        const { w, doc, hub, calls, routes } = await setup('#/home', { __play: byPlace(added) });
         await wait(900);
         doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
         await wait(150);
@@ -10178,7 +10177,7 @@ run(async () => {
     {
         const before = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 10), CH(1, 'Chapter 2', 10, 28), CH(2, 'End Credits', 28, 30, { IsCredits: true })] });
         const now = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 28), CH(1, 'End Credits', 28, 30, { IsCredits: true })] });
-        const { w, doc, hub, calls, routes } = await setup('#/home', { 'Audiobooks/Books/book1': before, __cfg: CFG16, __play: byChapterPlace(now) });
+        const { w, doc, hub, calls, routes } = await setup('#/home', { 'Audiobooks/Books/book1': before, __cfg: CFG16, __play: byPlace(now) });
         await wait(900);
         doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
         await wait(150);
@@ -10196,7 +10195,7 @@ run(async () => {
     // its place there, in the book playing and as a start; from an older DogEar, which names only a number, that number
     {
         const subs = [];
-        const { w, hub, calls } = await setup('#/home', { 'Audiobooks/Books/book1': added, __api: castApi(subs, 'devB', 'sessB'), __play: byChapterPlace(added) });
+        const { w, hub, calls } = await setup('#/home', { 'Audiobooks/Books/book1': added, __api: castApi(subs, 'devB', 'sessB'), __play: byPlace(added) });
         await addAudio(w, A1, 60);
         await wait(1300);
         const send = (op, d) => castSend(subs, 'sessA', 'sessB', op, Object.assign({ book: 'book1' }, d));
