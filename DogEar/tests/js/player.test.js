@@ -721,6 +721,76 @@ run(async () => {
         done(t, 'direct from 0');
     }
 
+    // ---------------------------------------------------------------- the play session id
+    {
+        // A file played directly has no play session id of jellyfin-web's (`playbackmanager.js` 12.4 line 2942), and two
+        // tabs of one browser are one session to Jellyfin: the player gives each start an id that names its page, so the
+        // server can tell which tab a report is from (dogear-bug-two-tabs-same-book). Asked of the player as jellyfin-web
+        // does (lines 773-784), which the fake does with its own players beside it.
+        const A1 = book('a1', 30), A2 = book('a2', 30), made = /^dogear-([a-z0-9]+)-(\d+)$/;
+        const t = await setup({ items: { a1: A1, a2: A2 }, own: true, durationOf: (url, id) => (id === 'a2' ? null : undefined) });
+        const idsOf = (itemId, kind) => [...new Set(t.pm.reports.filter(r => r.ItemId === itemId && (!kind || r.kind === kind)).map(r => r.PlaySessionId))];
+        const before = t.player.playSessionId();
+        await t.pm.play({ items: [A1, A2] });
+        await turns(80);
+        t.media.advance(t.el(), 5);
+        t.clock(10000);
+        await turns();
+        const first = idsOf('a1');
+        check('play session id: none while the player holds nothing', before === null, before);
+        check('play session id: a file played directly reports one of the player\'s, naming its page, at its start and after',
+            first.length === 1 && made.test(first[0]) && reportsOf(t, 'progress', 'a1').length > 0, { first, reports: t.pm.reports.length });
+        // The next file isn't seekable as it loads (its length isn't known yet): a seek then has jellyfin-web change its
+        // stream, which is no new start.
+        t.pm.nextTrack();
+        await turns(80);
+        t.pm.seek(10 * MIN);
+        await new Promise(r => setTimeout(r, 300));
+        await turns(80);
+        t.media.metadata(t.el(), 1800);
+        await turns(80);
+        t.clock(10000);
+        await turns();
+        const second = idsOf('a2'), streams = t.pm.streamInfos.filter(s => s.item === A2);
+        check('play session id: the file\'s Stop carries the same one', idsOf('a1', 'stopped').join() === first.join(), idsOf('a1', 'stopped'));
+        check('play session id: the next file\'s start has another, of the same page', reportsOf(t, 'start', 'a2').length === 1 && second.length === 1 && made.test(second[0])
+            && second[0] !== first[0] && made.exec(second[0])[1] === made.exec(first[0])[1], { first, second });
+        check('play session id: a change of the file\'s stream keeps it', streams.length === 2 && streams[1].resetSubtitleOffset === false
+            && reportsOf(t, 'progress', 'a2').length > 0 && near(lastProgress(t).PositionTicks, 10 * MIN, 15 * S), { streams: streams.length, second, at: lastProgress(t).PositionTicks / S });
+        t.pm.stop();
+        await turns(80);
+        check('play session id: the stopped file\'s too, and the player still answers it for jellyfin-web\'s reports', idsOf('a2', 'stopped').join() === second.join(), idsOf('a2', 'stopped'));
+        const other = await setup({ items: { a1: A1 }, own: true });
+        await other.pm.play({ items: [A1] });
+        await turns(80);
+        const elsewhere = reportsOf(other, 'start', 'a1').map(r => r.PlaySessionId);
+        check('play session id: another page names another', elsewhere.length === 1 && made.test(elsewhere[0]) && made.exec(elsewhere[0])[1] !== made.exec(first[0])[1], { first, elsewhere });
+        done(other, 'play session id, another page');
+        done(t, 'play session id');
+    }
+    {
+        // A transcode has the id the server gave its stream, which the server stops it by (PlaystateController.cs 12.4
+        // lines 252-255): the player answers that one, the new stream's after a seek.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, own: true, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A] });
+        await turns(80);
+        const stream = t.pm.streamInfos[0].playSessionId;
+        t.media.advance(t.el(), 5);
+        t.clock(10000);
+        await turns();
+        const reported = [...new Set(t.pm.reports.map(r => r.PlaySessionId))];
+        check('play session id: a transcode reports its stream\'s own', /^ps\d+$/.test(stream) && reported.join() === stream && t.player.playSessionId() === stream, { stream, reported });
+        t.pm.seek(20 * MIN);
+        await new Promise(r => setTimeout(r, 300));
+        await turns(80);
+        const after = last(t.pm.streamInfos).playSessionId;
+        t.pm.stop();
+        await turns(80);
+        check('play session id: ...and its new stream\'s after a seek, at its Stop too', t.pm.streamInfos.length === 2 && /^ps\d+$/.test(after) && after !== stream
+            && reportsOf(t, 'stopped', 'a1').map(r => r.PlaySessionId).join() === after, { stream, after, stopped: reportsOf(t, 'stopped', 'a1').map(r => r.PlaySessionId) });
+        done(t, 'play session id, a transcode');
+    }
     // ---------------------------------------------------------------- transcodes
     {
         // A transcode started at 10:00 whose clock starts at 0 (relative); the seek's new stream has an absolute clock.
@@ -5323,6 +5393,8 @@ run(async () => {
         const started = reportsOf(t, 'start', 'a2').length === 1 && el.paused === false, changing = t.hub.changing();
         g.release();
         await turns(80);
+        await new Promise(r => setTimeout(r, 100)); // the seek's stream, once jellyfin-web has asked the server to stop the play's
+        await turns(80); // transcodes (it has an id of the player's: `playbackmanager.js` 12.4 lines 1789-1797)
         const seeked = then.startsWith('Next') ? t.rec.seeked.length === 1 && t.hub.position() === 10 * MIN : t.rec.seeked.length === 0;
         check(`Next while the next file loads, then ${then}: no file comes, and the change of item is over as that file starts`, loading && started
             && changing === 0 && seeked && t.hub.item() === A2 && t.hub.changing() === 0 && t.pm.streamInfos.filter(s => s.item === A2 && s.resetSubtitleOffset !== false).length === 1,

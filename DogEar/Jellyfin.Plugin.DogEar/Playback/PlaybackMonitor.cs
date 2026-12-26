@@ -42,6 +42,9 @@ public sealed partial class PlaybackMonitor : IHostedService
     // How long after an app was last heard Jellyfin's idle check stops it (IdleStopOfNoPlace).
     private static readonly TimeSpan IdleAfter = TimeSpan.FromMinutes(5);
 
+    // How many pages' last places are kept for a file played on a device (_lastPlaces): each load of a page is a new one.
+    private const int PagesKept = 8;
+
     // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow, by user
     // and session: only the next file's start on that device shows its queue moved on (see OnPlaybackStopped and
     // FinishPrevious; dogear-bug-complete-stop-other-device-finishes).
@@ -77,10 +80,11 @@ public sealed partial class PlaybackMonitor : IHostedService
 
     // The place each device's play of a file last gave, by user and session: its start's or its last report's; and when one
     // was last recorded. A report or Stop that only repeats it isn't the place once the book was changed since:
-    // MovedOnSince, PlayedElsewhereSince. By file too: tabs of one browser are one session, and one can be left paused as
-    // another plays. Kept while the server runs, as a book can be left paused for days (known limit: a restart forgets
-    // it): about 90 bytes a file played on a device. Under _lateStop.
-    private readonly Dictionary<(Guid User, string Session, Guid Item), LastPlace> _lastPlaces = new();
+    // MovedOnSince, PlayedElsewhereSince. By file too, and for each of the device's pages that names itself (PageOf), the
+    // latest heard first: tabs of one browser are one session, and one can be left paused as another plays, the same
+    // book too. Kept while the server runs, as a book can be left paused for days (known limit: a restart forgets it):
+    // about 90 bytes a file played in a page, for its last PagesKept pages. Under _lateStop.
+    private readonly Dictionary<(Guid User, string Session, Guid Item), List<LastPlace>> _lastPlaces = new();
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
@@ -205,7 +209,8 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
-                FinishPrevious(book, u, e.Session, item.Id);
+                var page = PageOf(e.PlaySessionId);
+                FinishPrevious(book, u, e.Session, item.Id, page);
                 var played = _books.PlayedInJellyfin(u, item);
                 bool? elsewhere = _store.Get(u.Id, item.Id) is null ? PlaceElsewhere(book, u, item, startedAt, played) : null;
                 if (elsewhere == true && startedAt < StartedAtBeginningTicks && !played)
@@ -216,7 +221,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 var picked = _books.TakePick(u.Id, book, item.Id, e.Session.DeviceId);
                 pick ??= picked;
-                _lastPlaces[(u.Id, e.Session.Id, item.Id)] = new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null);
+                NotePlace((u.Id, e.Session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page));
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), startedAt, false));
@@ -298,9 +303,10 @@ public sealed partial class PlaybackMonitor : IHostedService
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
         var last = LastPlaceOf(e, user);
+        var page = PageOf(e.PlaySessionId);
         if (session is not null && last is { } before)
         {
-            _lastPlaces[(user.Id, session.Id, itemId)] = before with { Ticks = pos }; // recorded below or not: the app's Stop can come there
+            NotePlace((user.Id, session.Id, itemId), before with { Ticks = pos, Page = page }); // recorded below or not: the app's Stop can come there
         }
 
         var existing = _store.Get(user.Id, itemId);
@@ -338,7 +344,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         SetProgress(user, e, ref book, pos, finished);
         if (session is not null)
         {
-            _lastPlaces[(user.Id, session.Id, itemId)] = new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null);
+            NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page));
         }
     }
 
@@ -355,7 +361,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var place = picked < StartedAtBeginningTicks && record is { F: false } ? Math.Max(picked, record.P) : picked;
-        _books.SetFileProgress(book, user, e.Item.Id, place, false, session.DeviceId, DateTime.UtcNow);
+        _books.SetFileProgress(book, user, e.Item.Id, place, false, session.DeviceId, DateTime.UtcNow, PageOf(e.PlaySessionId));
         record = _store.Get(user.Id, e.Item.Id);
         return true;
     }
@@ -438,7 +444,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             book ??= _books.Index.FindByAnyId(e.Item.Id);
         }
 
-        _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.DeviceId);
+        _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.DeviceId, page: PageOf(e.PlaySessionId));
     }
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);

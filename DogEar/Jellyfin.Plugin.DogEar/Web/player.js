@@ -75,6 +75,9 @@
 
     function noop() {}
 
+    // This page, in the play session ids its player makes (playSessionId): letters and digits, new at each load.
+    var PAGE = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
     var hub = window.__dogearPlayer = window.__dogearPlayer || {};
     hub.speeds = SPEEDS;
 
@@ -686,12 +689,26 @@
             set: function (v) { heldBefore = heldNow; heldNow = v; }
         });
 
+        // The play session id jellyfin-web reports this player's play by (`playbackmanager.js` 12.4 lines 773-784, 2223):
+        // the stream's own when the server gave it one (a transcode's, which it is stopped by: PlaystateController.cs
+        // 12.4 lines 252-255). A file played directly has none (line 2942): its play gets one here, the same until the
+        // file's next start, that names this page. Two tabs of one browser are one device to Jellyfin, and one session,
+        // and the server tells by it which tab a report is from (PlaybackMonitor's PageOf), so that a tab left paused
+        // doesn't take back the place another tab reached (dogear-bug-two-tabs-same-book). With an id, jellyfin-web
+        // asks the server to stop the play's transcodes before and after each change of its stream (lines 1789-1797),
+        // as it does for Jellyfin's own audio player, whose files all have one (lines 312-331).
+        var playMade = null;
+        self.playSessionId = function () {
+            return heldNow ? heldNow.playSessionId || playMade : null;
+        };
+
         function fileAsked(streamInfo) {
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
             supersede(seeksMade, true);
             cutShort = brokenOff = null; // the file started again, wherever it broke off before
             startAskedAt = Date.now();
             startsAsked++;
+            playMade = 'dogear-' + PAGE + '-' + startsAsked;
             startNumber = streamInfo.dogearStart;
             heldOver = false;
             afterOther = !!leftBehind(watchedPm);
