@@ -131,13 +131,13 @@ function hookFilteredPlays(pm) {
                     // play Jellyfin still fetches items for does.
                     return undefined;
                 }
-                if (!queue.length || !playsHere(pm)) { // nothing found, or another device picked meanwhile: as Jellyfin has it
-                    return withPlayNumber(n, function () { return play.apply(self, args); });
-                }
-                // No startIndex added (none, or 0, as it came: opensFiltered): to DogEar a play naming one is a pick in a list.
-                // One episode alone goes on with its show's next ones, as any episode played by itself (2056).
-                applied('filtered-play', (shuffle ? 'shuffled ' : 'played ') + queue.length + ' items of the ' + shown.length + ' shown');
                 return withPlayNumber(n, function () {
+                    if (!queue.length || !playsHere(pm)) { // nothing found, or another device picked meanwhile: as Jellyfin has it
+                        return play.apply(self, args);
+                    }
+                    // No startIndex added (none, or 0, as it came: opensFiltered): to DogEar a play naming one is a pick in a list.
+                    // One episode alone goes on with its show's next ones, as any episode played by itself (2056).
+                    applied('filtered-play', (shuffle ? 'shuffled ' : 'played ') + queue.length + ' items of the ' + shown.length + ' shown');
                     return play.call(self, copyOf(options, { items: shuffle ? shuffled(queue) : queue, queryOptions: undefined }));
                 });
             });

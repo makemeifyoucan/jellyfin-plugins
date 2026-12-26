@@ -199,4 +199,14 @@ async function firstStop(fixes, opts = {}) {
     return t;
 }
 
-module.exports = { nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop };
+// firstStop for a film with an intro before it (film0), the film's one item pressed twice, both presses waiting
+// before the players are asked about them (the gate precheck, held: release it once for each press).
+async function introTwice(fixes) {
+    const t = await firstStop(fixes, { slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
+    t.pm.hold('precheck');
+    t.pm.play({ items: [t.item] }).catch(() => {}); t.pm.play({ items: [t.item] }).catch(() => {});
+    await until(() => t.pm.held('precheck') > 1, 30000);
+    return t;
+}
+
+module.exports = { nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop, introTwice };

@@ -1,7 +1,7 @@
 // ================================================================ skipped-load (not reported)
 'use strict';
 const {
-    appliedCount, filmItem, firstStop, followed, jellyfinPlayback, shiftClock, songItem, test, THEME_PLAY, until, wait
+    appliedCount, filmItem, followed, introTwice, jellyfinPlayback, shiftClock, songItem, test, THEME_PLAY, until, wait
 } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) in a browser where hls.js may play a stream: the
@@ -664,10 +664,7 @@ test('skipped-load', async check => {
     // before the song was picked, comes after the second press was refused as older than the song: withheld too, by
     // the number the two share. The song alone plays, whether it has started by then or not.
     const twins = async (fixes, started) => {
-        const t = await firstStop(fixes, { slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
-        t.pm.hold('precheck');
-        t.pm.play({ items: [t.item] }).catch(() => {}); t.pm.play({ items: [t.item] }).catch(() => {});
-        await until(() => t.pm.held('precheck') > 1, 30000);
+        const t = await introTwice(fixes);
         t.pm.release('precheck'); await followed();
         t.pm.unhold('precheck'); t.pm.unhold('playbackInfo');
         t.pm.play({ items: [songItem('song9')] }).catch(() => {});

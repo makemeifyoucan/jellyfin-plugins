@@ -1,7 +1,7 @@
 // ================================================================ next-stop (not reported)
 'use strict';
 const {
-    appliedCount, appliedDetails, checks, checksOf, filmItem, firstStop, followed, modeOf, nextStopDetail, nextStops,
+    appliedCount, appliedDetails, checks, checksOf, filmItem, firstStop, followed, introTwice, modeOf, nextStopDetail, nextStops,
     songItem, test, THEME_PLAY, until, wait
 } = require('../shared');
 
@@ -553,10 +553,7 @@ test('next-stop', async check => {
     // The page's one item pressed twice with an intro before it: each press's intro has its number from the film's
     // options, which are the newer press's by then (playbackmanager.js v12.4 2353, 2366). Stop before the players are
     // asked about either: the first refused leaves the number there for the second, and neither's intro plays.
-    const t = await firstStop('f=next-stop', { slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
-    t.pm.hold('precheck');
-    t.pm.play({ items: [t.item] }).catch(() => {}); t.pm.play({ items: [t.item] }).catch(() => {});
-    await until(() => t.pm.held('precheck') > 1, 30000);
+    const t = await introTwice('f=next-stop');
     await t.pm.stop(); t.pm.unhold('precheck');
     while (t.pm.held('precheck')) { t.pm.release('precheck'); await followed(); }
     while (t.pm.held('playbackInfo')) { await t.fetched(); }
@@ -568,10 +565,7 @@ test('next-stop', async check => {
     // the newer press's number, the film's by then), has its stream withheld by that number though the second
     // press, of the same number, was refused where the players are asked.
     const between = async fixes => {
-        const t = await firstStop(fixes, { slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
-        t.pm.hold('precheck');
-        t.pm.play({ items: [t.item] }).catch(() => {}); t.pm.play({ items: [t.item] }).catch(() => {});
-        await until(() => t.pm.held('precheck') > 1, 30000);
+        const t = await introTwice(fixes);
         t.pm.release('precheck'); await followed();
         await t.pm.stop(); await followed();
         t.pm.unhold('precheck');
@@ -599,7 +593,7 @@ test('next-stop', async check => {
         await t.pm.stop(); await followed();
         answers.forEach(a => a()); await followed();
         t.pm.unhold('playbackInfo'); while (t.pm.held('playbackInfo')) { await t.fetched(); }
-        await until(() => !!t.startedItems(), 3000).catch(() => {});
+        await t.arriveAll();
         return t;
     };
     const runs = await Promise.all([filtered('f=next-stop,filtered-play'), filtered('f=next-stop,skipped-load,filtered-play')]);
@@ -609,7 +603,8 @@ test('next-stop', async check => {
     const after = await firstStop('f=next-stop,skipped-load,filtered-play', { registered: true, made: pm => { pm.translateItemsForPlayback = () => new Promise(() => {}); } });
     after.pm.play({ items: [album('a1')], queryOptions: { ParentId: 'lib', SortBy: ['SortName'], SortOrder: ['Ascending'] } }).catch(() => {});
     await followed(); await after.pm.stop(); await followed();
-    after.pm.unhold('playbackInfo'); await after.pick(); await after.arriveAll();
+    after.pm.unhold('playbackInfo'); after.pm.play({ items: [after.item] }).catch(() => {});
+    await until(() => after.startedItems() === 'song1', 30000); await followed();
     check('next-stop: ...a song picked after that Stop plays', after.startedItems() === 'song1' && after.plays() && !appliedCount(after.w, 'next-stop'), after.detail());
 });
 test('next-stop', async check => {
