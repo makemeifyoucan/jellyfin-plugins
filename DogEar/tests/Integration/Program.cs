@@ -2386,6 +2386,11 @@ foreach (var (folder, wanted, held) in new (string, string, string[])[]
     ("The Saga", "Saga Chronicles", ["The Saga#1", "Saga Chronicles#1", "Saga Chronicles#2"]),
     (Realm + " - " + Farseer, Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2", Farseer + "#3; " + Realm + "#3"]),
     ("Saga", "Saga Chronicles", [.. Enumerable.Range(1, 7).Select(n => "Saga Chronicles#" + n), "Saga Chronicles#8; Saga: Side Stories#1"]), // one book in a side series too
+    ("Saga", "The Saga Cycle", [.. Enumerable.Range(1, 4).Select(n => "The Saga Cycle#" + n + "; Saga: Side Stories#" + n), .. Enumerable.Range(5, 4).Select(n => "The Saga Cycle#" + n)]), // ...or half of them
+    ("Saga", "The Saga Cycle", ["Saga: Side Stories#1; The Saga Cycle#1"]),
+    (Realm + " \u2013 " + Farseer, Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2"]),
+    (Realm + ": " + Farseer, Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2"]),
+    ("City Watch - Discworld", Watch, ["Discworld#15; " + Watch + "#2"]),
     ("Cosmere", "The Mistborn Saga", ["The Cosmere#; The Mistborn Saga#1", "The Mistborn Saga#2; The Cosmere#"]), // Audible numbers no book of the Cosmere: it has no places to compare
     ("Pratchett's Best", "Discworld", ["Discworld#15; " + Watch + "#2", "Discworld#1"]), // a name like neither's
     ("The Farseer", Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2"]),
@@ -2399,6 +2404,18 @@ foreach (var (folder, wanted, held) in new (string, string, string[])[]
     Check($"series of the folder '{folder}' with {held.Length} books: {wanted}", got == wanted, got);
 }
 
+// Two series alike in all: the same one whichever Audible names first, or the news would start over with each change.
+var alike = new List<string>();
+foreach (var order in new[] { "AB", "BA" })
+{
+    ResponseCache.Clear();
+    var source = new AudibleSource(Http(new AnswerHandler(u => (System.Net.HttpStatusCode.OK, SeriesRecords.Of(u, asin =>
+            "{\"product\":{\"asin\":\"" + asin + "\",\"series\":[" + string.Join(",", order.Select(o => $$"""{"asin":"B0ALIKE00{{o}}","title":"Tales {{o}}x","sequence":"1"}""")) + "]}}")
+        ?? """{"product":{"relationships":[{"asin":"B0BOOK0001","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"1"}]},"products":[]}"""))), NullLogger<AudibleSource>.Instance);
+    alike.Add((await source.GetSeriesAsync(["B0BOOK0001"], "Neither", default))[0].AudibleSeries ?? "none");
+}
+
+Check("series: two alike in all: the same one in either order", alike[0] == alike[1] && alike[0] == "B0ALIKE00A", string.Join(",", alike));
 Check("series: one number is a place, a range isn't", AudibleSource.Number("Book 2") == 2 && AudibleSource.Number("3.5") == 3.5m && AudibleSource.Number(".5") == 0.5m && AudibleSource.Number("1-3") is null && AudibleSource.Number("") is null);
 var boxHttp = new RouteHandler(new Dictionary<string, string>
 {
@@ -6877,14 +6894,16 @@ Release(newsAgain);
 // catalogue, its next book is news whatever number the old list had it under, and a book gone from the list for a day isn't
 // news again.
 (string, string, string, string, string)[] wrongSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0COTHER09", "9", "BK_A", "Another Series", "2001-01-01")];
-(string, string, string, string, string)[] rightSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CLAST008", "8", "BK_A", "Children of Last", lastYear)];
+(string, string, string, string, string)[] rightSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CLAST008", "8", "BK_A", "Children of Last", lastYear),
+    ("B0CBOTH003", "6", "BK_A", "Children of Both", lastYear), ("B0CUSED004", "4", "BK_A", "Children of Two Lands", lastYear)];
 (string, string, string, string, string)[] rightWithNext = [.. rightSeries, ("B0CNEXT009", "9", "BK_A", "Children of Next", lastYear)];
 var switched = new NewInSeries(newsLookup, svc, everyone, PathsAt(DataDirWith()), NullLogger<NewInSeries>.Instance);
 var switchNews = new List<string>();
 foreach (var (fromSeries, itsBooks) in new (string, (string, string, string, string, string)[])[]
 {
     ("B0CWRONGSE", wrongSeries),
-    ("B0CWRONGSE", [.. wrongSeries, ("B0COTHER10", "10", "BK_A", "Another Next", lastYear)]),
+    ("B0CWRONGSE", [.. wrongSeries, ("B0COTHER10", "10", "BK_A", "Another Next", lastYear),
+        ("B0CBOTH003", "11", "BK_A", "Children of Both", lastYear), ("B0CUKED012", "12", "BK_A", "Children of Two Lands", lastYear)]),
     ("B0CTSERIES", rightSeries),
     ("B0CTSERIES", rightWithNext),
     ("B0CTSERIES", rightSeries),
@@ -6893,11 +6912,16 @@ foreach (var (fromSeries, itsBooks) in new (string, (string, string, string, str
 {
     listedSeries = fromSeries;
     Listing(itsBooks);
-    switchNews.Add(await switched.CheckAsync(default) + ":" + string.Join("+", switched.For(user, 10).Select(n => n.Title)));
+    switchNews.Add(await switched.CheckAsync(default) + ":" + string.Join("+", switched.For(user, 10).Select(n => n.Sequence + " " + n.Title).Order(StringComparer.Ordinal)));
 }
 
 Check("new in series: the list from another series now: its back catalogue isn't news, its next book is, once",
-    switchNews.SequenceEqual(new[] { "0:", "1:Another Next", "0:", "1:Children of Next", "0:Children of Next", "0:Children of Next" }), string.Join(" | ", switchNews));
+    switchNews.SequenceEqual(new[]
+    {
+        "0:", "3:10 Another Next+11 Children of Both+12 Children of Two Lands",
+        "0:4 Children of Two Lands+6 Children of Both", // of the old series' news, the books this one lists too, under its numbers (one as another edition)
+        "1:4 Children of Two Lands+6 Children of Both+9 Children of Next", "0:4 Children of Two Lands+6 Children of Both+9 Children of Next", "0:4 Children of Two Lands+6 Children of Both+9 Children of Next"
+    }), string.Join(" | ", switchNews));
 Release(switched);
 // Recorded before the list's Audible series was kept, and a box set ("1-3") under its first number: not news after the update.
 var newsFile = Path.Combine(tmp, "Audiobooks", "new-in-series.json");

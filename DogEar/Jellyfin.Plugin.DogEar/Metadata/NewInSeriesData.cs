@@ -48,5 +48,12 @@ public sealed class NewBook
     /// <summary>Whether it is still shown as new (found less than <see cref="NewInSeries.Shown"/> ago).</summary>
     public bool ShownAt(DateTime nowUtc) => nowUtc - FoundUtc <= NewInSeries.Shown;
 
+    public static NewBook From(SeriesEntry e, DateTime foundUtc) =>
+        new() { Asin = e.Asin, Sequence = e.Sequence, Number = e.Number, Title = e.Title, Year = e.Year, CoverUrl = e.CoverUrl, FoundUtc = foundUtc };
+
+    /// <summary>Whether the entry is this book, by its ASIN or (another edition) its title.</summary>
+    public bool IsSameBook(SeriesEntry e) =>
+        string.Equals(Asin, e.Asin, StringComparison.OrdinalIgnoreCase) || TextMatch.Normalise(Title) == TextMatch.Normalise(e.Title);
+
     public SeriesEntry ToEntry() => new(Asin, Sequence, Number, Title, Year, false, CoverUrl);
 }
