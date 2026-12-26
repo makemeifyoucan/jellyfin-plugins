@@ -73,8 +73,9 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     /// <param name="options">The MVC options, as the plugin's services configure them.</param>
     public static void Register(MvcOptions options)
     {
-        options.Conventions.Add(new OnAction<DeleteFolderFilter>("Library", "DeleteItem"));
-        // Next to the action, which it runs itself for all ids but the last: another plugin's filter sees them all.
+        // Next to the action: no other plugin's filter runs between the mark and the delete, where the library could forget the
+        // item, and one on DeleteItems sees all the ids, which this one hands on one at a time.
+        options.Conventions.Add(new OnAction<DeleteFolderFilter>("Library", "DeleteItem", int.MaxValue));
         options.Conventions.Add(new OnAction<DeleteFolderFilter>("Library", "DeleteItems", int.MaxValue));
     }
 
@@ -191,10 +192,10 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     {
         string[] own =
         [
-            // What Jellyfin deletes with the video from a folder it shares: files (Video.cs 741), and its trickplay images there.
-            .. new Video { Path = video.Path, IsInMixedFolder = true }.GetDeletePaths().Select(p => p.FullName),
-            .. _paths.GetExtractedDataPaths(video),
-            .. video.AdditionalParts, // of a film on several discs, each disc's folder
+            // Its file and its further parts' (of a film on several discs, each disc's folder), each with what Jellyfin deletes
+            // with a file from a folder it shares: files (Video.cs 741), and its trickplay images there.
+            .. video.AdditionalParts.Prepend(video.Path).Select(path => new Video { Path = path, IsInMixedFolder = true })
+                .SelectMany(file => file.GetDeletePaths().Select(p => p.FullName).Concat(_paths.GetExtractedDataPaths(file))),
             .. video.AudioFiles,
             .. video.SubtitleFiles,
             .. video.ImageInfos.Select(i => i.Path),

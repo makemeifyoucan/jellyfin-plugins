@@ -1760,7 +1760,12 @@ using (var dfHttp = new HttpClient())
     dfWorld.Forgets = true;
     var dfForgotten = await DfTry("forgotten", "A.mkv", "Below/B.mkv");
     dfWorld.Forgets = false;
-    Check("delete-folder: the video forgotten by the library while its folder is looked through: the folder stays", dfForgotten == "Below/B.mkv" && DfStepped() == 29, $"{dfForgotten} {DfStepped()}");
+    Check("delete-folder: the video forgotten by the library while its folder is looked through, and while another plugin's filter runs: the folder stays", dfForgotten == "Below/B.mkv" && DfStepped() == 29, $"{dfForgotten} {DfStepped()}");
+    dfWorld.Library = null;
+    var dfParts = DfVideo("parts", "Film cd1.mkv", "Film cd1.srt", "Film cd2.mkv", "Film cd2.srt", "Film cd2.trickplay/320/0.jpg");
+    dfParts.AdditionalParts = [DfPath("parts", "Film cd2.mkv")];
+    await DfDelete($"/Items/{dfParts.Id:N}");
+    Check("delete-folder: in a library of no one type, a film in two files, each with its own subtitles and previews: the folder goes", DfLeft("parts") == "gone" && DfStepped() == 29, $"{DfLeft("parts")} {DfStepped()}");
     dfWorld.Fails = true;
     var dfFailed = await DfTry("failed", "A.mkv", "Below/B.mkv");
     dfWorld.Fails = false;
@@ -3419,15 +3424,17 @@ public sealed class DfWorld
     }
 }
 
-// Another plugin's filter on DeleteItems, put inside the filters with no order of their own.
+// Another plugin's filter on the two, put inside the filters with no order of their own; it asks the library for another item.
 public sealed class DfWatchAttribute : ActionFilterAttribute
 {
     public override async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        int Ids() => ((Guid[])context.ActionArguments["ids"]!).Length;
+        int Ids() => context.ActionArguments.TryGetValue("ids", out var ids) ? ((Guid[])ids!).Length : 1;
+        var world = context.HttpContext.RequestServices.GetRequiredService<DfWorld>();
         var before = Ids();
+        world.Get(Guid.Empty);
         await next();
-        context.HttpContext.RequestServices.GetRequiredService<DfWorld>().Watched = $"{before},{Ids()}";
+        world.Watched = $"{before},{Ids()}";
     }
 }
 
@@ -3440,6 +3447,7 @@ public sealed class LibraryController : ControllerBase
     public LibraryController(DfWorld world) => _world = world;
 
     [HttpDelete("Items/{itemId}")]
+    [DfWatch(Order = 1)]
     public ActionResult DeleteItem([FromRoute] Guid itemId)
     {
         if (int.TryParse(Request.Query["hold"], out var hold))
