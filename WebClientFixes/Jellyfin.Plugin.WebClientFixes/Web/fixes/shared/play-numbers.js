@@ -16,7 +16,7 @@
 //    stopped or changed: the throw is caught where a play's failure is (2412), which only hides the spinner. An intro
 //    played first has no options of the play's (2357): the number is read from the item picked (2353, 2366), and
 //    given to the intro's.
-// 3. As a player is handed the stream (takeNumber), where the number is taken out of it and of its item's options: an
+// 3. As a player is handed the stream (playNumber), where the number is taken out of it and of its item's options: an
 //    item played again from the queue has none.
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
@@ -25,6 +25,7 @@ var newestPlay = 0; // the highest number playbackManager has chosen a player fo
 var newestHanded = false; // whether a player has been handed that one
 var earlierPlays = []; // the newest ones before it, oldest first: [number, handed], for when it fails
 var EARLIER_PLAYS_AT_MOST = 8;
+var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
 
 function numberIn(value) {
     var m = typeof value === 'string' && PLAY_NUMBER.exec(value);
@@ -144,20 +145,27 @@ function firstAsked(options) {
     return true;
 }
 
-// Step 2, for one of Jellyfin's players of songs or videos (mark: set on it): asked(n, item) for each numbered play
-// playbackManager is about to choose a player for, once, whichever of the players is asked first. It answers true for
-// a play that isn't to go on. Jellyfin's web players have no canPlayItem (a player without one can play the item,
+// Step 2: asked(n, item) for each numbered play playbackManager is about to choose a player for. It answers true for a
+// play that isn't to go on.
+function onPlayAsked(asked) {
+    playAskedFns.unshift(asked);
+}
+
+// Step 2, for one of Jellyfin's players of songs or videos: each numbered play is asked about once, whichever of the
+// players is asked first. Jellyfin's web players have no canPlayItem (a player without one can play the item,
 // 3059-3062): they are given one that says so.
-function onPlayAsked(player, mark, asked) {
-    if (!player || player[mark]) {
+function numberAskedPlays(player) {
+    if (player.__wcfPlayAsked) {
         return;
     }
-    player[mark] = true;
+    player.__wcfPlayAsked = true;
     var make = function (before) {
         return function (item, options) {
             var n = firstAsked(options) ? numberAsked(options) : 0;
-            if (n && attempt('a player asked for an item', asked, [n, item]) === true) {
-                throw new Error('Web Client Fixes: a play that another was picked after');
+            if (n && playAskedFns.some(function (asked) {
+                return attempt('a player asked for an item', asked, [n, item]) === true;
+            })) {
+                throw new Error('Web Client Fixes: a play that isn\'t to go on');
             }
             return before ? before.apply(this, arguments) : true;
         };
@@ -181,6 +189,15 @@ function takeNumber(stream) {
     return n || listed;
 }
 
+// The number of the play a stream handed to a player is of (for a player with a queue of its own, a list), or 0:
+// taken out by the first fix to ask (step 3), and kept on it for the others.
+function playNumber(stream) {
+    if (!Object.prototype.hasOwnProperty.call(stream, '__wcfPlay')) {
+        Object.defineProperty(stream, '__wcfPlay', { value: takeNumber(stream) }); // not enumerable: copied nowhere
+    }
+    return stream.__wcfPlay;
+}
+
 // The plays numbered, from the first play after playbackManager is found, for the fixes that go by the numbers: this
 // step into play is the first, so under every fix's.
 if (on['skipped-load']) {
@@ -190,5 +207,10 @@ if (on['skipped-load']) {
                 return numberPlay(pm, play, this, arguments);
             };
         });
+    });
+    onEachPlayer(function (player) {
+        if (jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'))) {
+            numberAskedPlays(player);
+        }
     });
 }
