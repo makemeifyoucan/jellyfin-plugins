@@ -169,9 +169,15 @@ const nextStopDetail = t => `stops ${t.stops()} queue ${t.pm.playlist.length} cu
 // firstStop(fixes, opts): opts.film plays a film, else a song; opts.slow holds the element's load, so that the
 // player's play is under way until arrive(). fetched(): the server's answer before the player's play (the gate
 // playbackInfo, held from the start). startedItems(): the start reports' items. opts.converted: the songs are
-// converted ones, played through hls.js.
+// converted ones, played through hls.js. opts.app: the Android app's page, its own player (exo) taking the films.
+// opts.registered: the players registered once the fixes are there (jellyfinPlayback); opts.players: its players.
+// opts.pm: more of playbackManager's options (intros).
+// spinner: jellyfin-web's (shown: whether it turns).
 async function firstStop(fixes, opts = {}) {
-    const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made, updateVideoUrl: opts.updateVideoUrl }, opts.head ? { hls: true, head: opts.head } : {}, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {}));
+    const spinner = { shown: false, show() { this.shown = true; }, hide() { this.shown = false; } };
+    const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made, updateVideoUrl: opts.updateVideoUrl, registered: opts.registered, before: win => { win.Loading = spinner; win.Dashboard = { showLoadingMsg: () => spinner.show(), hideLoadingMsg: () => spinner.hide() }; }, pm: Object.assign({ loading: spinner }, opts.pm) },
+        opts.app ? { app: true, players: p => [p.audio, p.video, p.exo] } : {}, opts.players ? { players: opts.players } : {}, opts.head ? { hls: true, head: opts.head } : {}, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {}));
+    t.spinner = spinner;
     t.pm.hold('playbackInfo');
     if (opts.slow) {
         t.media.defaultDuration = undefined;
@@ -181,14 +187,26 @@ async function firstStop(fixes, opts = {}) {
     t.fetched = async () => { t.pm.release('playbackInfo'); await followed(); };
     t.element = () => Array.from(t.w.document.querySelectorAll('audio, video')).find(e => e.getAttribute('src')) || null;
     t.arrive = async () => { t.media.metadata(t.element(), 180); await followed(); };
+    // Every file an element waits for arrives, those of loads begun meanwhile too.
+    t.arriveAll = async () => { for (let i = 0; i < 3; i++) { await followed(); t.elements().filter(el => el.getAttribute('src') && el.readyState === 0).forEach(el => t.media.metadata(el, 180)); } await followed(); };
     t.faded = async () => { await until(() => !t.element(), 30000); await followed(); }; // a Stop's fade-out over: the element emptied
     t.plays = () => { const el = t.element(); return !!el && !el.paused; };
     t.leftAlone = () => t.plays() && !appliedCount(t.w, 'next-stop') && !checksOf(t); // left to play, nothing counted or judged
     // Makes what the audio player (or player) is handed next a live stream's, as the server's PlaybackInfo does for a channel.
     // Called after the pick: over the fix's wrapper, put there at the pick.
     t.goLive = (player = t.audio) => { const play = player.play; player.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); }; };
-    t.detail = () => `started ${t.startedItems()} plays ${t.plays()} current ${!!t.pm.getCurrentPlayer()} counted ${appliedCount(t.w, 'next-stop')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
+    t.detail = () => `started ${t.startedItems()} plays ${t.plays()} current ${!!t.pm.getCurrentPlayer()} spinner ${spinner.shown} counted ${appliedCount(t.w, 'next-stop')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
     return t;
 }
 
-module.exports = { nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop };
+// firstStop for a film with an intro before it (film0), the film's one item pressed twice, both presses waiting
+// before the players are asked about them (the gate precheck, held: release it once for each press).
+async function introTwice(fixes) {
+    const t = await firstStop(fixes, { slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
+    t.pm.hold('precheck');
+    t.pm.play({ items: [t.item] }).catch(() => {}); t.pm.play({ items: [t.item] }).catch(() => {});
+    await until(() => t.pm.held('precheck') > 1, 30000);
+    return t;
+}
+
+module.exports = { nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop, introTwice };
