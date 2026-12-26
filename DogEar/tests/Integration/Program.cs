@@ -4909,7 +4909,7 @@ IdleStop(1, 6);
 Check("two tabs: Jellyfin's idle Stop of the tab left paused, which names no play, doesn't take the place back", PlaceNow() == "1 9", PlaceNow());
 
 // Jellyfin counts a session's last report on by 1 s a second until the next one comes (SessionInfo.cs 12.4 lines 23,
-// 406-441), and the tabs share the session: a count-on of the tab that plays, landing as a report of the paused tab is
+// 383-441), and the tabs share the session: a count-on of the tab that plays, landing as a report of the paused tab is
 // handled, gives that report's event its place (SessionManager.cs 12.4 lines 448, 947). Review round 1.
 PlaybackProgressEventArgs CountedOn(double fromMinutes, int seconds, bool paused = true, string playId = TabA)
 {
@@ -4946,7 +4946,7 @@ await PausedBesidePlaying(2, 0, 3);
 PausedReportCountedOn(3, 7);
 PausedReport(1, 6, playId: TabA);
 Check("two tabs: the same with the other tab in another file, whose place isn't given to the paused tab's file", PlaceNow() == "2 3" && store.Get(user.Id, againFiles[1].Id)?.P == TimeSpan.FromMinutes(6).Ticks,
-    $"{PlaceNow()}, file 2 at {store.Get(user.Id, againFiles[1].Id)?.P}");
+    $"{PlaceNow()}, the paused tab's file at {store.Get(user.Id, againFiles[1].Id)?.P}");
 await PausedBesidePlaying(1, 6, 9);
 Raise("PlaybackProgress", CountedOn(9, 45));
 Check("two tabs: a place picked in the paused tab, further on than Jellyfin counts between two reports, is the place", PlaceNow() == "1 9.75", PlaceNow());

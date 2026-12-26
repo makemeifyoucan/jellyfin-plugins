@@ -243,13 +243,13 @@ public sealed partial class PlaybackMonitor
         }
 
         var end = playSessionId.LastIndexOf('-');
-        var named = end - Made.Length is > 0 and <= PageLongest;
-        for (var i = Made.Length; named && i < end; i++)
+        if (end - Made.Length is not (> 0 and <= PageLongest))
         {
-            named = char.IsAsciiLetterOrDigit(playSessionId[i]);
+            return null;
         }
 
-        return named ? playSessionId[Made.Length..end] : null;
+        var page = playSessionId[Made.Length..end];
+        return page.All(char.IsAsciiLetterOrDigit) ? page : null;
     }
 
     // Whether a Stop only repeats the place its play last gave, and the book was changed since: by another device's play, by
@@ -285,11 +285,11 @@ public sealed partial class PlaybackMonitor
     // report on by 1 s a second until the next one comes, unless that one was paused (SessionInfo.cs v12.4 lines 23,
     // 383-441), and a count-on that lands as a report is handled gives that report's event its place (SessionManager.cs
     // v12.4 lines 448, 947). Two tabs of one browser share the session: one plays (a book, a song) and is counted on,
-    // the other's report says paused. Told by the place: whole seconds, CountedOnMost at most, past the session's last
+    // the other's report says paused. Told by the place: whole seconds, CountedOnMostTicks at most, past the session's last
     // report, which wasn't this play's own (a paused player's own isn't counted on).
     private static bool CountedOnForOther(PlaybackProgressEventArgs e, long pos, LastPlace? last) =>
         e.IsPaused && last is { } own && e.Session?.LastPlaybackCheckInPositionTicks is long checkedIn && checkedIn != own.Ticks
-        && pos - checkedIn is > 0 and var on && on <= CountedOnMost.Ticks && on % TimeSpan.TicksPerSecond == 0;
+        && pos - checkedIn is > 0 and <= CountedOnMostTicks and var on && on % TimeSpan.TicksPerSecond == 0;
 
     // Whether the book was changed since a play last gave its place, by another device's play, by one in another page of
     // its device (when both name theirs) or, with byHand, by hand.
