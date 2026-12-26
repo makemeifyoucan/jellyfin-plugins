@@ -1,32 +1,26 @@
 // ================================================================ mkv-sound (#8823)
 'use strict';
-const { appliedCount, checksOf, jellyfinPlayback, modeOf, test, UA } = require('../shared');
+const { appliedCount, checksOf, filmItem, jellyfinPlayback, modeOf, test, UA } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and video player (jellyfinPlayback), the player registered once the fixes are
 // there, and the profile jellyfin-web gives in Chrome (browserDeviceProfile.js 782 to 798): MP2 for MP4 and MKV files.
-// opts.ua: another browser; opts.mkv: the MKV entry's codecs (null: no such entry); opts.film: the film played;
-// opts.other: another plugin's player. method: how the server had the film played; mkvCodecs, mp4Codecs: what the
-// profile it was asked with lists.
-const MKV = { Container: 'mkv', AudioCodec: 'mp2', MediaStreams: [{ Type: 'Video', Codec: 'h264', Index: 0 }, { Type: 'Audio', Codec: 'mp2', Index: 1 }], DefaultAudioStreamIndex: 1 };
-async function film(fixes, opts = {}) {
+// ua: another browser; mkv, mp4: the codecs of those entries (mkv null: no such entry); other: another plugin's
+// player. method: how the server had the film played; mkvCodecs, mp4Codecs: what the profile it was asked with lists.
+async function film(fixes, { ua = UA.chrome, mkv = 'aac,mp3,mp2,flac', mp4 = 'aac,mp3,mp2', other } = {}) {
     const entry = (Container, AudioCodec) => ({ Type: 'Video', Container, VideoCodec: 'h264', AudioCodec });
-    const mkv = opts.mkv === undefined ? 'aac,mp3,mp2,flac' : opts.mkv;
     const t = await jellyfinPlayback(fixes, {
-        registered: true,
-        before: win => Object.defineProperty(win.navigator, 'userAgent', { get: () => opts.ua || UA.chrome, configurable: true }),
-        profile: () => ({ DirectPlayProfiles: [entry('mp4,m4v', opts.mp4 || 'aac,mp3,mp2')].concat(mkv === null ? [] : [entry('mkv', mkv)]),
-            TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', VideoCodec: 'h264', AudioCodec: 'aac', Context: 'Streaming' }] }),
-        players: p => [p.audio, opts.other ? p.another('otherplayer', 'video') : p.video]
+        registered: true, ua,
+        profile: () => ({ DirectPlayProfiles: [entry('mp4,m4v', mp4)].concat(mkv === null ? [] : [entry('mkv', mkv)]), TranscodingProfiles: [] }),
+        players: p => [p.audio, other ? p.another('otherplayer', 'video') : p.video]
     });
-    const play = async (id, fields) => {
+    t.play = async (id, fields) => {
         const starts = t.starts();
-        t.pm.play({ items: [Object.assign({ Id: id, Name: id, Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 6000000000 }, MKV, fields)] });
+        t.pm.play({ items: [Object.assign(filmItem(id), { Container: 'mkv', AudioCodec: 'mp2' }, fields)] });
         await t.started(starts);
         const profile = t.pm.profiles[t.pm.profiles.length - 1], codecs = c => (profile.DirectPlayProfiles.find(d => d.Container === c) || {}).AudioCodec;
         return Object.assign(t, { method: t.pm.streamInfos[t.pm.streamInfos.length - 1].playMethod, mkvCodecs: codecs('mkv'), mp4Codecs: codecs('mp4,m4v') });
     };
-    t.play = play;
-    return play('film', opts.film);
+    return t.play('film');
 }
 test('mkv-sound', async check => {
     const old = await film([]);
@@ -37,8 +31,7 @@ test('mkv-sound', async check => {
     check('mkv-sound: counted once', appliedCount(t.w, 'mkv-sound') === 1, String(appliedCount(t.w, 'mkv-sound')));
     await t.play('second');
     check('mkv-sound: a second film is counted too, the player wrapped once', t.method === 'Transcode' && appliedCount(t.w, 'mkv-sound') === 2 && t.w.__webClientFixes.failed.length === 0, String(appliedCount(t.w, 'mkv-sound')));
-    const aac = [{ Type: 'Video', Codec: 'h264', Index: 0 }, { Type: 'Audio', Codec: 'aac', Index: 1 }];
-    await t.play('third', { AudioCodec: 'aac', MediaStreams: aac });
+    await t.play('third', { AudioCodec: 'aac' });
     check('mkv-sound: an MKV with other sound is sent as it is, not counted', t.method === 'DirectPlay' && appliedCount(t.w, 'mkv-sound') === 2, t.method);
     await t.play('fourth', { Container: 'mp4' });
     check('mkv-sound: an MP4 with MP2 is sent as it is, not counted', t.method === 'DirectPlay' && appliedCount(t.w, 'mkv-sound') === 2, t.method);
