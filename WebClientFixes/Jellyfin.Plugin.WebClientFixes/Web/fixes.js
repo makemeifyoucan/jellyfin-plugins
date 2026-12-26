@@ -122,6 +122,7 @@
     // @include fixes/next-twice.js
     // @include fixes/next-repeat.js
     // @include fixes/playlist-twice.js
+    // @include fixes/old-segments.js
     // @include fixes/skipped-load.js
     // @include fixes/next-stop.js
     // @include fixes/loading-place.js
