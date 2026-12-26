@@ -1239,19 +1239,26 @@ run(async () => {
         const { w, doc } = await setup('#/dashboard');
         const layout = () => doc.body.appendChild(Object.assign(doc.createElement('main'), { innerHTML: '<div class="mainAnimatedPages skinBody"></div>' }));
         doc.querySelectorAll('.mainAnimatedPages').forEach(p => p.classList.remove('mainAnimatedPages'));
+        doc.documentElement.classList.add('layout-mobile');
         const dashboard = layout();
         await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
         await wait(1300);
         w.location.hash = hash;
         await wait(150);
-        const opened = !!dashboard.querySelector(page);
+        const opened = dashboard.querySelector(page), height = opened && opened.style.height;
+        // The player's height goes by the header above it, 48 px here and none before.
+        w.HTMLElement.prototype.getBoundingClientRect = function () { return { top: dashboard.contains(this) ? 0 : 48, left: 0, width: 0, height: 0 }; };
         dashboard.remove();
-        const main = layout();
-        doc.dispatchEvent(new w.Event('viewshow'));
-        await wait(150);
-        check(`opened from the dashboard, ${page} shows once Jellyfin has built its own pages' place anew`,
-            opened && main.querySelectorAll(page).length === 1 && doc.querySelectorAll('.abp-host').length === 1,
-            { opened, there: main.querySelectorAll(page).length });
+        await null; // before anything is painted, or an answer arrives for a page out of the document
+        const kept = !!opened && opened.isConnected;
+        const main = layout(); // the new layout's script can still have been on its way
+        await null;
+        check(`opened from the dashboard, ${page} shows on, then beside Jellyfin's own pages, whose place is built anew`,
+            kept && main.contains(opened) && doc.querySelectorAll('.abp-host').length === 1,
+            { opened: !!opened, kept, there: main.querySelectorAll(page).length });
+        if (page === '.abp-player') {
+            check('...: the player\'s height goes by the header there', /- 0px/.test(height) && /- 48px/.test(opened.style.height), [height, opened.style.height]);
+        }
         w.close();
     }
 
