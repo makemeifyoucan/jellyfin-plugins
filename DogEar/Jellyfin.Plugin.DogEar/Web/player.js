@@ -1499,6 +1499,19 @@
             }
         }
 
+        // playbackManager's 'playbackstop': what played no longer does (see "the newest start wins"), and, naming a
+        // next item, a change of item begins.
+        function stopReported(pm, info) {
+            reachedNo = 0; // see "the newest start wins": what played no longer does
+            if (info && info.nextItem) {
+                changeAt = Date.now();
+                named = info.nextItem.item || info.nextItem;
+                (marked[(named.playOptions || {}).aspectRatio] || {}).givenUp = false; // see "a start given up on"
+                letGoChange = stoppedForAnother(pm, info);
+                stoppedForOlder(pm, info);
+            }
+        }
+
         // Hooked as the player is made, so that every play asked in the page has its number (see "the newest start
         // wins"); or, with no playbackManager yet, at DogEar's first start (hub.watch) or as a start first asks for this
         // player's profile. Its play(), stop() and moves run and answer as they are. A fresh page's playbackManager has no _currentPlayer until
@@ -1524,6 +1537,7 @@
                 var settled = m.settle = function () { // m.settle: see lost
                     var i = playsUnderWay.indexOf(at);
                     m.settled = true;
+                    m.options = null; // read only while it is under way (see shown)
                     startsOver(m);
                     if (i >= 0) {
                         playsUnderWay.splice(i, 1);
@@ -1553,16 +1567,7 @@
                 }
                 return result;
             };
-            events.on(pm, 'playbackstop', function (e, info) {
-                reachedNo = 0; // see "the newest start wins": what played no longer does
-                if (info && info.nextItem) {
-                    changeAt = Date.now();
-                    named = info.nextItem.item || info.nextItem;
-                    (marked[(named.playOptions || {}).aspectRatio] || {}).givenUp = false; // see "a start given up on"
-                    letGoChange = stoppedForAnother(pm, info);
-                    stoppedForOlder(pm, info);
-                }
-            });
+            events.on(pm, 'playbackstop', function (e, info) { stopReported(pm, info); });
             ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
                 events.on(pm, type, function (e, player) {
                     (firstOn[type] || noop)(pm, player);
@@ -1669,13 +1674,14 @@
         // 1824): the newest that may be one (it named an id, or an item with no media of its own), so that a wrong
         // guess has the file played, as with no numbers.
         function startOf(item, ticks, seen, mark) {
-            var id = bareId(item && item.Id);
-            var open = starts.filter(function (s) { return underWay(s) && !s.came && !s.start; });
+            var id = bareId(item && item.Id), own = /^dogear-/.test(mark);
+            var open = own ? [] : starts.filter(function (s) { return underWay(s) && !s.came && !s.start; });
             var all = open.filter(function (s) { return s.id === id; });
             var first = function (fits) { return all.filter(fits)[0]; };
             var listed = function (s) { return !!s.first && !(s.first.MediaType && !s.first.IsFolder); };
-            var m = /^dogear-/.test(mark) ? marked[mark] : first(function (s) { return s.first === item; })
-                || first(function (s) { return s.ticks === ticks; }) || all[0] || (item && item.playOptions ? open.filter(listed).pop() : null);
+            var folderPlay = item && item.playOptions ? open.filter(listed).pop() : null;
+            var m = own ? marked[mark] : first(function (s) { return s.first === item; })
+                || first(function (s) { return s.ticks === ticks; }) || all[0] || folderPlay;
             if (m && seen) {
                 m.came = true;
                 delete marked[mark];
@@ -1746,18 +1752,27 @@
         // what was picked.
         function letGoBefore(pm, m) {
             if (!changeUnderWay() || (m.n && stopNo)) {
-                letGoPlay = letGo(pm, 'before play') || letGoPlay;
+                letGoFor(pm, 'before play');
+            }
+        }
+
+        // This player is let go for a play: see letGoPlay.
+        function letGoFor(pm, why) {
+            if (letGo(pm, why)) {
+                letGoPlay = true;
             }
         }
 
         // playbackManager's 'playbackstop' naming a next item: this player, stopped for a play that isn't the newest, is
-        // let go (whether it was), or the newer one would throw on it (see "a leftover player after a video").
+        // let go, or the newer one would throw on it (see "a leftover player after a video").
         function stoppedForOlder(pm, info) {
             if (info.player !== self) {
-                return false;
+                return;
             }
             stopNo = startOf(named, null, false, (named.playOptions || {}).aspectRatio).n;
-            return (letGoPlay = (stopNo < newest() && letGo(pm, 'stopped for an older start')) || letGoPlay);
+            if (stopNo < newest()) {
+                letGoFor(pm, 'stopped for an older start');
+            }
         }
 
         // A file's play() comes: whether it isn't played. One that is, is the play here from now on.

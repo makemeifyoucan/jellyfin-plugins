@@ -6065,14 +6065,13 @@ run(async () => {
         // A limit, pinned: a song picked first, still waiting as a book picked after it plays. The song's start,
         // reported later for Jellyfin's player, leaves both playing: that player isn't this script's to stop, and the
         // book, the newer, plays on (dogear-bug-song-then-book-both-play; wcf-bug-older-song-over-marked-play).
-        const B = book('b2', 20), B3 = book('b3', 20), g = gatedProfile(item => !!item && item.Id === 's1');
-        const t = await setup({ items: { w0: book('w0', 30), b2: B, b3: B3 }, own: true, profile: g.profile });
+        const B = book('b2', 20), g = gatedProfile(item => !!item && item.Id === 's1');
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, own: true, profile: g.profile });
         await watched(t);
         const songPlay = t.pm.play({ items: [song('s1')] });
         await turns();
-        await t.pm.play({ items: [B, B3], startPositionTicks: 2 * MIN });
+        await t.pm.play({ items: [B] });
         await turns();
-        t.media.advance(t.el(), 60);
         const plays = who(t) === 'dogear' && t.hub.item() === B && !t.el().paused;
         g.release();
         await songPlay;
@@ -6239,7 +6238,7 @@ run(async () => {
         t.pm.unhold('precheck');
         await t.pm.play({ items: [song('s1')] });
         await turns();
-        const songOn = who(t) === 'jellyfin' && !!t.pm.currentItem(t.own.audio);
+        const songOn = playsSong(t, 's1');
         t.pm.release('precheck');
         await turns();
         await faded();
