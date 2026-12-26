@@ -131,8 +131,8 @@ function passLoads(loads, next) {
     });
 }
 
-// Rule 2, as a player is chosen for a newer play: older plays' loads. The current player's own is stopped by
-// playbackManager, with a fade its file may come in.
+// Rule 2, as a player is chosen for a newer play: older plays' loads. The current player's own is only over:
+// playbackManager stops that player itself, and the load's file may come during that stop's fade.
 function endOlder(current) {
     var older = openLoads.filter(function (load) {
         return isOlder(playNumber(load.stream));
