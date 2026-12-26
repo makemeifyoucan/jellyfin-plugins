@@ -12,7 +12,8 @@
 // a player's 'repeatmodechange' (3679-3682): that one needn't wait, where jellyfin-apiclient can hold a 'timeupdate' or
 // a 'volumechange' back (10 s, 3 s), and it changes nothing on the page, which only reads the repeat mode again. While
 // a progress report is on its way the client drops any other (jellyfin-apiclient 1.11.0, reportPlaybackProgress), and
-// that one may have reached the server before the Stop was handled: what plays is then reported as it is answered.
+// that one may have reached the server before the Stop was handled: what plays is then reported as that one is answered
+// or fails.
 // Only for Jellyfin's own players. Most Stops are answered before anything plays: nothing is sent.
 // Not checked after an upgrade: the page isn't told what the session shows. Retired by a plugin release (FixedIn).
 var REPORT_URL = /\/Sessions\/Playing\/(Stopped|Progress)(?:[?#]|$)/i;
@@ -27,26 +28,27 @@ function reportAfterStop(pm) {
 
 FIXES['stop-answered'] = function () {
     withPlaybackManager(function (pm) {
-        var onItsWay = false, stopAnswered = false; // a progress report sent; a Stop answered meanwhile
-        onResponse(function (method, url) {
-            var report = method === 'POST' && REPORT_URL.exec(url);
-            if (!report) {
-                return null;
+        var onTheirWay = 0, stopAnswered = false; // progress reports sent, not settled; a Stop answered meanwhile
+        var settled = function () {
+            onTheirWay--;
+            if (stopAnswered && !onTheirWay) {
+                stopAnswered = false;
+                setTimeout(reportAfterStop, 0, pm); // once the client has let go of the report that settled
             }
-            var kind = report[1].toLowerCase();
-            onItsWay = onItsWay || kind === 'progress';
-            return kind;
-        }, function (kind) {
-            if (kind === 'progress') {
-                onItsWay = false;
-                if (stopAnswered) {
-                    stopAnswered = false;
-                    setTimeout(reportAfterStop, 0, pm); // once the client has let go of the one answered
-                }
-            } else if (onItsWay) {
-                stopAnswered = true;
-            } else {
-                reportAfterStop(pm);
+        };
+        onFetchResult(function (input, init, result) {
+            var report = init && init.method === 'POST' && REPORT_URL.exec(String((input && input.url) || input));
+            if (report && report[1].toLowerCase() === 'progress') {
+                onTheirWay++;
+                result.then(settled, settled);
+            } else if (report) {
+                result.then(function () {
+                    if (onTheirWay) {
+                        stopAnswered = true;
+                    } else {
+                        reportAfterStop(pm);
+                    }
+                }, noop);
             }
         });
     });

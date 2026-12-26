@@ -66,6 +66,12 @@ test('stop-answered', async check => {
     const early = busy.told(); await busy.answer(204); const then = busy.told();
     busy.send('/Sessions/Playing/Progress'); await busy.answer(204);
     check('stop-answered: a Stop answered while a progress report is on its way: reported once that one is answered', !early && then === 'song1' && busy.told() === 'song1' && busy.counted() === 1 && !busy.failed(), `${early} | ${then} | ${busy.detail()}`);
+    // ...the same where that report fails, and a report that failed before holds nothing up.
+    const lost = await stops('f=stop-answered');
+    await lost.plays(song1); lost.send('/Sessions/Playing/Progress'); lost.send(); await lost.plays(song1); await lost.answer(204, 1);
+    const held = lost.told(); await lost.answer(0); const after = lost.told();
+    lost.send(); await lost.answer(204);
+    check('stop-answered: ...or has failed, and the next Stop\'s answer brings its own', !held && after === 'song1' && lost.told() === 'song1,song1' && !lost.failed(), `${held} | ${after} | ${lost.detail()}`);
     // Another plugin's player (DogEar's reports its books itself).
     const book = await stops('f=stop-answered', { players: ({ another, video }) => [another('dogearplayer'), video] });
     await book.plays(song1); book.send(); await book.answer(204);
