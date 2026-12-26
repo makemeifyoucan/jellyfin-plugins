@@ -243,7 +243,7 @@ public sealed partial class M4bCombiner
         if (job.Undoing)
         {
             var back = RestoreOriginals(job.Folder, Aside(job));
-            _listing.Report(job.Folder, Array.Empty<string>()); // some may have come back
+            _listing.Report(job.Folder); // some may have come back
             if (!back)
             {
                 KeepUndo(job);
@@ -275,7 +275,7 @@ public sealed partial class M4bCombiner
         {
             // An original aside whose place something else has taken can't go back: the undo says so (KeepUndo).
             var back = UndoCommit(job.Folder, placed, Aside(job), job.Migration, job.NewPaths);
-            _listing.Report(job.Folder, Array.Empty<string>()); // new files went, and originals came back, even when not all of them could
+            _listing.Report(job.Folder); // new files went, and originals came back, even when not all of them could
             if (!back)
             {
                 KeepUndo(job);

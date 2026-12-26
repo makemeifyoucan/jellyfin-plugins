@@ -127,15 +127,16 @@ public sealed partial class BookIndex
 
             Dictionary<string, BaseItem>? folders = null; // loaded once, only if a multi-file book needs it
             var kept = _kept;
-            foreach (var group in GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, locations).Where(g => g.Key != kept?.Key))
-            {
-                books.Add(BookOf(libId, group, (loc, files) => PickRepresentative(loc, files, () => folders ??= LoadFolders(libId))));
-            }
-
-            // With its item too: its folder's goes with the files.
+            var groups = GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, locations).Where(g => g.Key != kept?.Key);
             if (kept?.LibraryId == libId)
             {
-                books.AddRange(GroupFiles(kept.Files, i => i.Path, locations).Select(g => BookOf(libId, g, (_, _) => kept.Representative)));
+                groups = groups.Concat(GroupFiles(kept.Files, i => i.Path, locations));
+            }
+
+            foreach (var group in groups)
+            {
+                // The kept book keeps its item, and so its id, too: Jellyfin takes the folder's out with the files.
+                books.Add(BookOf(libId, group, group.Key == kept?.Key ? kept.Representative : null, () => folders ??= LoadFolders(libId)));
             }
         }
 
@@ -145,11 +146,11 @@ public sealed partial class BookIndex
     }
 
     // One book, from its files as Jellyfin has them: what its folders say, then what Jellyfin or an edit says instead.
-    private Book BookOf(Guid libId, IEnumerable<(BaseItem Item, BookLocation Loc)> group, Func<BookLocation, List<BaseItem>, BaseItem> representative)
+    private Book BookOf(Guid libId, IEnumerable<(BaseItem Item, BookLocation Loc)> group, BaseItem? representative, Func<Dictionary<string, BaseItem>> folders)
     {
         var loc = group.First().Loc;
         var files = OrderFiles(group.Select(g => g.Item), i => i.Path, i => i.ParentIndexNumber, i => i.IndexNumber);
-        var rep = representative(loc, files);
+        var rep = representative ?? PickRepresentative(loc, files, folders);
         var first = files[0];
 
         var author = loc.Author;

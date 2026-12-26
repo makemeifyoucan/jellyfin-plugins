@@ -116,8 +116,11 @@ public sealed partial class M4bCombiner
             var match = BookMetadataService.IdsOf(_books.LiveItem(book.Representative));
             lock (_pendingLock)
             {
-                _pending.Where(m => m.Id == id).ToList().ForEach(m => m.Match = match);
-                SavePending();
+                if (_pending.Find(m => m.Id == id) is { } recorded)
+                {
+                    recorded.Match = match;
+                    SavePending();
+                }
             }
         }
         catch (Exception ex)

@@ -47,7 +47,7 @@ public sealed partial class BookIndex : IDisposable
     private long _invalidations; // counts Invalidate (under _listLock)
     // The ids books had before a job changed their files, with each book's folder (KeepWhileAsync). In memory: for pages open meanwhile.
     private readonly ConcurrentDictionary<Guid, string> _changedIds = new();
-    private volatile Book? _kept; // KeepWhileAsync under way: this book keeps the files it has here
+    private volatile Book? _kept; // KeepWhileAsync under way: the index has this book with the files and the item it has here
 
     /// <summary>
     /// Raised (on a worker thread) after the index has been rebuilt from the library.
@@ -185,10 +185,10 @@ public sealed partial class BookIndex : IDisposable
     }
 
     /// <summary>
-    /// Runs work that has Jellyfin list a book's new files, the index having the book with the files and the id it had until it ends.
-    /// Jellyfin takes the old files out before it puts the new ones in, and reads those one by one: a build in between would
-    /// have no such book, or one whose files have no length yet. Edits show meanwhile, as for any book. It can have another id
-    /// after it: requests for the one it had find it all the same (<see cref="FindListed"/>).
+    /// Runs work that has Jellyfin list a book's new files, the index having the book with the files and the id it had until
+    /// it ends. Jellyfin takes the old files out before it puts the new ones in, and reads those one by one: a build in between
+    /// would have no such book, or one whose files have no length yet. Edits show meanwhile, as for any book. It can have
+    /// another id after it: requests for the one it had find it all the same (<see cref="FindListed"/>).
     /// </summary>
     public async Task KeepWhileAsync(Book book, Func<Task> work)
     {

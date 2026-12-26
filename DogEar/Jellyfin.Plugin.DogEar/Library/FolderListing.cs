@@ -70,7 +70,7 @@ public sealed class FolderListing
             Task LookAt(Folder at, bool recursive) =>
                 at.ValidateChildren(new Progress<double>(), options, recursive, allowRemoveRoot: false, limit.Token).WaitAsync(limit.Token);
 
-            if (IsFileToJellyfin(folder, files) && FolderAt(Path.GetDirectoryName(folder)) is { } above)
+            if (FolderAt(FolderAbove(folder, files)) is { } above)
             {
                 await LookAt(above, recursive: false).ConfigureAwait(false);
             }
@@ -87,15 +87,14 @@ public sealed class FolderListing
     }
 
     /// <summary>
-    /// Tells Jellyfin the book's folder changed (<paramref name="files"/>: all the book has now). A failure is only logged:
-    /// the next library scan finds the files.
+    /// Tells Jellyfin a folder changed. <paramref name="newFiles"/>: the new files in it; none when its old ones came back,
+    /// which Jellyfin lists where it did. A failure is only logged: the next library scan finds the files.
     /// </summary>
-    public void Report(string folder, IReadOnlyList<string> files)
+    public void Report(string folder, IReadOnlyList<string>? newFiles = null)
     {
-        folder = IsFileToJellyfin(folder, files) ? Path.GetDirectoryName(folder) ?? folder : folder;
         try
         {
-            _monitor.ReportFileSystemChanged(folder);
+            _monitor.ReportFileSystemChanged((newFiles is null ? null : FolderAbove(folder, newFiles)) ?? folder);
         }
         catch (Exception ex)
         {
@@ -103,11 +102,11 @@ public sealed class FolderListing
         }
     }
 
-    // A folder with one audio file is no folder to Jellyfin, but that file, listed in the folder above (`AudioResolver.cs`
-    // v12.4 lines 170-184): found by looking there. Looked for in the book's own folder, listed until then for the several
+    // The folder above, when these are one file straight in the folder. Such a folder is no folder to Jellyfin, but that file,
+    // listed in the folder above (`AudioResolver.cs` v12.4 lines 170-184): found by looking there. Looked for in the book's own folder, listed until then for the several
     // files it had, it would be deleted with that folder at the next scan, and added anew.
-    private static bool IsFileToJellyfin(string folder, IReadOnlyList<string> files) =>
-        files.Count == 1 && PathUtil.Same(Path.GetDirectoryName(files[0]) ?? string.Empty, folder);
+    private static string? FolderAbove(string folder, IReadOnlyList<string> files) =>
+        files.Count == 1 && PathUtil.Same(Path.GetDirectoryName(files[0]) ?? string.Empty, folder) ? Path.GetDirectoryName(folder) : null;
 
     // By its id: Jellyfin keeps one object for a folder, with the list of what is in it.
     private Folder? FolderAt(string? path) =>
