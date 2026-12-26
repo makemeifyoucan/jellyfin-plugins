@@ -33,6 +33,9 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         // library-add-scan: one instance (it notes the libraries added during a scan until it ends), on AddVirtualFolder alone.
         serviceCollection.AddSingleton<LibraryAddScanFilter>();
         serviceCollection.Configure<MvcOptions>(LibraryAddScanFilter.Register);
+        // delete-folder: on the two actions apps delete with.
+        serviceCollection.AddSingleton<DeleteFolderFilter>();
+        serviceCollection.Configure<MvcOptions>(DeleteFolderFilter.Register);
         // unflagged-sound: on GetPostedPlaybackInfo alone.
         serviceCollection.AddSingleton<UnflaggedSoundFilter>();
         serviceCollection.Configure<MvcOptions>(UnflaggedSoundFilter.Register);

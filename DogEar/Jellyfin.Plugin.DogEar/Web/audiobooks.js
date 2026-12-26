@@ -51,7 +51,7 @@
         hub.seek = hub.setRate = hub.setGain = hub.watch = hub.picked = hub.giveUp = function () {};
         hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
         hub.contextState = function () { return 'none'; };
-        hub.lastStop = hub.picks = hub.starts = function () { return 0; };
+        hub.lastStop = hub.picks = hub.starts = hub.leftAt = function () { return 0; };
         hub.picksSince = function () { return []; };
         hub.stoppedFor = function () { return ''; };
     }
@@ -2102,8 +2102,26 @@
         return false;
     }
 
+    // A Play with no place of its own (DogEar's button, the book page's Play, a remote's) while a start of the same
+    // book is on its way keeps that start, taking its Pause back: a start of its own would be the newest, and play
+    // from the book's old place over the chapter or bookmark just picked (dogear-bug-start-shows-wrong-place).
+    function keepsStart(bookId, opts) {
+        if (opts.chapterIndex != null || opts.bookPositionTicks != null || opts.fromStart || opts.auto || remoteDogEar()
+            || !planPending() || state.planned.book !== normId(bookId)) {
+            return false;
+        }
+        if (state.planned.pause) {
+            keepPause(false);
+            hub.player.unpause();
+        }
+        return true;
+    }
+
     function playBook(bookId, opts) {
         opts = opts || {};
+        if (keepsStart(bookId, opts)) {
+            return Promise.resolve(true);
+        }
         // A Play of a stopped book with no place of its own (DogEar's button, the book page's Play) starts at the place
         // picked on its player since (seekBook). Any start takes the pick; it is let go once the start is placed
         // (planAnswered) or the book plays (look), so a Play again after one that failed still starts there.
@@ -2139,7 +2157,8 @@
             });
         }
         var before = planPending() ? state.planned : null;
-        var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null, auto: !!opts.auto }; // see planPending
+        // overPaused: asked while the player holds a file, paused (see startOverPaused)
+        var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null, auto: !!opts.auto, overPaused: hub.leftAt() > 0 }; // see planPending
         // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
         var chosen = here && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
         var there = chosen ? { file: chosen.FileIndex, pos: chosen.StartTicks }
@@ -2853,12 +2872,14 @@
     }
 
     // The player's Play, from any control, the book left at that time (hub.leftAt): whether it waits here. A second one
-    // waits with the first, or for the start its answer led to, whose old file is still loaded. Not in a SyncPlay group,
+    // waits with the first; and any waits for a start of DogEar's on its way whose old file is still loaded, paused
+    // (the start its answer led to, a chapter or a bookmark picked): played, the old file would be heard from its old
+    // place until the start's comes (dogear-bug-start-over-paused-book-plays-old). Not in a SyncPlay group,
     // whose devices start together, nor while another start of DogEar's is on its way, nor just after a question: a
     // browser that plays only within a tap refused the Play that waited, and plays this one (asked again with no answer
     // from the server, it would never play).
     function playAsked(leftAt) {
-        if (startElsewhere()) {
+        if (startOverPaused()) {
             state.planned.pause = null;
             setPaused(true); // as the old file is, until the start's plays
             return true;
@@ -2882,18 +2903,18 @@
         return true;
     }
 
-    // A Pause takes that Play back, or holds for the start its answer led to.
+    // A Pause takes that Play back, or holds for such a start.
     function pauseAsked() {
         waitingPlay = null;
-        if (startElsewhere()) {
+        if (startOverPaused()) {
             keepPause(true);
         }
     }
 
-    // Whether the start its answer led to is on its way. A place picked in the old file meanwhile doesn't stop it: a skip
-    // there is from the old place, which would become the book's.
-    function startElsewhere() {
-        return !!state.planned.elsewhere && planPending();
+    // Whether a start asked over a file the player held paused is on its way. A place picked in the old file meanwhile
+    // doesn't stop it: a skip there is from the old place, which would become the book's.
+    function startOverPaused() {
+        return !!state.planned.overPaused && planPending();
     }
 
     // Whether the book went on elsewhere in the last awayMs: done(true) or done(false), once, no answer in time included.
@@ -2929,7 +2950,6 @@
         diag('went on elsewhere');
         toast('This book went on elsewhere, so it continues from there. Here it was at ' + fmt(bookPos()) + '.');
         playBook(play.book);
-        state.planned.elsewhere = true;
     }
 
     // ---- chapters and stop

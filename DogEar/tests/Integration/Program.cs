@@ -9696,6 +9696,21 @@ Book BookOf(string dir, IEnumerable<string> files)
     return new Book { Key = dir, Id = items[0].Id, LibraryId = libId, Representative = items[0], Files = items, Title = Path.GetFileName(dir), FolderTitle = Path.GetFileName(dir), FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = items.Select(_ => (FileKey?)null).ToList() };
 }
 
+// The cleanup cut off as well, while it waits to delete a new file something has open: the originals are back, and the
+// partial files still there, so the start after it can tell a file put in a new file's place from the job's own.
+{
+    var cutTwice = StoppedInCommit("Stopped Twice");
+    File.WriteAllText(cutTwice.Finals[1], "a file of that name put there since, not the job's");
+    using var cutTwiceCombiner = LateCombiner(DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(cutTwice, true)))));
+    bool? inOrder = null;
+    SetStatic(CombinerType, "BeforeFile", new Action<string>(f => { if (f == cutTwice.Finals[0]) { inOrder ??= cutTwice.Originals.All(File.Exists) && File.Exists(cutTwice.Partials[1]); } }));
+    await cutTwiceCombiner.StartAsync(default);
+    await cutTwiceCombiner.StopAsync(default);
+    SetStatic(CombinerType, "BeforeFile", null);
+    Check("killed in its commit: the originals go back first, and the partial files, which tell the new files from others', go last",
+        inOrder == true && PutBack(cutTwice) && File.Exists(cutTwice.Finals[1]) && !File.Exists(cutTwice.Partials[1]), $"{inOrder} {PutBack(cutTwice)}");
+}
+
 // combine-running.json held at start: the cleanup waits, and runs once the file reads.
 var runHeld = StoppedInCommit("Late Running Held");
 var runHeldDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(runHeld, true))));
