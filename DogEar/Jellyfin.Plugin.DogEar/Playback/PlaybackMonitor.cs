@@ -196,7 +196,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             lock (_lateStop)
             {
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
-                _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), !string.IsNullOrEmpty(e.PlaySessionId), null));
+                _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(e.PlaySessionId), null));
                 var before = _playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids.Before(e.PlaySessionId) : null;
                 if (_books.StartedPlaying(book, u, e.Session.DeviceId))
                 {
@@ -431,14 +431,14 @@ public sealed partial class PlaybackMonitor : IHostedService
         string.IsNullOrEmpty(e.PlaySessionId) ? e.Session?.Id ?? e.DeviceId ?? string.Empty : e.PlaySessionId;
 
     // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
-    private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished)
+    private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished, DateTime? heardUtc = null)
     {
         if (finished)
         {
             book ??= _books.Index.FindByAnyId(e.Item.Id);
         }
 
-        _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.DeviceId);
+        _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.DeviceId, heardUtc);
     }
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);

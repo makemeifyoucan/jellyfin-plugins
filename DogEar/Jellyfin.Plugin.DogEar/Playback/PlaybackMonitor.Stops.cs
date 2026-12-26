@@ -160,10 +160,28 @@ public sealed partial class PlaybackMonitor
                 continue;
             }
 
-            SetProgress(user, e, ref book, finished ? runtime : ticks, finished);
+            SetProgress(user, e, ref book, finished ? runtime : ticks, finished, HeardBefore(e, user, ref book, last));
         }
 
         return true;
+    }
+
+    // When what a late Stop tells was heard: just before the book's next start in this session, if one came since this
+    // file's last report; null: now. A transcoded file's Stop is handled only once its transcode has ended
+    // (PlaystateController.cs v12.4 lines 251-258), and dated then it would be the place over the file playing since
+    // (dogear-bug-converted-pick-late-stop).
+    private DateTime? HeardBefore(PlaybackStopEventArgs e, User user, ref Book? book, LastPlace? last)
+    {
+        if (e.Session is not { } session || last is not { At: var heard } || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known)
+        {
+            return null;
+        }
+
+        var since = known.Files.Where(f => f.Id != e.Item.Id)
+            .Select(f => _plays.TryGet((user.Id, session.Id, f.Id), out var play) ? play.StartedUtc : default)
+            .Where(at => at > heard && DateTime.UtcNow - at < LateStopWindow)
+            .DefaultIfEmpty().Min();
+        return since == default ? null : since.AddTicks(-1);
     }
 
     // The place this device's play of the file last gave (_lastPlaces), or null.
@@ -334,7 +352,8 @@ public sealed partial class PlaybackMonitor
 
     private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
 
-    private readonly record struct Play(DateTime StartedAt, bool CarriedId, Stop? Stopped);
+    // StartedAt: by ListeningClock; StartedUtc: as the store dates places.
+    private readonly record struct Play(DateTime StartedAt, DateTime StartedUtc, bool CarriedId, Stop? Stopped);
 
     private readonly record struct Stop(long Ticks, DateTime At, string PlayId);
 

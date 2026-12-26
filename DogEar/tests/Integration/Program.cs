@@ -1695,6 +1695,39 @@ Raise("PlaybackStart", StartOf(ch[1]));
 Raise("PlaybackStopped", StopOf(ch[1], 0, ""));
 var laterNext = Picked();
 Check("a file picked, another file of the book started instead, then Next to the first: not a pick any more", laterNext == "2@720", laterNext);
+// Transcoded, the Stop of the file before is handled only once the next has started (PlaystateController.cs v12.4 lines
+// 251-258): what it tells was heard before that start (dogear-bug-converted-pick-late-stop). late: that Stop, before or
+// after file 3's first report; playsOn: file 2 has gone on in another tab, one session with this one.
+string PickedOverLateStop(bool picked, bool afterReport, bool playsOn = false)
+{
+    ResetLateStop();
+    _ = PressedNext(null);
+    ResetLateStop();
+    Raise("PlaybackStart", StartOf(ch[1], 12));
+    Raise("PlaybackProgress", Prog(ch[1], 12.5, playSessionId: "file2"));
+    if (picked) { svc.NotePick(user.Id, mist, 2, 0, session.DeviceId); }
+    Raise("PlaybackStart", StartOf(ch[2]));
+    void Late() => Raise("PlaybackStopped", StopOf(ch[1], (12.6 * 60) + (playsOn ? 60 : 0), "file2"));
+    if (!afterReport) { Late(); }
+    Raise("PlaybackProgress", Prog(ch[2], 0, playSessionId: "file3"));
+    if (playsOn) { Raise("PlaybackProgress", Prog(ch[1], 13, playSessionId: "file2")); }
+    if (afterReport) { Late(); }
+    Raise("PlaybackStopped", StopOf(ch[2], 4, "file3"));
+    return FilePlace();
+}
+
+foreach (var (what, got, want) in new[]
+{
+    ("picked, the Stop after its first report", PickedOverLateStop(true, true), "3@4"),
+    ("picked, the Stop before its first report", PickedOverLateStop(true, false), "3@4"),
+    ("come to with Next, the Stop after its first report", PickedOverLateStop(false, true), "2@756"),
+    ("come to with Next, the Stop before its first report", PickedOverLateStop(false, false), "2@756"),
+    ("picked, file 2 playing on in another tab, then stopped there", PickedOverLateStop(true, true, true), "2@816"),
+})
+{
+    Check($"file 3 {what} of a transcoded file 2, stopped in its first seconds: the place is {want}", got == want, got);
+}
+
 ResetLateStop();
 if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
 store.Remove(user.Id, new[] { ch[1].Id }); // written anew, last: the same place again keeps its old time
