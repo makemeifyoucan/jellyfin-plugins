@@ -110,17 +110,28 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
         }
     }
 
-    // Runs the action, each video looked at right before Jellyfin deletes it: what is in its folder by then counts, and the
-    // library forgets items as it takes in others (LibraryManager.cs 181), a mark with them. Returns the videos marked.
-    private async Task<List<Video>> Delete(Guid[] ids, ActionExecutionDelegate next)
+    // Runs the action with the videos marked that need it, and returns them. Each is looked at first, and again as its turn
+    // comes: what is in its folder by then counts, and the library forgets items as it takes in others (LibraryManager.cs
+    // 181), a mark with them. Not as its turn comes alone: another plugin's listener that throws keeps the event from this one.
+    private async Task<IEnumerable<Video>> Delete(Guid[] ids, ActionExecutionDelegate next)
     {
-        var marked = new List<Video>();
+        var marked = new Dictionary<Guid, Video>();
         void Look(Guid id)
         {
-            if (_library.GetItemById(id) is Video video && TakesOthers(video))
+            if (_library.GetItemById(id) is not Video video)
+            {
+                return;
+            }
+
+            if (marked.Remove(id, out var before))
+            {
+                before.IsInMixedFolder = false;
+            }
+
+            if (TakesOthers(video))
             {
                 video.IsInMixedFolder = true;
-                marked.Add(video);
+                marked[id] = video;
             }
         }
 
@@ -134,7 +145,11 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
             }
         }
 
-        Look(ids[0]);
+        foreach (var id in Enumerable.Reverse(ids)) // the first, whose turn comes first, last
+        {
+            Look(id);
+        }
+
         _library.ItemRemoved += OnRemoved;
         try
         {
@@ -145,7 +160,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
             _library.ItemRemoved -= OnRemoved;
         }
 
-        return marked;
+        return marked.Values;
     }
 
     // Whether deleting the video would delete its folder, and something in it that isn't the video's.
@@ -178,7 +193,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
         ];
         var personal = _library.GetContentType(video) is not (CollectionType.movies or CollectionType.tvshows or CollectionType.musicvideos);
         return Directory.EnumerateFiles(folder, "*", Everything).Any(file => !IsSystems(file) && !Array.Exists(own, p => IsOrIsIn(file, p))
-            && (personal || (IsMedia(file) && !IsExtra(folder, file))));
+            && (personal || (IsMedia(file) && !(video.ExtraType is null && IsExtra(folder, file)))));
     }
 
     private static bool IsOrIsIn(string file, string path) => path.Length > 0 && file.StartsWith(path, StringComparison.Ordinal)
@@ -188,7 +203,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
     private bool IsMedia(string file) => VideoResolver.IsVideoFile(file, _naming) || AudioFileParser.IsAudioFile(file, _naming);
 
     // An extra or a sample, where the scan looks for a film's: in its folder, or in one of extras right below (LibraryManager.cs
-    // 3453-3480). By name, not from the library, which forgets a film's extras once one of its versions is deleted.
+    // 3453-3480); an extra has none itself. By name, not from the library, which forgets a film's extras once one of its versions is deleted.
     private bool IsExtra(string folder, string file)
         => Path.GetDirectoryName(Path.GetRelativePath(folder, file)) is { } below && (below.Length == 0 || _naming.AllExtrasTypesFolderNames.ContainsKey(below))
             && ExtraRuleResolver.GetExtraInfo(file, _naming, folder).ExtraType is not null;

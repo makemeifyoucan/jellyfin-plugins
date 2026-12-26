@@ -1730,6 +1730,17 @@ using (var dfHttp = new HttpClient())
     dfWorld.Forgets = false;
     var dfTurnsLeft = string.Join(" ", dfTurns.Select(DfLeft));
     Check("delete-folder: many at once: each looked at as its turn comes, so the last version takes the folder", dfTurnsLeft == "Below/B.mkv Below/B.mkv Below/B.mkv" && DfLeft("both") == "gone" && DfStepped() == 23, $"{dfTurnsLeft} {DfLeft("both")} {DfStepped()}");
+    // A listener before the fix's that throws: Jellyfin logs it, the fix's isn't told, and the delete goes on (LibraryManager.cs 2810-2829).
+    EventHandler<ItemChangeEventArgs> dfThrows = (_, _) => throw new InvalidOperationException("another plugin's");
+    dfWorld.Removed += dfThrows;
+    var dfPair = new[] { "pair1", "pair2" }.Select(f => DfVideo(f, "A.mkv", "Below/B.mkv").Id.ToString("N"));
+    await DfDelete("/Items?ids=" + string.Join("&ids=", dfPair));
+    dfWorld.Removed -= dfThrows;
+    Check("delete-folder: several at once with another plugin's listener failing: each folder still stays", DfLeft("pair1") == "Below/B.mkv" && DfLeft("pair2") == "Below/B.mkv" && DfStepped() == 25, $"{DfLeft("pair1")} {DfLeft("pair2")} {DfStepped()}");
+    var dfLone = DfVideo("lone", "Making.mkv", "interviews/Director.mkv");
+    dfLone.ExtraType = MediaBrowser.Model.Entities.ExtraType.Clip;
+    await DfDelete($"/Items/{dfLone.Id:N}");
+    Check("delete-folder: a film's extra deleted: what lies in a folder of extras below it stays, it has none of its own", DfLeft("lone") == "interviews/Director.mkv" && DfStepped() == 26, $"{DfLeft("lone")} {DfStepped()}");
     // One refused while another user deletes the same video: held in the action until both are in, or the second waits.
     var dfRace = DfVideo("race", "A.mkv", "Below/B.mkv");
     var dfRefusal = DfDelete($"/Items/{dfRace.Id:N}?refuse=true&hold=0");
@@ -1740,7 +1751,7 @@ using (var dfHttp = new HttpClient())
     await dfRefusal;
     dfWorld.Holds[1].SetResult();
     await dfAllowed;
-    Check("delete-folder: a refused delete beside another of the same video: the folder stays", DfLeft("race") == "Below/B.mkv" && DfStepped() == 24, $"{DfLeft("race")} {DfStepped()}");
+    Check("delete-folder: a refused delete beside another of the same video: the folder stays", DfLeft("race") == "Below/B.mkv" && DfStepped() == 27, $"{DfLeft("race")} {DfStepped()}");
     dfWorld.Fails = true;
     var dfFailed = await DfTry("failed", "A.mkv", "Below/B.mkv");
     dfWorld.Fails = false;
@@ -3444,7 +3455,14 @@ public sealed class LibraryController : ControllerBase
         }
 
         _world.Items.Remove(id);
-        _world.Removed?.Invoke(this, new ItemChangeEventArgs { Item = item });
+        try
+        {
+            _world.Removed?.Invoke(this, new ItemChangeEventArgs { Item = item });
+        }
+        catch (InvalidOperationException)
+        {
+            // logged, as Jellyfin does
+        }
     }
 }
 
