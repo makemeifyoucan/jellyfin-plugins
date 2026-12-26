@@ -79,9 +79,9 @@ function staleTimeIn(options, q) {
 }
 
 // fn(filters) each time queries are marked stale through the client (its invalidateQueries: Jellyfin's handlers and
-// buttons, other fixes' calls), before they are; a function it returns runs once they are. One wrapper for every
-// fix; a fix's own calls that no fix is to hear go round it (ownInvalidate).
-var invalidateFns = null, clientInvalidate = null;
+// buttons, other fixes' calls), before they are; a function it returns runs once they are, and NO_REFRESH keeps the
+// call from marking anything. One wrapper for every fix; a fix's own calls that no fix is to hear go round it (ownInvalidate).
+var invalidateFns = null, clientInvalidate = null, NO_REFRESH = {};
 
 function onInvalidate(client, fn) {
     if (!invalidateFns) {
@@ -92,6 +92,9 @@ function onInvalidate(client, fn) {
             var afters = invalidateFns.map(function (f) {
                 return attempt(what, f, [filters]); // failing, that fix hears nothing of this call
             });
+            if (afters.indexOf(NO_REFRESH) >= 0) {
+                return Promise.resolve();
+            }
             var result = clientInvalidate.apply(this, arguments);
             callEach(afters.filter(function (after) { return typeof after === 'function'; }), [], what);
             return result;
@@ -148,6 +151,25 @@ function hearUserData(apiClient) {
         });
         userDataStop = typeof unsubscribe === 'function' ? unsubscribe : null;
     } catch (e) { /* no messages heard */ }
+}
+
+// Puts a UserDataChanged message's user data (as the server now has it: played, position, favourite; byId, by item
+// id) into the items of query q's answer that it names.
+function putUserData(q, byId) {
+    var answer = q.state.data, items = answer && answer.Items, updated = null;
+    if (!Array.isArray(items) || typeof q.setData !== 'function') {
+        return;
+    }
+    items.forEach(function (item, i) {
+        var u = item && item.UserData ? byId[idOf(item.Id)] : null;
+        if (u) {
+            updated = updated || items.slice();
+            updated[i] = copyOf(item, { UserData: copyOf(item.UserData, u) });
+        }
+    });
+    if (updated) {
+        q.setData(copyOf(answer, { Items: updated }), { manual: true });
+    }
 }
 
 // A query in the cache: by its hash where the cache looks that up (queryCache.get), else by its key.

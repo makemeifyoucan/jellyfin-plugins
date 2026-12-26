@@ -114,6 +114,7 @@
     // @include fixes/library-flash.js
     // @include fixes/back-place.js
     // @include fixes/random-sort.js
+    // @include fixes/genres-refresh.js
     // @include fixes/stream-position.js
     // @include fixes/stream-speed.js
     // @include fixes/stream-stop.js
