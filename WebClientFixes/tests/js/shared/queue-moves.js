@@ -175,7 +175,7 @@ const nextStopDetail = t => `stops ${t.stops()} queue ${t.pm.playlist.length} cu
 // spinner: jellyfin-web's (shown: whether it turns).
 async function firstStop(fixes, opts = {}) {
     const spinner = { shown: false, show() { this.shown = true; }, hide() { this.shown = false; } };
-    const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made, updateVideoUrl: opts.updateVideoUrl, registered: opts.registered, before: win => { win.Loading = spinner; }, pm: Object.assign({ loading: spinner }, opts.pm) },
+    const t = await jellyfinPlayback(fixes, Object.assign({ made: opts.made, updateVideoUrl: opts.updateVideoUrl, registered: opts.registered, before: win => { win.Loading = spinner; win.Dashboard = { showLoadingMsg: () => spinner.show(), hideLoadingMsg: () => spinner.hide() }; }, pm: Object.assign({ loading: spinner }, opts.pm) },
         opts.app ? { app: true, players: p => [p.audio, p.video, p.exo] } : {}, opts.players ? { players: opts.players } : {}, opts.head ? { hls: true, head: opts.head } : {}, opts.converted ? { hls: true, head: () => Promise.resolve('application/x-mpegurl') } : {}));
     t.spinner = spinner;
     t.pm.hold('playbackInfo');

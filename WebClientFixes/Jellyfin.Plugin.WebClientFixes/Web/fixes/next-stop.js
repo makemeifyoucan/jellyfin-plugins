@@ -116,9 +116,14 @@ function nextOf(info) {
     return (next && (next.Id || (next.item && next.item.Id))) || null;
 }
 
-// Another plugin's local player whose queue playbackManager runs (DogEar's for books, say).
+// Another plugin's local player.
+function otherLocalPlayer(player) {
+    return !!player && player.isLocalPlayer === true && !jellyfinPlayer(player);
+}
+
+// One whose queue playbackManager runs (DogEar's for books, say).
 function otherQueuedPlayer(player) {
-    return !!player && player.isLocalPlayer === true && typeof player.getPlaylist !== 'function' && !jellyfinPlayer(player);
+    return otherLocalPlayer(player) && typeof player.getPlaylist !== 'function';
 }
 
 // ------------------------------------------------------------------ next-stop: a Stop in a gap or a move
@@ -324,6 +329,10 @@ function stopInMove(m, p, run) {
 // 1. One still being fetched is refused where the players are asked whether they can play its item, before anything
 //    is stopped or asked of the server for it (askedAfterStop), or, past that, as its player is handed its stream
 //    (playAfterStop): not started, its answer never coming, the spinner hidden unless something was picked since.
+//    Refused where the players are asked, Jellyfin hides the spinner itself (playbackmanager.js v12.4 2412-2416),
+//    whatever was picked since: that pick loads with none. And not refused there while another plugin's player is
+//    listed: Jellyfin asks every player that plays the media type (3057), so the answer of one of Jellyfin's would
+//    end a play bound for that plugin's player (a book for DogEar's).
 // 2. One under way in jellyfin-web's audio or video player (it holds a stream that hasn't started) is ended at the
 //    Stop, as that player's own stop would end it, but with no 'stopped': the player torn down and its element
 //    emptied (hls.js's stopLoad ends its requests under way the same way), so that a film never begins to play, nor
@@ -410,7 +419,7 @@ function stoppedBefore(n) {
 // Rule 1, where the players are asked (onPlayAsked): whether play n goes no further.
 function askedAfterStop(n) {
     var s = stoppedBefore(n);
-    if (!s || !notedBug(s, 'Stop pressed before an item started: it was about to play')) {
+    if (!s || foundPm.getPlayers().some(otherLocalPlayer) || !notedBug(s, 'Stop pressed before an item started: it was about to play')) {
         return false;
     }
     stepped(s, KEPT_FIRST);

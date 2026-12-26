@@ -1,7 +1,7 @@
 // ================================================================ skipped-load (not reported)
 'use strict';
 const {
-    appliedCount, filmItem, followed, jellyfinPlayback, shiftClock, songItem, test, THEME_PLAY, until, wait
+    appliedCount, filmItem, firstStop, followed, jellyfinPlayback, shiftClock, songItem, test, THEME_PLAY, until, wait
 } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) in a browser where hls.js may play a stream: the
@@ -657,4 +657,28 @@ test('skipped-load', async check => {
     await app.pick(song2); await until(() => app.now() === 'song2', 9000); await followed();
     await app.info(); await wait(1500);
     check('skipped-load: Android app: a film picked for the app\'s player before a song isn\'t opened over the song', !app.exo.played.length && app.sounding() === 'song2' && app.counted() === 1 && !app.failed() && film1.playOptions === undefined, `${app.exo.played} ${app.detail()}`);
+});
+test('skipped-load', async check => {
+    // A film with an intro pressed twice, then a song picked. Both presses' intros have the newer press's number (the
+    // film's options by then, playbackmanager.js v12.4 2353, 2366). The first press's stream, asked of the server
+    // before the song was picked, comes after the second press was refused as older than the song: withheld too, by
+    // the number the two share. The song alone plays, whether it has started by then or not.
+    const twins = async (fixes, started) => {
+        const t = await firstStop(fixes, { slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
+        t.pm.hold('precheck');
+        t.pm.play({ items: [t.item] }).catch(() => {}); t.pm.play({ items: [t.item] }).catch(() => {});
+        await until(() => t.pm.held('precheck') > 1, 30000);
+        t.pm.release('precheck'); await followed();
+        t.pm.unhold('precheck'); t.pm.unhold('playbackInfo');
+        t.pm.play({ items: [songItem('song9')] }).catch(() => {});
+        await until(() => t.loading().length > 0, 30000);
+        if (started) { await t.arriveAll(); }
+        t.pm.release('precheck'); await followed();
+        while (t.pm.held('playbackInfo')) { await t.fetched(); }
+        await t.arriveAll();
+        return t;
+    };
+    const runs = await Promise.all([twins('f=skipped-load', false), twins('f=skipped-load', true), twins('f=next-stop,skipped-load', false)]);
+    check('skipped-load: a film with an intro pressed twice, then a song picked, the first press\'s stream coming last: the song alone plays',
+        runs.every(t => t.startedItems() === 'song9' && t.w.document.querySelectorAll('video').length === 0), runs.map(t => `videos ${t.w.document.querySelectorAll('video').length} ${t.detail()}`).join(' | '));
 });

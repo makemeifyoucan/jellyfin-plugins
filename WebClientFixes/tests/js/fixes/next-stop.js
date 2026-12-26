@@ -550,25 +550,6 @@ test('next-stop', async check => {
     check('next-stop: a Stop while a book opens in Jellyfin\'s book player is left to Jellyfin: its play answers, nothing counted or judged', answered && !appliedCount(t.w, 'next-stop') && !checksOf(t) && !t.w.__webClientFixes.failed.length, `answered ${answered} ${t.detail()}`);
 });
 test('next-stop', async check => {
-    // A play refused where the players are asked leaves no number on its item: the page's one item, pressed twice in
-    // Jellyfin Desktop, the first press left to Jellyfin in mpv's video player, the second refused. The film, played
-    // again from the queue (Repeat One), starts.
-    const t = await desktop('f=next-stop', { film: true });
-    await t.pick(); await t.fetched(); await until(() => t.loading().length > 0, 30000);
-    t.pm.hold('precheck');
-    t.pm.play({ items: [t.item] }).catch(() => {});
-    await until(() => t.pm.held('precheck') > 0, 30000);
-    await t.pm.stop(); t.pm.unhold('precheck'); t.pm.release('precheck'); await followed();
-    const refused = !t.pm.held('playbackInfo') && appliedCount(t.w, 'next-stop') === 1;
-    await t.arriveAll();
-    const plays = t.startedItems() === 'film1' && t.plays();
-    t.pm.setRepeatMode('RepeatOne'); t.pm.unhold('playbackInfo'); t.media.defaultDuration = 180;
-    t.media.finish(t.element());
-    await until(() => t.startedItems() === 'film1,film1', 5000).catch(() => {});
-    check('next-stop: one item pressed twice, the first press left to Jellyfin and the second refused: the film, played again from the queue, starts', refused && plays && t.startedItems() === 'film1,film1' && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length,
-        `refused ${refused} plays ${plays} ${t.detail()}`);
-});
-test('next-stop', async check => {
     // The page's one item pressed twice with an intro before it: each press's intro has its number from the film's
     // options, which are the newer press's by then (playbackmanager.js v12.4 2353, 2366). Stop before the players are
     // asked about either: the first refused leaves the number there for the second, and neither's intro plays.
@@ -581,6 +562,90 @@ test('next-stop', async check => {
     while (t.pm.held('playbackInfo')) { await t.fetched(); }
     await t.arriveAll();
     check('next-stop: a film with an intro, its one item pressed twice, Stop before the players are asked: neither press plays, counted once', allStopped(t), t.detail());
+});
+test('next-stop', async check => {
+    // The same, the Stop between the two presses' asks: the first press's intro, asked about before the Stop (with
+    // the newer press's number, the film's by then), has its stream withheld by that number though the second
+    // press, of the same number, was refused where the players are asked.
+    const between = async fixes => {
+        const t = await firstStop(fixes, { slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
+        t.pm.hold('precheck');
+        t.pm.play({ items: [t.item] }).catch(() => {}); t.pm.play({ items: [t.item] }).catch(() => {});
+        await until(() => t.pm.held('precheck') > 1, 30000);
+        t.pm.release('precheck'); await followed();
+        await t.pm.stop(); await followed();
+        t.pm.unhold('precheck');
+        while (t.pm.held('precheck')) { t.pm.release('precheck'); await followed(); }
+        while (t.pm.held('playbackInfo')) { await t.fetched(); }
+        await t.arriveAll();
+        return t;
+    };
+    const runs = await Promise.all([between('f=next-stop'), between('f=next-stop,skipped-load')]);
+    check('next-stop: a film with an intro pressed twice, Stop once the players were asked about the first press alone: neither press plays, counted once, with skipped-load and without',
+        runs.every(allStopped), runs.map(t => t.detail()).join(' | '));
+});
+test('next-stop', async check => {
+    // Play All in a filtered view (filtered-play asks what is in the albums shown before playbackManager has the
+    // play), Stop while it asks: the play, numbered from its press, goes no further once the answers come.
+    const album = Id => ({ Id, Type: 'MusicAlbum', IsFolder: true, ServerId: 'srv1' });
+    const filtered = async fixes => {
+        const answers = [];
+        const t = await firstStop(fixes, { registered: true, made: pm => {
+            pm.translateItemsForPlayback = ([item]) => new Promise(resolve => answers.push(() => resolve([songItem(item.Id + '-1'), songItem(item.Id + '-2')])));
+            pm.getItemsForPlayback = () => Promise.resolve({ Items: [] });
+        } });
+        t.pm.play({ items: [album('a1'), album('a2')], queryOptions: { ParentId: 'lib', SortBy: ['SortName'], SortOrder: ['Ascending'] } }).catch(() => {});
+        await until(() => answers.length > 1, 30000);
+        await t.pm.stop(); await followed();
+        answers.forEach(a => a()); await followed();
+        t.pm.unhold('playbackInfo'); while (t.pm.held('playbackInfo')) { await t.fetched(); }
+        await until(() => !!t.startedItems(), 3000).catch(() => {});
+        return t;
+    };
+    const runs = await Promise.all([filtered('f=next-stop,filtered-play'), filtered('f=next-stop,skipped-load,filtered-play')]);
+    check('next-stop: a Stop while filtered-play asks what to queue for Play All: nothing plays once it knows, counted once, with skipped-load and without',
+        runs.every(t => !t.startedItems() && !t.plays() && !t.spinner.shown && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length), runs.map(t => t.detail()).join(' | '));
+    // Something picked after such a Stop plays: the number kept for the filtered play is below its own.
+    const after = await firstStop('f=next-stop,skipped-load,filtered-play', { registered: true, made: pm => { pm.translateItemsForPlayback = () => new Promise(() => {}); } });
+    after.pm.play({ items: [album('a1')], queryOptions: { ParentId: 'lib', SortBy: ['SortName'], SortOrder: ['Ascending'] } }).catch(() => {});
+    await followed(); await after.pm.stop(); await followed();
+    after.pm.unhold('playbackInfo'); await after.pick(); await after.arriveAll();
+    check('next-stop: ...a song picked after that Stop plays', after.startedItems() === 'song1' && after.plays() && !appliedCount(after.w, 'next-stop'), after.detail());
+});
+test('next-stop', async check => {
+    // A book bound for another plugin's player, Stop before the players are asked about it: left to that plugin, as
+    // it is once the server is asked for its stream. Jellyfin asks every player that plays the media type (3057),
+    // Jellyfin's audio player among them, whose answer here isn't a refusal while another plugin's player is listed.
+    const others = async early => {
+        let book = null;
+        const t = await firstStop('f=next-stop', { registered: true, players: p => {
+            book = Object.assign(p.another('dogearplayer'), { name: 'DogEar', priority: -2, canPlayItem: item => /^book/.test(item.Id) }); book.plays = 0;
+            const play = book.play; book.play = function () { book.plays++; return play.apply(this, arguments); };
+            return [book, p.audio, p.video];
+        } });
+        if (early) { t.pm.hold('precheck'); }
+        t.pm.play({ items: [songItem('book1')] }).catch(() => {});
+        await until(() => t.pm.held(early ? 'precheck' : 'playbackInfo') > 0, 30000);
+        await t.pm.stop(); await followed();
+        if (early) { t.pm.unhold('precheck'); t.pm.release('precheck'); await followed(); }
+        while (t.pm.held('playbackInfo')) { await t.fetched(); }
+        await followed();
+        return { t, book };
+    };
+    const runs = await Promise.all([others(true), others(false)]);
+    check('next-stop: a book for another plugin\'s player, Stop before the players are asked or after: handed to that player, nothing counted or judged',
+        runs.every(r => r.book.plays === 1 && !appliedCount(r.t.w, 'next-stop') && !checksOf(r.t) && !r.t.w.__webClientFixes.failed.length), runs.map(r => `plays ${r.book.plays} ${r.t.detail()}`).join(' | '));
+    // A song picked with another plugin's player listed, Stop before the players are asked: not refused there, and
+    // not started as Jellyfin's audio player is handed it.
+    const song = await firstStop('f=next-stop', { registered: true, players: p => [Object.assign(p.another('dogearplayer'), { canPlayItem: item => /^book/.test(item.Id) }), p.audio, p.video] });
+    song.pm.hold('precheck');
+    song.pm.play({ items: [song.item] }).catch(() => {});
+    await until(() => song.pm.held('precheck') > 0, 30000);
+    await song.pm.stop(); song.pm.unhold('precheck'); song.pm.release('precheck'); await followed();
+    const asked = song.pm.held('playbackInfo');
+    while (song.pm.held('playbackInfo')) { await song.fetched(); }
+    await song.arriveAll();
+    check('next-stop: ...a song for Jellyfin\'s player then: the server asked for its stream, the song not started, counted once', asked === 1 && allStopped(song), `asked ${asked} ${song.detail()}`);
 });
 test('next-stop', async check => {
     // Stop in a picked song's gap, then Stop again with nothing playing: the song's play, refused by its number, was

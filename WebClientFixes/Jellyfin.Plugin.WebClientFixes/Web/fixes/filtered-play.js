@@ -111,6 +111,7 @@ function hookFilteredPlays(pm) {
                 return play.apply(this, arguments);
             }
             var self = this, args = arguments, turn = filteredPlays, wanted = function () { return turn === filteredPlays; };
+            var n = keepPlayNumber(); // this press's: a Stop while the queue is asked for is after it (next-stop)
             var shuffle = shufflePressed(options), shown = shuffle ? shuffled(options.items) : options.items;
             // Jellyfin's spinner, as play shows it (2128-2130): hidden as the item plays.
             var spinner = function (name) {
@@ -131,12 +132,14 @@ function hookFilteredPlays(pm) {
                     return undefined;
                 }
                 if (!queue.length || !playsHere(pm)) { // nothing found, or another device picked meanwhile: as Jellyfin has it
-                    return play.apply(self, args);
+                    return withPlayNumber(n, function () { return play.apply(self, args); });
                 }
                 // No startIndex added (none, or 0, as it came: opensFiltered): to DogEar a play naming one is a pick in a list.
                 // One episode alone goes on with its show's next ones, as any episode played by itself (2056).
                 applied('filtered-play', (shuffle ? 'shuffled ' : 'played ') + queue.length + ' items of the ' + shown.length + ' shown');
-                return play.call(self, copyOf(options, { items: shuffle ? shuffled(queue) : queue, queryOptions: undefined }));
+                return withPlayNumber(n, function () {
+                    return play.call(self, copyOf(options, { items: shuffle ? shuffled(queue) : queue, queryOptions: undefined }));
+                });
             });
         };
     }, '__wcfFilteredPlay');

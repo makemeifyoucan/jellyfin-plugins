@@ -10,19 +10,19 @@
 //    options answer for aspectRatio once that call has returned. playbackManager reads it later (it waits for the
 //    items first, 2139-2145, and copies it at 2353); another script's wrapper of play reads what was there, during the
 //    call. Not for a play with something there (theme media's 'cover', another plugin's mark), nor one for another
-//    device's player, which is handed the options themselves (2124).
+//    device's player, which is handed the options themselves (2124). A fix that holds a play before this step
+//    (filtered-play, while it asks what to queue) keeps the play's number from its press (keepPlayNumber).
 // 2. Where playbackManager asks its players whether they can play the item (onPlayAsked: canPlayItem, 3060), which for
 //    a play is just before it stops the current player for it (2638-2646). Refused there, the play ends with nothing
 //    stopped or changed: the throw is caught where a play's failure is (2412), which only hides the spinner. An intro
 //    played first has no options of the play's (2357): the number is read from the item picked (2353, 2366), and
 //    given to the intro's. One item pressed twice has the newer press's options by then, so both presses' intros
-//    read the newer number: with an intro, two presses can't be told apart.
-//    A number refused here stays where it was read (the other press may still have it to read) and is noted
-//    (refusedPlays): it is no play's any more.
+//    read the newer number: with an intro, two presses can't be told apart, and what holds for one holds for both.
 // 3. As a player is handed the stream (playNumber), where the number is taken out of it and of its item's options: an
-//    item played again from the queue has none, and one that still has a refused number is answered as having none.
-//    (One number is left behind: an item picked twice, whose newer play fails after step 2 with no stream made,
-//    while the older one plays, keeps the newer number, see playNumber.)
+//    item played again from the queue has none.
+// A number is left on an item whose play made no stream (refused in step 2, or failed after it) while an older play
+// of that same item object goes on: the other press may still have it to read, so it isn't taken out. The item, played
+// again from the older play's queue, then has that number (3222, 2761).
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
 // a Stop pressed with nothing playing goes no further: playsNumbered at that Stop).
@@ -33,7 +33,7 @@ var newestHanded = false; // whether a player has been handed that one
 var earlierPlays = []; // the newest ones before it, oldest first: [number, handed], for when it fails
 var EARLIER_PLAYS_AT_MOST = 8;
 var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
-var refusedPlays = []; // the last numbers refused in step 2
+var playKept = 0; // the number kept for the play being made (withPlayNumber)
 
 function numberIn(value) {
     var m = typeof value === 'string' && PLAY_NUMBER.exec(value);
@@ -83,9 +83,26 @@ function playHanded(n) {
     }
 }
 
+// A play's number, kept from its press by a fix that holds the play before step 1: counted from then on, so that a
+// Stop pressed meanwhile comes after it. Never used when the fix drops the play.
+function keepPlayNumber() {
+    return ++playsNumbered;
+}
+
+// make(), a call of playbackManager.play from that fix, numbered n in step 1.
+function withPlayNumber(n, make) {
+    playKept = n;
+    try {
+        return make();
+    } finally {
+        playKept = 0; // not reached step 1 (another script's wrapper held it): numbered as any play, when it comes
+    }
+}
+
 // Step 1.
 function numberPlay(pm, play, self, args) {
-    var options = args[0], n = playsNumbered + 1, mark = playMark(n), real, inside = true;
+    var options = args[0], n = playKept || playsNumbered + 1, mark = playMark(n), real, inside = true;
+    playKept = 0;
     if (!options || typeof options !== 'object' || !playsHere(pm) || (options.aspectRatio && !numberIn(options.aspectRatio))) {
         return play.apply(self, args);
     }
@@ -99,7 +116,7 @@ function numberPlay(pm, play, self, args) {
     } catch (e) {
         return play.apply(self, args); // options that can't be changed: a play with no number
     }
-    playsNumbered = n;
+    playsNumbered = Math.max(playsNumbered, n);
     try {
         return afterSettling(function () {
             return play.apply(self, args);
@@ -173,10 +190,6 @@ function numberAskedPlays(player) {
             if (n && playAskedFns.some(function (asked) {
                 return attempt('a player asked for an item', asked, [n, item]) === true;
             })) {
-                // No stream will be made to take its number out of, and it stays on the item: another press of
-                // that item, behind an intro, may still have its number to read there (2353, 2366). A stream that
-                // has it later is that item's, played again from another play's queue (3222, 2761): none's (playNumber).
-                refusedPlays = refusedPlays.concat(n).slice(-EARLIER_PLAYS_AT_MOST);
                 throw new Error('Web Client Fixes: a play that isn\'t to go on');
             }
             return before ? before.apply(this, arguments) : true;
@@ -191,8 +204,7 @@ function numberAskedPlays(player) {
 // by the first fix to ask, and kept on it for the others. A player with a queue of its own is handed a list, with
 // none of the play's options (2493-2505): the number is its items'. An item picked again before this stream reached
 // its player (a film's Play pressed twice: the page hands over its one item each time, itemDetails v12.4 1973-1976)
-// has the newer play's options by now (2353), whose number stays there for that play's stream (2761). The number of a
-// play refused in step 2 is taken out as any, and answered as none.
+// has the newer play's options by now (2353), whose number stays there for that play's stream (2761).
 function playNumber(stream) {
     if (!Object.prototype.hasOwnProperty.call(stream, '__wcfPlay')) {
         var asked = stream.item ? stream.item.playOptions : numberedOptions(stream.items);
@@ -203,8 +215,7 @@ function playNumber(stream) {
         if (listed && (!n || listed === n)) {
             asked.aspectRatio = undefined;
         }
-        n = n || listed;
-        Object.defineProperty(stream, '__wcfPlay', { value: refusedPlays.indexOf(n) < 0 ? n : 0 }); // not enumerable: copied nowhere
+        Object.defineProperty(stream, '__wcfPlay', { value: n || listed }); // not enumerable: copied nowhere
     }
     return stream.__wcfPlay;
 }
