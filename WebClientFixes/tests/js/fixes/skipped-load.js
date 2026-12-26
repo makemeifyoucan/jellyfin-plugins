@@ -156,6 +156,13 @@ test('skipped-load', async check => {
     const place = late.now(), came = waiting.length; waiting.forEach(fn => fn()); await until(() => late.sounding() === 'song2', 9000); await wait(500);
     const n = late.handed(); newQuality(late); await wait(1000);
     check('skipped-load: a song that starts late in a player whose place was held: a new quality loads', came === 1 && place === 'song3' && late.now() === 'song2' && late.handed() === n + 1 && !late.failed(), `${came} ${place} ${n} ${late.handed()} ${late.detail()}`);
+    // ...and a theme song kept from playing leaves it the one shown.
+    const hlsLate = [], theme = await skips('f=skipped-load', { head: url => Promise.resolve(/song2/.test(url) ? 'application/x-mpegurl' : 'audio/mpeg') });
+    const plain = theme.w.setTimeout;
+    theme.w.setTimeout = function (fn) { if (/new Hls\(/.test(String(fn))) { hlsLate.push(fn); return 0; } return plain.apply(this, arguments); };
+    await theme.pickHeld('info', ...THEMES); await theme.pick(song2); await theme.pick(song3); await until(() => theme.now() === 'song3', 9000); await followed();
+    hlsLate.forEach(fn => fn()); await until(() => theme.sounding() === 'song2', 9000); await wait(500); const shown = theme.now(); await theme.info(); await wait(500);
+    check('skipped-load: ...and a theme song kept from playing then changes nothing', hlsLate.length === 1 && theme.sounding() === 'song2' && shown === 'song2' && theme.now() === 'song2' && !theme.failed(), `${hlsLate.length} ${shown} ${theme.detail()}`);
     // ...one asked for before it started, for the song whose stream held the place, doesn't.
     const hlsWaits = [], old = await skips('f=skipped-load', { head: url => (/song2/.test(url) ? Promise.resolve('application/x-mpegurl') : old.w.fetch(url, { method: 'HEAD' }).then(() => 'audio/mpeg')) });
     const timer = old.w.setTimeout;

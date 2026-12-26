@@ -181,18 +181,32 @@ function tellRefused() {
     applied('skipped-load', 'kept a theme song or video from playing beside what was picked');
 }
 
-// Rules 5 and 6: a stream reaching a player, before any other fix's part (onPlay). playbackManager has made it the
-// player's already (1804, 2768).
+// Notes on a player the stream it had (__wcfHad) each time it is given another: playbackManager gives it the new one
+// just before its play (1806, 2768), and none just before a playbackstop naming a next item (3635).
+function noteStreams(player) {
+    var stream = player.streamInfo;
+    Object.defineProperty(player, 'streamInfo', {
+        configurable: true,
+        enumerable: true,
+        get: function () { return stream; },
+        set: function (next) {
+            player.__wcfHad = stream;
+            stream = next;
+        }
+    });
+}
+
+// Rules 5 and 6: a stream reaching a player, before any other fix's part (onPlay).
 function firstPlay(stream, play, player) {
-    var place = player.__wcfPlace, had = player.__wcfHanded, theme = themeStream(stream), reload = isReload(stream);
-    if (reload) {
-        if (place && place.item === stream.item) {
+    var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream);
+    if (isReload(stream)) {
+        if (place && place.item === stream.item && (had === place || !had || had.item !== stream.item)) {
             player.streamInfo = had || place;
             player.isChangingStream = false; // set until the reload's play answers (1809), which it won't
             return new Promise(noop);
         }
     } else if (theme && foundPm && !foundPm.syncPlayEnabled && !themeDue(stream)) {
-        player.streamInfo = had || place || null;
+        player.streamInfo = had || null;
         var current = currentPlayer(foundPm);
         if (jellyfinPlayer(current) && !current.streamInfo) {
             holdPlace(current, stream);
@@ -204,9 +218,6 @@ function firstPlay(stream, play, player) {
     }
     if (!theme) {
         themeIds = null;
-    }
-    if (!reload || (had && streamItem(had) === streamItem(stream))) { // no late reload of an item before (stream-stop's)
-        player.__wcfHanded = stream;
     }
     return play();
 }
@@ -253,15 +264,14 @@ function hookSkippedLoads(pm) {
         if (!info || !info.player) {
             return;
         }
-        var player = info.player, handed = player.__wcfHanded;
-        player.__wcfHanded = null;
+        var player = info.player, had = player.__wcfHad;
         if (info.nextItem) {
             var next = info.nextItem.playOptions || {}; // what its stream copies: theme media's look
             openLoads.forEach(function (load) { // rule 2
                 load.over = load.over || (load.player === player && endedBy(next, load));
             });
-            if (handed && themeStream(handed) && themeStream(next) && !player.streamInfo) { // rule 6
-                holdPlace(player, handed);
+            if (had && themeStream(had) && themeStream(next) && !player.streamInfo) { // rule 6
+                holdPlace(player, had);
             }
         }
     });
@@ -269,9 +279,6 @@ function hookSkippedLoads(pm) {
         var stream = player && player.streamInfo;
         if (stream && !themeStream(stream)) {
             themeIds = null;
-        }
-        if (jellyfinPlayer(player) && !player.__wcfHanded) {
-            player.__wcfHanded = stream; // started after a stop, or handed before the fix was there
         }
     });
     chainMethod(pm, 'play', function (play) {
@@ -290,7 +297,9 @@ FIXES['skipped-load'] = function () {
     onEachPlayer(function (player) {
         if (jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'))) {
             onPlay(player, '__wcfSkipPlay', skipPlay);
-            onPlay(player, '__wcfFirstPlay', firstPlay, true);
+            if (onPlay(player, '__wcfFirstPlay', firstPlay, true)) {
+                noteStreams(player);
+            }
         }
     });
     onTrigger('stopped', function (player, args, dispatch) { // before the player's destroy
