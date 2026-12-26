@@ -14,6 +14,9 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// </summary>
 public static partial class TextMatch
 {
+    /// <summary>The rank of a series of the folder's very name (<see cref="NamesSeries"/>).</summary>
+    public const int SameName = 4;
+
     private const int MaxCompare = 200;
 
     // Names at least this alike are the same author's ("Leo Tolstoy", "Lev Tolstoi": 0.82). Of the 780 pairs of 40
@@ -31,6 +34,8 @@ public static partial class TextMatch
         "a", "an", "the", "novel", "book", "bk", "volume", "vol", "part", "series", "saga", "trilogy", "edition", "unabridged", "abridged",
         "audiobook", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "first", "second", "third"
     };
+
+    private static readonly string[] SeriesWords = ["series", "saga", "trilogy", "cycle", "chronicles", "books"];
 
     // Names of an author's folder that name none (normalised).
     private static readonly HashSet<string> NoAuthors = new(StringComparer.Ordinal) { "various", "various authors", "various artists", "unknown", "unknown author", "unknown artist", "anthology", "anthologies" };
@@ -258,6 +263,36 @@ public static partial class TextMatch
 
         var au = AuthorSimilarity(author, candidateAuthors);
         return (t * 0.7) + (au * 0.3);
+    }
+
+    /// <summary>
+    /// How well a folder's name names the series <paramref name="title"/>, going by whole words (articles and "of" aside).
+    /// Rank 4 (<see cref="SameName"/>): the same name; 3: every word of the folder's is in it ("City Watch", "Discworld:
+    /// Ankh-Morpork City Watch"), or it differs in a word like "series" alone; 2 and 1: the same for what follows the folder's dash or colon ("Realm of the Elderlings - The Farseer Trilogy");
+    /// 0: neither. Shared: the share of both names' words that they have in common.
+    /// </summary>
+    public static (int Rank, double Shared) NamesSeries(string? folder, string? title)
+    {
+        var name = folder ?? string.Empty;
+        var ours = Tokens(Normalise(name));
+        var theirs = Tokens(Normalise(title));
+        var cut = Math.Max(SpacedDash(name), name.LastIndexOf(": ", StringComparison.Ordinal));
+        var after = cut > 0 ? Tokens(Normalise(name[(cut + 1)..])) : [];
+        var whole = Names(ours, theirs);
+        return (whole > 0 ? whole + 2 : Names(after, theirs), Overlap(ours, theirs).Jaccard);
+    }
+
+    // 2: the same words; 1: all of ours are among theirs, or the same but for words that say only that it is a series
+    // ("Discworld Series", Discworld; "The Mistborn Trilogy", The Mistborn Saga); 0: neither.
+    private static int Names(HashSet<string> ours, HashSet<string> theirs)
+    {
+        if (ours.Count > 0 && ours.All(w => theirs.Any(t => SameWord(w, t))))
+        {
+            return ours.Count == theirs.Count ? 2 : 1;
+        }
+
+        var own = ours.Except(SeriesWords).ToHashSet(StringComparer.Ordinal);
+        return own.Count > 0 && own.SetEquals(theirs.Except(SeriesWords)) ? 1 : 0;
     }
 
     // The first dash with a space on each side ("Red Rising - Golden Son"), not a hyphen inside a word ("Spider-Man").

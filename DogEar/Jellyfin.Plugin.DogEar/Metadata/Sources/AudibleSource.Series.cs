@@ -9,15 +9,19 @@ using System.Threading.Tasks;
 namespace Jellyfin.Plugin.DogEar.Metadata;
 
 /// <summary>
-/// Series listings from Audible's public catalog: the book's series record, its child books, then their titles.
+/// Series listings from Audible's public catalog: the books' series records, the series' child books, then their titles.
 /// A series lists every edition (US, UK, placeholders for unreleased books), so entries are reduced to one per number.
 /// </summary>
 public sealed partial class AudibleSource
 {
-    public async Task<IReadOnlyList<SeriesEntry>> GetSeriesAsync(string bookAsin, string? seriesName, CancellationToken ct)
+    // The books one request asks for.
+    private const int BatchSize = 40;
+
+    /// <summary>The listing of the series these books are in.</summary>
+    public async Task<IReadOnlyList<SeriesEntry>> GetSeriesAsync(IReadOnlyCollection<string> bookAsins, string? seriesName, CancellationToken ct)
     {
         var catalog = CatalogUrl; // one region's for the whole listing, should the setting change meanwhile
-        var seriesAsin = await SeriesAsinAsync(catalog, bookAsin, seriesName, ct).ConfigureAwait(false);
+        var seriesAsin = await SeriesAsinAsync(catalog, bookAsins, seriesName, ct).ConfigureAwait(false);
         if (string.IsNullOrEmpty(seriesAsin))
         {
             return Array.Empty<SeriesEntry>();
@@ -44,30 +48,42 @@ public sealed partial class AudibleSource
             .Select(c =>
             {
                 titles.TryGetValue(c.Asin, out var t);
-                return new SeriesEntry(c.Asin, c.Sequence, Number(c.Sequence), string.IsNullOrWhiteSpace(t.Title) ? "Book " + c.Sequence : t.Title, t.Year, c.Placeholder || t.Future, t.Cover);
+                return new SeriesEntry(c.Asin, c.Sequence, Number(c.Sequence), string.IsNullOrWhiteSpace(t.Title) ? "Book " + c.Sequence : t.Title, t.Year, c.Placeholder || t.Future, t.Cover, seriesAsin);
             })
             .OrderBy(e => e.Number ?? decimal.MaxValue)
             .ToList();
     }
 
-    // The series of a book: the one of this name, or else the first it has a number in.
-    private async Task<string?> SeriesAsinAsync(string catalog, string bookAsin, string? seriesName, CancellationToken ct)
+    // The series these books are in: the one most of them have a number in, which leaves out a book matched to a wrong one,
+    // another edition or a box set. Audible gives a book every series it is in, in no order: a sub-series ("Discworld:
+    // Ankh-Morpork City Watch") and the one around it hold the same books, bar an edition listed in one of them alone. So the
+    // folder's name can pick another that holds half of that one's books, or one of them when it is the folder's very name.
+    // Never a matter of Audible's order: NewInSeries starts over with each change.
+    private async Task<string?> SeriesAsinAsync(string catalog, IEnumerable<string> bookAsins, string? seriesName, CancellationToken ct)
     {
-        using var doc = await GetJsonAsync($"{catalog}/{Q(bookAsin.ToUpperInvariant())}?response_groups=series", ct).ConfigureAwait(false);
-        if (doc?.RootElement.Obj("product") is not JsonElement product)
+        // Asked for none, or for something that is no ASIN (typed as one), Audible answers with its newest releases.
+        var asins = bookAsins.Where(a => AsinRegex().IsMatch(a)).Take(BatchSize).ToList();
+        if (asins.Count == 0)
         {
             return null;
         }
 
-        var all = product.Arr("series").ToList();
-        var wanted = TextMatch.Normalise(seriesName ?? string.Empty);
-        var pick = all.FirstOrDefault(s => wanted.Length > 0 && TextMatch.Normalise(s.Str("title") ?? string.Empty) == wanted);
-        if (pick.ValueKind != JsonValueKind.Object)
-        {
-            pick = all.FirstOrDefault(s => !string.IsNullOrEmpty(s.Str("sequence")));
-        }
+        using var doc = await GetJsonAsync($"{catalog}?asins={string.Join(',', asins.Select(Q))}&response_groups=series", ct).ConfigureAwait(false);
+        var records = (doc?.RootElement.Arr("products") ?? [])
+            .SelectMany((p, book) => p.Arr("series").Select(s => (Asin: s.Str("asin"), Title: s.Str("title"), Number: s.Str("sequence"), Book: book)))
+            .Where(s => !string.IsNullOrEmpty(s.Asin))
+            .ToList();
 
-        return pick.ValueKind == JsonValueKind.Object ? pick.Str("asin") : null;
+        // A series the books have no number in gives no places to compare ("The Cosmere"), or they are its omnibuses: only
+        // when there is no other, and it has the folder's very name.
+        var numbered = records.Where(s => !string.IsNullOrWhiteSpace(s.Number)).ToList();
+        var found = (numbered.Count > 0 ? numbered : records.Where(s => TextMatch.NamesSeries(seriesName, s.Title).Rank == TextMatch.SameName))
+            .GroupBy(s => s.Asin)
+            .Select(g => (Asin: g.Key, Named: TextMatch.NamesSeries(seriesName, g.First().Title), Books: g.Select(s => s.Book).ToHashSet()))
+            .OrderByDescending(s => s.Books.Count).ThenByDescending(s => s.Named).ThenBy(s => s.Asin, StringComparer.Ordinal)
+            .ToList();
+        return found.Where(s => s.Books.Count(found[0].Books.Contains) >= (s.Named.Rank == TextMatch.SameName ? 1 : found[0].Books.Count / 2.0))
+            .OrderByDescending(s => s.Named.Rank).FirstOrDefault().Asin; // of one rank, the first: the one with most books
     }
 
     private async Task<List<(string Asin, string Sequence, int Sort, bool Placeholder)>> ChildrenAsync(string catalog, string seriesAsin, CancellationToken ct)
@@ -99,12 +115,12 @@ public sealed partial class AudibleSource
         return children;
     }
 
-    // The titles, years and covers of these books, 40 to a request; null when one of the requests gave none.
+    // The titles, years and covers of these books, BatchSize to a request; null when one of the requests gave none.
     private async Task<Dictionary<string, (string Title, int? Year, bool Future, string? Cover)>?> TitlesAsync(string catalog, IEnumerable<string> asins, CancellationToken ct)
     {
         var titles = new Dictionary<string, (string Title, int? Year, bool Future, string? Cover)>(StringComparer.OrdinalIgnoreCase);
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        foreach (var batch in asins.Chunk(40))
+        foreach (var batch in asins.Chunk(BatchSize))
         {
             using var doc = await GetJsonAsync($"{catalog}?asins={string.Join(',', batch.Select(Q))}&response_groups=product_attrs,media&image_sizes=500", ct).ConfigureAwait(false);
             if (doc is null)
