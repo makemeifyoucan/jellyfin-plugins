@@ -1425,11 +1425,10 @@ await hwApp.StopAsync();
 // Jellyfin 12.4's MediaInfoController.GetPostedPlaybackInfo, as MediaInfoController below does it, with the server's own
 // StreamBuilder (the MediaBrowser.Model package's): a browser that plays MKV with H.264 and AAC, and has the rest
 // converted. A version's tracks: codec, * flagged default; its first is the server's pick unless track says another.
-var ufWorld = new UfWorld();
 var ufSeen = 0;
 var ufUser = new JfUser("carol", "a", "b");
 ufUser.AddDefaultPermissions();
-ufWorld.User = ufUser;
+var ufWorld = new UfWorld { User = ufUser };
 MediaBrowser.Model.Dlna.DeviceProfile? ufRegistered = null; // the profile the device registered with its capabilities
 var ufFails = false;
 MediaBrowser.Controller.Entities.Movies.Movie UfFilm(string name, params string[] versions)
@@ -1548,11 +1547,10 @@ using (var ufHttp = new HttpClient())
     ufUser.SetPermission(PermissionKind.EnableAudioPlaybackTranscoding, true);
     ufUser.SetPermission(PermissionKind.EnableVideoPlaybackTranscoding, true);
     Check("unflagged-sound: a user allowed no conversion, or not all that the sound's needs, keeps the picture; one allowed the sound's and repackaging is mended", ufMayNot == "v1:direct:1" && ufSoundOnly == "v1:direct:1" && ufNoSound == "v1:direct:1" && ufRemux == "v1:converted:1" && UfStepped() == 7, $"{ufMayNot} {ufSoundOnly} {ufNoSound} {ufRemux} stepped {UfStepped()}");
-    ufWorld.Added = "aac";
+    ufWorld.Added = ("added", "aac");
     var ufAdded = await UfAsk(plain);
     var ufAddedNamed = await UfAsk(plain, new { mediaSourceId = "v1" });
-    ufWorld.Added = "aac";
-    ufWorld.AddedId = "v1";
+    ufWorld.Added = ("v1", "aac");
     var ufAddedSame = await UfAsk(plain);
     ufWorld.Added = null;
     Check("unflagged-sound: a provider's source with the video's own id is answered with it: both are checked", ufAddedSame == "v1:converted:1,v1:direct:1" && UfStepped() == 9, $"{ufAddedSame} stepped {UfStepped()}");
@@ -3182,7 +3180,7 @@ public sealed class TestSocket : IWebSocketConnection
 
 // unflagged-sound's test world: the films with their versions' tracks ("ac3*,aac": codecs, * flagged default; after a /, the
 // picture's codec), and how the server picks a track (Source, Track).
-// Type: a video still being recorded is a Placeholder. Added: the tracks of a source a provider adds as the video is played.
+// Type: a video still being recorded is a Placeholder. Added: the id and tracks of a source a provider adds as the video is played.
 public sealed class UfWorld
 {
     public Dictionary<Guid, (BaseItem Film, string[] Versions)> Films { get; } = new();
@@ -3193,16 +3191,14 @@ public sealed class UfWorld
 
     public MediaBrowser.Model.Dto.MediaSourceType Type { get; set; }
 
-    public JfUser? User { get; set; }
+    public required JfUser User { get; init; }
 
-    public string? Added { get; set; }
-
-    public string AddedId { get; set; } = "added";
+    public (string Id, string Tracks)? Added { get; set; }
 
     public IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> Sources(Guid film) => Films[film].Versions.Select((version, i) => Version("v" + (i + 1), version)).ToList();
 
     // As GetPlaybackMediaSources (MediaSourceManager.cs 177-234): the providers' sources too.
-    public IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> Playable(Guid film) => Added is null ? Sources(film) : [.. Sources(film), Version(AddedId, Added)];
+    public IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> Playable(Guid film) => Added is { } added ? [.. Sources(film), Version(added.Id, added.Tracks)] : Sources(film);
 
     private MediaBrowser.Model.Dto.MediaSourceInfo Version(string id, string version)
     {
@@ -3213,7 +3209,7 @@ public sealed class UfWorld
         return new MediaBrowser.Model.Dto.MediaSourceInfo
         {
             Id = id, Type = Type, Container = "mkv", Bitrate = 1_000_000, RunTimeTicks = 600_000_000, SupportsDirectPlay = true, MediaStreams = streams,
-            SupportsTranscoding = User!.HasPermission(PermissionKind.EnableVideoPlaybackTranscoding), SupportsDirectStream = User!.HasPermission(PermissionKind.EnablePlaybackRemuxing), // MediaSourceManager.cs 415-416
+            SupportsTranscoding = User.HasPermission(PermissionKind.EnableVideoPlaybackTranscoding), SupportsDirectStream = User.HasPermission(PermissionKind.EnablePlaybackRemuxing), // MediaSourceManager.cs 415-416
             DefaultAudioStreamIndex = tracks.Length == 0 ? null : Track ?? 1, DefaultAudioIndexSource = Source
         };
     }

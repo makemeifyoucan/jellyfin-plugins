@@ -89,10 +89,9 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
         try
         {
             var arguments = context.ActionArguments;
-            // A user not allowed to have sound converted is sent it as it is (EncodingHelper.cs 7313-7319).
             if (Asked(arguments, "audioStreamIndex") is >= 0 || Asked(arguments, "liveStreamId") is string { Length: > 0 }
                 || Argument(arguments, "itemId") is not Guid itemId || _library.GetItemById(itemId) is not Video video
-                || Asker(context.HttpContext, arguments) is not { PlayDefaultAudioTrack: true } user || !user.HasPermission(PermissionKind.EnableAudioPlaybackTranscoding))
+                || Asker(context.HttpContext, arguments) is not { PlayDefaultAudioTrack: true } user)
             {
                 return false;
             }
@@ -102,7 +101,7 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
             var source = string.IsNullOrWhiteSpace(version)
                 ? (sources.Count == 1 ? sources[0] : null)
                 : sources.FirstOrDefault(s => string.Equals(s.Id, version, StringComparison.OrdinalIgnoreCase));
-            if (source?.DefaultAudioStreamIndex is not { } track || !Unchecked(source) || !Convertible(source, context.HttpContext, arguments))
+            if (source?.DefaultAudioStreamIndex is not { } track || !Unchecked(source) || !Convertible(source, user, context.HttpContext, arguments))
             {
                 return false;
             }
@@ -155,11 +154,17 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
     }
 
     // Whether the server can answer with this video converted, or repackaged with its sound converted, as
-    // SetDeviceSpecificData (MediaInfoHelper.cs 227-240) and StreamBuilder (858) decide it: from the user's permissions,
-    // which the source holds (MediaSourceManager.cs 415-416), what the request allows, and a profile that takes such a
-    // video, the posted one or the one the device registered. If not, the picture alone is better than neither.
-    private bool Convertible(MediaSourceInfo source, HttpContext http, IDictionary<string, object?> arguments)
+    // SetDeviceSpecificData (MediaInfoHelper.cs 227-240) and StreamBuilder (858) decide it: from the user's permissions
+    // (the sound's: without it the sound is sent as it is, EncodingHelper.cs 7313-7319; the others the source holds,
+    // MediaSourceManager.cs 415-416), what the request allows, and a profile that takes such a video, the posted one or the
+    // one the device registered. If not, the picture alone is better than neither.
+    private bool Convertible(MediaSourceInfo source, User user, HttpContext http, IDictionary<string, object?> arguments)
     {
+        if (!user.HasPermission(PermissionKind.EnableAudioPlaybackTranscoding))
+        {
+            return false;
+        }
+
         var profile = Asked(arguments, "deviceProfile") as DeviceProfile ?? _devices.GetCapabilities(http.User.FindFirstValue(Claims.DeviceId))?.DeviceProfile;
         return profile?.TranscodingProfiles.Any(p => p.Type == DlnaProfileType.Video) == true
             && ((source.SupportsTranscoding && Allows("enableTranscoding"))
