@@ -1777,7 +1777,16 @@ using (var dfHttp = new HttpClient())
     {
         var video = DfVideo(folder, files);
         video.IsInMixedFolder = true;
+        video.AudioFiles = files.Where(f => f.EndsWith(".ac3", StringComparison.Ordinal)).Select(f => DfPath(folder, f)).ToArray(); // as the scan found them
         await DfDelete($"/Items/{video.Id:N}");
+        return DfLeft(folder);
+    }
+
+    async Task<string> DfOther(BaseItem item, string folder, params string[] files)
+    {
+        (item.Id, item.Path, item.IsInMixedFolder) = (DfVideo(folder, files).Id, DfPath(folder, files[0]), true);
+        dfWorld.Items[item.Id] = item;
+        await DfDelete($"/Items/{item.Id:N}");
         return DfLeft(folder);
     }
 
@@ -1808,6 +1817,15 @@ using (var dfHttp = new HttpClient())
     var dfNovelKept = DfLeft("alike-books");
     await DfDelete($"/Items/{dfNovel.Id:N}");
     Check("delete-folder: a book: another book's cover and notes stay, its own go; refused, all stay, not counted", dfNovelKept.StartsWith("Dune Messiah.epub,Dune Messiah.jpg,Dune.Messiah.epub,Dune.Messiah.txt,Dune.epub", StringComparison.Ordinal) && DfLeft("alike-books") == "Dune Messiah.epub,Dune Messiah.jpg,Dune.Messiah.epub,Dune.Messiah.txt" && DfStepped() == 35, $"{dfNovelKept} then {DfLeft("alike-books")} {DfStepped()}");
+    var dfFormats = await DfOther(new Book(), "alike-formats", "Dune.epub", "Dune.Messiah.pdf", "Dune.Messiah.txt", "Dune.Two.m4b", "Dune.Two.nfo", "Dune.txt");
+    var dfClip = await DfShared("alike-clip", "Love.mp4", "Two.mp4", "Love.Me.Do.mp3", "Love.Me.Do.lrc", "Love.lrc");
+    var dfSongClip = await DfOther(new MediaBrowser.Controller.Entities.Audio.Audio(), "alike-song-clip", "Love.mp3", "Love.Live.mp4", "Love.Live.srt");
+    Check("delete-folder: another book of another format, a song beside a video and a video beside a song keep their files too", dfFormats == "Dune.Messiah.pdf,Dune.Messiah.txt,Dune.Two.m4b,Dune.Two.nfo" && dfClip == "Love.Me.Do.lrc,Love.Me.Do.mp3,Two.mp4" && dfSongClip == "Love.Live.mp4,Love.Live.srt" && DfStepped() == 38, $"{dfFormats} {dfClip} {dfSongClip} {DfStepped()}");
+    var dfTitle = await DfOther(new MediaBrowser.Controller.Entities.Audio.Audio(), "alike-title", "Thriller.mp3", "Beat It.mp3", "Thriller.jpg", "Thriller-back.jpg", "Thriller.lrc");
+    var dfRead = await DfOther(new AudioBook(), "alike-read", "Dune.m4b", "Two.m4b", "Dune.jpg", "Dune-poster.jpg");
+    Check("delete-folder: a song's name on a picture: the album's, as Jellyfin gives a song no picture beside it; an audiobook's goes", dfTitle == "Beat It.mp3,Thriller-back.jpg,Thriller.jpg" && dfRead == "Two.m4b" && DfStepped() == 39, $"{dfTitle} {dfRead} {DfStepped()}");
+    var dfSaved = await DfShared("alike-saved", "Film.mkv", "Two.mkv", "Film-box.jpg", "Film-menu.jpg", "Film-screenshot.jpg", "Film-back.jpg", "Film-profile.jpg", "Film-thumb.jpg");
+    Check("delete-folder: every kind of artwork Jellyfin saves beside a video goes with it", dfSaved == "Two.mkv" && DfStepped() == 39, $"{dfSaved} {DfStepped()}");
     Check("delete-folder: outside a delete, Jellyfin's listing is whole", BaseItem.FileSystem.GetFiles(DfPath("alike"), [".jpg"], false, false).Count() == 3, "listed");
     dfWorld.Library = null;
     dfWorld.Fails = true;

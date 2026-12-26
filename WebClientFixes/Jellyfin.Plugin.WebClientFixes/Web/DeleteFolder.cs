@@ -13,7 +13,6 @@ using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.IO;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Mvc;
@@ -53,6 +52,9 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
 
     // Every file, hidden ones and links too; a folder that can't be read is an error.
     private static readonly EnumerationOptions Everything = new() { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = false };
+
+    // BookResolver.cs 17, private there.
+    private static readonly string[] _books = [".azw", ".azw3", ".cb7", ".cbr", ".cbt", ".cbz", ".epub", ".mobi", ".pdf"];
 
     // One delete at a time in a folder: the mark is on the item every request shares, and one refused takes its own off again.
     // A small object stays for each folder a video was deleted from.
@@ -136,7 +138,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         }
 
         _ = _names.Value;
-        var names = new NamedAfter(item.Path, f => IsKind(item, f));
+        var names = new NamedAfter(item, f => IsOther(item, f));
         var marked = false;
         try
         {
@@ -165,13 +167,9 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         }
     }
 
-    // Another item of the same kind, which may have files named after it.
-    private bool IsKind(BaseItem item, string file) => item switch
-    {
-        Video => IsVideo(file),
-        Audio => AudioFileParser.IsAudioFile(file, _naming),
-        _ => Path.GetExtension(file).Equals(Path.GetExtension(item.Path), StringComparison.OrdinalIgnoreCase),
-    };
+    // Whether a file beside an item is another item, of any kind, which may have files named after it: not a video's own sound.
+    private bool IsOther(BaseItem item, string file)
+        => (IsMedia(file) || _books.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase)) && (item is not Video video || !video.AudioFiles.Contains(file));
 
     // Whether it was marked.
     private async Task<bool> DeleteInTurn(Video found, NamedAfter names, Func<Task> delete)
