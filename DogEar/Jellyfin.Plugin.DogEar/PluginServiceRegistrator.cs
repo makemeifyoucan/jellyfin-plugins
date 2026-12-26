@@ -38,6 +38,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<SeriesLookup>();
         serviceCollection.AddSingleton<NewInSeries>();
         serviceCollection.AddSingleton<LibraryHealth>();
+        serviceCollection.AddSingleton<FolderListing>();
         serviceCollection.AddSingleton<M4bCombiner>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<M4bCombiner>());
 

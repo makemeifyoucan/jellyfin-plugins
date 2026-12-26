@@ -391,6 +391,11 @@ public sealed class BookMetadataService
         SetOrRemove(item, ProviderKeys.Isbn, c.Isbn, replace);
     }
 
+    /// <summary>The ids <see cref="SetIds"/> stored on the item, those it has.</summary>
+    public static Dictionary<string, string> IdsOf(IHasProviderIds item) =>
+        (item.ProviderIds ?? new()).Where(p => p.Key is (ProviderKeys.Match or ProviderKeys.Audible or ProviderKeys.Isbn) && !string.IsNullOrWhiteSpace(p.Value))
+            .ToDictionary(p => p.Key, p => p.Value);
+
     internal static void SetOrRemove(IHasProviderIds item, string key, string? value, bool remove)
     {
         if (!string.IsNullOrWhiteSpace(value))

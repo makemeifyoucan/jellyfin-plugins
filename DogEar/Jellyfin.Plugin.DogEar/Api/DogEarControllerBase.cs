@@ -42,9 +42,11 @@ public abstract class DogEarControllerBase : ControllerBase
 
     /// <summary>
     /// The calling user and the book with this id, when it is one they may open; false with the answer that refuses it otherwise.
+    /// <paramref name="sameFiles"/>: for a request that names a file or a chapter by its number, not under an id the book had
+    /// before its files were changed (<see cref="BookIndex.FindListed"/>).
     /// </summary>
-    protected bool TryResolve(Guid id, [NotNullWhen(true)] out User? user, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error) =>
-        TryResolve(id, out user, out book, out error, out _);
+    protected bool TryResolve(Guid id, [NotNullWhen(true)] out User? user, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error, bool sameFiles = false) =>
+        TryResolve(id, out user, out book, out error, out _, sameFiles);
 
     /// <summary>As the other, for a request that changes something: refused too while DogEar holds its work (<see cref="WhileHeld"/>).</summary>
     protected bool TryResolveToChange(Guid id, [NotNullWhen(true)] out User? user, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error, bool lookup = false) =>
@@ -69,7 +71,8 @@ public abstract class DogEarControllerBase : ControllerBase
         [NotNullWhen(true)] out User? user,
         [NotNullWhen(true)] out Book? book,
         [NotNullWhen(false)] out ActionResult? error,
-        [NotNullWhen(true)] out HashSet<Guid>? libraries)
+        [NotNullWhen(true)] out HashSet<Guid>? libraries,
+        bool sameFiles = false)
     {
         (book, libraries) = (null, null);
         user = CurrentUser();
@@ -81,7 +84,7 @@ public abstract class DogEarControllerBase : ControllerBase
 
         try
         {
-            var found = Books.Index.FindListed(id);
+            var found = Books.Index.FindListed(id, sameFiles);
             if (found is not null && Books.GetUserLibraryIds(user) is var ids && Books.CanAccess(found, user, ids))
             {
                 (book, libraries, error) = (found, ids, null);
