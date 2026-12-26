@@ -6311,10 +6311,10 @@ run(async () => {
         // is of no play known. It is played, as with no numbers, even as the older. The fake's library answers the
         // folder's id with the file.
         const A = book('a1', 30), B = book('b2', 20);
-        const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B }, pm: { library: { pl1: A } } });
+        const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B }, pm: { library: { fo1: A } } });
         await watched(t);
         t.pm.hold('playbackInfo');
-        t.pm.play({ ids: ['pl1'], serverId: 'srv1' });
+        t.pm.play({ ids: ['fo1'], serverId: 'srv1' });
         await turns();
         t.pm.unhold('playbackInfo');
         await t.pm.play({ items: [B] });
@@ -6377,11 +6377,10 @@ run(async () => {
         // current, jellyfin-web's stop would find nobody, and the bar and the notification would stay on the book
         // stopped. The Stop goes to this player, whose stop is reported with nothing next (the bar hides at that, as
         // after a let-go for another player's item), and neither file is played.
-        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), gone = [], stops = [];
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), stops = [];
         const t = await setup({ items: { a1: A, b2: B, c3: C } });
         await t.pm.play({ items: [A] });
         await turns();
-        t.deps.events.on(t.pm, 'playerchange', (e, now, target, was) => { gone.push((now ? 'a player' : 'none') + (was === t.player ? ' after dogear' : '')); });
         t.deps.events.on(t.pm, 'playbackstop', (e, info) => { stops.push(info && info.nextItem ? 'next' : 'end'); });
         t.pm.hold('precheck');
         t.pm.play({ items: [B] });
@@ -6405,7 +6404,7 @@ run(async () => {
         check('two books picked as another plays, then Stop before either file comes: the stop is reported, and nothing plays',
             letGo && stops.join() === 'next,end' && t.hub.item() === null
             && reportsOf(t, 'start', 'b2').length === 0 && reportsOf(t, 'start', 'c3').length === 0,
-            { letGo, stops, gone, item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start').map(r => r.ItemId),
+            { letGo, stops, item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start').map(r => r.ItemId),
                 logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go|announced/.test(e)) });
         done(t, 'the newest start wins: a Stop after the player was let go');
     }

@@ -1437,8 +1437,9 @@
             return letGoChange && !pm._currentPlayer && changePastStop();
         }
 
-        // This player was let go, at its stop for an item another player plays or for a play (letGoPlay), and no
-        // player is current yet. Asked at a cancelled play and at a Stop, which announce that it is gone: once.
+        // Whether this player was let go, at its stop for an item another player plays or for a play (letGoPlay),
+        // and no player is current yet. Asked at a cancelled play, which announces that it is gone, and at a Stop,
+        // which goes to it: once, so letGoPlay is cleared.
         function letGoUntold(pm) {
             var untold = letGoUnderWay(pm) || (letGoPlay && !pm._currentPlayer);
             letGoPlay = false;
@@ -1620,7 +1621,7 @@
         // go for the pick); and Jellyfin's own plays have no mark: which play a file is of is taken from its item and
         // its place (startOf).
         // the stream that lost, to another player's start or a newer start here (replaced): its play() isn't answered
-        var gaveWay = null;
+        var gaveWay = null, gaveWayBy = null; // and the play that asked for its item (its move)
         var stoppedStream = null; // the stream on its way when a Stop ended its move (see emptied)
         // the plays asked of playbackManager under way (their moves)
         var starts = [];
@@ -1629,7 +1630,7 @@
         var startNo = 0, reachedNo = 0, stopNo;
         var numbered = {}; // by DogEar's start, its plays' number
         var playHere = {}; // the play whose file came here last (its move); {} for a file of no play known
-        var letGoPlay = false; // this player was let go for a play, and no start reported since (see cancelledAfterLetGo)
+        var letGoPlay = false; // this player was let go for a play, and no start reported since (see letGoUntold)
 
         // Another local player, current, holding an item and playing it (as jellyfin-web's isPlaying reads it: with a
         // source, playbackmanager.js 12.4 lines 984-992). A player stopped as its item loaded may hold that item again
@@ -1699,6 +1700,7 @@
         function lost(stream, m) {
             (m.settle || noop)();
             gaveWay = stream;
+            gaveWayBy = m;
         }
 
         // Another local player's start is reported: its play is the one playing. A file's start still on its way here
@@ -1983,9 +1985,9 @@
                 log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
             }
             var f = fileOf(streamInfo.item);
-            // Else this start's own (a play's ends as it settles). One that lost leaves a newer play's note, for the
-            // same file, as it is: its own play has settled (lost).
-            f.coming = f.coming && !!f.by && !(way && f.by.settled);
+            // The file's note stays only when it is a play's (a play's ends as it settles), and, for a stream that
+            // lost, another play's than its own: a newer start of the same file, still on its way.
+            f.coming = f.coming && !!f.by && !(way && (!f.by.settle || f.by === gaveWayBy));
             self.streamInfo = opts;
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
                 deps.loading.hide();
