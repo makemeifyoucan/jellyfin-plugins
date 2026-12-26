@@ -1038,6 +1038,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="old-segments">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixOldSegments"><span>Skip Intro acting on the next episode</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With a plugin that finds intros and recaps, the last episode's Skip Intro can act as the next one starts on a slow connection: the new episode jumps ahead, or shows a Skip button for the wrong place.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin keeps the last episode's list of intros until the new episode's has arrived, and takes a late list for the wrong episode. The fix empties the list as an episode stops. Jellyfin has the same fix ready for a later version:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/pull/8588" target="_blank" rel="noopener">jellyfin-web #8588</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="skipped-load">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
