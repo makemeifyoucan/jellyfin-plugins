@@ -63,25 +63,25 @@
 //    stream is handed on. Not given a stream to hold its place (5): playbackManager would report the item it had as
 //    stopped again, at 0:00.
 //    A play with another plugin's mark, a book of DogEar's, makes older ones go no further the same way.
-// 9. A song or film picked while a book loads in another plugin's player, whose hand-over isn't seen (8), plays, and
+// 9. A song or film picked while a book loads in another plugin's player, whose play is out of sight (2), plays, and
 //    that plugin ends the book's load as the song starts (DogEar: giveWay). Where the book starts first, while the
 //    song is fetched, both would play, and a Stop would end the song alone (seen live on 12.4): playbackManager
 //    stopped nothing for the song, asked for with no player current. The book isn't this fix's to stop, so the song
 //    isn't started.
-// Left: one of the user's that has started, picked first or last, plays on beside the other, as Jellyfin has it:
-// stopping it could stop the later pick, and would empty a queue both are in. A play with no number (theme media,
-// Next) is told from the others by where it is, as before. A newer play that fails once the older one was refused or
-// dropped leaves nothing playing. A play is numbered as playbackManager.play is called: what jellyfin-web asks the
-// server for first (an instant mix, a trailer, a programme of a channel) counts as picked when that answer comes. A
-// channel is refused only where the players are asked, before the server opens its stream, which only a stop report
-// closes: once fetched it is handed on, as is any other stream the server opened (liveStream), and something picked
-// meanwhile over a playing item is lost, as before; over nothing, the one whose stream comes last plays (beside a book
-// of another plugin's player). Lost as before, too: a pick made while the one before it, picked over a playing item,
-// loads in its player.
+// Left: the song or film rule 9 drops, though picked last. One of the user's that has started in Jellyfin's players,
+// picked first or last, plays on beside the other, as Jellyfin has it: stopping it could stop the later pick, and
+// would empty a queue both are in. A play with no number (theme media, Next) is told from the others by where it is,
+// as before. A newer play that fails once the older one was refused or dropped leaves nothing playing. A play is
+// numbered as playbackManager.play is called: what jellyfin-web asks the server for first (an instant mix, a trailer,
+// a programme of a channel) counts as picked when that answer comes. A channel is refused only where the players are
+// asked, before the server opens its stream, which only a stop report closes: once fetched it is handed on, as is any
+// other stream the server opened (liveStream), and something picked meanwhile over a playing item is lost, as before;
+// over nothing, the one whose stream comes last plays (beside a book of another plugin's player). Lost as before, too:
+// a pick made while the one before it, picked over a playing item, loads in its player.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
-// start; a load of a stream the server opened, a channel's (liveStream); photos and books, which
-// play beside a song; another plugin's player. A Stop while an item loads is next-stop's.
+// start; a load of a stream the server opened, a channel's (liveStream); photos and books, which play beside a song;
+// another plugin's player. A Stop while an item loads is next-stop's.
 // Not checked after an upgrade: a load dropped here never gets to show whether Jellyfin would have dropped it.
 // Retired by a plugin release (FixedIn).
 var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (noteElement)
@@ -155,11 +155,12 @@ function holdsElement(load) {
     return load.player.__wcfLastLoad === load && !!el && hasSource(el);
 }
 
-// Whether a load's hls.js, come late, has the element of the item its player was handed after it: not when it feeds the
-// load's own, taken out of the page.
+// Whether a load's hls.js, come late, has the element of the item its player was handed after it: the one in the page,
+// not the load's own taken out of it.
 function tookElement(load) {
     var player = load.player;
-    return !!player._hlsPlayer && !(load.el && !load.el.isConnected) && isStreamUrl(player.currentSrc(), load);
+    var hls = player._hlsPlayer;
+    return !!hls && hls.media === loadElement(player) && isStreamUrl(player.currentSrc(), load);
 }
 
 // Whether a load is over (rules 2 and 6).
@@ -285,10 +286,10 @@ function tellBeside() {
     applied('skipped-load', 'kept an item from playing beside a book that had started since it was picked');
 }
 
-// Rules 6, 7 and 9: a stream a player is handed and isn't to play: the player keeps the one it had (a player with a queue
-// of its own is handed a list, no stream of its), and the play is never answered. current: the current player, left
-// with no stream, is given this one's to hold its place (5). Not for an older play's (rule 8 sees to that player at the
-// next play): playbackManager would report that item as stopped, at 0:00.
+// Rules 6, 7 and 9: a stream a player is handed and isn't to play: the player keeps the one it had (a player with a
+// queue of its own is handed a list, no stream of its), and the play is never answered. current: the current player,
+// left with no stream, is given this one's to hold its place (5). Not for an older play's (rule 8 sees to that player
+// at the next play): playbackManager would report that item as stopped, at 0:00.
 function withhold(player, stream, had, tell, current) {
     if (player.streamInfo === stream) {
         player.streamInfo = had || null;
@@ -310,11 +311,11 @@ function startedElsewhere() {
 // Rules 5 to 7, and 9: a stream reaching a player, before any other fix's part (onPlay).
 function firstPlay(stream, play, player) {
     var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = playNumber(stream);
-    var ours = !!foundPm && !foundPm.syncPlayEnabled;
-    if (n && ours && olderPlay(n) && !liveStream(stream) && !channel(stream.item)) {
+    var ours = !!foundPm && !foundPm.syncPlayEnabled, kept = liveStream(stream) || channel(stream.item); // handed on
+    if (n && ours && olderPlay(n) && !kept) {
         return withhold(player, stream, had, tellOlder);
     }
-    if (n && ours && startedElsewhere() && !liveStream(stream) && !channel(stream.item)) {
+    if (n && ours && !kept && startedElsewhere()) {
         hideSpinner();
         return withhold(player, stream, had, tellBeside);
     }
