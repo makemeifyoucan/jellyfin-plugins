@@ -885,10 +885,10 @@
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
                                             <label><input is="emby-checkbox" type="checkbox" id="FixGenresRefresh"><span>Genres tab freezing when something plays or is marked</span></label>
-                                            <div class="fieldDescription checkboxFieldDescription">With many genres, a library's Genres tab freezes for seconds and reshuffles each time something is played or marked, also on another device.</div>
+                                            <div class="fieldDescription checkboxFieldDescription">With many genres, a library's Genres tab freezes for seconds each time something is played or marked, also on another device.</div>
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
-                                                <div>Each genre's row asks for the whole page to be fetched again whenever something is played or marked, so with 100 genres it is fetched 100 times over, and each time in a new random order. The fix keeps the rows as they are and updates the played and favourite marks in them. The Played and Favourite buttons on a card of the tab still reshuffle it, as Jellyfin has it. Jellyfin issue:
+                                                <div>Each genre's row asks for the whole page to be fetched again whenever something is played or marked, so with 100 genres it is fetched 100 times over. The fix fetches it once. The rows still come back in a new random order, as Jellyfin has it. Jellyfin issue:
                                                     <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8993" target="_blank" rel="noopener">jellyfin-web #8993</a>.</div>
                                             </details>
                                         </div>

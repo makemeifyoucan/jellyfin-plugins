@@ -106,6 +106,30 @@ function randomMarked(q, now) {
     }
 }
 
+// Puts a UserDataChanged message's user data (as the server now has it: played, position, favourite; byId, by item
+// id) into the items of the kept Random answers that it names.
+function keepUserData(views, byId) {
+    if (!Object.keys(byId).length) {
+        return;
+    }
+    views.forEach(function (q) {
+        var answer = q.state.data, items = answer && answer.Items, updated = null;
+        if (!keptRandom(q) || !Array.isArray(items) || typeof q.setData !== 'function') {
+            return;
+        }
+        items.forEach(function (item, i) {
+            var u = item && item.UserData ? byId[idOf(item.Id)] : null;
+            if (u) {
+                updated = updated || items.slice();
+                updated[i] = copyOf(item, { UserData: copyOf(item.UserData, u) });
+            }
+        });
+        if (updated) {
+            q.setData(copyOf(answer, { Items: updated }), { manual: true });
+        }
+    });
+}
+
 // A UserDataChanged message (onUserDataChanged): its user data put into the kept answers; checking, a shown Random
 // view that Jellyfin leaves alone for USER_DATA_JUDGE_AFTER is a clean pass. Nothing to do while watching, or
 // before a Random view was seen.
@@ -116,9 +140,7 @@ function randomUserData(client, userId, byId) {
     var views = userQueries(client, userId, function (key) {
         return randomView(libraryView(key));
     });
-    views.filter(keptRandom).forEach(function (q) {
-        putUserData(q, byId);
-    });
+    keepUserData(views, byId);
     var shown = checking('random-sort') ? views.filter(shownRandom) : [], marks = randomMarks - randomMarksNow;
     if (shown.length) {
         setTimeout(function () {
