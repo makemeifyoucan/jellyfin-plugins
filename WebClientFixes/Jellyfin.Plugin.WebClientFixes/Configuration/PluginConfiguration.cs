@@ -93,6 +93,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a quality, audio or subtitle change (or a seek in a transcode, or the retry after a playback error) made before the first stream plays stays the stream jellyfin-web keeps for the player, instead of jellyfin-web going back to the first stream once that first play settles (not reported).</summary>
     public bool FixStreamEarly { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a song or video playing in jellyfin-web's players waits for the server while it restarts or can't be reached, and goes on where it was, instead of freezing with its saved place lost, or stopping (not reported).</summary>
+    public bool FixServerWait { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a Next pressed while a pressed Next's song still loads is kept back and carried out once that song has started, instead of loading the same song a second time and moving on by one song only (not reported).</summary>
     public bool FixNextTwice { get; set; } = true;
 
