@@ -8,12 +8,25 @@
 // server has for reading the same file, /Items/<id>/File. It answers any signed-in user who may see the item
 // (LibraryController.cs 109-133), so this gives nobody a file they couldn't get before. A download the user starts is a
 // page the browser opens, not such a request: it is left alone, and refused as before.
+// A user who may download is left to Jellyfin: their books open anyway, and the server lists each in its activity.
+// Who may is read from the user as jellyfin-web's API client keeps it on the device (jellyfin-apiclient's
+// getCurrentUser: localStorage, 'user-<user id>-<server id>'); not known counts as not allowed.
 // Not checked: a reader that asks for another address by itself changes nothing here.
 var DOWNLOAD_URL = /(\/Items\/[0-9a-f-]{32,36})\/Download(?=\?|$)/i;
 
+// Whether the signed-in user is known to be allowed downloads. A failure is no.
+function mayDownload() {
+    try {
+        var user = localStorage.getItem('user-' + signedInUser() + '-' + window.ApiClient.serverId());
+        return JSON.parse(user).Policy.EnableContentDownloading === true;
+    } catch (e) {
+        return false;
+    }
+}
+
 FIXES['book-reader'] = function () {
     onRequestUrl(function (method, url) {
-        if (method !== 'GET' || !DOWNLOAD_URL.test(url)) {
+        if (method !== 'GET' || !DOWNLOAD_URL.test(url) || mayDownload()) {
             return null;
         }
         applied('book-reader', 'had a book opened from the address for reading, not the one for downloads');
