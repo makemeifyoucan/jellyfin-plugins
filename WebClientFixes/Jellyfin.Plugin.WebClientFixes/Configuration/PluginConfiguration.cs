@@ -66,6 +66,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
     public bool FixShuffleOrder { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether Shuffle and Play All in a filtered view play from every show or album shown: jellyfin-web plays the first one alone, or nothing (jellyfin-web #8505, #8834, #6955).</summary>
+    public bool FixFilteredPlay { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether playing the items already queued again (Play on a track of the album playing) keeps the repeat mode, which jellyfin-web turns off at every play (jellyfin-web #6908, #8595).</summary>
     public bool FixRepeatMode { get; set; } = true;
 
