@@ -337,9 +337,9 @@ public sealed class ProgressStore : IDisposable
     /// any is put on a new one, as files renumbered in place take each other's items. A place already there stays when it is
     /// of the same file (<paramref name="keyOf"/>: an item's file now) and heard later; one of another file gives way.
     /// One stored since with another file's key than the move was made for (Key) is the new file's own, and isn't moved.
-    /// Returns the items whose place changed, with the place each has now (null: none).
+    /// Returns the items whose place changed, those it left too.
     /// </summary>
-    public List<(Guid User, Guid Item, TrackedPosition? Position)> MovePositions(IReadOnlyList<(Guid User, Guid From, Guid To, Library.FileKey Key)> moves, Func<Guid, Library.FileKey?> keyOf)
+    public IReadOnlyCollection<(Guid User, Guid Item)> MovePositions(IReadOnlyList<(Guid User, Guid From, Guid To, Library.FileKey Key)> moves, Func<Guid, Library.FileKey?> keyOf)
     {
         lock (_lock)
         {
@@ -382,7 +382,7 @@ public sealed class ProgressStore : IDisposable
                 MarkDirty();
             }
 
-            return touched.Select(t => (t.User, t.Item, _users[t.User].Items.GetValueOrDefault(t.Item)?.Copy())).ToList();
+            return touched;
         }
     }
 

@@ -4967,6 +4967,7 @@ PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- whole-plugin review before 0.10.1.0, round 1: the library
 var upDir = $"{Root}/Naomi Novik/Uprooted";
+Folder FolderAt(string path) => new() { Id = Guid.NewGuid(), Path = path, Name = Path.GetFileName(path) };
 AudioBook UpPart(string dir, string name, long size)
 {
     var part = Ab($"{dir}/{name}", 10, name: Path.GetFileNameWithoutExtension(name));
@@ -5377,7 +5378,7 @@ allItems.RemoveAll(catchParts.Contains);
 // (dogear-bug-split-book-bookmarks)
 {
     var halfDirs = new[] { "Halved", "Halved, Part Two", "Halved, a copy" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
-    var halfFolders = halfDirs.Select(d => new Folder { Id = Guid.NewGuid(), Path = d, Name = Path.GetFileName(d) }).ToArray();
+    var halfFolders = halfDirs.Select(FolderAt).ToArray();
     var halfFiles = Enumerable.Range(1, 4).Select(n => UpPart(halfDirs[0], $"0{n}.mp3", 2_600_000 + n)).ToArray();
     folders.Add(halfFolders[0]);
     allItems.AddRange(halfFiles);
@@ -5405,7 +5406,7 @@ allItems.RemoveAll(catchParts.Contains);
 
     // The first two files moved out, the others renumbered: a bookmark and a place in the first go along.
     var headDirs = new[] { "Headed", "Headed, Part One" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
-    var headFolders = headDirs.Select(d => new Folder { Id = Guid.NewGuid(), Path = d, Name = Path.GetFileName(d) }).ToArray();
+    var headFolders = headDirs.Select(FolderAt).ToArray();
     var headFiles = Enumerable.Range(1, 4).Select(n => UpPart(headDirs[0], $"0{n}.mp3", 2_700_000 + n)).ToArray();
     folders.Add(headFolders[0]);
     allItems.AddRange(headFiles);
@@ -5427,7 +5428,7 @@ allItems.RemoveAll(catchParts.Contains);
     // Two copies of a book, both there for long: one's files renamed or replaced, its bookmark stays, though the other
     // copy still has the file as it was.
     var twinDirs = new[] { "Twin", "Twin, the other" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
-    var twinFolders = twinDirs.Select(d => new Folder { Id = Guid.NewGuid(), Path = d, Name = Path.GetFileName(d) }).ToArray();
+    var twinFolders = twinDirs.Select(FolderAt).ToArray();
     AudioBook[] TwinFiles(string dir, string name, long size) => Enumerable.Range(1, 2).Select(n => UpPart(dir, $"{name}{n}.mp3", size)).ToArray();
     var (twin, twinOther) = (TwinFiles(twinDirs[0], "0", 2_800_000), TwinFiles(twinDirs[1], "0", 2_800_000));
     async Task TwinNow(AudioBook[] files)
@@ -5485,11 +5486,10 @@ using (var nestIndex = new BookIndex(nestLibrary, overrides, NullLogger<BookInde
 
     // A book's files moved elsewhere, its old folder left behind with a cover in it: Jellyfin still has the folder's item.
     // And a copy of a book whose drive is away, its folder's item kept too: another copy, in the library, takes nothing.
-    Folder NestFolder(string path) => new() { Id = Guid.NewGuid(), Path = path, Name = Path.GetFileName(path) };
-    var coverFolder = NestFolder(Path.Combine(nestRoot, "Author", "Left cover"));
-    var coverNew = NestFolder(Path.Combine(nestRoot, "Author", "Covered"));
-    var awayFolder = NestFolder(Path.Combine(nestRoot + "-unplugged", "Author", "Two copies"));
-    var copyFolder = NestFolder(Path.Combine(nestRoot, "Author", "Two copies"));
+    var coverFolder = FolderAt(Path.Combine(nestRoot, "Author", "Left cover"));
+    var coverNew = FolderAt(Path.Combine(nestRoot, "Author", "Covered"));
+    var awayFolder = FolderAt(Path.Combine(nestRoot + "-unplugged", "Author", "Two copies"));
+    var copyFolder = FolderAt(Path.Combine(nestRoot, "Author", "Two copies"));
     Directory.CreateDirectory(coverFolder.Path);
     File.WriteAllBytes(Path.Combine(coverFolder.Path, "cover.jpg"), new byte[10]);
     nestItems.AddRange(new[] { coverFolder, coverNew, awayFolder, copyFolder });
@@ -5527,7 +5527,7 @@ foreach (var (what, wanted, dsSteps) in new (string, string, Func<BaseItem[], IE
 })
 {
     var dsDirs = new[] { "", " (2016)" }.Select(d => $"{Root}/Naomi Novik/Discs, {what}{d}").ToArray();
-    var dsFolders = dsDirs.Select(d => new Folder { Id = Guid.NewGuid(), Path = d, Name = Path.GetFileName(d) }).ToArray();
+    var dsFolders = dsDirs.Select(FolderAt).ToArray();
     var dsFiles = Enumerable.Range(1, 3).Select(n => (BaseItem)UpPart(dsDirs[0], $"Disc {n}/01.mp3", 2_400_000 + (n * 10))).ToArray();
     await DiscsNow(dsFolders[0], dsFiles);
     var dsKey = FileKey.From(dsFiles[0].Size, dsFiles[0].Path);
