@@ -1106,9 +1106,9 @@
         }, T.reloadIn);
     }
 
-    // Shown again, until answered, at the next page opened with nothing playing. A moment later, as a player stops while
-    // its page goes. Never a reload by itself: no moment is known to be safe for one (something is being typed, or a play
-    // is on its way), and a card too early or too late does no harm.
+    // Shown again at each page opened with nothing playing, until answered. A moment later, as a player stops while its
+    // page goes. Never a reload by itself: no moment is known to be safe for one (something is being typed, or a play is
+    // on its way), and a card too early or too late does no harm.
     function offerReload() {
         setTimeout(function () {
             if (!owed || dialog || (mon && mon !== owed) || playsHere()) {
@@ -1119,7 +1119,6 @@
             }
             mon = owed;
             showReport(mon);
-            clearTimeout(timer);
         }, T.quietLook);
     }
 

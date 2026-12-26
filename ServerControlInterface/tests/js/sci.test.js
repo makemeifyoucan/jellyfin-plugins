@@ -1544,7 +1544,7 @@ run(async () => {
     const said = t => t.navigations.length + ' ' + (t.card() && t.card().textContent);
     const offered = t => !!t.card() && OFFER.test(t.card().textContent) && !!t.card().querySelector('[data-sci="reload"]') && !!t.card().querySelector('[data-sci="done"]');
     {
-        // The offer goes by itself, as over a film; comes again at the next page with nothing playing, and then stays.
+        // The offer goes by itself, as over a film, and comes again at each page with nothing playing until it is answered.
         const t = await open();
         const el = playIn(t);
         await restartedWith(t);
@@ -1558,12 +1558,12 @@ run(async () => {
         el.removeAttribute('src');
         t.doc.title = 'Movies';
         goTo(t, '#/movies');
-        await until(() => t.card(), 1000);
+        const again = await until(() => offered(t), 1000);
         await wait(500);
-        check('playing: ended, and another page: offered again until answered, no reload by itself', offered(t) && t.navigations.length === 0, said(t));
+        check('playing: ended, and another page: offered again, then gone again, no reload by itself', again && !t.card() && t.navigations.length === 0, again + ' ' + said(t));
         goTo(t, '#/home?query=star');
-        await wait(200);
-        check('playing: ...on the pages after too', offered(t) && t.navigations.length === 0, said(t));
+        await until(() => t.card(), 1000);
+        check('playing: ...and at the page after', offered(t) && t.navigations.length === 0, said(t));
         t.click(t.card().querySelector('[data-sci="reload"]'));
         const kept = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
         check('playing: Reload now reloads, the tab\'s title then that of the page', t.navigations.length === 1 && kept.title === 'Movies' && t.errors.length === 0,
@@ -1572,15 +1572,16 @@ run(async () => {
     }
     {
         // The video page counts by its address, whatever its player holds. Left while the card still shows, its player
-        // stopping a moment later: the card stays past its time.
+        // stopping a moment later: the card stays its time from then.
         const t = await open({ hash: '#/video' });
         const el = playIn(t, 'video');
         await restartedWith(t);
         const waits = offered(t);
+        await wait(150);
         goTo(t, '#/home');
         await wait(20);
         el.remove();
-        await wait(500);
+        await wait(250);
         check('playing: the video page counts, and leaving it keeps the offer', waits && offered(t) && t.navigations.length === 0, waits + ' ' + said(t));
         await shut(t);
     }
