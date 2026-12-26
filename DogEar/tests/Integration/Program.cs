@@ -9703,10 +9703,10 @@ Book BookOf(string dir, IEnumerable<string> files)
     File.WriteAllText(cutTwice.Finals[1], "a file of that name put there since, not the job's");
     using var cutTwiceCombiner = LateCombiner(DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(cutTwice, true)))));
     bool? inOrder = null;
-    SetStatic(CombinerType, "BeforeDelete", new Action<string>(f => { if (f == cutTwice.Finals[0]) { inOrder ??= cutTwice.Originals.All(File.Exists) && File.Exists(cutTwice.Partials[1]); } }));
+    SetStatic(CombinerType, "BeforeFile", new Action<string>(f => { if (f == cutTwice.Finals[0]) { inOrder ??= cutTwice.Originals.All(File.Exists) && File.Exists(cutTwice.Partials[1]); } }));
     await cutTwiceCombiner.StartAsync(default);
     await cutTwiceCombiner.StopAsync(default);
-    SetStatic(CombinerType, "BeforeDelete", null);
+    SetStatic(CombinerType, "BeforeFile", null);
     Check("killed in its commit: the originals go back first, and the partial files, which tell the new files from others', go last",
         inOrder == true && PutBack(cutTwice) && File.Exists(cutTwice.Finals[1]) && !File.Exists(cutTwice.Partials[1]), $"{inOrder} {PutBack(cutTwice)}");
 }

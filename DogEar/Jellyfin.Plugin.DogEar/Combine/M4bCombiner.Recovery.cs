@@ -102,8 +102,8 @@ public sealed partial class M4bCombiner
     /// <summary>Test hook: runs in StartAsync between the read of the running record and the check of the hold.</summary>
     internal static Action? BeforeCleanUpCheck { get; set; }
 
-    /// <summary>Test hook: runs before a new or partial file is deleted; one that throws is a file held open (Windows).</summary>
-    internal static Action<string>? BeforeDelete { get; set; }
+    /// <summary>Test hook: runs before an undo moves an original back or deletes a file; one that throws is a file held open (Windows).</summary>
+    internal static Action<string>? BeforeFile { get; set; }
 
     /// <summary>Test hook: runs inside the late cleanup's locked part, before it checks _stopping.</summary>
     internal static Action? InsideLateCleanUpLock { get; set; }

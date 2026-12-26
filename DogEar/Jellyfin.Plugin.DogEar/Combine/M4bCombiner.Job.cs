@@ -260,15 +260,16 @@ public sealed partial class M4bCombiner
         catch (Exception ex)
         {
             var back = UndoCommit(folder, moved, job.Migration, job.NewPaths);
+            var left = DeleteNewFiles(placed); // before KeepUndo, whose record no longer names them, should the server stop meanwhile
             if (!back)
             {
                 KeepUndo(job);
                 keepRecord = true;
             }
 
-            if (DeleteNewFiles(placed) is { Count: > 0 } left && back)
+            if (left.Count > 0)
             {
-                throw new InvalidOperationException($"{ex.Message} The change was undone, but something on the server has a new file open, so it couldn't be deleted. Delete it by hand, or the book has that part twice: {string.Join(", ", left)}", ex);
+                throw new InvalidOperationException($"{ex.Message} Something on the server has a new file open, so it couldn't be deleted. Once the book's original files are all in place, delete it by hand, or the book has that part twice: {string.Join(", ", left)}", ex);
             }
 
             throw;
@@ -679,7 +680,7 @@ public sealed partial class M4bCombiner
 
         if (left.Count > 0)
         {
-            _logger.LogError("DogEar: a change was undone, but its new files couldn't be deleted: {Files}", string.Join(", ", left));
+            _logger.LogError("DogEar: new files of a change that failed couldn't be deleted. Once the book's original files are all in place, delete them by hand: {Files}", string.Join(", ", left));
         }
 
         return left;
@@ -711,6 +712,7 @@ public sealed partial class M4bCombiner
             var (from, to) = moved[i];
             try
             {
+                BeforeFile?.Invoke(to);
                 MoveFile(to, from);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -742,7 +744,7 @@ public sealed partial class M4bCombiner
         {
             if (File.Exists(path))
             {
-                BeforeDelete?.Invoke(path);
+                BeforeFile?.Invoke(path);
                 File.Delete(path);
             }
 
