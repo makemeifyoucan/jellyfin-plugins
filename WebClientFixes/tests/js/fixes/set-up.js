@@ -204,7 +204,7 @@ test('set-up', async check => {
     const methods = names => Object.fromEntries(names.map(n => [n, n === 'getPlayers' ? () => [] : () => {}]));
     const page = async (ua, app, desktop) => {
         const events = jellyfinEvents(), pm = fakePm(methods(pmNames.filter(n => !(n in fakePm())))), shell = methods(shellNames);
-        pm._playQueueManager = methods(['getPlaylist', 'getRepeatMode', 'setRepeatMode', 'setPlaylist']); // its queue (repeat-mode)
+        pm._playQueueManager = methods(['getPlaylist', 'getRepeatMode', 'setRepeatMode', 'setPlaylist', 'queue', 'queueNext']); // its queue (repeat-mode, playlist-twice)
         const { w } = await setup(all, { events, ua, app: app && pm, before: win => {
             win.fetch = () => Promise.resolve({ ok: true, status: 200 });
             if (app) {
@@ -237,13 +237,13 @@ test('set-up', async check => {
     const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
     const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
     const player = 'player.play:9,player.getDeviceProfile:1';
-    const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:1';
+    const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:2,playQueueManager.queue:1,playQueueManager.queueNext:1';
     check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
-        'Storage.setItem:1,Events.trigger:1,playbackManager.play:7,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
+        'Storage.setItem:1,Events.trigger:1,playbackManager.play:8,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.previousTrack:3', pmStreams,
         'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
     const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
-    check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:6,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
-    check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:6,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:5,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
+    check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:7,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:4,playbackManager.seek:1,playbackManager.previousTrack:3'), chrome);
+    check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:7,playbackManager.getPlayerState:1,playbackManager.stop:3,playbackManager.playPause:1,playbackManager.nextTrack:5,playbackManager.seek:1,playbackManager.previousTrack:4'), desktop);
 });
 test('set-up', async check => {
     // Every fix's file shares the script's one scope, where a second function of the same name silently replaces the

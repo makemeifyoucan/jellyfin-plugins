@@ -110,10 +110,12 @@
     // @include fixes/list-pick.js
     // @include fixes/deleted-rows.js
     // @include fixes/shuffle-order.js
+    // @include fixes/filtered-play.js
     // @include fixes/repeat-mode.js
     // @include fixes/library-flash.js
     // @include fixes/back-place.js
     // @include fixes/random-sort.js
+    // @include fixes/genres-refresh.js
     // @include fixes/stream-position.js
     // @include fixes/stream-speed.js
     // @include fixes/stream-stop.js
@@ -121,6 +123,7 @@
     // @include fixes/server-wait.js
     // @include fixes/next-twice.js
     // @include fixes/next-repeat.js
+    // @include fixes/playlist-twice.js
     // @include fixes/skipped-load.js
     // @include fixes/next-stop.js
     // @include fixes/loading-place.js

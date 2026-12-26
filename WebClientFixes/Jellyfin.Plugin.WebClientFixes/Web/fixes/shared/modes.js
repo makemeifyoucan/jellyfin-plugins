@@ -60,6 +60,17 @@ function copyOf(o, changes) {
     return c;
 }
 
+// A copy of list in random order.
+function shuffled(list) {
+    var copy = list.slice();
+    for (var i = copy.length - 1; i > 0; i--) {
+        var j = Math.floor(Math.random() * (i + 1)), t = copy[i];
+        copy[i] = copy[j];
+        copy[j] = t;
+    }
+    return copy;
+}
+
 // A fix's handler that threw in a hook of jellyfin-web's or the browser's: what it hooks named in the console and
 // W.failed. A step the fix takes through Jellyfin's code (a destroy, an invalidate, the router's back) failing is
 // the fix's; Jellyfin's own listeners failing on an event Jellyfin would have had anyway are Jellyfin's, not listed.
