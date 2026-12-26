@@ -76,7 +76,7 @@ public sealed class SessionsHardwareFilter : IAsyncActionFilter
             : next();
     }
 
-    private static TranscodingInfo Copy(TranscodingInfo from)
+    internal static TranscodingInfo Copy(TranscodingInfo from)
     {
         var to = new TranscodingInfo();
         foreach (var p in Copied)
