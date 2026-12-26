@@ -32,9 +32,10 @@
 // jellyfin-web's theme media isn't the user's pick: it passes over nothing but theme media. So:
 // 6. Theme media that has started, the current item as another of Jellyfin's players is handed a stream, is stopped in
 //    its player, and Jellyfin hears it as any stop: reported, its queue emptied, no player current. Without the
-//    fade-out, which would end, and empty the queue, once the new item had started. Not while it fades out already:
-//    cut short, that stop never ends, nor does a pick waiting for it (audio-fade); nor while it changes its stream,
-//    when Jellyfin ignores a stop (3539).
+//    fade-out, which would end, and empty the queue, once the new item had started. A Stop's fade-out is cut
+//    short for the same reason (its volume is audio-fade's to put back). Not one of onPlaybackChanging, which doesn't
+//    listen for the 'stopped' meanwhile (3623): the pick waiting for it would never play. Nor while the theme changes
+//    its stream, when Jellyfin ignores a stop (3539).
 // 7. Theme media reaching its player as a song or video of the user's loads or plays in another never plays. Nor does
 //    it once that item is stopped as it loads, until its play answers: Jellyfin can still start it (next-stop's first
 //    part).
@@ -137,7 +138,7 @@ function streamPlays(stream) {
 function stopTheme() {
     var player = currentPlayer(foundPm);
     if (webPlayer(player) && streamPlays(player.streamInfo) && themeStream(player.streamInfo) &&
-        !player.isChangingStream && !player._isFadingOut) {
+        !player.isChangingStream && listening(player, 'stopped')) {
         foundPm._playNextAfterEnded = false; // as before the stop of any pick (2645): not on to the next theme song
         player.stop(false);
         applied('skipped-load', 'stopped a theme song or video as another item began to load');
