@@ -1861,6 +1861,8 @@ using (var dfHttp = new HttpClient())
     await Task.WhenAll(DfDelete($"/Items/{dfFirst:N}"), DfDelete($"/Items/{dfSecond:N}"));
     dfWorld.Together = null;
     Check("delete-folder: two books of one name deleted at the same time: they take turns, and what both use goes with the last", DfLeft("alike-together").Length == 0 && DfStepped() == 43, $"{DfLeft("alike-together")} {DfStepped()}");
+    var dfBif = await DfTry("alike-bif", "Clip.mp4", "Clip-320-10.bif") + " " + await DfShared("alike-bifs", ["Clip.mp4", "Clip-2.mp4", "Clip-320-10.bif", "Clip-2-320-10.bif"]);
+    Check("delete-folder: a video's previews (.bif, named with a dash) are its own: the folder goes, or they alone; another's stay", dfBif == "gone Clip-2-320-10.bif,Clip-2.mp4" && DfStepped() == 44, $"{dfBif} {DfStepped()}");
     Check("delete-folder: outside a delete, Jellyfin's listing is whole", BaseItem.FileSystem.GetFiles(DfPath("alike"), [".jpg", ".bif"], false, false).Count() == 4, "listed");
     dfWorld.Library = null;
     dfWorld.Fails = true;
