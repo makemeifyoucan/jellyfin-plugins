@@ -30,6 +30,7 @@ sealed class Covers : Shop
         yield return t => t.NoImage();
         yield return t => t.GivesWay("a damaged one", locked: false);
         yield return t => t.GivesWay("one that can't be opened", locked: true);
+        yield return t => t.FullDisk();
         yield return t => t.WorkFolder();
     }
 
@@ -102,6 +103,23 @@ sealed class Covers : Shop
         Check($"cover: {kind} gives way to a file's own", ok && cover == "png", $"{said} {cover}");
     }
 
+    // An ffmpeg that can't write the JPEG it makes of the book's WebP, as on a full disk: that says nothing against the cover.
+    private async Task FullDisk()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+
+        var book = await TwoFiles("Covered");
+        var (own, other) = (Path.Combine(work, "folder.webp"), Path.Combine(work, "other.png"));
+        await Make(own, "color=c=red:s=64x64", "-frames:v", "1", "-c:v", "libwebp", "-f", "webp");
+        await Make(other, "color=c=red:s=64x64", "-frames:v", "1");
+        book.Representative.ImageInfos = Image(own);
+        book.Files[1].ImageInfos = Image(other);
+        var full = Path.Combine(work, "full");
+        await WriteProgram(full, "#!/bin/sh\nfor out; do :; done\ncase \"$out\" in *.jpg) echo 'No space left on device' >&2; exit 1 ;; esac\nexec ffmpeg \"$@\"\n");
+        var (ok, said, cover) = await Combined(book, NewCombiner(EncoderAt(full)));
+        Check("cover: a full disk doesn't put a file's cover in for the book's", ok && cover == "mjpeg", $"{said} {cover}");
+    }
+
     // The temporary folder is gone (a cache cleared at a restart). Run by itself: it is the whole program's.
     public async Task NoTemporaryFolder()
     {
@@ -139,10 +157,10 @@ sealed class Covers : Shop
     private static ItemImageInfo[] Image(string path) => new[] { new ItemImageInfo { Path = path, Type = ImageType.Primary } };
 
     // Whether the combine was done, what it said, and the kind of cover in the new file ("": none).
-    private async Task<(bool Ok, string Said, string Cover)> Combined(Book book)
+    private async Task<(bool Ok, string Said, string Cover)> Combined(Book book, M4bCombiner? by = null)
     {
-        var refused = await combiner.StartAsync(book, true, AudioFormat.Aac, default);
-        var status = await Done(book);
+        var refused = await (by ?? combiner).StartAsync(book, true, AudioFormat.Aac, default);
+        var status = await Done(book, by);
         var made = Path.Combine(book.FolderPath!, book.Title + ".m4b");
         return (status.State == "done", $"{status.State} {refused} {status.Message}", File.Exists(made) ? CoverCodec(await ProbeAll(made)) : "no file");
     }

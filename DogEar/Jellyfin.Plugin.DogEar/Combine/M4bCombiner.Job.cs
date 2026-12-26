@@ -476,17 +476,18 @@ public sealed partial class M4bCombiner
             }
 
             await File.WriteAllBytesAsync(copy, image, ct).ConfigureAwait(false); // a failure ends the job: the cover isn't at fault
-            string[] input = ["-f", kind, "-i", copy];
             if (kind is "jpeg_pipe" or "png_pipe")
             {
-                return input;
+                return ["-f", kind, "-i", copy];
             }
 
-            var made = Path.Combine(work, "cover.jpg");
-            var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, ["-hide_banner", "-nostdin", "-y", "-v", "error", .. input, "-frames:v", "1", "-q:v", "2", made], null, ct).ConfigureAwait(false);
+            // Written here, not by ffmpeg: its failure would be the same for a full disk as for a cover it can't read.
+            using var jpeg = new MemoryStream();
+            var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, ["-hide_banner", "-nostdin", "-v", "error", "-f", kind, "-i", copy, "-frames:v", "1", "-q:v", "2", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"], null, ct, read: (from, token) => from.CopyToAsync(jpeg, token)).ConfigureAwait(false);
             if (code == 0)
             {
-                return ["-f", "jpeg_pipe", "-i", made];
+                await File.WriteAllBytesAsync(copy, jpeg.ToArray(), ct).ConfigureAwait(false);
+                return ["-f", "jpeg_pipe", "-i", copy];
             }
 
             _logger.LogWarning("DogEar: ffmpeg can't read the cover {Cover} of '{Title}': {Error}", path, book.Title, LastLines(err));
