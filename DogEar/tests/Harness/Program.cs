@@ -164,6 +164,7 @@ foreach (var (folder, title, number) in new[]
     ("Pratchett/Discworld/10 (Volker Kutscher)", "10 (Volker Kutscher)", "10"),
     ("Pratchett/Discworld/Discworld 10 [Book Club Edition]", "Discworld 10 [Book Club Edition]", "10"),
     ("Author/Series/Book 2 Of 3", "Book 2 Of 3", "2"),
+    ("Author/Series/Book 2 Of 3 [Stephen Fry]", "Book 2 Of 3 [Stephen Fry]", "2"),
     ("Stephen King/It/It, Part 2", "It", "2"),
     ("Author/Discworld/Discworld Vol. 3 Title", "Title", "3"),
     ("Author/Discworld/Discworld Bookends", "Discworld Bookends", ""),

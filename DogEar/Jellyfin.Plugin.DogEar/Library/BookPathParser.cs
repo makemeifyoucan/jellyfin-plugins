@@ -49,7 +49,7 @@ public static partial class BookPathParser
     // "10 [Stephen Fry]", "Book 2 of 3". The name stays the title. Not a bracket with a number of its own, which is the
     // book's ("13 (Book 2)") or a part's, each a book here ("Book 3 (Part 1)"): TrailingIndexRegex reads it at the name's
     // end, and elsewhere the name gives no number. Nor "2 Of Mice and Men".
-    [GeneratedRegex("^" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)(?:\s*[(\[](?!\s*" + NumberLabel + @"[0-9]).*|\s+(?:(?-i:of)\s.*|of\s+[0-9]+))?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)(?:\s*[(\[](?!\s*" + NumberLabel + @"[0-9]).*|\s+(?:(?-i:of)\s.*|of\s+[0-9]+\b.*))?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OnlyIndexRegex();
 
     // "(2004)" or "[2004]" anywhere, or a leading "2004 - "
