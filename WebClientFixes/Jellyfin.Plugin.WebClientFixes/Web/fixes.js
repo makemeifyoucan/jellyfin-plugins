@@ -16,9 +16,10 @@
  * - fixes/shared/: what the fixes share (modes and the console, telling the server, the page, requests, waiting for
  *   jellyfin-web's objects, playback, the query cache, the Chromecast player, Web Audio);
  * - fixes/<id>.js: a fix each, in the settings page's order (Android, phones, TVs, computers, every device), ending with
- *   FIXES['<id>'], the function that installs its hooks. playing-favorite, late-stop, app-script-cache,
- *   sessions-hardware and library-add-scan have none: they work on the server alone (Web/PlayingFavorite.cs,
- *   Web/LateStop.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs, Web/LibraryAddScan.cs).
+ *   FIXES['<id>'], the function that installs its hooks. playing-favorite, late-stop, remote-sessions,
+ *   app-script-cache, sessions-hardware and library-add-scan have none: they work on the server alone
+ *   (Web/PlayingFavorite.cs, Web/LateStop.cs, Web/RemoteSessions.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs,
+ *   Web/LibraryAddScan.cs).
  * Then the start calls the functions of the fixes that are on, each on its own so one failing can't stop the others.
  *
  * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one
