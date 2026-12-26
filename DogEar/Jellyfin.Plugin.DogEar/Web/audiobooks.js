@@ -6291,6 +6291,24 @@
         });
     }
 
+    // The loaded book's details as they are now, the player at the same place in them: in its file, whichever number that
+    // has now, or in the file of the same number when the files are others but as many (converted one by one). Combined, it
+    // is where the server has the book: the old files' lengths can have been guesses, and what was picked was in those files.
+    function showAgain(fresh) {
+        var at = place(), old = state.detail.Files, p = fresh.Book.Progress;
+        showDetail(fresh);
+        var i = old[at.file] ? fileIndexOf(normId(old[at.file].ItemId)) : -1;
+        if (i >= 0) {
+            at.file = i;
+        } else if (fresh.Files.length !== old.length || !fresh.Files[at.file]) {
+            var on = p && p.IsStarted && !p.IsFinished;
+            at = { file: on ? p.FileIndex : 0, pos: on ? p.PositionTicks : 0 };
+            state.pickedBook = null;
+        }
+        state.fileIndex = at.file;
+        state.pos = at.pos;
+    }
+
     // After a change to a book (its progress, favourite, bookmarks, an admin's edit): its cached details are dropped, the
     // player's copy is loaded afresh if it is that book, and every page showing books redraws.
     function bookChanged(id) {
@@ -6301,14 +6319,7 @@
                     // This device's speed and boost stay: saveSettings changes them before the server has them, and an
                     // answer that left before a change was stored would put the old ones back.
                     fresh.Settings = state.detail.Settings;
-                    var at = place(), was = state.detail.Files[at.file], inBookAt = bookAt(at);
-                    showDetail(fresh);
-                    at.file = was ? fileIndexOf(normId(was.ItemId)) : -1;
-                    if (at.file < 0) {
-                        at = placeAt(inBookAt); // its file gone (combined): as far in the book
-                    }
-                    state.fileIndex = at.file;
-                    state.pos = at.pos;
+                    showAgain(fresh);
                     render();
                     tickSoon(); // its chapters, as the lock screen shows them and as moments to wake for
                 }
