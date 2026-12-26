@@ -371,7 +371,7 @@ run(async () => {
         shown.parts = Object.assign({}, PARTS, { ServerVersionNow: '12.5.0', Parts: [{ Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: 'version' }, { Name: 'Branding', Files: ['config/branding.xml'], Same: false, Blocked: 'version' }, { Name: 'Trakt', Files: ['plugins/configurations/Trakt.xml'], Same: false, Blocked: 'unread' }, { Name: 'Logging', Files: ['config/Logging.json'], Same: false, Blocked: 'case' }] });
         button('putback', 'f').click();
         await until(form);
-        check('a copy of which nothing can be put back: said, why, no button to', /^Nothing in the copy made .* can be put back\./.test(form().textContent) && /General, Branding \(this copy is from Jellyfin 12\.4\.0, and 12\.5\.0 runs now\)/.test(form().textContent) && /Trakt \(Jellyfin can't read it \(a control character in it, say\), and would start from its defaults\)/.test(form().textContent) && /Logging \(its file's name has other capitals than the one that is read\)/.test(form().textContent) && !form().querySelector('[type="submit"]') && doc.activeElement.textContent === 'Close', form().textContent);
+        check('a copy of which nothing can be put back: said, why, no button to', /^Nothing in the copy made .* can be put back\./.test(form().textContent) && /General, Branding \(this copy is from Jellyfin 12\.4\.0, and 12\.5\.0 runs now\)/.test(form().textContent) && /Trakt \(Jellyfin can't read it \(a control character in it, say\), and would start from its defaults\)/.test(form().textContent) && /Logging \(its file's name, on this server or in the copy, has other capitals than Jellyfin or the plugin gives it\)/.test(form().textContent) && !form().querySelector('[type="submit"]') && doc.activeElement.textContent === 'Close', form().textContent);
         check('Put back: no errors', errors.length === 0, errors.join(' | '));
         close();
     }
@@ -588,7 +588,7 @@ run(async () => {
         await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'keep']));
         check('one not put back because what is there can\'t be kept: said', lines().join() === '!Not put back: General (what is there now couldn\'t be kept first: the server\'s log says why).', lines().join('\n'));
         await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'case']));
-        check('one named in other capitals than Jellyfin\'s file, asked for before an update of the plugin: said', lines().join() === '!Not put back: General (its file\'s name has other capitals than the one that is read).', lines().join('\n'));
+        check('one named in other capitals than Jellyfin\'s file, asked for before an update of the plugin: said', lines().join() === '!Not put back: General (its file\'s name, on this server or in the copy, has other capitals than Jellyfin or the plugin gives it).', lines().join('\n'));
         await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['failed', 'changed']));
         check('one written over after it was put back: said', lines().join() === '!Not put back: General (it was, but was changed again before Jellyfin was up).', lines().join('\n'));
         await again(request());

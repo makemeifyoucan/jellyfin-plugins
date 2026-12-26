@@ -1105,10 +1105,13 @@
     // Players go on through a restart from what they have loaded, so the reload would be what stops them. Whether a
     // reload would stop something here: a player with an item loaded, playing or paused (jellyfin-web's own and DogEar's
     // take their element's source away at a stop: 12.4's src/components/htmlMediaHelper.js:188-192; in Safari hls.js
-    // gives it as a source inside), or its video page, whatever its player holds. Only looked at, never acted on.
-    function playsHere() {
+    // gives it as a source inside), or its video page, whatever its player holds. One whose stream broke off counts too,
+    // as Play can bring a book of DogEar's back, unless only whole ones are asked for. Only looked at, never acted on.
+    function playsHere(whole) {
         return /^#!?\/video\b/i.test(location.hash) ||
-            !!document.querySelector('audio[src]:not([src=""]),video[src]:not([src=""]),audio source,video source');
+            [].some.call(document.querySelectorAll('audio[src]:not([src=""]),video[src]:not([src=""]),audio source,video source'), function (e) {
+                return !(whole && (e.error || e.parentNode.error));
+            });
     }
 
     // The countdown, or an offer when something plays, also when it began during the countdown.
@@ -1134,13 +1137,15 @@
 
     // Shown again at each page opened with nothing playing, until answered. A moment later, as a player stops while its
     // page goes. Never a reload by itself: no moment is known to be safe for one (something is being typed, or a play is
-    // on its way), and a card too early or too late does no harm.
+    // on its way), and a card too early or too late does no harm. So a song whose stream broke off doesn't hold it back:
+    // jellyfin-web leaves its player as it is when the server is down for the retry too (12.4's
+    // src/components/playback/playbackmanager.js:3512-3525).
     function offerReload() {
         if (!owed) {
             return;
         }
         setTimeout(function () {
-            if (!owed || dialog || (mon && mon !== owed) || playsHere()) {
+            if (!owed || dialog || (mon && mon !== owed) || playsHere(true)) {
                 return;
             }
             if (!OUR_TITLE.test(document.title)) {

@@ -204,6 +204,13 @@ static class PutBack
         check("put back: not a file of Jellyfin's named in another case; the one named as Jellyfin does, and other files, all the same",
             told == "General!case, Branding!case, Transcoding!case, Transcoding=, Networking!case, Database engine!case, Logging!case, MIGRATIONS.xml!case, Mine.xml~", told);
 
+        // The server's own so named, and none named as Jellyfin does: on Windows it is the one in use, and what stays of it (its
+        // folders, the ffmpeg) is only looked for under the exact name.
+        then = new() { ["config/encoding.xml"] = Bytes("<A/>"), ["config/branding.xml"] = Bytes("<A/>") };
+        copy = new SettingsBackupManifest { Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
+        told = Told(SettingsPutBackRules.Choices(copy, then, new SettingsNow(string.Empty, [], [], new() { ["config/Encoding.xml"] = Bytes("<B/>") })));
+        check("put back: nor over one the server has under such a name alone", told == "Branding~, Transcoding!case", told);
+
         // A plugin's file goes by the name the plugin reads now, once it says which.
         then = new[] { "Dogear.xml", "DogEar.xml", "off.xml", "traKt.xml" }.ToDictionary(p => SettingsFiles.PluginsPrefix + p, _ => Bytes("<A/>"));
         copy = new SettingsBackupManifest { Plugins = [new() { Id = Guid.NewGuid(), Name = "Off", Version = "1.0", File = "off.xml" }], Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
