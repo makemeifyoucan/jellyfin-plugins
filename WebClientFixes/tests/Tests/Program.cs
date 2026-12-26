@@ -1777,7 +1777,7 @@ using (var dfHttp = new HttpClient())
     Check("delete-folder: in a library of no one type, a film in two files goes whole; what is named after the second may be the user's, and keeps the folder", dfParts == "gone Film cd2 cake.jpg,Film cd2.mkv" && DfStepped() == 30, $"{dfParts} {DfStepped()}");
     // Named after the item: beside another video, in a folder kept, and beside a song.
     // artwork: what the scan found of it; and a video's sound, as the scan takes every audio file named after it with a dot.
-    async Task<string> DfShared(string folder, string[] files, params string[] artwork) 
+    async Task<string> DfShared(string folder, string[] files, params string[] artwork)
         => await DfOther(new Video { AudioFiles = files.Where(f => Path.GetExtension(f) is ".ac3" or ".mp3").Select(f => DfPath(folder, f)).ToArray() }, folder, files, artwork);
 
     async Task<string> DfOther(BaseItem item, string folder, string[] files, params string[] artwork)
@@ -1825,6 +1825,9 @@ using (var dfHttp = new HttpClient())
     Check("delete-folder: a song's name on a picture: the album's, as Jellyfin gives a song no picture beside it; an audiobook's goes", dfTitle == "Beat It.mp3,Thriller-back.jpg,Thriller.jpg" && dfRead == "Two.m4b" && DfStepped() == 39, $"{dfTitle} {dfRead} {DfStepped()}");
     var dfSaved = await DfShared("alike-saved", ["Film.mkv", "Two.mkv", "Film-box.jpg", "Film-fanart3.jpg"], "Film-box.jpg", "Film-fanart3.jpg");
     Check("delete-folder: a picture goes with a video when Jellyfin has it as its artwork, of whatever kind", dfSaved == "Two.mkv" && DfStepped() == 39, $"{dfSaved} {DfStepped()}");
+    // A version has the pictures of the film's first one as its own (Video.UpdateToRepositoryAsync), 12.4.
+    var dfCuts = await DfShared("alike-cuts", ["Film.mkv", "Film 1080p.mkv", "Film 1080p-poster.jpg", "Film-2.mkv", "Film-2.jpg", "Film-poster.jpg"], "Film 1080p-poster.jpg", "Film-2.jpg", "Film-poster.jpg");
+    Check("delete-folder: a film's version deleted: the poster of the one that stays, which Jellyfin has as both's, stays", dfCuts == "Film 1080p-poster.jpg,Film 1080p.mkv,Film-2.jpg,Film-2.mkv" && DfStepped() == 40, $"{dfCuts} {DfStepped()}");
     Check("delete-folder: outside a delete, Jellyfin's listing is whole", BaseItem.FileSystem.GetFiles(DfPath("alike"), [".jpg", ".bif"], false, false).Count() == 4, "listed");
     dfWorld.Library = null;
     dfWorld.Fails = true;

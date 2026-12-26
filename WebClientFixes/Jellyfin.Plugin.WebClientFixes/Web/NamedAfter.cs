@@ -14,9 +14,10 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// subtitle, lyrics, .nfo and the like in its folder whose name begins with the item's (BaseItem.GetLocalMetadataFilesToDelete,
 /// MediaBrowser.Controller/Entities/BaseItem.cs 2640-2652, Jellyfin 12.4): IMG_10.jpg with IMG_1.mp4, "Film 2.srt" with
 /// Film.mkv, "Love Me.lrc" with Love.mp3. Seen live on 12.4 with no plugin.
-/// Here, of the pictures only those Jellyfin has as the item's artwork (ItemImageInfo): by its name alone, one can't be told
-/// from the user's own. Of the others, those named as Jellyfin looks for an item's files, its name alone or with a dot and
-/// more (MediaFlagDelimiters, Emby.Naming/Common/NamingOptions.cs 297-300), unless named so after another item beside it.
+/// Here, only those named as Jellyfin looks for an item's files: its name alone or with a dot and more (MediaFlagDelimiters,
+/// Emby.Naming/Common/NamingOptions.cs 297-300), a picture with a dash and more too (LocalImageProvider.cs 185); and not one
+/// named so after another item beside it. A picture also has to be one Jellyfin has as the item's artwork (ItemImageInfo): by
+/// its name alone it can't be told from the user's own. Nor by that alone: a film's versions all have the first one's.
 /// A file left for no one does no harm; one deleted may be the user's only copy.
 /// </summary>
 public sealed class NamedAfter
@@ -62,22 +63,23 @@ public sealed class NamedAfter
     /// <returns>The item's own.</returns>
     public IReadOnlyList<FileSystemMetadata> Own(IEnumerable<FileSystemMetadata> files)
     {
-        var all = files.ToLookup(f => BaseItem.SupportedImageExtensions.Contains(Path.GetExtension(f.FullName), StringComparer.OrdinalIgnoreCase));
-        var own = all[false].Where(f => IsAfter(f.FullName, _name)).ToList();
+        var own = files.Where(f => IsAfter(f.FullName, _name) && (!IsPicture(f.FullName) || _pictures.Contains(f.FullName))).ToList();
         if (own.Exists(f => IsLonger(f.FullName)))
         {
             var others = Directory.EnumerateFiles(_folder).Where(f => IsLonger(f) && _isItem(f)).Select(f => Path.GetFileNameWithoutExtension(f)).ToList();
             own.RemoveAll(f => others.Exists(name => IsAfter(f.FullName, name)));
         }
 
-        return [.. own, .. all[true].Where(f => _pictures.Contains(f.FullName))];
+        return own;
     }
+
+    private static bool IsPicture(string file) => BaseItem.SupportedImageExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase);
 
     private static bool BeginsWith(string name, string with) => name.StartsWith(with, StringComparison.OrdinalIgnoreCase);
 
-    // The name alone, or with a dot and more.
+    // The name alone, or with a dot and more, or a picture's dash.
     private static bool IsAfter(string file, string name)
-        => Path.GetFileNameWithoutExtension(file) is var its && BeginsWith(its, name) && (its.Length == name.Length || its[name.Length] == '.');
+        => Path.GetFileNameWithoutExtension(file) is var its && BeginsWith(its, name) && (its.Length == name.Length || its[name.Length] == '.' || (its[name.Length] == '-' && IsPicture(file)));
 
     private bool IsLonger(string file) => Path.GetFileNameWithoutExtension(file) is var its && its.Length > _name.Length && BeginsWith(its, _name);
 }
