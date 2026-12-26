@@ -102,6 +102,9 @@ public sealed partial class M4bCombiner
     /// <summary>Test hook: runs in StartAsync between the read of the running record and the check of the hold.</summary>
     internal static Action? BeforeCleanUpCheck { get; set; }
 
+    /// <summary>Test hook: runs before an undo moves an original back or deletes a file; one that throws is a file held open (Windows).</summary>
+    internal static Action<string>? BeforeFile { get; set; }
+
     /// <summary>Test hook: runs inside the late cleanup's locked part, before it checks _stopping.</summary>
     internal static Action? InsideLateCleanUpLock { get; set; }
 
@@ -258,37 +261,41 @@ public sealed partial class M4bCombiner
         // The new files the commit placed: there, with their partial file gone (moved to them). A file of that name that
         // came since, with its partial still there, isn't the job's.
         var placed = job.Finals.Where((f, i) => File.Exists(f) && !File.Exists(job.Partials[i])).ToList();
+        var finished = placed.Count == job.Finals.Count && job.Originals.All(m => File.Exists(m.To) && !File.Exists(m.From));
+        // An original in neither place (removed by hand since, the record left behind): the new files may be all the book has,
+        // so nothing is undone.
+        var undo = job.Committing && !finished && job.Originals.All(m => File.Exists(m.To) || File.Exists(m.From));
         KillWriters(job.Partials);
-        job.Partials.ForEach(TryDelete);
+        // In an order that the next start can go on from when this one is cut off too: the originals first, the partial files last.
+        // An original aside whose place something else has taken can't go back: the undo says so (KeepUndo).
+        var allBack = !undo || UndoCommit(job.Folder, Aside(job), job.Migration, job.NewPaths);
+        var left = undo ? DeleteNewFiles(placed) : [];
+        job.Partials.ForEach(f => TryDelete(f));
         TryDeleteWork(job.Work);
         string what;
         if (!job.Committing)
         {
             what = "its unfinished new files were deleted, and the book is as it was";
         }
-        else if (placed.Count == job.Finals.Count && job.Originals.All(m => File.Exists(m.To) && !File.Exists(m.From)))
+        else if (finished)
         {
             _listing.Report(job.Folder, job.NewPaths); // the server may have stopped before the new files were listed
             what = "the change had finished, and is kept";
         }
-        else if (job.Originals.All(m => File.Exists(m.To) || File.Exists(m.From)))
+        else if (undo)
         {
-            // An original aside whose place something else has taken can't go back: the undo says so (KeepUndo).
-            var back = UndoCommit(job.Folder, placed, Aside(job), job.Migration, job.NewPaths);
             _listing.Report(job.Folder); // new files went, and originals came back, even when not all of them could
-            if (!back)
+            if (!allBack)
             {
                 KeepUndo(job);
                 _logger.LogError("DogEar: the server was stopped while it changed the files of {Folder}, and not every original could be put back yet: the next start tries again", job.Folder);
                 return false;
             }
 
-            what = "the change was undone, and the book is as it was";
+            what = left.Count == 0 ? "the change was undone, and the book is as it was" : "the change was undone, but some of its new files are still beside the originals: delete them by hand";
         }
         else
         {
-            // An original in neither place (removed by hand since, the record left behind): the new files may be all the
-            // book has, so nothing is undone.
             what = "some of its original files are gone, so its new files were left as they are";
         }
 
