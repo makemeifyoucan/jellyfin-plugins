@@ -62,6 +62,7 @@ async function skips(fixes, opts = {}) {
         info: async () => { t.pm.release('playbackInfo'); await followed(); await wait(50); },
         sounding: () => t.elements().filter(el => el.getAttribute('src') && !el.paused && el.readyState > 0).map(itemOf).join(),
         now: () => { const p = t.pm.getCurrentPlayer(); return p && p.streamInfo ? p.streamInfo.item.Id : null; },
+        handed: () => seen.length,
         counted: () => appliedCount(t.w, 'skipped-load'), failed: () => t.w.__webClientFixes.failed.join(),
         detail: () => `sounding ${t.sounding()} now ${t.now()} current ${t.pm.getCurrentPlayer() && t.pm.getCurrentPlayer().id} starts ${t.startedItems()} stopped ${t.stoppedItems()} handed ${seen} counted ${t.counted()} failed ${t.failed()}`
     });
@@ -140,6 +141,15 @@ test('skipped-load', async check => {
         return t;
     };
     const [on, off, early, song] = await Promise.all([run('f=skipped-load', film1), run('f=', film1), run('f=skipped-load', film1, true), run('f=skipped-load', song3)]);
+    // The song's hls.js come once the next song too was skipped, whose stream holds the player's place: the song plays, is
+    // the one shown, and a new quality loads.
+    const waiting = [], late = await skips('f=skipped-load', { head: url => (/song2/.test(url) ? Promise.resolve('application/x-mpegurl') : late.w.fetch(url, { method: 'HEAD' }).then(() => 'audio/mpeg')) });
+    const later = late.w.setTimeout;
+    late.w.setTimeout = function (fn) { if (/new Hls\(/.test(String(fn))) { waiting.push(fn); return 0; } return later.apply(this, arguments); };
+    await overSong(late, 'head'); await late.pickHeld('head', song3); await late.pickHeld('info', film1); await late.head();
+    const place = late.now(), came = waiting.length; waiting.forEach(fn => fn()); await until(() => late.sounding() === 'song2', 9000); await wait(500);
+    const n = late.handed(); late.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 1000000 }); await wait(1000);
+    check('skipped-load: a song that starts late in a player whose place was held: a new quality loads', came === 1 && place === 'song3' && late.now() === 'song2' && late.handed() === n + 1 && !late.failed(), `${came} ${place} ${n} ${late.handed()} ${late.detail()}`);
     const alone = t => t.waited === 1 && t.heard === 'film1' && !t.sounding() && !t.pm.getCurrentPlayer() && t.counted() === 1 && !t.audio._hlsPlayer && !t.failed();
     check('skipped-load: a converted song skipped while hls.js is on its way: the film alone sounds, and a Stop ends it', alone(on), on.before + ' | after the Stop ' + on.detail());
     check('skipped-load: ...hls.js come before the film reaches its player: the same', alone(early), early.before + ' | after the Stop ' + early.detail());
@@ -245,7 +255,8 @@ test('skipped-load', async check => {
         await t.pickHeld('info', film1); await t.pick(...themes); await until(() => t.now() === 'theme1', 9000); await followed();
         await t.pickHeld('info', songItem('theme3'), THEME_PLAY); t.heldBack.file = true; t.media.defaultDuration = undefined; await t.info(); await t.info(); await wait(1000);
         await reloads(t);
-        t.silent = t.pm.getCurrentPlayer() === t.audio && !t.audio.isChangingStream && !t.loading().some(el => /theme3/.test(el.getAttribute('src'))); t.before = t.detail();
+        t.kept = t.audio.streamInfo && t.audio.streamInfo.resetSubtitleOffset !== false; // no reload's stream: early-pause takes one for an item in hand
+        t.silent = t.kept && t.pm.getCurrentPlayer() === t.audio && !t.audio.isChangingStream && !t.loading().some(el => /theme3/.test(el.getAttribute('src'))); t.before = t.detail();
         t.heldBack.file = false; await t.pick(film2); await until(() => t.now() === 'film2', 9000); await followed();
         return t;
     };

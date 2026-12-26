@@ -29,9 +29,8 @@
 //    Else on to Jellyfin: that late start moves the queue's place (next-stop, "a load a stop ended").
 // 5. A player still current with no stream, as its load is dropped or theme media kept from playing in it (7), is given
 //    that one's: playbackManager can't stop a player with none for the next pick, which is lost (3617). Nor can it add
-//    to the queue (3274) or go to the next item (3214) with no player current, so it isn't let go of. That stream holds
-//    the player's place only: its reload (a seek, a new quality) isn't played either, until the player is handed
-//    another item.
+//    to the queue (3274) or go to the next item (3214) with no player current, so it isn't let go of. That stream only
+//    holds the player's place: a reload of its item (a seek, a new quality) isn't played either, and leaves it there.
 // jellyfin-web's theme media isn't the user's pick: it passes over nothing but theme media. So:
 // 6. Theme media that has started, the current item as another of Jellyfin's players is handed a stream, is stopped in
 //    its player, and Jellyfin hears it as any stop: reported, its queue emptied, no player current. Without the
@@ -134,8 +133,7 @@ function dropLoad(load) {
 
 // Rule 5.
 function holdPlace(player, stream) {
-    player.streamInfo = stream;
-    player.__wcfPlaceHeld = true;
+    player.streamInfo = player.__wcfPlace = stream;
 }
 
 // Whether a stream is under way in its player: started, and not ended.
@@ -168,13 +166,15 @@ function userPlaysBeside() {
 // The play of one of Jellyfin's players of songs or videos (onPlay).
 function skipPlay(stream, play, player) {
     if (isReload(stream)) {
-        if (!player.__wcfPlaceHeld) {
+        var place = player.__wcfPlace;
+        if (!place || place.item !== stream.item) {
             return play();
         }
-        player.isChangingStream = false; // set until the reload's play answers (1812), which it won't
+        player.streamInfo = place;
+        player.isChangingStream = false; // set until the reload's play answers (1809), which it won't
         return new Promise(noop);
     }
-    player.__wcfPlaceHeld = false;
+    player.__wcfPlace = null;
     var ours = !!foundPm && !foundPm.syncPlayEnabled;
     if (ours && themeStream(stream) && userPlaysBeside()) {
         if (player === currentPlayer(foundPm)) {
