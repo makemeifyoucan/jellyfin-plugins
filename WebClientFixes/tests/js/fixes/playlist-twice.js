@@ -1,6 +1,6 @@
 // ================================================================ playlist-twice (#8957)
 'use strict';
-const { appliedCount, checks, modeOf, nextTwices, quiet, test, wait } = require('../shared');
+const { appliedCount, checksOf, modeOf, nextTwices, quiet, test, wait } = require('../shared');
 
 // A playlist's rows as the server gives them (PlaylistsController.cs v12.4 559): each entry's PlaylistItemId is its
 // item's id, so the two copies of song2 carry one. nextTwices' page, playing them from the first (opts.copies:
@@ -13,11 +13,11 @@ const twice = async (fixes, opts = {}) => {
         queue.setPlaylist = function (items) { items.forEach(i => { i.PlaylistItemId = 'own' + n++; }); return setPlaylist.call(this, items); };
     };
     const t = await nextTwices(fixes, { made: opts.copies ? copies : undefined });
-    await t.playing(opts.items ? opts.items(t) : rows(t));
+    await t.playing((opts.items || rows)(t));
     t.ids = () => t.pm._playQueueManager.getPlaylist().map(i => i.PlaylistItemId);
     t.apart = () => new Set(t.ids()).size === t.ids().length;
     t.info = t.detail;
-    t.detail = () => t.info() + '; ids ' + t.ids().join() + '; playlist-twice ' + appliedCount(t.w, 'playlist-twice') + '; checks ' + checks(t.posts).join();
+    t.detail = () => t.info() + '; ids ' + t.ids().join() + '; playlist-twice ' + appliedCount(t.w, 'playlist-twice');
     return t;
 };
 const through = async t => { const places = [t.place()]; for (let i = 0; i < 4; i++) { t.next(); await t.settle(); places.push(t.place()); } return places.join(); };
@@ -62,17 +62,17 @@ test('playlist-twice', async check => {
 test('playlist-twice', async check => {
     const c = await twice('f=&c=playlist-twice');
     await wait(20);
-    check('playlist-twice check: entries sharing an id are the bug, and set apart', checks(c.posts).join() === 'playlist-twice:bug' && c.apart(), c.detail());
+    check('playlist-twice check: entries sharing an id are the bug, and set apart', checksOf(c) === 'playlist-twice:bug' && c.apart(), c.detail());
     const clean = await twice('f=&c=playlist-twice', { copies: true });
     await wait(20);
-    check('playlist-twice check: a queue that gives each copy an id: a clean pass, nothing changed', checks(clean.posts).join() === 'playlist-twice:clean' && clean.ids().join() === 'own0,own1,own2,own3' && !appliedCount(clean.w, 'playlist-twice'), clean.detail());
+    check('playlist-twice check: a queue that gives each copy an id: a clean pass, nothing changed', checksOf(clean) === 'playlist-twice:clean' && clean.ids().join() === 'own0,own1,own2,own3' && !appliedCount(clean.w, 'playlist-twice'), clean.detail());
     const none = await twice('f=&c=playlist-twice', { items: x => x.songs(3) });
     await wait(20);
-    check('playlist-twice check: items that repeat no id tell nothing', !checks(none.posts).length, none.detail());
+    check('playlist-twice check: items that repeat no id tell nothing', !checksOf(none), none.detail());
     const w = await twice('f=&w=playlist-twice');
     await wait(20);
-    check('playlist-twice watch: the bug reported, and the fix back on: set apart', checks(w.posts).join() === 'playlist-twice:bug' && modeOf(w.w, 'playlist-twice') === 'fix' && w.apart() && appliedCount(w.w, 'playlist-twice') === 1, w.detail());
+    check('playlist-twice watch: the bug reported, and the fix back on: set apart', checksOf(w) === 'playlist-twice:bug' && modeOf(w.w, 'playlist-twice') === 'fix' && w.apart() && appliedCount(w.w, 'playlist-twice') === 1, w.detail());
     const still = await twice('f=&w=playlist-twice', { items: x => x.songs(3) });
     await wait(20);
-    check('playlist-twice watch: nothing repeated: nothing reported, still watching', !checks(still.posts).length && modeOf(still.w, 'playlist-twice') === 'watch', still.detail());
+    check('playlist-twice watch: nothing repeated: nothing reported, still watching', !checksOf(still) && modeOf(still.w, 'playlist-twice') === 'watch', still.detail());
 });
