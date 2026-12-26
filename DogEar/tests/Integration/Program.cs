@@ -5410,10 +5410,10 @@ index.Invalidate();
 
 // ---------- Identify: the picked match replaces the previous one's leftovers; automatic runs keep an admin's cover
 System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h, disposeHandler: false)); // as Jellyfin's factory: lookups dispose their client
-BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null)
+BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null, System.Net.Http.HttpMessageHandler? iTunes = null)
 {
     var none = Http(new NotFoundHandler());
-    return new BookMetadataService(new AudibleSource(audible is null ? none : Http(audible), NullLogger<AudibleSource>.Instance), new ITunesSource(none, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(Http(openLibrary), NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(none, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
+    return new BookMetadataService(new AudibleSource(audible is null ? none : Http(audible), NullLogger<AudibleSource>.Instance), new ITunesSource(iTunes is null ? none : Http(iTunes), NullLogger<ITunesSource>.Instance), new OpenLibrarySource(Http(openLibrary), NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(none, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
 }
 
 var olHttp = new RouteHandler(new Dictionary<string, string>
@@ -5887,14 +5887,14 @@ async Task<string> Asked<T>(Func<Task<T>> ask, Func<T, string> say)
 {
     try { return say(await ask()); } catch (Exception ex) { return "threw " + ex.GetType().Name; }
 }
-AudioBookProvider ProviderWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null) =>
-    new(MetaWith(openLibrary, audible), index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
+AudioBookProvider ProviderWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null, System.Net.Http.HttpMessageHandler? iTunes = null) =>
+    new(MetaWith(openLibrary, audible, iTunes), index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
 // The covers the provider offers the book, by address.
-Task<string> CoversOffered(Dictionary<string, string> ids, System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null)
+Task<string> CoversOffered(Dictionary<string, string> ids, System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null, System.Net.Http.HttpMessageHandler? iTunes = null)
 {
     ResponseCache.Clear();
     var item = new AudioBook { Id = Guid.NewGuid(), Path = againFolder.Path + "/01 Part 1.mp3", Name = "Ancillary Justice", ProviderIds = ids };
-    return Asked(() => ProviderWith(openLibrary, audible).GetImages(item, default), r => string.Join(",", r.Select(i => i.Url)));
+    return Asked(() => ProviderWith(openLibrary, audible, iTunes).GetImages(item, default), r => string.Join(",", r.Select(i => i.Url)));
 }
 
 var lookupIds = new Dictionary<string, string> { [ProviderKeys.Match] = "OpenLibrary:OL42W" };
@@ -5926,6 +5926,36 @@ var oldAudible = new RouteHandler(new Dictionary<string, string>
 });
 var oldImages = await CoversOffered(new() { [ProviderKeys.Match] = "OpenLibrary:OL9W", [ProviderKeys.Audible] = "B0OLD00001" }, ownHttp, oldAudible);
 Check("a stored match that can't be asked, and a search that found only the book's older ASIN: no cover is offered", oldImages.Length == 0, oldImages);
+
+// iTunes searches by words, so another author's book of the same title can come first: no match, nor its cover, which
+// Jellyfin's automatic refresh would save. The author's own, found after it, is the match.
+RouteHandler ITunesFinds(params (int Id, string Author)[] found) => new(new Dictionary<string, string>
+{
+    ["/search"] = "{\"results\":[" + string.Join(",", found.Select(f => $$"""{"collectionId":{{f.Id}},"collectionName":"Ancillary Justice","artistName":"{{f.Author}}","artworkUrl100":"https://is1-ssl.mzstatic.com/{{f.Id}}/100x100bb.jpg"}""")) + "]}"
+});
+async Task<string> MatchAndCovers(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler iTunes)
+{
+    ResponseCache.Clear();
+    var match = await Asked(() => MetaWith(openLibrary, iTunes: iTunes).FindBestAsync("Ancillary Justice", "Ann Leckie", null, default), r => r.Match?.MatchId ?? "none");
+    return match + " | " + await CoversOffered(new(), openLibrary, iTunes: iTunes);
+}
+
+RouteHandler OpenLibraryFinds(string title, string author) => new(new Dictionary<string, string>
+{
+    ["/search.json"] = $$"""{"docs":[{"key":"/works/OL5W","title":"{{title}}","author_name":["{{author}}"],"cover_i":55}]}"""
+});
+var nothingFound = new NotFoundHandler();
+var otherAuthor = await MatchAndCovers(nothingFound, ITunesFinds((5, "Danielle Steel")));
+Check("only another author's book of the same title found: no match, and its cover isn't offered", otherAuthor == "none | ", otherAuthor);
+var bothAuthors = await MatchAndCovers(nothingFound, ITunesFinds((5, "Danielle Steel"), (7, "A. Leckie")));
+Check("the author's own book found after it: that one is the match, its cover the first",
+    bothAuthors.StartsWith("iTunes:7 | https://is1-ssl.mzstatic.com/7/", StringComparison.Ordinal), bothAuthors);
+// Open Library was asked for the author, and answers by the name it keeps: a pen name's, or another script's.
+var otherName = await MatchAndCovers(OpenLibraryFinds("Ancillary Justice", "Danielle Steel"), nothingFound);
+Check("a source that keeps to the author asked for: matched under another name of theirs", otherName == "OpenLibrary:OL5W | https://covers.openlibrary.org/b/id/55-L.jpg", otherName);
+// The author's other book, too far off to match (0.67): with no match, its cover would become this book's.
+var siblingBook = await MatchAndCovers(OpenLibraryFinds("Ancillary", "Ann Leckie"), nothingFound);
+Check("only the author's other book found: no match, and its cover isn't offered", siblingBook == "none | ", siblingBook);
 
 // A match in a source the admin took out of the settings is still the book's match: down, the book is left as it is too.
 var sourcesWere = Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources;

@@ -24,6 +24,8 @@ public sealed partial class AudibleSource : SourceBase
 
     public override string Name => "Audible";
 
+    public override bool KeepsToAuthor => true;
+
     private static string Region => Regions.Code;
 
     private static string CatalogUrl => $"https://api.audible.{Regions.AudibleDomain}/1.0/catalog/products";

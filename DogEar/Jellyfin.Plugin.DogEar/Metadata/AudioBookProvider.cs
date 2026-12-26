@@ -177,6 +177,12 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             list.Add(new RemoteImageInfo { ProviderName = Name, Url = url, Type = ImageType.Primary });
         }
 
+        // No match, no cover: Jellyfin's automatic refresh saves the first one offered, which would be another book's.
+        if (best is null)
+        {
+            return list;
+        }
+
         // Offer alternatives from the other sources too.
         foreach (var c in ranked.Where(c => c.CoverUrl is not null && c.Score >= 0.6).Take(8))
         {
