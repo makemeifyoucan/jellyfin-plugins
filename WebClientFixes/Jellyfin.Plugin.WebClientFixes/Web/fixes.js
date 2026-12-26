@@ -84,6 +84,7 @@
     // @include fixes/app-notification.js
     // @include fixes/nowplaying-stop.js
     // @include fixes/mouse-cursor.js
+    // @include fixes/video-landscape.js
     // @include fixes/home-empty.js
     // @include fixes/pause-key.js
     // @include fixes/tv-header.js
