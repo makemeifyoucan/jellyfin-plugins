@@ -66,6 +66,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
     public bool FixShuffleOrder { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether Shuffle and Play All in a filtered view play from every show or album shown: jellyfin-web plays the first one alone, or nothing (jellyfin-web #8505, #8834, #6955).</summary>
+    public bool FixFilteredPlay { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether playing the items already queued again (Play on a track of the album playing) keeps the repeat mode, which jellyfin-web turns off at every play (jellyfin-web #6908, #8595).</summary>
     public bool FixRepeatMode { get; set; } = true;
 
@@ -77,6 +80,9 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets a value indicating whether a library sorted by Random keeps its order until the sort is changed, which jellyfin-web 12.x reshuffles at every track change and on coming back to it (jellyfin-web #8892).</summary>
     public bool FixRandomSort { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a library's Genres tab is fetched once when something plays or is marked, not once more for each of its rows (jellyfin-web #8993).</summary>
+    public bool FixGenresRefresh { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether, in the Android app, a link to another site opens in the phone's browser instead of inside the app with no way back (jellyfin-web #8394).</summary>
     public bool FixAppLinks { get; set; } = true;
