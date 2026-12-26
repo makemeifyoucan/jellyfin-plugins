@@ -141,6 +141,7 @@ function stopTheme() {
         !player.isChangingStream && listening(player, 'stopped')) {
         foundPm._playNextAfterEnded = false; // as before the stop of any pick (2645): not on to the next theme song
         player.stop(false);
+        player._isFadingOut = false; // no fade-out runs on: left set by one cut short, it freezes the player's time
         applied('skipped-load', 'stopped a theme song or video as another item began to load');
     }
 }

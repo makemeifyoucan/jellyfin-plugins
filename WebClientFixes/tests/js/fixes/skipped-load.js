@@ -235,10 +235,15 @@ test('skipped-load', async check => {
     check('skipped-load: a film picked while the first press of one is still answered: the later pick plays, and Jellyfin hears the player\'s stops again', fading && again.now() === 'film2' && again.sounding() === 'film2' && again.audio._callbacks.stopped.length > 0 && !again.failed(), `${fading} ${again.detail()}`);
     // A theme song a Stop is fading out as the first of two films comes: Jellyfin hearing that stop once the film has
     // started would go on to the second. Then another theme song, over a third film: a cut fade-out leaves no trace.
-    const ending = await skips('f=skipped-load,audio-fade');
-    await ending.pickHeld('info', ...themes); await ending.pickHeld('info', film1, { items: [film1, film2] }); await ending.info(); await until(() => ending.now() === 'theme1', 9000); await followed();
-    ending.pm.stop(); await wait(250); await ending.info(); await until(() => ending.now() === 'film1', 9000); await wait(1000);
+    const fadingOut = async fixes => {
+        const t = await skips(fixes);
+        await t.pickHeld('info', ...themes); await t.pickHeld('info', film1, { items: [film1, film2] }); await t.info(); await until(() => t.now() === 'theme1', 9000); await followed();
+        t.pm.stop(); await wait(250); await t.info(); await until(() => t.now() === 'film1', 9000); await wait(1000);
+        return t;
+    };
+    const [ending, unrepaired] = await Promise.all([fadingOut('f=skipped-load,audio-fade'), fadingOut('f=skipped-load')]);
     check('skipped-load: a theme song fading out as the first of two films loads: that film plays on, and the audio player has its volume back', ending.sounding() === 'film1' && ending.startedItems() === 'theme1,film1' && ending.audio._mediaElement.volume === 1 && ending.counted() === 1 && !ending.failed(), `${ending.audio._mediaElement.volume} ${ending.detail()}`);
+    check('skipped-load: ...and with audio-fade off, the audio player isn\'t left fading out, its time frozen', unrepaired.sounding() === 'film1' && unrepaired.audio._isFadingOut === false && unrepaired.counted() === 1, `${unrepaired.audio._isFadingOut} ${unrepaired.detail()}`);
     // The flag a cut fade-out leaves set in the audio player (audio-fade off) says nothing of the next theme song.
     const stale = await skips('f=skipped-load');
     await stale.pick(song1); await until(() => stale.now() === 'song1', 9000); await followed();
