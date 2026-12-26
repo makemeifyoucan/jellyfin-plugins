@@ -1105,10 +1105,12 @@
     // Players go on through a restart from what they have loaded, so the reload would be what stops them. Whether a
     // reload would stop something here: a player with an item loaded, playing or paused (jellyfin-web's own and DogEar's
     // take their element's source away at a stop: 12.4's src/components/htmlMediaHelper.js:188-192; in Safari hls.js
-    // gives it as a source inside), or its video page, whatever its player holds. One whose stream broke off counts too
-    // unless `whole`: Play can bring a book of DogEar's back. Only looked at, never acted on.
+    // gives it as a source inside), its video page, whatever its player holds, or one of its readers: each is a dialog
+    // that goes once closed (12.4's src/plugins/bookPlayer/plugin.js:286-300, and comicsPlayer's and pdfPlayer's alike).
+    // A player whose stream broke off counts too unless `whole`: Play can bring a book of DogEar's back. Only looked at,
+    // never acted on.
     function playsHere(whole) {
-        return /^#!?\/video\b/i.test(location.hash) ||
+        return /^#!?\/video\b/i.test(location.hash) || document.querySelector('#bookPlayer,#comicsPlayer,#pdfPlayer') ||
             [].some.call(document.querySelectorAll('audio,video'), function (player) {
                 return (player.getAttribute('src') || player.querySelector('source')) && !(whole && player.error);
             });
@@ -1508,7 +1510,7 @@
             html += '<p>Still waiting for another restart: ' + esc(mon.stillWaiting.join(', ')) + '.</p>';
         }
         if (owed === mon) {
-            html += '<p class="sciMuted">Something was playing, so the page wasn\'t reloaded. Reload it so it runs the server\'s current scripts.</p>';
+            html += '<p class="sciMuted">Something was playing or open, so the page wasn\'t reloaded. Reload it so it runs the server\'s current scripts.</p>';
         } else if (mon.reloadAt) {
             html += '<p class="sciMuted">Reloading the page<span class="sciLeft" aria-hidden="true"></span>, so it runs the server\'s current scripts.</p>';
         }

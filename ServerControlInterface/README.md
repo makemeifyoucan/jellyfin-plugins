@@ -70,11 +70,11 @@ administrator, a plugin install, or `docker restart`. The card shows four stages
 Once Jellyfin is back, the card says how long the restart took (the server's own measure, from the moment it began to
 stop). It also names any plugin that failed to load, and any still waiting for another restart. It then reloads the
 page, so the page runs the server's current scripts, and shows the report again after the reload. Without a failure, the
-report goes after 20 seconds. While something plays in the page (a film, a song or an audiobook, playing or paused), the
-card doesn't reload it: what is already loaded often plays on through a restart, and the reload would stop it. It has a
-*Reload now* button instead, goes after 20 seconds, failure or not, and shows again when you open another page with
-nothing playing. An e-book, comic or PDF open in Jellyfin's reader doesn't count: the page is reloaded. When this plugin
-itself didn't load, the page isn't reloaded (the card would go with it) and the card says so until you press Done.
+report goes after 20 seconds. While something plays in the page (a film, a song or an audiobook, playing or paused) or
+an e-book, comic or PDF is open in it, the card doesn't reload it: what is already loaded often plays on through a
+restart, and the reload would stop it. It has a *Reload now* button instead, goes after 20 seconds, failure or not, and
+shows again when you open another page with nothing playing. Jellyfin's reader covers it. When this plugin itself didn't
+load, the page isn't reloaded (the card would go with it) and the card says so until you press Done.
 
 While Jellyfin is down:
 - **The tab's title** follows the restart ("↻ Restarting 0:42 · Jellyfin", then "✓ Jellyfin is back"), so you can work

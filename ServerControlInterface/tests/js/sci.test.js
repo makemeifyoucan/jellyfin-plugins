@@ -1539,7 +1539,7 @@ run(async () => {
         t.server.state = 'up';
         await until(() => t.card() && /Restarted in 34 seconds/.test(t.card().textContent) && !/Checking/.test(t.card().textContent), 1000);
     };
-    const OFFER = /Something was playing, so the page wasn't reloaded/;
+    const OFFER = /Something was playing or open, so the page wasn't reloaded/;
     const goTo = (t, hash) => { t.w.location.hash = hash; }; // hashchange follows
     const said = t => t.navigations.length + ' ' + (t.card() && t.card().textContent);
     const offered = t => !!t.card() && OFFER.test(t.card().textContent) && !!t.card().querySelector('[data-sci="reload"]') && !!t.card().querySelector('[data-sci="done"]');
@@ -1582,6 +1582,22 @@ run(async () => {
         el.remove();
         await wait(250);
         check('playing: the video page counts, and leaving it keeps the offer', waits && offered(t) && t.navigations.length === 0, waits + ' ' + said(t));
+        await shut(t);
+    }
+    for (const id of ['bookPlayer', 'comicsPlayer', 'pdfPlayer']) {
+        // One of jellyfin-web's readers open over the page: a dialog of its own, gone once it is closed.
+        const t = await open();
+        const reader = t.doc.createElement('div');
+        reader.id = id;
+        t.doc.body.appendChild(reader);
+        await restartedWith(t);
+        const waits = offered(t);
+        await wait(500);
+        const read = !t.card() && t.navigations.length === 0;
+        reader.remove();
+        goTo(t, '#/home');
+        await until(() => t.card(), 1000);
+        check('reading: ' + id + ' open: the reload is offered, and again on the next page once it is closed', waits && read && offered(t) && t.navigations.length === 0, waits + ' ' + read + ' ' + said(t));
         await shut(t);
     }
     {
