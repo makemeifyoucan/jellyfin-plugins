@@ -2978,9 +2978,11 @@
         return !f || (measured(f) && s.pos >= f.RuntimeTicks) ? null : { file: file, pos: s.pos };
     }
 
-    // The chapter picked at that place, which can have moved a moment later since: within the second creditsPick allows.
+    // The chapter picked at that place: the one that starts there, or, moved a moment later since, within the second
+    // creditsPick allows.
     function chapterPicked(at) {
-        return chapterAt({ file: at.file, pos: at.pos + TICKS });
+        return chapters().filter(function (c) { return c.FileIndex === at.file && c.StartTicks === at.pos; })[0]
+            || chapterAt({ file: at.file, pos: at.pos + TICKS });
     }
 
     // how: 'auto', a skip made by the player itself (credits), or 'pressed', by Next or Previous, which can be a mistake: for

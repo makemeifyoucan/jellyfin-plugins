@@ -10191,6 +10191,23 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a chapter shorter than that second (a file's own marker), picked: it, not the one after it
+    {
+        const S = 0.6 / 60;
+        const short = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 10), CH(1, 'Interlude', 10, 10 + S), CH(2, 'Chapter 2', 10 + S, 30)] });
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1': short });
+        const a = await addAudio(w, A1, 60);
+        await wait(1300);
+        await openQueue(w);
+        await setSleep(doc, 'chapter');
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        playTo(w, a, 601);
+        await wait(1500);
+        check('a chapter shorter than a second picked: "end of chapter" is its end', a.paused && a.currentTime < 610, { paused: a.paused, at: a.currentTime });
+        w.close();
+    }
+
     // ---------------- the playing file replaced by a shorter one, the page older: a chapter past its end asks the server, which
     // refuses it; a seek there would end the book
     {
