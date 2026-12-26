@@ -19,6 +19,7 @@ async function nextTwices(fixes, opts = {}) {
         pm: { hold: ['playbackInfo', 'user'], errorDelay: opts.errorDelay || 0 },
         players: opts.other ? p => [p.another('otherplayer'), p.video] : undefined,
         made: pm => {
+            if (opts.made) { opts.made(pm); }
             const nextTrack = pm.nextTrack;
             pm.nextTrack = function () {
                 reached++;
