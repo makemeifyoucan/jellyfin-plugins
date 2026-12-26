@@ -74,6 +74,20 @@ public static class WatchSync
     public static void PushFavorite(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item) =>
         Update(users, userData, live, logger, userId, item, "favourite mark", ud => ud.IsFavorite = true);
 
+    /// <summary>
+    /// Gives an item the place its file has (null: none), whatever it had: its path has another file's sound now, and what it
+    /// had was of the one before (files renumbered in place).
+    /// </summary>
+    public static void Replace(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem file, TrackedPosition? pos) =>
+        Update(users, userData, live, logger, userId, file, "place and played mark", ud =>
+        {
+            ud.Played = pos is { F: true };
+            ud.PlaybackPositionTicks = pos is { F: false } ? pos.P : 0;
+            ud.PlayCount = Math.Max(ud.PlayCount, ud.Played ? 1 : 0);
+            ud.LastPlayedDate = pos is null ? null : ResumeCalculator.Known(pos.T);
+            return true;
+        });
+
     // Saves the user's data on the live item when change says it changed it.
     private static void Update(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item, string what, Func<UserItemData, bool> change)
     {
