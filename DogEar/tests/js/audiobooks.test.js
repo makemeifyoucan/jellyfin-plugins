@@ -3772,6 +3772,8 @@ run(async () => {
             check(`play after a long pause (${method}): asks about this book and this pause, signed in, for 1.5 s at most`, t.asked[0].method === 'GET'
                 && u.pathname === '/Audiobooks/Books/book2/Elsewhere' && ms > 60000 && ms < 63000 && /DeviceId="dev1".*Token="token"/.test(t.asked[0].headers.Authorization)
                 && t.asked[0].timeout === 1500, t.asked[0].url);
+            check(`play after a long pause (${method}): ...and names its page, as its player's plays do, for a book that went on in another tab`,
+                /^[a-z0-9]{9,}$/.test(t.hub.page) && u.searchParams.get('page') === t.hub.page, t.asked[0].url);
             await wait(2500);
             check(`play after a long pause (${method}): the book went on elsewhere: plays from there`, !t.player.paused() && t.at() >= 200 && t.at() < 205 && t.plays() === 1, t.at());
             check(`play after a long pause (${method}): ...and says where it was here`, t.toasts().includes('Here it was at 6:41') || t.toasts().includes('Here it was at 6:40'), t.toasts());

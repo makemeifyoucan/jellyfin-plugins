@@ -765,6 +765,8 @@ run(async () => {
         await turns(80);
         const elsewhere = reportsOf(other, 'start', 'a1').map(r => r.PlaySessionId);
         check('play session id: another page names another', elsewhere.length === 1 && made.test(elsewhere[0]) && made.exec(elsewhere[0])[1] !== made.exec(first[0])[1], { first, elsewhere });
+        check('play session id: the page it names is hub.page, for what audiobooks.js asks the server',
+            t.hub.page === made.exec(first[0])[1] && other.hub.page === made.exec(elsewhere[0])[1], { page: t.hub.page, other: other.hub.page });
         done(other, 'play session id, another page');
         done(t, 'play session id');
     }

@@ -80,6 +80,7 @@
 
     var hub = window.__dogearPlayer = window.__dogearPlayer || {};
     hub.speeds = SPEEDS;
+    hub.page = PAGE;
 
     // The page's clock for the times both scripts compare: Date.now() plus how far the device's clock went back so far,
     // so a set back stretches no wait; a jump forward passes. Not performance.now(), which stops with a suspended page.

@@ -4781,8 +4781,8 @@ Check("left paused: a place picked there while paused is the place", PlaceNow() 
 
 // Play there after the pause (dogear-bug-paused-device-play-old-place, seen live 24 Dec): its player asks whether the
 // book went on elsewhere meanwhile, to go on from there rather than from its own old place.
-bool? Elsewhere(PlaybackController from, Guid book, long pausedMs) =>
-    ((from.Elsewhere(book, pausedMs).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as ElsewhereDto)?.Moved;
+bool? Elsewhere(PlaybackController from, Guid book, long pausedMs, string? page = null) =>
+    ((from.Elsewhere(book, pausedMs, page).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as ElsewhereDto)?.Moved;
 
 var fromPixel = PlaybackFrom("dev1");
 
@@ -4912,6 +4912,26 @@ Raise("PlaybackProgress", Prog(againFiles[1], 8, playSessionId: "dogear-taba-2")
 PausedReport(1, 8, playId: "dogear-taba-2");
 Check("one tab: its own earlier play isn't another tab's", PlaceNow() == "1 8", PlaceNow());
 
+// Play in the tab left paused: its page asks whether the book went on elsewhere, and names itself as its plays do.
+async Task<bool?> PlayInTabAfter(Action meanwhile, string? page = "taba")
+{
+    await PausedInTab(1, 6);
+    var since = System.Diagnostics.Stopwatch.StartNew();
+    meanwhile();
+    return Elsewhere(fromPixel, relisten.Id, since.ElapsedMilliseconds + 20, page);
+}
+
+Check("two tabs, then Play in the one left paused: the other tab listened on: moved", await PlayInTabAfter(() => InOtherTab(1, 6, 9)) == true);
+Check("two tabs, then Play: ...and is still, after the reports and the idle Stop of the paused one", await PlayInTabAfter(() => { InOtherTab(1, 6, 9); PausedReport(1, 6, playId: TabA); IdleStop(1, 6); }) == true);
+Check("two tabs, then Play: ...and for the other tab, whose own play it was, not", await PlayInTabAfter(() => InOtherTab(1, 6, 9), "tabb") == false);
+Check("two tabs, then Play: ...nor for a page that doesn't name itself (an older script, kept by the browser)", await PlayInTabAfter(() => InOtherTab(1, 6, 9), null) == false
+    && await PlayInTabAfter(() => InOtherTab(1, 6, 9), string.Empty) == false);
+Check("two tabs, then Play: the other tab is left paused in another file: moved", await PlayInTabAfter(() => InOtherTab(2, 0, 9, stops: false)) == true);
+Check("two tabs, then Play: only its own reports: not moved", await PlayInTabAfter(() => PausedReport(1, 6, playId: TabA)) == false);
+Check("two tabs, then Play: the other tab's file was transcoded, which names no page: not moved (dogear-limit-two-tabs)", await PlayInTabAfter(() => InOtherTab(1, 6, 9, playId: "ps7")) == false);
+Check("two tabs, then Play: another device listened on: moved, as before", await PlayInTabAfter(() => OnPhone(1, 6, 9)) == true);
+Check("two tabs, then Play: the other tab played before the pause only: not moved", await PlayInTabAfter(() => InOtherTab(1, 6, 9)) == true && Elsewhere(fromPixel, relisten.Id, 0, "taba") == false);
+
 // The page a play names, and what counts as another page's change.
 Check("a play's page: from the id DogEar's player makes, and from no other", PlaybackMonitor.PageOf("dogear-k3x9-12") == "k3x9" && PlaybackMonitor.PageOf("dogear--1") is null
     && PlaybackMonitor.PageOf("dogear-k3x9") is null && PlaybackMonitor.PageOf("ps12") is null && PlaybackMonitor.PageOf(string.Empty) is null && PlaybackMonitor.PageOf(null) is null);
@@ -4921,6 +4941,10 @@ bool ChangedForPage(string? page, string device = "pc") => store.ChangedSince(us
 Check("a change by a page: one for the device's other pages, not for its own, nor for a play that names none", ChangedForPage("tabb") && !ChangedForPage("taba") && !ChangedForPage(null) && ChangedForPage("taba", "phone"));
 store.Set(user.Id, paged, 6, false, playedOn: "pc");
 Check("a change by a play that names no page: none for the device's pages", !ChangedForPage("tabb") && ChangedForPage(null, "phone"));
+DateTime LastPlayedIn(string? page, string device = "pc") => store.LastPlayedOn(user.Id, new[] { paged }, device, page);
+store.Set(user.Id, paged, 7, false, playedOn: "pc", page: "taba");
+Check("the last play in a page: its own, or the device's when either names none, never another page's or device's",
+    LastPlayedIn("taba") > pagedSince && LastPlayedIn(null) == LastPlayedIn("taba") && LastPlayedIn("tabb") == default && LastPlayedIn("taba", "phone") == default);
 store.Remove(user.Id, new[] { paged });
 
 // Its last report wasn't recorded, and is where Jellyfin's idle Stop comes: one just after a Mark played, and a late one

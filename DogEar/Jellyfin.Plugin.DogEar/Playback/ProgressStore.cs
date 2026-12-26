@@ -126,18 +126,21 @@ public sealed class ProgressStore : IDisposable
         lock (_lock)
         {
             return itemIds.Any(id => _changes.TryGetValue((userId, id), out var c)
-                && ((c.PlayedAt > at && (c.PlayedOn != device || (page is not null && c.Page is not null && c.Page != page)))
+                && ((c.PlayedAt > at && !c.PlayedBy(device, page))
                     || (byHand && c.ByHandAt > at)));
         }
     }
 
-    /// <summary>When a play on the device last changed the user's place in any of these files, as far as is known.</summary>
-    public DateTime LastPlayedOn(Guid userId, IEnumerable<Guid> itemIds, string? device)
+    /// <summary>
+    /// When a play on the device, in its <paramref name="page"/> when both that and the play's are known, last changed
+    /// the user's place in any of these files, as far as is known.
+    /// </summary>
+    public DateTime LastPlayedOn(Guid userId, IEnumerable<Guid> itemIds, string? device, string? page = null)
     {
         lock (_lock)
         {
             return itemIds.Select(id => _changes.GetValueOrDefault((userId, id)))
-                .Where(c => c.PlayedOn == device).Select(c => c.PlayedAt).DefaultIfEmpty().Max();
+                .Where(c => c.PlayedBy(device, page)).Select(c => c.PlayedAt).DefaultIfEmpty().Max();
         }
     }
 
@@ -620,5 +623,9 @@ public sealed class ProgressStore : IDisposable
     // PlayedOn (a device's id: it outlives the device's session, which ends as its connection drops), PlayedAt: the last
     // play that changed the place; Page: that device's page, when the play named one (PlaybackMonitor.PageOf). Kept when
     // it is changed by hand after.
-    private readonly record struct Change(string? PlayedOn, DateTime PlayedAt, DateTime ByHandAt, string? Page = null);
+    private readonly record struct Change(string? PlayedOn, DateTime PlayedAt, DateTime ByHandAt, string? Page = null)
+    {
+        // Whether the play was the device's, in that page of it: another page's only when both name theirs.
+        public bool PlayedBy(string? device, string? page) => PlayedOn == device && (page is null || Page is null || Page == page);
+    }
 }
