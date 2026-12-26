@@ -91,7 +91,7 @@ public sealed class SeriesLookup
     {
         var asins = AsinsOf(books);
         var numbers = books.Select(b => b.SeriesIndex).OfType<decimal>().ToHashSet();
-        var titles = books.Select(b => TextMatch.Normalise(b.Title)).ToHashSet(StringComparer.Ordinal);
+        var titles = books.SelectMany(b => new[] { b.Title, b.SearchTitle }).Select(TextMatch.Normalise).ToHashSet(StringComparer.Ordinal);
         return e => asins.Contains(e.Asin.ToUpperInvariant()) || (e.Number is { } n && numbers.Contains(n)) || titles.Contains(TextMatch.Normalise(e.Title));
     }
 

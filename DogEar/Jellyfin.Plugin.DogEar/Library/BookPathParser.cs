@@ -21,17 +21,31 @@ public static partial class BookPathParser
 
     // "Book 3 - Title", "Vol. 2 - Title", "#4 - Title", "03 - Title", "3. Title", "1.5 - Title". A dot followed by digits
     // is part of a number, not a separator: "4.50 from Paddington" is not book 4.
-    [GeneratedRegex(@"^\s*(?:(?:book|bk|vol(?:ume)?|part|no)\.?\s*|#)?(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)\s*(?:(?:[-–—:_)]|\.(?!\s*[0-9]))\s*|\s+-\s+)(?<rest>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*(?:(?:book|bk|vol(?:ume)?|part|no)\.?\s*|#)?(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)\s*(?:[-–—:_)]|\.(?!\s*[0-9]))\s*(?<rest>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LeadingIndexRegex();
 
-    // "7 Harry Potter and the Deathly Hallows" - a bare number and a space. Only used inside a series folder. A half step
-    // has one decimal ("1.5 Novella"): "4.50 from Paddington" is a title.
-    [GeneratedRegex(@"^\s*(?<idx>[0-9]{1,3}(?:\.[0-9])?)\s+(?<rest>[^0-9\s].*)$", RegexOptions.CultureInvariant)]
-    private static partial Regex BareIndexRegex();
+    // A dash between two short numbers: "11-22-63", "9-11 Commission Report". Not after a zero in front ("01-12 Rules for
+    // Life").
+    [GeneratedRegex(@"^[1-9][0-9]{0,2}-[0-9]{1,3}(?![0-9])(?<more>-[0-9])?", RegexOptions.CultureInvariant)]
+    private static partial Regex DashedNumberRegex();
 
-    // "Title - Book 3", "Title (Book 3)", "Title, Book 3"
+    // Not "part" or "no", which can belong to the title: "No. 1 Ladies' Detective Agency".
+    private const string BookLabel = @"(?:(?:book|bk|vol(?:ume)?)\.?\s*|#)?";
+
+    // "7 Harry Potter and the Deathly Hallows", "Book 3 Title", "#3 Title" - a number and a space. Only used inside a series
+    // folder. A half step has one decimal ("1.5 Novella"): "4.50 from Paddington" is a title. Not "Book 1 & 2".
+    [GeneratedRegex(@"^\s*" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9])?)\s+(?<rest>(?!(?:and|to|&)\s*[0-9])[^0-9\s(\[].*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SpacedIndexRegex();
+
+    // "Title - Book 3", "Title (Book 3)", "Title, Book 3". Taken off the title only inside a series folder, which keeps the
+    // number: "It, Part 1" and "It, Part 2" side by side would both be "It".
     [GeneratedRegex(@"^(?<rest>.+?)\s*(?:[-–—,]\s*|\(\s*|\[\s*)(?:book|bk|vol(?:ume)?|part|#)\.?\s*(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)\s*[)\]]?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex TrailingIndexRegex();
+
+    // Only a book's number, after its series' name or alone, with or without a note: "Discworld 10", "Book 10",
+    // "10 [Stephen Fry]", "Book 2 of 3". The name stays the title. Not "13 (Book 2)" nor "2 Of Mice and Men".
+    [GeneratedRegex("^" + BookLabel + @"(?<idx>[0-9]{1,3}(?:\.[0-9]{1,2})?)(?:\s*[(\[](?!\s*(?:book|bk|vol|part|#)).*|\s+(?-i:of)\s.*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OnlyIndexRegex();
 
     // "(2004)" or "[2004]" anywhere, or a leading "2004 - "
     [GeneratedRegex(@"[\(\[]\s*(?<year>(?:1[5-9]|20)[0-9]{2})\s*[\)\]]", RegexOptions.CultureInvariant)]
@@ -108,6 +122,7 @@ public static partial class BookPathParser
     {
         seriesIndex = null;
         year = null;
+        series = string.IsNullOrWhiteSpace(series) ? null : series;
         var s = NoiseTagRegex().Replace(raw ?? string.Empty, string.Empty).Replace('_', ' ').Trim();
 
         var ym = BracketYearRegex().Match(s);
@@ -126,44 +141,66 @@ public static partial class BookPathParser
             }
         }
 
-        // Strip a repeated series name prefix: "The Expanse 03 - Abaddon's Gate" or "Mistborn - 1 - The Final Empire"
-        if (!string.IsNullOrWhiteSpace(series) && s.StartsWith(series, StringComparison.OrdinalIgnoreCase) && s.Length > series.Length + 2)
+        if (series is not null)
         {
-            var rest = s[series.Length..].TrimStart(' ', '-', '–', '—', ':', ',', '.');
-            if (rest.Length > 0 && (char.IsDigit(rest[0]) || rest.StartsWith("book", StringComparison.OrdinalIgnoreCase) || rest.StartsWith('#')))
+            // What follows a repeated series name: "The Expanse 03 - Abaddon's Gate", "Mistborn - 1 - The Final Empire"
+            var named = s.StartsWith(series, StringComparison.OrdinalIgnoreCase) && s.Length > series.Length && !char.IsLetter(s[series.Length]);
+            var rest = named ? s[series.Length..].TrimStart(' ', '-', '–', '—', ':', ',', '.') : s;
+            if (OnlyIndexRegex().Match(rest) is { Success: true } only && (named || !s.All(char.IsDigit))) // "300" alone can be a title
+            {
+                seriesIndex = IndexOf(only);
+                title = s;
+                return;
+            }
+
+            if (named && (LeadingIndexRegex().IsMatch(rest) || SpacedIndexRegex().IsMatch(rest)))
             {
                 s = rest;
             }
         }
 
-        var lm = LeadingIndexRegex().Match(s);
-        if (lm.Success && (HasLetters(lm) || lm.Groups["rest"].Value.Count(char.IsDigit) >= 3))
+        if (NumberIn(s, series is not null) is { } numbered)
         {
-            seriesIndex = decimal.Parse(lm.Groups["idx"].Value, CultureInfo.InvariantCulture);
-            s = lm.Groups["rest"].Value.Trim();
-        }
-        else if (!string.IsNullOrWhiteSpace(series) && BareIndexRegex().Match(s) is { Success: true } bm)
-        {
-            seriesIndex = decimal.Parse(bm.Groups["idx"].Value, CultureInfo.InvariantCulture);
-            s = bm.Groups["rest"].Value.Trim();
-        }
-        else
-        {
-            var tm = TrailingIndexRegex().Match(s);
-            if (tm.Success && tm.Groups["rest"].Value.Trim().Length > 0)
-            {
-                seriesIndex = decimal.Parse(tm.Groups["idx"].Value, CultureInfo.InvariantCulture);
-                s = tm.Groups["rest"].Value.Trim();
-            }
+            seriesIndex = IndexOf(numbered);
+            s = numbered.Groups["rest"].Value.Trim();
         }
 
         s = MultiSpaceRegex().Replace(s.Trim(' ', '-', '–', '—', '.', ','), " ");
         title = s.Length == 0 ? (raw ?? string.Empty).Trim() : s;
     }
 
+    private static decimal IndexOf(Match m) => decimal.Parse(m.Groups["idx"].Value, CultureInfo.InvariantCulture);
+
     // What follows a leading number is a title only if it has letters: "1984 - 2" is not a book called "2". After a book
     // number, a title of three digits or more is one too ("Book 2 - 2010", "3 - 2061", "1 - 11.22.63").
     private static bool HasLetters(Match m) => m.Groups["rest"].Value.Any(char.IsLetter);
+
+    // The number a name starts with, or in a series folder ends with too, and the title without it; null: none.
+    private static Match? NumberIn(string s, bool inSeriesFolder)
+    {
+        var leading = LeadingIndexRegex().Match(s);
+        if (leading.Success && (HasLetters(leading) || leading.Groups["rest"].Value.Count(char.IsDigit) >= 3) && !DashInTitle(s, inSeriesFolder))
+        {
+            return leading;
+        }
+
+        return !inSeriesFolder ? null
+            : SpacedIndexRegex().Match(s) is { Success: true } spaced ? spaced
+            : TrailingIndexRegex().Match(s) is { Success: true } trailing ? trailing
+            : null;
+    }
+
+    // Whether the dash after a leading number is the title's own: "11-22-63", "1-2-3 Magic", and outside a series folder
+    // "9-11 Commission Report" too (in one, "14-61 Hours" is book 14).
+    private static bool DashInTitle(string s, bool inSeriesFolder) =>
+        DashedNumberRegex().Match(s) is { Success: true } dashed && (!inSeriesFolder || dashed.Groups["more"].Success);
+
+    /// <summary>
+    /// The title to search the metadata sources by: outside a series folder, without the number the folder's title kept, as
+    /// the sources name the book without it.
+    /// </summary>
+    public static string SearchTitle(string title, bool inSeriesFolder) =>
+        !inSeriesFolder && TrailingIndexRegex().Match(title) is { Success: true } m ? m.Groups["rest"].Value.Trim() : title;
 
     /// <summary>
     /// Light clean-up for author and series folder names.
