@@ -12,6 +12,7 @@ using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.IO;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -31,7 +32,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// Jellyfin then deletes the file and what is named after it (BaseItem.GetDeletePaths, 2632-2652), as it does for one of
 /// several videos in a folder. A folder of the video's own goes whole, as before.
 /// What is the video's: what Jellyfin deletes with it from a folder it shares; its parts, artwork, subtitles and sound as
-/// Jellyfin knows them; its trickplay images. In a library of films, shows or music videos, also its extras and samples,
+/// Jellyfin knows them. In a library of films, shows or music videos, also its extras and samples,
 /// and all that is neither video nor audio (a release's notes). In any other, and one of no one type (where Jellyfin takes
 /// a home video for a film), the folder is taken as personal: any other file keeps it. In doubt, or where the folder can't
 /// be read, it is kept.
@@ -52,13 +53,15 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
     private readonly SemaphoreSlim _turn = new(1);
     private readonly ILibraryManager _library;
     private readonly NamingOptions _naming;
+    private readonly IPathManager _paths;
     private readonly FixLog _log;
     private readonly ILogger<DeleteFolderFilter> _logger;
 
-    public DeleteFolderFilter(ILibraryManager library, NamingOptions naming, FixLog log, ILogger<DeleteFolderFilter> logger)
+    public DeleteFolderFilter(ILibraryManager library, NamingOptions naming, IPathManager paths, FixLog log, ILogger<DeleteFolderFilter> logger)
     {
         _library = library;
         _naming = naming;
+        _paths = paths;
         _log = log;
         _logger = logger;
     }
@@ -75,9 +78,10 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
 
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        // DeleteItem's itemId, or DeleteItems' ids.
-        var ids = context.ActionArguments.Values.SelectMany(v => v switch { Guid id => [id], Guid[] several => several, _ => Array.Empty<Guid>() }).ToArray();
-        if (ids.Length == 0 || !Plugin.Config.FixDeleteFolder || FixRetirement.ModeNow(FixId) is null)
+        // DeleteItem's itemId, or DeleteItems' ids; none with the fix off.
+        Guid[] ids = !Plugin.Config.FixDeleteFolder || FixRetirement.ModeNow(FixId) is null ? []
+            : [.. context.ActionArguments.Values.SelectMany(v => v switch { Guid id => [id], Guid[] several => several, _ => Array.Empty<Guid>() })];
+        if (ids.Length == 0)
         {
             await next().ConfigureAwait(false);
             return;
@@ -163,31 +167,18 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
     {
         string[] own =
         [
-            .. DeletedAlone(video),
+            // What Jellyfin deletes with the video from a folder it shares: files (Video.cs 741), and its trickplay images there.
+            .. new Video { Path = video.Path, IsInMixedFolder = true }.GetDeletePaths().Select(p => p.FullName),
+            .. _paths.GetExtractedDataPaths(video),
             .. video.AdditionalParts, // of a film on several discs, each disc's folder
             .. video.AudioFiles,
             .. video.SubtitleFiles,
             .. video.ImageInfos.Select(i => i.Path),
             Path.Combine(folder, "movie.nfo"),
-            Path.ChangeExtension(video.Path, ".trickplay"),
         ];
         var personal = _library.GetContentType(video) is not (CollectionType.movies or CollectionType.tvshows or CollectionType.musicvideos);
         return Directory.EnumerateFiles(folder, "*", Everything).Any(file => !IsSystems(file) && !Array.Exists(own, p => IsOrIsIn(file, p))
             && (personal || (IsMedia(file) && !IsExtra(folder, file))));
-    }
-
-    // What Jellyfin deletes with the video from a folder it shares.
-    private static string[] DeletedAlone(Video video)
-    {
-        video.IsInMixedFolder = true;
-        try
-        {
-            return [.. video.GetDeletePaths().Select(p => p.FullName)];
-        }
-        finally
-        {
-            video.IsInMixedFolder = false;
-        }
     }
 
     private static bool IsOrIsIn(string file, string path) => path.Length > 0 && file.StartsWith(path, StringComparison.Ordinal)

@@ -1599,6 +1599,7 @@ var (dfApp, dfBase) = await TestHost(
         services.AddSingleton(dfLog);
         services.AddSingleton(dfWorld);
         services.AddSingleton<Emby.Naming.Common.NamingOptions>(); // as Jellyfin has it
+        services.AddSingleton(Fake<MediaBrowser.Controller.IO.IPathManager>.Of((m, a) => m.Name == "GetExtractedDataPaths" ? DfWorld.Extracted((BaseItem)a![0]!) : null));
         services.AddSingleton(dfLibrary);
         services.AddSingleton<ILogger<DeleteFolderFilter>>(new Lines<DeleteFolderFilter>(dfErrors));
         services.AddSingleton<DeleteFolderFilter>(); // as PluginServiceRegistrator registers it
@@ -1708,28 +1709,26 @@ using (var dfHttp = new HttpClient())
     var dfRefused = DfVideo("refused", "A.mkv", "Below/B.mkv");
     await DfDelete($"/Items/{dfRefused.Id:N}?refuse=true");
     Check("delete-folder: a delete refused: the video as it was, not counted", DfLeft("refused") == "A.mkv,Below/B.mkv" && !dfRefused.IsInMixedFolder && DfStepped() == 12, DfLeft("refused"));
-    // Named as the video or not, a folder is its own only where Jellyfin keeps its trickplay images; a file, where Jellyfin deletes it with the video.
+    // Named as the video or not, only what Jellyfin deletes with it is its own.
     dfWorld.Library = CollectionType.homevideos;
     var dfNamed = await DfTry("named", "Wedding.mp4", "Wedding-photos/1.jpg", "Wedding.trickplay/320/0.jpg");
     var dfLetter = await DfTry("letter", "Wedding.mp4", "Wedding-letter.pdf");
     var dfClips = await DfTry("clips", "Wedding.mp4", "Clips/Dance.mp4");
-    Check("delete-folder: in a home video's folder, a folder or paper named after it, or a folder named as extras are, stays", dfNamed == "Wedding-photos/1.jpg,Wedding.trickplay/320/0.jpg" && dfLetter == "Wedding-letter.pdf" && dfClips == "Clips/Dance.mp4" && DfStepped() == 15, $"{dfNamed} {dfLetter} {dfClips} {DfStepped()}");
+    Check("delete-folder: in a home video's folder, a folder or paper named after it, or a folder named as extras are, stays", dfNamed == "Wedding-photos/1.jpg" && dfLetter == "Wedding-letter.pdf" && dfClips == "Clips/Dance.mp4" && DfStepped() == 15, $"{dfNamed} {dfLetter} {dfClips} {DfStepped()}");
     dfWorld.Library = CollectionType.movies;
-    var dfFirst = DfVideo("versions", "Film - 1080p.mkv", "Film - 720p.mkv", "Film-trailer.mkv", "poster.jpg");
-    await DfDelete($"/Items/{dfFirst.Id:N}");
-    var dfVersions = DfLeft("versions") + " then " + await DfTry("versions", "Film - 720p.mkv");
+    var dfVersions = await DfTry("versions", "Film - 1080p.mkv", "Film - 720p.mkv", "Film-trailer.mkv", "poster.jpg") + " then " + await DfTry("versions", "Film - 720p.mkv");
     Check("delete-folder: a film's versions deleted one by one: the folder goes with the last", dfVersions == "Film - 720p.mkv,Film-trailer.mkv,poster.jpg then gone" && DfStepped() == 16, dfVersions);
     var dfSamples = await DfTry("Samples", "Samples - Live.mkv", "Samples - Studio.mkv");
     var dfShorts = await DfTry("shorts", "One.mkv", "Set/Shorts/Two.mkv", "Set/Three-short.mkv");
     var dfTrailer = await DfTry("trailer", "Film-trailer.mkv", "Film.mkv");
     Check("delete-folder: extras are those right in the folder or in one of theirs there: a folder's own name, or one further down, makes none", dfSamples == "Samples - Studio.mkv" && dfShorts == "Set/Shorts/Two.mkv,Set/Three-short.mkv" && dfTrailer == "Film.mkv" && DfStepped() == 19, $"{dfSamples} {dfShorts} {dfTrailer} {DfStepped()}");
     // Jellyfin keeps so many items in memory: one looked at long before its turn is read anew, unmarked.
-    var dfTurns = Enumerable.Range(1, 3).Select(n => DfVideo("turn" + n, "A.mkv", "Below/B.mkv")).ToList();
-    var dfBoth = new[] { "Film - 1080p.mkv", "Film - 720p.mkv" }.Select(f => DfVideo("both", f, "poster.jpg"));
+    string[] dfTurns = ["turn1", "turn2", "turn3"];
+    var dfMany = dfTurns.Select(f => DfVideo(f, "A.mkv", "Below/B.mkv")).Concat([DfVideo("both", "Film - 1080p.mkv", "poster.jpg"), DfVideo("both", "Film - 720p.mkv")]);
     dfWorld.Forgets = true;
-    await DfDelete("/Items?ids=" + string.Join("&ids=", dfTurns.Concat(dfBoth).Select(v => v.Id.ToString("N"))));
+    await DfDelete("/Items?ids=" + string.Join("&ids=", dfMany.Select(v => v.Id.ToString("N"))));
     dfWorld.Forgets = false;
-    var dfTurnsLeft = string.Join(" ", dfTurns.Select((_, n) => DfLeft("turn" + (n + 1))));
+    var dfTurnsLeft = string.Join(" ", dfTurns.Select(DfLeft));
     Check("delete-folder: many at once: each looked at as its turn comes, so the last version takes the folder", dfTurnsLeft == "Below/B.mkv Below/B.mkv Below/B.mkv" && DfLeft("both") == "gone" && DfStepped() == 23, $"{dfTurnsLeft} {DfLeft("both")} {DfStepped()}");
     // One refused while another user deletes the same video: held in the action until both are in, or the second waits.
     var dfRace = DfVideo("race", "A.mkv", "Below/B.mkv");
@@ -3377,6 +3376,9 @@ public sealed class DfWorld
 
     public TaskCompletionSource[] Holds { get; } = [new(), new()];
 
+    // PathManager.GetExtractedDataPaths (12.4), the one path beside the video; ExternalDataManager deletes it with any item.
+    public static IReadOnlyList<string> Extracted(BaseItem item) => [Path.ChangeExtension(item.Path, ".trickplay")];
+
     public Video? Get(Guid id)
     {
         if (Forgets && id != _last && Items.TryGetValue(id, out var item))
@@ -3429,7 +3431,7 @@ public sealed class LibraryController : ControllerBase
     private void Delete(Guid id)
     {
         var item = _world.Get(id)!;
-        foreach (var path in item.GetDeletePaths())
+        foreach (var path in item.GetDeletePaths().Concat(DfWorld.Extracted(item).Where(Directory.Exists).Select(d => new MediaBrowser.Model.IO.FileSystemMetadata { FullName = d, IsDirectory = true })))
         {
             if (path.IsDirectory)
             {
