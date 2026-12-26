@@ -183,7 +183,7 @@ static class TwoCopies
             check($"copies ({order}): the API description has each of the plugin's routes once (the copy standing aside left out)",
                 described.Count > 0 && described.Count == described.Distinct().Count() && described.Contains("GET Audiobooks/Client/player.js"), string.Join(" | ", described));
             check($"copies ({order}): the acting copy's services listen to playback, new files and Mark played",
-                both.Listeners(copyA) == "ItemAdded:BookIndex,ItemAdded:NewBookWatcher,ItemRemoved:BookIndex,ItemUpdated:BookIndex,PlaybackProgress:PlaybackMonitor,PlaybackStart:PlaybackMonitor,PlaybackStopped:PlaybackMonitor,UserDataSaved:WatchState",
+                both.Listeners(copyA) == "ItemAdded:BookIndex,ItemAdded:M4bCombiner,ItemAdded:NewBookWatcher,ItemRemoved:BookIndex,ItemUpdated:BookIndex,PlaybackProgress:PlaybackMonitor,PlaybackStart:PlaybackMonitor,PlaybackStopped:PlaybackMonitor,UserDataSaved:WatchState",
                 both.Listeners(copyA));
             check($"copies ({order}): the other copy's only the library's changes its index counts and the saves it ignores (no playback, no new files)",
                 both.Listeners(copyB) == "ItemAdded:BookIndex,ItemRemoved:BookIndex,ItemUpdated:BookIndex,UserDataSaved:WatchState", both.Listeners(copyB));
@@ -354,6 +354,7 @@ static class TwoCopies
         brokenServices.AddLogging();
         brokenServices.AddSingleton(PathsIn(brokenDir));
         brokenServices.AddSingleton(Fake<ILibraryManager>.Create(brokenServer.Answer));
+        brokenServices.AddSingleton(Fake<MediaBrowser.Model.IO.IFileSystem>.Create(brokenServer.Answer));
         brokenServices.AddSingleton(Fake<IUserManager>.Create(brokenServer.Answer));
         ((IPluginServiceRegistrator)Activator.CreateInstance(In(copyD, typeof(PluginServiceRegistrator)))!).RegisterServices(brokenServices, Fake<IServerApplicationHost>.Create(brokenServer.Answer));
         await using (var brokenProvider = brokenServices.BuildServiceProvider())
@@ -697,6 +698,7 @@ static class TwoCopies
         services.AddSingleton(PathsIn(root));
         services.AddSingleton(manager);
         services.AddSingleton(Fake<ILibraryManager>.Create(server.Answer));
+        services.AddSingleton(Fake<MediaBrowser.Model.IO.IFileSystem>.Create(server.Answer));
         services.AddSingleton(Fake<IUserManager>.Create(server.Answer));
         services.AddSingleton(Fake<ISessionManager>.Create(server.Answer));
         services.AddSingleton(Fake<IUserDataManager>.Create(server.Answer));
