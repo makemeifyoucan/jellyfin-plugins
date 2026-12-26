@@ -323,7 +323,7 @@ public sealed class SettingsPutBackService
                 return plugin;
             })
             .ToList();
-        var (files, _) = await SettingsFiles.ReadAsync(_paths, plugins, cancellationToken).ConfigureAwait(false);
+        var (files, _) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
         return new SettingsNow(_host.ApplicationVersionString, plugins, SettingsFiles.Libraries(_paths).ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal))
         {
             Ffmpeg = _config.GetEncodingOptions().EncoderAppPath

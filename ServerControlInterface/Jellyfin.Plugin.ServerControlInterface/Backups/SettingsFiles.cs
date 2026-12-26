@@ -45,10 +45,9 @@ public static class SettingsFiles
 
     /// <summary>Every settings file with what is in it, by path, and those left out.</summary>
     /// <param name="paths">Where the server keeps them.</param>
-    /// <param name="plugins">The plugins, for the names of the files they read; null when they aren't known.</param>
     /// <param name="cancellationToken">Gives it up.</param>
     /// <param name="exists">Whether the disk has a file by this name. Given by tests alone, for a disk that ignores case.</param>
-    public static async Task<(List<(string Path, byte[] Bytes)> Files, List<SettingsBackupLeftOut> LeftOut)> ReadAsync(IServerApplicationPaths paths, IEnumerable<SettingsBackupPlugin>? plugins, CancellationToken cancellationToken, Func<string, bool>? exists = null)
+    public static async Task<(List<(string Path, byte[] Bytes)> Files, List<SettingsBackupLeftOut> LeftOut)> ReadAsync(IServerApplicationPaths paths, CancellationToken cancellationToken, Func<string, bool>? exists = null)
     {
         var files = new List<(string Path, byte[] Bytes)>();
         var leftOut = new List<SettingsBackupLeftOut>();
@@ -77,7 +76,7 @@ public static class SettingsFiles
 
         // Jellyfin and most plugins write a settings file in place: it is cut short while they do. Those are read again, all
         // after one wait, so a disk that has filled up and cut many short doesn't use up the time a stop gives this.
-        var cutShort = await TakeAsync(Find(paths, plugins ?? [], exists ?? File.Exists), false).ConfigureAwait(false);
+        var cutShort = await TakeAsync(Find(paths, exists ?? File.Exists), false).ConfigureAwait(false);
         if (cutShort.Count > 0)
         {
             await Task.Delay(Again, cancellationToken).ConfigureAwait(false);
@@ -94,12 +93,12 @@ public static class SettingsFiles
     [
         // Each task's triggers, JSON in a file named <task id>.js (12.4's ScheduledTaskWorker.cs:403-425).
         new(TasksPrefix, paths => Path.Combine(paths.ConfigurationDirectoryPath, "ScheduledTasks"), 1, [".js"]),
-        new(ConfigPrefix, paths => paths.ConfigurationDirectoryPath, 1, [".xml", ".json"]) { Reads = _ => SettingsParts.ServerFiles },
+        new(ConfigPrefix, paths => paths.ConfigurationDirectoryPath, 1, [".xml", ".json"]) { Reads = SettingsParts.ServerFiles },
 
         // A library is a folder: its options, a .mblink file for each of its media folders and an empty file naming its
         // type (12.4's LibraryManager.AddVirtualFolder).
-        new(LibrariesPrefix, paths => paths.DefaultUserViewsPath, 2, [".xml", ".mblink", ".collection"]) { Reads = _ => ["options.xml"] },
-        new(PluginsPrefix, paths => paths.PluginConfigurationsPath, 1, [".xml"]) { Reads = files => files }
+        new(LibrariesPrefix, paths => paths.DefaultUserViewsPath, 2, [".xml", ".mblink", ".collection"]) { Reads = ["options.xml"] },
+        new(PluginsPrefix, paths => paths.PluginConfigurationsPath, 1, [".xml"])
     ];
 
     /// <summary>
@@ -108,23 +107,25 @@ public static class SettingsFiles
     /// </summary>
     // On a disk that ignores case (Windows), a file renamed in other capitals (System.xml) still goes by the name it is read
     // by, which is how the rest of this code knows it. Such a disk is known by having a file under a name it doesn't list.
-    private static IEnumerable<(string Name, string File)> Find(IServerApplicationPaths paths, IEnumerable<SettingsBackupPlugin> plugins, Func<string, bool> exists)
+    // With two files that could be the one (a share that lists both), each keeps its own. A plugin's file keeps its own too:
+    // the name the plugin reads is known only while it runs, and the file would change names as it is turned off and on.
+    private static IEnumerable<(string Name, string File)> Find(IServerApplicationPaths paths, Func<string, bool> exists)
     {
-        var pluginFiles = plugins.Select(p => p.File).OfType<string>().ToArray();
         foreach (var place in Places)
         {
-            var reads = place.Reads(pluginFiles);
             foreach (var inner in place.Depth == 1 ? [string.Empty] : Libraries(paths).Select(l => l + "/"))
             {
                 var folder = Path.Combine(place.Folder(paths), inner);
                 var listed = FilesIn(folder, place.Extensions).Select(f => Path.GetFileName(f)).ToArray();
                 foreach (var name in listed)
                 {
-                    var read = Array.Find(reads, r => string.Equals(r, name, StringComparison.OrdinalIgnoreCase) && !listed.Contains(r) && exists(Path.Combine(folder, r)));
+                    var read = Array.Find(place.Reads, r => Alike(r, name) && listed.Count(n => Alike(n, r)) == 1 && exists(Path.Combine(folder, r)));
                     yield return (place.Prefix + inner + (read ?? name), Path.Combine(folder, name));
                 }
             }
         }
+
+        static bool Alike(string one, string other) => string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The libraries, by their folders' names.</summary>
@@ -247,7 +248,7 @@ public static class SettingsFiles
     /// <param name="Extensions">Its files' extensions.</param>
     private sealed record Place(string Prefix, Func<IServerApplicationPaths, string> Folder, int Depth, string[] Extensions)
     {
-        /// <summary>Gets the names of the files read there, as far as they are known, given those the plugins read.</summary>
-        public Func<string[], string[]> Reads { get; init; } = _ => [];
+        /// <summary>Gets the names Jellyfin reads there, where they are always the same.</summary>
+        public string[] Reads { get; init; } = [];
     }
 }

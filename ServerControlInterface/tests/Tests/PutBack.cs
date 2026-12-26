@@ -221,23 +221,23 @@ static class PutBack
     private static async Task Renamed(Action<string, bool, string?> check, string root)
     {
         const string Options = "root/default/Films/Options.xml";
+        const string Plugin = "plugins/configurations/jellyfin.plugin.dogear.xml";
         Backups.Put(root, "config/System.xml", Naming("CachePath", "/ssd/cache"));
         Backups.Put(root, "config/Encoding.xml", Naming("TranscodingTempPath", "/ssd/transcodes"));
         Backups.Put(root, "config/Mine.xml", "<A/>");
         Backups.Put(root, Options, "<LibraryOptions/>");
-        Backups.Put(root, "plugins/configurations/jellyfin.plugin.dogear.xml", "<PluginConfiguration/>");
-        List<SettingsBackupPlugin> plugins = [new() { Id = Guid.NewGuid(), Name = "DogEar", Version = "1.0", File = Path.GetFileName(DogEar) }, new() { Id = Guid.NewGuid(), Name = "Off", Version = "1.0" }];
+        Backups.Put(root, Plugin, "<PluginConfiguration/>");
         async Task<Dictionary<string, byte[]>> Read(Func<string, bool>? exists)
-            => (await SettingsFiles.ReadAsync(TwoCopies.PathsIn(root), plugins, default, exists)).Files.ToDictionary(f => f.Path, f => f.Bytes);
+            => (await SettingsFiles.ReadAsync(TwoCopies.PathsIn(root), default, exists)).Files.ToDictionary(f => f.Path, f => f.Bytes);
         bool IgnoringCase(string file) => Directory.GetFiles(Path.GetDirectoryName(file)!).Contains(file, StringComparer.OrdinalIgnoreCase);
 
         var files = await Read(IgnoringCase);
-        check("backup: on a disk that ignores case, a file renamed in other capitals goes by the name it is read by",
-            files.Keys.SequenceEqual(new[] { General, Transcoding, "config/Mine.xml", Films, DogEar }.Order(StringComparer.Ordinal)), string.Join(" ", files.Keys));
+        check("backup: on a disk that ignores case, a file of Jellyfin's renamed in other capitals goes by the name it is read by; a plugin's by its own",
+            files.Keys.SequenceEqual(new[] { General, Transcoding, "config/Mine.xml", Films, Plugin }.Order(StringComparer.Ordinal)), string.Join(" ", files.Keys));
 
         var then = new Dictionary<string, byte[]> { [General] = Bytes(Naming("CachePath", "/then")), [Transcoding] = Bytes(Naming("TranscodingTempPath", "/then")) };
         var copy = new SettingsBackupManifest { Files = then.Keys.Select(p => new SettingsBackupFile { Path = p }).ToList() };
-        var now = new SettingsNow(string.Empty, plugins, [], files);
+        var now = new SettingsNow(string.Empty, [], [], files);
         var written = string.Concat(then.Select(f => Encoding.UTF8.GetString(SettingsPutBackRules.Content(f.Key, f.Value, now))));
         var others = SettingsPutBackRules.Choices(copy, then, now).Sum(c => c.OtherFolders.Count);
         check("put back: over General and Transcoding settings so renamed, the folders in use stay, and the copy's are named",
@@ -247,6 +247,14 @@ static class PutBack
         files = await Read(IgnoringCase);
         check("backup: with the exact name there too (a disk that minds case, whatever it answers), each file keeps its own", files.ContainsKey(General) && files.ContainsKey("config/System.xml"), string.Join(" ", files.Keys));
         File.Delete(Path.Combine(root, General));
+        Backups.Put(root, "config/SYSTEM.xml", Backups.System12);
+        if (Directory.GetFiles(Path.Combine(root, "config")).Length == 4) // this disk minds case
+        {
+            var twice = (await SettingsFiles.ReadAsync(TwoCopies.PathsIn(root), default, IgnoringCase)).Files.Select(f => f.Path).ToArray();
+            check("backup: two in other capitals, on a share that ignores case and lists both: no two files by one name", twice.Contains("config/System.xml") && twice.Contains("config/SYSTEM.xml") && !twice.Contains(General), string.Join(" ", twice));
+        }
+
+        File.Delete(Path.Combine(root, "config/SYSTEM.xml"));
         if (!File.Exists(Path.Combine(root, General))) // this disk minds case
         {
             files = await Read(null);

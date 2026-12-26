@@ -174,8 +174,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
         await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var plugins = Running();
-            var (files, leftOut) = await SettingsFiles.ReadAsync(_paths, plugins, cancellationToken).ConfigureAwait(false);
+            var (files, leftOut) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
             if (files.Count == 0)
             {
                 throw new InvalidOperationException("No settings file was found in " + _paths.ConfigurationDirectoryPath);
@@ -188,7 +187,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
                 What = what,
                 By = by,
                 ServerVersion = _host.ApplicationVersionString,
-                Plugins = plugins,
+                Plugins = Running(),
                 Files = SettingsBackupStore.Describe(files),
                 LeftOut = leftOut
             };
