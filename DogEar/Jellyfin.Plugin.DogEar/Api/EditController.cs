@@ -118,7 +118,7 @@ public sealed class EditController : DogEarControllerBase
 
         DownHosts.AskAgain(); // an admin waits for this one
         var results = await _metadata.SearchAsync(
-            string.IsNullOrWhiteSpace(title) ? book.Title : title,
+            string.IsNullOrWhiteSpace(title) || title == book.Title ? book.SearchTitle : title, // the dialog opens with the book's own
             string.IsNullOrWhiteSpace(author) ? book.Author : author,
             ct).ConfigureAwait(false);
 

@@ -15,9 +15,9 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 public sealed partial class BookService
 {
-    // No cap: a plan names every file of its book, however many, and the oldest would be dropped first, the file it
-    // starts with among them. The sweep drops them 30 s on.
-    private readonly Storage.ExpiringCache<(Guid User, Guid Item), bool> _intents = new(TimeSpan.FromSeconds(30), int.MaxValue);
+    // The files of the plans the plugin itself starts (RecordIntent). No cap: a plan names every file of its book, however
+    // many, and the oldest would be dropped first, the file it starts with among them. The sweep drops them 30 s on.
+    private readonly Storage.ExpiringCache<(Guid User, Guid Item), StartNote> _intents = new(TimeSpan.FromSeconds(30), int.MaxValue);
 
     // The file of each book picked last on a device, and where in it, until one of the book's files starts there
     // (NotePick). Long enough for a slow connection to load it.
@@ -145,20 +145,40 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Notes that these files are about to start at a planned position, so auto-resume leaves them alone.
+    /// Notes that the plugin is starting this plan, so auto-resume leaves its start alone (<see cref="ConsumeIntent"/>).
     /// </summary>
     public void RecordIntent(Guid userId, PlayPlanDto plan)
     {
+        var note = new StartNote(plan.ItemIds.ElementAtOrDefault(plan.StartIndex), plan.ItemIds.ElementAtOrDefault(0));
         foreach (var id in plan.ItemIds)
         {
-            _intents.Set((userId, id), true);
+            _intents.Set((userId, id), note);
         }
     }
 
     /// <summary>
-    /// True when the plugin itself just started this item, so the auto-resume watcher should leave it alone.
+    /// True when this start of a file is the plugin's own, or a move from it, so the auto-resume watcher should leave it
+    /// alone. Only a later start of the book's first file isn't, unless the plan starts with it: the listener played the
+    /// book's folder, which starts there. So does Previous, which the watcher knows as a move within the queue
+    /// (<see cref="Playback.DeviceTurns.Moved"/>), but only on a client that tells its queue: on another, file 1 counts as
+    /// the plugin's own too.
     /// </summary>
-    public bool ConsumeIntent(Guid userId, Guid itemId) => _intents.TryTake((userId, itemId));
+    public bool ConsumeIntent(Guid userId, Guid itemId, bool tellsQueue) =>
+        _intents.TryTake((userId, itemId), out var note)
+        && (note.FirstStart() || itemId == note.First || itemId != note.FolderStart || !tellsQueue);
+
+    // A plan the plugin starts, one for all of its files: the file it starts with, the book's first file, where a play of
+    // its folder starts, and whether any has started.
+    private sealed class StartNote(Guid first, Guid folderStart)
+    {
+        private int _started;
+
+        public Guid First { get; } = first;
+
+        public Guid FolderStart { get; } = folderStart;
+
+        public bool FirstStart() => Interlocked.Exchange(ref _started, 1) == 0;
+    }
 
     /// <summary>
     /// Notes the file of the book the listener picked on this device, and where in it, as a page says: a chapter, a bookmark,

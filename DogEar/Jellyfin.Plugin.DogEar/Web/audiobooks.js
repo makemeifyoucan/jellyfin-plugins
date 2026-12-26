@@ -2681,9 +2681,12 @@
 
     // ---- play and pause
 
-    function togglePlay() {
+    // want: paused (true) or playing (false), as a remote asks: nothing to do when it is so already. None: the other of the
+    // two.
+    function togglePlay(want) {
         if (remoteOn()) {
-            remoteDo('playpause', {}, { paused: !state.paused });
+            var asked = { paused: !state.paused };
+            remoteDo('playpause', asked, asked);
             return;
         }
         if (remoteDogEar()) {
@@ -2694,15 +2697,21 @@
         }
         if (!audioEl() || (state.playing && planPending())) {
             if (state.playing && switching()) {
-                pauseBetween();
-            } else if (state.detail) {
+                if (want !== state.paused) {
+                    pauseBetween();
+                }
+            } else if (state.detail && want !== true) {
                 playBook(state.detail.Book.Id);
             }
             return;
         }
+        var paused = hub.player.paused();
+        if (want === paused) {
+            return;
+        }
         // Through the player, as Jellyfin's own controls: it wakes the sound path as the book plays and logs a play the
         // browser refuses (in the Android app a book whose start was refused plays at the next tap).
-        if (hub.player.paused()) {
+        if (paused) {
             hub.player.unpause();
         } else {
             state.planned.watch = null; // paused on purpose: no start-up retry
@@ -4159,7 +4168,8 @@
                 case 'skip': if (isFinite(n)) { skip(n); } break;
                 case 'chapter': if (isFinite(n)) { goChapter(n, d.pressed === true && 'pressed'); } break;
                 case 'next': nextChapter(); break;
-                case 'playpause': togglePlay(); break;
+                // Which of the two (its own Pause can cross the remote's); an older DogEar's message doesn't say.
+                case 'playpause': togglePlay(d.paused); break;
                 case 'stop': stop(); break;
                 case 'speed': if (n > 0) { setRate(n); } break;
                 case 'boost':
@@ -4886,6 +4896,9 @@
     function onLocation() {
         if (location.href === pageHref) {
             return false;
+        }
+        if (/#\/configurationpage/i.test(pageHref)) {
+            forgetUnknown();
         }
         pageHref = location.href;
         // Each through safely: one that throws (another script's broken DOM) leaves the rest to close, and the page
@@ -8833,6 +8846,26 @@
                 refreshStaleShelf();
             }
         });
+        onServerMessage(['LibraryChanged'], forgetUnknown);
+    }
+
+    // Items DogEar didn't know are asked about again: one may have become a book since, by a scan (LibraryChanged) or by a
+    // library ticked in DogEar's settings (onLocation). New caches, so that an older answer still on its way lands in the
+    // old ones.
+    function forgetUnknown() {
+        resolveCache = known(resolveCache);
+        resolvePending = {};
+        locateCache = known(locateCache);
+    }
+
+    function known(cache) {
+        var kept = {};
+        Object.keys(cache).forEach(function (id) {
+            if (cache[id] !== false) {
+                kept[id] = cache[id];
+            }
+        });
+        return kept;
     }
 
     // ------------------------------------------------------------------ start-up and boot
