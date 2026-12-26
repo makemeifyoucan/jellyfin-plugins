@@ -246,7 +246,7 @@ sealed class DamagedFiles : Shop
         var dying = NewCombiner(EncoderAt(dies));
         var (diesBook, diesFiles) = await MixedBook("Mixed, ffmpeg dies", new[] { (".mp3", mp3Tone), (".m4a", aac) }, 30);
         await dying.StartAsync(diesBook, true, AudioFormat.Aac, default);
-        var diesStatus = await Done(diesBook.Id, dying);
+        var diesStatus = await Done(diesBook, dying);
         Check("combine: mixed, ffmpeg ends part way through a file: its own reason, nothing changed", diesStatus is { State: "failed", Message: "ffmpeg could not decode 01 One.mp3: out of memory" } && Untouched(diesBook, diesFiles), $"{diesStatus.State} {diesStatus.Message}");
     }
 
@@ -254,7 +254,7 @@ sealed class DamagedFiles : Shop
     private async Task<byte[]> Minutes(string[] encode)
     {
         var minutes = Path.Combine(work, "minutes.mp3");
-        await Make(minutes, "anoisesrc=duration=300:sample_rate=44100:amplitude=0.3,volume='if(lt(mod(t,20),1),1,0.01)':eval=frame", encode);
+        await Make(minutes, "anoisesrc=duration=300:sample_rate=44100:amplitude=0.3:seed=1,volume='if(lt(mod(t,20),1),1,0.01)':eval=frame", encode);
         return await File.ReadAllBytesAsync(minutes);
     }
 
@@ -318,7 +318,7 @@ sealed class DamagedFiles : Shop
         var (talkBook, talkFiles) = await MixedBook("Mixed with an error about chapters", new[] { (".mka", aac), (".mp3", mp3Tone) }, 3);
         await Remade(talkFiles[0], new[] { "-f", "lavfi", "-i", "color=size=16x16:rate=5:duration=5" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "mpeg4");
         await talked.StartAsync(talkBook, true, AudioFormat.Aac, default);
-        var talkStatus = await Done(talkBook.Id, talked);
+        var talkStatus = await Done(talkBook, talked);
         Check("combine: mixed, an error of ffmpeg's about something else isn't damage", talkStatus.State == "done", talkStatus.Message);
     }
 
@@ -341,7 +341,7 @@ sealed class DamagedFiles : Shop
         File.WriteAllBytes(holedFile, holedBytes);
         var holedBook = OneFileBook(FileItem(holedFile, 60, "Holed"), holedDir, "Holed");
         await combiner.StartAsync(holedBook, false, into, default);
-        var holedStatus = await Done(holedBook.Id);
+        var holedStatus = await Done(holedBook);
         Check($"convert to {into.Name}: a damaged file, whose damaged part would be missing from the new one, isn't replaced",
             holedStatus.State == "failed" && Directory.GetFileSystemEntries(holedDir).SequenceEqual(new[] { holedFile }) && (!into.Mp4 || holedStatus.Message!.Contains("may be damaged", StringComparison.Ordinal)),
             $"{holedStatus.State} {holedStatus.Message}");
@@ -359,7 +359,7 @@ sealed class DamagedFiles : Shop
         File.WriteAllBytes(nickedFile, nickedBytes);
         var nickedBook = OneFileBook(FileItem(nickedFile, 1440, "Nicked"), nickedDir, "Nicked");
         await combiner.StartAsync(nickedBook, false, AudioFormat.Opus, default);
-        var nickedStatus = await Done(nickedBook.Id);
+        var nickedStatus = await Done(nickedBook);
         Check("convert: 5 damaged seconds of a long file, which ffmpeg complained of, aren't let by", nickedStatus.State == "failed" && File.Exists(nickedFile) && nickedStatus.Message!.Contains("missing from the new file", StringComparison.Ordinal),
             $"{nickedStatus.State} {nickedStatus.Message}");
     }

@@ -43,7 +43,7 @@ public sealed partial class M4bCombiner
                 throw new InvalidOperationException(stuck);
             }
 
-            CheckUnchanged(book); // it may have waited its turn for hours
+            book = Unchanged(book); // it may have waited its turn for hours
             Directory.CreateDirectory(work);
             status.State = "running";
             status.Message = "Reading the files";
@@ -57,14 +57,15 @@ public sealed partial class M4bCombiner
             status.State = "verifying";
             status.Message = outputs.Count > 1 ? "Checking the new files" : "Checking the new file";
             await VerifyAsync(book, outputs, format, ct).ConfigureAwait(false);
-            CheckUnchanged(book); // files can be added to it while hours of it are encoded
             outputs.ForEach(o => ToDisk(o.Partial));
+            book = Unchanged(book); // files can be added to it while hours of it are encoded, or the book edited or matched
             Commit(book, folder, oneFile, outputs, startOf, job, ref keepRecord);
-            ReportChanged(folder);
+            status.Message = outputs.Count > 1 ? "Adding the new files to the library" : "Adding the new file to the library";
+            var listed = await MoveNowAsync(book, job, ct).ConfigureAwait(false);
             status.State = "done";
             status.Percent = 100;
             status.OutputPath = outputs[0].Final;
-            status.Message = DoneMessage(book, oneFile, format, outputs);
+            status.Message = DoneMessage(book, oneFile, format, outputs) + (listed ? string.Empty : LaterMessage);
             _logger.LogInformation("DogEar: {Message} ('{Title}')", status.Message, book.Title);
         }
         catch (Exception ex)
@@ -88,14 +89,17 @@ public sealed partial class M4bCombiner
 
     // Everyone's places move to a book of exactly the files the job was given (ApplyPendingAsync): one with a file added,
     // removed or renamed since would never be found, and they would be lost. Looked up by its files first: a second file gives
-    // a one-file book another id (its folder's).
-    private void CheckUnchanged(Book book)
+    // a one-file book another id (its folder's). Returns the book as it is now, its edits and match since included.
+    private Book Unchanged(Book book)
     {
+        _index.Invalidate(); // as Jellyfin has it now, or as it was last read when Jellyfin's database can't be
         var listed = book.Files.Select(f => _index.FindByAnyId(f.Id)).FirstOrDefault(b => b is not null) ?? _index.GetBook(book.Id);
         if (listed is not null && !listed.Files.Select(f => f.Path).SequenceEqual(book.Files.Select(f => f.Path)))
         {
             throw new InvalidOperationException("The book's files have changed since this was started. Nothing was changed: start it again.");
         }
+
+        return listed ?? book;
     }
 
     // Written through to the disk: after a power cut just after the change, its new files are whole.
@@ -259,6 +263,8 @@ public sealed partial class M4bCombiner
 
             throw;
         }
+
+        RecordMatchAgain(book, job.Migration);
     }
 
     // What the job writes: one file of every source (combining), or one of each source not yet in the format, which
@@ -601,19 +607,6 @@ public sealed partial class M4bCombiner
         var back = RestoreOriginals(folder, moved);
         ForgetMigration(migration, newPaths);
         return back;
-    }
-
-    // Tells Jellyfin the book's folder changed. Its failure changes nothing of the job's: the next scan finds the files.
-    private void ReportChanged(string folder)
-    {
-        try
-        {
-            _monitor.ReportFileSystemChanged(folder);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "DogEar couldn't tell Jellyfin that {Folder} changed: the next library scan finds it", folder);
-        }
     }
 
     private void TryDeleteWork(string work)

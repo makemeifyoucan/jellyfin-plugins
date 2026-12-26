@@ -90,7 +90,7 @@ public sealed class PlaybackController : DogEarControllerBase
         [FromQuery] bool pressed = false,
         CancellationToken ct = default)
     {
-        if (!TryResolve(id, out var user, out var book, out var error))
+        if (!TryResolve(id, out var user, out var book, out var error, sameFiles: chapterIndex is not null))
         {
             return error;
         }
