@@ -287,33 +287,33 @@ public sealed class RenameTracker : IHostedService
     {
         var moves = new List<(Guid User, Guid From, Guid To, FileKey Key)>();
         var blankOnly = new HashSet<(Guid User, Guid Item)>();
-        foreach (var (user, item, pos) in _store.AllPositions((id, p) => (!files.ContainsKey(id) || (keyed.KeyOf(id) is { } now && now.Size != p.S)) && p.Key is not null))
+        var stored = _store.AllPositions((id, p) => (!files.ContainsKey(id) || (keyed.KeyOf(id) is { } now && now.Size != p.S)) && p.Key is not null);
+        foreach (var (user, item, pos) in stored)
         {
             var key = pos.Key!; // ! : picked
-            if (files.TryGetValue(item, out var at))
+            if (files.TryGetValue(item, out var at) && !keyed.BeingRead(at.Book)
+                && (keyed.InBook(key, at.Book) ?? keyed.Elsewhere(key, at.Book)) is Guid other)
             {
-                if (!keyed.BeingRead(at.Book) && (keyed.InBook(key, at.Book) ?? keyed.Elsewhere(key, at.Book)) is Guid other
-                    && !keyed.WaitsFor(files[other].Book, at.Book))
-                {
-                    moves.Add((user, item, other, key));
-                }
-
-                continue;
+                moves.Add((user, item, other, key));
             }
+        }
 
-            if (keyed.Find(key) is not Guid target || !Gone(item))
+        // A book's places move together or not at all: when one has to wait, the others would take its room. So a book waits
+        // for one that is being read, and one with a file that went to it waits for it in turn.
+        while (moves.RemoveAll(m => files[m.From].Book is var from && (keyed.SeenBeingRead(from) || keyed.WaitsFor(files[m.To].Book, from))) > 0)
+        {
+        }
+
+        foreach (var (user, item, pos) in stored.Where(p => !files.ContainsKey(p.Item)))
+        {
+            var key = pos.Key!; // ! : picked
+            if (keyed.FindGone(key) is not Guid target || !Gone(item))
             {
                 continue;
-            }
-
-            var there = _store.Get(user, target);
-            if (there?.Key is { } its && its.Size != keyed.KeyOf(target)?.Size && keyed.BeingRead(files[target].Book))
-            {
-                continue; // the place there is of another file's sound, and has still to go where that is
             }
 
             moves.Add((user, item, target, key));
-            if (there is null)
+            if (_store.Get(user, target) is null)
             {
                 blankOnly.Add((user, target));
             }
@@ -374,7 +374,7 @@ public sealed class RenameTracker : IHostedService
             (FileKey Key, Book Book)? tied = null;
             foreach (var bm in list)
             {
-                if (bm.Key is not { } key || keyed.Find(key) is not Guid fileId)
+                if (bm.Key is not { } key || keyed.FindGone(key) is not Guid fileId)
                 {
                     unmatched.Add(bm);
                     continue;
@@ -433,7 +433,7 @@ public sealed class RenameTracker : IHostedService
         var moved = 0;
         foreach (var (bookId, firstFile, move) in entries)
         {
-            if (firstFile is not { } key || keyed.Find(key) is not Guid fileId || !Moved(bookId, files, key, files[fileId].Book))
+            if (firstFile is not { } key || keyed.FindGone(key) is not Guid fileId || !Moved(bookId, files, key, files[fileId].Book))
             {
                 continue;
             }
@@ -461,7 +461,7 @@ public sealed class RenameTracker : IHostedService
             var users = _users.GetUsers().ToList();
             foreach (var (from, first) in _firstFiles.Where(f => !books.ContainsKey(f.Key)).ToList())
             {
-                if (keyed.Find(first) is not Guid fileId || !Moved(from, files, first, files[fileId].Book))
+                if (keyed.FindGone(first) is not Guid fileId || !Moved(from, files, first, files[fileId].Book))
                 {
                     continue;
                 }
@@ -487,7 +487,7 @@ public sealed class RenameTracker : IHostedService
         var moved = 0;
         foreach (var (path, o) in _overrides.All(path => !books.ContainsKey(path)))
         {
-            if (o.FirstFile is not { } first || keyed.Find(first) is not Guid fileId)
+            if (o.FirstFile is not { } first || keyed.FindGone(first) is not Guid fileId)
             {
                 continue;
             }
@@ -638,6 +638,10 @@ public sealed class RenameTracker : IHostedService
             FindIn(_now, wanted, inBook) is not { } now ? FindIn(_before, wanted, inBook)
                 : Itself(now, wanted) && FindIn(_before, wanted, inBook) is { } before ? before
                 : now;
+
+        // The file a key is of whose item is gone (renamed or moved). None in a book that is being read: a file Jellyfin has
+        // there may be another by now, and what is stored there may still have to make room.
+        public Guid? FindGone(FileKey wanted) => Find(wanted) is Guid id && !BeingRead(files[id].Book) ? id : null;
 
         // The one file of a book that has the size stored with something now, its name before others. Null: there is none, or
         // it can't be told.

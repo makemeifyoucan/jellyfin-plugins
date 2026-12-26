@@ -5480,6 +5480,27 @@ allItems.RemoveAll(catchParts.Contains);
     Check("... the same after a restart of the server", twinStarted == "mine at 1", $"{twinStarted} | {MarksOf(twinFolders[1])}");
     Check("... and with that copy's drive away and back", MarksOf(twinFolders[0]) == "mine at 1", $"{MarksOf(twinFolders[0])} | {MarksOf(twinFolders[1])}");
 
+    // Jellyfin lists a new folder's files before it takes the old ones off its list: DogEar can look in between.
+    var slowDirs = new[] { "Late", "Late, Part Two" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
+    var slowFolders = slowDirs.Select(FolderAt).ToArray();
+    var slowFiles = Enumerable.Range(1, 3).Select(n => UpPart(slowDirs[0], $"0{n}.mp3", 2_760_000 + n)).ToArray();
+    var slowThere = new[] { UpPart(slowDirs[1], "03.mp3", 2_760_003) };
+    folders.Add(slowFolders[0]);
+    allItems.AddRange(slowFiles);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    store.AddBookmark(user.Id, slowFolders[0].Id, 2, Min(1), "in file 3", index.GetBook(slowFolders[0].Id)!.KeyAt(2)); // ! : just added
+    folders.Add(slowFolders[1]);
+    allItems.AddRange(slowThere);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    allItems.Remove(slowFiles[2]);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    Check("a file moved to a folder of its own, listed there before it is gone here: its bookmark goes along", MarksOf(slowFolders[0]).Length == 0 && MarksOf(slowFolders[1]) == "in file 3 at 1", $"{MarksOf(slowFolders[0])} | {MarksOf(slowFolders[1])}");
+    folders.RemoveAll(slowFolders.Contains);
+    allItems.RemoveAll(i => slowFiles.Contains(i) || slowThere.Contains(i));
+
     // A book copied, and the tags of the first changed soon after: what is stored for it isn't the new copy's.
     var copiedDirs = new[] { "Copied", "Copied, the copy" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
     var copiedFolders = copiedDirs.Select(FolderAt).ToArray();
@@ -5530,15 +5551,44 @@ allItems.RemoveAll(catchParts.Contains);
     folders.AddRange(joinFolders);
     long[][] joinBefore = { new long[] { 2_710_001, 2_710_002, 2_710_003 }, new long[] { 2_720_001, 2_720_002 } };
     long[][] joinAfter = { new long[] { 2_710_002, 2_710_003 }, new long[] { 2_710_001, 2_720_001, 2_720_002 } };
+    string JoinPlaces() => string.Join(" | ", joinFiles.Select(PlacesIn));
+    // Heard in the first of each, and later in the second of the first one too, stored before the others or after.
+    async Task<string> Join(bool secondFirst)
+    {
+        store.Remove(user.Id, joinFiles.SelectMany(b => b).Select(f => f.Id));
+        JoinOnDisk(joinBefore);
+        await JoinRead(joinBefore);
+        foreach (var i in secondFirst ? new[] { 1, 0 } : new[] { 0, 1 })
+        {
+            store.Set(user.Id, joinFiles[0][i].Id, Min(4 - i), false, FileKey.From(2_710_001 + i, joinFiles[0][i].Path));
+        }
+
+        store.Set(user.Id, joinFiles[1][0].Id, Min(5), false, FileKey.From(2_720_001, joinFiles[1][0].Path));
+        JoinOnDisk(joinAfter);
+        await JoinRead(joinAfter[0], new long[] { 2_710_001, 2_720_002, 2_720_002 });
+        await JoinRead(joinAfter);
+        return JoinPlaces();
+    }
+    var joined = new[] { await Join(false), await Join(true) };
+    Check("a file moved to the front of another book, which Jellyfin is still reading: no place is lost", joined.All(j => j == "3 - - | 4 5 -"), string.Join(" / ", joined));
+
+    // A file moved to a folder of its own, as another copy of its book is renumbered, which Jellyfin has yet to read: by
+    // its list that copy still has a file of the same name and size, the only one until the new folder is listed too.
+    var (goneItem, goneFolder) = (Guid.NewGuid(), FolderAt($"{Root}/Naomi Novik/Moved"));
+    var goneThere = UpPart(goneFolder.Path, "02.mp3", 2_710_002);
+    store.Remove(user.Id, joinFiles.SelectMany(b => b).Select(f => f.Id));
     JoinOnDisk(joinBefore);
     await JoinRead(joinBefore);
-    store.Set(user.Id, joinFiles[0][0].Id, Min(4), false, FileKey.From(2_710_001, joinFiles[0][0].Path));
-    store.Set(user.Id, joinFiles[1][0].Id, Min(5), false, FileKey.From(2_720_001, joinFiles[1][0].Path));
+    store.Set(user.Id, goneItem, Min(6), false, FileKey.From(2_710_002, "/away/02.mp3"));
     JoinOnDisk(joinAfter);
-    await JoinRead(joinAfter[0], new long[] { 2_710_001, 2_720_002, 2_720_002 });
+    await JoinRead(joinBefore);
+    folders.Add(goneFolder);
+    allItems.Add(goneThere);
     await JoinRead(joinAfter);
-    string JoinPlaces() => string.Join(" | ", joinFiles.Select(PlacesIn));
-    Check("a file moved to the front of another book, which Jellyfin is still reading: no place is lost", JoinPlaces() == "- - - | 4 5 -", JoinPlaces());
+    Check("a file moved while another copy of its book is renumbered: its place goes along, not to that copy", store.Get(user.Id, goneThere.Id)?.P == Min(6) && JoinPlaces() == "- - - | - - -", $"{store.Get(user.Id, goneThere.Id)?.P / Min(1)} | {JoinPlaces()}");
+    folders.Remove(goneFolder);
+    allItems.Remove(goneThere);
+
     folders.RemoveAll(f => copiedFolders.Contains(f) || joinFolders.Contains(f));
     allItems.RemoveAll(i => copiedFiles.Concat(joinFiles).Any(b => b.Contains(i)));
     libraryLocations.Remove(joinRoot);
