@@ -116,6 +116,7 @@
     // @include fixes/stream-speed.js
     // @include fixes/stream-stop.js
     // @include fixes/stream-early.js
+    // @include fixes/server-wait.js
     // @include fixes/next-twice.js
     // @include fixes/next-repeat.js
     // @include fixes/skipped-load.js

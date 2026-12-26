@@ -926,6 +926,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="server-wait">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixServerWait"><span>Playback lost when Jellyfin restarts</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">When Jellyfin restarts, or can't be reached for a while, a video can freeze for good and go back to the beginning the next time you open it, and a song can stop. With this on, it plays what it has loaded, waits for the server, then goes on by itself where it was.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin's player gives a stream up at the first refusal, and a server that is starting refuses everything for a few seconds. For a video converted on the fly, nothing notices: the picture stands still, and the place saved is 0:00. The fix asks again every two seconds for as long as the server is away, and keeps the same stream. Stop, or another song or video, ends the wait as usual. Live TV channels are left as they are, since the server closes them when it stops. Every browser, and the apps that use the web player. The Android app's own video player and players that convert HLS themselves (Safari's) aren't covered. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="next-twice">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
