@@ -4978,6 +4978,17 @@
         return null;
     }
 
+    // Between its dashboard and its other pages jellyfin-web builds the place of its pages anew after the address has
+    // changed (each layout has an AppBody of its own: 12.4 AppBody.tsx line 16), and the host goes with the old one, a page
+    // just opened in it: back beside Jellyfin's.
+    function keepHost() {
+        var top = topScreen(), was = host && host.parentNode;
+        if (top && pageHost().parentNode !== was) {
+            remeasure(top.el);
+            focusPage(top);
+        }
+    }
+
     // opts.bound: the page stands in for the current route (no history entry of its own); opts.replay: reopened by
     // Back/Forward under its old key.
     function openScreen(kind, arg, opts) {
@@ -8862,6 +8873,7 @@
         }
         // Each step through safely: one that throws (another script's broken DOM) leaves the others to run.
         safely('android hooks', hookAndroid);
+        safely('page host', keepHost);
         // Links from the settings page's health report: #/home?abpBook=<id>
         var linked = /[?&]abpBook=([0-9a-fA-F-]{32,36})/.exec(location.hash);
         if (linked) {

@@ -1233,6 +1233,28 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a page opened from the dashboard: jellyfin-web replaces the place of its pages after the address changed
+    // (each layout has an AppBody of its own, 12.4 AppBody.tsx line 16 and dashboard/AppLayout.tsx), DogEar's with it
+    for (const [hash, page] of [['#/queue', '.abp-player'], ['#/details?id=fedc0000000000000000000000000001&serverId=srv1', '.abp-book']]) {
+        const { w, doc } = await setup('#/dashboard');
+        const layout = () => doc.body.appendChild(Object.assign(doc.createElement('main'), { innerHTML: '<div class="mainAnimatedPages skinBody"></div>' }));
+        doc.querySelectorAll('.mainAnimatedPages').forEach(p => p.classList.remove('mainAnimatedPages'));
+        const dashboard = layout();
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        w.location.hash = hash;
+        await wait(150);
+        const opened = !!dashboard.querySelector(page);
+        dashboard.remove();
+        const main = layout();
+        doc.dispatchEvent(new w.Event('viewshow'));
+        await wait(150);
+        check(`opened from the dashboard, ${page} shows once Jellyfin has built its own pages' place anew`,
+            opened && main.querySelectorAll(page).length === 1 && doc.querySelectorAll('.abp-host').length === 1,
+            { opened, there: main.querySelectorAll(page).length });
+        w.close();
+    }
+
     // ---------------- the player's play button pauses and plays through DogEar's player, as Jellyfin's own controls do
     {
         const { w, doc, pm, hub, media } = await setup('#/home');
