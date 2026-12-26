@@ -180,11 +180,11 @@ const multi = {
     Bookmarks: [], HasEmbeddedChapters: false, ProviderIds: {}
 };
 
-// `multi`, its first file one Jellyfin hasn't measured: of no length, the others placed as if it had none.
-const unmeasured = () => {
+// `multi`, its first file (or the one given) one Jellyfin hasn't measured: of no length, those after it placed as if it had none.
+const unmeasured = (file = 0) => {
     const b = JSON.parse(JSON.stringify(multi));
-    b.Files[0].RuntimeTicks = b.Chapters[0].DurationTicks = 0;
-    [1, 2].forEach(i => { b.Files[i].BookStartTicks = b.Chapters[i].BookStartTicks = (i - 1) * 5 * MIN; });
+    b.Files[file].RuntimeTicks = b.Chapters[file].DurationTicks = 0;
+    [1, 2].filter(i => i > file).forEach(i => { b.Files[i].BookStartTicks = b.Chapters[i].BookStartTicks = (i - 1) * 5 * MIN; });
     b.Book.DurationTicks = 10 * MIN;
     return b;
 };
@@ -16536,16 +16536,10 @@ run(async () => {
         const pos = Number(q.bookPositionTicks), i = book.Files.findIndex((f, n) => n === 2 || pos < f.BookStartTicks + f.RuntimeTicks), f = book.Files[i];
         return Object.assign(plan, { StartIndex: i, StartPositionTicks: Math.min(pos - f.BookStartTicks, f.RuntimeTicks) });
     };
-    const lastUnmeasured = () => {
-        const b = JSON.parse(JSON.stringify(multi));
-        b.Files[2].RuntimeTicks = b.Chapters[2].DurationTicks = 0;
-        b.Book.DurationTicks = 10 * MIN;
-        return b;
-    };
-    for (const [where, make, file, item] of [['first', unmeasured, 0, B1], ['last', lastUnmeasured, 2, B3]]) {
+    for (const [where, file, item] of [['first', 0, B1], ['last', 2, B3]]) {
         for (const plays of [false, true]) {
             // A bookmark in a file Jellyfin hasn't measured, the book stopped or playing
-            const book = make();
+            const book = unmeasured(file);
             book.Bookmarks = [{ Id: 'bm1', FileIndex: file, PositionTicks: 3 * MIN, BookPositionTicks: book.Files[file].BookStartTicks + 3 * MIN, Note: 'here' }];
             const t = await setup('#/home', { ...BOOK2_LOCATE, 'Audiobooks/Books/book2': book, __play: located(book), __durations: () => 30 * 60 });
             if (plays) {
@@ -16566,7 +16560,7 @@ run(async () => {
     }
     for (const how of ['a seek', 'a place picked on the stopped player']) {
         // Into a last file Jellyfin hasn't measured from the one before it: there, not its start
-        const book = lastUnmeasured();
+        const book = unmeasured(2);
         const t = await setup('#/home', { 'Audiobooks/Books/book2': book, __play: located(book), __durations: () => 30 * 60 });
         await addAudio(t.w, B2, 4 * 60 + 50);
         await wait(1300);

@@ -4095,8 +4095,8 @@ connected = true;
 Check("play: a chapter the book no longer has is refused, not the book from its start", goneChapter is { Error: "chapters-changed", Sent: false } && goneBefore is { Error: "chapters-changed" }, goneChapter?.Error);
 // A chapter named by its place, as the pages do: the chapters can have been edited since the page read them, so its number
 // can be another chapter's, or none's (dogear-limit-chapter-list-stale 1).
-async Task<PlayPlanDto?> PlayPlace(int? chapter, Guid file, double minutes) =>
-    PlanOf(await playback.PlayAsync(relisten.Id, chapter, null, deliver: false, fileId: file, positionTicks: TimeSpan.FromMinutes(minutes).Ticks));
+async Task<PlayPlanDto?> PlayPlace(int? chapter, Guid file, double minutes, long? bookTicks = null) =>
+    PlanOf(await playback.PlayAsync(relisten.Id, chapter, bookTicks, deliver: false, fileId: file, positionTicks: TimeSpan.FromMinutes(minutes).Ticks));
 var secondFile = againFiles[1].Id;
 Check("play: a chapter named by its place plays there, whichever has its number now", await PlayPlace(0, secondFile, 4) is { Error: null, StartIndex: 1 } placed && placed.StartPositionTicks == TimeSpan.FromMinutes(4).Ticks);
 Check("... also with a number the book no longer has, and is noted as picked", await PlayPlace(chapterCount, secondFile, 4) is { Error: null, StartIndex: 1 } && svc.TakePick(user.Id, relisten, secondFile, null) is { Ticks: 4 * TimeSpan.TicksPerMinute });
@@ -4107,23 +4107,19 @@ Check("... a place the book no longer has is refused: a file it doesn't have (wh
 // Any other place (a bookmark, a seek) is named by its file too, with its place in the book beside it: that one alone leads
 // into the next file from a file Jellyfin hasn't measured, or to the start of the last one
 // (dogear-bug-bookmark-unmeasured-file).
-async Task<PlayPlanDto?> PlayBookmark(Guid file, double minutes, long bookTicks) =>
-    PlanOf(await playback.PlayAsync(relisten.Id, null, bookTicks, deliver: false, fileId: file, positionTicks: TimeSpan.FromMinutes(minutes).Ticks));
 foreach (var at in new[] { 1, againFiles.Count - 1 })
 {
     var (part, length) = (againFiles[at], againFiles[at].RunTimeTicks);
-    var before = againFiles.Take(at).Sum(f => f.RunTimeTicks ?? 0);
     part.RunTimeTicks = null;
     Check($"play: a bookmark in a file Jellyfin hasn't measured, file {at + 1}: there",
-        await PlayBookmark(part.Id, 4, before + (4 * TimeSpan.TicksPerMinute)) is { Error: null } marked && marked.StartIndex == at && marked.StartPositionTicks == 4 * TimeSpan.TicksPerMinute,
+        await PlayPlace(null, part.Id, 4, relisten.StartOf(at) + (4 * TimeSpan.TicksPerMinute)) is { Error: null } marked && marked.StartIndex == at && marked.StartPositionTicks == 4 * TimeSpan.TicksPerMinute,
         $"{at + 1} of {againFiles.Count}");
     part.RunTimeTicks = length;
 }
 
-var intoSecond = againFiles[0].RunTimeTicks ?? 0;
 Check("... in a file the book no longer has (combined or converted since), or past its end: by its place in the book, not refused",
-    await PlayBookmark(Guid.NewGuid(), 4, intoSecond + TimeSpan.TicksPerMinute) is { Error: null, StartIndex: 1, StartPositionTicks: TimeSpan.TicksPerMinute }
-    && await PlayBookmark(secondFile, 10000, intoSecond + TimeSpan.TicksPerMinute) is { Error: null, StartIndex: 1, StartPositionTicks: TimeSpan.TicksPerMinute });
+    await PlayPlace(null, Guid.NewGuid(), 4, relisten.StartOf(1) + TimeSpan.TicksPerMinute) is { Error: null, StartIndex: 1, StartPositionTicks: TimeSpan.TicksPerMinute }
+    && await PlayPlace(null, secondFile, 10000, relisten.StartOf(1) + TimeSpan.TicksPerMinute) is { Error: null, StartIndex: 1, StartPositionTicks: TimeSpan.TicksPerMinute });
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("play: refused, it drops a \"Play from beginning\" still waiting", svc.GetResume(relisten, user).BookPositionTicks == placeBefore);
