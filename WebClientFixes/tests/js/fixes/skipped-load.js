@@ -233,6 +233,18 @@ test('skipped-load', async check => {
     await wait(250); const fading = again.audio._isFadingOut === true; await again.info();
     await until(() => again.now() === 'film2', 9000); await followed();
     check('skipped-load: a film picked while the first press of one is still answered: the later pick plays, and Jellyfin hears the player\'s stops again', fading && again.now() === 'film2' && again.sounding() === 'film2' && again.audio._callbacks.stopped.length > 0 && !again.failed(), `${fading} ${again.detail()}`);
+    // A theme song kept from playing in the player playbackManager still has as the current one, the theme song of the
+    // page before having played there: the next pick isn't lost.
+    const next = async fixes => {
+        const t = await skips(fixes);
+        await t.pickHeld('info', film1); await t.pick(...themes); await until(() => t.now() === 'theme1', 9000); await followed();
+        await t.pickHeld('info', songItem('theme3'), THEME_PLAY); t.heldBack.file = true; t.media.defaultDuration = undefined; await t.info(); await t.info(); await wait(1000);
+        t.current = t.pm.getCurrentPlayer() === t.audio; t.before = t.detail();
+        t.heldBack.file = false; await t.pick(film2); await until(() => t.now() === 'film2', 9000); await followed();
+        return t;
+    };
+    const kept = await next('f=skipped-load');
+    check('skipped-load: a film picked after another page\'s theme song was kept from playing plays', kept.current && kept.now() === 'film2' && kept.sounding() === 'film2' && !kept.failed(), `${kept.current} ${kept.before} | ${kept.detail()}`);
     // A theme song a Stop is fading out as the first of two films comes: Jellyfin hearing that stop once the film has
     // started would go on to the second. Then another theme song, over a third film: a cut fade-out leaves no trace.
     const fadingOut = async fixes => {

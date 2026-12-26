@@ -163,7 +163,9 @@ function skipPlay(stream, play, player) {
     }
     var ours = !!foundPm && !foundPm.syncPlayEnabled;
     if (ours && themeStream(stream) && userPlaysBeside()) {
-        player.streamInfo = null;
+        if (player !== currentPlayer(foundPm)) { // the current one needs a stream for the next pick (rule 5)
+            player.streamInfo = null;
+        }
         applied('skipped-load', 'kept a theme song or video from playing beside what was picked');
         return new Promise(noop);
     }
