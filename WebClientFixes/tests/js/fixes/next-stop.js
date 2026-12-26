@@ -569,6 +569,20 @@ test('next-stop', async check => {
         `refused ${refused} plays ${plays} ${t.detail()}`);
 });
 test('next-stop', async check => {
+    // The page's one item pressed twice with an intro before it: each press's intro has its number from the film's
+    // options, which are the newer press's by then (playbackmanager.js v12.4 2353, 2366). Stop before the players are
+    // asked about either: the first refused leaves the number there for the second, and neither's intro plays.
+    const t = await firstStop('f=next-stop', { slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
+    t.pm.hold('precheck');
+    t.pm.play({ items: [t.item] }).catch(() => {}); t.pm.play({ items: [t.item] }).catch(() => {});
+    await until(() => t.pm.held('precheck') > 1, 30000);
+    await t.pm.stop(); t.pm.unhold('precheck');
+    while (t.pm.held('precheck')) { t.pm.release('precheck'); await followed(); }
+    while (t.pm.held('playbackInfo')) { await t.fetched(); }
+    await t.arriveAll();
+    check('next-stop: a film with an intro, its one item pressed twice, Stop before the players are asked: neither press plays, counted once', allStopped(t), t.detail());
+});
+test('next-stop', async check => {
     // Stop in a picked song's gap, then Stop again with nothing playing: the song's play, refused by its number, was
     // the held gap's one play too. A film whose intro is that song, picked after, plays.
     const t = await firstStop('f=next-stop', { registered: true, pm: { intros: () => [songItem('song2')] } });
