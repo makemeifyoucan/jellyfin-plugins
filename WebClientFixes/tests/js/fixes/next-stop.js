@@ -416,13 +416,13 @@ test('next-stop', async check => {
         if (!asked) { const n = t.media.loads.length; await t.fetched(); await until(() => t.media.loads.length > n, 30000); }
         await t.pm.stop(); await followed();
         if (asked) { await t.fetched(); }
-        for (let i = 0; i < 3; i++) { t.elements().filter(el => el.getAttribute('src') && el.readyState === 0).forEach(el => t.media.metadata(el, 180)); await followed(); }
+        await t.arriveAll();
         return t;
     };
     const [loads, asked, both, bothAsked, off] = await Promise.all([twice('f=next-stop'), twice('f=next-stop', true), twice('f=next-stop,skipped-load'), twice('f=next-stop,skipped-load', true), twice('f=skipped-load')]);
-    const silent = t => !t.plays() && !t.elements().some(el => el.getAttribute('src') && !el.paused) && !t.pm.getCurrentPlayer() && !t.spinner.shown && !t.w.__webClientFixes.failed.length;
-    check('next-stop: a film picked twice with nothing playing, Stop while the second press\'s file loads: nothing plays or is shown as playing, the spinner hidden', silent(loads) && silent(both), `${loads.detail()} | ${both.detail()}`);
-    check('next-stop: ...Stop while the server is asked for the second press\'s stream: the same', silent(asked) && silent(bothAsked), `${asked.detail()} | ${bothAsked.detail()}`);
+    const nothingOn = t => !t.plays() && !t.elements().some(el => el.getAttribute('src') && !el.paused) && !t.pm.getCurrentPlayer() && !t.spinner.shown && !t.w.__webClientFixes.failed.length;
+    check('next-stop: a film picked twice with nothing playing, Stop while the second press\'s file loads: nothing plays or is shown as playing, the spinner hidden', nothingOn(loads) && nothingOn(both), `${loads.detail()} | ${both.detail()}`);
+    check('next-stop: ...Stop while the server is asked for the second press\'s stream: the same', nothingOn(asked) && nothingOn(bothAsked), `${asked.detail()} | ${bothAsked.detail()}`);
     check('next-stop: ...counted once each, skipped-load on too', [loads, asked, both, bothAsked].every(t => appliedCount(t.w, 'next-stop') === 1), [loads, asked, both, bothAsked].map(t => t.detail()).join(' | '));
     check('next-stop: ...off, skipped-load alone: the film plays after the Stop (Jellyfin\'s bug)', off.plays() && off.startedItems() === 'film1', off.detail());
 });
@@ -436,7 +436,7 @@ test('next-stop', async check => {
         await t.pick(items[order[1]]);
         await t.pm.stop(); await followed();
         while (t.pm.held('playbackInfo')) { await t.fetched(); }
-        for (let i = 0; i < 3; i++) { t.elements().filter(el => el.getAttribute('src') && el.readyState === 0).forEach(el => t.media.metadata(el, 180)); await followed(); }
+        await t.arriveAll();
         return t;
     };
     const runs = await Promise.all(['f=next-stop', 'f=next-stop,skipped-load'].flatMap(f => [['song', 'film'], ['film', 'song']].flatMap(order => [false, true].map(under => two(f, order, under)))));
@@ -490,8 +490,7 @@ test('next-stop', async check => {
         t.none = !t.w.document.querySelector('video');
         await t.pm.stop(); await followed();
         go.forEach(resolve => resolve());
-        for (let i = 0; i < 3; i++) { await followed(); t.elements().filter(el => el.getAttribute('src') && el.readyState === 0).forEach(el => t.media.metadata(el, 180)); }
-        await followed();
+        await t.arriveAll();
         return t;
     };
     const [once, twice, off] = await Promise.all([waiting('f=next-stop', 1), waiting('f=next-stop,skipped-load', 2), waiting('f=skipped-load', 2)]);

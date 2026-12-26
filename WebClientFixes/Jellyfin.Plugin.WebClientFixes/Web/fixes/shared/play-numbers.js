@@ -20,14 +20,13 @@
 //    item played again from the queue has none.
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
-// a Stop pressed with nothing playing goes no further: playStopped).
+// a Stop pressed with nothing playing goes no further: playsNumbered at that Stop).
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
 var playsNumbered = 0; // the plays numbered so far
 var newestPlay = 0; // the highest number playbackManager has chosen a player for, unless its play then failed
 var newestHanded = false; // whether a player has been handed that one
 var earlierPlays = []; // the newest ones before it, oldest first: [number, handed], for when it fails
 var EARLIER_PLAYS_AT_MOST = 8;
-var stoppedPlays = 0; // the plays numbered when Stop was last pressed with nothing playing (stopPlays)
 var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
 
 function numberIn(value) {
@@ -76,17 +75,6 @@ function playHanded(n) {
     if (n && n === newestPlay) {
         newestHanded = true;
     }
-}
-
-
-// Every play numbered so far was asked for before a Stop.
-function stopPlays() {
-    stoppedPlays = playsNumbered;
-}
-
-// Whether play n is one of those.
-function playStopped(n) {
-    return n > 0 && n <= stoppedPlays;
 }
 
 // Step 1.
@@ -159,7 +147,8 @@ function firstAsked(options) {
 }
 
 // Step 2: asked(n, item) for each numbered play playbackManager is about to choose a player for. It answers true for a
-// play that isn't to go on.
+// play that isn't to go on. The last added is asked first: next-stop's, after skipped-load's, so that a play a Stop
+// ended is refused before skipped-load takes it for the newest.
 function onPlayAsked(asked) {
     playAskedFns.unshift(asked);
 }
@@ -188,27 +177,27 @@ function numberAskedPlays(player) {
     }
 }
 
-// Step 3: the number of the stream a player is handed, taken out of it and of its item's options. A player with a
-// queue of its own is handed a list, with none of the play's options (2493-2505): the number is its items'.
-function takeNumber(stream) {
-    var asked = stream.item ? stream.item.playOptions : numberedOptions(stream.items);
-    var n = numberIn(stream.aspectRatio), listed = numberIn(asked && asked.aspectRatio);
-    if (n) {
-        stream.aspectRatio = undefined;
-    }
-    if (listed) {
-        asked.aspectRatio = undefined;
-    }
-    return n || listed;
-}
-
-// The number of the play a stream handed to a player is of (for a player with a queue of its own, a list), or 0:
-// taken out by the first fix to ask (step 3), and kept on it for the others.
+// Step 3: the number of the play a stream handed to a player is of, or 0: taken out of it and of its item's options
+// by the first fix to ask, and kept on it for the others. A player with a queue of its own is handed a list, with
+// none of the play's options (2493-2505): the number is its items'.
 function playNumber(stream) {
     if (!Object.prototype.hasOwnProperty.call(stream, '__wcfPlay')) {
-        Object.defineProperty(stream, '__wcfPlay', { value: takeNumber(stream) }); // not enumerable: copied nowhere
+        var asked = stream.item ? stream.item.playOptions : numberedOptions(stream.items);
+        var n = numberIn(stream.aspectRatio), listed = numberIn(asked && asked.aspectRatio);
+        if (n) {
+            stream.aspectRatio = undefined;
+        }
+        if (listed) {
+            asked.aspectRatio = undefined;
+        }
+        Object.defineProperty(stream, '__wcfPlay', { value: n || listed }); // not enumerable: copied nowhere
     }
     return stream.__wcfPlay;
+}
+
+// Whether a player is one of Jellyfin's that plays songs or videos: the ones a numbered play goes to.
+function songOrVideoPlayer(player) {
+    return jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'));
 }
 
 // The plays numbered, from the first play after playbackManager is found, for the fixes that go by the numbers: this
@@ -222,7 +211,7 @@ if (on['skipped-load'] || on['next-stop']) {
         });
     });
     onEachPlayer(function (player) {
-        if (jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'))) {
+        if (songOrVideoPlayer(player)) {
             numberAskedPlays(player);
         }
     });

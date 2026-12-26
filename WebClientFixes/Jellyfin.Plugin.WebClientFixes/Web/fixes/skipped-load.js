@@ -364,7 +364,7 @@ FIXES['skipped-load'] = function () {
     withPlaybackManager(hookSkippedLoads);
     onPlayAsked(playAsked);
     onEachPlayer(function (player) {
-        if (jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'))) {
+        if (songOrVideoPlayer(player)) {
             onPlay(player, '__wcfSkipPlay', skipPlay);
             if (onPlay(player, '__wcfFirstPlay', firstPlay, true)) {
                 noteStreams(player);

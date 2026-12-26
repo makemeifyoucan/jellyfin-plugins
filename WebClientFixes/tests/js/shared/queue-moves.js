@@ -186,6 +186,8 @@ async function firstStop(fixes, opts = {}) {
     t.fetched = async () => { t.pm.release('playbackInfo'); await followed(); };
     t.element = () => Array.from(t.w.document.querySelectorAll('audio, video')).find(e => e.getAttribute('src')) || null;
     t.arrive = async () => { t.media.metadata(t.element(), 180); await followed(); };
+    // Every file an element waits for arrives, those of loads begun meanwhile too.
+    t.arriveAll = async () => { for (let i = 0; i < 3; i++) { await followed(); t.elements().filter(el => el.getAttribute('src') && el.readyState === 0).forEach(el => t.media.metadata(el, 180)); } await followed(); };
     t.faded = async () => { await until(() => !t.element(), 30000); await followed(); }; // a Stop's fade-out over: the element emptied
     t.plays = () => { const el = t.element(); return !!el && !el.paused; };
     t.leftAlone = () => t.plays() && !appliedCount(t.w, 'next-stop') && !checksOf(t); // left to play, nothing counted or judged

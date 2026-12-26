@@ -28,7 +28,8 @@
 var gap = null; // the gap a Stop counts in: { item, stopped, player, empty, heard, picked, ... }
 var heldGap = null; // the last gap a Stop came in, its next item's play still to be refused, or (underWay) withheld
 var move = null; // Next, Previous or a pick under way from an item playing, before its playbackstop (a gap of no item yet)
-var stopBefore = null; // the last Stop pressed with nothing playing, judged and counted once, as a gap (first: nothing played)
+var stopBefore = null; // the last Stop pressed with nothing playing, judged and counted once, as a gap (first: nothing played; plays: the plays numbered by then)
+var KEPT_FIRST = 'kept an item from playing after a Stop pressed before it started';
 var stopsWithoutNext = 0; // playbackstop events naming no next item for those players: each a stop Jellyfin carried out
 var NEXT_CLEAN_AFTER = 10000;
 var NEXT_HOLD = 30000;
@@ -346,15 +347,11 @@ function stopInMove(m, p, run) {
 //   on, which hands the player the newer press alone.
 // While the fix only watches, nothing is torn down at the Stop: the bug shows as the item is about to play.
 
-// A Stop naming no player, with none current: whether it is the user's, before a first start.
-function stopsFirst(pm) {
-    return !themes && !pm.syncPlayEnabled;
-}
-
+// A Stop naming no player, with none current, that is the user's (no theme played on this page, no SyncPlay group).
 function stopFirst(pm) {
     var s = stopBefore = newGap(null, null);
     s.first = true;
-    stopPlays();
+    s.plays = playsNumbered;
     pm.getPlayers().forEach(function (player) {
         var stream = player.streamInfo, load = webPlayer(player) && player.__wcfLoad;
         if (!load || !stream || stream.started || liveStream(stream)) {
@@ -371,13 +368,19 @@ function stopFirst(pm) {
     });
 }
 
+// The Stop before a first start that play n was asked for before, or null.
+function stoppedBefore(n) {
+    var s = stopBefore;
+    return s && n > 0 && n <= s.plays ? s : null;
+}
+
 // Rule 1, where the players are asked (onPlayAsked): whether play n goes no further.
 function askedAfterStop(n) {
-    var s = stopBefore;
-    if (!playStopped(n) || !notedBug(s, 'Stop pressed before an item started: it was about to play')) {
+    var s = stoppedBefore(n);
+    if (!s || !notedBug(s, 'Stop pressed before an item started: it was about to play')) {
         return false;
     }
-    stepped(s, 'kept an item from playing after a Stop pressed before it started');
+    stepped(s, KEPT_FIRST);
     return true;
 }
 
@@ -512,8 +515,9 @@ function heldPlay(g, play, player, streamInfo, bugDetail, done) {
 // (a Stop in it), or the held gap's item (held: whether this play is its item's; its one play). Its answer, in an
 // array (not started, unless the fix only watches), or null: the play goes on. But for the first, the move is over.
 function playAfterStop(held, play, player, streamInfo) {
-    if (playStopped(playNumber(streamInfo))) {
-        return [heldPlay(stopBefore, play, player, streamInfo, 'Stop pressed before an item started: it played after the Stop', 'kept an item from playing after a Stop pressed before it started')];
+    var s = stoppedBefore(playNumber(streamInfo));
+    if (s) {
+        return [heldPlay(s, play, player, streamInfo, 'Stop pressed before an item started: it played after the Stop', KEPT_FIRST)];
     }
     var h = held ? heldGap : null, m = move;
     move = null; // the move's play: a gap of no item, or the move over
@@ -670,8 +674,9 @@ function endedLoad(streamInfo, play, player) {
 // no element yet at the Stop, the one the player has made since is its own. One count for a Stop before a first start.
 function letLoadGo(player, load) {
     silenceOrphan(player, load);
-    var last = player.__wcfLastPlay.load, el = load.el || loadElement(player), detail = 'kept an item, loading at a Stop, from being shown as playing';
+    var last = player.__wcfLastPlay.load, detail = 'kept an item, loading at a Stop, from being shown as playing';
     if (last && last.ended) {
+        var el = load.el || loadElement(player);
         if (el && el.isConnected && hasSource(el)) {
             tearDown(player);
         }
@@ -721,11 +726,11 @@ function hookPicks(pm) {
     chainMethod(pm, 'play', function (play) {
         return function () {
             var self = this, args = arguments;
-            var pick = attempt('playbackManager.play', picked, [args[0]]); // failing, the play all the same
+            var theme = attempt('playbackManager.play', picked, [args[0]]); // failing, the play all the same
             var run = function () {
                 return play.apply(self, args);
             };
-            return !pick ? run() : afterSettling(run, function () {
+            return !theme ? run() : afterSettling(run, function () {
                 // A theme's answer is when jellyfin-web begins to owe it a stop (themeMediaPlayer.js v12.4 46-48).
                 themeOwed = true;
             });
@@ -751,7 +756,7 @@ function hookNextStops(pm) {
                 themeTaken = !!h;
                 return repairing('next-stop') && themeStopAnswered(h, current) ? Promise.resolve() : run();
             }
-            if (!h && !player && !current && stopsFirst(pm)) {
+            if (!h && !player && !current && !themes && !pm.syncPlayEnabled) {
                 attempt('playbackManager\'s stop', stopFirst, [pm]); // failing, the Stop as Jellyfin has it
             }
             if (!h || !usersStop(player, current, h)) {
