@@ -147,6 +147,18 @@ function playsHere(pm) {
     return !pm.syncPlayEnabled && (!player || !!player.isLocalPlayer);
 }
 
+// Another plugin's local player.
+function otherLocalPlayer(player) {
+    return !!player && player.isLocalPlayer === true && !jellyfinPlayer(player);
+}
+
+// jellyfin-web's loading spinner (loading.ts sets window.Loading).
+function hideSpinner() {
+    try {
+        window.Loading.hide();
+    } catch (e) { /* none shown */ }
+}
+
 // Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
 // and still holds. currentSrc alone doesn't say: jellyfin-web empties an element by setting src to '' and removing the
 // attribute (htmlMediaHelper's resetSrc, at every stop), and Chromium keeps the old address in currentSrc (an empty src
