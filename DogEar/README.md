@@ -191,7 +191,7 @@ its size (and name) and moves its data across:
 - the listening position and finished state, also written back into Jellyfin's own watched state for the new items
 - bookmarks
 - who has the book as a favourite. DogEar knows this only for a book it saw since Jellyfin started: one renamed while
-  Jellyfin was off, or before anyone opened a page that shows DogEar's books, may have to be marked again
+  Jellyfin was off, or in the first minute after it started, may have to be marked again
 - edits and uploaded covers
 
 This works when you rename a single m4b too, as long as no other audiobook file has exactly the same size. When the
@@ -200,10 +200,10 @@ match is unclear, DogEar leaves the data alone rather than guess.
 It also works inside a book. Put an intro first and renumber the files, and each place, finished mark and bookmark stays
 with its own file. Files of the same size can't be told apart: their places stay with the file name. Move some of a book's
 files to a folder of their own, and the bookmarks in them go along; the book's speed, history and edits stay where they
-were.
+were. Do that while Jellyfin runs: files moved while it was off can't be told from those of another copy of the book, and
+the bookmarks stay.
 
-Covers set from a URL are downloaded again. Uploaded
-covers are restored from a copy kept in DogEar's data folder.
+Covers set from a URL are downloaded again. Uploaded covers are restored from a copy kept in DogEar's data folder.
 
 ## Upgrading
 
