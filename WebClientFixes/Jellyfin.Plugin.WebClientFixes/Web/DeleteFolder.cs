@@ -138,7 +138,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         }
 
         _ = _names.Value;
-        var names = new NamedAfter(item, f => IsOther(item, f));
+        var names = new NamedAfter(item, IsOther);
         var marked = false;
         try
         {
@@ -167,9 +167,9 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         }
     }
 
-    // Whether a file beside an item is another item, of any kind, which may have files named after it: not a video's own sound.
-    private bool IsOther(BaseItem item, string file)
-        => (IsMedia(file) || _books.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase)) && (item is not Video video || !video.AudioFiles.Contains(file));
+    // Whether a file beside an item is another item, of any kind, which may have files named after it. A video's own sound can't be told from a song
+    // (MediaInfoResolver takes both as sound), so what is named after that stays, as the sound itself does.
+    private bool IsOther(string file) => IsMedia(file) || _books.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase);
 
     // Whether it was marked.
     private async Task<bool> DeleteInTurn(Video found, NamedAfter names, Func<Task> delete)

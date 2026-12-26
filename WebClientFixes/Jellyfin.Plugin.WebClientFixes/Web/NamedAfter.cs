@@ -3,10 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using System.Threading;
 using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Model.IO;
 
 namespace Jellyfin.Plugin.WebClientFixes.Web;
@@ -16,16 +14,16 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// subtitle, lyrics, .nfo and the like in its folder whose name begins with the item's (BaseItem.GetLocalMetadataFilesToDelete,
 /// MediaBrowser.Controller/Entities/BaseItem.cs 2640-2652, Jellyfin 12.4): IMG_10.jpg with IMG_1.mp4, "Film 2.srt" with
 /// Film.mkv, "Love Me.lrc" with Love.mp3. Seen live on 12.4 with no plugin.
-/// Here, only those named as Jellyfin itself looks for an item's files: the item's name alone, or with a dot and more
-/// (MediaFlagDelimiters, Emby.Naming/Common/NamingOptions.cs 297-300), or, for a picture, with a dash and a kind of artwork
-/// (LocalImageProvider.cs, ImageSaver.cs). And not one that is so named after another item beside it, with a longer name.
+/// Here, of the pictures only those Jellyfin has as the item's artwork (ItemImageInfo): by its name alone, one can't be told
+/// from the user's own. Of the others, those named as Jellyfin looks for an item's files, its name alone or with a dot and
+/// more (MediaFlagDelimiters, Emby.Naming/Common/NamingOptions.cs 297-300), unless named so after another item beside it.
 /// A file left for no one does no harm; one deleted may be the user's only copy.
 /// </summary>
-public sealed partial class NamedAfter
+public sealed class NamedAfter
 {
     private readonly string _folder;
     private readonly string _name;
-    private readonly bool _hasPictures; // a song has none beside it (LocalImageProvider.cs 87): one with its name is the album's, or the user's
+    private readonly string[] _pictures;
     private readonly Func<string, bool> _isItem;
 
     /// <summary>Initializes a new instance of the <see cref="NamedAfter"/> class.</summary>
@@ -35,7 +33,7 @@ public sealed partial class NamedAfter
     {
         _folder = Path.GetDirectoryName(item.Path) ?? string.Empty;
         _name = Path.GetFileNameWithoutExtension(item.Path);
-        _hasPictures = item is not Audio or AudioBook;
+        _pictures = item.ImageInfos.Select(i => i.Path).ToArray();
         _isItem = isItem;
     }
 
@@ -59,16 +57,16 @@ public sealed partial class NamedAfter
         return own;
     }
 
-    /// <summary>Leaves out the files not named after the item, or named after another beside it.</summary>
+    /// <summary>Leaves out the files that aren't the item's.</summary>
     /// <param name="files">The files.</param>
     /// <returns>The item's own.</returns>
     public IReadOnlyList<FileSystemMetadata> Own(IEnumerable<FileSystemMetadata> files)
     {
-        var own = files.Where(f => IsAfter(f.FullName, _name) && (_hasPictures || !IsPicture(f.FullName))).ToList();
+        var own = files.Where(f => IsPicture(f.FullName) ? _pictures.Contains(f.FullName) : IsAfter(f.FullName, _name)).ToList();
         if (own.Exists(f => IsLonger(f.FullName)))
         {
             var others = Directory.EnumerateFiles(_folder).Where(f => IsLonger(f) && _isItem(f)).Select(f => Path.GetFileNameWithoutExtension(f)).ToList();
-            own.RemoveAll(f => others.Exists(name => IsAfter(f.FullName, name)));
+            own.RemoveAll(f => !IsPicture(f.FullName) && others.Exists(name => IsAfter(f.FullName, name)));
         }
 
         return own;
@@ -78,24 +76,11 @@ public sealed partial class NamedAfter
 
     private static bool BeginsWith(string name, string with) => name.StartsWith(with, StringComparison.OrdinalIgnoreCase);
 
+    // The name alone, or with a dot and more.
     private static bool IsAfter(string file, string name)
-    {
-        var its = Path.GetFileNameWithoutExtension(file);
-        if (!BeginsWith(its, name))
-        {
-            return false;
-        }
-
-        var rest = its[name.Length..];
-        return rest.Length == 0
-            || (IsPicture(file) ? Artwork().IsMatch(rest) : rest[0] == '.');
-    }
+        => Path.GetFileNameWithoutExtension(file) is var its && BeginsWith(its, name) && (its.Length == name.Length || its[name.Length] == '.');
 
     private bool IsLonger(string file) => Path.GetFileNameWithoutExtension(file) is var its && its.Length > _name.Length && BeginsWith(its, _name);
-
-    // What LocalImageProvider looks for beside an item (36-62, 210-420) and ImageSaver writes there (505-545, by the image type's name), an episode's -thumb too.
-    [GeneratedRegex(@"^-(poster|folder|cover|default|movie|logo|clearlogo|clearart|disc|cdart|discart|banner|landscape|thumb|back|box|menu|screenshot|profile|(fanart|background|art|backdrop)-?\d{0,2})$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex Artwork();
 }
 
 /// <summary>
