@@ -18,7 +18,7 @@ const playAll = items => ({ items, autoplay: true, queryOptions: { ParentId: 'li
 const filteredPage = async (contents, opts = {}) => {
     const ev = jellyfinEvents(), asked = [], spinner = [];
     const s = await setup(opts.fixes || ['filtered-play'], { events: ev });
-    s.w.Dashboard = Object.assign(s.w.Dashboard || {}, { showLoadingMsg: () => spinner.push(1) });
+    s.w.Dashboard = Object.assign(s.w.Dashboard || {}, { showLoadingMsg: () => spinner.push(1), hideLoadingMsg: () => spinner.pop() });
     let open = 0;
     const answer = async (id, how, filters) => {
         asked.push({ id, how, filters, atOnce: ++open });
@@ -136,6 +136,10 @@ test('filtered-play', async check => {
     s.pm.getCurrentPlayer = () => ({ isLocalPlayer: false });
     await moved;
     check('filtered play: another device picked meanwhile gets the call as Jellyfin has it', s.pm.plays.length === 1 && s.pm.plays[0] === call);
+    check('...and the spinner isn\'t left on', !s.spinner.length);
+    const q = await filteredPage({ a: inside('a', 3) });
+    await q.pm.play(shuffle([show('a')], { fullscreen: false }));
+    check('filtered play: no spinner for a play that isn\'t full screen, as Jellyfin shows none', q.pm.plays.length === 1 && !q.spinner.length);
 });
 test('filtered-play', async check => {
     const t = await filteredPage({ b: inside('b', 3) });

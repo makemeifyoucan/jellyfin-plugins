@@ -112,16 +112,23 @@ function hookFilteredPlays(pm) {
             }
             var self = this, args = arguments, turn = filteredPlays, wanted = function () { return turn === filteredPlays; };
             var shuffle = shufflePressed(options), shown = shuffle ? shuffled(options.items) : options.items;
-            attempt('playbackManager.play', function () {
-                window.Dashboard.showLoadingMsg(); // as play does; hidden as the item plays
-            }, []);
+            // Jellyfin's spinner, as play shows it (2128-2130): hidden as the item plays.
+            var spinner = function (name) {
+                if (options.fullscreen !== false) {
+                    attempt('playbackManager.play', function () { window.Dashboard[name](); }, []);
+                }
+            };
+            spinner('showLoadingMsg');
             return filteredQueue(pm, options, shown, shuffle, wanted).then(function (queue) {
                 if (!wanted()) {
                     // Another play came meanwhile. A queue entry picked doesn't count: this play replaces it, as any
                     // play Jellyfin still fetches items for does.
                     return undefined;
                 }
-                if (!queue.length || !playsHere(pm)) { // another device picked meanwhile: as Jellyfin has it
+                if (!playsHere(pm)) {
+                    spinner('hideLoadingMsg'); // another device picked meanwhile: its player shows none, and hides none
+                }
+                if (!queue.length || !playsHere(pm)) { // as Jellyfin has it
                     return play.apply(self, args);
                 }
                 // No startIndex added (none, or 0, as it came: opensFiltered): to DogEar a play naming one is a pick in a list.
