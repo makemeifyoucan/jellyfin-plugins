@@ -4967,6 +4967,13 @@ PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- whole-plugin review before 0.10.1.0, round 1: the library
 var upDir = $"{Root}/Naomi Novik/Uprooted";
+// DogEar's places in these files, as minutes in them, "all" for a finished one, "-" for none.
+string PlacesIn(IEnumerable<AudioBook> files) => string.Join(" ", files.Select(f => store.Get(user.Id, f.Id) is not { } at ? "-" : at.F ? "all" : $"{at.P / Min(1)}"));
+// Files of these sizes in a folder on disk, in order: 01.mp3, 02.mp3, and so on. Others there stay.
+void FilesOnDisk(string dir, params long[] sizes)
+{
+    for (var i = 0; i < sizes.Length; i++) { using var f = File.Create(Path.Combine(dir, $"0{i + 1}.mp3")); f.SetLength(sizes[i]); }
+}
 Folder FolderAt(string path) => new() { Id = Guid.NewGuid(), Path = path, Name = Path.GetFileName(path) };
 AudioBook UpPart(string dir, string name, long size)
 {
@@ -5239,7 +5246,7 @@ allItems.RemoveAll(catchParts.Contains);
     // Jellyfin's own state of a file, and DogEar's, as minutes in it, "all" for a finished one, "-" for none.
     UserItemData Own(int i) => userDataMgr.GetUserData(user, rnFiles[i])!; // ! : the fake makes one
     string OwnNow() => string.Join(" ", rnFiles.Select((_, i) => Own(i) is var d && d.Played ? "all" : d.PlaybackPositionTicks > 0 ? $"{d.PlaybackPositionTicks / Min(1)}" : "-"));
-    string PlacesNow() => string.Join(" ", rnFiles.Select(f => store.Get(user.Id, f.Id) is not { } at ? "-" : at.F ? "all" : $"{at.P / Min(1)}"));
+    string PlacesNow() => PlacesIn(rnFiles);
     bool BothStart(string wanted) => PlacesNow().StartsWith(wanted, StringComparison.Ordinal) && OwnNow().StartsWith(wanted, StringComparison.Ordinal);
     string BothNow() => $"{PlacesNow()} | {OwnNow()}";
     void HeardIn(int i, int? minutes) // null: finished
@@ -5315,10 +5322,7 @@ allItems.RemoveAll(catchParts.Contains);
     // are on disk, or a place would go onto one still to move.
     var rnRoot = Directory.CreateTempSubdirectory("abp-renumbered").FullName;
     var rnDisk = Directory.CreateDirectory(Path.Combine(rnRoot, "Naomi Novik", "Renumbered")).FullName;
-    void PutOnDisk(params long[] sizes)
-    {
-        for (var i = 0; i < sizes.Length; i++) { using var f = File.Create(Path.Combine(rnDisk, $"0{i + 1}.mp3")); f.SetLength(sizes[i]); }
-    }
+    void PutOnDisk(params long[] sizes) => FilesOnDisk(rnDisk, sizes);
     allItems.RemoveAll(rnFiles.Contains);
     store.Remove(user.Id, rnFiles.Select(f => f.Id));
     rnFiles.Clear();
@@ -5466,13 +5470,12 @@ allItems.RemoveAll(catchParts.Contains);
     await restarted.MigrateAsync();
     await restarted.MigrateAsync();
     var twinStarted = MarksOf(twinFolders[0]);
-    foreach (var there in new[] { false, true })
-    {
-        allItems.RemoveAll(twinOther.Contains);
-        if (there) { allItems.AddRange(twinOther); }
-        index.Invalidate();
-        await restarted.MigrateAsync();
-    }
+    allItems.RemoveAll(twinOther.Contains); // its drive away
+    index.Invalidate();
+    await restarted.MigrateAsync();
+    allItems.AddRange(twinOther); // and back
+    index.Invalidate();
+    await restarted.MigrateAsync();
 
     Check("... the same after a restart of the server", twinStarted == "mine at 1", $"{twinStarted} | {MarksOf(twinFolders[1])}");
     Check("... and with that copy's drive away and back", MarksOf(twinFolders[0]) == "mine at 1", $"{MarksOf(twinFolders[0])} | {MarksOf(twinFolders[1])}");
@@ -5510,7 +5513,7 @@ allItems.RemoveAll(catchParts.Contains);
         {
             Directory.CreateDirectory(folder.Path);
             Directory.GetFiles(folder.Path).ToList().ForEach(File.Delete);
-            for (var i = 0; i < its.Length; i++) { using var f = File.Create(Path.Combine(folder.Path, $"0{i + 1}.mp3")); f.SetLength(its[i]); }
+            FilesOnDisk(folder.Path, its);
         }
     }
     async Task JoinRead(params long[][] sizes)
@@ -5534,7 +5537,7 @@ allItems.RemoveAll(catchParts.Contains);
     JoinOnDisk(joinAfter);
     await JoinRead(joinAfter[0], new long[] { 2_710_001, 2_720_002, 2_720_002 });
     await JoinRead(joinAfter);
-    string JoinPlaces() => string.Join(" | ", joinFiles.Select(b => string.Join(" ", b.Select(f => store.Get(user.Id, f.Id) is { } at ? $"{at.P / Min(1)}" : "-"))));
+    string JoinPlaces() => string.Join(" | ", joinFiles.Select(PlacesIn));
     Check("a file moved to the front of another book, which Jellyfin is still reading: no place is lost", JoinPlaces() == "- - - | 4 5 -", JoinPlaces());
     folders.RemoveAll(f => copiedFolders.Contains(f) || joinFolders.Contains(f));
     allItems.RemoveAll(i => copiedFiles.Concat(joinFiles).Any(b => b.Contains(i)));
