@@ -1078,20 +1078,11 @@
     // Players go on through a restart from what they have loaded, so the reload would be what stops them. Whether a
     // reload would stop something here: a player with an item loaded, playing or paused (jellyfin-web's own and DogEar's
     // take their element's source away at a stop: 12.4's src/components/htmlMediaHelper.js:188-192; in Safari hls.js
-    // gives it as a source inside), or its video page, whatever its player holds. Not a player whose stream failed, left
-    // as it is when the server was down for its retry too (src/components/playback/playbackmanager.js:3496-3526). Only
-    // looked at, never acted on.
+    // gives it as a source inside), or its video page, whatever its player holds. One whose stream failed too: Play
+    // brings a book of DogEar's back, and jellyfin-web stops its own song itself. Only looked at, never acted on.
     function playsHere() {
-        if (/^#!?\/video\b/i.test(location.hash)) {
-            return true;
-        }
-        var players = document.querySelectorAll('audio,video');
-        for (var i = 0; i < players.length; i++) {
-            if (!players[i].error && (players[i].getAttribute('src') || players[i].querySelector('source'))) {
-                return true;
-            }
-        }
-        return false;
+        return /^#!?\/video\b/i.test(location.hash) ||
+            !!document.querySelector('audio[src]:not([src=""]),video[src]:not([src=""]),audio source,video source');
     }
 
     // The countdown, or a hold when something plays, also when it began during the countdown.
@@ -1117,24 +1108,23 @@
         }, T.reloadIn);
     }
 
-    // On another page, a held reload comes if nothing plays there. Not the moment the playback ends, when something may
-    // be being typed: a page just opened has nothing to lose yet. After a moment, as a player stops while its page goes.
-    // Else at the page after: also under this script's dialog, and while the card is another's, a dropped connection's or
-    // a later restart's, whose own reload then does for this one (back).
+    // Another page opened: a held reload comes if nothing plays there. Not the moment the playback ends, when something
+    // may be being typed; nor with a countdown, in which it could be begun. Only a moment later, as a player stops, and
+    // tells the server where, while its page goes. Else at the page after: also under this script's dialog, and while the
+    // card is another's, a dropped connection's or a later restart's, whose own reload then does for this one (back).
     function reloadIfQuiet() {
         clearTimeout(quietTimer);
         quietTimer = setTimeout(function () {
-            var which = owed;
-            if (!which || dialog || (mon && mon !== which) || playsHere()) {
+            if (!owed || dialog || (mon && mon !== owed) || playsHere()) {
                 return;
             }
+            mon = owed; // its report may have gone
             owed = null;
+            mon.backAt = Date.now(); // and shows after the reload however long that was held (resume)
             if (!OUR_TITLE.test(document.title)) {
-                which.title = document.title;
+                mon.title = document.title;
             }
-            which.backAt = Date.now(); // the report shows after this reload too, however long it was held (resume)
-            mon = which; // the report may have gone
-            reloadSoon(which);
+            reloadNow();
         }, T.quietLook);
     }
 
@@ -2513,11 +2503,18 @@
     // back fires both.
     function moved() {
         if (location.href !== seenHref || token() !== seenToken) {
+            var from = route(seenHref);
             prepare();
-            if (owed) {
+            if (owed && route(location.href) !== from) {
                 reloadIfQuiet();
             }
         }
+    }
+
+    // An address without its query, which jellyfin-web changes under a page too: with each letter typed in its search
+    // (12.4's src/hooks/useSearchParam.ts:32-39).
+    function route(href) {
+        return String(href).replace(/^[^#]*|\?.*$/g, '');
     }
     REQUEST_HANDLERS.push({ answered: moved });
 

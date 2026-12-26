@@ -1557,17 +1557,20 @@ run(async () => {
         el.removeAttribute('src');
         await wait(400);
         check('playing: ended: the page stays as it is', t.navigations.length === 0 && !t.card(), said(t));
+        goTo(t, '#/home?query=star');
+        await wait(400);
+        check('playing: ...also as its search is typed, which changes the address', t.navigations.length === 0 && !t.card(), said(t));
         goTo(t, '#/movies');
-        const counted = await until(() => t.card() && /Reloading the page in/.test(t.card().textContent) && t.card().querySelector('[data-sci="stay"]'), 1000);
-        check('playing: the next page: the countdown, with Stay', counted, t.card() && t.card().textContent);
+        const shown = await until(() => t.card() || t.navigations.length, 1000) && !!t.card();
         await until(() => t.navigations.length, 1000);
-        check('playing: ...then it reloads', t.navigations.length === 1 && t.errors.length === 0, said(t) + ' ' + t.errors.join(' | '));
+        check('playing: the next page: it reloads at once, with no countdown to begin typing in', t.navigations.length === 1 && !shown && t.errors.length === 0,
+            shown + ' ' + said(t) + ' ' + t.errors.join(' | '));
         await shut(t);
     }
     {
         // The video page counts by its address, whatever its player holds. Left while the report still shows, its player
-        // stopping a moment later: the report's own end doesn't take the countdown away.
-        const t = await open({ hash: '#/video', timing: { reloadIn: 400 } });
+        // stopping a moment later.
+        const t = await open({ hash: '#/video' });
         const el = playIn(t, 'video');
         await restartedWith(t);
         const waits = !!t.card() && HELD.test(t.card().textContent);
@@ -1590,16 +1593,18 @@ run(async () => {
         await shut(t);
     }
     {
-        // A song the restart broke: jellyfin-web leaves its failed player as it is.
+        // A book whose stream failed in the restart: Play brings it back, so the reload would still lose it.
         const t = await open();
         const el = playIn(t);
         Object.defineProperty(el, 'error', { value: { code: 2 } });
         await restartedWith(t);
-        check('playing: a player whose stream failed holds nothing', await until(() => t.navigations.length, 1000), said(t));
+        goTo(t, '#/home');
+        await wait(400);
+        check('playing: a player whose stream failed holds it too', t.navigations.length === 0, said(t));
         await shut(t);
     }
     {
-        // Stay, at the countdown a held reload came to: no reload any more.
+        // Done takes the report, not the reload.
         const t = await open();
         const el = playIn(t);
         await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
@@ -1609,15 +1614,10 @@ run(async () => {
         el.removeAttribute('src');
         t.doc.title = 'Movies';
         goTo(t, '#/movies');
-        await until(() => t.card() && t.card().querySelector('[data-sci="stay"]'), 1000);
-        const stay = t.card() && t.card().querySelector('[data-sci="stay"]');
-        if (stay) { t.click(stay); }
-        goTo(t, '#/home');
-        await wait(500);
-        check('playing: Done takes the report, not the reload; Stay then does', gone && !!stay && t.navigations.length === 0 && !!t.card() && !HELD.test(t.card().textContent),
-            gone + ' ' + !!stay + ' ' + said(t));
-        if (t.card()) { t.click(t.card().querySelector('[data-sci="hide"]')); }
-        check('playing: ...and the tab\'s title is again that of the page it is on now', t.doc.title === 'Movies', t.doc.title);
+        await until(() => t.navigations.length, 1000);
+        const kept = JSON.parse(t.w.sessionStorage.getItem('sci-restart')) || {};
+        check('playing: Done takes the report, not the reload', !!done && gone && t.navigations.length === 1, gone + ' ' + said(t));
+        check('playing: ...and the tab\'s title is again that of the page it is on now', kept.title === 'Movies', kept.title);
         await shut(t);
     }
     {
