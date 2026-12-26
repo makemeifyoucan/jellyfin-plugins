@@ -11,10 +11,16 @@
 // item's page has a description, and would push the other fixes' entries out of the log.
 var DESCRIPTION_SELECT = 'wcf-description-select', DESCRIPTION_SHOWN = 'wcf-description-select-shown', descriptionCounted = false;
 
+// Whether text can be selected without the rule: what the nearest element that says so says. Chromium's description
+// answers for the page itself; Firefox's answers 'auto', as only the page's own element has the page's rule there.
 function jellyfinSelects(text) {
     return withoutClass(DESCRIPTION_SELECT, function () {
-        var style = getComputedStyle(text);
-        return (style.userSelect || style.webkitUserSelect) !== 'none';
+        var select = 'auto';
+        for (var el = text; el && select === 'auto'; el = el.parentElement) {
+            var style = getComputedStyle(el);
+            select = style.userSelect || style.webkitUserSelect || 'auto';
+        }
+        return select !== 'none';
     });
 }
 
