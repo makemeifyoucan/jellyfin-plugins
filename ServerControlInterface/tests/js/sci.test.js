@@ -1639,6 +1639,33 @@ run(async () => {
         await shut(t);
     }
     {
+        // ...pressed just as another page is opened: that page's look comes after the click.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t);
+        el.removeAttribute('src');
+        goTo(t, '#/home');
+        await wait(10);
+        t.click(t.card().querySelector('[data-sci="reload"]'));
+        await wait(600);
+        check('playing: Reload now as another page opens: the report is kept for it', t.navigations.length === 1 && !!t.w.sessionStorage.getItem('sci-restart'), said(t));
+        await shut(t);
+    }
+    {
+        // The page reloaded by hand once the card has gone by itself: the report still shows, with the plugin that failed.
+        const t = await open();
+        playIn(t);
+        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        await until(() => !t.card(), 1000);
+        const session = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));
+        await shut(t);
+        const t2 = await open({ session });
+        check('playing: reloaded by hand once the card has gone: the report shows', !!t2.card() && /Broken/.test(t2.card().textContent) && !offered(t2), t2.card() && t2.card().textContent);
+        t2.click(t2.card() ? t2.card().querySelector('[data-sci="done"]') : t2.doc.body);
+        check('playing: ...until it is closed', !t2.w.sessionStorage.getItem('sci-restart'));
+        await shut(t2);
+    }
+    {
         // Answered two hours later (a film): the report still shows after the reload, with the plugin that failed.
         const t = await open();
         const el = playIn(t);
@@ -1703,6 +1730,7 @@ run(async () => {
         const t = await open();
         const el = playIn(t);
         await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        await until(() => !t.card(), 1000);
         t.server.userId = 'u2';
         t.server.token = 'tok2';
         t.server.admin = false;
@@ -1711,7 +1739,7 @@ run(async () => {
         el.removeAttribute('src');
         goTo(t, '#/home');
         await wait(400);
-        check('playing: signed in as a viewer since: no card of a restart, no offer', !t.card() && t.navigations.length === 0, said(t));
+        check('playing: signed in as a viewer since: no card of a restart, no offer, nothing kept', !t.card() && t.navigations.length === 0 && !t.w.sessionStorage.getItem('sci-restart'), said(t));
         await shut(t);
     }
     {

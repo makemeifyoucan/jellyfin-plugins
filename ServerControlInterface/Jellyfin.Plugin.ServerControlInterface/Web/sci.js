@@ -767,10 +767,16 @@
         tick();
     }
 
+    // The report of a reload offered is kept once its card has gone by itself: a reload by hand shows it. Nothing changes
+    // what reloadNow kept: this page's timers and requests go on until the server answers with the next.
     function save() {
+        var kept = mon || owed;
+        if (reloading) {
+            return;
+        }
         try {
-            if (mon) {
-                sessionStorage.setItem(STORE, JSON.stringify(mon));
+            if (kept) {
+                sessionStorage.setItem(STORE, JSON.stringify(kept));
             } else {
                 sessionStorage.removeItem(STORE);
             }
@@ -896,6 +902,7 @@
     // A finished restart's card names plugins: only an administrator's to see.
     function dropReport() {
         owed = null;
+        save();
         if (mon && !following()) {
             dismiss();
         }
@@ -1001,14 +1008,14 @@
     }
 
     function reloadNow() {
-        reloading = true;
-        clearTimeout(timer); // this page's go on until the server answers with the next
+        clearTimeout(timer); // the countdown's, or it would reload again
         if (mon) {
             mon.phase = 'report';
             mon.reloadAt = null;
             mon.backAt = Date.now(); // the report shows after it however late an offered one comes (resume)
             save();
         }
+        reloading = true;
         location.reload();
     }
 
