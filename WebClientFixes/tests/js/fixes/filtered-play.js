@@ -20,24 +20,25 @@ const filteredPage = async (contents, opts = {}) => {
     const s = await setup(opts.fixes || ['filtered-play'], { events: ev });
     s.w.Dashboard = Object.assign(s.w.Dashboard || {}, { showLoadingMsg: () => spinner.push(1) });
     let open = 0;
-    const answer = async (id, how) => {
-        asked.push({ id, how, atOnce: ++open });
+    const answer = async (id, how, filters) => {
+        asked.push({ id, how, filters, atOnce: ++open });
         await wait(opts.wait || 1);
         open--;
         if (!contents[id]) { throw new Error('404'); }
         return contents[id];
     };
+    const unwatched = (all, filters) => all.filter(i => !/IsUnplayed/.test(filters) || !(i.UserData && i.UserData.Played));
     const pm = fakePm(Object.assign({
         async translateItemsForPlayback([item], options) {
-            const all = await answer(item.Id, item.Type);
+            const all = await answer(item.Id, item.Type, options.queryOptions && options.queryOptions.Filters);
             if (item.Type === 'Series') {
                 options.startIndex = (opts.watched || {})[item.Id] || 0;
                 return all.slice(0, 100);
             }
-            return all.slice(0, 300);
+            return unwatched(all, (options.queryOptions || {}).Filters).slice(0, 300);
         },
         async getItemsForPlayback(serverId, query) {
-            return { Items: (await answer(query.ParentId, query)).slice().reverse().slice(0, query.Limit) };
+            return { Items: unwatched(await answer(query.ParentId, query, query.Filters), query.Filters).slice().reverse().slice(0, query.Limit) };
         }
     }, opts.pm));
     s.w.Events.on(pm, 'playbackstart', () => {});
@@ -104,21 +105,22 @@ test('filtered-play', async check => {
 });
 test('filtered-play', async check => {
     // The Unplayed filter, on the shows or albums, is on what is in them too.
+    const watched = i => Object.assign(i, { UserData: { Played: true } });
     const half = inside('m', 4).map((i, n) => Object.assign(i, { UserData: { Played: n % 2 === 0 } })), unplayed = call => { call.queryOptions.filters = ['IsUnplayed']; return call; };
-    const t = await filteredPage({ m: half });
+    const t = await filteredPage({ m: half, long: inside('long', 700).map((i, n) => n < 400 ? watched(i) : i), seen: inside('seen', 150).map((i, n) => n < 110 ? watched(i) : i) });
     await t.pm.play(unplayed(playAll([album('m')])));
     check('filtered play: with Unplayed on, Play All leaves out the songs played already', ids(t.pm.plays[0]) === 'm-2,m-4', ids(t.pm.plays[0]));
     await t.pm.play(unplayed(shuffle([album('m')])));
     check('...and Shuffle asks for the others alone', t.asked[1].how.Filters === 'IsNotFolder,IsUnplayed');
+    await t.pm.play(unplayed(playAll([album('long')])));
+    check('...an album or folder of more than 300 too: the server leaves them out', t.pm.plays[2].items.length === 300 && t.pm.plays[2].items[0].Id === 'long-401');
+    await t.pm.play(unplayed(playAll([album('m'), show('seen')])));
+    check('...a show with none unwatched among its first 100 plays as Jellyfin plays it', t.pm.plays[3].items.length === 102);
+    t.asked.length = 0;
     await t.pm.play(shuffle([album('m')]));
-    check('...where any other filter leaves them all in', t.pm.plays[2].items.length === 4 && t.asked[2].how.Filters === 'IsNotFolder');
+    check('...where any other filter leaves them all in', t.pm.plays[4].items.length === 4 && t.asked[0].how.Filters === 'IsNotFolder');
 });
 test('filtered-play', async check => {
-    const t = await filteredPage({ a: inside('a', 3) }, { wait: 20, pm: { picked: [], setCurrentPlaylistItem(id) { this.picked.push(id); } } });
-    const late = t.pm.play(shuffle([show('a')]));
-    t.pm.setCurrentPlaylistItem('entry');
-    await late;
-    check('filtered play: an entry picked in the queue meanwhile stays the one that plays', !t.pm.plays.length && t.pm.picked.join() === 'entry');
     const s = await filteredPage({ a: inside('a', 3) }, { wait: 20 }), call = shuffle([show('a')]), moved = s.pm.play(call);
     s.pm.getCurrentPlayer = () => ({ isLocalPlayer: false });
     await moved;

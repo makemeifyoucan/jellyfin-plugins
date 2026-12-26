@@ -10,7 +10,8 @@
 // 793-799): the first show alone, too. Seen live on 12.4.
 // Here play is handed what is in the items shown: Shuffle a random mix, Play All each in the order shown, a show from
 // its next unwatched episode. The filters chose the items, and aren't put on what is in them, but for Unplayed, which
-// is as much about an episode or a song: what is played already is left out. For Play All each
+// is as much about an episode or a song: with it on, what is played already is left out (Play All goes through a show
+// from its next unwatched episode, whatever the filter). For Play All each
 // item's contents are asked for as Jellyfin does for an item played by itself (translateItemsForPlayback).
 // They are fetched before play hears of the pick, which list-pick avoids: these take several requests, and play makes
 // one. The fixes that count plays (next-stop, skipped-load, early-pause) wrap play later, so around this one: each
@@ -21,7 +22,7 @@ var FILTERED_QUEUE = 300; // the most items queued, as play asks for at most for
 var FILTERED_AT_ONCE = 6; // the items whose contents are asked for at a time
 var FILTERED_MIN = 10; // Shuffle: at least so many of an item's (up to 30 items make up a queue)
 var SHOW_ASKED = 100; // the episodes Jellyfin asks for of a show played in order (2018)
-var filteredPlays = 0; // plays and queue picks asked for, theme media apart: one asked for later goes first
+var filteredPlays = 0; // plays asked for, theme media apart: one asked for later goes first
 
 // Whether play opens an item: a folder, or an artist, which has no folder of its own if known from songs' tags alone
 // (MusicArtist.cs v12.4 30-33).
@@ -43,26 +44,25 @@ function opensFiltered(pm, options) {
     });
 }
 
-// Whether the Unplayed filter is on: a library page's (getFiltersQuery, items.ts v12.4 152).
-function unplayedOnly(options) {
+// The filters for what is in the items shown: Unplayed if a library page has it on (getFiltersQuery, items.ts v12.4
+// 152).
+function insideFilters(options) {
     var q = options.queryOptions;
-    return [].concat((q && q.filters) || []).indexOf('IsUnplayed') >= 0;
+    return [].concat((q && q.filters) || []).indexOf('IsUnplayed') >= 0 ? 'IsNotFolder,IsUnplayed' : 'IsNotFolder';
 }
 
 // What is in an item shown, for Shuffle: at most limit of its episodes or songs, at random.
-function someOf(pm, item, limit, unplayed) {
-    return pm.getItemsForPlayback(item.ServerId, { ParentId: item.Id, Filters: unplayed ? 'IsNotFolder,IsUnplayed' : 'IsNotFolder', Recursive: true, SortBy: 'Random', MediaTypes: 'Audio,Video', Limit: limit }).then(function (result) {
+function someOf(pm, item, filters, limit) {
+    return pm.getItemsForPlayback(item.ServerId, { ParentId: item.Id, Filters: filters, Recursive: true, SortBy: 'Random', MediaTypes: 'Audio,Video', Limit: limit }).then(function (result) {
         return result.Items;
     });
 }
 
 // What is in it for Play All: what Jellyfin plays for the item by itself. last: whether it is a show cut short.
-function allOf(pm, item, unplayed) {
-    var asked = {};
+function allOf(pm, item, filters) {
+    var asked = { queryOptions: { Filters: filters } }; // not used for a show (1997-2053)
     return pm.translateItemsForPlayback([item], asked).then(function (list) {
-        var rest = list.slice(asked.startIndex || 0).filter(function (i) { // from a show's first unwatched episode (2049)
-            return !unplayed || !(i.UserData && i.UserData.Played);
-        });
+        var rest = list.slice(asked.startIndex || 0); // from a show's first unwatched episode (2049)
         rest.last = item.Type === 'Series' && list.length >= SHOW_ASKED;
         return rest;
     });
@@ -72,11 +72,11 @@ function allOf(pm, item, unplayed) {
 // full or wanted() says no more. An item the server doesn't answer for gives none, and one queued already (a film
 // shown, and in a collection shown) isn't queued again.
 function filteredQueue(pm, options, shown, shuffle, wanted) {
-    var queue = [], queued = {}, next = 0, unplayed = unplayedOnly(options), limit = Math.max(FILTERED_MIN, Math.ceil(FILTERED_QUEUE / shown.length));
+    var queue = [], queued = {}, next = 0, filters = insideFilters(options), limit = Math.max(FILTERED_MIN, Math.ceil(FILTERED_QUEUE / shown.length));
     var step = function () {
         var group = shown.slice(next, next += FILTERED_AT_ONCE);
         return Promise.all(group.map(function (item) {
-            return !opens(item) ? [item] : (shuffle ? someOf(pm, item, limit, unplayed) : allOf(pm, item, unplayed)).catch(function () { return []; });
+            return !opens(item) ? [item] : (shuffle ? someOf(pm, item, filters, limit) : allOf(pm, item, filters)).catch(function () { return []; });
         })).then(function (lists) {
             var full = lists.some(function (list) {
                 queue = queue.concat(list.filter(function (i) { return !queued[i.Id]; }));
@@ -105,18 +105,19 @@ function hookFilteredPlays(pm) {
             }, []);
             return filteredQueue(pm, options, shown, shuffle, wanted).then(function (queue) {
                 if (!wanted()) {
-                    return undefined; // something else picked meanwhile
+                    // Another play came meanwhile. A queue entry picked doesn't count: this play replaces it, as any
+                    // play Jellyfin still fetches items for does.
+                    return undefined;
                 }
                 if (!queue.length || !playsHere(pm)) { // another device picked meanwhile: as Jellyfin has it
                     return play.apply(self, args);
                 }
+                // One episode alone goes on with its show's next ones, as any episode played by itself (2056).
                 applied('filtered-play', (shuffle ? 'shuffled ' : 'played ') + queue.length + ' items of the ' + shown.length + ' shown');
                 return play.call(self, copyOf(options, { items: shuffle ? shuffled(queue) : queue, startIndex: 0, queryOptions: undefined }));
             });
         };
     }, '__wcfFilteredPlay');
-    // An entry picked in the queue. Not Next: Jellyfin makes the same call as an item ends.
-    beforeMethod(pm, 'setCurrentPlaylistItem', function () { filteredPlays++; });
 }
 
 FIXES['filtered-play'] = function () {
