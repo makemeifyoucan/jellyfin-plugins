@@ -232,7 +232,7 @@ test('loading-place', async check => {
     // Queued first, resumed at 5:00 and played to its end (its place on the server cleared), then picked again from the
     // queue: Jellyfin opens the same item object, its UserData and place as they were at first. Stopped as it loads.
     // numbered: the plays numbered (skipped-load on): the item's play from the queue has no number, and is as it was.
-    const replayed = async fixes => {
+    const replayed = async (fixes, change) => {
         const t = await loadingAt(fixes), item = t.pm.streamInfos[1].item;
         const asked = () => until(() => t.pm.held('playbackInfo') > 0, 30000), plays = async last => { t.media.metadata(t.loading().pop(), 600); await until(() => last.test(t.startedItems()), 30000); await followed(); };
         await t.begin(); await t.pm.stop(); await followed();
@@ -240,12 +240,23 @@ test('loading-place', async check => {
         item.UserData = { PlaybackPositionTicks: FIVE_MINUTES }; // the server's message of its start
         t.media.finish(t.element()); await asked(); await t.loads(); await plays(/third$/);
         t.pm.setCurrentPlaylistItem(item.PlaylistItemId); await asked(); await t.loads();
+        if (change) {
+            await plays(/second$/);
+            t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); await followed();
+            if (t.pm.held('playbackInfo')) { await t.fetched(); }
+            await until(() => t.video.streamInfo.resetSubtitleOffset === false && t.loading().length > 0, 30000);
+            await t.pick(filmItem('fourth')); await t.fetched(); await followed();
+            return t;
+        }
         await t.pm.stop(); await followed();
         return t;
     };
-    const [t, numbered] = await Promise.all(['f=&c=loading-place', 'f=&c=loading-place,skipped-load'].map(replayed));
+    // changed: numbered too, the item picked from the queue plays again, its quality is lowered, and another film is
+    // picked while that new stream (a change's, with no number of its own) loads: an item that has played, left to Jellyfin.
+    const [t, numbered, changed] = await Promise.all(['f=&c=loading-place', 'f=&c=loading-place,skipped-load', 'f=&c=loading-place,skipped-load'].map((f, i) => replayed(f, i === 2)));
     check('loading-place: a film played to its end, picked again from the queue and stopped while it loads: not put back at its old place', /,0$/.test(t.stopped()) && untold(t), t.told());
     check('loading-place: ...the plays numbered: the same', /,0$/.test(numbered.stopped()) && untold(numbered), numbered.told());
+    check('loading-place: ...playing again from the queue, its quality changed, another film picked while the new stream loads: left to Jellyfin', /,0$/.test(changed.stopped()) && untold(changed), changed.told());
 });
 test('loading-place', async check => {
     // With stream-position: a resumed film's first part there, then two changes, the second as the first one's stream

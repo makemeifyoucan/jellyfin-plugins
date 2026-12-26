@@ -41,16 +41,16 @@ function openingOf(stream) {
     return stream.__wcfOpened || (stream.item && stream.item.playOptions);
 }
 
-// The play a stream handed to its player is of, by its number, kept on it: a change's stream (isReload) has none of
-// its own, and is of the play these playOptions' last stream was of. 0: no number, as an item played again from the
-// queue.
+// The play a stream handed to its player is of, by its number, kept on it (0: no number, as an item played again from
+// the queue): a change's stream (isReload) has none of its own, and is of the play of the stream before it, the last
+// one these playOptions went to a player with that was no change's.
 function openedPlay(stream, play) {
     var opened = stream.__wcfOpened = openingOf(stream), n = playNumber(stream);
     if (opened) {
-        if (n) {
+        if (n || !isReload(stream)) {
             opened.__wcfLast = n;
         }
-        stream.__wcfOf = n || (isReload(stream) && opened.__wcfLast) || 0;
+        stream.__wcfOf = opened.__wcfLast || 0;
     }
     return play();
 }
