@@ -79,6 +79,16 @@ test('filtered-play', async check => {
     check('filtered play: Play All of them: the first 300 songs, in order', t.pm.plays[1].items.length === 300 && t.pm.plays[1].items[0].Id === 'm0-1' && t.pm.plays[1].items[299].Id === 'm19-15');
 });
 test('filtered-play', async check => {
+    // A list page's Play and Shuffle (All shows in Favourites: legacy list.js v12.4 762-768, 793-799).
+    const t = await filteredPage({ a: inside('a', 3), b: inside('b', 2) });
+    await t.pm.play({ items: [show('b'), show('a')], autoplay: true });
+    check('filtered play: a list page\'s Play: every show, in the order handed over', ids(t.pm.plays[0]) === 'b-1,b-2,a-1,a-2,a-3', ids(t.pm.plays[0]));
+    const seasons = { items: ['s1', 's2'].map(Id => ({ Id, Type: 'Season', IsFolder: true })) }, from = { items: [show('a'), show('b')], startIndex: 1 };
+    t.pm.play(seasons);
+    t.pm.play(from);
+    check('...but seasons, and a list played from an item in it, as Jellyfin has them', t.pm.plays[1] === seasons && t.pm.plays[2] === from);
+});
+test('filtered-play', async check => {
     const t = await filteredPage({ b: inside('b', 3) });
     await t.pm.play(playAll([album('gone'), album('b')]));
     check('filtered play: an album the server no longer has is passed over', ids(t.pm.plays[0]) === 'b-1,b-2,b-3');

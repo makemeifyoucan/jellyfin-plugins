@@ -5,7 +5,9 @@
 // PlayAllButton.tsx 54-63). play looks at the first item alone when that is a show, an album or a folder
 // (playbackmanager.js 1852-1995): a show plays from its next unwatched episode, in order for Shuffle too, and no
 // other show; an album's songs are asked for with the library's filters put on them (favourite albums, or two genres,
-// joined by a comma where the server wants a pipe: nothing plays). Seen live on 12.4.
+// joined by a comma where the server wants a pipe: nothing plays). A list page's Play and Shuffle (All shows in
+// Favourites, or a filter on in a collection) hand play the items they fetched, no queryOptions (list.js 762-768,
+// 793-799): the first show alone, too. Seen live on 12.4.
 // Here play is handed what is in the items shown: Shuffle a random mix, Play All each in the order shown, a show from
 // its next unwatched episode. The filters chose the items, and aren't put on what is in them. For Play All each
 // item's contents are asked for as Jellyfin does for an item played by itself (translateItemsForPlayback).
@@ -20,14 +22,18 @@ var FILTERED_MIN = 10; // Shuffle: at least so many of an item's (up to 30 items
 var SHOW_ASKED = 100; // the episodes Jellyfin asks for of a show played in order (2018)
 var filteredPlays = 0; // plays asked for, theme media apart: one asked for later goes first
 
-// Whether a play is one of those buttons', of a page with something in it that play opens.
+// Whether a play is of several items (or of a library's page of one, its filters with it) from the first, with one
+// among them that play opens. Not of seasons: play goes on from the one picked by itself (2001).
 function opensFiltered(pm, options) {
     var q = options && options.queryOptions, items = options && options.items;
-    if (!q || !Object.prototype.hasOwnProperty.call(q, 'ParentId') || !Array.isArray(items) || !playsHere(pm) ||
+    if (!Array.isArray(items) || options.startIndex || !playsHere(pm) ||
+        !(items.length > 1 || (q && Object.prototype.hasOwnProperty.call(q, 'ParentId'))) ||
         typeof pm.translateItemsForPlayback !== 'function' || typeof pm.getItemsForPlayback !== 'function') {
         return false;
     }
-    return items.some(function (i) { return i.IsFolder; }) && !items.some(function (i) { return i.Type === 'PhotoAlbum' || i.MediaType === 'Photo'; });
+    return items.some(function (i) { return i.IsFolder; }) && !items.some(function (i) {
+        return i.Type === 'Season' || i.Type === 'PhotoAlbum' || i.MediaType === 'Photo';
+    });
 }
 
 // What is in an item shown, for Shuffle: at most limit of its episodes or songs, at random.
