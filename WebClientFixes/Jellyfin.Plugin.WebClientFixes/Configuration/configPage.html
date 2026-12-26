@@ -1128,6 +1128,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="remote-sessions">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixRemoteSessions"><span>Remote control lost for users who aren't administrators</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">A user allowed to control other users' devices picks one in the cast menu and plays something: it plays there, but the remote control disconnects within seconds.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin offers these users every device they may control, then leaves all but their own out of the updates that keep the remote control connected. The fix adds the others to those updates: only the ones the cast menu already lists for that user. On the server, for every app. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/18286" target="_blank" rel="noopener">jellyfin #18286</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="audio-fade">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">

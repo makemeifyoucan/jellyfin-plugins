@@ -291,11 +291,10 @@ public sealed partial class BookIndex
 
         try
         {
-            var info = new FileInfo(item.Path);
-            if (info.Exists)
+            if (FileKey.SizeOnDisk(item.Path) is { } size)
             {
-                _sizeCache[item.Path] = (DateTime.UtcNow, info.Length);
-                return info.Length;
+                _sizeCache[item.Path] = (DateTime.UtcNow, size);
+                return size;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

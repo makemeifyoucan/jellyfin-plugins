@@ -196,6 +196,7 @@ bool BlockThen(int ms)
     return true;
 }
 var listReads = 0; // GetVirtualFolders calls that read, counted where a test resets it
+var libraryLocations = new List<string> { Root };
 Action? onListRead = null; // runs once, during the next list read that works
 List<VirtualFolderInfo> ListRead()
 {
@@ -203,7 +204,7 @@ List<VirtualFolderInfo> ListRead()
     var during = onListRead;
     onListRead = null;
     during?.Invoke();
-    return new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = listedLibId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } };
+    return new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = listedLibId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = libraryLocations.ToArray() } };
 }
 var libraryOptions = new MediaBrowser.Model.Configuration.LibraryOptions(); // the audiobook library's: DogEar not switched off
 var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
@@ -362,7 +363,8 @@ var svc = new BookService(index, store, userDataMgr, chapterMgr, sessions, libra
 var monitor = Arrivals.Monitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance);
 svc.JustFinishedLifetime = TimeSpan.Zero; // reports right after a Mark played count at once here; the window has its own checks
 var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? userRef : m.Name == "GetUsers" ? new[] { userRef } : Common(m, a));
-var renames = new RenameTracker(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+RenameTracker Tracker() => new(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+var renames = Tracker();
 await monitor.StartAsync(default);
 
 var user = new User("listener", "Default", "Default");
@@ -1695,6 +1697,86 @@ Raise("PlaybackStart", StartOf(ch[1]));
 Raise("PlaybackStopped", StopOf(ch[1], 0, ""));
 var laterNext = Picked();
 Check("a file picked, another file of the book started instead, then Next to the first: not a pick any more", laterNext == "2@720", laterNext);
+// Transcoded, the Stop of the file before is handled only once the next has started (PlaystateController.cs v12.4 lines
+// 251-258): what it tells was heard before that start (dogear-bug-converted-pick-late-stop). late: that Stop, before or
+// after file 3's first report; playsOn: file 2 has gone on in another tab, one session with this one.
+string PickedOverLateStop(bool picked, bool afterReport, bool playsOn = false)
+{
+    ResetLateStop();
+    _ = PressedNext(null);
+    ResetLateStop();
+    Raise("PlaybackStart", StartOf(ch[1], 12));
+    Raise("PlaybackProgress", Prog(ch[1], 12.5, playSessionId: "file2"));
+    if (picked) { svc.NotePick(user.Id, mist, 2, 0, session.DeviceId); }
+    Raise("PlaybackStart", StartOf(ch[2]));
+    void Late() => Raise("PlaybackStopped", StopOf(ch[1], (12.6 * 60) + (playsOn ? 60 : 0), "file2"));
+    if (!afterReport) { Late(); }
+    Raise("PlaybackProgress", Prog(ch[2], 0, playSessionId: "file3"));
+    if (playsOn) { Raise("PlaybackProgress", Prog(ch[1], 13, playSessionId: "file2")); }
+    if (afterReport) { Late(); }
+    Raise("PlaybackStopped", StopOf(ch[2], 4, "file3"));
+    return FilePlace();
+}
+
+foreach (var (what, got, want) in new[]
+{
+    ("picked, the Stop after its first report", PickedOverLateStop(true, true), "3@4"),
+    ("picked, the Stop before its first report", PickedOverLateStop(true, false), "3@4"),
+    ("come to with Next, the Stop after its first report", PickedOverLateStop(false, true), "2@756"),
+    ("come to with Next, the Stop before its first report", PickedOverLateStop(false, false), "2@756"),
+    ("picked, file 2 playing on in another tab, then stopped there", PickedOverLateStop(true, true, true), "2@816"),
+})
+{
+    Check($"file 3 {what} of a transcoded file 2, stopped in its first seconds: the place is {want}", got == want, got);
+}
+
+// Played directly (no play session id), a Stop isn't held back: file 2 went on in another tab, with no report since.
+ResetLateStop();
+_ = PressedNext(null);
+Raise("PlaybackStart", StartOf(ch[1], 12));
+svc.NotePick(user.Id, mist, 2, 0, session.DeviceId);
+Raise("PlaybackStart", StartOf(ch[2]));
+Raise("PlaybackStopped", StopOf(ch[2], 3, ""));
+Raise("PlaybackStopped", StopOf(ch[1], 12.2 * 60, ""));
+Check("a file 2 played directly, stopped in another tab after file 3 was picked and stopped here: the place is file 2's", FilePlace() == "2@732", FilePlace());
+
+// Paused for hours, then left for another file: the late Stop at the same place doesn't date it anew (smart rewind).
+ResetLateStop();
+_ = PressedNext(null);
+var pausedAt = DateTime.UtcNow.AddHours(-8);
+store.Set(user.Id, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false, heardUtc: pausedAt);
+Raise("PlaybackStart", StartOf(ch[1], 12));
+Raise("PlaybackStart", StartOf(ch[2]));
+Raise("PlaybackStopped", StopOf(ch[1], 12 * 60, "file2"));
+Check("a late Stop at the place the file was left paused at keeps when it was heard", store.Get(user.Id, ch[1].Id)?.T == pausedAt, store.Get(user.Id, ch[1].Id)?.T.ToString("O"));
+
+// The last file's late Stop at its end: the listen is finished, though a chapter of file 1 was picked in its last seconds.
+ResetLateStop();
+foreach (var file in ch.SkipLast(1)) { svc.SetFileProgress(mist, user, file.Id, file.RunTimeTicks ?? 0, true); }
+svc.SetFileProgress(mist, user, ch[^1].Id, (ch[^1].RunTimeTicks ?? 0) - TimeSpan.FromMinutes(2).Ticks, false);
+svc.Listening.Add(user.Id, mist.Id, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow, heard: TimeSpan.FromTicks(mist.DurationTicks)); // heard whole since any finish
+var finishes = svc.Listening.TimesFinished(user.Id, mist.Id);
+Raise("PlaybackStart", StartOf(ch[^1], 1));
+svc.NotePick(user.Id, mist, 0, 0, session.DeviceId);
+Raise("PlaybackStart", StartOf(ch[0]));
+Raise("PlaybackProgress", Prog(ch[0], 0, playSessionId: "file1"));
+Raise("PlaybackStopped", StopOf(ch[^1], TimeSpan.FromTicks(ch[^1].RunTimeTicks ?? 0).TotalSeconds, "last"));
+var (counted, placeAfter) = (svc.Listening.TimesFinished(user.Id, mist.Id) - finishes, FilePlace());
+Check("a chapter of file 1 picked in the last file's last seconds, its Stop late: the finish counts, and the place is in file 1", counted == 1 && placeAfter == "1@0", $"{counted} {placeAfter}");
+Raise("PlaybackStopped", StopOf(ch[0], 0, "file1"));
+store.Remove(user.Id, ch.Select(c => c.Id));
+
+// A place dated back is the play's own: one set or cleared by hand between the two writes stays the listener's.
+var (dated, heardAt) = (Guid.NewGuid(), DateTime.UtcNow.AddMinutes(-1));
+store.Set(user.Id, dated, 5, true, playedOn: "phone");
+store.Set(user.Id, dated, 7, false);
+var byHandAt = store.Get(user.Id, dated)?.T;
+store.DateBack(user.Id, dated, "phone", null, heardAt);
+Check("a place set by hand just after a play's isn't dated back", store.Get(user.Id, dated) is { P: 7 } byHand && byHand.T == byHandAt, store.Get(user.Id, dated)?.T.ToString("O"));
+store.Remove(user.Id, new[] { dated });
+store.DateBack(user.Id, dated, "phone", null, heardAt);
+Check("a place cleared by hand just after a play's stays cleared", store.Get(user.Id, dated) is null, store.Get(user.Id, dated)?.P.ToString());
+
 ResetLateStop();
 if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
 store.Remove(user.Id, new[] { ch[1].Id }); // written anew, last: the same place again keeps its old time
@@ -4874,7 +4956,7 @@ svc.ResetProgress(relisten, user);
 Started(againFiles[0], minutes: 12, playId: "tab");
 await Task.Delay(100);
 OnPhone(1, 0, 9);
-store.MovePosition(user.Id, againFiles[1].Id, againFiles[2].Id);
+store.MovePositions(new[] { (user.Id, againFiles[1].Id, againFiles[2].Id, store.Get(user.Id, againFiles[1].Id)!.Key!) }, _ => null); // ! : just heard
 ForgetChange(againFiles[1].Id); // no file of a book has the old id
 Raise("PlaybackStopped", Stop(againFiles[0], 12, playSessionId: "tab"));
 Check("left paused: closed after the file another device played was renamed, it doesn't take the place back", PlaceNow() == "2 9", PlaceNow());
@@ -4969,6 +5051,14 @@ PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- whole-plugin review before 0.10.1.0, round 1: the library
 var upDir = $"{Root}/Naomi Novik/Uprooted";
+// DogEar's places in these files, as minutes in them, "all" for a finished one, "-" for none.
+string PlacesIn(IEnumerable<AudioBook> files) => string.Join(" ", files.Select(f => store.Get(user.Id, f.Id) is not { } at ? "-" : at.F ? "all" : $"{at.P / Min(1)}"));
+// Files of these sizes in a folder on disk, in order: 01.mp3, 02.mp3, and so on. Others there stay.
+void FilesOnDisk(string dir, params long[] sizes)
+{
+    for (var i = 0; i < sizes.Length; i++) { using var f = File.Create(Path.Combine(dir, $"0{i + 1}.mp3")); f.SetLength(sizes[i]); }
+}
+Folder FolderAt(string path) => new() { Id = Guid.NewGuid(), Path = path, Name = Path.GetFileName(path) };
 AudioBook UpPart(string dir, string name, long size)
 {
     var part = Ab($"{dir}/{name}", 10, name: Path.GetFileNameWithoutExtension(name));
@@ -5220,6 +5310,576 @@ failRead = null;
 folders.Remove(catchFolder);
 allItems.RemoveAll(catchParts.Contains);
 
+// ---------- a book's files renumbered in place: every path keeps its item in Jellyfin, which has another file's sound now.
+// What is stored goes with the sound, to the file that has its size (dogear-bug-renumbered-files-places).
+{
+    var rnDir = $"{Root}/Naomi Novik/Renumbered";
+    var rnFolder = new Folder { Id = Guid.NewGuid(), Path = rnDir, Name = "Renumbered" };
+    var rnFiles = new List<AudioBook>();
+    folders.Add(rnFolder);
+    // The book's files have these sizes from now on, in order: 01.mp3, 02.mp3, and so on.
+    async Task Sizes(params long[] sizes)
+    {
+        allItems.RemoveAll(rnFiles.Contains);
+        for (var i = rnFiles.Count; i < sizes.Length; i++) { rnFiles.Add(UpPart(rnDir, $"0{i + 1}.mp3", 0)); }
+        for (var i = 0; i < sizes.Length; i++) { rnFiles[i].Size = sizes[i]; }
+        allItems.AddRange(rnFiles.Take(sizes.Length));
+        index.Invalidate();
+        await renames.MigrateAsync();
+    }
+    // Jellyfin's own state of a file, and DogEar's, as minutes in it, "all" for a finished one, "-" for none.
+    UserItemData Own(int i) => userDataMgr.GetUserData(user, rnFiles[i])!; // ! : the fake makes one
+    string OwnNow() => string.Join(" ", rnFiles.Select((_, i) => Own(i) is var d && d.Played ? "all" : d.PlaybackPositionTicks > 0 ? $"{d.PlaybackPositionTicks / Min(1)}" : "-"));
+    string PlacesNow() => PlacesIn(rnFiles);
+    bool BothStart(string wanted) => PlacesNow().StartsWith(wanted, StringComparison.Ordinal) && OwnNow().StartsWith(wanted, StringComparison.Ordinal);
+    string BothNow() => $"{PlacesNow()} | {OwnNow()}";
+    void HeardIn(int i, int? minutes) // null: finished
+    {
+        store.Set(user.Id, rnFiles[i].Id, Min(minutes ?? 0), minutes is null, FileKey.From(rnFiles[i].Size, rnFiles[i].Path));
+        (Own(i).Played, Own(i).PlaybackPositionTicks) = (minutes is null, Min(minutes ?? 0));
+    }
+    // The four files as they are at first, the first two finished and 3 min heard of the third.
+    async Task Afresh()
+    {
+        rnFiles.ForEach(f => userData.Remove((user.Id, f.Id)));
+        store.Remove(user.Id, rnFiles.Select(f => f.Id));
+        await Sizes(2_500_001, 2_500_002, 2_500_003, 2_500_004);
+        HeardIn(0, null); HeardIn(1, null); HeardIn(2, 3);
+    }
+
+    await Afresh();
+    var rnBefore = DateTime.UtcNow.AddMinutes(-1);
+    await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    Check("an intro put first and every file renumbered: places and finished marks stay with their sound, Jellyfin's own too",
+        PlacesNow() == "- all all 3 -" && OwnNow() == "- all all 3 -", BothNow());
+    Check("... and when a place was last changed goes with it", store.ChangedByHandSince(user.Id, rnFiles[3].Id, rnBefore) && !store.ChangedByHandSince(user.Id, rnFiles[0].Id, rnBefore));
+    await Sizes(2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    Check("... and taken out again: back where they were", PlacesNow() == "all all 3 - -" && OwnNow().StartsWith("all all 3 -", StringComparison.Ordinal), BothNow());
+    await Sizes(2_500_002, 2_500_003, 2_500_004);
+    Check("... and its first file taken out, the others renumbered: each keeps its own", PlacesNow() == "all 3 - - -" && OwnNow().StartsWith("all 3 -", StringComparison.Ordinal), BothNow());
+
+    await Afresh();
+    await Sizes(2_500_001, 2_500_003, 2_500_002, 2_500_004);
+    Check("two files change numbers: each keeps its own place", BothStart("all 3 all -"), BothNow());
+
+    await Afresh();
+    HeardIn(3, 5);
+    await Sizes(2_500_001, 2_500_002, 2_500_004);
+    Check("a file taken out, the last one renumbered into its place: it keeps its own place, heard earlier or not", PlacesNow().StartsWith("all all 5", StringComparison.Ordinal), PlacesNow());
+    await Afresh();
+    HeardIn(3, 5);
+    HeardIn(2, 4);
+    await Sizes(2_500_001, 2_500_002, 2_500_004);
+    Check("... heard later than it: the same", BothStart("all all 5"), BothNow());
+
+    await Afresh();
+    await Sizes(2_510_001, 2_510_002, 2_510_003, 2_510_004);
+    Check("every file's tags changed: its places stay", PlacesNow().StartsWith("all all 3 -", StringComparison.Ordinal), PlacesNow());
+    await Sizes(2_520_000, 2_510_001, 2_510_002, 2_510_003, 2_510_004);
+    Check("... and renumbered later, they go with the sizes the files have since", PlacesNow() == "- all all 3 -", PlacesNow());
+
+    // Heard before DogEar was there: only Jellyfin has it, by item.
+    async Task<string> OnlyJellyfins(int? place)
+    {
+        await Afresh();
+        store.Remove(user.Id, rnFiles.Select(f => f.Id));
+        (Own(0).Played, Own(0).PlaybackPositionTicks, Own(2).PlaybackPositionTicks) = (place is null, Min(place ?? 0), 0);
+        if (place is not null) { HeardIn(0, place); }
+        await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+        return BothNow();
+    }
+    var rnTheirs = new[] { await OnlyJellyfins(null), await OnlyJellyfins(3) };
+    Check("renumbered files heard before DogEar was there: Jellyfin's finished marks stay with their sound too",
+        rnTheirs[0] == "- all all - - | - all all - -" && rnTheirs[1] == "- 3 all - - | - 3 all - -", string.Join(" / ", rnTheirs));
+
+    // Heard on under its new number as the pass asks Jellyfin about another book's old item: that place is the new file's.
+    await Afresh();
+    var rnGone = Guid.NewGuid();
+    store.Set(user.Id, rnGone, Min(1), false, FileKey.From(2_500_004, "/away/other.mp3"));
+    onItemRead = id =>
+    {
+        if (id == rnGone) { store.Set(user.Id, rnFiles[2].Id, Min(7), false, FileKey.From(2_500_002, rnFiles[2].Path)); }
+    };
+    await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    onItemRead = null;
+    Check("a place set as the pass runs isn't moved for the one that was there", store.Get(user.Id, rnFiles[2].Id)?.P == Min(7), PlacesNow());
+    store.Remove(user.Id, new[] { rnGone });
+
+    // Jellyfin can't save one item's state just then: it is given it at the next pass.
+    await Afresh();
+    await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    HeardIn(3, 3);
+    failUserDataSaveOf = rnFiles[3].Id;
+    await Sizes(2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    var rnFailed = OwnNow();
+    failUserDataSaveOf = null;
+    await renames.MigrateAsync();
+    Check("Jellyfin can't save the state of a file whose place has gone: tried again at the next pass", rnFailed.StartsWith("all", StringComparison.Ordinal) && Own(3) is { Played: false, PlaybackPositionTicks: 0 }, $"{rnFailed} then {OwnNow()}");
+
+    // ... and its copy of that file, still the old one and dated later than DogEar's place, isn't taken for a new record.
+    await Afresh();
+    HeardIn(0, 3);
+    (Own(0).Played, Own(0).LastPlayedDate) = (true, DateTime.UtcNow.AddMilliseconds(5));
+    await Task.Delay(20);
+    await renames.MigrateAsync();
+    failUserDataSaveOf = rnFiles[0].Id;
+    await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    failUserDataSaveOf = null;
+    await renames.MigrateAsync();
+    Check("... the state Jellyfin couldn't save isn't taken for something heard: the place that moved stays", PlacesNow() == "- 3 all 3 -", BothNow());
+
+    // A file played in Jellyfin's own app since the last pass: what Jellyfin has of it is of the file there now.
+    await Afresh();
+    store.Remove(user.Id, new[] { rnFiles[2].Id });
+    await Task.Delay(20);
+    Own(2).LastPlayedDate = DateTime.UtcNow;
+    await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    Check("renumbered files, one played since in Jellyfin's own app: its state there isn't moved away", PlacesNow() == "- all all - -", BothNow());
+
+    // Jellyfin reads the files one by one, and DogEar can look in between: nothing moves until Jellyfin has them all as they
+    // are on disk, or a place would go onto one still to move.
+    var rnRoot = Directory.CreateTempSubdirectory("abp-renumbered").FullName;
+    var rnDisk = Directory.CreateDirectory(Path.Combine(rnRoot, "Naomi Novik", "Renumbered")).FullName;
+    void PutOnDisk(params long[] sizes) => FilesOnDisk(rnDisk, sizes);
+    allItems.RemoveAll(rnFiles.Contains);
+    store.Remove(user.Id, rnFiles.Select(f => f.Id));
+    rnFiles.Clear();
+    (rnDir, rnFolder.Path) = (rnDisk, rnDisk);
+    libraryLocations.Add(rnRoot);
+    PutOnDisk(2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    await Afresh();
+    store.AddBookmark(user.Id, rnFolder.Id, 0, Min(1), "in the first", index.GetBook(rnFolder.Id)!.KeyAt(0)); // ! : in the library
+    PutOnDisk(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    await Sizes(1_500_000, 2_500_002, 2_500_003, 2_500_004, 2_500_004);
+    await Sizes(1_500_000, 2_500_001, 2_500_003, 2_500_004, 2_500_004);
+    var rnHalf = PlacesNow();
+    await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    Check("renumbered files read one by one, DogEar looking in between: each place is with its sound at the end", PlacesNow() == "- all all 3 -" && OwnNow() == "- all all 3 -", $"{rnHalf} then {BothNow()}");
+    Check("... and each bookmark", store.GetBookmarks(user.Id, rnFolder.Id) is [{ FileIndex: 1 }], string.Join(",", store.GetBookmarks(user.Id, rnFolder.Id).Select(b => b.FileIndex)));
+
+    // Jellyfin lists the new last file first, and reads the others after it.
+    PutOnDisk(2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    File.Delete(Path.Combine(rnDisk, "05.mp3"));
+    await Afresh();
+    HeardIn(2, null); HeardIn(3, null);
+    PutOnDisk(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    await Sizes(2_500_001, 2_500_002, 2_500_003, 2_500_004, 2_500_004);
+    await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    Check("... the new last file listed before the others are read again: the last place is with its sound too", PlacesNow() == "- all all all all", PlacesNow());
+
+    // Jellyfin doesn't read a file again whose date hardly changed (BaseItemExtensions.HasChanged): the wait ends.
+    File.Delete(Path.Combine(rnDisk, "05.mp3"));
+    PutOnDisk(2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    await Afresh();
+    PutOnDisk(2_500_001, 2_600_002, 2_600_003, 2_500_004);
+    await Sizes(2_500_001, 2_500_002, 2_600_003, 2_500_004);
+    var rnKeyWaits = store.Get(user.Id, rnFiles[2].Id)?.S;
+    var rnReadWithin = RenameTracker.ReadWithin;
+    RenameTracker.ReadWithin = TimeSpan.Zero;
+    await Sizes(2_500_001, 2_500_002, 2_600_003, 2_500_004);
+    RenameTracker.ReadWithin = rnReadWithin;
+    Check("... a file never read again: waited for a while only, then the others go by what Jellyfin has", rnKeyWaits == 2_500_003 && store.Get(user.Id, rnFiles[2].Id)?.S == 2_600_003, $"{rnKeyWaits} {store.Get(user.Id, rnFiles[2].Id)?.S}");
+
+    // That wait is over for the files as they were on disk then: renumbered after it, they are waited for anew.
+    RenameTracker.ReadWithin = TimeSpan.FromSeconds(1);
+    await Task.Delay(1100);
+    PutOnDisk(1_500_000, 2_500_001, 2_600_002, 2_600_003, 2_500_004);
+    await Sizes(1_500_000, 2_500_001, 2_600_002, 2_500_004, 2_500_004);
+    await Sizes(1_500_000, 2_500_001, 2_600_002, 2_600_003, 2_500_004);
+    RenameTracker.ReadWithin = rnReadWithin;
+    Check("... and renumbered after that wait: waited for anew, the place goes with its sound", store.Get(user.Id, rnFiles[3].Id)?.P == Min(3), PlacesNow());
+    File.Delete(Path.Combine(rnDisk, "05.mp3"));
+
+    // Looked at long before Jellyfin reads the files again (something else stored fits one of them): the wait is from when
+    // Jellyfin starts to.
+    PutOnDisk(2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    await Afresh();
+    var rnEarly = Guid.NewGuid();
+    store.Set(user.Id, rnEarly, Min(6), false, FileKey.From(2_500_004, "/away/04.mp3"));
+    PutOnDisk(2_500_001, 2_500_003, 2_500_002, 2_500_004);
+    RenameTracker.ReadWithin = TimeSpan.FromSeconds(1);
+    await renames.MigrateAsync();
+    await Task.Delay(1100);
+    await Sizes(2_500_001, 2_500_003, 2_500_003, 2_500_004);
+    await Sizes(2_500_001, 2_500_003, 2_500_002, 2_500_004);
+    RenameTracker.ReadWithin = rnReadWithin;
+    Check("... looked at long before the scan: each place goes with its sound all the same", PlacesNow() == "all 3 all 6 -", PlacesNow());
+    store.Remove(user.Id, new[] { rnEarly });
+
+    // A library of links: Jellyfin has the size of the file a link leads to (ManagedFileSystem.cs 12.4, lines 260-270).
+    var rnFar = Path.Combine(rnRoot, "far.mp3");
+    PutOnDisk(2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    await Afresh();
+    File.Delete(Path.Combine(rnDisk, "03.mp3"));
+    using (var f = File.Create(rnFar)) { f.SetLength(2_510_003); }
+    File.CreateSymbolicLink(Path.Combine(rnDisk, "03.mp3"), rnFar);
+    await Sizes(2_500_001, 2_500_002, 2_510_003, 2_500_004);
+    Check("... a linked file has the size of the one it leads to: nothing is waited for", store.Get(user.Id, rnFiles[2].Id)?.S == 2_510_003, $"{store.Get(user.Id, rnFiles[2].Id)?.S}");
+
+    libraryLocations.Remove(rnRoot);
+    Directory.Delete(rnRoot, true);
+    folders.Remove(rnFolder);
+    allItems.RemoveAll(rnFiles.Contains);
+}
+
+// ---------- half a book's files moved to a folder of their own: the bookmarks in them go along
+// (dogear-bug-split-book-bookmarks)
+{
+    var halfDirs = new[] { "Halved", "Halved, Part Two", "Halved, a copy" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
+    var halfFolders = halfDirs.Select(FolderAt).ToArray();
+    var halfFiles = Enumerable.Range(1, 4).Select(n => UpPart(halfDirs[0], $"0{n}.mp3", 2_600_000 + n)).ToArray();
+    folders.Add(halfFolders[0]);
+    allItems.AddRange(halfFiles);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    var halved = index.GetBook(halfFolders[0].Id)!; // ! : just added
+    foreach (var i in new[] { 1, 3 }) { store.AddBookmark(user.Id, halved.Id, i, Min(i), $"in file {i + 1}", halved.KeyAt(i)); }
+    string MarksOf(Folder f) => string.Join(",", store.GetBookmarks(user.Id, f.Id).Select(b => $"{b.Note} at {b.FileIndex + 1}"));
+    // A copy of one of its files in another book: that says nothing while the file is here too.
+    var halfCopy = new[] { UpPart(halfDirs[2], "02.mp3", 2_600_002), UpPart(halfDirs[2], "09.mp3", 2_600_009) };
+    folders.Add(halfFolders[2]);
+    allItems.AddRange(halfCopy);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    var withCopy = MarksOf(halfFolders[0]);
+    allItems.RemoveAll(i => i == halfFiles[2] || i == halfFiles[3]);
+    var halfMoved = new[] { UpPart(halfDirs[1], "01.mp3", 2_600_003), UpPart(halfDirs[1], "02.mp3", 2_600_004) };
+    folders.Add(halfFolders[1]);
+    allItems.AddRange(halfMoved);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    Check("half a book moved to a folder of its own: the bookmarks in it go along, the others stay",
+        withCopy == "in file 2 at 2,in file 4 at 4" && MarksOf(halfFolders[0]) == "in file 2 at 2" && MarksOf(halfFolders[1]) == "in file 4 at 2",
+        $"{withCopy} | {MarksOf(halfFolders[0])} | {MarksOf(halfFolders[1])}");
+
+    // The first two files moved out, the others renumbered: a bookmark and a place in the first go along.
+    var headDirs = new[] { "Headed", "Headed, Part One" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
+    var headFolders = headDirs.Select(FolderAt).ToArray();
+    var headFiles = Enumerable.Range(1, 4).Select(n => UpPart(headDirs[0], $"0{n}.mp3", 2_700_000 + n)).ToArray();
+    folders.Add(headFolders[0]);
+    allItems.AddRange(headFiles);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    foreach (var i in new[] { 0, 2 }) { store.AddBookmark(user.Id, headFolders[0].Id, i, Min(i), $"in file {i + 1}", index.GetBook(headFolders[0].Id)!.KeyAt(i)); } // ! : just added
+    store.Set(user.Id, headFiles[0].Id, Min(4), false, FileKey.From(2_700_001, headFiles[0].Path));
+    var headMoved = new[] { UpPart(headDirs[1], "01.mp3", 2_700_001), UpPart(headDirs[1], "02.mp3", 2_700_002) };
+    folders.Add(headFolders[1]);
+    allItems.RemoveAll(i => i == headFiles[2] || i == headFiles[3]);
+    allItems.AddRange(headMoved);
+    (headFiles[0].Size, headFiles[1].Size) = (2_700_003, 2_700_004);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    Check("the first half moved out, the rest renumbered: its bookmark and place go along, the rest's follow",
+        MarksOf(headFolders[0]) == "in file 3 at 1" && MarksOf(headFolders[1]) == "in file 1 at 1" && store.Get(user.Id, headMoved[0].Id)?.P == Min(4) && store.Get(user.Id, headFiles[0].Id) is null,
+        $"{MarksOf(headFolders[0])} | {MarksOf(headFolders[1])} | {store.Get(user.Id, headMoved[0].Id)?.P} {store.Get(user.Id, headFiles[0].Id)?.P}");
+
+    // Two copies of a book, both there for long: one's files renamed or replaced, its bookmark stays, though the other
+    // copy still has the file as it was.
+    var twinDirs = new[] { "Twin", "Twin, the other" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
+    var twinFolders = twinDirs.Select(FolderAt).ToArray();
+    AudioBook[] TwinFiles(string dir, string name, long size) => Enumerable.Range(1, 2).Select(n => UpPart(dir, $"{name}{n}.mp3", size)).ToArray();
+    var (twin, twinOther) = (TwinFiles(twinDirs[0], "0", 2_800_000), TwinFiles(twinDirs[1], "0", 2_800_000));
+    async Task TwinNow(AudioBook[] files)
+    {
+        allItems.RemoveAll(twin.Contains);
+        allItems.AddRange(twin = files);
+        index.Invalidate();
+        await renames.MigrateAsync();
+    }
+    folders.AddRange(twinFolders);
+    allItems.AddRange(twinOther);
+    await TwinNow(twin);
+    store.AddBookmark(user.Id, twinFolders[0].Id, 0, Min(1), "mine", index.GetBook(twinFolders[0].Id)!.KeyAt(0)); // ! : just added
+    var recent = RenameTracker.Recent;
+    RenameTracker.Recent = TimeSpan.Zero; // both there for longer than this
+    await TwinNow(TwinFiles(twinDirs[0], "Part ", 2_800_000));
+    var twinRenamed = MarksOf(twinFolders[0]);
+    await TwinNow(TwinFiles(twinDirs[0], "Part ", 2_900_000));
+    RenameTracker.Recent = recent;
+    Check("a book's files renamed, then replaced, another copy keeping the old ones: its bookmark stays", twinRenamed == "mine at 1" && MarksOf(twinFolders[0]) == "mine at 1", $"{twinRenamed} | {MarksOf(twinFolders[0])}");
+
+    // The server started again: what the first pass finds was there before, for all it knows. So was a copy whose drive
+    // was away for a while.
+    var restarted = Tracker();
+    await restarted.MigrateAsync();
+    await restarted.MigrateAsync();
+    var twinStarted = MarksOf(twinFolders[0]);
+    allItems.RemoveAll(twinOther.Contains); // its drive away
+    index.Invalidate();
+    await restarted.MigrateAsync();
+    allItems.AddRange(twinOther); // and back
+    index.Invalidate();
+    await restarted.MigrateAsync();
+
+    Check("... the same after a restart of the server", twinStarted == "mine at 1", $"{twinStarted} | {MarksOf(twinFolders[1])}");
+    Check("... and with that copy's drive away and back", MarksOf(twinFolders[0]) == "mine at 1", $"{MarksOf(twinFolders[0])} | {MarksOf(twinFolders[1])}");
+
+    // Jellyfin lists a new folder's files before it takes the old ones off its list: DogEar can look in between.
+    var slowDirs = new[] { "Late", "Late, Part Two" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
+    var slowFolders = slowDirs.Select(FolderAt).ToArray();
+    var slowFiles = Enumerable.Range(1, 3).Select(n => UpPart(slowDirs[0], $"0{n}.mp3", 2_760_000 + n)).ToArray();
+    var slowThere = new[] { UpPart(slowDirs[1], "03.mp3", 2_760_003) };
+    folders.Add(slowFolders[0]);
+    allItems.AddRange(slowFiles);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    store.AddBookmark(user.Id, slowFolders[0].Id, 2, Min(1), "in file 3", index.GetBook(slowFolders[0].Id)!.KeyAt(2)); // ! : just added
+    folders.Add(slowFolders[1]);
+    allItems.AddRange(slowThere);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    allItems.Remove(slowFiles[2]);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    Check("a file moved to a folder of its own, listed there before it is gone here: its bookmark goes along", MarksOf(slowFolders[0]).Length == 0 && MarksOf(slowFolders[1]) == "in file 3 at 1", $"{MarksOf(slowFolders[0])} | {MarksOf(slowFolders[1])}");
+    // And moved back, by a tracker that found it at its first place: back is moved too, not a copy there all along.
+    async Task SlowNow(RenameTracker tracker, params AudioBook[] files)
+    {
+        allItems.RemoveAll(i => slowFiles.Contains(i) || slowThere.Contains(i));
+        allItems.AddRange(files);
+        index.Invalidate();
+        await tracker.MigrateAsync();
+    }
+    var slowTwo = UpPart(slowDirs[1], "09.mp3", 2_760_009); // the second folder stays a book
+    allItems.Add(slowTwo);
+    foreach (var b in slowFolders.SelectMany(f => store.GetBookmarks(user.Id, f.Id).Select(m => (f.Id, Mark: m.Id)))) { store.DeleteBookmark(user.Id, b.Id, b.Mark); }
+    var slowTracker = Tracker();
+    await SlowNow(slowTracker, slowFiles);
+    store.AddBookmark(user.Id, slowFolders[0].Id, 2, Min(1), "in file 3", index.GetBook(slowFolders[0].Id)!.KeyAt(2)); // ! : just added
+    await SlowNow(slowTracker, slowFiles[0], slowFiles[1], slowThere[0]);
+    var slowOut = MarksOf(slowFolders[1]);
+    await SlowNow(slowTracker, slowFiles);
+    Check("... and moved back later: its bookmark comes back", slowOut == "in file 3 at 1" && MarksOf(slowFolders[0]) == "in file 3 at 3", $"{slowOut} | {MarksOf(slowFolders[0])}");
+    folders.RemoveAll(slowFolders.Contains);
+    allItems.RemoveAll(i => slowFiles.Contains(i) || slowThere.Contains(i) || i == slowTwo);
+
+    // A server that has just started, DogEar not opened yet: it has looked at the library all the same when a file is moved.
+    var startDirs = new[] { "Started", "Started, Part Two" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
+    var startFolders = startDirs.Select(FolderAt).ToArray();
+    var startFiles = new[] { UpPart(startDirs[0], "01.mp3", 2_770_001), UpPart(startDirs[0], "02.mp3", 2_770_002), UpPart(startDirs[1], "02.mp3", 2_770_002) };
+    folders.AddRange(startFolders);
+    allItems.AddRange(startFiles.Take(2));
+    index.Invalidate();
+    var startFirst = RenameTracker.FirstPassAfter;
+    RenameTracker.FirstPassAfter = TimeSpan.Zero;
+    var startGone = Guid.NewGuid();
+    store.Set(user.Id, startGone, Min(2), false, FileKey.From(2_770_001, "/away/01.mp3")); // moves at the first pass
+    store.AddBookmark(user.Id, startFolders[0].Id, 1, Min(1), "in file 2", FileKey.From(2_770_002, "02.mp3"));
+    var startTracker = Tracker();
+    await startTracker.StartAsync(default);
+    for (var i = 0; i < 100 && store.Get(user.Id, startFiles[0].Id) is null; i++) { await Task.Delay(20); }
+    await startTracker.StopAsync(default);
+    RenameTracker.FirstPassAfter = startFirst;
+    allItems.Remove(startFiles[1]);
+    allItems.Add(startFiles[2]);
+    index.Invalidate();
+    await startTracker.MigrateAsync();
+    Check("a file moved to a folder of its own soon after the server started: its bookmark goes along", MarksOf(startFolders[1]) == "in file 2 at 1", $"{MarksOf(startFolders[0])} | {MarksOf(startFolders[1])}");
+    folders.RemoveAll(startFolders.Contains);
+    allItems.RemoveAll(startFiles.Contains);
+
+    // One file's tags changed so that it is as large as another of the book: not that one renumbered. The book renamed later.
+    var evenedDirs = new[] { "Evened", "Evened (2015)" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
+    var evenedFolders = evenedDirs.Select(FolderAt).ToArray();
+    var evened = evenedDirs.Select(d => new[] { UpPart(d, "01.mp3", 2_780_010), UpPart(d, "02.mp3", 2_780_010) }).ToArray();
+    evened[0][0].Size = 2_780_000;
+    folders.Add(evenedFolders[0]);
+    allItems.AddRange(evened[0]);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    store.SaveSettings(user.Id, evenedFolders[0].Id, 1.3, null, null, FileKey.From(2_780_000, "01.mp3"));
+    evened[0][0].Size = 2_780_010;
+    index.Invalidate();
+    await renames.MigrateAsync();
+    folders[folders.IndexOf(evenedFolders[0])] = evenedFolders[1];
+    allItems.RemoveAll(evened[0].Contains);
+    allItems.AddRange(evened[1]);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    Check("a file's tags changed to another one's size, the book renamed later: its speed goes along", store.GetSettings(user.Id, evenedFolders[1].Id).Book.Speed == 1.3, $"{store.GetSettings(user.Id, evenedFolders[1].Id).Book.Speed}");
+    folders.Remove(evenedFolders[1]);
+    allItems.RemoveAll(evened[1].Contains);
+
+
+    // A book copied, and the tags of the first changed soon after: what is stored for it isn't the new copy's.
+    var copiedDirs = new[] { "Copied", "Copied, the copy" }.Select(n => $"{Root}/Naomi Novik/{n}").ToArray();
+    var copiedFolders = copiedDirs.Select(FolderAt).ToArray();
+    var copiedFiles = copiedDirs.Select(d => Enumerable.Range(1, 3).Select(n => UpPart(d, $"0{n}.mp3", 2_750_000 + n)).ToArray()).ToArray();
+    foreach (var i in new[] { 0, 1 })
+    {
+        folders.Add(copiedFolders[i]);
+        allItems.AddRange(copiedFiles[i]);
+        index.Invalidate();
+        await renames.MigrateAsync();
+        if (i > 0) { continue; }
+        store.AddBookmark(user.Id, copiedFolders[0].Id, 1, Min(1), "mine", index.GetBook(copiedFolders[0].Id)!.KeyAt(1)); // ! : just added
+        store.Set(user.Id, copiedFiles[0][1].Id, Min(4), false, FileKey.From(2_750_002, copiedFiles[0][1].Path));
+    }
+
+    foreach (var f in copiedFiles[0]) { f.Size += 100; }
+    index.Invalidate();
+    await renames.MigrateAsync();
+    Check("a book copied, then its tags changed: its place and bookmark stay with it",
+        MarksOf(copiedFolders[0]) == "mine at 2" && store.Get(user.Id, copiedFiles[0][1].Id)?.P == Min(4), $"{MarksOf(copiedFolders[0])} | {MarksOf(copiedFolders[1])} | {store.Get(user.Id, copiedFiles[0][1].Id)?.P}");
+
+    // A file moved to the front of another book, both renumbered, DogEar looking in as Jellyfin has read only some of that
+    // other book: neither book's place is lost.
+    var joinRoot = Directory.CreateTempSubdirectory("abp-joined").FullName;
+    libraryLocations.Add(joinRoot);
+    var joinFolders = new[] { "From", "Into" }.Select(n => FolderAt(Path.Combine(joinRoot, "Naomi Novik", n))).ToArray();
+    var joinFiles = joinFolders.Select(f => Enumerable.Range(1, 3).Select(n => UpPart(f.Path, $"0{n}.mp3", 0)).ToArray()).ToArray();
+    void JoinOnDisk(params long[][] sizes)
+    {
+        foreach (var (folder, its) in joinFolders.Zip(sizes))
+        {
+            Directory.CreateDirectory(folder.Path);
+            Directory.GetFiles(folder.Path).ToList().ForEach(File.Delete);
+            FilesOnDisk(folder.Path, its);
+        }
+    }
+    async Task JoinRead(params long[][] sizes)
+    {
+        foreach (var (files, its) in joinFiles.Zip(sizes))
+        {
+            allItems.RemoveAll(files.Contains);
+            for (var i = 0; i < its.Length; i++) { (files[i].Size, files[i].RunTimeTicks) = (its[i], Min(its[i] % 10_000 % 97)); } // each sound a length of its own
+            allItems.AddRange(files.Take(its.Length));
+        }
+        index.Invalidate();
+        await renames.MigrateAsync();
+    }
+    folders.AddRange(joinFolders);
+    long[][] joinBefore = { new long[] { 2_710_001, 2_710_002, 2_710_003 }, new long[] { 2_720_001, 2_720_002 } };
+    long[][] joinAfter = { new long[] { 2_710_002, 2_710_003 }, new long[] { 2_710_001, 2_720_001, 2_720_002 } };
+    string JoinPlaces() => string.Join(" | ", joinFiles.Select(PlacesIn));
+    void JoinClear() // nothing heard in them, for DogEar or for Jellyfin
+    {
+        foreach (var f in joinFiles.SelectMany(b => b)) { userData.Remove((user.Id, f.Id)); }
+        store.Remove(user.Id, joinFiles.SelectMany(b => b).Select(f => f.Id));
+    }
+    // Heard in the first of each, and later in the second of the first one too, stored before the others or after.
+    async Task<string> Join(bool secondFirst)
+    {
+        JoinClear();
+        JoinOnDisk(joinBefore);
+        await JoinRead(joinBefore);
+        foreach (var i in secondFirst ? new[] { 1, 0 } : new[] { 0, 1 })
+        {
+            store.Set(user.Id, joinFiles[0][i].Id, Min(4 - i), false, FileKey.From(2_710_001 + i, joinFiles[0][i].Path));
+        }
+
+        store.Set(user.Id, joinFiles[1][0].Id, Min(5), false, FileKey.From(2_720_001, joinFiles[1][0].Path));
+        JoinOnDisk(joinAfter);
+        await JoinRead(joinAfter[0], new long[] { 2_710_001, 2_720_002, 2_720_002 });
+        await JoinRead(joinAfter);
+        return JoinPlaces();
+    }
+    var joined = new[] { await Join(false), await Join(true) };
+    Check("a file moved to the front of another book, which Jellyfin is still reading: no place is lost", joined.All(j => j == "3 - - | 4 5 -"), string.Join(" / ", joined));
+
+    // A file moved to a folder of its own, as another copy of its book is renumbered, which Jellyfin has yet to read: by
+    // its list that copy still has a file of the same name and size, the only one until the new folder is listed too.
+    var (goneItem, goneFolder) = (Guid.NewGuid(), FolderAt($"{Root}/Naomi Novik/Moved"));
+    var goneThere = UpPart(goneFolder.Path, "02.mp3", 2_710_002);
+    JoinClear();
+    JoinOnDisk(joinBefore);
+    await JoinRead(joinBefore);
+    store.Set(user.Id, goneItem, Min(6), false, FileKey.From(2_710_002, "/away/02.mp3"));
+    JoinOnDisk(joinAfter);
+    await JoinRead(joinBefore);
+    folders.Add(goneFolder);
+    allItems.Add(goneThere);
+    await JoinRead(joinAfter);
+    Check("a file moved while another copy of its book is renumbered: its place goes along, not to that copy", store.Get(user.Id, goneThere.Id)?.P == Min(6) && JoinPlaces() == "- - - | - - -", $"{store.Get(user.Id, goneThere.Id)?.P / Min(1)} | {JoinPlaces()}");
+    folders.Remove(goneFolder);
+    allItems.Remove(goneThere);
+
+
+    // The same with that copy read by now, and a third there as it was: the file moved can't be told from that one yet, and
+    // the renumbered copy's old number says nothing.
+    var thirdFolder = FolderAt($"{Root}/Naomi Novik/Third copy");
+    var thirdFile = UpPart(thirdFolder.Path, "02.mp3", 2_710_002);
+    store.Remove(user.Id, new[] { goneThere.Id });
+    JoinOnDisk(joinBefore);
+    folders.Add(thirdFolder);
+    allItems.Add(thirdFile);
+    await JoinRead(joinBefore);
+    store.Set(user.Id, goneItem, Min(6), false, FileKey.From(2_710_002, "/away/02.mp3"));
+    folders.Add(goneFolder);
+    allItems.Add(goneThere);
+    JoinOnDisk(joinAfter);
+    await JoinRead(joinAfter);
+    var goneYet = JoinPlaces();
+    JoinOnDisk(joinBefore); // 01.mp3 from another book again: not a file of its book renumbered, but of another length
+    await JoinRead(joinBefore);
+    var goneStill = JoinPlaces();
+    JoinOnDisk(joinAfter);
+    await JoinRead(joinAfter);
+    folders.Remove(thirdFolder);
+    allItems.Remove(thirdFile);
+    await JoinRead(joinAfter);
+    Check("... that copy read again, a third one as it was: its place waits until it can be told", goneYet == "- - - | - - -" && goneStill == goneYet && store.Get(user.Id, goneThere.Id)?.P == Min(6), $"{goneYet} / {goneStill} | {store.Get(user.Id, goneThere.Id)?.P / Min(1)}");
+    folders.Remove(goneFolder);
+    allItems.Remove(goneThere);
+
+    // A book gone, its files in two others now, one of which Jellyfin is still reading: its bookmarks wait together.
+    var (splitBook, oneFolder) = (Guid.NewGuid(), FolderAt($"{Root}/Naomi Novik/First of two"));
+    var oneFile = UpPart(oneFolder.Path, "01.mp3", 2_730_001);
+    folders.Add(oneFolder);
+    allItems.Add(oneFile);
+    JoinOnDisk(joinBefore);
+    await JoinRead(joinBefore);
+    store.AddBookmark(user.Id, splitBook, 0, Min(1), "first", FileKey.From(2_730_001, "01.mp3"));
+    store.AddBookmark(user.Id, splitBook, 1, Min(1), "second", FileKey.From(2_720_002, "02.mp3"));
+    JoinOnDisk(joinAfter);
+    await JoinRead(joinBefore);
+    var splitWaits = store.GetBookmarks(user.Id, splitBook).Count;
+    await JoinRead(joinAfter);
+    Check("a book split over two others, one of them still being read: each bookmark goes to its own file", splitWaits == 2 && MarksOf(joinFolders[1]) == "second at 3", $"{splitWaits} | {MarksOf(joinFolders[1])}");
+    folders.Remove(oneFolder);
+    allItems.Remove(oneFile);
+
+
+    // Half a book of files as long as each other moved out, the rest renumbered, one of them still to be read.
+    var evenDirs = new[] { "Even parts", "Even parts, One" }.Select(n => Directory.CreateDirectory(Path.Combine(joinRoot, "Naomi Novik", n)).FullName).ToArray();
+    var evenFolders = evenDirs.Select(FolderAt).ToArray();
+    var evenFiles = Enumerable.Range(1, 4).Select(n => UpPart(evenDirs[0], $"0{n}.mp3", 2_740_000 + n)).ToArray();
+    var evenMoved = Enumerable.Range(1, 2).Select(n => UpPart(evenDirs[1], $"0{n}.mp3", 2_740_000 + n)).ToArray();
+    folders.AddRange(evenFolders);
+    allItems.AddRange(evenFiles);
+    index.Invalidate();
+    await renames.MigrateAsync();
+    store.Set(user.Id, evenFiles[0].Id, Min(4), false, FileKey.From(2_740_001, "01.mp3"));
+    store.AddBookmark(user.Id, evenFolders[0].Id, 0, Min(1), "in file 1", index.GetBook(evenFolders[0].Id)!.KeyAt(0)); // ! : just added
+    FilesOnDisk(evenDirs[0], 2_740_003, 2_740_004);
+    FilesOnDisk(evenDirs[1], 2_740_001, 2_740_002);
+    allItems.RemoveAll(i => i == evenFiles[2] || i == evenFiles[3]);
+    allItems.AddRange(evenMoved);
+    foreach (var i in new[] { 0, 1 })
+    {
+        evenFiles[i].Size = 2_740_003 + i;
+        index.Invalidate();
+        await renames.MigrateAsync();
+    }
+
+    Check("half a book moved out, the rest renumbered and read one by one: its place and bookmark go along",
+        PlacesIn(evenFiles) == "- - - -" && PlacesIn(evenMoved) == "4 -" && MarksOf(evenFolders[1]) == "in file 1 at 1", $"{PlacesIn(evenFiles)} | {PlacesIn(evenMoved)} | {MarksOf(evenFolders[0])} | {MarksOf(evenFolders[1])}");
+    folders.RemoveAll(evenFolders.Contains);
+    allItems.RemoveAll(i => evenFiles.Contains(i) || evenMoved.Contains(i));
+
+    folders.RemoveAll(f => copiedFolders.Contains(f) || joinFolders.Contains(f));
+    allItems.RemoveAll(i => copiedFiles.Concat(joinFiles).Any(b => b.Contains(i)));
+    libraryLocations.Remove(joinRoot);
+    Directory.Delete(joinRoot, true);
+
+    folders.RemoveAll(f => headFolders.Contains(f) || twinFolders.Contains(f));
+    allItems.RemoveAll(i => headFiles.Contains(i) || headMoved.Contains(i) || twin.Contains(i) || twinOther.Contains(i));
+
+    folders.RemoveAll(halfFolders.Contains);
+    allItems.RemoveAll(i => halfFiles.Contains(i) || halfMoved.Contains(i) || halfCopy.Contains(i));
+    index.Invalidate();
+}
+
 // A book's folder made a series folder, its file moved into a folder in it: the edits follow.
 var nestRoot = Directory.CreateTempSubdirectory("abp-nested").FullName;
 var nestOld = Path.Combine(nestRoot, "Author", "Mistborn");
@@ -5249,15 +5909,32 @@ using (var nestIndex = new BookIndex(nestLibrary, overrides, NullLogger<BookInde
 
     // A book's files moved elsewhere, its old folder left behind with a cover in it: Jellyfin still has the folder's item.
     // And a copy of a book whose drive is away, its folder's item kept too: another copy, in the library, takes nothing.
-    Folder NestFolder(string path) => new() { Id = Guid.NewGuid(), Path = path, Name = Path.GetFileName(path) };
-    var coverFolder = NestFolder(Path.Combine(nestRoot, "Author", "Left cover"));
-    var coverNew = NestFolder(Path.Combine(nestRoot, "Author", "Covered"));
-    var awayFolder = NestFolder(Path.Combine(nestRoot + "-unplugged", "Author", "Two copies"));
-    var copyFolder = NestFolder(Path.Combine(nestRoot, "Author", "Two copies"));
+    var coverFolder = FolderAt(Path.Combine(nestRoot, "Author", "Left cover"));
+    var coverNew = FolderAt(Path.Combine(nestRoot, "Author", "Covered"));
+    var awayFolder = FolderAt(Path.Combine(nestRoot + "-unplugged", "Author", "Two copies"));
+    var copyFolder = FolderAt(Path.Combine(nestRoot, "Author", "Two copies"));
     Directory.CreateDirectory(coverFolder.Path);
     File.WriteAllBytes(Path.Combine(coverFolder.Path, "cover.jpg"), new byte[10]);
     nestItems.AddRange(new[] { coverFolder, coverNew, awayFolder, copyFolder });
-    foreach (var (at, from, size) in new[] { (coverNew, coverFolder, 2_310_001), (copyFolder, awayFolder, 2_340_001) })
+
+    // Files that are links, left out of the library in the settings, with another copy in it; and one Jellyfin has no size of.
+    var linkFolder = FolderAt(Path.Combine(nestRoot, "Author", "Linked"));
+    var linkCopy = FolderAt(Path.Combine(nestRoot, "Author", "Linked copy"));
+    var unreadFolder = FolderAt(Path.Combine(nestRoot, "Author", "Linked, unread"));
+    foreach (var part in new[] { 1, 2 })
+    {
+        var linkedTo = Path.Combine(nestRoot, $"linked to {part}.bin");
+        using (var f = File.Create(linkedTo)) { f.SetLength(2_350_000 + part); }
+        foreach (var of in new[] { linkFolder, unreadFolder })
+        {
+            File.CreateSymbolicLink(Path.Combine(Directory.CreateDirectory(of.Path).FullName, $"Part {part}.mp3"), linkedTo);
+        }
+    }
+
+    var unreadPart = UpPart(unreadFolder.Path, "Part 1.mp3", 0);
+    unreadPart.Size = null;
+    nestItems.AddRange(new BaseItem[] { linkFolder, linkCopy, unreadFolder, unreadPart });
+    foreach (var (at, from, size) in new[] { (coverNew, coverFolder, 2_310_001), (copyFolder, awayFolder, 2_340_001), (linkCopy, linkFolder, 2_350_001) })
     {
         nestItems.AddRange(new[] { UpPart(at.Path, "Part 1.mp3", size), UpPart(at.Path, "Part 2.mp3", size + 1) });
         store.AddBookmark(user.Id, from.Id, 1, TimeSpan.FromMinutes(4).Ticks, "moved", FileKey.From(size + 1, "Part 2.mp3"));
@@ -5276,6 +5953,8 @@ using (var nestIndex = new BookIndex(nestLibrary, overrides, NullLogger<BookInde
     await nestRenames.MigrateAsync();
     Check("a book's files moved, its old folder left behind with a cover: its bookmarks and speed follow", NestStored(coverNew) == "1 1.3" && store.GetBookmarks(user.Id, coverNew.Id)[0].FileIndex == 1, NestStored(coverNew));
     Check("a book whose drive is away: another copy of it doesn't take its bookmarks and speed", NestStored(awayFolder) == "1 1.3" && NestStored(copyFolder) == "0 ", $"{NestStored(awayFolder)} | {NestStored(copyFolder)}");
+    Check("a book of links still at its old path: another copy of it doesn't take its bookmarks and speed", NestStored(linkFolder) == "1 1.3" && NestStored(linkCopy) == "0 ", $"{NestStored(linkFolder)} | {NestStored(linkCopy)}");
+    Check("a link Jellyfin has no size of yet: the size of the file it leads to", nestIndex.GetBook(unreadFolder.Id)?.KeyAt(0)?.Size == 2_350_001, $"{nestIndex.GetBook(unreadFolder.Id)?.KeyAt(0)?.Size}");
 }
 
 Directory.Delete(nestRoot, true);
@@ -5291,7 +5970,7 @@ foreach (var (what, wanted, dsSteps) in new (string, string, Func<BaseItem[], IE
 })
 {
     var dsDirs = new[] { "", " (2016)" }.Select(d => $"{Root}/Naomi Novik/Discs, {what}{d}").ToArray();
-    var dsFolders = dsDirs.Select(d => new Folder { Id = Guid.NewGuid(), Path = d, Name = Path.GetFileName(d) }).ToArray();
+    var dsFolders = dsDirs.Select(FolderAt).ToArray();
     var dsFiles = Enumerable.Range(1, 3).Select(n => (BaseItem)UpPart(dsDirs[0], $"Disc {n}/01.mp3", 2_400_000 + (n * 10))).ToArray();
     await DiscsNow(dsFolders[0], dsFiles);
     var dsKey = FileKey.From(dsFiles[0].Size, dsFiles[0].Path);
