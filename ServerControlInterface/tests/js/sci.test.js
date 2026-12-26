@@ -1609,6 +1609,22 @@ run(async () => {
         await shut(t);
     }
     {
+        // Answered two hours later (a film): the report still shows after the reload, with the plugin that failed.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t, [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }]);
+        t.w.ServerControlInterface.state().mon.backAt -= 2 * 3600000;
+        el.removeAttribute('src');
+        goTo(t, '#/home');
+        await wait(100);
+        t.click(t.card().querySelector('[data-sci="reload"]'));
+        const session = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));
+        await shut(t);
+        const t2 = await open({ session });
+        check('playing: Reload now two hours later: the report shows after the reload', !!t2.card() && /Broken/.test(t2.card().textContent), t2.card() && t2.card().textContent);
+        await shut(t2);
+    }
+    {
         // Another card closed in between, "Connected again", isn't its answer.
         const t = await open();
         const el = playIn(t);

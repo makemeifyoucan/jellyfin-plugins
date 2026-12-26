@@ -1005,6 +1005,7 @@
         if (mon) {
             mon.phase = 'report';
             mon.reloadAt = null;
+            mon.backAt = Date.now(); // the report shows after it however late an offered one comes (resume)
             save();
         }
         location.reload();
