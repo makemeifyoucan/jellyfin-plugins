@@ -67,6 +67,7 @@
     // @include fixes/shared/requests.js
     // @include fixes/shared/waiting.js
     // @include fixes/shared/playback.js
+    // @include fixes/shared/play-numbers.js
     // @include fixes/shared/query-cache.js
     // @include fixes/shared/chromecast.js
     // @include fixes/shared/web-audio.js
