@@ -2436,9 +2436,8 @@
     // - MP4 audio (m4b, m4a) in every codec the element plays there: jellyfin-web's own profile plays them only in AAC,
     //   so an Opus m4b (what Combine or convert makes) or an MP3 or FLAC one would go to the server, which converts it.
     // - Matroska audio (mka) where the element plays it, as Chromium does: jellyfin-web's own profile names none.
-    //   Neither Matroska nor Opus where that profile names none at all though the element says yes: it knows better
-    //   (browserDeviceProfile.js v12.4 lines 177-184, 207-221). Firefox loads a whole Matroska file before it plays, and
-    //   an Xbox and older LG TVs say yes to an Opus they can't play.
+    //   Neither where jellyfin-web overrules the element's yes: Matroska in Firefox, which loads the whole file first, and
+    //   Opus, in MP4 too, on an Xbox and older LG TVs (browserDeviceProfile.js v12.4 lines 177-184, 207-221).
     // - Where the profile lets every audio file play as it is (the desktop app's, made for its mpv player, which plays
     //   anything), what this element can play instead: Qt's official Windows and macOS builds have no AAC, for one.
     function deviceProfile(base) {
@@ -2448,8 +2447,7 @@
         var some = function (type, test) { return p.DirectPlayProfiles.some(function (d) { return d.Type === type && test(d); }); };
         var anything = !base || some('Audio', function (d) { return !d.Container; });
         var mkv = some('Video', function (d) { return d.Container === 'mkv'; });
-        // Safari's profile names Opus in MP4 alone (lines 861-867), the others' as a container too.
-        var own = elementProfiles(anything || some('Audio', function (d) { return /opus/.test(d.Container + d.AudioCodec); }));
+        var own = elementProfiles(anything || some('Audio', function (d) { return d.Container === 'opus'; }));
         if (anything) {
             p.DirectPlayProfiles = p.DirectPlayProfiles.filter(function (d) { return d.Type !== 'Audio'; }).concat(own.direct);
             p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) { return t.Type !== 'Audio'; }).concat(own.transcode);
@@ -2467,7 +2465,8 @@
 
     var MP4 = 'mp4,m4a,m4b,mov', MKA = 'mka', CODEC_STRINGS = { aac: 'mp4a.40.2', mp3: 'mp4a.6B' };
 
-    // What an audio element here can play, asked of the element itself (opus: whether its word on Opus counts).
+    // What an audio element here can play, asked of the element itself. opus: whether jellyfin-web's profile names Opus. Where
+    // it doesn't though the element says yes to jellyfin-web's own question (line 186), it overruled that answer.
     function elementProfiles(opus) {
         var a = document.createElement('audio');
         var can = function (type) {
@@ -2477,6 +2476,7 @@
                 return false;
             }
         };
+        opus = opus || !can('audio/ogg; codecs="opus"');
         // A container's entry, with the codecs the element plays in it; none when it plays none of them.
         var holding = function (container, type, codecs) {
             var played = codecs.filter(function (c) { return (opus || c !== 'opus') && can(type + '; codecs="' + (CODEC_STRINGS[c] || c) + '"'); });

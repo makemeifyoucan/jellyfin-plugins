@@ -565,10 +565,16 @@ run(async () => {
         const xbox = await t.player.getDeviceProfile(item);
         const byCodec = [['mka', 'opus'], ['m4b', 'opus'], ['mka', 'aac'], ['m4b', 'flac']].map(f => serverPlays(t.player, xbox, ...f)).join();
         check('profile (Xbox, whose Opus jellyfin-web refuses): Opus files are converted, the others play', byCodec === 'converted,converted,as it is,as it is', byCodec);
-        xbox.DirectPlayProfiles = xbox.DirectPlayProfiles.filter(x => !/m4a,/.test(x.Container)).concat({ Container: 'mp4', AudioCodec: 'opus', Type: 'Audio' });
-        t.deps.appHost.getDeviceProfile = () => Promise.resolve(xbox);
-        const safari = serverPlays(t.player, await t.player.getDeviceProfile(item), 'm4b', 'opus');
-        check('profile (Safari 17, whose Opus jellyfin-web names in MP4 alone): an Opus m4b plays as it is', safari === 'as it is', safari);
+        // Safari 17 plays Opus in MP4 and not in Ogg: jellyfin-web names it in MP4 alone (lines 516, 861-867), and not at
+        // all where it doesn't see Safari 17 (Jellyfin opened from an iPhone's Home Screen).
+        answerCanPlayType(t.w, WITH_AAC.filter(x => x !== 'audio/ogg; codecs="opus"'));
+        for (const [where, named] of [['Safari 17', [{ Container: 'mp4', AudioCodec: 'opus', Type: 'Audio' }]], ['from the Home Screen', []]]) {
+            const iphone = browserProfile();
+            iphone.DirectPlayProfiles = iphone.DirectPlayProfiles.filter(x => !/opus/.test(x.Container + x.AudioCodec)).concat(named);
+            t.deps.appHost.getDeviceProfile = () => Promise.resolve(iphone);
+            const how = serverPlays(t.player, await t.player.getDeviceProfile(item), 'm4b', 'opus');
+            check('profile (iPhone, ' + where + '): an Opus m4b plays as it is', how === 'as it is', how);
+        }
         const remuxMp3 = browserProfile();
         remuxMp3.DirectPlayProfiles = remuxMp3.DirectPlayProfiles.map(x => (x.Container === 'mp3' ? { Container: 'ts', AudioCodec: 'mp3', Type: 'Audio' } : x));
         t.deps.appHost.getDeviceProfile = () => Promise.resolve(remuxMp3);
