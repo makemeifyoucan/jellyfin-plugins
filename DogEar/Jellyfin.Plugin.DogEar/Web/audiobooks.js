@@ -2076,13 +2076,14 @@
 
     // The Play request failed: nothing starts.
     function playRefused(start, bookId, err) {
-        if (!start.overtaken()) {
-            toast('Could not start playback'); // else the listener has gone on to something else
-        }
-        if (notFound(err)) { // a chapter of files it no longer has: combined or converted since the page loaded it
-            if (!start.overtaken()) {
+        var gone = notFound(err); // a chapter of files it no longer has: combined or converted since the page loaded it
+        if (!start.overtaken()) { // else the listener has gone on to something else
+            toast('Could not start playback');
+            if (gone) {
                 unshowPicked(start.planned);
             }
+        }
+        if (gone) {
             bookChanged(bookId);
         }
         start.planned.at = 0;
@@ -6302,8 +6303,10 @@
                     fresh.Settings = state.detail.Settings;
                     var at = place(), was = state.detail.Files[at.file], inBookAt = bookAt(at);
                     showDetail(fresh);
-                    var now = was ? fileIndexOf(normId(was.ItemId)) : -1;
-                    at = now < 0 ? placeAt(inBookAt) : { file: now, pos: at.pos }; // its file gone (combined): as far in the book
+                    at.file = was ? fileIndexOf(normId(was.ItemId)) : -1;
+                    if (at.file < 0) {
+                        at = placeAt(inBookAt); // its file gone (combined): as far in the book
+                    }
                     state.fileIndex = at.file;
                     state.pos = at.pos;
                     render();

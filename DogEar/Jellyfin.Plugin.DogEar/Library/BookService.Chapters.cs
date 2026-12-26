@@ -81,13 +81,11 @@ public sealed partial class BookService
         var markers = new Dictionary<Guid, IReadOnlyList<ChapterInfo>>();
         foreach (var file in book.Files)
         {
-            try
+            Exception? unread = null;
+            var read = MarkersOf(file, 0, null, ref unread); // 0: whatever its length
+            if (unread is null) // else asked for again, as any file's
             {
-                markers[file.Id] = _chapters.GetChapters(file.Id);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "No chapters to keep for {Id}", file.Id); // asked for as any file's then
+                markers[file.Id] = read;
             }
         }
 
