@@ -75,7 +75,7 @@ public sealed partial class AudibleSource
             .GroupBy(s => s.Asin, (asin, of) => { var all = of.ToList(); return (Asin: asin, all[0].Closeness, Books: all.Select(s => s.Book).ToHashSet()); })
             .OrderByDescending(s => s.Books.Count).ThenByDescending(s => s.Closeness)
             .ToList();
-        return found.Where(s => s.Books.Count(found[0].Books.Contains) is > 0 and var shared && (s.Closeness == 1 || shared * 2 >= found[0].Books.Count))
+        return found.Where(s => s.Books.Count(found[0].Books.Contains) >= (s.Closeness == 1 ? 1 : found[0].Books.Count / 2.0))
             .OrderByDescending(s => s.Closeness).FirstOrDefault().Asin;
     }
 

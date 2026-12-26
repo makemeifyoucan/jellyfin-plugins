@@ -143,7 +143,7 @@ public sealed class NewInSeries : IDisposable
                         Series = series,
                         Author = author,
                         AudibleSeries = entries[0].AudibleSeries,
-                        Released = released.Select(e => e.NumberKey).Distinct().ToList(),
+                        Released = released.Select(e => e.NumberKey).ToList(),
                         New = watch?.New.Where(n => listed.Contains(n.Asin)).ToList() ?? new()
                     };
                 }

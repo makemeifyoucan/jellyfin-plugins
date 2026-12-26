@@ -6876,17 +6876,19 @@ Release(newsAgain);
 // The list comes from another Audible series than before (a wrong match put right): what it holds is that series' back
 // catalogue, its next book is news whatever number the old list had it under, and a book gone from the list for a day isn't
 // news again.
+(string, string, string, string, string)[] wrongSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0COTHER09", "9", "BK_A", "Another Series", "2001-01-01")];
 (string, string, string, string, string)[] rightSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CLAST008", "8", "BK_A", "Children of Last", lastYear)];
+(string, string, string, string, string)[] rightWithNext = [.. rightSeries, ("B0CNEXT009", "9", "BK_A", "Children of Next", lastYear)];
 var switched = new NewInSeries(newsLookup, svc, everyone, PathsAt(DataDirWith()), NullLogger<NewInSeries>.Instance);
 var switchNews = new List<string>();
 foreach (var (fromSeries, itsBooks) in new (string, (string, string, string, string, string)[])[]
 {
-    ("B0CWRONGSE", [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0COTHER09", "9", "BK_A", "Another Series", "2001-01-01")]),
-    ("B0CWRONGSE", [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0COTHER09", "9", "BK_A", "Another Series", "2001-01-01"), ("B0COTHER10", "10", "BK_A", "Another Next", lastYear)]),
+    ("B0CWRONGSE", wrongSeries),
+    ("B0CWRONGSE", [.. wrongSeries, ("B0COTHER10", "10", "BK_A", "Another Next", lastYear)]),
     ("B0CTSERIES", rightSeries),
-    ("B0CTSERIES", [.. rightSeries, ("B0CNEXT009", "9", "BK_A", "Children of Next", lastYear)]),
+    ("B0CTSERIES", rightWithNext),
     ("B0CTSERIES", rightSeries),
-    ("B0CTSERIES", [.. rightSeries, ("B0CNEXT009", "9", "BK_A", "Children of Next", lastYear)]),
+    ("B0CTSERIES", rightWithNext),
 })
 {
     listedSeries = fromSeries;
