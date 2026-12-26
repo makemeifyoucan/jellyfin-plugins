@@ -69,9 +69,15 @@ public sealed partial class AudibleSource
         }
 
         using var doc = await GetJsonAsync($"{catalog}?asins={string.Join(',', asins.Select(Q))}&response_groups=series", ct).ConfigureAwait(false);
-        var found = (doc?.RootElement.Arr("products") ?? [])
+        var records = (doc?.RootElement.Arr("products") ?? [])
             .SelectMany((p, book) => p.Arr("series").Select(s => (Asin: s.Str("asin"), Title: s.Str("title"), Number: s.Str("sequence"), Book: book)))
-            .Where(s => !string.IsNullOrEmpty(s.Asin) && !string.IsNullOrWhiteSpace(s.Number)) // no number: no place to compare (ChildrenAsync)
+            .Where(s => !string.IsNullOrEmpty(s.Asin))
+            .ToList();
+
+        // A series the books have no number in gives no places to compare ("The Cosmere"), or they are its omnibuses: only
+        // when there is no other, and it has the folder's very name.
+        var numbered = records.Where(s => !string.IsNullOrWhiteSpace(s.Number)).ToList();
+        var found = (numbered.Count > 0 ? numbered : records.Where(s => TextMatch.NamesSeries(seriesName, s.Title).Rank == TextMatch.SameName))
             .GroupBy(s => s.Asin)
             .Select(g => (Asin: g.Key, Named: TextMatch.NamesSeries(seriesName, g.First().Title), Books: g.Select(s => s.Book).ToHashSet()))
             .OrderByDescending(s => s.Books.Count).ThenByDescending(s => s.Named).ThenBy(s => s.Asin, StringComparer.Ordinal)

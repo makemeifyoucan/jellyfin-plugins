@@ -35,6 +35,8 @@ public static partial class TextMatch
         "audiobook", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "first", "second", "third"
     };
 
+    private static readonly string[] SeriesWords = ["series", "saga", "trilogy", "cycle", "chronicles", "books"];
+
     // Names of an author's folder that name none (normalised).
     private static readonly HashSet<string> NoAuthors = new(StringComparer.Ordinal) { "various", "various authors", "various artists", "unknown", "unknown author", "unknown artist", "anthology", "anthologies" };
 
@@ -265,8 +267,8 @@ public static partial class TextMatch
 
     /// <summary>
     /// How well a folder's name names the series <paramref name="title"/>, going by whole words (articles and "of" aside).
-    /// Rank 4 (<see cref="SameName"/>): the same name; 3: every word of the folder's is in it ("City Watch", "Discworld: Ankh-Morpork City Watch");
-    /// 2 and 1: the same for what follows the folder's dash or colon ("Realm of the Elderlings - The Farseer Trilogy");
+    /// Rank 4 (<see cref="SameName"/>): the same name; 3: every word of the folder's is in it ("City Watch", "Discworld:
+    /// Ankh-Morpork City Watch"), or it differs in a word like "series" alone; 2 and 1: the same for what follows the folder's dash or colon ("Realm of the Elderlings - The Farseer Trilogy");
     /// 0: neither. Shared: the share of both names' words that they have in common.
     /// </summary>
     public static (int Rank, double Shared) NamesSeries(string? folder, string? title)
@@ -280,9 +282,18 @@ public static partial class TextMatch
         return (whole > 0 ? whole + 2 : Names(after, theirs), Overlap(ours, theirs).Jaccard);
     }
 
-    // 2: the same words; 1: all of ours are among theirs; 0: neither.
-    private static int Names(HashSet<string> ours, HashSet<string> theirs) =>
-        ours.Count == 0 || !ours.All(w => theirs.Any(t => SameWord(w, t))) ? 0 : ours.Count == theirs.Count ? 2 : 1;
+    // 2: the same words; 1: all of ours are among theirs, or the same but for words that say only that it is a series
+    // ("Discworld Series", Discworld; "The Mistborn Trilogy", The Mistborn Saga); 0: neither.
+    private static int Names(HashSet<string> ours, HashSet<string> theirs)
+    {
+        if (ours.Count > 0 && ours.All(w => theirs.Any(t => SameWord(w, t))))
+        {
+            return ours.Count == theirs.Count ? 2 : 1;
+        }
+
+        var own = ours.Except(SeriesWords).ToHashSet(StringComparer.Ordinal);
+        return own.Count > 0 && own.SetEquals(theirs.Except(SeriesWords)) ? 1 : 0;
+    }
 
     // The first dash with a space on each side ("Red Rising - Golden Son"), not a hyphen inside a word ("Spider-Man").
     private static int SpacedDash(string title)

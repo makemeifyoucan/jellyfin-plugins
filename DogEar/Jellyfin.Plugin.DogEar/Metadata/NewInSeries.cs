@@ -137,22 +137,21 @@ public sealed class NewInSeries : IDisposable
                 {
                     // The first look at this Audible series: what is listed now is the back catalogue, not news. Of the books
                     // found new in the series compared with before, those this one lists too stay, as it lists them.
-                    var before = watch?.New ?? new();
+                    var stay = (watch?.New ?? new()).Select(n => n.In(released) is { } e ? NewBook.From(e, n.FoundUtc) : null).OfType<NewBook>();
                     _data.Series[key] = watch = new SeriesWatch
                     {
                         Series = series,
                         Author = author,
                         AudibleSeries = entries[0].AudibleSeries,
                         Released = released.Select(e => e.NumberKey).ToList(),
-                        New = released.SelectMany(e => before.Where(n => n.IsSameBook(e)).Take(1).Select(n => NewBook.From(e, n.FoundUtc))).ToList()
+                        New = stay.DistinctBy(n => n.Asin).ToList()
                     };
                 }
 
                 var known = watch.Released.ToHashSet(StringComparer.Ordinal);
                 foreach (var e in released)
                 {
-                    // Out for longer than last year, it is back catalogue that Audible lists only now.
-                    if (known.Add(e.NumberKey) && !owns(e) && !(e.Year < now.Year - 1))
+                    if (known.Add(e.NumberKey) && !owns(e) && IsNews(e.Year, now))
                     {
                         watch.New.Add(NewBook.From(e, now));
                         found++;
@@ -160,7 +159,7 @@ public sealed class NewInSeries : IDisposable
                 }
 
                 watch.Released = known.ToList();
-                watch.New.RemoveAll(n => !n.ShownAt(now) || owns(n.ToEntry()));
+                watch.New.RemoveAll(n => !n.ShownAt(now) || !IsNews(n.Year, n.FoundUtc) || owns(n.ToEntry()));
                 _save.MarkDirty();
             }
         }
@@ -241,6 +240,9 @@ public sealed class NewInSeries : IDisposable
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
     }
+
+    // Out for longer than last year, a book is back catalogue even when Audible lists it only now.
+    private static bool IsNews(int? year, DateTime foundUtc) => !(year < foundUtc.Year - 1);
 
     private bool HasListened(Book book, User user) => _books.GetResume(book, user).IsListened;
 }

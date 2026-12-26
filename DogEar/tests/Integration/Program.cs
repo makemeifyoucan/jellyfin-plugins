@@ -2392,6 +2392,11 @@ foreach (var (folder, wanted, held) in new (string, string, string[])[]
     (Realm + ": " + Farseer, Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2"]),
     ("City Watch - Discworld", Watch, ["Discworld#15; " + Watch + "#2"]),
     ("Cosmere", "The Mistborn Saga", ["The Cosmere#; The Mistborn Saga#1", "The Mistborn Saga#2; The Cosmere#"]), // Audible numbers no book of the Cosmere: it has no places to compare
+    ("Discworld Series", "Discworld", [Watch + "#1; Discworld#8", "Discworld#15; " + Watch + "#2", Watch + "#5"]), // a word that says only that it is a series
+    ("The Mistborn Trilogy", "The Mistborn Saga", ["The Cosmere#1; The Mistborn Saga#1", "The Cosmere#2"]),
+    ("The First Shannara Trilogy", "The Second Shannara Trilogy", ["The Second Shannara Trilogy#1; Shannara#4", "The Second Shannara Trilogy#2"]),
+    ("Dragonlance Chronicles", "Dragonlance Chronicles", ["Dragonlance Chronicles#1; Dragonlance#1", "Dragonlance#2; Dragonlance Chronicles#2", "Dragonlance#4"]), // the umbrella's name but for such a word
+    ("The Mistborn Saga", "The Mistborn Saga", ["The Mistborn Saga#; The Cosmere#"]), // an omnibus alone: no number, but the folder's very name
     ("Neither", "Tales Ax", ["Tales Ax#1; Tales Bx#1"]), // alike in all: the same one in either order, or the news would start over with each change
     ("Neither", "Tales Ax", ["Tales Bx#1; Tales Ax#1"]),
     ("Pratchett's Best", "Discworld", ["Discworld#15; " + Watch + "#2", "Discworld#1"]), // a name like neither's
@@ -6885,7 +6890,8 @@ Release(newsAgain);
 // news again.
 (string, string, string, string, string)[] wrongSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0COTHER09", "9", "BK_A", "Another Series", "2001-01-01")];
 (string, string, string, string, string)[] rightSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CLAST008", "8", "BK_A", "Children of Last", lastYear),
-    ("B0CBOTH003", "6", "BK_A", "Children of Both", lastYear), ("B0CUSED004", "4", "BK_A", "Children of Two Lands", lastYear)];
+    ("B0CBOTH003", "6", "BK_A", "Children of Both", lastYear), ("B0CUSED004", "4", "BK_A", "Children of Two Lands", lastYear),
+    ("B0CPART001", "7", "BK_A", "Children of Parts (1 of 2)", lastYear)];
 (string, string, string, string, string)[] rightWithNext = [.. rightSeries, ("B0CNEXT009", "9", "BK_A", "Children of Next", lastYear)];
 var switched = new NewInSeries(newsLookup, svc, everyone, PathsAt(DataDirWith()), NullLogger<NewInSeries>.Instance);
 var switchNews = new List<string>();
@@ -6893,7 +6899,8 @@ foreach (var (fromSeries, itsBooks) in new (string, (string, string, string, str
 {
     ("B0CWRONGSE", wrongSeries),
     ("B0CWRONGSE", [.. wrongSeries, ("B0COTHER10", "10", "BK_A", "Another Next", lastYear),
-        ("B0CBOTH003", "11", "BK_A", "Children of Both", lastYear), ("B0CUKED012", "12", "BK_A", "Children of Two Lands", lastYear)]),
+        ("B0CBOTH003", "11", "BK_A", "Children of Both", lastYear), ("B0CUKED012", "12", "BK_A", "Children of Two Lands", lastYear),
+        ("B0CPART002", "13", "BK_A", "Children of Parts (2 of 2)", lastYear)]),
     ("B0CTSERIES", rightSeries),
     ("B0CTSERIES", rightWithNext),
     ("B0CTSERIES", rightSeries),
@@ -6908,11 +6915,21 @@ foreach (var (fromSeries, itsBooks) in new (string, (string, string, string, str
 Check("new in series: the list from another series now: its back catalogue isn't news, its next book is, once",
     switchNews.SequenceEqual(new[]
     {
-        "0:", "3:10 Another Next+11 Children of Both+12 Children of Two Lands",
+        "0:", "4:10 Another Next+11 Children of Both+12 Children of Two Lands+13 Children of Parts (2 of 2)",
         "0:4 Children of Two Lands+6 Children of Both", // of the old series' news, the books this one lists too, under its numbers (one as another edition)
         "1:4 Children of Two Lands+6 Children of Both+9 Children of Next", "0:4 Children of Two Lands+6 Children of Both+9 Children of Next", "0:4 Children of Two Lands+6 Children of Both+9 Children of Next"
     }), string.Join(" | ", switchNews));
 Release(switched);
+// Announced by an older version, though out for years: not news in the new watch either.
+var oldNewsDir = DataDirWith(("new-in-series.json", JsonSerializer.Serialize(new NewInSeriesData
+{
+    Series = { [NewInSeries.KeyOf(ctBook.Series, ctBook.Author)] = new SeriesWatch { Series = ctBook.Series!, Author = ctBook.Author, New = [new NewBook { Asin = "B0COLD0006", Sequence = "6", Number = 6, Title = "Children of Old", Year = 2001, FoundUtc = DateTime.UtcNow }] } } // ! : checked above
+})));
+Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0COLD0006", "6", "BK_A", "Children of Old", "2001-03-01"));
+var oldNews = new NewInSeries(newsLookup, svc, everyone, PathsAt(oldNewsDir), NullLogger<NewInSeries>.Instance);
+Check("new in series: a book out for years that an older version announced goes with the first look", oldNews.For(user, 10).Count == 1 && await oldNews.CheckAsync(default) == 0 && oldNews.For(user, 10).Count == 0,
+    string.Join(",", oldNews.For(user, 10).Select(n => n.Title)));
+Release(oldNews);
 // Recorded before the list's Audible series was kept, and a box set ("1-3") under its first number: not news after the update.
 var newsFile = Path.Combine(tmp, "Audiobooks", "new-in-series.json");
 File.WriteAllText(newsFile, File.ReadAllText(newsFile).Replace("\"AudibleSeries\":\"B0CTSERIES\",", string.Empty, StringComparison.Ordinal));
