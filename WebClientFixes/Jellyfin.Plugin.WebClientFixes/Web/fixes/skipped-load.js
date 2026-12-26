@@ -130,6 +130,9 @@ function dropsAnswer(load) {
 function dropLoad(load) {
     var player = load.player;
     closeLoad(load);
+    if (!themeStream(load.stream)) {
+        picksUnderWay.shift(); // its play never settles; asked for before any other still under way
+    }
     tellDropped(load);
     silenceOrphan(player, load);
     if (holdsElement(load)) {
@@ -140,9 +143,10 @@ function dropLoad(load) {
     }
 }
 
-// Rule 5: stream, as one that hasn't started: the other fixes would take it for what plays (early-pause: a Pause).
+// Rule 5: stream, as one that hasn't started or ended: the other fixes would take it for what plays, or has just ended
+// (early-pause: a Pause lost).
 function holdPlace(player, stream) {
-    player.streamInfo = player.__wcfPlace = copyOf(stream, { started: false });
+    player.streamInfo = player.__wcfPlace = copyOf(stream, { started: false, ended: false });
 }
 
 // Rule 6: whether something of the user's is under way.
@@ -150,6 +154,11 @@ function pickUnderWay() {
     var now = Date.now();
     picksUnderWay = picksUnderWay.filter(function (at) { return now - at < PLAY_SETTLES; });
     return picksUnderWay.length > 0;
+}
+
+// At a Stop of the user's that next-stop sees to: no pick made before it starts any more, nor does its play settle.
+function forgetPicks() {
+    picksUnderWay = [];
 }
 
 // Rule 6: whether theme media may start.
