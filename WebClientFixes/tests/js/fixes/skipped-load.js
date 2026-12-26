@@ -71,9 +71,11 @@ async function skips(fixes, opts = {}) {
         detail: () => `sounding ${t.sounding()} now ${t.now()} current ${t.pm.getCurrentPlayer() && t.pm.getCurrentPlayer().id} starts ${t.startedItems()} stopped ${t.stoppedItems()} handed ${seen} counted ${t.counted()} failed ${t.failed()}`
     });
 }
-// skips, with another plugin's player for books, its audio element its own (as DogEar's).
+const BOOKS = { players: p => [Object.assign(p.another('dogearplayer'), { canPlayItem: item => /book/.test(item.Id) }), p.audio, p.video] }; // another plugin's player for books
+const book = songItem('songbook1'), MARK = { aspectRatio: 'dogear-1-1' }; // its mark, as DogEar's
+// skips, with that player, its audio element its own (as DogEar's).
 async function besideBooks(fixes) {
-    const t = await skips(fixes, { players: p => [Object.assign(p.another('dogearplayer'), { canPlayItem: item => /book/.test(item.Id) }), p.audio, p.video] });
+    const t = await skips(fixes, BOOKS);
     const el = t.w.document.createElement('audio');
     t.pm.getPlayers().find(p => p.id === 'dogearplayer')._mediaElement = t.w.document.body.appendChild(el);
     return t;
@@ -595,8 +597,7 @@ test('skipped-load', async check => {
     const [nextOn, nextOff] = await Promise.all([next('f=skipped-load'), next('f=')]);
     check('skipped-load: a film picked while Next\'s song is fetched: the song plays alone, as without the fix', nextOn.sounding() === 'song2' && nextOn.now() === 'song2' && nextOff.sounding() === 'song2' && !nextOn.failed(), nextOn.detail() + ' | off ' + nextOff.detail());
     // A newer pick that another plugin's player plays is no failed one: the older song, fetched meanwhile, isn't played.
-    const book = songItem('songbook1');
-    const other = await skips('f=skipped-load', { players: p => [Object.assign(p.another('dogearplayer'), { canPlayItem: item => /book/.test(item.Id) }), p.audio, p.video] });
+    const other = await skips('f=skipped-load', BOOKS);
     await other.pick(song1); await until(() => other.now() === 'song1', 9000); await followed();
     await other.pickHeld('info', song2); await wait(3000); other.pm.unhold('playbackInfo');
     await other.pick(book); await until(() => other.now() === 'songbook1', 9000); await followed(); await wait(500);
@@ -606,7 +607,7 @@ test('skipped-load', async check => {
     // without the fix, that pick is lost (Jellyfin's) and the film plays alone. The audio player, current with no
     // stream, isn't let go of for it: the film's load couldn't always be ended (a pick for another plugin's player).
     const loading = async (fixes, item) => {
-        const t = await skips(fixes, { players: p => [Object.assign(p.another('dogearplayer'), { canPlayItem: i => /book/.test(i.Id) }), p.audio, p.video] });
+        const t = await skips(fixes, BOOKS);
         await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed();
         await t.pickHeld('file', film1); await t.ask(item); await wait(1500);
         await t.file('film1'); await wait(1500);
@@ -690,7 +691,6 @@ test('skipped-load', async check => {
     // A song (or a film) picked, held at what (precheck: before playbackManager chooses its player), then a book of
     // another plugin's player, its play marked (as DogEar marks its own: aspectRatio) or not. The book alone plays, and
     // its player's stream keeps the mark. over: a song that played before both.
-    const book = songItem('songbook1'), MARK = { aspectRatio: 'dogear-1-1' };
     const after = async (fixes, what, more, { first = song2, over, early } = {}) => {
         const t = await besideBooks(fixes);
         if (over) { await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed(); }
@@ -724,7 +724,6 @@ test('skipped-load', async check => {
 });
 test('skipped-load', async check => {
     // A play with another plugin's mark is never refused, whatever was picked or stopped since: that plugin ends it.
-    const book = songItem('songbook1'), MARK = { aspectRatio: 'dogear-1-1' };
     const older = await besideBooks(EVERY);
     older.pm.hold('precheck'); await older.ask(book, MARK); older.pm.unhold('precheck');
     await older.pick(song2); await until(() => older.now() === 'song2', 9000); await followed();
