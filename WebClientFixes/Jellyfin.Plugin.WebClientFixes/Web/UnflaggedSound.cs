@@ -9,6 +9,7 @@ using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
+using MediaBrowser.Controller.Devices;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dlna;
@@ -53,14 +54,16 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
     private readonly ILibraryManager _library;
     private readonly IMediaSourceManager _sources;
     private readonly IUserManager _users;
+    private readonly IDeviceManager _devices;
     private readonly FixLog _log;
     private readonly ILogger<UnflaggedSoundFilter> _logger;
 
-    public UnflaggedSoundFilter(ILibraryManager library, IMediaSourceManager sources, IUserManager users, FixLog log, ILogger<UnflaggedSoundFilter> logger)
+    public UnflaggedSoundFilter(ILibraryManager library, IMediaSourceManager sources, IUserManager users, IDeviceManager devices, FixLog log, ILogger<UnflaggedSoundFilter> logger)
     {
         _library = library;
         _sources = sources;
         _users = users;
+        _devices = devices;
         _log = log;
         _logger = logger;
     }
@@ -86,10 +89,10 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
         try
         {
             var arguments = context.ActionArguments;
+            // A user not allowed to have sound converted is sent it as it is (EncodingHelper.cs 7313-7319).
             if (Asked(arguments, "audioStreamIndex") is >= 0 || Asked(arguments, "liveStreamId") is string { Length: > 0 }
                 || Argument(arguments, "itemId") is not Guid itemId || _library.GetItemById(itemId) is not Video video
-                || Asker(context.HttpContext, arguments) is not { PlayDefaultAudioTrack: true } user
-                || !MayConvertSound(user) || !TakesConverted(arguments))
+                || Asker(context.HttpContext, arguments) is not { PlayDefaultAudioTrack: true } user || !user.HasPermission(PermissionKind.EnableAudioPlaybackTranscoding))
             {
                 return false;
             }
@@ -99,14 +102,15 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
             var source = string.IsNullOrWhiteSpace(version)
                 ? (sources.Count == 1 ? sources[0] : null)
                 : sources.FirstOrDefault(s => string.Equals(s.Id, version, StringComparison.OrdinalIgnoreCase));
-            if (source?.DefaultAudioStreamIndex is not { } track || !Unchecked(source))
+            if (source?.DefaultAudioStreamIndex is not { } track || !Unchecked(source) || !Convertible(source, context.HttpContext, arguments))
             {
                 return false;
             }
 
-            // Naming a version leaves every other out of the answer, one that a provider adds (a plugin's) included.
+            // Naming a version leaves those with another id out of the answer, one that a provider adds (a plugin's) included.
             if (string.IsNullOrWhiteSpace(version)
-                && (await _sources.GetPlaybackMediaSources(video, user, false, true, CancellationToken.None).ConfigureAwait(false)).Count != 1)
+                && (await _sources.GetPlaybackMediaSources(video, user, false, true, CancellationToken.None).ConfigureAwait(false))
+                    .Any(s => !string.Equals(s.Id, source.Id, StringComparison.OrdinalIgnoreCase)))
             {
                 return false;
             }
@@ -150,13 +154,17 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
         return id == Guid.Empty ? null : _users.GetUserById(id);
     }
 
-    // Whether the server would convert a video's sound for this user: without the first the sound is sent as it is
-    // (EncodingHelper.cs 7313-7319), without both others there is no converted video at all (StreamBuilder.cs 858, from the
-    // source's SupportsTranscoding and SupportsDirectStream). The picture alone is better than neither.
-    private static bool MayConvertSound(User user) => user.HasPermission(PermissionKind.EnableAudioPlaybackTranscoding)
-        && (user.HasPermission(PermissionKind.EnableVideoPlaybackTranscoding) || user.HasPermission(PermissionKind.EnablePlaybackRemuxing));
+    // Whether the server can answer with this video converted, or repackaged with its sound converted, as
+    // SetDeviceSpecificData (MediaInfoHelper.cs 227-240) and StreamBuilder (858) decide it: from the user's permissions,
+    // which the source holds (MediaSourceManager.cs 415-416), what the request allows, and a profile that takes such a
+    // video, the posted one or the one the device registered. If not, the picture alone is better than neither.
+    private bool Convertible(MediaSourceInfo source, HttpContext http, IDictionary<string, object?> arguments)
+    {
+        var profile = Asked(arguments, "deviceProfile") as DeviceProfile ?? _devices.GetCapabilities(http.User.FindFirstValue(Claims.DeviceId))?.DeviceProfile;
+        return profile?.TranscodingProfiles.Any(p => p.Type == DlnaProfileType.Video) == true
+            && ((source.SupportsTranscoding && Allows("enableTranscoding"))
+                || (source.SupportsDirectStream && Allows("enableDirectStream") && Allows("allowVideoStreamCopy")));
 
-    // Whether the app can be sent a converted video: its profile, as posted, names a kind, and it doesn't ask for none.
-    private static bool TakesConverted(IDictionary<string, object?> arguments) => Asked(arguments, "enableTranscoding") is not false
-        && Asked(arguments, "deviceProfile") is DeviceProfile { TranscodingProfiles: { } kinds } && kinds.Any(k => k.Type == DlnaProfileType.Video);
+        bool Allows(string way) => Asked(arguments, way) is not false;
+    }
 }
