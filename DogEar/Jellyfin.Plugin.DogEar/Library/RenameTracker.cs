@@ -572,7 +572,7 @@ public sealed class RenameTracker : IHostedService
 
     // A file as a pass found it: its key, its length, since when a file of that size is at its item, and whether the last
     // pass had it.
-    private sealed record Seen(FileKey Key, long? Length, DateTime Since, bool Listed = true)
+    private sealed record Seen(FileKey Key, Guid Book, long? Length, DateTime Since, bool Listed = true)
     {
         // Whether the item's file is as long as it was: if its size changed, that was its tags, not another encode.
         public bool SameLength(BaseItem now) => Length is { } was && now.RunTimeTicks is { } length && Math.Abs(was - length) < TimeSpan.TicksPerSecond;
@@ -589,19 +589,24 @@ public sealed class RenameTracker : IHostedService
         // Taken before the pass: Remember fills lastKeys as it asks Since.
         private readonly bool _firstPass = lastKeys.Count == 0;
 
-        // The sizes of the last pass's files, once Retagged asks.
-        private HashSet<long>? _lastSizes;
+        // The sizes each book's files had at the last pass, once Add needs them.
+        private HashSet<(Guid Book, long Size)>? _lastSizes;
 
         public bool IsEmpty => _now.Count == 0;
 
         public void Add(Guid id, FileKey key)
         {
             AddTo(_now, id, key);
-            if (lastKeys.TryGetValue(id, out var last) && last.Key != key)
+            if (lastKeys.TryGetValue(id, out var last) && last.Key != key && !Renumbered(id, key))
             {
                 AddTo(_before, id, last.Key);
             }
         }
+
+        // Whether the file at an item that changed is another one of the book by now, not the same with other tags: one of the
+        // book's files had its size at the last pass.
+        private bool Renumbered(Guid id, FileKey key) =>
+            (_lastSizes ??= lastKeys.Values.Select(k => (k.Book, k.Key.Size)).ToHashSet()).Contains((files[id].Book.Id, key.Size));
 
         // Looks up whether a book with a file that changed, or came to it, since the last pass is being read: the answer is
         // asked under the store's lock too (SeenBeingRead). Not a book of new files only (a new or renamed one,
@@ -635,9 +640,15 @@ public sealed class RenameTracker : IHostedService
         // (01.mp3 is now the intro, 02.mp3 what 01.mp3 was) each have another file's item. But not one of the same size only,
         // which had that key at the last pass too, before a file whose tags changed since: parts of equal size are common.
         public Guid? Find(FileKey wanted, Guid? inBook = null) =>
-            FindIn(_now, wanted, inBook) is not { } now ? FindIn(_before, wanted, inBook)
-                : Itself(now, wanted) && FindIn(_before, wanted, inBook) is { } before ? before
+            FindIn(_now, wanted, inBook) is not { } now ? Before(wanted, inBook)
+                : Itself(now, wanted) && Before(wanted, inBook) is { } before ? before
                 : now;
+
+        // The file that had a key before it changed. In its own book it may be another encode of the same part; for what comes
+        // from elsewhere it has to have the same sound still.
+        private Guid? Before(FileKey wanted, Guid? inBook) => FindIn(_before, wanted, inBook) is Guid id && (inBook is not null || SameSound(id)) ? id : null;
+
+        private bool SameSound(Guid id) => files[id] is var (book, index) && lastKeys[id].SameLength(book.Files[index]);
 
         // The file a key is of whose item is gone (renamed or moved). None in a book that is being read: a file Jellyfin has
         // there may be another by now, and what is stored there may still have to make room.
@@ -657,21 +668,7 @@ public sealed class RenameTracker : IHostedService
                 return null;
             }
 
-            return FindIn(_before, wanted, book.Id) is Guid was && Retagged(was) ? null : id; // last: it can look through every file
-        }
-
-        // Whether only the tags of the file at an item changed since the last pass: it is as long as it was, and no file had
-        // the size it has now (a file renumbered has the size it had under its old number).
-        private bool Retagged(Guid id)
-        {
-            var (book, index) = files[id];
-            if (Last(id)?.SameLength(book.Files[index]) != true)
-            {
-                return false;
-            }
-
-            _lastSizes ??= lastKeys.Values.Where(k => k.Listed).Select(k => k.Key.Size).ToHashSet();
-            return book.KeyAt(index) is not { } now || !_lastSizes.Contains(now.Size);
+            return Before(wanted, book.Id) is Guid was && SameSound(was) ? null : id;
         }
 
         // Since when a file of this size is at this item, as far as the passes know. One whose drive was away counts from before
@@ -760,7 +757,7 @@ public sealed class RenameTracker : IHostedService
                 var same = keys.TryGetValue(id, out var last) && last.Listed && last.Key == key && last.Length == length;
                 if (!same && !SeenBeingRead(book))
                 {
-                    keys[id] = new Seen(key, length, Since(id, key.Size));
+                    keys[id] = new Seen(key, book.Id, length, Since(id, key.Size));
                 }
             }
         }

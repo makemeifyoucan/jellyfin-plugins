@@ -5542,7 +5542,7 @@ allItems.RemoveAll(catchParts.Contains);
         foreach (var (files, its) in joinFiles.Zip(sizes))
         {
             allItems.RemoveAll(files.Contains);
-            for (var i = 0; i < its.Length; i++) { files[i].Size = its[i]; }
+            for (var i = 0; i < its.Length; i++) { (files[i].Size, files[i].RunTimeTicks) = (its[i], Min(its[i] % 10_000 % 97)); } // each sound a length of its own
             allItems.AddRange(files.Take(its.Length));
         }
         index.Invalidate();
@@ -5586,6 +5586,34 @@ allItems.RemoveAll(catchParts.Contains);
     allItems.Add(goneThere);
     await JoinRead(joinAfter);
     Check("a file moved while another copy of its book is renumbered: its place goes along, not to that copy", store.Get(user.Id, goneThere.Id)?.P == Min(6) && JoinPlaces() == "- - - | - - -", $"{store.Get(user.Id, goneThere.Id)?.P / Min(1)} | {JoinPlaces()}");
+    folders.Remove(goneFolder);
+    allItems.Remove(goneThere);
+
+
+    // The same with that copy read by now, and a third there as it was: the file moved can't be told from that one yet, and
+    // the renumbered copy's old number says nothing.
+    var thirdFolder = FolderAt($"{Root}/Naomi Novik/Third copy");
+    var thirdFile = UpPart(thirdFolder.Path, "02.mp3", 2_710_002);
+    store.Remove(user.Id, new[] { goneThere.Id });
+    JoinOnDisk(joinBefore);
+    folders.Add(thirdFolder);
+    allItems.Add(thirdFile);
+    await JoinRead(joinBefore);
+    store.Set(user.Id, goneItem, Min(6), false, FileKey.From(2_710_002, "/away/02.mp3"));
+    folders.Add(goneFolder);
+    allItems.Add(goneThere);
+    JoinOnDisk(joinAfter);
+    await JoinRead(joinAfter);
+    var goneYet = JoinPlaces();
+    JoinOnDisk(joinBefore); // 01.mp3 from another book again: not a file of its book renumbered, but of another length
+    await JoinRead(joinBefore);
+    var goneStill = JoinPlaces();
+    JoinOnDisk(joinAfter);
+    await JoinRead(joinAfter);
+    folders.Remove(thirdFolder);
+    allItems.Remove(thirdFile);
+    await JoinRead(joinAfter);
+    Check("... that copy read again, a third one as it was: its place waits until it can be told", goneYet == "- - - | - - -" && goneStill == goneYet && store.Get(user.Id, goneThere.Id)?.P == Min(6), $"{goneYet} / {goneStill} | {store.Get(user.Id, goneThere.Id)?.P / Min(1)}");
     folders.Remove(goneFolder);
     allItems.Remove(goneThere);
 
