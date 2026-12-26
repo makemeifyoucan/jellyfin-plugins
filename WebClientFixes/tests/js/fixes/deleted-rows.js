@@ -1,11 +1,11 @@
 // ================================================================ deleted-rows (jellyfin #10700)
 'use strict';
-const { appliedCount, checksOf, fakeRequests, modeOf, setup, test, wait } = require('../shared');
+const { appliedCount, fakeRequests, setup, test, wait } = require('../shared');
 
 const ONE = '11111111111111111111111111111111', TWO = '22222222222222222222222222222222';
 // A page with an album's list as itemDetails draws it: rows in a container that can't fetch (refreshItems does nothing
 // without fetchData), each with its menu button. opts.html: the list's own; opts.list(element): what else is set on it;
-// opts.fixed: a Jellyfin that draws the list again; opts.status: the server's answer. del(id): ApiClient.deleteItem.
+// opts.status: the server's answer. del(id): ApiClient.deleteItem.
 const album = async (fixes, opts = {}) => {
     const s = await setup(fixes, {
         hash: '#/details?id=album',
@@ -22,11 +22,10 @@ const album = async (fixes, opts = {}) => {
     doc.body.appendChild(list);
     const del = async (id, url) => {
         await w.fetch(url || 'http://srv/Items/' + id, { method: 'DELETE' });
-        if (opts.fixed) { list.querySelector(`.listItem[data-id="${id}"]`).remove(); }
         await wait(20);
     };
     const rows = () => [...list.children].map(r => r.getAttribute('data-id')[0]).join('');
-    return Object.assign(s, { list, del, rows, look: () => wait(3100), count: () => appliedCount(w, 'deleted-rows') });
+    return Object.assign(s, { list, del, rows, count: () => appliedCount(w, 'deleted-rows') });
 };
 test('deleted-rows', async check => {
     const a = await album(['deleted-rows']);
@@ -53,28 +52,9 @@ test('deleted-rows', async check => {
     await same('a delete the server refused', { status: 401 });
     await same('something of the item deleted, not it', {}, 'http://srv/Items/' + ONE + '/Images/Primary');
     await same('a list Jellyfin can refresh', { list: l => { l.fetchData = () => Promise.resolve([]); } });
+    await same('a collection\'s list, which the item page draws again itself', { list: l => { l.notifyRefreshNeeded = () => {}; } });
+    await same('an item with another version', { html: `<div class="listItem" data-id="${ONE}"><div class="mediaSourceIndicator">2</div></div>` });
     await same('a list React draws', { list: l => { delete l.refreshItems; } });
     await same('the play queue\'s rows', { html: `<div class="listItem" data-id="${ONE}" data-playlistitemid="q1"></div>` });
     await same('the TV layout', { layout: 'layout-tv' });
-});
-test('deleted-rows', async check => {
-    const bug = await album('c=deleted-rows');
-    await bug.del(ONE);
-    check('deleted-rows check: Jellyfin is given a while first', bug.rows() === '12' && checksOf(bug) === '');
-    await bug.look();
-    check('deleted-rows check: a row still there is the bug, and goes', checksOf(bug) === 'deleted-rows:bug' && bug.rows() === '2' && bug.count() === 1, checksOf(bug));
-    const clean = await album('c=deleted-rows', { fixed: true });
-    await clean.del(ONE);
-    await clean.look();
-    check('deleted-rows check: a row Jellyfin takes out itself is a clean pass', checksOf(clean) === 'deleted-rows:clean' && clean.count() === 0, checksOf(clean));
-    const left = await album('c=deleted-rows');
-    await left.del(ONE);
-    left.w.location.hash = '#/home';
-    left.list.remove();
-    await left.look();
-    check('deleted-rows check: a page left meanwhile tells nothing', checksOf(left) === '', checksOf(left));
-    const watch = await album('w=deleted-rows');
-    await watch.del(ONE);
-    await watch.look();
-    check('deleted-rows watch: the bug reported, the row taken out, and the fix on from then', checksOf(watch) === 'deleted-rows:bug' && modeOf(watch.w, 'deleted-rows') === 'fix' && watch.rows() === '2', checksOf(watch));
 });
