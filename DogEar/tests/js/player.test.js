@@ -6191,6 +6191,31 @@ run(async () => {
         done(t, 'the newest start wins: an older play stops the newer book');
     }
     {
+        // A theme song (themeMediaPlayer's play, the only one with enableRemotePlayers false) is no pick of the
+        // listener's: asked after a book that still loads (a page opened meanwhile), it doesn't win. As its start is
+        // reported, the book is asked again, jellyfin-web stops the theme for it, and the book plays.
+        const B = book('b2', 20), told = [];
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, own: true, durationOf: heldFile('b2') });
+        await watched(t);
+        t.hub.started = info => { told.push(info.itemId + ' ' + info.outcome); };
+        t.pm.play({ items: [B] });
+        await turns();
+        const loading = t.hub.item() === B && t.el().readyState === 0 && who(t) === null;
+        await t.pm.play({ items: [song('s1')], fullscreen: false, enableRemotePlayers: false });
+        await turns();
+        t.clock(2000);
+        await turns();
+        await faded();
+        t.media.metadata(t.el(), 1200);
+        await turns(20);
+        check('a book loads from idle, a theme song asked after it starts: the book is asked again, the theme stopped for it, and the book plays',
+            loading && reportsOf(t, 'start', 's1').length === 1 && reportsOf(t, 'stopped', 's1').length === 1
+            && logged(t, 'an older start in its way: asked again').length === 1 && who(t) === 'dogear' && t.hub.item() && t.hub.item().Id === 'b2'
+            && !t.el().paused && !t.pm.currentItem(t.own.audio) && reportsOf(t, 'start', 'b2').length === 1 && told.join() === 'b2 interrupted,b2 started',
+            { loading, cur: who(t), told, reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId) });
+        done(t, 'the newest start wins: a theme song after a book');
+    }
+    {
         // A change of the stream of a file whose start jellyfin-web has reported (a seek of a file still loading:
         // the first play(), replaced, is answered) isn't a start on its way: a start reported for another local
         // player, made current by hand and holding an item, leaves it (review round 2: it was emptied with no stop).

@@ -1590,10 +1590,11 @@
         //   the file's play() came), is emptied and its play asked again (again): jellyfin-web then stops that player
         //   for it, which isn't touched here.
         // A play() that isn't played is left unanswered (see "a stop between two items"), nothing is fired (a 'stopped'
-        // would reset the other item's queue), and DogEar is told the start was interrupted. Limits: a theme song counts
-        // as any other item; a start is reported for a play() that failed too (2775-2778), and a play under way may fail
-        // yet, so a book may lose to an item that then fails, and nothing plays; and Jellyfin's own plays have no mark:
-        // a file is taken to be of the newest play under way that starts with its item.
+        // would reset the other item's queue), and DogEar is told the start was interrupted, unless it lost to a newer
+        // play: it isn't the start DogEar watches then. A theme song is no pick of the listener's and never wins (see
+        // noteStart). Limits: a start is reported for a play() that failed too (2775-2778), and a play under way may
+        // fail yet, so a book may lose to an item that then fails, and nothing plays; and Jellyfin's own plays have no
+        // mark: which play a file is of is taken from its item and its place (startOf).
         // the stream that lost, to another player's start or a newer start here (replaced): its play() isn't answered
         var gaveWay = null;
         var stoppedStream = null; // the stream on its way when a Stop ended its move (see emptied)
@@ -1637,7 +1638,8 @@
                 marked[o.aspectRatio] = m;
             }
             // DogEar's plays of one start (sent again when the first seemed lost) are one play: whichever comes first
-            m.n = m.start ? numbered[m.start] = numbered[m.start] || ++startNo : ++startNo;
+            // plays. A theme song (see playPicked) is no pick of the listener's: numbered 0, it never wins.
+            m.n = o.enableRemotePlayers === false ? 0 : m.start ? numbered[m.start] = numbered[m.start] || ++startNo : ++startNo;
             return m;
         }
 

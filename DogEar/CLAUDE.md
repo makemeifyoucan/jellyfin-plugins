@@ -94,8 +94,9 @@ step with the code. The open limits are in dogear-limit-stop-while-loading and d
   it. A file's `play()` isn't played while a newer play is under way or once one has reached a player (`loses`); a
   file loading gives way to a newer item another local player starts (`giveWay`) and to another item's start in
   DogEar's player (`replaced`); a book that is the newest, with an older item playing in another local player, is
-  asked again, so that jellyfin-web stops that player (`again`). DogEar's player, left current with nothing loaded by
-  an older play, is let go for the newer one, which would throw on it (`stoppedForOlder`, and before every play).
+  asked again, so that jellyfin-web stops that player (`again`), as is one an older play stopped once it played. A
+  theme song has no number and never wins. DogEar's player, left current with nothing loaded by an older play, is let
+  go for the newer one, which would throw on it (`stoppedForOlder`, and before every play).
 - ***a pause between two files***: what `paused()` answers while the player holds nothing. `audiobooks.js`
   (`startMove`, `watchPauseBetween`) relies on it, and on the `unpause` a Play fires there.
 
