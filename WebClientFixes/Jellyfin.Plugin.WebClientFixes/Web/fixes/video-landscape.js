@@ -6,9 +6,10 @@
 // with no plugin. Called right it would be refused there all the same: Chrome on Android locks only a page in
 // fullscreen (screen_orientation_provider.cc), Jellyfin's home-screen app included, and a video starts outside it.
 // Here the screen turns while Jellyfin's own video player shows a video wider than it is tall in fullscreen: as the
-// page goes fullscreen, and as a video starts in it (the next episode, or fullscreen pressed before the video had
-// loaded). Chrome's own player turns it then too. Leaving fullscreen lets go of the screen by itself, and Jellyfin
-// leaves it as the player closes (htmlVideoPlayer's destroy).
+// page goes fullscreen, and as a video's size is known in it (the next episode, fullscreen pressed before the video
+// had loaded, or a stream loaded again, for another quality say, which playbackManager doesn't announce). Chrome's own
+// player turns it then too. Leaving fullscreen lets go of the screen by itself, and Jellyfin leaves it as the player
+// closes (htmlVideoPlayer's destroy).
 // Left alone: the Android app, which turns by itself; trailers from the web (YouTube's player); a browser with no
 // lock (iPhones, whose fullscreen is the system's own player). A lock refused (Chrome on a computer or a tablet) is
 // nothing lost.
@@ -18,7 +19,7 @@ function turnToVideo() {
         return;
     }
     var video = document.querySelector('.htmlvideoplayer'); // there while Jellyfin's own player has a video
-    if (!video || !video.videoWidth) { // not loaded yet: its start comes
+    if (!video || !video.videoWidth) { // not loaded yet: loadedmetadata comes
         return;
     }
     if (video.videoWidth <= video.videoHeight) { // after a wide one, the screen turns as the phone does again
@@ -34,8 +35,9 @@ FIXES['video-landscape'] = function () {
     if (androidApp() || !screen.orientation || typeof screen.orientation.lock !== 'function') {
         return;
     }
-    onPlayerStart(turnToVideo);
-    document.addEventListener('fullscreenchange', function () {
-        attempt('the page going fullscreen', turnToVideo, []);
+    ['fullscreenchange', 'loadedmetadata'].forEach(function (type) {
+        document.addEventListener(type, function () {
+            attempt('a video in fullscreen', turnToVideo, []);
+        }, true); // captured: a media element's events don't bubble
     });
 };

@@ -1,14 +1,13 @@
 // ================================================================ video-landscape (jellyfin-web #8974)
 'use strict';
-const { appliedDetails, currentPm, htmlVideoPlayer, jellyfinEvents, setup, test, wait } = require('../shared');
+const { appliedDetails, setup, test, wait } = require('../shared');
 
 // A phone's browser with Jellyfin's video player on the page. screen.orientation is Chrome's on Android: lock is
-// refused outside fullscreen, and leaving fullscreen lets go. fullscreen(on): the player's fullscreen button; start():
-// playbackManager announcing the player's item; size(w, h): the video's own size (0 until it has loaded).
+// refused outside fullscreen, and leaving fullscreen lets go. fullscreen(on): the player's fullscreen button; start(): a
+// stream loaded, its size known: an item's first, or one Jellyfin loaded again (another quality), which playbackManager
+// doesn't announce; size(w, h): the video's own size (0 until then).
 // opts.layout, opts.before(window), opts.refuse (a computer's Chrome).
 const phone = async (fixes, opts = {}) => {
-    const events = jellyfinEvents(), player = htmlVideoPlayer();
-    const pm = currentPm(player, { play() {} });
     const screenIs = { locked: '', locks: 0 };
     let full = null, dims = [1920, 800];
     const s = await setup(fixes, {
@@ -26,7 +25,6 @@ const phone = async (fixes, opts = {}) => {
                 },
                 unlock() { screenIs.locked = ''; }
             };
-            w.Events = events;
             if (opts.before) { opts.before(w); }
         }
     });
@@ -35,9 +33,8 @@ const phone = async (fixes, opts = {}) => {
     Object.defineProperty(video, 'videoWidth', { get: () => dims[0] });
     Object.defineProperty(video, 'videoHeight', { get: () => dims[1] });
     s.doc.body.appendChild(video);
-    events.on(pm, 'x', () => {}); // jellyfin-web subscribing: the script finds playbackManager
     const settled = () => wait(5).then(() => screenIs.locked);
-    const start = () => { events.trigger(pm, 'playbackstart', [player, {}]); return settled(); };
+    const start = () => { video.dispatchEvent(new s.w.Event('loadedmetadata')); return settled(); };
     const fullscreen = on => {
         full = on ? s.doc.documentElement : null;
         if (!on) { screenIs.locked = ''; }
@@ -58,9 +55,9 @@ test('video-landscape', async check => {
 test('video-landscape', async check => {
     const p = await phone(['video-landscape']);
     p.size(0, 0);
-    check('video-landscape: fullscreen before the video has loaded waits for its start', await p.fullscreen(true) === '');
+    check('video-landscape: fullscreen before the video has loaded waits for its size', await p.fullscreen(true) === '');
     p.size(1440, 1080);
-    check('video-landscape: a video starting in fullscreen turns the screen', await p.start() === 'landscape');
+    check('video-landscape: a video loading in fullscreen turns the screen', await p.start() === 'landscape');
     p.size(1080, 1920);
     check('video-landscape: a tall video next lets go of it', await p.start() === '' && p.screenIs.locks === 1);
     p.size(1080, 1080);
