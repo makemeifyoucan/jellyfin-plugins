@@ -4908,6 +4908,55 @@ PausedReport(1, 6, playId: TabA);
 IdleStop(1, 6);
 Check("two tabs: Jellyfin's idle Stop of the tab left paused, which names no play, doesn't take the place back", PlaceNow() == "1 9", PlaceNow());
 
+// Jellyfin counts a session's last report on by 1 s a second until the next one comes (SessionInfo.cs 12.4 lines 23,
+// 406-441), and the tabs share the session: a count-on of the tab that plays, landing as a report of the paused tab is
+// handled, gives that report's event its place (SessionManager.cs 12.4 lines 448, 947). Review round 1.
+PlaybackProgressEventArgs CountedOn(double fromMinutes, int seconds, bool paused = true, string playId = TabA)
+{
+    var report = Prog(againFiles[1], fromMinutes, paused, playId);
+    report.PlaybackPositionTicks += seconds * TimeSpan.TicksPerSecond;
+    return report;
+}
+
+// The tab left paused in file 1 at 6 min; the other tab plays `file` and last reported `minutes`.
+async Task PausedBesidePlaying(int file, double from, double minutes)
+{
+    await PausedInTab(1, 6);
+    Started(againFiles[file], playId: TabB, minutes: from);
+    stoppedNow += TimeSpan.FromMinutes(minutes - from);
+    Raise("PlaybackProgress", Prog(againFiles[file], minutes, playSessionId: TabB));
+}
+
+// The paused tab's next report, its event `seconds` past the place the other tab last reported.
+void PausedReportCountedOn(double otherAt, int seconds)
+{
+    JellyfinSaves(againFiles[1], 6);
+    Raise("PlaybackProgress", CountedOn(otherAt, seconds));
+    CheckedIn(session, TimeSpan.FromMinutes(6).Ticks); // where the tab said it was (StartAutomaticProgress, line 961)
+}
+
+await PausedBesidePlaying(1, 6, 9);
+PausedReportCountedOn(9, 3);
+Check("two tabs: a report of the tab left paused that holds Jellyfin's count-on of the tab that plays isn't its place", PlaceNow() == "1 9", PlaceNow());
+Check("two tabs: ...and Jellyfin's own copy is put back", userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(9).Ticks, userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks.ToString());
+Raise("PlaybackProgress", Prog(againFiles[1], 9.2, playSessionId: TabB));
+PausedReport(1, 6, playId: TabA);
+Check("two tabs: ...nor is its next report, where it was paused all the while", PlaceNow() == "1 9.2", PlaceNow());
+await PausedBesidePlaying(2, 0, 3);
+PausedReportCountedOn(3, 7);
+PausedReport(1, 6, playId: TabA);
+Check("two tabs: the same with the other tab in another file, whose place isn't given to the paused tab's file", PlaceNow() == "2 3" && store.Get(user.Id, againFiles[1].Id)?.P == TimeSpan.FromMinutes(6).Ticks,
+    $"{PlaceNow()}, file 2 at {store.Get(user.Id, againFiles[1].Id)?.P}");
+await PausedBesidePlaying(1, 6, 9);
+Raise("PlaybackProgress", CountedOn(9, 45));
+Check("two tabs: a place picked in the paused tab, further on than Jellyfin counts between two reports, is the place", PlaceNow() == "1 9.75", PlaceNow());
+await Paused(1, 6);
+Raise("PlaybackProgress", CountedOn(6, 10, playId: "tab"));
+Check("one tab: a place picked while paused, whole seconds past its own last report, is the place", PlaceNow() == $"1 {TimeSpan.FromSeconds(370).TotalMinutes}", PlaceNow());
+await PausedBesidePlaying(1, 6, 9);
+Raise("PlaybackProgress", CountedOn(9, 3, paused: false));
+Check("two tabs: a report that plays, whole seconds past the other tab's, is its tab's place (played again there)", PlaceNow() == "1 9.05", PlaceNow());
+
 // A file's last places are kept for eight pages of a session (PlaybackMonitor's PagesKept): the tab left paused is still
 // told apart after seven others played on since its last report, and no longer after an eighth.
 async Task<string> AfterOtherTabs(int tabs)
@@ -4949,6 +4998,9 @@ Check("two tabs, then Play: the other tab played before the pause only: not move
 // The page a play names, and what counts as another page's change.
 Check("a play's page: from the id DogEar's player makes, and from no other", PlaybackMonitor.PageOf("dogear-k3x9-12") == "k3x9" && PlaybackMonitor.PageOf("dogear--1") is null
     && PlaybackMonitor.PageOf("dogear-k3x9") is null && PlaybackMonitor.PageOf("ps12") is null && PlaybackMonitor.PageOf(string.Empty) is null && PlaybackMonitor.PageOf(null) is null);
+Check("a play's page: letters and digits only, 32 at most, as the server keeps it", PlaybackMonitor.PageOf("dogear-" + new string('a', 32) + "-1") == new string('a', 32)
+    && PlaybackMonitor.PageOf("dogear-" + new string('a', 33) + "-1") is null && PlaybackMonitor.PageOf("dogear-k3 x9-1") is null && PlaybackMonitor.PageOf("dogear-k3-x9-1") is null
+    && PlaybackMonitor.PageOf("dogear-k3\u00e9-1") is null);
 var (paged, pagedSince) = (Guid.NewGuid(), DateTime.UtcNow.AddSeconds(-1));
 store.Set(user.Id, paged, 5, false, playedOn: "pc", page: "taba");
 bool ChangedForPage(string? page, string device = "pc") => store.ChangedSince(user.Id, new[] { paged }, pagedSince, device, byHand: false, page);

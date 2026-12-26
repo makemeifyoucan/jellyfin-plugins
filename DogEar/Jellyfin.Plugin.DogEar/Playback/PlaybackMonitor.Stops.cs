@@ -231,7 +231,8 @@ public sealed partial class PlaybackMonitor
     /// <summary>
     /// The page a play session id names: DogEar's player makes one for each file it plays directly, "dogear-", its page,
     /// "-" and a number (player.js playSessionId), as two tabs of one browser are one device to Jellyfin, and one session
-    /// (their device id is the browser's). Null for any other id (a transcode's, another player's or app's) and for none.
+    /// (their device id is the browser's). Null for any other id (a transcode's, another player's or app's) and for none:
+    /// a page is letters and digits, PageLongest at most, as it is kept (a client can send any text).
     /// </summary>
     public static string? PageOf(string? playSessionId)
     {
@@ -242,7 +243,13 @@ public sealed partial class PlaybackMonitor
         }
 
         var end = playSessionId.LastIndexOf('-');
-        return end > Made.Length ? playSessionId[Made.Length..end] : null;
+        var named = end - Made.Length is > 0 and <= PageLongest;
+        for (var i = Made.Length; named && i < end; i++)
+        {
+            named = char.IsAsciiLetterOrDigit(playSessionId[i]);
+        }
+
+        return named ? playSessionId[Made.Length..end] : null;
     }
 
     // Whether a Stop only repeats the place its play last gave, and the book was changed since: by another device's play, by
@@ -273,6 +280,16 @@ public sealed partial class PlaybackMonitor
         book ??= _books.Index.FindByAnyId(e.Item.Id);
         return book is not null && ChangedSince(last, user, book, session, byHand);
     }
+
+    // Whether a paused report's event holds another play's place, not its player's. Jellyfin counts a session's last
+    // report on by 1 s a second until the next one comes, unless that one was paused (SessionInfo.cs v12.4 lines 23,
+    // 383-441), and a count-on that lands as a report is handled gives that report's event its place (SessionManager.cs
+    // v12.4 lines 448, 947). Two tabs of one browser share the session: one plays (a book, a song) and is counted on,
+    // the other's report says paused. Told by the place: whole seconds, CountedOnMost at most, past the session's last
+    // report, which wasn't this play's own (a paused player's own isn't counted on).
+    private static bool CountedOnForOther(PlaybackProgressEventArgs e, long pos, LastPlace? last) =>
+        e.IsPaused && last is { } own && e.Session?.LastPlaybackCheckInPositionTicks is long checkedIn && checkedIn != own.Ticks
+        && pos - checkedIn is > 0 and var on && on <= CountedOnMost.Ticks && on % TimeSpan.TicksPerSecond == 0;
 
     // Whether the book was changed since a play last gave its place, by another device's play, by one in another page of
     // its device (when both name theirs) or, with byHand, by hand.

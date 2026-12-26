@@ -45,6 +45,13 @@ public sealed partial class PlaybackMonitor : IHostedService
     // How many pages' last places are kept for a file played on a device (_lastPlaces): each load of a page is a new one.
     private const int PagesKept = 8;
 
+    // The longest page a play session id names (PageOf): the player's are 14 characters, or fewer.
+    private const int PageLongest = 32;
+
+    // The longest Jellyfin counts a play on between two of its reports that is told as such (CountedOnForOther): three
+    // of jellyfin-web's reports of a playing file, one every 10 s (playbackmanager.js v12.4 lines 3343-3351).
+    private static readonly TimeSpan CountedOnMost = TimeSpan.FromSeconds(30);
+
     // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow, by user
     // and session: only the next file's start on that device shows its queue moved on (see OnPlaybackStopped and
     // FinishPrevious; dogear-bug-complete-stop-other-device-finishes).
@@ -294,15 +301,17 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var marked = MarkedByReport(e, user, pos, runtime);
-        if (session is not null && LateReport((user.Id, session.Id, itemId), pos, e.PlaySessionId))
+        var last = LastPlaceOf(e, user);
+        if (session is not null && (LateReport((user.Id, session.Id, itemId), pos, e.PlaySessionId) || CountedOnForOther(e, pos, last)))
         {
+            // A report of a play that stopped, sent before its Stop and handled after it (_plays), or one whose event
+            // holds another play's place: neither is this play's.
             _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
-            return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
+            return;
         }
 
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
-        var last = LastPlaceOf(e, user);
         var page = PageOf(e.PlaySessionId);
         if (session is not null && last is { } before)
         {
