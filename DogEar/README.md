@@ -13,6 +13,7 @@ DogEar turns a Jellyfin **Books** library into a proper audiobook player.
   - previous and next chapter
   - skip back and forward (30 s by default)
   - a chapter slider, with the whole book's progress under it, the percent done and the time left (at your speed)
+  - **Back to 1:23:45**, a button that shows for 10 seconds after a move of more than a minute: a chapter picked, Next, Previous or the slider, touched by mistake. It goes back to where the move began, or the first of several quick ones. The skip buttons never show it. After a press on the lock screen or a headset it is there when you next open the page. It isn't on the lock screen itself, for a stopped book, or on a device that controls another.
   - speed from 0.75× to 3×. It is kept per book and is the same on every device. A book without its own speed plays at the last speed you picked.
   - a sleep timer, in minutes or to the end of the chapter, with a fade-out. It waits while the book is paused, and ends after a 15-minute pause. Your last choice comes first in its menu, on every device. In its last minute, a **+5** button adds five minutes; so does a shake of the phone, where the browser passes on the phone's motion.
   - an optional **bedtime**: from an hour you pick until 6:00, starting a book, or going on after a pause, with no timer set starts your last timer.
