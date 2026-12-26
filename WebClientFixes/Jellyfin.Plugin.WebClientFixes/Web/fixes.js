@@ -104,6 +104,7 @@
     // @include fixes/dashboard-live.js
     // @include fixes/library-options.js
     // @include fixes/home-rows.js
+    // @include fixes/landing-tab.js
     // @include fixes/list-pick.js
     // @include fixes/deleted-rows.js
     // @include fixes/shuffle-order.js
@@ -115,6 +116,7 @@
     // @include fixes/stream-speed.js
     // @include fixes/stream-stop.js
     // @include fixes/stream-early.js
+    // @include fixes/server-wait.js
     // @include fixes/next-twice.js
     // @include fixes/next-repeat.js
     // @include fixes/skipped-load.js

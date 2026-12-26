@@ -51,6 +51,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the home screen's Continue Watching, Next Up and Recently Added rows are fetched fresh, which jellyfin-web 12.x keeps cached for a minute (and across reloads) after a watch-status change (jellyfin-web #8498, #8543).</summary>
     public bool FixHomeRows { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the default screen chosen for a library is followed on every device, instead of only on the one it was chosen on (jellyfin-web #8814).</summary>
+    public bool FixLandingTab { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether the song or episode picked in a list is the one that plays, when others in the list are gone from the server or the list has more than 300 (jellyfin-web #8419, #5374).</summary>
     public bool FixListPick { get; set; } = true;
 
@@ -86,6 +89,9 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets a value indicating whether a quality, audio or subtitle change (or a seek in a transcode, or the retry after a playback error) made before the first stream plays stays the stream jellyfin-web keeps for the player, instead of jellyfin-web going back to the first stream once that first play settles (not reported).</summary>
     public bool FixStreamEarly { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a song or video playing in jellyfin-web's players waits for the server while it restarts or can't be reached, and goes on where it was, instead of freezing with its saved place lost, or stopping (not reported).</summary>
+    public bool FixServerWait { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether a Next pressed while a pressed Next's song still loads is kept back and carried out once that song has started, instead of loading the same song a second time and moving on by one song only (not reported).</summary>
     public bool FixNextTwice { get; set; } = true;
