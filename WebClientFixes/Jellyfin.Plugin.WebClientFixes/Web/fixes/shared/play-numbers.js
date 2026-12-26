@@ -19,8 +19,7 @@
 //    given to the intro's. One item pressed twice has the newer press's options by then, so both presses' intros
 //    read the newer number: with an intro, two presses can't be told apart, and what holds for one holds for both.
 // 3. As a player is handed the stream (playNumber), where the number is taken out of it and of its item's options: an
-//    item played again from the queue has none. A change's stream (isReload) is of no play: it has no number, and
-//    takes none.
+//    item played again from the queue has none.
 // A play that made no stream (refused in step 2, or failed after it) keeps its number on the copy of its options the
 // item picked has (2353): another press of that item object may still have it to read (an intro's ask, the app's
 // player's list), so it isn't taken out. Such an item, played again from a queue with no new press (a queue an older

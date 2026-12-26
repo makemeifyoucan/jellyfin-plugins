@@ -37,7 +37,8 @@ async function loadingAt(fixes, opts = {}) {
         await t.pick(item('first')); await t.loads(); await t.arrive(); await until(() => /first$/.test(t.startedItems()), 30000);
         await t.pick(again, { startPositionTicks: place }); await t.loads();
     };
-    t.letOn = async () => { t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads(); };
+    t.goesOn = async () => { t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); }; // as far as asking the server for its stream
+    t.letOn = async () => { await t.goesOn(); await t.loads(); };
     t.stoppedAgain = async () => { await t.letOn(); await t.pm.stop(); await followed(); };
     t.fails = async () => {
         for (let tries = 0; tries < 5 && !t.stopped(); tries++) {
@@ -243,7 +244,7 @@ test('loading-place', async check => {
         run(both, async t => { await change(t); t.media.metadata(t.loading().pop(), 600); await followed(); await t.stoppedAgain(); }),
         run(both, async t => { await change(t); await t.stoppedAgain(); }),
         run(both, async t => {
-            t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000);
+            await t.goesOn();
             t.pm.release('playbackInfo', new Error('no stream')); await followed();
             t.pm.setCurrentPlaylistItem(t.pm.streamInfos[1].item.PlaylistItemId); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads();
             await t.pm.stop(t.video); await followed();
