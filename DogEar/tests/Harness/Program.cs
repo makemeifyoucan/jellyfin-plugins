@@ -99,6 +99,81 @@ Check("...inside a series folder too", marple.Title == "4.50 from Paddington" &&
 var novella = BookPathParser.Parse(R, $"{R}/Author/Series/1.5 - Novella/x.mp3");
 Check("a half-step number before a dash is still an index", novella.Title == "Novella" && novella.SeriesIndex == 1.5m, $"{novella.Title} {novella.SeriesIndex}");
 Eq("a year before a title is still a year", 2004, BookPathParser.Parse(R, $"{R}/Author/2004 - Some Book/x.mp3").Year);
+// folder names, the title and the number in the series read from each ("": none)
+foreach (var (folder, title, number) in new[]
+{
+    ("Stephen King/11-22-63", "11-22-63", ""),
+    ("Stephen King/11-22-63 (2011)", "11-22-63", ""),
+    ("Author/9-11 Commission Report", "9-11 Commission Report", ""),
+    ("Author/24-7", "24-7", ""),
+    ("Author/Series/01-Title", "Title", "1"),
+    ("Author/Series/01-1984", "1984", "1"),
+    ("Author/Series/3 - 2061", "2061", "3"),
+    ("Author/Series/1 - 11-22-63", "11-22-63", "1"),
+    ("Author/01-Title", "Title", ""),
+    ("Author/Series/1-2-3 Magic", "1-2-3 Magic", ""),
+    ("Stephen King/It, Part 1", "It, Part 1", ""),
+    ("Stephen King/It, Part 2", "It, Part 2", ""),
+    ("Author/Title (Book 3)", "Title (Book 3)", ""),
+    ("Author/Title - Vol. 2", "Title - Vol. 2", ""),
+    ("Author/Series/Title, Book 2", "Title", "2"),
+    ("Author/Series/Title - Part 2", "Title", "2"),
+    ("Pratchett/Discworld/Discworld 10", "Discworld 10", "10"),
+    ("Pratchett/Discworld/Discworld Book 10", "Discworld Book 10", "10"),
+    ("Pratchett/Discworld/Discworld #10", "Discworld #10", "10"),
+    ("Pratchett/Discworld/Discworld 10 - Moving Pictures", "Moving Pictures", "10"),
+    ("Pratchett/Discworld/Discworld 10 Moving Pictures", "Moving Pictures", "10"),
+    ("Herbert/Dune/Dune 2", "Dune 2", "2"),
+    ("Herbert/Dune/Dune", "Dune", ""),
+    ("Author/Catch/Catch-22", "Catch-22", "22"),
+    ("Author/Series/#3 Title", "Title", "3"),
+    ("Author/Series/Book 3 Title", "Title", "3"),
+    ("Author/Series/Vol. 3 Title", "Title", "3"),
+    ("Author/Series/No. 1 Ladies' Detective Agency", "No. 1 Ladies' Detective Agency", ""),
+    ("Author/#3 Title", "#3 Title", ""),
+    ("Author/Series/7 Title", "Title", "7"),
+    ("Author/Series/1984", "1984", ""),
+    ("Author/Space Odyssey/Space Odyssey 2001", "Space Odyssey 2001", ""),
+    ("Author/Series/4.50 from Paddington", "4.50 from Paddington", ""),
+    ("Author/Series/Series 1.5", "Series 1.5", "1.5"),
+    ("Author/Series/Book 3", "Book 3", "3"),
+    ("Author/Series/#3", "#3", "3"),
+    ("Author/Series/300", "300", ""),
+    ("Author/Title - 3", "Title - 3", ""),
+    ("Author/Space Odyssey/Space Odyssey 3 - 2061", "2061", "3"),
+    ("Author/Discworld/Discworld Vol. 3 - Title", "Title", "3"),
+    ("Author/Disc/Discworld 10", "Discworld 10", ""),
+    ("Lee Child/Jack Reacher/14-61 Hours", "61 Hours", "14"),
+    ("Author/Series/01-12 Rules for Life", "12 Rules for Life", "1"),
+    ("Author/Series/Book 2-61 Hours", "61 Hours", "2"),
+    ("Author/01-12 Rules for Life", "12 Rules for Life", ""),
+    ("Author/Series/11-22-63", "11-22-63", ""),
+    ("Author/Series/Book 1 & 2", "Book 1 & 2", ""),
+    ("Author/Series/Book 2 of 3", "Book 2 of 3", "2"),
+    ("Author/Series/Book 3 [Stephen Fry]", "Book 3 [Stephen Fry]", "3"),
+    ("Pratchett/Discworld/Discworld 10 [Nigel Planer]", "Discworld 10 [Nigel Planer]", "10"),
+    ("Pratchett/Discworld/10 (Nigel Planer)", "10 (Nigel Planer)", "10"),
+    ("Patrick Rothfuss/Kingkiller Chronicle/Book 1 of The Kingkiller Chronicle", "Book 1 of The Kingkiller Chronicle", "1"),
+    ("Author/Series/1.5", "1.5", "1.5"),
+    ("John Steinbeck/Novels/2 Of Mice and Men", "Of Mice and Men", "2"),
+    ("Author/Series/13 (Book 2)", "13", "2"),
+    ("Pratchett/Discworld/Discworld 10 (Book 10)", "Discworld 10", "10"),
+    ("Stephen King/It/It, Part 2", "It", "2"),
+    ("Author/Discworld/Discworld Vol. 3 Title", "Title", "3"),
+    ("Author/Discworld/Discworld Bookends", "Discworld Bookends", ""),
+    ("Tad Williams/Memory, Sorrow and Thorn/Book 3 To Green Angel Tower", "To Green Angel Tower", "3"),
+    ("Agatha Christie/Poirot/#2 And Then There Were None", "And Then There Were None", "2"),
+    ("Stephen King/Novels/Book 2 'Salem's Lot", "'Salem's Lot", "2"),
+    ("Author/Mistborn/Mistborn - 1 - The Final Empire", "The Final Empire", "1"),
+})
+{
+    var loc = BookPathParser.Parse(R, $"{R}/{folder}/x.m4b");
+    Eq($"folder '{folder}'", $"'{title}' {number}", FormattableString.Invariant($"'{loc.Title}' {loc.SeriesIndex}"));
+}
+
+Eq("the title to search by has no part number", "It", BookPathParser.SearchTitle("It, Part 2", false));
+Eq("...nor a book number", "The Well of Ascension", BookPathParser.SearchTitle("The Well of Ascension (Book 2)", false));
+Eq("...and a title that is a number stays", "11-22-63", BookPathParser.SearchTitle("11-22-63", false));
 var odyssey = BookPathParser.Parse(R, $"{R}/Arthur C. Clarke/Space Odyssey/Book 2 - 2010/x.m4b");
 Check("a book number before a title that is a number: both kept", odyssey.Title == "2010" && odyssey.SeriesIndex == 2m, $"{odyssey.Title} {odyssey.SeriesIndex}");
 // .NET's \d takes any Unicode digit, but int.Parse and decimal.Parse with InvariantCulture take ASCII ones alone: a
@@ -265,6 +340,31 @@ Check("sim marked subtitle", TextMatch.Similarity("Leviathan Wakes", "Leviathan 
 Check("sim long titles compared fairly", TextMatch.Similarity(new string('x', 250), new string('y', 250)) < 0.05);
 Check("author flip", TextMatch.AuthorSimilarity("Weir, Andy", new[] { "Andy Weir" }) == 1);
 Check("author: a short first name still matches", TextMatch.AuthorSimilarity("Matt Dinniman", new[] { "Matthew Dinniman" }) > 0.75, TextMatch.AuthorSimilarity("Matt Dinniman", new[] { "Matthew Dinniman" }).ToString("0.000"));
+// An automatic match is by the book's author: the title alone reaches the threshold for most pairs of authors.
+void By(bool expected, string? wanted, params string[] authors) =>
+    Check($"author: '{wanted}' {(expected ? "can be" : "isn't")} '{string.Join(", ", authors)}'", TextMatch.CanBeBy(wanted, authors) == expected, TextMatch.AuthorSimilarity(wanted, authors).ToString("0.00"));
+By(false, "Danielle Steel", "Cecelia Ahern");
+By(false, "Stephen King", "Joe Hill");
+By(false, "King, Stephen", "Hill, Joe");
+By(false, "Andy Weir", "Neil Gaiman", "Terry Pratchett");
+By(true, "Cecelia Ahern", "Cecelia Ahern");
+By(true, "Orwell, George", "George Orwell");
+By(true, "JK Rowling", "J.K. Rowling");
+By(true, "C.S. Lewis", "Clive Staples Lewis");
+By(true, "P. D. James", "Phyllis Dorothy James");
+By(true, "James, P. D.", "Phyllis Dorothy James");
+By(true, "Tolkien", "J.R.R. Tolkien");
+By(true, "Leo Tolstoy", "Lev Tolstoi");
+By(true, "Fyodor Dostoevsky", "Fiodor Dostoïevski");
+By(true, "Liu Cixin", "Cixin Liu");
+By(true, "Neil Gaiman", "Terry Pratchett", "Neil Gaiman");
+By(true, "Douglas Preston, Lincoln Child, John Doe", "Douglas Preston");
+By(true, null, "Cecelia Ahern"); // not known: nothing says otherwise
+By(true, "Danielle Steel");
+By(true, "Various Authors", "Neil Gaiman");
+By(true, "Unknown", "Neil Gaiman");
+By(true, "Robert Silverberg", "Various Artists"); // an anthology, under its editor's name
+By(false, "Stephen King", "Various Artists", "Joe Hill");
 var good = TextMatch.Score("The Final Empire", "Brandon Sanderson", "The Final Empire", "Mistborn, Book 1", new[] { "Brandon Sanderson" });
 var bad = TextMatch.Score("The Final Empire", "Brandon Sanderson", "The Well of Ascension", null, new[] { "Brandon Sanderson" });
 Check("score ranks", good > 0.9 && bad < good - 0.2, $"{good} {bad}");

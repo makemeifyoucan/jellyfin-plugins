@@ -1,7 +1,7 @@
 // ================================================================ movie-posters (jellyfin-web #8485)
 'use strict';
 const {
-    appliedCount, appliedDetails, backToSorted, checks, checksOf, fixStyles, jellyfinQueries, libraryPage, modeOf,
+    animationStart, appliedCount, appliedDetails, backToSorted, checks, checksOf, fixStyles, jellyfinQueries, libraryPage, modeOf,
     queryHook, renderReact, setup, test, viewDefaults, wait
 } = require('../shared');
 
@@ -44,9 +44,7 @@ const moviesPage = async (fixes, opts = {}) => {
         const rules = [...fixStyles(doc).join('\n').matchAll(/^([^{}\n]+) \{ animation: ([\w-]+) 1ms; \}$/gm)];
         const rule = rules.find(r => card.matches(r[1]));
         if (rule) {
-            const e = new w.Event('animationstart', { bubbles: true });
-            Object.defineProperty(e, 'animationName', { value: rule[2] });
-            card.dispatchEvent(e);
+            animationStart(w, card, rule[2]);
         }
     };
     const draw = async (shape, ratios, o = {}) => {

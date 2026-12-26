@@ -624,7 +624,7 @@ Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp
 // book again (dogear-bug-autoresume-seek-after-early-stop). The stops a jump outlives come only once it is held or
 // sent.
 sentPlay.Clear();
-svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
+svc.ConsumeIntent(user.Id, ch[0].Id, true); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
 await Task.Delay(500);
@@ -632,7 +632,7 @@ Check("folder play stopped by the listener during the wait: no jump", sentPlay.C
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false); // the stop at 0:01 isn't the place
 // The earlier play of file 1's stop event after the new folder play's start: the jump still goes.
 sentPlay.Clear();
-svc.ConsumeIntent(user.Id, ch[0].Id);
+svc.ConsumeIntent(user.Id, ch[0].Id, true);
 Arrivals.ArriveStop(session, user, ch[0].Id); // the earlier play's stop came first
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(2).Ticks, Session = session }, arrived: false);
@@ -644,7 +644,7 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false)
 // Folder plays (dogear-bug-autoresume-wait-rewrite's pins): the jumps sent within the wait and well past it, each
 // folder play a new one (the last jump's plan marked file 1 as its own for 30 s).
 async Task<int> JumpsSent() { await Task.Delay(500); lock (sentLock) { return sentPlay.Count; } }
-void NewFolderPlay() { sentPlay.Clear(); svc.ConsumeIntent(user.Id, ch[0].Id); }
+void NewFolderPlay() { sentPlay.Clear(); svc.ConsumeIntent(user.Id, ch[0].Id, true); }
 // A song stopped before the folder starts doesn't hold back its jump.
 NewFolderPlay();
 Raise("PlaybackStart", StartOf(song));
@@ -658,7 +658,6 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false)
 // entries have new names; from a page loaded again they have the same ones, but the app was opened since.
 async Task<int> MovedToFile1(BaseItem from, BaseItem[] queue, int firstNow = 0, bool opened = false, bool stopped = true, bool stopReadLate = false, bool again = false)
 {
-    void AppOpened() => Arrivals.Open(session, user);
     NewFolderPlay();
     AppOpened(); // the case before this one is forgotten
     var (before, now) = (StartOf(from), StartOf(ch[0]));
@@ -724,6 +723,103 @@ rp = svc.GetResume(mist, user);
 Check("moved to file 1 and listened on: the place is file 1's", rp.FileIndex == 0 && rp.PositionTicks == TimeSpan.FromMinutes(0.5).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
 store.Remove(user.Id, new[] { ch[0].Id, ch[1].Id }); // both written anew, file 2 last: the same place again keeps its old time
 ResetPlaces();
+// DogEar starts the book in file 2, the listener stops it and plays its folder, all within 30 s: a new play of file 1,
+// which jumps. A client that doesn't tell its queue: that may be Previous, so file 1 plays on.
+void AppOpened() => Arrivals.Open(session, user);
+void Planned(int file) => svc.RecordIntent(user.Id, svc.PlanAt(mist, new ResumePoint { IsStarted = true, FileIndex = file }));
+void StartIn(BaseItem[]? queue, BaseItem file, double minutes, int firstName)
+{
+    var start = StartOf(file, minutes);
+    if (queue is null)
+    {
+        Raise("PlaybackStart", start);
+        return;
+    }
+
+    Arrivals.ArriveInQueue(session, user, start, queue, firstName);
+    Raise("PlaybackStart", start, arrived: false);
+}
+
+async Task<int> FolderPlaySoonAfter(BaseItem[]? queue)
+{
+    NewFolderPlay();
+    AppOpened(); // the case before this one is forgotten
+    Planned(1);
+    StartIn(queue, ch[1], 12, 0);
+    Raise("PlaybackStopped", StopOf(ch[1], 12 * 60 + 2, ""));
+    StartIn(queue, ch[0], 0, 3); // a new queue: its entries have new names
+    var jumps = await JumpsSent();
+    Raise("PlaybackStopped", StopOf(ch[0], 1, ""));
+    ResetPlaces();
+    return jumps;
+}
+
+var soonAfterStart = await FolderPlaySoonAfter(ch);
+Check("folder play soon after DogEar's own start of the book in file 2: jumps", soonAfterStart == 1, soonAfterStart.ToString());
+var soonNoQueue = await FolderPlaySoonAfter(null);
+Check("file 1 soon after DogEar's own start of file 2, on a client that doesn't tell its queue: plays on", soonNoQueue == 0, soonNoQueue.ToString());
+// Previous pressed while DogEar's own start of file 2 loads: file 1 starts first. Pressed twice in DogEar, from file 3:
+// file 2's start, then file 1's, each planned before either.
+async Task<int> MovedWhileLoading(int[] planned, int[] started)
+{
+    NewFolderPlay();
+    AppOpened();
+    foreach (var file in planned)
+    {
+        Planned(file);
+    }
+
+    foreach (var file in started)
+    {
+        StartIn(ch, ch[file], 0, file * 3);
+    }
+
+    var jumps = await JumpsSent();
+    Raise("PlaybackStopped", StopOf(ch[started[^1]], 1, ""));
+    ResetPlaces();
+    return jumps;
+}
+
+var whileLoading = await MovedWhileLoading([1], [0]);
+Check("Previous pressed while DogEar's own start of file 2 loads: file 1 plays on, no jump back", whileLoading == 0, whileLoading.ToString());
+var pressedInDogEar = await MovedWhileLoading([1, 0], [1, 0]);
+Check("DogEar's Previous pressed twice, both starts planned before the first came: file 1 plays on, no jump back", pressedInDogEar == 0, pressedInDogEar.ToString());
+// A chapter picked in a file, then Next: the next file plays from its start, no seek to the place it has in DogEar or only
+// in Jellyfin (listened to before DogEar).
+async Task<int> NextSoonAfterPick(int picked)
+{
+    NewFolderPlay();
+    sentState.Clear();
+    AppOpened();
+    svc.NotePick(user.Id, mist, picked, 0, session.DeviceId);
+    svc.RecordIntent(user.Id, svc.BuildPlan(mist, user, picked, null, false));
+    StartIn(ch, ch[picked], 0, 0);
+    Raise("PlaybackStopped", StopOf(ch[picked], 5, ""));
+    StartIn(ch, ch[picked + 1], 0, 0);
+    var seeks = await SeeksSent();
+    Raise("PlaybackStopped", StopOf(ch[picked + 1], 1, ""));
+    return seeks;
+}
+
+var afterNext = await NextSoonAfterPick(0);
+Check("Next soon after a chapter picked in file 1: file 2 plays from its start", afterNext == 0, afterNext.ToString());
+store.Remove(user.Id, new[] { ch[2].Id });
+var file3InJellyfin = userData.GetValueOrDefault((user.Id, ch[2].Id));
+InJellyfin(ch[2], new UserItemData { Key = ch[2].Id.ToString("N"), PlayCount = 1, PlaybackPositionTicks = TimeSpan.FromMinutes(20).Ticks, LastPlayedDate = DateTime.UtcNow.AddDays(-30) });
+afterNext = await NextSoonAfterPick(1);
+Check("...file 3 too, with a place in Jellyfin alone", afterNext == 0, afterNext.ToString());
+store.Remove(user.Id, new[] { ch[2].Id });
+if (file3InJellyfin is null)
+{
+    userData.Remove((user.Id, ch[2].Id));
+}
+else
+{
+    userData[(user.Id, ch[2].Id)] = file3InJellyfin;
+}
+
+store.Remove(user.Id, new[] { ch[0].Id, ch[1].Id }); // both written anew, file 2 last: the same place again keeps its old time
+ResetPlaces();
 // Stopped and played again from 0:00, the two start events raised the other way round: one jump.
 NewFolderPlay();
 var (firstPlay, replay) = (StartOf(ch[0]), StartOf(ch[0]));
@@ -756,7 +852,7 @@ sentPlay.Clear();
 async Task<bool> PausedDuringWait()
 {
     sentPlay.Clear(); sentState.Clear();
-    svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
+    svc.ConsumeIntent(user.Id, ch[0].Id, true); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
     Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
     session.PlayState.IsPaused = true;
     Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
@@ -885,7 +981,7 @@ Check("folder play paused during the wait: Jellyfin's automated report isn't Pla
 // The client's own paused report counts, not the session's state, which Jellyfin's automated report from before the
 // Pause can set back to playing (SessionInfo.OnProgressTimerCallback, 12.4).
 sentPlay.Clear(); sentState.Clear();
-svc.ConsumeIntent(user.Id, ch[0].Id);
+svc.ConsumeIntent(user.Id, ch[0].Id, true);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 session.PlayState.IsPaused = false; // as the automated tick left it
 Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
@@ -1339,7 +1435,7 @@ Check("folder play from file 1 with only this play's few seconds in Jellyfin: th
 store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
 InJellyfin(ch[0], new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, LastPlayedDate = DateTime.UtcNow });
 sentPlay.Clear(); sentState.Clear();
-svc.ConsumeIntent(user.Id, ch[0].Id);
+svc.ConsumeIntent(user.Id, ch[0].Id, true);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 session.PlayState.IsPaused = true;
 Raise("PlaybackProgress", Prog(ch[0], 9.0 / 60, paused: true));
@@ -1367,7 +1463,7 @@ InJellyfin(ch[1], new UserItemData { Key = ch[1].Id.ToString("N"), Played = true
 InJellyfin(ch[2], new UserItemData { Key = ch[2].Id.ToString("N"), PlaybackPositionTicks = TimeSpan.FromMinutes(20).Ticks, PlayCount = 1, LastPlayedDate = DateTime.UtcNow });
 ResetLateStop();
 sentPlay.Clear(); sentState.Clear();
-svc.ConsumeIntent(user.Id, ch[2].Id); // the last jump's plan marked file 3 as its own for 30 s
+svc.ConsumeIntent(user.Id, ch[2].Id, true); // the last jump's plan marked file 3 as its own for 30 s
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 var seekedMulti = Sent(() => sentState.Count > 0);
 Check("a book of several files heard before DogEar: the started file's own date doesn't hide its place, auto-resume seeks there",
@@ -1580,7 +1676,7 @@ foreach (long? at in new long?[] { 0, null })
 {
     _ = PressedNext(null);
     sentState.Clear();
-    svc.ConsumeIntent(user.Id, ch[1].Id);
+    svc.ConsumeIntent(user.Id, ch[1].Id, true);
     svc.NotePick(user.Id, mist, 1, at, session.DeviceId);
     Raise("PlaybackStart", StartOf(ch[1]));
     await Task.Delay(400);
@@ -1612,7 +1708,7 @@ session.NowPlayingItem = null;
 
 // natural advance to the next file shouldn't trigger anything
 sentPlay.Clear(); sentState.Clear();
-svc.ConsumeIntent(user.Id, ch[2].Id); // the jump's plan marked file 3 as its own for 30 s: a file's length later, gone
+svc.ConsumeIntent(user.Id, ch[2].Id, true); // the jump's plan marked file 3 as its own for 30 s: a file's length later, gone
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(30).Ticks, PlayedToCompletion = true, Session = session });
 await Task.Delay(20);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
@@ -2010,6 +2106,10 @@ var hs = Home(50, true);
 var upNext = hs.ContinueListening.Where(b => b.Series == "Earthsea").ToList();
 Check("series up next", upNext.Count == 1 && upNext[0].Id == ser[1].Id && upNext[0].NextInSeries, string.Join(",", upNext.Select(b => b.Title)));
 Check("series up next not in recently added twice", hs.RecentlyAdded.Count(b => b.Id == ser[1].Id) <= 1);
+
+Book Loose(string title) => new() { Key = "loose", Id = Guid.NewGuid(), LibraryId = libId, Representative = ser[0], Files = [ser[0]], Title = title, FolderTitle = title };
+Check("a book outside its series folder, its number kept in its title: owned, not missing from its series",
+    SeriesLookup.Owns([Loose("The Well of Ascension, Book 2")])(new SeriesEntry("B0OTHER001", "2", 2, "The Well of Ascension", null, false, null)));
 Check("option off: no up next", !Home(50, false).ContinueListening.Any(b => b.Series == "Earthsea"));
 Raise("PlaybackProgress", Prog(ser[1], 5));
 var hs2 = Home(50, true).ContinueListening.Where(b => b.Series == "Earthsea").ToList();
@@ -5069,7 +5169,7 @@ Check("a stop in the last 30 s is the end", store.Get(user.Id, longOne.Id)!.F);
 Raise("PlaybackStopped", Stop(parts[1], 28.5, completed: true));
 var bigPlan = new PlayPlanDto { ItemIds = Enumerable.Range(0, 1200).Select(_ => Guid.NewGuid()).ToArray(), StartIndex = 0 };
 svc.RecordIntent(user.Id, bigPlan);
-Check("a plan of 1,200 files: the start of its first is still the plugin's own", svc.ConsumeIntent(user.Id, bigPlan.ItemIds[0]) && svc.ConsumeIntent(user.Id, bigPlan.ItemIds[^1]));
+Check("a plan of 1,200 files: the start of its first is still the plugin's own", svc.ConsumeIntent(user.Id, bigPlan.ItemIds[0], true));
 svc.RecordIntent(user.Id, svc.BuildPlan(spaceborn, user, 2, null, false));
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = parts[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 await Task.Delay(100);
@@ -5314,10 +5414,10 @@ index.Invalidate();
 
 // ---------- Identify: the picked match replaces the previous one's leftovers; automatic runs keep an admin's cover
 System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h, disposeHandler: false)); // as Jellyfin's factory: lookups dispose their client
-BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null)
+BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null, System.Net.Http.HttpMessageHandler? iTunes = null)
 {
     var none = Http(new NotFoundHandler());
-    return new BookMetadataService(new AudibleSource(audible is null ? none : Http(audible), NullLogger<AudibleSource>.Instance), new ITunesSource(none, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(Http(openLibrary), NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(none, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
+    return new BookMetadataService(new AudibleSource(audible is null ? none : Http(audible), NullLogger<AudibleSource>.Instance), new ITunesSource(iTunes is null ? none : Http(iTunes), NullLogger<ITunesSource>.Instance), new OpenLibrarySource(Http(openLibrary), NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(none, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
 }
 
 var olHttp = new RouteHandler(new Dictionary<string, string>
@@ -5791,14 +5891,14 @@ async Task<string> Asked<T>(Func<Task<T>> ask, Func<T, string> say)
 {
     try { return say(await ask()); } catch (Exception ex) { return "threw " + ex.GetType().Name; }
 }
-AudioBookProvider ProviderWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null) =>
-    new(MetaWith(openLibrary, audible), index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
+AudioBookProvider ProviderWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null, System.Net.Http.HttpMessageHandler? iTunes = null) =>
+    new(MetaWith(openLibrary, audible, iTunes), index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
 // The covers the provider offers the book, by address.
-Task<string> CoversOffered(Dictionary<string, string> ids, System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null)
+Task<string> CoversOffered(Dictionary<string, string> ids, System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null, System.Net.Http.HttpMessageHandler? iTunes = null)
 {
     ResponseCache.Clear();
     var item = new AudioBook { Id = Guid.NewGuid(), Path = againFolder.Path + "/01 Part 1.mp3", Name = "Ancillary Justice", ProviderIds = ids };
-    return Asked(() => ProviderWith(openLibrary, audible).GetImages(item, default), r => string.Join(",", r.Select(i => i.Url)));
+    return Asked(() => ProviderWith(openLibrary, audible, iTunes).GetImages(item, default), r => string.Join(",", r.Select(i => i.Url)));
 }
 
 var lookupIds = new Dictionary<string, string> { [ProviderKeys.Match] = "OpenLibrary:OL42W" };
@@ -5807,6 +5907,16 @@ var lookupAnswer = await Asked(() => lookupProvider.GetMetadata(lookupInfo, defa
 var lookupImages = await CoversOffered(lookupIds, lookupHttp);
 Check("a stored match that can't be asked: Jellyfin's refresh is told so, and offered no other edition's fields or cover",
     lookupAnswer.StartsWith("threw", StringComparison.Ordinal) && lookupImages.Length == 0, $"{lookupAnswer} | {lookupImages}");
+// A part of a book outside a series folder keeps its number in its name; the sources, which don't know it, are asked
+// without it, by Jellyfin's refresh and by the scan. A title edited in DogEar is asked for as it is.
+var partAsked = "";
+ResponseCache.Clear();
+await ProviderWith(new AnswerHandler(u => { partAsked += u.AbsolutePath == "/search.json" ? u.Query : ""; return (System.Net.HttpStatusCode.OK, """{"docs":[]}"""); }))
+    .GetMetadata(new SongInfo { Path = Root + "/Stephen King/It, Part 2/01.mp3", Name = "01" }, default);
+Check("a part of a book: the sources are asked for the book, without the part's number", partAsked.Contains("&title=It&", StringComparison.Ordinal), partAsked);
+Book PartBook(string title, bool inSeries = false) => new() { Key = "part", Id = Guid.NewGuid(), LibraryId = libId, Representative = ch[0], Files = [ch[0]], Title = title, FolderTitle = "It, Part 2", SeriesFromFolders = inSeries, FolderSeries = inSeries ? "Series" : null };
+Check("...by the scan too; an edited title, or one in a series folder, is asked for as it is",
+    PartBook("It, Part 2").SearchTitle == "It" && PartBook("It, Part 3").SearchTitle == "It, Part 3" && PartBook("It, Part 2", true).SearchTitle == "It, Part 2");
 // The search found the match itself: its cover is the book's own, and is offered (alone).
 var ownHttp = new AnswerHandler(u => u.AbsolutePath == "/search.json"
     ? (System.Net.HttpStatusCode.OK, """{"docs":[{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":77},{"key":"/works/OL8W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":88}]}""")
@@ -5830,6 +5940,36 @@ var oldAudible = new RouteHandler(new Dictionary<string, string>
 });
 var oldImages = await CoversOffered(new() { [ProviderKeys.Match] = "OpenLibrary:OL9W", [ProviderKeys.Audible] = "B0OLD00001" }, ownHttp, oldAudible);
 Check("a stored match that can't be asked, and a search that found only the book's older ASIN: no cover is offered", oldImages.Length == 0, oldImages);
+
+// iTunes searches by words, so another author's book of the same title can come first: no match, nor its cover, which
+// Jellyfin's automatic refresh would save. The author's own, found after it, is the match.
+RouteHandler ITunesFinds(params (int Id, string Author)[] found) => new(new Dictionary<string, string>
+{
+    ["/search"] = "{\"results\":[" + string.Join(",", found.Select(f => $$"""{"collectionId":{{f.Id}},"collectionName":"Ancillary Justice","artistName":"{{f.Author}}","artworkUrl100":"https://is1-ssl.mzstatic.com/{{f.Id}}/100x100bb.jpg"}""")) + "]}"
+});
+async Task<string> MatchAndCovers(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler iTunes)
+{
+    ResponseCache.Clear();
+    var match = await Asked(() => MetaWith(openLibrary, iTunes: iTunes).FindBestAsync("Ancillary Justice", "Ann Leckie", null, default), r => r.Match?.MatchId ?? "none");
+    return match + " | " + await CoversOffered(new(), openLibrary, iTunes: iTunes);
+}
+
+RouteHandler OpenLibraryFinds(string title, string author) => new(new Dictionary<string, string>
+{
+    ["/search.json"] = $$"""{"docs":[{"key":"/works/OL5W","title":"{{title}}","author_name":["{{author}}"],"cover_i":55}]}"""
+});
+var nothingFound = new NotFoundHandler();
+var otherAuthor = await MatchAndCovers(nothingFound, ITunesFinds((5, "Danielle Steel")));
+Check("only another author's book of the same title found: no match, and its cover isn't offered", otherAuthor == "none | ", otherAuthor);
+var bothAuthors = await MatchAndCovers(nothingFound, ITunesFinds((5, "Danielle Steel"), (7, "A. Leckie")));
+Check("the author's own book found after it: that one is the match, its cover the first",
+    bothAuthors.StartsWith("iTunes:7 | https://is1-ssl.mzstatic.com/7/", StringComparison.Ordinal), bothAuthors);
+// Open Library was asked for the author, and answers by the name it keeps: a pen name's, or another script's.
+var otherName = await MatchAndCovers(OpenLibraryFinds("Ancillary Justice", "Danielle Steel"), nothingFound);
+Check("a source that keeps to the author asked for: matched under another name of theirs", otherName == "OpenLibrary:OL5W | https://covers.openlibrary.org/b/id/55-L.jpg", otherName);
+// The author's other book, too far off to match (0.67): with no match, its cover would become this book's.
+var siblingBook = await MatchAndCovers(OpenLibraryFinds("Ancillary", "Ann Leckie"), nothingFound);
+Check("only the author's other book found: no match, and its cover isn't offered", siblingBook == "none | ", siblingBook);
 
 // A match in a source the admin took out of the settings is still the book's match: down, the book is left as it is too.
 var sourcesWere = Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources;

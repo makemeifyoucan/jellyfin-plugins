@@ -122,10 +122,10 @@ public sealed class BookMetadataService
             (ranked, answered) = await SearchAllAsync(title, author, ct).ConfigureAwait(false);
         }
 
-        var best = ranked.FirstOrDefault();
-        if (best is null || best.Score < Plugin.Config.MatchThreshold)
+        var best = ranked.FirstOrDefault(c => IsConfident(c, author));
+        if (best is null)
         {
-            _logger.LogDebug("No confident match for '{Title}' by '{Author}' (best {Score:0.00})", title, author, best?.Score ?? 0);
+            _logger.LogDebug("No confident match for '{Title}' by '{Author}' (best {Score:0.00})", title, author, ranked.FirstOrDefault()?.Score ?? 0);
             return (null, answered);
         }
 
@@ -133,6 +133,11 @@ public sealed class BookMetadataService
         var (detail, detailAnswered) = await GetDetailAsync(best, ct).ConfigureAwait(false);
         return (detail, answered && detailAnswered);
     }
+
+    // Whether a search result is close enough to be taken for the book with nobody asked: its score, and its author, as the
+    // title alone reaches the threshold for most pairs of authors.
+    private bool IsConfident(BookCandidate c, string? author) => c.Score >= Plugin.Config.MatchThreshold
+        && ((_sources.TryGetValue(c.Source, out var source) && source.KeepsToAuthor) || TextMatch.CanBeBy(author, c.Authors));
 
     /// <summary>The record of a match picked in Identify; null when there is none or it couldn't be asked.</summary>
     public async Task<BookCandidate?> GetByMatchIdAsync(string matchId, CancellationToken ct)
