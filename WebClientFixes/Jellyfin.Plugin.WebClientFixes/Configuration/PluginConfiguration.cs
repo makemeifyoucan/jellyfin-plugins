@@ -54,6 +54,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the song or episode picked in a list is the one that plays, when others in the list are gone from the server or the list has more than 300 (jellyfin-web #8419, #5374).</summary>
     public bool FixListPick { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether an episode or song just deleted leaves the list it was deleted from, instead of staying there until the page is opened again (jellyfin discussion #10700).</summary>
+    public bool FixDeletedRows { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
     public bool FixShuffleOrder { get; set; } = true;
 

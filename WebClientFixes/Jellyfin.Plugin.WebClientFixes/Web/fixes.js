@@ -105,6 +105,7 @@
     // @include fixes/library-options.js
     // @include fixes/home-rows.js
     // @include fixes/list-pick.js
+    // @include fixes/deleted-rows.js
     // @include fixes/shuffle-order.js
     // @include fixes/repeat-mode.js
     // @include fixes/library-flash.js

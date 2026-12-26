@@ -751,6 +751,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="deleted-rows">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixDeletedRows"><span>Deleted episodes and songs stay in the list</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After you delete an episode on its season's page or a song on its album's, it stays in the list until you open the page again.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin asks the list to refresh, but the lists on an item's page have nothing to refresh with. The fix takes the deleted item out of the list once the server has deleted it. The play queue is left alone, and so are TVs. Jellyfin discussion:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/discussions/10700" target="_blank" rel="noopener">jellyfin #10700</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="shuffle-order">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
