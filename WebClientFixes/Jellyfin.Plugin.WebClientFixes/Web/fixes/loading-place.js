@@ -21,9 +21,8 @@
 //   reaches its player, so the two share them, and the second press hasn't played because the first has. With no
 //   number (neither skipped-load nor next-stop on), it counts as played. An item picked from the queue while a press
 //   of it is still on its way is that press's play, as its stream copies the press's number (2761): not played yet,
-//   so kept at the place fetched with it. The press's own stream, left with no number, then counts as played where
-//   the press shares its playOptions with one that has (above); a press made after that, with playOptions of its
-//   own, is kept at that place too;
+//   so kept at the place fetched with it. The press's own stream, left with no number, counts as played once any
+//   stream has played for the press's playOptions, and is kept at that place until then;
 // - one opened at its beginning (its playOptions' start, not its stream's: a change made before anything loaded has
 //   its stream start at 0 wherever the item was opened), or with no saved place;
 // - one with several versions: the server books the stop on the version played, UserData may be another one's;

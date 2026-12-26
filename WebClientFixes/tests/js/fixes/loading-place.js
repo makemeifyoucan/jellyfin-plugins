@@ -278,21 +278,32 @@ test('loading-place', async check => {
     }));
     // later: the second press made once the first's stream has reached its player and plays, so with playOptions of
     // its own, which nothing has played for: the queue's stream and the press's own are both at the place fetched.
-    const later = await Promise.all(['f=loading-place,skipped-load,next-stop', 'f=loading-place,next-stop'].map(async f => {
-        const t = await loadingAt(f);
+    // played: the same, but the queue's stream plays before the press goes on: something has played for the press's
+    // playOptions by then, so its own stream, with no number, counts as played (Jellyfin's 0:00).
+    const laterPress = (f, played) => loadingAt(f).then(async t => {
         await t.begin(); t.media.advance(t.el, 30); await t.resumedAgain();
         t.pm.unhold('precheck');
         t.pm.setCurrentPlaylistItem(t.pm.streamInfos[1].item.PlaylistItemId); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads();
-        await t.pm.stop(t.video); await followed();
+        if (played) {
+            const started = t.startedItems();
+            t.media.metadata(t.loading().pop(), 600); await until(() => t.startedItems() !== started, 30000); await followed();
+        } else {
+            await t.pm.stop(t.video); await followed();
+        }
         t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads();
         await t.pm.stop(t.video); await followed();
         return t;
-    }));
+    });
+    const BOTH = ['f=loading-place,skipped-load,next-stop', 'f=loading-place,next-stop'];
+    const [later, played] = await Promise.all([Promise.all(BOTH.map(f => laterPress(f, false))), Promise.all(BOTH.map(f => laterPress(f, true)))]);
     const taken = t => t.first === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES} counted 1` && t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES},0` && appliedCount(t.w, 'loading-place') === 1;
     check('loading-place: an item resumed twice, picked from the queue while the second press is on its way, stopped while it loads: that press\'s play, at the place fetched with the item; the press\'s own stream then at 0:00', taken(numbered), `first ${numbered.first}; ${numbered.told()}`);
     check('loading-place: ...next-stop\'s numbers alone: the same', taken(stops), `first ${stops.first}; ${stops.told()}`);
     for (const t of later) {
         check('loading-place: ...the second press made after the first\'s stream reached its player: the queue\'s stream and the press\'s own both at the place fetched with the item', t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES},${FIVE_MINUTES}` && appliedCount(t.w, 'loading-place') === 2, t.told());
+    }
+    for (const t of played) {
+        check('loading-place: ...and once the queue\'s stream has played: the press\'s own stream, stopped while it loads, as Jellyfin reads it', t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES},0` && !appliedCount(t.w, 'loading-place'), t.told());
     }
     check('loading-place: ...no fix that numbers the plays on: the queue\'s stream at 0:00 as without the fix, nothing counted or judged', alone.first === `${FIVE_MINUTES + HALF_A_MINUTE},0 counted 0` && untold(alone), `first ${alone.first}; ${alone.told()}`);
 });
