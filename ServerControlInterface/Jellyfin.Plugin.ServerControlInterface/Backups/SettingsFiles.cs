@@ -46,8 +46,8 @@ public static class SettingsFiles
     /// <summary>Every settings file with what is in it, by path, and those left out.</summary>
     /// <param name="paths">Where the server keeps them.</param>
     /// <param name="cancellationToken">Gives it up.</param>
-    /// <param name="exists">Whether the disk has a file by this name. Given by tests alone, for a disk that ignores case.</param>
-    public static async Task<(List<(string Path, byte[] Bytes)> Files, List<SettingsBackupLeftOut> LeftOut)> ReadAsync(IServerApplicationPaths paths, CancellationToken cancellationToken, Func<string, bool>? exists = null)
+    /// <param name="open">The file that opens under a name, null for none. Given by tests alone, for a disk that ignores case.</param>
+    public static async Task<(List<(string Path, byte[] Bytes)> Files, List<SettingsBackupLeftOut> LeftOut)> ReadAsync(IServerApplicationPaths paths, CancellationToken cancellationToken, Func<string, string?>? open = null)
     {
         var files = new List<(string Path, byte[] Bytes)>();
         var leftOut = new List<SettingsBackupLeftOut>();
@@ -76,7 +76,7 @@ public static class SettingsFiles
 
         // Jellyfin and most plugins write a settings file in place: it is cut short while they do. Those are read again, all
         // after one wait, so a disk that has filled up and cut many short doesn't use up the time a stop gives this.
-        var cutShort = await TakeAsync(Find(paths, exists ?? File.Exists), false).ConfigureAwait(false);
+        var cutShort = await TakeAsync(Find(paths, open ?? (f => File.Exists(f) ? f : null)), false).ConfigureAwait(false);
         if (cutShort.Count > 0)
         {
             await Task.Delay(Again, cancellationToken).ConfigureAwait(false);
@@ -105,11 +105,11 @@ public static class SettingsFiles
     /// The settings files, each with its name in a copy. A folder that can't be listed is thrown: a copy without it would
     /// look whole.
     /// </summary>
-    // On a disk that ignores case (Windows), a file renamed in other capitals (System.xml) still goes by the name it is read
-    // by, which is how the rest of this code knows it. Such a disk is known by having a file under a name it doesn't list.
-    // With two files that could be the one (a share that lists both), each keeps its own. A plugin's file keeps its own too:
-    // the name the plugin reads is known only while it runs, and the file would change names as it is turned off and on.
-    private static IEnumerable<(string Name, string File)> Find(IServerApplicationPaths paths, Func<string, bool> exists)
+    // Each file by the name Jellyfin reads it by. On a disk that ignores case (Windows), one renamed in other capitals
+    // (System.xml) still opens under that name, though the disk doesn't list it: what opens there is the file, whatever is
+    // listed. A plugin's file keeps the name listed: the one the plugin reads is known only while it runs, and the file
+    // would change names as it is turned off and on.
+    private static IEnumerable<(string Name, string File)> Find(IServerApplicationPaths paths, Func<string, string?> open)
     {
         foreach (var place in Places)
         {
@@ -117,16 +117,14 @@ public static class SettingsFiles
             {
                 var folder = Path.Combine(place.Folder(paths), inner);
                 var listed = FilesIn(folder, place.Extensions).Select(f => Path.GetFileName(f)).ToArray();
-                foreach (var name in listed)
+                var renamed = place.Reads.Where(r => !listed.Contains(r) && listed.Contains(r, StringComparer.OrdinalIgnoreCase) && open(Path.Combine(folder, r)) != null).ToArray();
+                foreach (var name in listed.Where(n => !renamed.Contains(n, StringComparer.OrdinalIgnoreCase)).Concat(renamed))
                 {
-                    var alone = listed.Count(n => Alike(n, name)) == 1;
-                    var read = alone ? Array.Find(place.Reads, r => Alike(r, name) && exists(Path.Combine(folder, r))) : null;
-                    yield return (place.Prefix + inner + (read ?? name), Path.Combine(folder, name));
+                    var file = Path.Combine(folder, name);
+                    yield return (place.Prefix + inner + name, open(file) ?? file);
                 }
             }
         }
-
-        static bool Alike(string one, string other) => string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The libraries, by their folders' names.</summary>

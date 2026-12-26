@@ -227,9 +227,9 @@ static class PutBack
         Backups.Put(root, "config/Mine.xml", "<A/>");
         Backups.Put(root, Options, "<LibraryOptions/>");
         Backups.Put(root, Plugin, "<PluginConfiguration/>");
-        async Task<Dictionary<string, byte[]>> Read(Func<string, bool>? exists)
-            => (await SettingsFiles.ReadAsync(TwoCopies.PathsIn(root), default, exists)).Files.ToDictionary(f => f.Path, f => f.Bytes);
-        bool IgnoringCase(string file) => Directory.GetFiles(Path.GetDirectoryName(file)!).Contains(file, StringComparer.OrdinalIgnoreCase);
+        async Task<Dictionary<string, byte[]>> Read(Func<string, string?>? open)
+            => (await SettingsFiles.ReadAsync(TwoCopies.PathsIn(root), default, open)).Files.ToDictionary(f => f.Path, f => f.Bytes);
+        string? IgnoringCase(string file) => File.Exists(file) ? file : Array.Find(Directory.GetFiles(Path.GetDirectoryName(file)!), f => f.Equals(file, StringComparison.OrdinalIgnoreCase));
 
         var files = await Read(IgnoringCase);
         check("backup: on a disk that ignores case, a file of Jellyfin's renamed in other capitals goes by the name it is read by; a plugin's by its own",
@@ -252,9 +252,11 @@ static class PutBack
             files = await Read(null);
             check("backup: on a disk that minds case, a file in other capitals is a stray one, by its own name", files.ContainsKey("config/System.xml") && !files.ContainsKey(General) && files.ContainsKey(Options), string.Join(" ", files.Keys));
 
-            Backups.Put(root, "config/SYSTEM.xml", Backups.System12);
-            var twice = (await SettingsFiles.ReadAsync(TwoCopies.PathsIn(root), default, IgnoringCase)).Files.Select(f => f.Path).ToArray();
-            check("backup: two in other capitals, on a share that ignores case and lists both: no two files by one name", twice.Contains("config/System.xml") && twice.Contains("config/SYSTEM.xml") && !twice.Contains(General), string.Join(" ", twice));
+            Backups.Put(root, "config/SYSTEM.xml", Naming("CachePath", "/ssd/cache"));
+            files = await Read(IgnoringCase);
+            check("backup: two in other capitals, on a share that ignores case and lists both: one file, by the name it is read by, so its folders stay in a put back",
+                files.Keys.Count(k => k.Equals(General, StringComparison.OrdinalIgnoreCase)) == 1
+                && Encoding.UTF8.GetString(SettingsPutBackRules.Content(General, then[General], new SettingsNow(string.Empty, [], [], files))).Contains("<CachePath>/ssd/cache<", StringComparison.Ordinal), string.Join(" ", files.Keys));
         }
     }
 
