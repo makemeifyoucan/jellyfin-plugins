@@ -2400,6 +2400,9 @@ foreach (var (folder, wanted, held) in new (string, string, string[])[]
     ("The Mistborn Trilogy", "The Mistborn Saga", ["The Cosmere#1; The Mistborn Saga#1", "The Cosmere#2"]),
     ("The First Shannara Trilogy", "The Second Shannara Trilogy", ["The Second Shannara Trilogy#1; Shannara#4", "The Second Shannara Trilogy#2"]),
     ("Dragonlance Chronicles", "Dragonlance Chronicles", ["Dragonlance Chronicles#1; Dragonlance#1", "Dragonlance#2; Dragonlance Chronicles#2", "Dragonlance#4"]), // the umbrella's name but for such a word
+    ("Shannara Trilogy", "The Original Shannara Trilogy", ["The Original Shannara Trilogy#1; Shannara#1", "Shannara#2; The Original Shannara Trilogy#2", "Shannara#3"]), // all of the folder's words before the umbrella's name but for one
+    ("The Riftwar Cycle - The Riftwar Saga", "The Riftwar Saga", ["The Riftwar Cycle#1; The Riftwar Saga#1", "The Riftwar Saga#2; The Riftwar Cycle#2", "The Riftwar Cycle#3"]),
+    ("Mistborn - The Trilogy", "The Mistborn Saga", ["The Mistborn Saga#1; The Cosmere Trilogy#1", "The Cosmere Trilogy#2; The Mistborn Saga#2"]),
     ("The Mistborn Saga", "The Mistborn Saga", ["The Mistborn Saga#; The Cosmere#"]), // an omnibus alone: no number, but the folder's very name
     ("Neither", "Tales Ax", ["Tales Ax#1; Tales Bx#1"]), // alike in all: the same one in either order, or the news would start over with each change
     ("Neither", "Tales Ax", ["Tales Bx#1; Tales Ax#1"]),
@@ -7085,7 +7088,7 @@ Release(newsAgain);
 (string, string, string, string, string)[] wrongSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0COTHER09", "9", "BK_A", "Another Series", "2001-01-01")];
 (string, string, string, string, string)[] rightSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CLAST008", "8", "BK_A", "Children of Last", lastYear),
     ("B0CBOTH003", "6", "BK_A", "Children of Both", lastYear), ("B0CUSED004", "4", "BK_A", "Children of Two Lands", lastYear),
-    ("B0CPART001", "7", "BK_A", "Children of Parts (1 of 2)", lastYear)];
+    ("B0CPART001", "7", "BK_A", "Children of Parts (1 of 2)", lastYear), ("B0CMARK005", "5", "BK_A", "The Children\u2019s Path", lastYear)];
 (string, string, string, string, string)[] rightWithNext = [.. rightSeries, ("B0CNEXT009", "9", "BK_A", "Children of Next", lastYear)];
 var switched = new NewInSeries(newsLookup, svc, everyone, PathsAt(DataDirWith()), NullLogger<NewInSeries>.Instance);
 var switchNews = new List<string>();
@@ -7094,7 +7097,7 @@ foreach (var (fromSeries, itsBooks) in new (string, (string, string, string, str
     ("B0CWRONGSE", wrongSeries),
     ("B0CWRONGSE", [.. wrongSeries, ("B0COTHER10", "10", "BK_A", "Another Next", lastYear),
         ("B0CBOTH003", "11", "BK_A", "Children of Both", lastYear), ("B0CUKED012", "12", "BK_A", "Children of Two Lands", lastYear),
-        ("B0CPART002", "13", "BK_A", "Children of Parts (2 of 2)", lastYear)]),
+        ("B0CPART002", "13", "BK_A", "Children of Parts (2 of 2)", lastYear), ("B0CMARK014", "14", "BK_A", "The Children's Path", lastYear)]),
     ("B0CTSERIES", rightSeries),
     ("B0CTSERIES", rightWithNext),
     ("B0CTSERIES", rightSeries),
@@ -7106,12 +7109,13 @@ foreach (var (fromSeries, itsBooks) in new (string, (string, string, string, str
     switchNews.Add(await switched.CheckAsync(default) + ":" + string.Join("+", switched.For(user, 10).Select(n => n.Sequence + " " + n.Title).Order(StringComparer.Ordinal)));
 }
 
+const string carried = "4 Children of Two Lands+5 The Children\u2019s Path+6 Children of Both", carriedAndNext = carried + "+9 Children of Next";
 Check("new in series: the list from another series now: its back catalogue isn't news, its next book is, once",
     switchNews.SequenceEqual(new[]
     {
-        "0:", "4:10 Another Next+11 Children of Both+12 Children of Two Lands+13 Children of Parts (2 of 2)",
-        "0:4 Children of Two Lands+6 Children of Both", // of the old series' news, the books this one lists too, under its numbers (one as another edition)
-        "1:4 Children of Two Lands+6 Children of Both+9 Children of Next", "0:4 Children of Two Lands+6 Children of Both+9 Children of Next", "0:4 Children of Two Lands+6 Children of Both+9 Children of Next"
+        "0:", "5:10 Another Next+11 Children of Both+12 Children of Two Lands+13 Children of Parts (2 of 2)+14 The Children's Path",
+        "0:" + carried, // of the old series' news, the books this one lists too, under its numbers (one as another edition)
+        "1:" + carriedAndNext, "0:" + carriedAndNext, "0:" + carriedAndNext
     }), string.Join(" | ", switchNews));
 Release(switched);
 // Announced by an older version, though out for years: not news in the new watch either.
