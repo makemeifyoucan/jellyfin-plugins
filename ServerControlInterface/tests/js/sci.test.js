@@ -1761,6 +1761,10 @@ run(async () => {
         el.removeAttribute('src');
         goTo(t, '#/home');
         await wait(100);
+        // The app put away with the card showing, and its page then thrown out: no pagehide comes.
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange', { bubbles: true }));
+        const discarded = JSON.parse(t.w.sessionStorage.getItem('sci-restart'));
+        t.w.ServerControlInterface.state().mon.backAt -= 2 * 3600000;
         t.w.dispatchEvent(new t.w.Event('pagehide'));
         const byHand = JSON.parse(t.w.sessionStorage.getItem('sci-restart')); // the page reloaded with the card showing
         t.click(t.card().querySelector('[data-sci="reload"]'));
@@ -1769,6 +1773,9 @@ run(async () => {
         const t2 = await open({ session });
         check('playing: Reload now two hours later: the report shows after the reload', !!t2.card() && /Broken/.test(t2.card().textContent), t2.card() && t2.card().textContent);
         const t3 = await open({ session: byHand });
+        const t4 = await open({ session: discarded });
+        check('playing: ...and after its tab was put away and thrown out', !!t4.card() && /Broken/.test(t4.card().textContent), t4.card() && t4.card().textContent);
+        await shut(t4);
         check('playing: ...and after a reload by hand', !!t3.card() && /Broken/.test(t3.card().textContent), t3.card() && t3.card().textContent);
         await shut(t3);
         await shut(t2);

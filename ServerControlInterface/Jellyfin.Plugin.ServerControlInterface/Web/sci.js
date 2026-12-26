@@ -1008,8 +1008,7 @@
         if (mon) {
             mon.phase = 'report';
             mon.reloadAt = null;
-            mon.backAt = Date.now(); // the report shows after it however late an offered one comes (resume)
-            save();
+            keepReport(); // it shows after the reload however late an offered one comes
             restoreTitle(mon);
             mon = owed = null; // the next page's now: this one's timers go on until the server answers, and change nothing
             render();
@@ -1057,7 +1056,7 @@
     // Each reader is a dialog that goes once closed (12.4's src/plugins/bookPlayer/plugin.js:286-300, and comicsPlayer's and
     // pdfPlayer's alike).
     function readerOpen() {
-        return !!document.querySelector('#bookPlayer,#comicsPlayer,#pdfPlayer');
+        return document.querySelector('#bookPlayer,#comicsPlayer,#pdfPlayer');
     }
 
     function notify() {
@@ -1110,13 +1109,16 @@
     });
 
     // A report still showing as the page goes (reloaded by hand) is kept a while from now (resume), however long it waited
-    // behind a reader, in a hidden tab or through the computer's sleep.
-    window.addEventListener('pagehide', function () {
+    // behind a reader, in a hidden tab or through the computer's sleep. As its tab is hidden too: a phone can throw such a
+    // page out without a pagehide.
+    function keepReport() {
         if (mon && mon.phase === 'report') {
             mon.backAt = Date.now();
             save();
         }
-    });
+    }
+    window.addEventListener('pagehide', keepReport);
+    document.addEventListener('visibilitychange', keepReport);
 
     // A background tab's timers slow down: look again the moment it is shown.
     document.addEventListener('visibilitychange', function () {
