@@ -704,9 +704,6 @@ function hookNextStops(pm) {
                 themeTaken = !!h;
                 return repairing('next-stop') && themeStopAnswered(h, current) ? Promise.resolve() : run();
             }
-            if (repairing('next-stop')) {
-                forgetPicks(); // skipped-load's
-            }
             if (!h || !usersStop(player, current, h)) {
                 return run();
             }

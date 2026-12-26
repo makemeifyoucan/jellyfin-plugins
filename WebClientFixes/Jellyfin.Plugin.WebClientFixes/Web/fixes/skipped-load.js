@@ -40,7 +40,9 @@
 //    stops for the pick (2646). A photo or a book, which plays beside it, only holds it back while asked for.
 //    One page's theme media stopped for the next page's leaves its player current with no stream until that one plays:
 //    given its last one, so that a pick meanwhile isn't lost (5).
-//    Left: theme media asked for first whose bitrate test ends once the pick loads or plays: Jellyfin stops that for it.
+//    Left: a pick stopped or dropped as it loads never settles, so theme media stays silent for the rest of its 15 s
+//    (ending it at the Stop was tried: what still starts after one then played with the theme song). And theme media
+//    asked for first whose bitrate test ends once the pick loads or plays: Jellyfin stops that for it.
 //    playThePick and firstPlay run before every other fix's part, which so never hears of what isn't played (5, 6).
 // The item that reaches a player last wins, not the one picked last: nothing ties a stream to its pick. With nothing
 // playing, a film's request can answer after the song picked over it, which it then takes the place of. And one of the
@@ -130,9 +132,6 @@ function dropsAnswer(load) {
 function dropLoad(load) {
     var player = load.player;
     closeLoad(load);
-    if (!themeStream(load.stream)) {
-        picksUnderWay.shift(); // its play never settles; asked for before any other still under way
-    }
     tellDropped(load);
     silenceOrphan(player, load);
     if (holdsElement(load)) {
@@ -154,11 +153,6 @@ function pickUnderWay() {
     var now = Date.now();
     picksUnderWay = picksUnderWay.filter(function (at) { return now - at < PLAY_SETTLES; });
     return picksUnderWay.length > 0;
-}
-
-// At a Stop of the user's that next-stop sees to: no pick made before it starts any more, nor does its play settle.
-function forgetPicks() {
-    picksUnderWay = [];
 }
 
 // Rule 6: whether theme media may start.

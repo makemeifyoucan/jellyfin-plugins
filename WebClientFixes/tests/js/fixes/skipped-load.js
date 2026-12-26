@@ -400,17 +400,6 @@ test('skipped-load', async check => {
     check('skipped-load: a theme song asked for after a Stop as a film loaded doesn\'t play beside the film that starts all the same', silent && left.sounding() === 'film1' && left.startedItems() === 'film1' && left.counted() === 1 && !left.failed(), left.detail());
     await left.pm.stop(); await wait(500); await left.pick(songItem('theme1'), THEME_PLAY); await until(() => left.now() === 'theme1', 9000);
     check('skipped-load: ...and plays once that film is stopped', left.sounding() === 'theme1', left.detail());
-    // With next-stop, nothing stopped as it loads starts any more: the next page's theme song plays at once. So it does
-    // once a song skipped as it loaded is dropped, and the one after it stopped.
-    const again = async (fixes, before) => {
-        const t = await skips(fixes);
-        await before(t); await t.pm.stop(); await wait(1500);
-        await t.ask(songItem('theme1'), THEME_PLAY); await until(() => t.now() === 'theme1', 2000); await followed();
-        return t;
-    };
-    const stops = await Promise.all([again(EVERY, t => t.pickHeld('head', song1)), again(EVERY, t => overSong(t, 'head')),
-        again('f=skipped-load', async t => { await overSong(t, 'head'); await t.pick(song3); await until(() => t.now() === 'song3', 9000); await t.head(); })]);
-    check('skipped-load: a theme song asked for after a Stop as a song loaded, or after one skipped, plays', stops.every(t => t.sounding() === 'theme1' && t.now() === 'theme1' && !t.failed()), stops.map(t => t.detail()).join(' | '));
     // Android app: a song skipped for a film whose request answered late, in the app's player, its own stream still the
     // audio player's: a new quality or a seek doesn't bring it back.
     const skipped = await skips('f=skipped-load', APP);
