@@ -132,8 +132,8 @@ public static class SettingsPutBackRules
     /// <summary>Why a file of a copy can't be put back (<see cref="SettingsBackupChoice.Blocked"/>), or null when it can.</summary>
     public static string? Blocked(string path, SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
     {
-        // Exact names alone, on Windows too, where any other case is the same file: the rules below go by them, and elsewhere
-        // nothing would read what was put back. A plugin that is turned off doesn't say its file's name, and isn't held to one.
+        // Exact names alone: the rules below go by them, and SettingsFiles already gives Jellyfin's own files, if renamed on
+        // Windows, their exact names. A plugin that is turned off doesn't say its file's name, and isn't held to one.
         var plugin = IsPlugin(path) ? Installed(path, copy, now) : null;
         if (SettingsParts.IsRecased(path) || (plugin?.File is { } read && SettingsFiles.PluginsPrefix + read != path))
         {
