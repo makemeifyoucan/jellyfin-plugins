@@ -15,7 +15,7 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 public static partial class TextMatch
 {
     /// <summary>The rank of a series of the folder's very name (<see cref="NamesSeries"/>).</summary>
-    public const int SameName = 4;
+    public const int SameName = 5;
 
     private const int MaxCompare = 200;
 
@@ -77,6 +77,14 @@ public static partial class TextMatch
 
         return SpaceRegex().Replace(sb.ToString(), " ").Trim();
     }
+
+    /// <summary>
+    /// Whether two titles have the same words, in brackets too ("(1 of 2)" isn't "(2 of 2)"), whatever their case, accents
+    /// and punctuation.
+    /// </summary>
+    public static bool SameTitle(string? a, string? b) => Normalise(Unbracketed(a)) == Normalise(Unbracketed(b));
+
+    private static string? Unbracketed(string? s) => s?.Replace('(', ' ').Replace('[', ' ');
 
     /// <summary>
     /// 0..1 similarity of title <paramref name="a"/> (what we have: a folder title, a search) to title <paramref name="b"/>
@@ -267,9 +275,11 @@ public static partial class TextMatch
 
     /// <summary>
     /// How well a folder's name names the series <paramref name="title"/>, going by whole words (articles and "of" aside).
-    /// Rank 4 (<see cref="SameName"/>): the same name; 3: every word of the folder's is in it ("City Watch", "Discworld:
-    /// Ankh-Morpork City Watch"), or it differs in a word like "series" alone; 2 and 1: the same for what follows the folder's dash or colon ("Realm of the Elderlings - The Farseer Trilogy");
-    /// 0: neither. Shared: the share of both names' words that they have in common.
+    /// Rank 5 (<see cref="SameName"/>): the same name; 4: every word of the folder's is in it ("City Watch", "Discworld:
+    /// Ankh-Morpork City Watch"); 3 and 2: the same for what follows the folder's dash or colon ("Realm of the Elderlings -
+    /// The Farseer Trilogy"); 1: either is the same but for words that say only that it is a series ("Discworld Series",
+    /// Discworld; "The Mistborn Trilogy", The Mistborn Saga); 0: none of these. Shared: the share of both names' words that
+    /// they have in common.
     /// </summary>
     public static (int Rank, double Shared) NamesSeries(string? folder, string? title)
     {
@@ -278,21 +288,19 @@ public static partial class TextMatch
         var theirs = Tokens(Normalise(title));
         var cut = Math.Max(SpacedDash(name), name.LastIndexOf(": ", StringComparison.Ordinal));
         var after = cut > 0 ? Tokens(Normalise(name[(cut + 1)..])) : [];
-        var whole = Names(ours, theirs);
-        return (whole > 0 ? whole + 2 : Names(after, theirs), Overlap(ours, theirs).Jaccard);
+        var (whole, part) = (Names(ours, theirs), Names(after, theirs));
+        var rank = whole > 0 ? whole + 3 : part > 0 ? part + 1 : SameButForSeriesWords(ours, theirs) || SameButForSeriesWords(after, theirs) ? 1 : 0;
+        return (rank, Overlap(ours, theirs).Jaccard);
     }
 
-    // 2: the same words; 1: all of ours are among theirs, or the same but for words that say only that it is a series
-    // ("Discworld Series", Discworld; "The Mistborn Trilogy", The Mistborn Saga); 0: neither.
-    private static int Names(HashSet<string> ours, HashSet<string> theirs)
-    {
-        if (ours.Count > 0 && ours.All(w => theirs.Any(t => SameWord(w, t))))
-        {
-            return ours.Count == theirs.Count ? 2 : 1;
-        }
+    // 2: the same words; 1: all of ours are among theirs; 0: neither.
+    private static int Names(HashSet<string> ours, HashSet<string> theirs) =>
+        ours.Count == 0 || !ours.All(w => theirs.Any(t => SameWord(w, t))) ? 0 : ours.Count == theirs.Count ? 2 : 1;
 
+    private static bool SameButForSeriesWords(HashSet<string> ours, HashSet<string> theirs)
+    {
         var own = ours.Except(SeriesWords).ToHashSet(StringComparer.Ordinal);
-        return own.Count > 0 && own.SetEquals(theirs.Except(SeriesWords)) ? 1 : 0;
+        return own.Count > 0 && own.SetEquals(theirs.Except(SeriesWords));
     }
 
     // The first dash with a space on each side ("Red Rising - Golden Son"), not a hyphen inside a word ("Spider-Man").

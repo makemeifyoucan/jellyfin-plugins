@@ -3738,6 +3738,21 @@ run(async () => {
         };
         const YES = () => ({ Moved: true }), NO = () => ({ Moved: false });
 
+        {
+            // A jump made while paused, the way back from it still open: over once the book goes on where another device got to.
+            const t = await paused(YES, { plan: { StartIndex: 2, StartPositionTicks: 200 * TICKS } });
+            const button = () => (t.doc.querySelector('.abp-back-to:not(.abp-back-gone) button') || { textContent: null }).textContent;
+            t.hub.seek(290 * TICKS);
+            await turns();
+            playTo(t.w, t.a, 290);
+            const shown = button();
+            t.later(60000);
+            t.pm.unpause();
+            await wait(2500);
+            playTo(t.w, t.a, t.a.currentTime + 0.2);
+            check('way back: gone as Play goes on where another device got to', /^Back to 6:/.test(shown) && playingItem(t) === MULTI_IDS[2] && button() === null, shown + ' ' + playingItem(t) + ' ' + button());
+            t.w.close();
+        }
         for (const method of ['DirectPlay', 'Transcode']) {
             const t = await paused(YES, { method });
             t.pm.unpause();
@@ -17117,6 +17132,71 @@ run(async () => {
             const on = doc.activeElement;
             check('way back: on a TV its focus goes on to ' + (player ? 'the player' : 'the page') + ' as it fades', had && wayBack(doc) === null && on !== doc.body && !on.closest('.abp-back-to')
                 && !!on.closest(player ? '.abp-player' : '.page'), had + ' ' + on.outerHTML.slice(0, 120));
+            w.close();
+        }
+
+        // ---------------- the review before a release: files added, starts that fail, a file's end
+        for (const jumped of [false, true]) {
+            // A file added before the one playing, the page's details asked for again: the listener hasn't moved, and a way
+            // back shown already leads to the same file.
+            const extra = { Index: 0, ItemId: 'bbbb0000000000000000000000000000', Name: 'Part 0', RuntimeTicks: 5 * MIN, BookStartTicks: 0 };
+            const more = JSON.parse(JSON.stringify(multi));
+            more.Files = [extra].concat(more.Files.map((f, i) => Object.assign(f, { Index: i + 1, BookStartTicks: (i + 1) * 5 * MIN })));
+            more.Chapters = more.Files.map((f, i) => Object.assign({}, multi.Chapters[0], { Index: i, Title: f.Name, FileIndex: i, ItemId: f.ItemId, BookStartTicks: f.BookStartTicks }));
+            more.Book.DurationTicks = 20 * MIN;
+            let now = multi;
+            const t = await playingAt(multiFiles[1].ItemId, 100, { __play: (plan, q) => Object.assign(byPlace(now)(plan, q), { ItemIds: now.Files.map(f => f.ItemId) }) }), { w, doc, pm, routes } = t;
+            await openQueue(w);
+            if (jumped) {
+                pm.nextTrack();
+                await wait(1000);
+                await landed(t);
+            }
+            const before = wayBack(doc);
+            now = routes['Audiobooks/Books/book2'] = more;
+            doc.querySelector('.abp-player [data-act="favorite"]').click();
+            await wait(500);
+            await landed(t);
+            check('way back: ' + (jumped ? 'to the same place' : 'none') + ' as a file is added before the one playing', before === (jumped ? 'Back to 6:45' : null) && wayBack(doc) === (jumped ? 'Back to 11:45' : null), before + ' ' + wayBack(doc));
+            if (jumped) {
+                tapBack(doc);
+                await wait(1000);
+                await landed(t);
+                check('... and a tap goes there', playingItem(t) === multiFiles[1].ItemId && Math.abs(t.a.currentTime - 105) < 1, playingItem(t) + ' ' + t.a.currentTime);
+            }
+            w.close();
+        }
+        for (const how of ['refused', 'stopped as it loads']) {
+            // A start of DogEar's that never plays, then the book from Jellyfin's own page, which auto-resume moves.
+            const t = await setup('#/home', { __play: plan => (how === 'refused' ? Promise.reject(new TypeError('Failed to fetch')) : wait(1500).then(() => plan)) }), { w, doc, pm, hub } = t;
+            w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+            await wait(1000);
+            doc.querySelector('.abp-book [data-act="resume"]').click();
+            await wait(500);
+            if (how !== 'refused') {
+                pm.stop();
+            }
+            await wait(2500);
+            const none = !playingItem(t);
+            t.a = await addAudio(w, A1, 0);
+            await wait(1300);
+            playTo(w, t.a, 1.5);
+            hub.seek((12 * 60 + 5) * TICKS);
+            await landed(t);
+            check('way back: none as auto-resume moves a book, after a start of DogEar\'s ' + how, none && t.a.currentTime > 12 * 60 && wayBack(doc) === null, none + ' ' + t.a.currentTime + ' ' + wayBack(doc));
+            w.close();
+        }
+        {
+            // A chapter of another file picked in a file's last seconds, the server slow: the file plays to its end meanwhile.
+            const t = await playingAt(multiFiles[0].ItemId, 4 * 60 + 50, { __play: (plan, q) => wait(2500).then(() => byPlace(multi)(plan, q)) }), { w, doc } = t;
+            await openQueue(w);
+            pickChapter(t, 2);
+            await wait(300);
+            playTo(w, t.a, 299);
+            await playToEnd(w, t.a);
+            await wait(4000);
+            await landed(t);
+            check('way back: from a chapter picked as its file ended', playingItem(t) === multiFiles[2].ItemId && /^Back to 4:5/.test(wayBack(doc)), playingItem(t) + ' ' + wayBack(doc));
             w.close();
         }
 
