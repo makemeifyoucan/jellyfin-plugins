@@ -165,7 +165,11 @@ function loadAgain(wait) {
         keepAudioTrack(wait);
     }, { once: true });
     if (wait.plays) {
-        el.play().catch(noop);
+        el.play().catch(function (error) {
+            if (error && error.name === 'AbortError') { // paused by the user, not by a load that failed
+                wait.plays = false;
+            }
+        });
     }
     applied('server-wait', 'went on with a stream at ' + clock(place * 10000000) + ' once the server answered');
 }
