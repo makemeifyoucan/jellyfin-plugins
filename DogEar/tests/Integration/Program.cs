@@ -1764,6 +1764,17 @@ Check("a chapter of file 1 picked in the last file's last seconds, its Stop late
 Raise("PlaybackStopped", StopOf(ch[0], 0, "file1"));
 store.Remove(user.Id, ch.Select(c => c.Id));
 
+// A place dated back is the play's own: one set or cleared by hand between the two writes stays the listener's.
+var (dated, heardAt) = (Guid.NewGuid(), DateTime.UtcNow.AddMinutes(-1));
+store.Set(user.Id, dated, 5, true, playedOn: "phone");
+store.Set(user.Id, dated, 7, false);
+var byHandAt = store.Get(user.Id, dated)?.T;
+store.DateBack(user.Id, dated, "phone", null, heardAt);
+Check("a place set by hand just after a play's isn't dated back", store.Get(user.Id, dated) is { P: 7 } byHand && byHand.T == byHandAt, store.Get(user.Id, dated)?.T.ToString("O"));
+store.Remove(user.Id, new[] { dated });
+store.DateBack(user.Id, dated, "phone", null, heardAt);
+Check("a place cleared by hand just after a play's stays cleared", store.Get(user.Id, dated) is null, store.Get(user.Id, dated)?.P.ToString());
+
 ResetLateStop();
 if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
 store.Remove(user.Id, new[] { ch[1].Id }); // written anew, last: the same place again keeps its old time

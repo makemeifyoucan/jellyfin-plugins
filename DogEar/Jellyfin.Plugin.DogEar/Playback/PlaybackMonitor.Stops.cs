@@ -160,12 +160,10 @@ public sealed partial class PlaybackMonitor
                 continue;
             }
 
-            var place = finished ? runtime : ticks;
-            SetProgress(user, e, ref book, place, finished);
-            // A late Stop's place is dated back only now, so that a finish counted above. The same place again kept its date.
-            if (_store.Get(user.Id, e.Item.Id)?.T != prior?.T && HeardBefore(e, user, ref book, last) is { } heard)
+            SetProgress(user, e, ref book, finished ? runtime : ticks, finished);
+            if (HeardBefore(e, user, ref book, last) is { } heard)
             {
-                _store.Set(user.Id, e.Item.Id, place, finished, heardUtc: heard, playedOn: e.Session?.DeviceId);
+                _store.DateBack(user.Id, e.Item.Id, e.Session?.DeviceId, prior?.T, heard); // only now, so that a finish counted
             }
         }
 
@@ -175,8 +173,9 @@ public sealed partial class PlaybackMonitor
     // When what a late Stop tells was heard: just before the book's next start in this session, if one came since this
     // file's last report; null: now. A transcoded file's Stop is handled only once its transcode has ended
     // (PlaystateController.cs v12.4 lines 251-258), and dated then it would be the place over the file playing since
-    // (dogear-bug-converted-pick-late-stop). Such a Stop always carries a play session id (lines 252-255), one of a file
-    // played directly none: that one may be another tab's, whose play has gone on.
+    // (dogear-bug-converted-pick-late-stop). Such a Stop always carries a play session id (lines 252-255). One of a file
+    // played directly has none in DogEar's player, but has one in Jellyfin's own (playbackmanager.js v12.4 lines 312-331),
+    // where a file stopped in another tab is dated back too (dogear-limit-late-stop-dated-back).
     private DateTime? HeardBefore(PlaybackStopEventArgs e, User user, ref Book? book, LastPlace? last)
     {
         if (string.IsNullOrEmpty(e.PlaySessionId)
