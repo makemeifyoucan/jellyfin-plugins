@@ -64,20 +64,21 @@
 //    stopped again, at 0:00.
 //    A play with another plugin's mark, a book of DogEar's, makes older ones go no further the same way.
 // 9. A song or film picked while a book loads in another plugin's player, whose play is out of sight (2), plays, and
-//    that plugin ends the book's load as the song starts (DogEar: giveWay). Where the book starts first, both
-//    would play, and a Stop would end the song alone (seen live on 12.4): playbackManager stopped nothing for the
-//    song, asked for with no player current. The book isn't this fix's to stop, so the song goes: its load as the book
-//    starts (playbackstart), or, still being fetched then, as its player is handed its stream (startedElsewhere).
-// Left: the song or film rule 9 drops, though picked last. One of the user's that has started in Jellyfin's players,
-// picked first or last, plays on beside the other, as Jellyfin has it: stopping it could stop the later pick, and
-// would empty a queue both are in. A play with no number (theme media, Next) is told from the others by where it is,
-// as before. A newer play that fails once the older one was refused or dropped leaves nothing playing. A play is
-// numbered as playbackManager.play is called: what jellyfin-web asks the server for first (an instant mix, a trailer,
-// a programme of a channel) counts as picked when that answer comes. A channel is refused only where the players are
-// asked, before the server opens its stream, which only a stop report closes: once fetched it is handed on, as is any
-// other stream the server opened (liveStream), and something picked meanwhile over a playing item is lost, as before;
-// over nothing, the one whose stream comes last plays (beside a book of another plugin's player). Lost as before, too:
-// a pick made while the one before it, picked over a playing item, loads in its player.
+//    that plugin ends the book's load as the song starts (DogEar: giveWay). Where the book starts first, both would
+//    play, and a Stop would end the song alone (seen live on 12.4): playbackManager stopped nothing for the song, asked
+//    for with no player current. The book isn't this fix's to stop, so the song goes (startedElsewhere): not started as
+//    its player is handed its stream, or its load ended once the book has started and hasn't failed (FAILED_START).
+// Left: the song or film rule 9 drops, though picked last, and though the book fails later (a retry, 3518, failing
+// too). One of the user's that has started in Jellyfin's players, picked first or last, plays on beside the other, as
+// Jellyfin has it: stopping it could stop the later pick, and would empty a queue both are in. A play with no number
+// (theme media, Next) is told from the others by where it is, as before. A newer play that fails once the older one
+// was refused or dropped leaves nothing playing. A play is numbered as playbackManager.play is called: what
+// jellyfin-web asks the server for first (an instant mix, a trailer, a programme of a channel) counts as picked when
+// that answer comes. A channel is refused only where the players are asked, before the server opens its stream, which
+// only a stop report closes: once fetched it is handed on, as is any other stream the server opened (liveStream), and
+// something picked meanwhile over a playing item is lost, as before; over nothing, the one whose stream comes last
+// plays (beside a book of another plugin's player). Lost as before, too: a pick made while the one before it, picked
+// over a playing item, loads in its player.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
 // start; a load of a stream the server opened, a channel's (liveStream); photos and books, which play beside a song;
@@ -88,6 +89,7 @@ var openLoads = []; // the loads: { stream, player }, and once so: over, passed,
 var picksUnderWay = []; // when each play not of theme media was asked for, until it settles
 var channelPlays = {}; // the numbers of the channels' plays (playChosen)
 var themeIds = null; // the items of the last theme media asked for, no song or video of the user's since
+var FAILED_START = 200; // ms: playbackManager reports a play that failed as started, and ends it 100 ms on (2774-2782)
 var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
 
 // Whether a load is ended by a stream one of Jellyfin's players goes on to: theme media ends theme media alone.
@@ -164,9 +166,9 @@ function tookElement(load) {
     return !!hls && !!el && hls.media === el && isStreamUrl(player.currentSrc(), load);
 }
 
-// Whether a load is over (rules 2 and 6).
+// Whether a load is over (rules 2, 6 and 9).
 function isOver(load) {
-    load.over = load.over || (themeStream(load.stream) && !themeDue(load.stream));
+    load.over = load.over || (themeStream(load.stream) && !themeDue(load.stream)) || startedElsewhere();
     return load.over;
 }
 
@@ -302,12 +304,14 @@ function withhold(player, stream, had, tell, current) {
     return new Promise(noop);
 }
 
-// Rule 9: whether another plugin's player is current with an item that has started, its stream being changed or not (a
-// reload's is marked started only as it plays: 1810). Not one playbackManager stopped for the item now handed over: it
-// has taken that player's stream away (3627).
+// Rule 9: whether another plugin's player is current with an item of the user's that has started, its stream
+// being changed or not (a reload's is marked started only as it plays: 1810). Not one playbackManager stopped for the
+// item now handed over: it has taken that player's stream away (3627). Nor an e-book or a photo: opened, it is handed
+// to its player with no word to playbackManager (playOther, 2343).
 function startedElsewhere() {
     var current = currentPlayer(foundPm), stream = current && current.streamInfo;
-    return otherLocalPlayer(current) && !!stream && (stream.started === true || isReload(stream));
+    return otherLocalPlayer(current) && !!stream && !themeStream(stream) &&
+        (stream.started === true || isReload(stream));
 }
 
 // Rules 5 to 7, and 9: a stream reaching a player, before any other fix's part (onPlay).
@@ -402,8 +406,12 @@ function hookSkippedLoads(pm) {
         // Rules 7 and 8: a start names no play, and counts as the newest one's, which so is no failed one (a player
         // of another plugin's is handed its stream out of sight).
         playHanded(newestPlay);
-        if (otherLocalPlayer(player)) { // rule 9: what one of Jellyfin's players still loads
-            passLoads(openLoads, player);
+        if (otherLocalPlayer(player)) { // rule 9: what Jellyfin's players still load
+            setTimeout(function () {
+                if (startedElsewhere()) {
+                    passLoads(openLoads, player);
+                }
+            }, FAILED_START);
         }
     });
     chainMethod(pm, 'play', function (play) {

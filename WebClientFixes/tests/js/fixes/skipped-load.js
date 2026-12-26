@@ -860,3 +860,20 @@ test('skipped-load', async check => {
         check(`skipped-load: a dropped film whose late hls.js fails isn't shown as playing over ${next.Id}`, waiting.length === 1 && t.Hls.instances.length === 1 && t.sounding() === next.Id && t.now() === next.Id && t.startedItems() === next.Id && !t.failed(), `${waiting.length} ${t.Hls.instances.length} ${t.detail()}`);
     }
 });
+test('skipped-load', async check => {
+    // Round 6. A film (or song) loading its file as something else starts in another plugin's player that is no book
+    // playing beside it: the film plays. first: what is asked of that player, held until the film loads.
+    const spared = async (first, more, let_go) => {
+        const t = await besideBooks('f=skipped-load');
+        await t.pickHeld('info', first, more); t.pm.unhold('playbackInfo');
+        await t.pickHeld('file', film1); await until(() => t.loading().length, 9000);
+        await let_go(t); await wait(1000);
+        t.media.defaultDuration = 180; await t.file('film1'); await until(() => t.now() === 'film1', 5000).catch(() => {}); await followed();
+        return t;
+    };
+    // playbackManager reports a book whose play failed as started, then stops it 100 ms on.
+    const failed = await spared(Object.assign({}, book, { SupportsTranscoding: false }), MARK, async t => { t.media.playRejects = url => (/songbook1/.test(url) ? 'NotSupportedError' : null); await t.info(); });
+    check('skipped-load: a film loading as another plugin\'s book fails to play, a start reported for it, plays', /songbook1/.test(failed.startedItems()) && failed.now() === 'film1' && failed.sounding() === 'film1' && !failed.counted() && !failed.failed(), failed.detail());
+    const theme = await spared(songItem('songbook2'), THEME_PLAY, async t => { await t.info(); await t.file('songbook2'); });
+    check('skipped-load: a film loading as a theme song starts in another plugin\'s player isn\'t dropped for it', /songbook2/.test(theme.startedItems()) && /film1/.test(theme.startedItems()) && !theme.failed(), theme.detail());
+});
