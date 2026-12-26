@@ -91,12 +91,13 @@ step with the code. The open limits are in dogear-limit-stop-while-loading and d
   isn't played, and is never answered: jellyfin-web would report a start, and the stopped book would show as playing.
 - ***the newest start wins***: every play asked of playbackManager has a number (`noteStart`; DogEar's plays of one
   start share one), and a play asked with no player current, which jellyfin-web stops for nothing, wins or loses by
-  it. A file's `play()` isn't played while a newer play is under way or once one has reached a player (`loses`); a
-  file loading gives way to a newer item another local player starts (`giveWay`) and to another item's start in
-  DogEar's player (`replaced`); a book that is the newest, with an older item playing in another local player, is
-  asked again, so that jellyfin-web stops that player (`again`), as is one an older play stopped once it played. A
-  theme song has no number and never wins. DogEar's player, left current with nothing loaded by an older play, is let
-  go for the newer one, which would throw on it (`stoppedForOlder`, and before every play).
+  it. A file's `play()` isn't played while a newer play is under way or one that reached a player plays there
+  (`loses`); a file loading gives way to an item another local player starts (`giveWay`) and to another item's start
+  in DogEar's player (`replaced`). What a play started isn't taken back, and Jellyfin's players aren't stopped: an
+  older song that starts once a newer book plays, plays beside it (`wcf-bug-older-song-over-marked-play`). A theme
+  song, an e-book and photos count as no play (`themeSong`, `shown`). DogEar's player, left current with nothing
+  loaded by an older play, is let go for the newer one, which would throw on it (`stoppedForOlder`, `letGoBefore`),
+  but not for a pick as the queue's next file loads.
 - ***a pause between two files***: what `paused()` answers while the player holds nothing. `audiobooks.js`
   (`startMove`, `watchPauseBetween`) relies on it, and on the `unpause` a Play fires there.
 

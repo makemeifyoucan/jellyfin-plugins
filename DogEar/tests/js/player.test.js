@@ -5973,9 +5973,8 @@ run(async () => {
         // A book's file loads from idle (no player current), and a song starts in Jellyfin's player: the book's load
         // ends as the song's start is reported, with nothing fired and its play() left unanswered, so the two never
         // play together (dogear-bug-loading-book-plays-with-song: the book played along, its start made this player
-        // current, and the song played on out of reach). The newest wins: picked after the book, the song plays on,
-        // in Jellyfin's player, still current; picked before it, the book is asked again, jellyfin-web stops the song
-        // for it, and the book alone plays (dogear-bug-song-then-book-both-play).
+        // current, and the song played on out of reach). Whichever was picked first: what a play started isn't taken
+        // back, and Jellyfin's player, still current, isn't this script's to stop.
         const B = book('b2', 20), g = gatedProfile(item => !!item && item.Id === 's1'), told = [];
         const t = await setup({ items: { w0: book('w0', 30), b2: B }, own: true, durationOf: heldFile('b2'), profile: g.profile });
         await watched(t);
@@ -6003,23 +6002,6 @@ run(async () => {
             changing: !!t.hub.changing(), fired: events.length };
         t.clock(2000);
         await turns();
-        if (!first) {
-            await faded();
-            t.media.metadata(t.el(), 1200);
-            await turns(20);
-            check(`a book loads from idle, a song starts in Jellyfin's player (${order}): the book's load ends, unanswered, it is asked again, and the book alone plays`,
-                loading && ended.item === null && ended.src === null && ended.told.join() === 'b2 interrupted' && ended.fired === 0 && !bookSettled
-                && logged(t, 'an older start in its way: asked again').length === 1 && who(t) === 'dogear' && t.hub.item() && t.hub.item().Id === 'b2'
-                && t.el().paused === false && !t.pm.currentItem(jf) && reportsOf(t, 'start', 'b2').length === 1 && reportsOf(t, 'stopped', 's1').length === 1
-                && told.join() === 'b2 interrupted,b2 started' && !t.hub.changing(),
-                { loading, ended, events, bookSettled, cur: who(t), told, reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId), changing: !!t.hub.changing() });
-            await t.pm.stop();
-            await turns();
-            check(`...: Stop stops the book, and nothing plays`, who(t) === null && t.hub.item() === null && !t.pm.currentItem(jf) && reportsOf(t, 'stopped', 'b2').length === 1,
-                { cur: who(t), reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId) });
-            done(t, 'the newest start wins: a book over an older song');
-            continue;
-        }
         check(`a book loads from idle, a song starts in Jellyfin's player (${order}): the book's load ends, unanswered, and the song alone plays`,
             loading && ended.item === null && ended.src === null && ended.elPaused && ended.held === null && ended.told.join() === 'b2 interrupted' && !ended.changing
             && events.length === 0 && !bookSettled && who(t) === 'jellyfin' && t.pm.currentItem(jf).Id === 's1' && !jf.paused()
@@ -6080,10 +6062,9 @@ run(async () => {
         done(t, 'a start elsewhere: the song picked before the book\'s profile');
     }
     {
-        // A song picked first, still waiting as a book picked after it plays: the song's start, reported later for
-        // Jellyfin's player, would leave both playing, the book out of reach of Stop and Pause. The book, the newer,
-        // is emptied and asked again as it was (its queue of two files, from the file and the place it had reached),
-        // so jellyfin-web stops the song for it (dogear-bug-song-then-book-both-play).
+        // A limit, pinned: a song picked first, still waiting as a book picked after it plays. The song's start,
+        // reported later for Jellyfin's player, leaves both playing: that player isn't this script's to stop, and the
+        // book, the newer, plays on (dogear-bug-song-then-book-both-play; wcf-bug-older-song-over-marked-play).
         const B = book('b2', 20), B3 = book('b3', 20), g = gatedProfile(item => !!item && item.Id === 's1');
         const t = await setup({ items: { w0: book('w0', 30), b2: B, b3: B3 }, own: true, profile: g.profile });
         await watched(t);
@@ -6095,18 +6076,11 @@ run(async () => {
         const plays = who(t) === 'dogear' && t.hub.item() === B && !t.el().paused;
         g.release();
         await songPlay;
-        await turns();
-        const jf = t.own.audio, emptied = t.hub.item() === null && t.el().getAttribute('src') === null;
-        await faded();
-        t.media.metadata(t.el(), 1200);
         await turns(20);
-        const again = last(t.pm.streamInfos);
-        check('a book plays, then an older song\'s start is reported for Jellyfin\'s player: the book is asked again from its place, and plays alone',
-            plays && emptied && logged(t, 'an older start in its way: asked again').length === 1 && who(t) === 'dogear' && t.hub.item() === B && !t.el().paused
-            && !t.pm.currentItem(jf) && reportsOf(t, 'stopped', 's1').length === 1 && near(again.playerStartPositionTicks / 10000, 180000, 300)
-            && Number.isInteger(again.playerStartPositionTicks) && t.pm.playlist.length === 2 && !t.hub.changing(),
-            { plays, emptied, cur: who(t), at: again.playerStartPositionTicks / 10000, queue: t.pm.playlist.length, changing: !!t.hub.changing(),
-                reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId) });
+        check('a book plays, then an older song\'s start is reported for Jellyfin\'s player: the book plays on, its stream kept',
+            plays && t.hub.item() === B && !t.el().paused && t.player.streamInfo && t.player.streamInfo.item === B && reportsOf(t, 'start', 'b2').length === 1
+            && reportsOf(t, 'stopped', 'b2').length === 0 && reportsOf(t, 'start', 's1').length === 1,
+            { plays, item: t.hub.item() && t.hub.item().Id, cur: who(t), reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId) });
         done(t, 'the newest start wins: an older song over a playing book');
     }
     {
@@ -6164,8 +6138,7 @@ run(async () => {
     }
     {
         // An older play that comes to its stop only once the newer book plays (it fetches its items first) stops that
-        // book, and its own file, the older, isn't played: nothing would play. The newer book is asked again from the
-        // place jellyfin-web read as it stopped it.
+        // book: its own file is then played, or nothing would play (what played no longer does).
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B } });
         await watched(t);
@@ -6179,41 +6152,160 @@ run(async () => {
         const plays = t.hub.item() === B && !t.el().paused && t.pm.getCurrentPlayer() === t.player;
         t.pm.release('precheck');
         await turns(40);
-        t.media.metadata(t.el(), 1200);
-        await turns(20);
-        const again = last(t.pm.streamInfos);
-        check('a book plays, then an older play stops it for its own file: that file isn\'t played, and the book is asked again from its place',
-            plays && t.hub.item() === B && !t.el().paused && t.pm.getCurrentPlayer() === t.player && near(again.playerStartPositionTicks / 10000, 60000, 300)
-            && Number.isInteger(again.playerStartPositionTicks) && reportsOf(t, 'start', 'a1').length === 0 && reportsOf(t, 'stopped', 'b2').length === 1
-            && reportsOf(t, 'start', 'b2').length === 2 && logged(t, 'a newer start since: not played').length === 1 && t.pm.failedPlays.length === 0,
-            { plays, item: t.hub.item() && t.hub.item().Id, at: again.playerStartPositionTicks / 10000, failed: t.pm.failedPlays.length,
-                reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId), logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go|again/.test(e)) });
+        check('a book plays, then an older play stops it for its own file: that file plays',
+            plays && t.hub.item() === A && !t.el().paused && t.pm.getCurrentPlayer() === t.player && reportsOf(t, 'start', 'a1').length === 1
+            && reportsOf(t, 'stopped', 'b2').length === 1 && logged(t, 'a newer start since: not played').length === 0 && t.pm.failedPlays.length === 0,
+            { plays, item: t.hub.item() && t.hub.item().Id, failed: t.pm.failedPlays.length,
+                reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId), logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go/.test(e)) });
         done(t, 'the newest start wins: an older play stops the newer book');
     }
     {
         // A theme song (themeMediaPlayer's play, the only one with enableRemotePlayers false) is no pick of the
-        // listener's: asked after a book that still loads (a page opened meanwhile), it doesn't win. As its start is
-        // reported, the book is asked again, jellyfin-web stops the theme for it, and the book plays.
-        const B = book('b2', 20), told = [];
-        const t = await setup({ items: { w0: book('w0', 30), b2: B }, own: true, durationOf: heldFile('b2') });
+        // listener's: asked after a book that still loads (a page opened meanwhile), it is no newer play, and the
+        // book's file, coming before the theme starts, plays.
+        const B = book('b2', 20), g = gatedProfile(item => !!item && item.Id === 's1');
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, own: true, profile: g.profile });
         await watched(t);
-        t.hub.started = info => { told.push(info.itemId + ' ' + info.outcome); };
+        t.pm.hold('playbackInfo');
         t.pm.play({ items: [B] });
         await turns();
-        const loading = t.hub.item() === B && t.el().readyState === 0 && who(t) === null;
-        await t.pm.play({ items: [song('s1')], fullscreen: false, enableRemotePlayers: false });
+        t.pm.play({ items: [song('s1')], fullscreen: false, enableRemotePlayers: false });
         await turns();
-        t.clock(2000);
+        t.pm.unhold('playbackInfo');
+        t.pm.release('playbackInfo');
+        await turns(20);
+        check('a book picked from idle, a theme song asked before its file comes: the file is played',
+            who(t) === 'dogear' && t.hub.item() === B && !t.el().paused && reportsOf(t, 'start', 'b2').length === 1
+            && logged(t, 'a newer start since: not played').length === 0,
+            { cur: who(t), item: t.hub.item() && t.hub.item().Id, reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId) });
+        done(t, 'the newest start wins: a theme song after a book');
+    }
+    {
+        // A play that names an album, a playlist or a folder is handed what the server lists for it, not the item it
+        // named: its file is still its play's (the only one under way that hasn't come), so an older book's file,
+        // coming once it plays, isn't played over it. The fake's library answers the album's id with the file.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B }, pm: { library: { al1: B } } });
+        await watched(t);
+        t.pm.hold('playbackInfo');
+        t.pm.play({ items: [A] });
+        await turns();
+        t.pm.unhold('playbackInfo');
+        await t.pm.play({ ids: ['al1'], serverId: 'srv1' });
+        await turns();
+        const plays = t.hub.item() && t.hub.item().Id === 'b2' && !t.el().paused;
+        t.pm.release('playbackInfo');
+        await turns(20);
+        check('a book picked, then an album that plays first: the book\'s file, the older, isn\'t played over the album\'s',
+            plays && t.hub.item() && t.hub.item().Id === 'b2' && !t.el().paused && reportsOf(t, 'start', 'a1').length === 0
+            && logged(t, 'a newer start since: not played').length === 1,
+            { plays, item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start').map(r => r.ItemId),
+                logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go/.test(e)) });
+        done(t, 'the newest start wins: an album after a book');
+    }
+    {
+        // A song picked as the book's next file loads: this player, current with nothing loaded for the queue's own
+        // move (no numbered play's), isn't let go for the pick, or the song would start in Jellyfin's player and the
+        // next file here, both playing. The pick throws in jellyfin-web (12.4 line 3617), as with no plugin.
+        const A = book('a1', 30), A2 = book('a2', 30);
+        const t = await setup({ items: { a1: A, a2: A2 }, own: true });
+        await t.pm.play({ items: [A, A2] });
+        await turns();
+        t.pm.hold('playbackInfo');
+        t.pm.nextTrack();
+        await turns();
+        const between = who(t) === 'dogear' && t.hub.item() === null;
+        t.pm.play({ items: [song('s1')] }).catch(() => {});
+        await turns();
+        t.pm.unhold('playbackInfo');
+        t.pm.release('playbackInfo');
+        await turns(20);
+        check('a song picked as the book\'s next file loads: the player isn\'t let go, and the next file alone plays',
+            between && who(t) === 'dogear' && t.hub.item() === A2 && !t.el().paused && reportsOf(t, 'start', 's1').length === 0
+            && !t.pm.currentItem(t.own.audio) && logged(t, 'let go of the leftover player').length === 0,
+            { between, cur: who(t), item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start').map(r => r.ItemId),
+                logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go/.test(e)) });
+        done(t, 'the newest start wins: a song picked as the next file loads');
+    }
+    {
+        // An older book's play that comes to its stop only once a newer song plays in Jellyfin's player stops the
+        // song: its file is then played, or nothing would play.
+        const B = book('b2', 20);
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, own: true });
+        await watched(t);
+        t.pm.hold('precheck');
+        t.pm.play({ items: [B] });
+        await turns();
+        t.pm.unhold('precheck');
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        const songOn = who(t) === 'jellyfin' && !!t.pm.currentItem(t.own.audio);
+        t.pm.release('precheck');
         await turns();
         await faded();
-        t.media.metadata(t.el(), 1200);
+        await turns(40);
+        check('a book picked, then a song that plays before the book\'s play stops it: the book\'s file plays',
+            songOn && who(t) === 'dogear' && t.hub.item() === B && !t.el().paused && reportsOf(t, 'stopped', 's1').length === 1
+            && reportsOf(t, 'start', 'b2').length === 1 && logged(t, 'a newer start since: not played').length === 0,
+            { songOn, cur: who(t), item: t.hub.item() && t.hub.item().Id, reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId),
+                logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go/.test(e)) });
+        done(t, 'the newest start wins: an older book stops the newer song');
+    }
+    {
+        // This player, let go at its stop for an older play, with the newer play then given up on (its PlaybackInfo
+        // fails: cancelPlayback, 12.4 line 2419, announces no player change): the change is announced here, or the
+        // now-playing bar and Android's notification would stay on the book stopped.
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), gone = [];
+        const t = await setup({ items: { a1: A, b2: B, c3: C } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.deps.events.on(t.pm, 'playerchange', (e, now, target, was) => { gone.push((now ? 'a player' : 'none') + (was === t.player ? ' after dogear' : '')); });
+        t.pm.hold('precheck');
+        t.pm.play({ items: [B] });
+        t.pm.play({ items: [C] }).catch(() => {});
+        await turns();
+        t.pm.hold('playbackInfo');
+        t.pm.unhold('precheck');
+        t.pm.release('precheck');
+        await turns(10);
+        const letGo = logged(t, 'let go of the leftover player').length === 1 && t.pm.getCurrentPlayer() !== t.player;
+        t.pm.release('precheck');
+        await turns(10);
+        t.pm.release('playbackInfo');
+        await turns(10);
+        const before = gone.length;
+        t.pm.release('playbackInfo', new Error('no PlaybackInfo'));
         await turns(20);
-        check('a book loads from idle, a theme song asked after it starts: the book is asked again, the theme stopped for it, and the book plays',
-            loading && reportsOf(t, 'start', 's1').length === 1 && reportsOf(t, 'stopped', 's1').length === 1
-            && logged(t, 'an older start in its way: asked again').length === 1 && who(t) === 'dogear' && t.hub.item() && t.hub.item().Id === 'b2'
-            && !t.el().paused && !t.pm.currentItem(t.own.audio) && reportsOf(t, 'start', 'b2').length === 1 && told.join() === 'b2 interrupted,b2 started',
-            { loading, cur: who(t), told, reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId) });
-        done(t, 'the newest start wins: a theme song after a book');
+        check('two books picked as another plays, the newer one\'s PlaybackInfo fails: the player let go for it is announced gone',
+            letGo && before === 0 && gone.join() === 'none after dogear' && t.hub.item() === null && reportsOf(t, 'start', 'b2').length === 0
+            && logged(t, 'player change announced after a cancelled play').length === 1,
+            { letGo, before, gone, item: t.hub.item() && t.hub.item().Id, logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go|announced/.test(e)) });
+        done(t, 'the newest start wins: the newer play fails after the player was let go');
+    }
+    for (const how of ['its item given', 'its id given']) {
+        // An e-book or photos opened after a book's pick are handed to their own player, and nothing is stopped for
+        // them (playOther, `playbackmanager.js` 12.4 lines 2343 and 2290-2298): no play the book's file loses to. The
+        // fake has no such player: the play is held, and its options given the items as playOther gives them.
+        const B = book('b2', 20), E = { Id: 'e1', Name: 'E-book', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' };
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, pm: { library: { e1: E } } });
+        await watched(t);
+        t.pm.hold('playbackInfo');
+        t.pm.play({ items: [B] });
+        await turns();
+        t.pm.hold('precheck');
+        const o = how === 'its item given' ? { items: [E] } : { ids: ['e1'], serverId: 'srv1' };
+        t.pm.play(o);
+        o.items = [E];
+        await turns();
+        t.pm.unhold('playbackInfo');
+        t.pm.release('playbackInfo');
+        await turns(20);
+        check('a book picked, then an e-book opened (' + how + ') before the book\'s file comes: the book plays',
+            t.hub.item() === B && !t.el().paused && t.pm.getCurrentPlayer() === t.player && reportsOf(t, 'start', 'b2').length === 1
+            && logged(t, 'a newer start since: not played').length === 0,
+            { item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start').map(r => r.ItemId),
+                logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go/.test(e)) });
+        done(t, 'the newest start wins: an e-book opened after a book, ' + how);
     }
     {
         // A change of the stream of a file whose start jellyfin-web has reported (a seek of a file still loading:
