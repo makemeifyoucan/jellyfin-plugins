@@ -331,8 +331,10 @@ function stopInMove(m, p, run) {
 //    (playAfterStop): not started, its answer never coming, the spinner hidden unless something was picked since.
 //    Refused where the players are asked, Jellyfin hides the spinner itself (playbackmanager.js v12.4 2412-2416),
 //    whatever was picked since: that pick loads with none. And not refused there while another plugin's player is
-//    listed: Jellyfin asks every player that plays the media type (3057), so the answer of one of Jellyfin's would
-//    end a play bound for that plugin's player (a book for DogEar's).
+//    listed and no player is current: Jellyfin asks every player that plays the media type (3057), so the answer of
+//    one of Jellyfin's would end a play bound for that plugin's player (a book for DogEar's). With a player current
+//    (something picked since the Stop), it is refused there whichever player it was bound for: Jellyfin stops that
+//    player for it next (2638-2646), and a refusal at its stream would leave nothing playing.
 // 2. One under way in jellyfin-web's audio or video player (it holds a stream that hasn't started) is ended at the
 //    Stop, as that player's own stop would end it, but with no 'stopped': the player torn down and its element
 //    emptied (hls.js's stopLoad ends its requests under way the same way), so that a film never begins to play, nor
@@ -419,7 +421,7 @@ function stoppedBefore(n) {
 // Rule 1, where the players are asked (onPlayAsked): whether play n goes no further.
 function askedAfterStop(n) {
     var s = stoppedBefore(n);
-    if (!s || foundPm.getPlayers().some(otherLocalPlayer) || !notedBug(s, 'Stop pressed before an item started: it was about to play')) {
+    if (!s || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, 'Stop pressed before an item started: it was about to play')) {
         return false;
     }
     stepped(s, KEPT_FIRST);

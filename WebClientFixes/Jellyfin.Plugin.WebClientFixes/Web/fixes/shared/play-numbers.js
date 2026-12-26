@@ -20,9 +20,10 @@
 //    read the newer number: with an intro, two presses can't be told apart, and what holds for one holds for both.
 // 3. As a player is handed the stream (playNumber), where the number is taken out of it and of its item's options: an
 //    item played again from the queue has none.
-// A number is left on an item whose play made no stream (refused in step 2, or failed after it) while an older play
-// of that same item object goes on: the other press may still have it to read, so it isn't taken out. The item, played
-// again from the older play's queue, then has that number (3222, 2761).
+// A play refused in step 2 makes no stream to take its number out of: it is taken out there of the options asked
+// about when they had it themselves (the play's own: no other press reads them). Read from the item picked behind an
+// intro, it stays on that item, as another press of it may still have it to read; so does the number of a play that
+// failed after step 2. Such an item, played again from a queue, then has that number (3222, 2761).
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
 // a Stop pressed with nothing playing goes no further: playsNumbered at that Stop).
@@ -186,10 +187,13 @@ function numberAskedPlays(player) {
     player.__wcfPlayAsked = true;
     var make = function (before) {
         return function (item, options) {
-            var n = firstAsked(options) ? numberAsked(options) : 0;
+            var first = firstAsked(options), own = first && numberIn(options.aspectRatio), n = first ? numberAsked(options) : 0;
             if (n && playAskedFns.some(function (asked) {
                 return attempt('a player asked for an item', asked, [n, item]) === true;
             })) {
+                if (own) {
+                    options.aspectRatio = undefined; // the play's own options (above)
+                }
                 throw new Error('Web Client Fixes: a play that isn\'t to go on');
             }
             return before ? before.apply(this, arguments) : true;
