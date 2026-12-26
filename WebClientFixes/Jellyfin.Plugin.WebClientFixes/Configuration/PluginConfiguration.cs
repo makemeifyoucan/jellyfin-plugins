@@ -21,6 +21,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether subtitle styling "Auto" uses Jellyfin's subtitle element in desktop Chromium browsers, whose own subtitles vanish in fullscreen (jellyfin-web #6728, #8621).</summary>
     public bool FixNativeSubtitles { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the server converts the MP2 sound of an MKV video for Chromium browsers on a computer, which play such a file without any sound (jellyfin-web #8823).</summary>
+    public bool FixMkvSound { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether the remote's Pause key, which LG webOS TVs send without a key code jellyfin-web 12 knows, is passed on as Pause (jellyfin-web #8484).</summary>
     public bool FixPauseKey { get; set; } = true;
 
@@ -125,6 +128,9 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets a value indicating whether a stream change made while a new item's first stream loads (a seek in a transcode, a quality, audio or subtitle change) asks for that item's audio and subtitle tracks, instead of the previous item's (not reported).</summary>
     public bool FixEarlyTracks { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a video with no audio track flagged as the default has its sound checked before it plays, so that it isn't sent with sound the player can't play (not reported).</summary>
+    public bool FixUnflaggedSound { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether a Pause pressed after a song or video is picked, but before it starts, makes the item come paused, instead of being lost while the item plays (not reported).</summary>
     public bool FixEarlyPause { get; set; } = true;

@@ -17,9 +17,9 @@
  *   jellyfin-web's objects, playback, the query cache, the Chromecast player, Web Audio);
  * - fixes/<id>.js: a fix each, in the settings page's order (Android, phones, TVs, computers, every device), ending with
  *   FIXES['<id>'], the function that installs its hooks. playing-favorite, late-stop, remote-sessions,
- *   app-script-cache, sessions-hardware and library-add-scan have none: they work on the server alone
+ *   app-script-cache, sessions-hardware, library-add-scan and unflagged-sound have none: they work on the server alone
  *   (Web/PlayingFavorite.cs, Web/LateStop.cs, Web/RemoteSessions.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs,
- *   Web/LibraryAddScan.cs).
+ *   Web/LibraryAddScan.cs, Web/UnflaggedSound.cs).
  * Then the start calls the functions of the fixes that are on, each on its own so one failing can't stop the others.
  *
  * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one
@@ -67,6 +67,7 @@
     // @include fixes/shared/requests.js
     // @include fixes/shared/waiting.js
     // @include fixes/shared/playback.js
+    // @include fixes/shared/play-numbers.js
     // @include fixes/shared/query-cache.js
     // @include fixes/shared/chromecast.js
     // @include fixes/shared/web-audio.js
@@ -92,6 +93,7 @@
     // @include fixes/tv-header.js
     // @include fixes/tv-guide-scroll.js
     // @include fixes/native-subtitles.js
+    // @include fixes/mkv-sound.js
     // @include fixes/letter-bar.js
     // @include fixes/card-overlay.js
     // @include fixes/narrow-bar.js

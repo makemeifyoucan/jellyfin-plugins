@@ -18,7 +18,7 @@ const { setup } = require('./page');
 // another, exo } (the first two by default; another(id, kind): another plugin's player, with the body of Jellyfin's
 // audio player or, kind 'video', its video player; exo: a stand-in for the Android app's ExoPlayer); opts.pm:
 // options for the fake playbackManager; opts.profile: the device's profile (DIRECT_PLAY by default);
-// opts.before(window), opts.hash: as setup's; opts.made(pm, { audio, video }): before the script meets playbackManager (a
+// opts.before(window), opts.hash, opts.ua: as setup's; opts.made(pm, { audio, video }): before the script meets playbackManager (a
 // Jellyfin that differs: its methods wrapped under the fix's). t.atPlay: a function to run, once, as playbackManager
 // next hands a player a stream (the stream set on the player, its element not yet touched). played(): the items
 // handed to a player so far. Every media element lasts 180 s, as a songItem.
@@ -27,7 +27,7 @@ const filmItem = id => ({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 
 const DIRECT_PLAY = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
 async function jellyfinPlayback(fixes, opts = {}) {
     let media = null;
-    const s = await setup(fixes, { audio: false, hash: opts.hash, before: win => {
+    const s = await setup(fixes, { audio: false, hash: opts.hash, ua: opts.ua, before: win => {
         media = installFakeMedia(win);
         media.defaultDuration = 180;
         if (opts.app) { win.NativeInterface = {}; }

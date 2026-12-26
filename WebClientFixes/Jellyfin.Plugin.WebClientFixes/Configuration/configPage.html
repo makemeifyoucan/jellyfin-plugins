@@ -483,6 +483,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="mkv-sound">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixMkvSound"><span>No sound in some MKV videos (Chrome, Edge)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">An MKV video whose sound is MP2, as in many TV recordings, plays without any sound in Chrome, Edge and other Chromium browsers on a computer.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin sends such a file as it is, but these browsers don't play MP2 sound from an MKV file. With the fix the server converts the sound and sends the picture as it is. Jellyfin has the same fix ready for a later version:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/pull/8823" target="_blank" rel="noopener">jellyfin-web #8823</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="letter-bar">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -1061,7 +1077,7 @@
                                             <div class="fieldDescription checkboxFieldDescription">When you skip a song, or pick something else while a song or video is still loading, the first one can start all the same a moment later. It replaces what you picked, or both play at once and Stop ends only one of them. A page's theme song can play on over a film started just after opening the page.</div>
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
-                                                <div>Jellyfin asks the server about a song before playing it, and doesn't drop that request when another song or video is picked: the skipped song plays as soon as the answer comes, which takes longer on a slow connection. With nothing playing yet, a song and a video picked one after the other both play. In the Android app, a song still loading when a video opens in the app's own player is shown as playing. A theme song that starts between pressing Play on a film and the film's start plays on in the same way. The fix drops a song or video that is still loading when the next one begins to load; theme songs never count as a pick, and one that would start after you press Play on something else doesn't start. It leaves one case: with nothing playing, a song and a video picked one right after the other, and the server slow to answer for one of them. The two can still play together, or the video take the place of a song picked after it. Live TV channels and a SyncPlay group are left as they are. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                                <div>Jellyfin asks the server about a song before playing it, and doesn't drop that request when another song or video is picked: the skipped song plays as soon as the answer comes, which takes longer on a slow connection. With nothing playing yet, a song and a video picked one after the other both play. In the Android app, a song still loading when a video opens in the app's own player is shown as playing. A theme song that starts between pressing Play on a film and the film's start plays on in the same way. The fix drops a song or video that is still loading when the next one begins to load; theme songs never count as a pick, and one that would start after you press Play on something else doesn't start. Of two things picked one right after the other, the one picked last plays, whichever the server answers first. It leaves one case: with nothing playing, the first of the two has already started when the second arrives. The two can then still play together. Live TV channels and a SyncPlay group are left as they are. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
                                             </details>
                                         </div>
                                     </td>
@@ -1107,6 +1123,21 @@
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
                                                 <div>Jellyfin sets the new item's audio and subtitle tracks only once it has started playing. A change made before then (a quality or track change, a seek in a video that is converted on the fly) asks the server for the tracks the previous item had, by number, and on another item that number can be another language, a commentary, a subtitle to burn in, or one it doesn't have. A track picked on the item's page is lost the same way. The fix gives the player the new item's tracks as it starts to load, as Jellyfin does a moment later. Every browser, Jellyfin Desktop, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="unflagged-sound">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixUnflaggedSound"><span>Videos that start without sound</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">A video whose sound the browser can't play (such as Dolby, DTS or MP2) can start silent from a poster's Play button, a queue or the next episode, though it has sound from its own page.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>It happens when no audio track in the file is flagged as the default: Jellyfin's server then doesn't check whether the device can play the sound, unless the device names a track. The fix, on the server, names the track Jellyfin picks, so the sound is converted where it needs to be. A video with several versions, or one still being recorded, isn't covered. Not reported to Jellyfin.</div>
                                             </details>
                                         </div>
                                     </td>
