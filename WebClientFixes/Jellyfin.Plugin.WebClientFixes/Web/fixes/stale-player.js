@@ -99,7 +99,10 @@ function stoppedForAnother(pm, info) {
 
 // playbackManager gave up on the new item (cancelPlayback) after a let go at the stop: the change announced as
 // removeCurrentPlayer would have (see above), not counted. The let go left playbackManager holding that player's
-// target, which goes too (letGoOfPlayer).
+// target (currentTargetInfo), for which it stays silent when the player becomes current again (triggerPlayerChange,
+// playbackmanager.js v12.4 lines 67-77): with this change announced and that one not, the next song would play with
+// no now-playing bar and no notification. setActivePlayer('localplayer') with no player current clears the target
+// and announces nothing (lines 805-812).
 function cancelledAfterLetGo(pm) {
     var player = staleLetGo;
     if (!player || pm._currentPlayer) {
@@ -107,7 +110,8 @@ function cancelledAfterLetGo(pm) {
     }
     staleLetGo = null;
     try {
-        letGoOfPlayer(pm, player);
+        pm.setActivePlayer('localplayer');
+        window.Events.trigger(pm, 'playerchange', [null, null, player]);
     } catch (e) { /* announced as far as it got */ }
 }
 

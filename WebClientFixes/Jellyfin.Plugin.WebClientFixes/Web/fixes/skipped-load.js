@@ -27,8 +27,11 @@
 //    - or it was passed, or its player is no longer current (let go for the app's player: stale-player); not when it
 //      has taken the element from the item its player was handed after it: Jellyfin then shows it, and can stop it.
 //    Else on to Jellyfin: that late start moves the queue's place (next-stop, "a load a stop ended").
-// 5. A player still current with no stream, as its load is dropped or theme media kept from playing in it (7), is let
-//    go of: playbackManager can't stop a player with none for the next pick, and that pick is lost (3617).
+// 5. A player still current with no stream, as its load is dropped or theme media kept from playing in it (7), is given
+//    that one's: playbackManager can't stop a player with none for the next pick, which is lost (3617). Nor can it add
+//    to the queue (3274) or go to the next item (3214) with no player current, so it isn't let go of. That stream holds
+//    the player's place only: its reload (a seek, a new quality) isn't played either, until the player is handed
+//    another item.
 // jellyfin-web's theme media isn't the user's pick: it passes over nothing but theme media. So:
 // 6. Theme media that has started, the current item as another of Jellyfin's players is handed a stream, is stopped in
 //    its player, and Jellyfin hears it as any stop: reported, its queue emptied, no player current. Without the
@@ -124,14 +127,15 @@ function dropLoad(load) {
     if (holdsElement(load)) {
         tearDown(player);
     }
-    letGoOfIdle(player);
+    if (!player.streamInfo && player === currentPlayer(foundPm)) {
+        holdPlace(player, load.stream);
+    }
 }
 
 // Rule 5.
-function letGoOfIdle(player) {
-    if (!player.streamInfo && player === currentPlayer(foundPm)) {
-        letGoOfPlayer(foundPm, player);
-    }
+function holdPlace(player, stream) {
+    player.streamInfo = stream;
+    player.__wcfPlaceHeld = true;
 }
 
 // Whether a stream is under way in its player: started, and not ended.
@@ -164,12 +168,20 @@ function userPlaysBeside() {
 // The play of one of Jellyfin's players of songs or videos (onPlay).
 function skipPlay(stream, play, player) {
     if (isReload(stream)) {
-        return play();
+        if (!player.__wcfPlaceHeld) {
+            return play();
+        }
+        player.isChangingStream = false; // set until the reload's play answers (1812), which it won't
+        return new Promise(noop);
     }
+    player.__wcfPlaceHeld = false;
     var ours = !!foundPm && !foundPm.syncPlayEnabled;
     if (ours && themeStream(stream) && userPlaysBeside()) {
-        player.streamInfo = null;
-        letGoOfIdle(player);
+        if (player === currentPlayer(foundPm)) {
+            holdPlace(player, stream);
+        } else {
+            player.streamInfo = null;
+        }
         applied('skipped-load', 'kept a theme song or video from playing beside what was picked');
         return new Promise(noop);
     }
