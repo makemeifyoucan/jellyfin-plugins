@@ -158,6 +158,13 @@ foreach (var (folder, title, number) in new[]
     ("John Steinbeck/Novels/2 Of Mice and Men", "Of Mice and Men", "2"),
     ("Author/Series/13 (Book 2)", "13", "2"),
     ("Pratchett/Discworld/Discworld 10 (Book 10)", "Discworld 10", "10"),
+    ("Author/Series/Book 3 (Part 1)", "Book 3", "1"), // each part a book of its own, with a number of its own: played one after the other
+    ("Author/Series/13 (Book 2 of 5)", "13 (Book 2 of 5)", ""),
+    ("Pratchett/Discworld/Discworld 10 [Partial Cast]", "Discworld 10 [Partial Cast]", "10"),
+    ("Pratchett/Discworld/10 (Volker Kutscher)", "10 (Volker Kutscher)", "10"),
+    ("Pratchett/Discworld/Discworld 10 [Book Club Edition]", "Discworld 10 [Book Club Edition]", "10"),
+    ("Author/Series/Book 2 Of 3", "Book 2 Of 3", "2"),
+    ("Author/Series/Book 2 Of 3 [Stephen Fry]", "Book 2 Of 3 [Stephen Fry]", "2"),
     ("Stephen King/It/It, Part 2", "It", "2"),
     ("Author/Discworld/Discworld Vol. 3 Title", "Title", "3"),
     ("Author/Discworld/Discworld Bookends", "Discworld Bookends", ""),

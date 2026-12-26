@@ -125,6 +125,7 @@
     // @include fixes/loading-place.js
     // @include fixes/early-tracks.js
     // @include fixes/early-pause.js
+    // @include fixes/stop-answered.js
     // @include fixes/audio-fade.js
     // @include fixes/still-watching.js
     // @include fixes/server-name.js
