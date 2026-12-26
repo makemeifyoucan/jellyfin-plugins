@@ -156,6 +156,15 @@ test('skipped-load', async check => {
     const place = late.now(), came = waiting.length; waiting.forEach(fn => fn()); await until(() => late.sounding() === 'song2', 9000); await wait(500);
     const n = late.handed(); newQuality(late); await wait(1000);
     check('skipped-load: a song that starts late in a player whose place was held: a new quality loads', came === 1 && place === 'song3' && late.now() === 'song2' && late.handed() === n + 1 && !late.failed(), `${came} ${place} ${n} ${late.handed()} ${late.detail()}`);
+    // ...one asked for before it started, for the song whose stream held the place, doesn't.
+    const hlsWaits = [], old = await skips('f=skipped-load', { head: url => (/song2/.test(url) ? Promise.resolve('application/x-mpegurl') : old.w.fetch(url, { method: 'HEAD' }).then(() => 'audio/mpeg')) });
+    const timer = old.w.setTimeout;
+    old.w.setTimeout = function (fn) { if (/new Hls\(/.test(String(fn))) { hlsWaits.push(fn); return 0; } return timer.apply(this, arguments); };
+    await overSong(old, 'head'); await old.pickHeld('head', song3); await old.pickHeld('info', film1); await old.head();
+    old.pm.hold('changeInfo'); newQuality(old); await wait(500); const asked = old.pm.held('changeInfo');
+    hlsWaits.forEach(fn => fn()); await until(() => old.sounding() === 'song2', 9000); await wait(500);
+    old.pm.release('changeInfo'); await wait(500); const plays = old.sounding() === 'song2' && old.now() === 'song2'; await old.info(); await until(() => old.now() === 'film1', 9000); await followed();
+    check('skipped-load: ...one asked for before that start, for the song that held the place, is not played', asked === 1 && plays && !/song3/.test(old.sounding() + old.startedItems()) && !old.failed(), `${asked} ${plays} ${old.detail()}`);
     const alone = t => t.waited === 1 && t.heard === 'film1' && !t.sounding() && !t.pm.getCurrentPlayer() && t.counted() === 1 && !t.audio._hlsPlayer && !t.failed();
     check('skipped-load: a converted song skipped while hls.js is on its way: the film alone sounds, and a Stop ends it', alone(on), on.before + ' | after the Stop ' + on.detail());
     check('skipped-load: ...hls.js come before the film reaches its player: the same', alone(early), early.before + ' | after the Stop ' + early.detail());
@@ -362,6 +371,11 @@ test('skipped-load', async check => {
     await paused.pick(songItem('theme3'), THEME_PLAY); await until(() => paused.now() === 'theme3', 9000); await followed();
     await paused.pickHeld('info', ...THEMES); await wait(1000); paused.pm.playPause(); await paused.info(); await until(() => paused.now() === 'theme1', 9000); await followed();
     check('skipped-load: a Pause pressed as one page\'s theme song has stopped for the next one\'s pauses that one', paused.now() === 'theme1' && !paused.sounding() && paused.audio.paused() && !paused.failed(), paused.detail());
+    // Another plugin's player is left as Jellyfin has it then.
+    const theirs = await skips('f=skipped-load', { players: p => [p.another('otherplayer'), p.video] });
+    await theirs.pick(songItem('theme3'), THEME_PLAY); await until(() => theirs.now() === 'theme3', 9000); await followed();
+    await theirs.pickHeld('info', ...THEMES); await wait(1000);
+    check('skipped-load: another plugin\'s player isn\'t given a stream between two pages\' theme songs', theirs.pm.getCurrentPlayer().id === 'otherplayer' && !theirs.now() && !theirs.failed(), theirs.detail());
     const [one, eight, lost] = await Promise.all([between('f=skipped-load'), between(EVERY), between('f=')]);
     check('skipped-load: a film picked as one page\'s theme video has stopped for the next page\'s theme song plays, and so does a song after it', [one, eight].every(t => t.heard === 'film1' && t.sounding() === 'song3' && t.startedItems() === 'themevideo,film1,song3' && !t.failed()), one.detail() + ' | ' + eight.detail());
     check('skipped-load: off: the film is lost, and the theme song plays (the bug)', lost.heard === 'theme1' && !/film1/.test(lost.startedItems()), lost.heard + ' ' + lost.detail());

@@ -184,15 +184,15 @@ function tellRefused() {
 // Rules 5 and 6: a stream reaching a player, before any other fix's part (onPlay). playbackManager has made it the
 // player's already (1804, 2768).
 function firstPlay(stream, play, player) {
-    var place = player.__wcfPlace, theme = themeStream(stream);
-    if (isReload(stream)) {
+    var place = player.__wcfPlace, had = player.__wcfHanded, theme = themeStream(stream), reload = isReload(stream);
+    if (reload) {
         if (place && place.item === stream.item) {
-            player.streamInfo = place;
+            player.streamInfo = had || place;
             player.isChangingStream = false; // set until the reload's play answers (1809), which it won't
             return new Promise(noop);
         }
     } else if (theme && foundPm && !foundPm.syncPlayEnabled && !themeDue(stream)) {
-        player.streamInfo = place || player.__wcfHanded || null;
+        player.streamInfo = had || place || null;
         var current = currentPlayer(foundPm);
         if (jellyfinPlayer(current) && !current.streamInfo) {
             holdPlace(current, stream);
@@ -205,7 +205,9 @@ function firstPlay(stream, play, player) {
     if (!theme) {
         themeIds = null;
     }
-    player.__wcfHanded = stream;
+    if (!reload || (had && streamItem(had) === streamItem(stream))) { // no late reload of an item before (stream-stop's)
+        player.__wcfHanded = stream;
+    }
     return play();
 }
 
@@ -265,10 +267,11 @@ function hookSkippedLoads(pm) {
     });
     onPlaybackEvent(pm, 'playbackstart', function (e, player) { // rule 6: in another plugin's player too
         var stream = player && player.streamInfo;
-        if (stream) {
-            player.__wcfHanded = stream; // one started after a stop too
-            player.__wcfPlace = null;
-            themeIds = themeStream(stream) ? themeIds : null;
+        if (stream && !themeStream(stream)) {
+            themeIds = null;
+        }
+        if (jellyfinPlayer(player) && !player.__wcfHanded) {
+            player.__wcfHanded = stream; // started after a stop, or handed before the fix was there
         }
     });
     chainMethod(pm, 'play', function (play) {
