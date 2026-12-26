@@ -44,7 +44,10 @@ public static class SettingsFiles
     private static readonly JsonDocumentOptions Json = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
     /// <summary>Every settings file with what is in it, by path, and those left out.</summary>
-    public static async Task<(List<(string Path, byte[] Bytes)> Files, List<SettingsBackupLeftOut> LeftOut)> ReadAsync(IServerApplicationPaths paths, CancellationToken cancellationToken)
+    /// <param name="paths">Where the server keeps them.</param>
+    /// <param name="cancellationToken">Gives it up.</param>
+    /// <param name="open">The file that opens under a name, null for none. Given by tests alone, for a disk that ignores case.</param>
+    public static async Task<(List<(string Path, byte[] Bytes)> Files, List<SettingsBackupLeftOut> LeftOut)> ReadAsync(IServerApplicationPaths paths, CancellationToken cancellationToken, Func<string, string?>? open = null)
     {
         var files = new List<(string Path, byte[] Bytes)>();
         var leftOut = new List<SettingsBackupLeftOut>();
@@ -73,7 +76,7 @@ public static class SettingsFiles
 
         // Jellyfin and most plugins write a settings file in place: it is cut short while they do. Those are read again, all
         // after one wait, so a disk that has filled up and cut many short doesn't use up the time a stop gives this.
-        var cutShort = await TakeAsync(Find(paths), false).ConfigureAwait(false);
+        var cutShort = await TakeAsync(Find(paths, open ?? (f => File.Exists(f) ? f : null)), false).ConfigureAwait(false);
         if (cutShort.Count > 0)
         {
             await Task.Delay(Again, cancellationToken).ConfigureAwait(false);
@@ -90,11 +93,11 @@ public static class SettingsFiles
     [
         // Each task's triggers, JSON in a file named <task id>.js (12.4's ScheduledTaskWorker.cs:403-425).
         new(TasksPrefix, paths => Path.Combine(paths.ConfigurationDirectoryPath, "ScheduledTasks"), 1, [".js"]),
-        new(ConfigPrefix, paths => paths.ConfigurationDirectoryPath, 1, [".xml", ".json"]),
+        new(ConfigPrefix, paths => paths.ConfigurationDirectoryPath, 1, [".xml", ".json"]) { Reads = SettingsParts.ServerFiles },
 
         // A library is a folder: its options, a .mblink file for each of its media folders and an empty file naming its
         // type (12.4's LibraryManager.AddVirtualFolder).
-        new(LibrariesPrefix, paths => paths.DefaultUserViewsPath, 2, [".xml", ".mblink", ".collection"]),
+        new(LibrariesPrefix, paths => paths.DefaultUserViewsPath, 2, [".xml", ".mblink", ".collection"]) { Reads = ["options.xml"] },
         new(PluginsPrefix, paths => paths.PluginConfigurationsPath, 1, [".xml"])
     ];
 
@@ -102,10 +105,27 @@ public static class SettingsFiles
     /// The settings files, each with its name in a copy. A folder that can't be listed is thrown: a copy without it would
     /// look whole.
     /// </summary>
-    private static IEnumerable<(string Name, string File)> Find(IServerApplicationPaths paths)
-        => Places.SelectMany(place => place.Depth == 1
-            ? FilesIn(place.Folder(paths), place.Extensions).Select(f => (place.Prefix + Path.GetFileName(f), f))
-            : Libraries(paths).SelectMany(l => FilesIn(Path.Combine(place.Folder(paths), l), place.Extensions).Select(f => (place.Prefix + l + "/" + Path.GetFileName(f), f))));
+    // Each file by the name Jellyfin reads it by. On a disk that ignores case (Windows), one renamed in other capitals
+    // (System.xml) still opens under that name, though the disk doesn't list it: what opens there is the file, whatever is
+    // listed. A plugin's file keeps the name listed: the one the plugin reads is known only while it runs, and the file
+    // would change names as it is turned off and on.
+    private static IEnumerable<(string Name, string File)> Find(IServerApplicationPaths paths, Func<string, string?> open)
+    {
+        foreach (var place in Places)
+        {
+            foreach (var inner in place.Depth == 1 ? [string.Empty] : Libraries(paths).Select(l => l + "/"))
+            {
+                var folder = Path.Combine(place.Folder(paths), inner);
+                var listed = FilesIn(folder, place.Extensions).Select(f => Path.GetFileName(f)).ToArray();
+                var renamed = place.Reads.Where(r => !listed.Contains(r) && listed.Contains(r, StringComparer.OrdinalIgnoreCase) && open(Path.Combine(folder, r)) != null).ToArray();
+                foreach (var name in listed.Where(n => !renamed.Contains(n, StringComparer.OrdinalIgnoreCase)).Concat(renamed))
+                {
+                    var file = Path.Combine(folder, name);
+                    yield return (place.Prefix + inner + name, open(file) ?? file);
+                }
+            }
+        }
+    }
 
     /// <summary>The libraries, by their folders' names.</summary>
     public static IEnumerable<string> Libraries(IServerApplicationPaths paths)
@@ -225,5 +245,9 @@ public static class SettingsFiles
     /// <param name="Folder">Where it is on a server.</param>
     /// <param name="Depth">How many names follow the prefix.</param>
     /// <param name="Extensions">Its files' extensions.</param>
-    private sealed record Place(string Prefix, Func<IServerApplicationPaths, string> Folder, int Depth, string[] Extensions);
+    private sealed record Place(string Prefix, Func<IServerApplicationPaths, string> Folder, int Depth, string[] Extensions)
+    {
+        /// <summary>Gets the names Jellyfin reads there, where they are always the same.</summary>
+        public string[] Reads { get; init; } = [];
+    }
 }

@@ -102,6 +102,18 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
+    /// <summary>Records a place heard at a time past, unless the file has one: a play can have set it meanwhile.</summary>
+    public void SetIfNone(Guid userId, Guid itemId, long positionTicks, bool finished, Library.FileKey key, DateTime heardUtc)
+    {
+        lock (_lock)
+        {
+            if (!_users.TryGetValue(userId, out var u) || !u.Items.ContainsKey(itemId))
+            {
+                Set(userId, itemId, positionTicks, finished, key, heardUtc);
+            }
+        }
+    }
+
     /// <summary>
     /// Whether the user's place in any of these files (a book's) was changed after <paramref name="at"/> by another
     /// device's play than <paramref name="device"/>'s, or, with <paramref name="byHand"/>, by hand (Mark played or
@@ -164,6 +176,28 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Dates back the place a play on the device just gave a file, recorded since <paramref name="before"/> (its date until
+    /// then). One set or cleared by hand meanwhile stays as it is.
+    /// </summary>
+    public void DateBack(Guid userId, Guid itemId, string? playedOn, DateTime? before, DateTime heardUtc)
+    {
+        lock (_lock)
+        {
+            if (!_users.TryGetValue(userId, out var u) || !u.Items.TryGetValue(itemId, out var old) || old.T == before
+                || !_changes.TryGetValue((userId, itemId), out var change) || change.PlayedOn != playedOn || change.PlayedAt != old.T)
+            {
+                return;
+            }
+
+            var p = old.Copy();
+            p.T = heardUtc;
+            u.Items[itemId] = p;
+            _changes[(userId, itemId)] = change with { PlayedAt = heardUtc };
+            MarkDirty();
+        }
+    }
+
     public void Remove(Guid userId, IEnumerable<Guid> itemIds)
     {
         lock (_lock)
@@ -204,12 +238,7 @@ public sealed class ProgressStore : IDisposable
         lock (_lock)
         {
             var u = GetOrCreate(userId);
-            if (!u.Bookmarks.TryGetValue(bookId, out var list))
-            {
-                list = new List<Bookmark>();
-                u.Bookmarks[bookId] = list;
-            }
-
+            var list = BookmarksIn(u, bookId);
             if (list.Count >= MaxBookmarksPerBook)
             {
                 return null;
@@ -328,38 +357,66 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    /// <summary>Copies of the tracked positions of the files <paramref name="include"/> picks (for re-keying after renames).</summary>
-    public List<(Guid User, Guid Item, TrackedPosition Position)> AllPositions(Func<Guid, bool>? include = null)
+    /// <summary>Copies of the tracked positions <paramref name="include"/> picks, by file (for re-keying after renames).</summary>
+    public List<(Guid User, Guid Item, TrackedPosition Position)> AllPositions(Func<Guid, TrackedPosition, bool>? include = null)
     {
         lock (_lock)
         {
-            return _users.SelectMany(u => u.Value.Items.Where(i => include?.Invoke(i.Key) ?? true).Select(i => (u.Key, i.Key, i.Value.Copy()))).ToList();
+            return _users.SelectMany(u => u.Value.Items.Where(i => include?.Invoke(i.Key, i.Value) ?? true).Select(i => (u.Key, i.Key, i.Value.Copy()))).ToList();
         }
     }
 
-    /// <summary>Moves a tracked position to a new item id, unless the target already has newer data.</summary>
-    public bool MovePosition(Guid userId, Guid fromItem, Guid toItem)
+    /// <summary>
+    /// Moves places to the items their files are now, all in one hold of the lock: each is taken off its old item before
+    /// any is put on a new one, as files renumbered in place take each other's items. A place already there stays when it is
+    /// of the same file (<paramref name="keyOf"/>: an item's file now) and heard later; one of another file gives way.
+    /// One stored since with another file's key than the move was made for (Key) is the new file's own, and isn't moved.
+    /// Returns the items whose place changed, those it left too.
+    /// </summary>
+    public IReadOnlyCollection<(Guid User, Guid Item)> MovePositions(IReadOnlyList<(Guid User, Guid From, Guid To, Library.FileKey Key)> moves, Func<Guid, Library.FileKey?> keyOf)
     {
         lock (_lock)
         {
-            if (!_users.TryGetValue(userId, out var u) || !u.Items.TryGetValue(fromItem, out var entry))
+            var touched = new HashSet<(Guid User, Guid Item)>();
+            var taken = new List<(Guid User, Guid To, TrackedPosition Entry, Change? Change)>();
+            foreach (var (user, from, to, key) in moves)
             {
-                return false;
-            }
-
-            u.Items.Remove(fromItem);
-            var changed = _changes.Remove((userId, fromItem), out var change);
-            if (!u.Items.TryGetValue(toItem, out var existing) || existing.T < entry.T)
-            {
-                u.Items[toItem] = entry;
-                if (changed)
+                if (_users.TryGetValue(user, out var u) && u.Items.TryGetValue(from, out var entry) && entry.Key == key)
                 {
-                    _changes[(userId, toItem)] = change;
+                    u.Items.Remove(from);
+                    taken.Add((user, to, entry, _changes.Remove((user, from), out var change) ? change : null));
+                    touched.Add((user, from));
                 }
             }
 
-            MarkDirty();
-            return true;
+            foreach (var (user, to, entry, change) in taken)
+            {
+                var items = _users[user].Items;
+                if (items.TryGetValue(to, out var there) && there.T >= entry.T
+                    && (there.Key is not { } its || its.Size == entry.Key?.Size || its.Size == keyOf(to)?.Size))
+                {
+                    continue;
+                }
+
+                items[to] = entry;
+                if (change is { } at)
+                {
+                    _changes[(user, to)] = at;
+                }
+                else
+                {
+                    _changes.Remove((user, to));
+                }
+
+                touched.Add((user, to));
+            }
+
+            if (taken.Count > 0)
+            {
+                MarkDirty();
+            }
+
+            return touched;
         }
     }
 
@@ -382,11 +439,7 @@ public sealed class ProgressStore : IDisposable
         {
             var u = GetOrCreate(userId);
             u.Bookmarks.Remove(fromBook);
-            if (!u.Bookmarks.TryGetValue(toBook, out var list))
-            {
-                list = new List<Bookmark>();
-                u.Bookmarks[toBook] = list;
-            }
+            var list = BookmarksIn(u, toBook);
 
             foreach (var b in bookmarks)
             {
@@ -463,6 +516,34 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
+    /// <summary>The keyed bookmarks <paramref name="include"/> picks by their book and key, with their owners.</summary>
+    public List<(Guid User, Guid Book, string Id, Library.FileKey Key)> BookmarksOf(Func<Guid, Library.FileKey, bool> include)
+    {
+        lock (_lock)
+        {
+            return _users.SelectMany(u => u.Value.Bookmarks.SelectMany(l => l.Value.Where(b => b.Key is { } key && include(l.Key, key)).Select(b => (u.Key, l.Key, b.Id, b.Key!)))).ToList(); // ! : picked
+        }
+    }
+
+    /// <summary>Moves one bookmark to another book, the one its file is in now, at that file's number. False: it was deleted since.</summary>
+    public bool MoveBookmark(Guid userId, Guid fromBook, string id, Guid toBook, int fileIndex, Library.FileKey? key)
+    {
+        lock (_lock)
+        {
+            if (!_users.TryGetValue(userId, out var u) || !u.Bookmarks.TryGetValue(fromBook, out var from) || from.Find(b => b.Id == id) is not { } mark)
+            {
+                return false;
+            }
+
+            from.Remove(mark);
+            mark.FileIndex = fileIndex;
+            mark.Follow(key);
+            BookmarksIn(u, toBook).Add(mark);
+            MarkDirty();
+            return true;
+        }
+    }
+
     /// <summary>Copies of everyone's book settings, of the books <paramref name="include"/> picks (for re-keying after renames).</summary>
     public List<(Guid User, Guid Book, BookSettings Settings)> AllSettings(Func<Guid, bool>? include = null)
     {
@@ -521,6 +602,16 @@ public sealed class ProgressStore : IDisposable
         }
 
         return u;
+    }
+
+    private static List<Bookmark> BookmarksIn(UserProgress u, Guid book)
+    {
+        if (!u.Bookmarks.TryGetValue(book, out var list))
+        {
+            u.Bookmarks[book] = list = new List<Bookmark>();
+        }
+
+        return list;
     }
 
     // PlayedOn (a device's id: it outlives the device's session, which ends as its connection drops), PlayedAt: the last

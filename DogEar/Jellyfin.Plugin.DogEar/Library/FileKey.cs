@@ -22,5 +22,21 @@ public sealed record FileKey(long Size, string Name)
     /// <summary>The key stored as a size and a lower-case name; null when either is missing.</summary>
     public static FileKey? Of(long? size, string? name) => size is > 0 && name is not null ? new FileKey(size.Value, name) : null;
 
+    /// <summary>
+    /// A file's size on disk as Jellyfin has it: a link has that of the file it leads to (ManagedFileSystem.cs v12.4 lines
+    /// 260-270). Null: it isn't there.
+    /// </summary>
+    public static long? SizeOnDisk(string path)
+    {
+        var file = new System.IO.FileInfo(path);
+        if (!file.Exists)
+        {
+            return null;
+        }
+
+        var to = (file.Attributes & System.IO.FileAttributes.ReparsePoint) == 0 ? file : file.ResolveLinkTarget(true) as System.IO.FileInfo ?? file;
+        return to.Exists ? to.Length : null;
+    }
+
     public bool SameFile(FileKey other) => other.Size == Size && string.Equals(other.Name, Name, StringComparison.Ordinal);
 }
