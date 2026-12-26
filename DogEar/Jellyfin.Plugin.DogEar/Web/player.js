@@ -2445,17 +2445,17 @@
         var p = base ? Object.assign({}, base) : { MaxStreamingBitrate: 120000000, MaxStaticBitrate: 100000000, MusicStreamingTranscodingBitrate: 384000, DirectPlayProfiles: [], TranscodingProfiles: [], ContainerProfiles: [], CodecProfiles: [], SubtitleProfiles: [] };
         p.DirectPlayProfiles = p.DirectPlayProfiles || [];
         p.TranscodingProfiles = p.TranscodingProfiles || [];
-        var names = function (type, container) {
-            return p.DirectPlayProfiles.some(function (d) { return d.Type === type && (container ? d.Container === container : !d.Container); });
-        };
-        var anything = !base || names('Audio');
-        var own = elementProfiles(anything || names('Audio', 'opus'));
+        var some = function (type, test) { return p.DirectPlayProfiles.some(function (d) { return d.Type === type && test(d); }); };
+        var anything = !base || some('Audio', function (d) { return !d.Container; });
+        var mkv = some('Video', function (d) { return d.Container === 'mkv'; });
+        // Safari's profile names Opus in MP4 alone (lines 861-867), the others' as a container too.
+        var own = elementProfiles(anything || some('Audio', function (d) { return /opus/.test(d.Container + d.AudioCodec); }));
         if (anything) {
             p.DirectPlayProfiles = p.DirectPlayProfiles.filter(function (d) { return d.Type !== 'Audio'; }).concat(own.direct);
             p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) { return t.Type !== 'Audio'; }).concat(own.transcode);
             return p;
         }
-        p.DirectPlayProfiles = p.DirectPlayProfiles.concat(own.direct.filter(function (d) { return d.Container === MP4 || (d.Container === MKA && names('Video', 'mkv')); }));
+        p.DirectPlayProfiles = p.DirectPlayProfiles.concat(own.direct.filter(function (d) { return d.Container === MP4 || (d.Container === MKA && mkv); }));
         p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) {
             return !(t.Type === 'Audio' && t.Protocol === 'hls');
         });
