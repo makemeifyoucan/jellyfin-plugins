@@ -73,8 +73,8 @@ page, so the page runs the server's current scripts, and shows the report again 
 report goes after 20 seconds. While something plays in the page (a film, a song or an audiobook, playing or paused), the
 card doesn't reload it: what is already loaded often plays on through a restart, and the reload would stop it. It has a
 *Reload now* button instead, goes after 20 seconds, failure or not, and shows again when you open another page with
-nothing playing. An e-book, comic or PDF open in Jellyfin's reader doesn't count: the page is reloaded. When this plugin itself didn't load, the page isn't reloaded (the card would go with it) and the card
-says so until you press Done.
+nothing playing. An e-book, comic or PDF open in Jellyfin's reader doesn't count: the page is reloaded. When this plugin
+itself didn't load, the page isn't reloaded (the card would go with it) and the card says so until you press Done.
 
 While Jellyfin is down:
 - **The tab's title** follows the restart ("↻ Restarting 0:42 · Jellyfin", then "✓ Jellyfin is back"), so you can work
