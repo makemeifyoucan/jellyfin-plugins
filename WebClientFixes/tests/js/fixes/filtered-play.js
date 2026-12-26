@@ -38,7 +38,8 @@ const filteredPage = async (contents, opts = {}) => {
             return unwatched(all, (options.queryOptions || {}).Filters).slice(0, 300);
         },
         async getItemsForPlayback(serverId, query) {
-            return { Items: unwatched(await answer(query.ParentId, query, query.Filters), query.Filters).slice().reverse().slice(0, query.Limit) };
+            const found = unwatched(await answer(query.ParentId, query, query.Filters), query.Filters);
+            return { Items: (query.SortBy === 'Random' ? found.slice().reverse() : found).slice(0, query.Limit) };
         }
     }, opts.pm));
     s.w.Events.on(pm, 'playbackstart', () => {});
@@ -107,7 +108,7 @@ test('filtered-play', async check => {
     // The Unplayed filter, on the shows or albums, is on what is in them too.
     const watched = i => Object.assign(i, { UserData: { Played: true } });
     const half = inside('m', 4).map((i, n) => Object.assign(i, { UserData: { Played: n % 2 === 0 } })), unplayed = call => { call.queryOptions.filters = ['IsUnplayed']; return call; };
-    const t = await filteredPage({ m: half, long: inside('long', 700).map((i, n) => n < 400 ? watched(i) : i), seen: inside('seen', 150).map((i, n) => n < 110 ? watched(i) : i), some: inside('some', 4).map((i, n) => n > 1 ? watched(i) : i) });
+    const t = await filteredPage({ m: half, long: inside('long', 700).map((i, n) => n < 400 ? watched(i) : i), seen: inside('seen', 150).map((i, n) => n < 110 ? watched(i) : i), some: inside('some', 4).map((i, n) => n > 1 ? watched(i) : i), third: inside('third', 150).map((i, n) => n !== 2 ? watched(i) : i) });
     await t.pm.play(unplayed(playAll([album('m')])));
     check('filtered play: with Unplayed on, Play All leaves out the songs played already', ids(t.pm.plays[0]) === 'm-2,m-4', ids(t.pm.plays[0]));
     await t.pm.play(unplayed(shuffle([album('m')])));
@@ -115,10 +116,12 @@ test('filtered-play', async check => {
     await t.pm.play(unplayed(playAll([album('long')])));
     check('...an album or folder of more than 300 too: the server leaves them out', t.pm.plays[2].items.length === 300 && t.pm.plays[2].items[0].Id === 'long-401');
     await t.pm.play(unplayed(playAll([show('some'), show('seen'), album('m')])));
-    check('...a show\'s watched episodes too, and one with none unwatched among its first 100 doesn\'t end the queue', ids(t.pm.plays[3]) === 'some-1,some-2,m-2,m-4', ids(t.pm.plays[3]));
+    check('...a show\'s watched episodes too, the unwatched ones past its first 100 found', ids(t.pm.plays[3]) === ['some-1', 'some-2'].concat(inside('seen', 150).slice(110).map(i => i.Id), 'm-2', 'm-4').join(), ids(t.pm.plays[3]));
+    await t.pm.play(unplayed(playAll([show('third'), album('m')])));
+    check('...and a long show with one left unwatched doesn\'t end the queue', ids(t.pm.plays[4]) === 'third-3,m-2,m-4', ids(t.pm.plays[4]));
     t.asked.length = 0;
     await t.pm.play(shuffle([album('m')]));
-    check('...where any other filter leaves them all in', t.pm.plays[4].items.length === 4 && t.asked[0].how.Filters === 'IsNotFolder');
+    check('...where any other filter leaves them all in', t.pm.plays[5].items.length === 4 && t.asked[0].how.Filters === 'IsNotFolder');
 });
 test('filtered-play', async check => {
     const s = await filteredPage({ a: inside('a', 3) }, { wait: 20 }), call = shuffle([show('a')]), moved = s.pm.play(call);

@@ -50,22 +50,28 @@ function insideFilters(options) {
     return [].concat((q && q.filters) || []).indexOf('IsUnplayed') >= 0 ? 'IsNotFolder,IsUnplayed' : 'IsNotFolder';
 }
 
-// What is in an item shown, for Shuffle: at most limit of its episodes or songs, at random.
-function someOf(pm, item, filters, limit) {
-    return pm.getItemsForPlayback(item.ServerId, { ParentId: item.Id, Filters: filters, Recursive: true, SortBy: 'Random', MediaTypes: 'Audio,Video', Limit: limit }).then(function (result) {
+// What is in an item shown: at most limit of its episodes or songs, in the order sortBy.
+function askInside(pm, item, filters, sortBy, limit) {
+    return pm.getItemsForPlayback(item.ServerId, { ParentId: item.Id, Filters: filters, Recursive: true, SortBy: sortBy, MediaTypes: 'Audio,Video', Limit: limit }).then(function (result) {
         return result.Items;
     });
 }
 
 // What is in it for Play All: what Jellyfin plays for the item by itself. A show's request takes no filters (1997-2022):
-// its watched episodes are left out here, if they are to be. last: whether it is a show cut short, with some to play.
+// its watched episodes are left out here, if they are to be. last: whether it is a show cut short.
 function allOf(pm, item, filters) {
     var asked = { queryOptions: { Filters: filters } }, unplayed = filters !== 'IsNotFolder';
     return pm.translateItemsForPlayback([item], asked).then(function (list) {
+        var cut = item.Type === 'Series' && list.length >= SHOW_ASKED;
         var rest = list.slice(asked.startIndex || 0).filter(function (i) { // from a show's first unwatched episode (2049)
             return !unplayed || !(i.UserData && i.UserData.Played);
         });
-        rest.last = item.Type === 'Series' && rest.length > 0 && list.length >= SHOW_ASKED;
+        if (cut && unplayed && rest.length < list.length) {
+            // Its first episodes, not those from its next one on: none comes after its last watched one
+            // (NextUpService.cs v12.4 113-115). So the unwatched ones, wherever they are.
+            return askInside(pm, item, filters, 'SortName', FILTERED_QUEUE);
+        }
+        rest.last = cut;
         return rest;
     });
 }
@@ -78,7 +84,7 @@ function filteredQueue(pm, options, shown, shuffle, wanted) {
     var step = function () {
         var group = shown.slice(next, next += FILTERED_AT_ONCE);
         return Promise.all(group.map(function (item) {
-            return !opens(item) ? [item] : (shuffle ? someOf(pm, item, filters, limit) : allOf(pm, item, filters)).catch(function () { return []; });
+            return !opens(item) ? [item] : (shuffle ? askInside(pm, item, filters, 'Random', limit) : allOf(pm, item, filters)).catch(function () { return []; });
         })).then(function (lists) {
             var full = lists.some(function (list) {
                 queue = queue.concat(list.filter(function (i) { return !queued[i.Id]; }));
