@@ -30,6 +30,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging;
@@ -1704,7 +1705,7 @@ using (var dfHttp = new HttpClient())
     dfWorld.Library = CollectionType.movies;
     var (dfA, dfB) = (DfVideo("many-a", "A.mkv", "Below/B.mkv"), DfVideo("many-b", "B.mkv"));
     await DfDelete($"/Items?ids={dfA.Id:N}&ids={dfB.Id:N}");
-    Check("delete-folder: several deleted at once: each folder looked at", DfLeft("many-a") == "Below/B.mkv" && DfLeft("many-b") == "gone" && DfStepped() == 12, $"{DfLeft("many-a")} {DfLeft("many-b")}");
+    Check("delete-folder: several deleted at once: each folder looked at, and another plugin's filter sees them all", DfLeft("many-a") == "Below/B.mkv" && DfLeft("many-b") == "gone" && dfWorld.Watched == "2,2" && DfStepped() == 12, $"{DfLeft("many-a")} {DfLeft("many-b")} {dfWorld.Watched}");
     var dfRefused = DfVideo("refused", "A.mkv", "Below/B.mkv");
     await DfDelete($"/Items/{dfRefused.Id:N}?refuse=true");
     Check("delete-folder: a delete refused: the video as it was, not counted", DfLeft("refused") == "A.mkv,Below/B.mkv" && !dfRefused.IsInMixedFolder && DfStepped() == 12, DfLeft("refused"));
@@ -3375,6 +3376,9 @@ public sealed class DfWorld
     // The library's type; null: mixed films and shows.
     public CollectionType? Library { get; set; } = CollectionType.homevideos;
 
+    // The ids another plugin's filter saw before and after the action.
+    public string Watched { get; set; } = string.Empty;
+
     // For ?hold=: the action is entered, and may go on.
     public TaskCompletionSource[] Entered { get; } = [new(), new()];
 
@@ -3392,6 +3396,18 @@ public sealed class DfWorld
 
         _last = id;
         return Items.GetValueOrDefault(id);
+    }
+}
+
+// Another plugin's filter on DeleteItems, put inside the filters with no order of their own.
+public sealed class DfWatchAttribute : ActionFilterAttribute
+{
+    public override async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+    {
+        int Ids() => ((Guid[])context.ActionArguments["ids"]!).Length;
+        var before = Ids();
+        await next();
+        context.HttpContext.RequestServices.GetRequiredService<DfWorld>().Watched = $"{before},{Ids()}";
     }
 }
 
@@ -3422,6 +3438,7 @@ public sealed class LibraryController : ControllerBase
     }
 
     [HttpDelete("Items")]
+    [DfWatch(Order = 1)]
     public ActionResult DeleteItems([FromQuery] Guid[] ids)
     {
         foreach (var id in ids)

@@ -72,7 +72,8 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
     public static void Register(MvcOptions options)
     {
         options.Conventions.Add(new OnAction<DeleteFolderFilter>("Library", "DeleteItem"));
-        options.Conventions.Add(new OnAction<DeleteFolderFilter>("Library", "DeleteItems"));
+        // Next to the action, which it runs itself for all ids but the last: another plugin's filter sees them all.
+        options.Conventions.Add(new OnAction<DeleteFolderFilter>("Library", "DeleteItems", int.MaxValue));
     }
 
     public void Dispose() => _turn.Dispose();
@@ -106,6 +107,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
 
                 arguments["ids"] = ids[^1..];
                 await Delete(ids[^1], context, () => next()).ConfigureAwait(false);
+                arguments["ids"] = ids;
             }
             else if (arguments.TryGetValue("itemId", out var one) && one is Guid id)
             {
