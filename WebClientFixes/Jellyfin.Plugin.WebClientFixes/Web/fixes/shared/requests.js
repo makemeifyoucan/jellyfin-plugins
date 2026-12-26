@@ -29,9 +29,10 @@ function onXhrOpen(fn) {
 // Requests answered by the server, from jellyfin-web's API client (fetch: 12.4's pages) and from its SDK
 // (XMLHttpRequest: master's, and the newer pages'): each match(method, url) of onResponse's runs as a request is sent
 // and returns what to note, or nothing; done(noted, status, header, method, url, text) runs on its answer, header(name)
-// reading the answer's headers and text() its body (XMLHttpRequest's only: a fetch's comes later, so it has no text), ahead of Jellyfin's own handlers (fetch's are added after the wrapper returns;
-// XMLHttpRequest's load comes before the SDK, axios, settles on loadend). One fetch wrapper (wrapFetch) and one open()
-// listener for every fix that watches requests.
+// reading the answer's headers and text() its body (XMLHttpRequest's only: a fetch's comes later, so it has no text),
+// ahead of Jellyfin's own handlers (fetch's are added after the wrapper returns; XMLHttpRequest's load comes before the
+// SDK, axios, settles on loadend). One fetch wrapper (wrapFetch) and one open() listener for every fix that watches
+// requests.
 var responseFns = null; // [{ match, done }]
 
 function notedBy(method, url) {

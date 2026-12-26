@@ -13,18 +13,28 @@
 // Not checked: a Jellyfin that reads the server's own changes nothing this could see.
 var USER_SETTINGS_URL = /\/DisplayPreferences\/usersettings\?(?:.*&)?userId=([0-9a-f-]+)/i;
 
-// The default screens in the server's answer, copied to the device (appSettings.js 6-12: <user id>-landing-<library>).
+// The device's default screens (appSettings.js 6-12: <user id>-landing-<library>) made the server's. One the server
+// doesn't have was set back to the library's usual screen (saved as an empty value, which the server drops,
+// DisplayPreferencesController.cs v12.4 197-201), so the device's goes too, but for Music Videos: the server refuses
+// that one (ViewType.cs has no such screen), so only the device can keep it.
 function copyLandings(userId, prefs) {
-    var copied = 0;
-    Object.keys(prefs || {}).forEach(function (name) {
-        var key = userId + '-' + name, value = prefs[name];
-        if (/^landing-/.test(name) && typeof value === 'string' && window.localStorage.getItem(key) !== value) {
-            window.localStorage.setItem(key, value);
-            copied++;
+    var own = window.localStorage, start = userId + '-', changed = 0;
+    Object.keys(prefs).forEach(function (name) {
+        var value = prefs[name];
+        if (/^landing-/.test(name) && value && own.getItem(start + name) !== value) {
+            own.setItem(start + name, value);
+            changed++;
         }
     });
-    if (copied) {
-        applied('landing-tab', 'took ' + copied + ' libraries\' default screens from the server');
+    Object.keys(own).forEach(function (key) {
+        var value = own.getItem(key);
+        if (key.indexOf(start + 'landing-') === 0 && !prefs[key.slice(start.length)] && value && value !== 'musicvideos') {
+            own.removeItem(key);
+            changed++;
+        }
+    });
+    if (changed) {
+        applied('landing-tab', 'took the default screens of ' + changed + (changed === 1 ? ' library' : ' libraries') + ' from the server');
     }
 }
 
@@ -33,8 +43,9 @@ FIXES['landing-tab'] = function () {
         var user = method === 'GET' && USER_SETTINGS_URL.exec(url);
         return user ? user[1] : null;
     }, function (userId, status, header, method, url, text) {
-        if (status === 200 && text) {
-            copyLandings(userId, JSON.parse(text()).CustomPrefs);
+        var prefs = status === 200 && text && JSON.parse(text()).CustomPrefs;
+        if (prefs) {
+            copyLandings(userId, prefs);
         }
     });
 };
