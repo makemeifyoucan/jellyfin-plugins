@@ -1542,7 +1542,8 @@ using (var ufHttp = new HttpClient())
     ufUser.SetPermission(PermissionKind.EnableAudioPlaybackTranscoding, false);
     var ufNoSound = await UfAsk(plain);
     ufUser.SetPermission(PermissionKind.EnableAudioPlaybackTranscoding, true);
-    Check("unflagged-sound: a user whose sound can't be converted (nor the file repackaged) keeps the picture; one with both is mended", ufSoundOnly == "v1:direct:1" && ufNoSound == "v1:direct:1" && ufRemux == "v1:converted:1" && UfStepped() == 7, $"{ufSoundOnly} {ufNoSound} {ufRemux} stepped {UfStepped()}");
+    ufUser.SetPermission(PermissionKind.EnableVideoPlaybackTranscoding, true);
+    Check("unflagged-sound: a user allowed no conversion, or not all that the sound's needs, keeps the picture; one allowed the sound's and repackaging is mended", ufMayNot == "v1:direct:1" && ufSoundOnly == "v1:direct:1" && ufNoSound == "v1:direct:1" && ufRemux == "v1:converted:1" && UfStepped() == 7, $"{ufMayNot} {ufSoundOnly} {ufNoSound} {ufRemux} stepped {UfStepped()}");
     ufWorld.Added = "aac";
     var ufAdded = await UfAsk(plain);
     var ufAddedNamed = await UfAsk(plain, new { mediaSourceId = "v1" });
@@ -1558,7 +1559,7 @@ using (var ufHttp = new HttpClient())
     ufFails = true;
     var ufFailed = await UfAsk(plain);
     ufFails = false;
-    Check("unflagged-sound: still being recorded, a live stream, a user allowed no conversion, or looking failing: as Jellyfin answers", ufRecorded == "v1:direct:1" && ufLive == "v1:direct:1" && ufMayNot == "v1:direct:1" && ufFailed == "v1:direct:1" && UfStepped() == 8, $"{ufRecorded} {ufLive} {ufMayNot} {ufFailed}");
+    Check("unflagged-sound: still being recorded, a live stream, or looking failing: as Jellyfin answers", ufRecorded == "v1:direct:1" && ufLive == "v1:direct:1" && ufFailed == "v1:direct:1" && UfStepped() == 8, $"{ufRecorded} {ufLive} {ufFailed}");
 }
 
 await ufApp.StopAsync();
