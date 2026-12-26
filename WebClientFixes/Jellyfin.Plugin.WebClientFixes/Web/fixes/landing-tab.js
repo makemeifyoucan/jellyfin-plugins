@@ -29,18 +29,12 @@ function copyLandings(userId, prefs) {
 }
 
 FIXES['landing-tab'] = function () {
-    onXhrOpen(function (xhr, method, url) {
+    onResponse(function (method, url) {
         var user = method === 'GET' && USER_SETTINGS_URL.exec(url);
-        xhr.__wcfLandings = user ? user[1] : null;
-        if (user && !xhr.__wcfLandingsHeard) {
-            xhr.__wcfLandingsHeard = true;
-            xhr.addEventListener('load', function () { // before the SDK's own handler (axios settles on loadend)
-                if (xhr.__wcfLandings && xhr.status === 200) {
-                    attempt('the libraries\' default screens', function () {
-                        copyLandings(xhr.__wcfLandings, JSON.parse(xhr.responseText).CustomPrefs);
-                    }, []);
-                }
-            });
+        return user ? user[1] : null;
+    }, function (userId, status, header, method, url, text) {
+        if (status === 200 && text) {
+            copyLandings(userId, JSON.parse(text()).CustomPrefs);
         }
     });
 };

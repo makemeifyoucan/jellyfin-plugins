@@ -28,8 +28,8 @@ function onXhrOpen(fn) {
 
 // Requests answered by the server, from jellyfin-web's API client (fetch: 12.4's pages) and from its SDK
 // (XMLHttpRequest: master's, and the newer pages'): each match(method, url) of onResponse's runs as a request is sent
-// and returns what to note, or nothing; done(noted, status, header, method, url) runs on its answer, header(name)
-// reading the answer's headers, ahead of Jellyfin's own handlers (fetch's are added after the wrapper returns;
+// and returns what to note, or nothing; done(noted, status, header, method, url, text) runs on its answer, header(name)
+// reading the answer's headers and text() its body (XMLHttpRequest's only: a fetch's comes later, so it has no text), ahead of Jellyfin's own handlers (fetch's are added after the wrapper returns;
 // XMLHttpRequest's load comes before the SDK, axios, settles on loadend). One fetch wrapper (wrapFetch) and one open()
 // listener for every fix that watches requests.
 var responseFns = null; // [{ match, done }]
@@ -45,9 +45,9 @@ function notedBy(method, url) {
     return noted;
 }
 
-function answered(noted, status, header, method, url) {
+function answered(noted, status, header, method, url, text) {
     for (var i = 0; i < noted.length; i++) {
-        attempt('a request\'s answer', noted[i].done, [noted[i].value, status, header, method, url]);
+        attempt('a request\'s answer', noted[i].done, [noted[i].value, status, header, method, url, text]);
     }
 }
 
@@ -164,7 +164,9 @@ function xhrLoaded() {
     if (xhr.__wcfNoted) {
         answered(xhr.__wcfNoted, xhr.status, function (name) {
             return typeof xhr.getResponseHeader === 'function' ? xhr.getResponseHeader(name) : null;
-        }, xhr.__wcfMethod, xhr.__wcfUrl);
+        }, xhr.__wcfMethod, xhr.__wcfUrl, function () {
+            return xhr.responseText;
+        });
     }
 }
 
