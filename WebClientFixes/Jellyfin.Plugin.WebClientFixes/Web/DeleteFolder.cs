@@ -138,7 +138,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         }
 
         _ = _names.Value;
-        var names = new NamedAfter(item, IsOther);
+        var names = new NamedAfter(item, f => IsOther(item, f));
         var marked = false;
         try
         {
@@ -167,9 +167,11 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         }
     }
 
-    // Whether a file beside an item is another item, of any kind, which may have files named after it. A video's own sound can't be told from a song
-    // (MediaInfoResolver takes both as sound), so what is named after that stays, as the sound itself does.
-    private bool IsOther(string file) => IsMedia(file) || _books.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase);
+    // Whether a file beside an item is another item, which may have files named after it: any media, but a cue sheet, which
+    // Jellyfin makes no item of (AudioResolver.cs 99-103), and beside a book any book. A video's own sound can't be told from a
+    // song (MediaInfoResolver takes both as sound), so what is named after that stays, as the sound itself does.
+    private bool IsOther(BaseItem item, string file) => Path.GetExtension(file).ToLowerInvariant() is var extension
+        && (item is Book or AudioBook && _books.Contains(extension) || (extension != ".cue" && IsMedia(file)));
 
     // Whether it was marked.
     private async Task<bool> DeleteInTurn(Video found, NamedAfter names, Func<Task> delete)
@@ -233,8 +235,9 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     {
         string[] own =
         [
-            // What Jellyfin deletes with the video from a folder it shares: files (Video.cs 741), and its trickplay images there.
-            .. names.Own(new Video { Path = video.Path, IsInMixedFolder = true }.GetDeletePaths()).Select(p => p.FullName),
+            // What Jellyfin deletes with the video from a folder it shares: files (Video.cs 741), and its trickplay images there. Its sound goes
+            // with the folder, and so may what is named after that.
+            .. names.Own(new Video { Path = video.Path, IsInMixedFolder = true }.GetDeletePaths(), video.AudioFiles).Select(p => p.FullName),
             .. _paths.GetExtractedDataPaths(video),
             // Of a film on several discs, each disc's folder. Not what is named after a further part: Jellyfin leaves that in a
             // folder it shares, so it may be the user's.

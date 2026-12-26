@@ -1841,6 +1841,14 @@ using (var dfHttp = new HttpClient())
     Directory.Delete(DfPath("alike-lost-film"), true);
     var dfLostAnswer = $"{await DfDelete($"/Items/{dfLost.Id:N}")} {await DfDelete($"/Items/{dfLostFilm.Id:N}")}";
     Check("delete-folder: a song or film whose folder is gone still leaves the library, not counted", dfLostAnswer == "204 204" && !dfWorld.Items.ContainsKey(dfLost.Id) && !dfWorld.Items.ContainsKey(dfLostFilm.Id) && DfStepped() == 42, $"{dfLostAnswer} {DfStepped()}");
+    var dfCue = await DfOther(new MediaBrowser.Controller.Entities.Audio.Audio(), "alike-cue", ["Album.flac", "Album.cue", "Album.lrc"]);
+    var dfPdf = await DfShared("alike-pdf", ["Film.mkv", "Two.mkv", "Film.pdf", "Film.srt"]);
+    Check("delete-folder: a cue sheet, or a PDF beside a film, is no other item: the item's own files go", dfCue == "Album.cue" && dfPdf == "Film.pdf,Two.mkv" && DfStepped() == 42, $"{dfCue} {dfPdf} {DfStepped()}");
+    dfWorld.Library = CollectionType.homevideos;
+    var dfSound = DfVideo("alike-sound", "Clip.mp4", "Clip.mka", "Clip.nfo");
+    dfSound.AudioFiles = [DfPath("alike-sound", "Clip.mka")];
+    await DfDelete($"/Items/{dfSound.Id:N}");
+    Check("delete-folder: a home video alone with its own sound and notes: the folder goes, as before, not counted", DfLeft("alike-sound") == "gone" && DfStepped() == 42, $"{DfLeft("alike-sound")} {DfStepped()}");
     Check("delete-folder: outside a delete, Jellyfin's listing is whole", BaseItem.FileSystem.GetFiles(DfPath("alike"), [".jpg", ".bif"], false, false).Count() == 4, "listed");
     dfWorld.Library = null;
     dfWorld.Fails = true;

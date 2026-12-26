@@ -55,15 +55,16 @@ public sealed class NamedAfter
     public IReadOnlyList<FileSystemMetadata> ToDelete(IEnumerable<FileSystemMetadata> files)
     {
         var alike = files.Where(f => BeginsWith(Path.GetFileNameWithoutExtension(f.FullName), _name)).ToList();
-        var own = Own(alike);
+        var own = Own(alike, []);
         KeptSome = own.Count < alike.Count;
         return own;
     }
 
     /// <summary>Leaves out the files that aren't the item's.</summary>
     /// <param name="files">The files.</param>
+    /// <param name="going">Files that go with the item, so that what is named after them may too.</param>
     /// <returns>The item's own.</returns>
-    public IReadOnlyList<FileSystemMetadata> Own(IEnumerable<FileSystemMetadata> files)
+    public IReadOnlyList<FileSystemMetadata> Own(IEnumerable<FileSystemMetadata> files, IReadOnlyList<string> going)
     {
         var own = files.Where(f => f.FullName == _path || (IsAfter(f.FullName, _name) && (!IsPicture(f.FullName) || _pictures.Contains(f.FullName)))).ToList();
         if (own.Count == 0)
@@ -71,7 +72,7 @@ public sealed class NamedAfter
             return own; // the folder gone or not readable too, where Jellyfin lists nothing: looking through it would stop the delete
         }
 
-        var others = Directory.EnumerateFiles(_folder).Where(f => f != _path && BeginsWith(Path.GetFileNameWithoutExtension(f), _name) && _isItem(f))
+        var others = Directory.EnumerateFiles(_folder).Where(f => f != _path && !going.Contains(f) && BeginsWith(Path.GetFileNameWithoutExtension(f), _name) && _isItem(f))
             .Select(f => Path.GetFileNameWithoutExtension(f)).ToList();
         own.RemoveAll(f => f.FullName != _path && others.Exists(name => IsAfter(f.FullName, name)));
         return own;
