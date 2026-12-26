@@ -6,8 +6,8 @@
 // for. On a slow connection the new episode is meanwhile skipped to where the last one's intro ended, or shows its
 // Skip button, for that place. Jellyfin's release-12.z forgets the segments as an item stops, and ignores a late answer.
 // Here the same, from outside. axios, which the manager asks through, passes on a responseText that is an object
-// already as it is: so the manager's list is one held here, and is emptied as the item stops. A request not answered by
-// then is aborted.
+// already as it is: so the manager's list is one held here, and is emptied as the item stops, and as the next item's is
+// asked for (an item passed over while it loads starts after its stop). A request not answered by then is aborted.
 // Not checked: whether Jellyfin forgets the list itself doesn't show. A plugin release retires it (FixedIn).
 var SEGMENTS_URL = /\/MediaSegments\/[^/?]+(\?|$)/i;
 var segmentsAsked = []; // the requests for the segments of the item playing
@@ -17,6 +17,7 @@ function askingSegments(xhr, method, url) {
     if (method !== 'GET' || !SEGMENTS_URL.test(url)) {
         return;
     }
+    forgetSegments();
     if (segmentsForgotten) { // jellyfin-web would have gone by them until this one's answer
         segmentsForgotten = false;
         applied('old-segments', 'forgot the last item\'s intro and other segments as the next one started');
@@ -34,21 +35,21 @@ function holdSegments(xhr) {
     }
 }
 
-function forgetSegments(xhr) {
-    if (xhr.readyState !== 4) {
-        xhr.abort();
-        segmentsForgotten = true;
-    } else if (xhr.responseText.Items && xhr.responseText.Items.length) { // held
-        xhr.responseText.Items.length = 0;
-        segmentsForgotten = true;
-    }
+function forgetSegments() {
+    segmentsAsked.splice(0).forEach(function (xhr) {
+        if (xhr.readyState !== 4) {
+            xhr.abort();
+            segmentsForgotten = true;
+        } else if (xhr.responseText.Items && xhr.responseText.Items.length) { // held
+            xhr.responseText.Items.length = 0;
+            segmentsForgotten = true;
+        }
+    });
 }
 
 FIXES['old-segments'] = function () {
     onXhrOpen(askingSegments);
     withPlaybackManager(function (pm) {
-        onPlaybackEvent(pm, 'playbackstop', function () {
-            segmentsAsked.splice(0).forEach(forgetSegments);
-        });
+        onPlaybackEvent(pm, 'playbackstop', forgetSegments);
     });
 };

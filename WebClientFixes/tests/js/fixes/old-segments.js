@@ -75,6 +75,22 @@ test('old-segments', async check => {
 });
 
 test('old-segments', async check => {
+    // An episode passed over while it loads: Jellyfin has it start after the stop, and the next one with no stop between.
+    const passed = async (fixes, answered) => {
+        const p = await episodes(fixes);
+        p.start('e1'); p.answer(0, []); p.stop();
+        p.start('e2'); if (answered) { p.answer(1, INTRO); }
+        p.start('e3'); await wait(0);
+        p.time(1); p.answer(2, LATER); if (!answered) { p.answer(1, INTRO); }
+        p.time(1); p.time(65);
+        return p;
+    };
+    const [off, early, late] = await Promise.all([passed([], true), passed(['old-segments'], true), passed(['old-segments'])]);
+    check('old-segments: off: an episode passed over while it loads leaves its segments to the next (the bug)', off.seeks.join() === '50,70', off.seeks.join());
+    check('old-segments: such an episode\'s segments forgotten too, answered or not', early.seeks.join() === '70' && late.seeks.join() === '70' && !early.failed() && !late.failed(), early.seeks.join() + ' / ' + late.seeks.join());
+});
+
+test('old-segments', async check => {
     // Answers without a list, and other requests, as they came.
     const p = await episodes(['old-segments']);
     p.start('e1'); p.asked[0].done(500, 'oops'); p.stop();
