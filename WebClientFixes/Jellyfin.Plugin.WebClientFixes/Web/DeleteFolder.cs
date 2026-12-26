@@ -42,7 +42,9 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// library of no one type. Left as it is: a disc's folder (one with a VIDEO_TS or BDMV in it), which Jellyfin takes for the
 /// video itself, and deletes marked or not; and a delete that isn't an app's (a timer's old recordings, RecordingsManager.cs
 /// 713-720, 752-761).
-/// Not checked after an upgrade: a Jellyfin that fixed it gives no folder here, and nothing is done.
+/// With any item, a song or a book too, Jellyfin also deletes files whose names only begin with its own: <see cref="NamedAfter"/>
+/// keeps those, here and in what is taken for the video's.
+/// Not checked after an upgrade: a Jellyfin that fixed either gives no folder, or no such file, and nothing is done.
 /// </summary>
 public sealed class DeleteFolderFilter : IAsyncActionFilter
 {
@@ -51,9 +53,13 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     // Every file, hidden ones and links too; a folder that can't be read is an error.
     private static readonly EnumerationOptions Everything = new() { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = false };
 
+    // BookResolver.cs 17, private there.
+    private static readonly string[] _books = [".azw", ".azw3", ".cb7", ".cbr", ".cbt", ".cbz", ".epub", ".mobi", ".pdf"];
+
     // One delete at a time in a folder: the mark is on the item every request shares, and one refused takes its own off again.
-    // A small object stays for each folder a video was deleted from.
+    // A small object stays for each folder something was deleted from.
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _turns = new(StringComparer.Ordinal);
+    private readonly Lazy<bool> _names = new(DeletingFileSystem.Install); // once: Jellyfin has set its own by the first delete
     private readonly ILibraryManager _library;
     private readonly NamingOptions _naming;
     private readonly IPathManager _paths;
@@ -121,20 +127,20 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     private static IActionResult RunFor(Guid id, ActionExecutingContext context)
         => (IActionResult)((ControllerActionDescriptor)context.ActionDescriptor).MethodInfo.Invoke(context.Controller, BindingFlags.DoNotWrapExceptions, null, [new[] { id }], null)!; // not async
 
-    // Runs Jellyfin's delete of an item, a video marked for it where its folder holds others' files.
+    // Runs Jellyfin's delete of an item in its folder's turn: what two items share goes with the last, which sees the first gone.
     private async Task Delete(Guid id, ClaimsPrincipal by, Func<Task> delete)
     {
-        if (_library.GetItemById(id) is not Video found)
+        if (_library.GetItemById(id) is not { IsFolder: false, ContainingFolderPath: { } folder })
         {
             await delete().ConfigureAwait(false);
             return;
         }
 
-        var turn = _turns.GetOrAdd(found.ContainingFolderPath ?? string.Empty, _ => new SemaphoreSlim(1));
+        var turn = _turns.GetOrAdd(folder, _ => new SemaphoreSlim(1));
         await turn.WaitAsync().ConfigureAwait(false);
         try
         {
-            await DeleteVideo(id, by, delete).ConfigureAwait(false);
+            await DeleteItem(id, by, delete).ConfigureAwait(false);
         }
         finally
         {
@@ -142,22 +148,68 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         }
     }
 
-    private async Task DeleteVideo(Guid id, ClaimsPrincipal by, Func<Task> delete)
+    // By its own files' names, a video marked for it where its folder holds others' files.
+    private async Task DeleteItem(Guid id, ClaimsPrincipal by, Func<Task> delete)
     {
-        // Asked for again after the wait, as it is now.
-        var others = _library.GetItemById(id) is Video looked && TakesOthers(looked);
-        // And after the look, which can take long: the library may have forgotten the item meanwhile (LibraryManager.cs 181), and
-        // the one in memory now is the one Jellyfin deletes. Marked by a scan, it needs nothing here.
-        if (!others || _library.GetItemById(id) is not Video { IsInMixedFolder: false } video)
+        var item = _library.GetItemById(id); // asked for again after the wait, as it is now
+        if (item is null or { Path: null or "" })
         {
             await delete().ConfigureAwait(false);
             return;
+        }
+
+        _ = _names.Value;
+        var names = new NamedAfter(item, f => IsOther(item, f));
+        var marked = false;
+        try
+        {
+            if (item is Video video)
+            {
+                marked = await DeleteVideo(video, names, Run).ConfigureAwait(false);
+            }
+            else
+            {
+                await Run().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if ((marked || names.KeptSome) && !Path.Exists(item.Path))
+            {
+                var what = marked ? "deleted a video alone, and kept the other files in its folder" : "kept files whose names only begin with the deleted one's";
+                _log.Record(FixId, by.FindFirstValue(Claims.Device), by.FindFirstValue(Claims.Client), what);
+            }
+        }
+
+        async Task Run()
+        {
+            DeletingFileSystem.Delete(names);
+            await delete().ConfigureAwait(false);
+        }
+    }
+
+    // Whether a file beside an item is another item, which may have files named after it: any media, but a cue sheet, which
+    // Jellyfin makes no item of (AudioResolver.cs 99-103), and beside a book any book. A video's own sound can't be told from a
+    // song (MediaInfoResolver takes both as sound), so what is named after that stays, as the sound itself does.
+    private bool IsOther(BaseItem item, string file) => Path.GetExtension(file).ToLowerInvariant() is var extension
+        && (item is Book or AudioBook && _books.Contains(extension) || (extension != ".cue" && IsMedia(file)));
+
+    // Whether it was marked.
+    private async Task<bool> DeleteVideo(Video found, NamedAfter names, Func<Task> delete)
+    {
+        // Asked for again after the look, which can take long: the library may have forgotten the item meanwhile (LibraryManager.cs
+        // 181), and the one in memory now is the one Jellyfin deletes. Marked by a scan, it needs nothing here.
+        if (!TakesOthers(found, names) || _library.GetItemById(found.Id) is not Video { IsInMixedFolder: false } video)
+        {
+            await delete().ConfigureAwait(false);
+            return false;
         }
 
         video.IsInMixedFolder = true;
         try
         {
             await delete().ConfigureAwait(false);
+            return true;
         }
         finally
         {
@@ -165,21 +217,17 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
             {
                 video.IsInMixedFolder = false; // not deleted (not allowed to, say): as the scan had it
             }
-            else
-            {
-                _log.Record(FixId, by.FindFirstValue(Claims.Device), by.FindFirstValue(Claims.Client), "deleted a video alone, and kept the other files in its folder");
-            }
         }
     }
 
     // Whether deleting the video would delete its folder, and something in it that isn't the video's. Not whether the user may
     // delete it: Jellyfin asks that after this, and a "no" here that is a "yes" there would take the folder.
-    private bool TakesOthers(Video video)
+    private bool TakesOthers(Video video, NamedAfter names)
     {
         try
         {
             return !video.IsInMixedFolder && video.IsFileProtocol && video.GetDeletePaths().FirstOrDefault() is { IsDirectory: true, FullName: var folder }
-                && folder != video.Path && Directory.Exists(folder) && HoldsOthers(folder, video);
+                && folder != video.Path && Directory.Exists(folder) && HoldsOthers(folder, video, names);
         }
         catch (Exception ex)
         {
@@ -188,12 +236,13 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         }
     }
 
-    private bool HoldsOthers(string folder, Video video)
+    private bool HoldsOthers(string folder, Video video, NamedAfter names)
     {
         string[] own =
         [
-            // What Jellyfin deletes with the video from a folder it shares: files (Video.cs 741), and its trickplay images there.
-            .. new Video { Path = video.Path, IsInMixedFolder = true }.GetDeletePaths().Select(p => p.FullName),
+            // What Jellyfin deletes with the video from a folder it shares: files (Video.cs 741), and its trickplay images there. Its sound goes
+            // with the folder, and so may what is named after that.
+            .. names.Own(new Video { Path = video.Path, IsInMixedFolder = true }.GetDeletePaths(), video.AudioFiles).Select(p => p.FullName),
             .. _paths.GetExtractedDataPaths(video),
             // Of a film on several discs, each disc's folder. Not what is named after a further part: Jellyfin leaves that in a
             // folder it shares, so it may be the user's.
