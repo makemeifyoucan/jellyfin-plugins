@@ -143,8 +143,9 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
 
     private async Task DeleteVideo(Guid id, ClaimsPrincipal by, Func<Task> delete)
     {
-        // Asked for again, after the wait: the item in memory now is the one Jellyfin deletes.
-        if (_library.GetItemById(id) is not Video video || !TakesOthers(video))
+        // Asked for again after the wait, and once more after the look, which can take long: the library may have forgotten the
+        // item meanwhile (LibraryManager.cs 181), and the one in memory now is the one Jellyfin deletes.
+        if (_library.GetItemById(id) is not Video looked || !TakesOthers(looked) || _library.GetItemById(id) is not Video { IsInMixedFolder: false } video)
         {
             await delete().ConfigureAwait(false);
             return;
@@ -205,8 +206,8 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     private static bool IsOrIsIn(string file, string path) => path.Length > 0 && file.StartsWith(path, StringComparison.Ordinal)
         && (file.Length == path.Length || file[path.Length] == Path.DirectorySeparatorChar);
 
-    // As the scan tells them, .strm (a video elsewhere, by its address) and disc images included.
-    private bool IsMedia(string file) => VideoResolver.IsVideoFile(file, _naming) || AudioFileParser.IsAudioFile(file, _naming);
+    // As the scan tells them, .strm (a video elsewhere, by its address), disc images and .disc (a disc on a shelf) included.
+    private bool IsMedia(string file) => VideoResolver.IsVideoFile(file, _naming) || VideoResolver.IsStubFile(file, _naming) || AudioFileParser.IsAudioFile(file, _naming);
 
     // An extra or a sample, where the scan looks for a film's: in its folder, or in one of extras right below (LibraryManager.cs
     // 3453-3480); an extra has none itself. By name, not from the library, which forgets a film's extras once one of its versions is deleted.
