@@ -20,10 +20,11 @@
 // 2. A load is over once playbackManager has stopped its player for another item (the playbackstop naming one), and
 //    passed once one of Jellyfin's players, the apps' included, is handed another song or video. Passed, and in another
 //    player than that one and the current one (which playbackManager has stopped itself), it is torn down. An older
-//    play's load is passed already as playbackManager chooses a player for a newer one (7), unless that newer one is
-//    itself lost (8). It may be for another plugin's player, whose play is out of sight: a song whose file came late
-//    played beside the DogEar book picked after it, out of reach of the book's Stop (seen live on 12.4). And a film
-//    ended only as it began to play would have asked for the video page (htmlVideoPlayer/plugin.js v12.4 1107-1127).
+//    play's load is over already as playbackManager chooses a player for a newer one (7), and passed when it isn't in
+//    the current player, unless that newer one is itself lost (8). The newer one may be for another plugin's player,
+//    whose play is out of sight: a song whose file came late played beside the DogEar book picked after it, out of
+//    reach of the book's Stop (seen live on 12.4). And a film ended only as it began to play would have asked for the
+//    video page (htmlVideoPlayer/plugin.js v12.4 1107-1127).
 // 3. The answer to an over load's HEAD request never comes, so its player never gets the source.
 // 4. An over load's play answers all the same: aborted, or playing (it waited for something else: hls.js, on its way
 //    the first time a page needs it, 179-196). dropLoad (withheld), when
@@ -70,8 +71,9 @@
 // server for first (an instant mix, a trailer, a programme of a channel) counts as picked when that answer comes. A
 // channel is refused only where the players are asked, before the server opens its stream, which only a stop report
 // closes: once fetched it is handed on, as is any other stream the server opened (liveStream), and something picked
-// meanwhile over a playing item is lost, as before; over nothing, the one whose stream comes last plays. Lost as
-// before, too: a pick made while the one before it, picked over a playing item, loads in its player.
+// meanwhile over a playing item is lost, as before; over nothing, the one whose stream comes last plays (beside a book
+// of another plugin's player). Lost as before, too: a pick made while the one before it, picked over a playing item,
+// loads in its player.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
 // start; a load of a stream the server opened, a channel's (liveStream); photos and books, which
@@ -129,6 +131,20 @@ function passLoads(loads, next) {
     });
 }
 
+// Rule 2, as a player is chosen for a newer play: older plays' loads. The current player's own is stopped by
+// playbackManager, with a fade its file may come in.
+function endOlder(current) {
+    var older = openLoads.filter(function (load) {
+        return isOlder(playNumber(load.stream));
+    });
+    older.forEach(function (load) {
+        load.over = true;
+    });
+    passLoads(older.filter(function (load) {
+        return load.player !== current;
+    }));
+}
+
 // Whether a load's player has it in its element, given nothing else since.
 function holdsElement(load) {
     var el = loadElement(load.player);
@@ -138,7 +154,7 @@ function holdsElement(load) {
 // Whether a load's hls.js, come late, has the element of the item its player was handed after it.
 function tookElement(load) {
     var player = load.player;
-    return !!player._hlsPlayer && isStreamUrl(player.currentSrc(), load);
+    return player.__wcfLastLoad !== load && !!player._hlsPlayer && isStreamUrl(player.currentSrc(), load);
 }
 
 // Whether a load is over (rules 2 and 6).
@@ -247,9 +263,7 @@ function playChosen(n, item) {
         foundPm._currentPlayer = current = null;
     }
     if (!current || current.streamInfo) { // else this play is lost (3617)
-        passLoads(openLoads.filter(function (load) { // rule 2; playbackManager stops the current player itself
-            return load.player !== current && isOlder(playNumber(load.stream));
-        }));
+        endOlder(current);
     }
 }
 

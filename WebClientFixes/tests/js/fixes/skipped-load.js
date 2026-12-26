@@ -74,8 +74,8 @@ async function skips(fixes, opts = {}) {
 const BOOKS = { players: p => [Object.assign(p.another('dogearplayer'), { canPlayItem: item => /book/.test(item.Id) }), p.audio, p.video] }; // another plugin's player for books
 const book = songItem('songbook1'), MARK = { aspectRatio: 'dogear-1-1' }; // its mark, as DogEar's
 // skips, with that player, its audio element its own (as DogEar's).
-async function besideBooks(fixes) {
-    const t = await skips(fixes, BOOKS);
+async function besideBooks(fixes, opts) {
+    const t = await skips(fixes, Object.assign({}, BOOKS, opts));
     const el = t.w.document.createElement('audio');
     t.pm.getPlayers().find(p => p.id === 'dogearplayer')._mediaElement = t.w.document.body.appendChild(el);
     return t;
@@ -760,4 +760,32 @@ test('skipped-load', async check => {
     await tuned.pickHeld('file', song2); await until(() => tuned.loading().length, 9000);
     tuned.media.defaultDuration = 180; await tuned.info(); await until(() => tuned.now(), 9000).catch(() => {}); await followed();
     check('skipped-load: a channel picked before a song and handed on as the song loads plays, not nothing', tuned.sounding() === 'film1' && tuned.now() === 'film1' && !tuned.failed(), tuned.detail());
+});
+test('skipped-load', async check => {
+    // Round 2. A song loading where another played, its file come as that player's stop fades out for the next pick.
+    const fading = async (next, more) => {
+        const t = await besideBooks('f=skipped-load');
+        await overSong(t, 'file'); await until(() => t.loading().length, 9000);
+        t.media.defaultDuration = 180; t.pm.play(Object.assign({ items: [Object.assign({}, next)], fullscreen: true }, more)).catch(() => {});
+        await until(() => t.pm.stops > 0 || !t.audio._callbacks || !(t.audio._callbacks.stopped || []).length, 3000).catch(() => {});
+        t.atStop = t.loading().length; await t.file('song2');
+        await until(() => t.now() === next.Id, 9000); await followed(); await wait(1500);
+        return t;
+    };
+    for (const t of await Promise.all([fading(film1), fading(book, MARK)])) {
+        const last = t.startedItems().split(',').pop();
+        check(`skipped-load: a song whose file comes as its player fades out for ${last} isn't started`, t.atStop === 1 && t.startedItems() === 'song1,' + last && t.sounding() === last && t.now() === last && t.counted() === 1 && !t.failed(), `${t.atStop} ${t.detail()}`);
+    }
+    // A converted film waiting for hls.js, on its way the first time a page needs it, as a book is picked: hls.js comes
+    // before the book does. The film, its element out of the page, isn't started.
+    const waiting = [], profile = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', VideoCodec: 'h264', AudioCodec: 'aac', Context: 'Streaming' }] };
+    const late = await besideBooks('f=skipped-load', { profile });
+    const later = late.w.setTimeout;
+    late.w.setTimeout = function (fn) { if (/new Hls\(/.test(String(fn))) { waiting.push(fn); return 0; } return later.apply(this, arguments); };
+    late.media.defaultDuration = 180;
+    late.pm.play({ items: [Object.assign({}, film1)], fullscreen: true }).catch(() => {}); await until(() => waiting.length, 9000);
+    await late.pickHeld('info', book, MARK); waiting.forEach(fn => fn()); await wait(500);
+    const mid = late.sounding() + late.startedItems();
+    late.media.defaultDuration = 180; late.pm.unhold('playbackInfo'); await late.info(); await until(() => late.now() === 'songbook1', 9000); await followed();
+    check('skipped-load: a converted film whose hls.js comes once a book was picked isn\'t started out of the page', waiting.length === 1 && !mid && late.sounding() === 'songbook1' && late.startedItems() === 'songbook1' && !late.video._hlsPlayer && !late.failed(), `${waiting.length} ${mid} ${late.detail()}`);
 });
