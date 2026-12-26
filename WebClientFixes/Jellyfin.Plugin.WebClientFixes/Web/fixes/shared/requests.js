@@ -3,6 +3,25 @@
 // of every request as it is opened, all through one wrapper of open().
 var xhrOpenFns = null;
 
+// Requests sent to another address: each fn(method, url) of onRequestUrl's runs as a fetch or an XMLHttpRequest is made
+// and returns the address to use instead, or nothing. The other hooks then hear of that one.
+var urlFns = [];
+
+function urlToUse(method, url) {
+    for (var i = 0; i < urlFns.length; i++) {
+        url = attempt('a request\'s address', urlFns[i], [method, url]) || url;
+    }
+    return url;
+}
+
+function onRequestUrl(fn) {
+    if (!urlFns.length) {
+        wrapFetch();
+        onXhrOpen(noop); // its wrapper asks urlToUse
+    }
+    urlFns.push(fn);
+}
+
 function onXhrOpen(fn) {
     var proto = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
     if (!proto || typeof proto.open !== 'function') {
@@ -19,6 +38,10 @@ function onXhrOpen(fn) {
                 u = String(args[1]);
             } catch (e) {
                 return;
+            }
+            var used = urlToUse(m, u);
+            if (used !== u) {
+                args[1] = u = used;
             }
             callEach(fns, [self, m, u], 'a request');
         });
@@ -80,6 +103,9 @@ function wrapFetch() {
 function fetchWrapper(f) {
     window.fetch = keepMarks(function (input, init) {
         var args = arguments;
+        if (urlFns.length && typeof input === 'string') {
+            args[0] = input = urlToUse(fetchMethod(input, init), input);
+        }
         for (var i = 0; i < fetchSendFns.length; i++) {
             var changed = attempt('a fetch', fetchSendFns[i], [input, init]); // failing: sent as it was
             if (changed) {
@@ -110,8 +136,12 @@ function fetchWrapper(f) {
     }, f);
 }
 
+function fetchMethod(input, init) {
+    return String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+}
+
 function noteFetch(result, input, init) {
-    var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+    var method = fetchMethod(input, init);
     var url = typeof input === 'string' ? input : String((input && input.url) || input);
     var noted = notedBy(method, url);
     if (noted) {

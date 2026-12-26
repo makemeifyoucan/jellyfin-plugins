@@ -54,6 +54,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the default screen chosen for a library is followed on every device, instead of only on the one it was chosen on (jellyfin-web #8814).</summary>
     public bool FixLandingTab { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a user who may not download media can still read books, PDFs and comics in Jellyfin (jellyfin #8187).</summary>
+    public bool FixBookReader { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether the song or episode picked in a list is the one that plays, when others in the list are gone from the server or the list has more than 300 (jellyfin-web #8419, #5374).</summary>
     public bool FixListPick { get; set; } = true;
 

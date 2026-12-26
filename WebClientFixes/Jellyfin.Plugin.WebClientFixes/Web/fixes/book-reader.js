@@ -1,0 +1,22 @@
+// ================================================================== fix: book-reader: jellyfin #8187
+//
+// Every web client: a user who may not download media (Dashboard, Users, "Allow media downloads" off) can't read a book
+// either: the reader opens empty, a comic's and a PDF's too. Jellyfin's three readers fetch the book from the address
+// made for downloads (getDownloadUrl: bookPlayer/plugin.js v12.4 338, pdfPlayer/plugin.js 212, comicsPlayer/plugin.js
+// 269), which the server refuses with a 403 (LibraryController.cs v12.4 670).
+// Here the script's own requests for it (a fetch or an XMLHttpRequest: only the readers make one) go to the address the
+// server has for reading the same file, /Items/<id>/File. It answers any signed-in user who may see the item
+// (LibraryController.cs 109-133), so this gives nobody a file they couldn't get before. A download the user starts is a
+// page the browser opens, not such a request: it is left alone, and refused as before.
+// Not checked: a reader that asks for another address by itself changes nothing here.
+var DOWNLOAD_URL = /(\/Items\/[0-9a-f-]{32,36})\/Download(?=\?|$)/i;
+
+FIXES['book-reader'] = function () {
+    onRequestUrl(function (method, url) {
+        if (method !== 'GET' || !DOWNLOAD_URL.test(url)) {
+            return null;
+        }
+        applied('book-reader', 'had a book opened from the address for reading, not the one for downloads');
+        return url.replace(DOWNLOAD_URL, '$1/File');
+    });
+};
