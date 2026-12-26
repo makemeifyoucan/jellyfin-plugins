@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -43,24 +44,27 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// 713-720, 752-761).
 /// Not checked after an upgrade: a Jellyfin that fixed it gives no folder here, and nothing is done.
 /// </summary>
-public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
+public sealed class DeleteFolderFilter : IAsyncActionFilter
 {
     public const string FixId = "delete-folder";
 
     // Every file, hidden ones and links too; a folder that can't be read is an error.
     private static readonly EnumerationOptions Everything = new() { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = false };
 
-    // One delete at a time: the mark is on the item every request shares, and one refused takes its own off again.
-    private readonly SemaphoreSlim _turn = new(1);
+    // One delete at a time in a folder: the mark is on the item every request shares, and one refused takes its own off again.
+    // A small object stays for each folder a video was deleted from.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _turns = new(StringComparer.Ordinal);
     private readonly ILibraryManager _library;
+    private readonly IUserManager _users;
     private readonly NamingOptions _naming;
     private readonly IPathManager _paths;
     private readonly FixLog _log;
     private readonly ILogger<DeleteFolderFilter> _logger;
 
-    public DeleteFolderFilter(ILibraryManager library, NamingOptions naming, IPathManager paths, FixLog log, ILogger<DeleteFolderFilter> logger)
+    public DeleteFolderFilter(ILibraryManager library, IUserManager users, NamingOptions naming, IPathManager paths, FixLog log, ILogger<DeleteFolderFilter> logger)
     {
         _library = library;
+        _users = users;
         _naming = naming;
         _paths = paths;
         _log = log;
@@ -76,8 +80,6 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
         options.Conventions.Add(new OnAction<DeleteFolderFilter>("Library", "DeleteItems", int.MaxValue));
     }
 
-    public void Dispose() => _turn.Dispose();
-
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
         if (!Plugin.Config.FixDeleteFolder || FixRetirement.ModeNow(FixId) is null)
@@ -86,41 +88,33 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
             return;
         }
 
-        await _turn.WaitAsync().ConfigureAwait(false);
-        try
+        var arguments = context.ActionArguments;
+        if (arguments.TryGetValue("ids", out var many) && many is Guid[] { Length: > 0 } ids)
         {
-            var arguments = context.ActionArguments;
-            if (arguments.TryGetValue("ids", out var many) && many is Guid[] { Length: > 0 } ids)
+            // DeleteItems, run for one id at a time, as its own loop takes them (LibraryController.cs 424-441): the library
+            // forgets items as it takes in others (LibraryManager.cs 181), and a mark set long before with them.
+            foreach (var id in ids[..^1])
             {
-                // DeleteItems, run for one id at a time, as its own loop takes them (LibraryController.cs 424-441): the library
-                // forgets items as it takes in others (LibraryManager.cs 181), and a mark set long before with them.
-                foreach (var id in ids[..^1])
+                IActionResult? answer = null;
+                await Delete(id, context, () => Task.FromResult(answer = RunFor(id, context))).ConfigureAwait(false);
+                if (answer is not NoContentResult)
                 {
-                    IActionResult? answer = null;
-                    await Delete(id, context, () => Task.FromResult(answer = RunFor(id, context))).ConfigureAwait(false);
-                    if (answer is not NoContentResult)
-                    {
-                        context.Result = answer; // refused, or not found: Jellyfin's loop ends there too
-                        return;
-                    }
+                    context.Result = answer; // refused, or not found: Jellyfin's loop ends there too
+                    return;
                 }
+            }
 
-                arguments["ids"] = ids[^1..];
-                await Delete(ids[^1], context, () => next()).ConfigureAwait(false);
-                arguments["ids"] = ids;
-            }
-            else if (arguments.TryGetValue("itemId", out var one) && one is Guid id)
-            {
-                await Delete(id, context, () => next()).ConfigureAwait(false);
-            }
-            else
-            {
-                await next().ConfigureAwait(false);
-            }
+            arguments["ids"] = ids[^1..];
+            await Delete(ids[^1], context, () => next()).ConfigureAwait(false);
+            arguments["ids"] = ids;
         }
-        finally
+        else if (arguments.TryGetValue("itemId", out var one) && one is Guid id)
         {
-            _turn.Release();
+            await Delete(id, context, () => next()).ConfigureAwait(false);
+        }
+        else
+        {
+            await next().ConfigureAwait(false);
         }
     }
 
@@ -130,7 +124,28 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
     // Runs Jellyfin's delete of an item, a video marked for it where its folder holds others' files.
     private async Task Delete(Guid id, ActionExecutingContext context, Func<Task> delete)
     {
-        var marked = _library.GetItemById(id) is Video video && TakesOthers(video) ? video : null;
+        if (_library.GetItemById(id) is not Video found)
+        {
+            await delete().ConfigureAwait(false);
+            return;
+        }
+
+        var turn = _turns.GetOrAdd(found.ContainingFolderPath ?? string.Empty, _ => new SemaphoreSlim(1));
+        await turn.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await DeleteVideo(id, context.HttpContext.User, delete).ConfigureAwait(false);
+        }
+        finally
+        {
+            turn.Release();
+        }
+    }
+
+    private async Task DeleteVideo(Guid id, ClaimsPrincipal by, Func<Task> delete)
+    {
+        // Asked for again, after the wait: the item in memory now is the one Jellyfin deletes.
+        var marked = _library.GetItemById(id) is Video video && TakesOthers(video, by) ? video : null;
         if (marked is null)
         {
             await delete().ConfigureAwait(false);
@@ -150,19 +165,18 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
             }
             else
             {
-                var user = context.HttpContext.User;
-                _log.Record(FixId, user.FindFirstValue(Claims.Device), user.FindFirstValue(Claims.Client), "deleted a video alone, and kept the other files in its folder");
+                _log.Record(FixId, by.FindFirstValue(Claims.Device), by.FindFirstValue(Claims.Client), "deleted a video alone, and kept the other files in its folder");
             }
         }
     }
 
     // Whether deleting the video would delete its folder, and something in it that isn't the video's.
-    private bool TakesOthers(Video video)
+    private bool TakesOthers(Video video, ClaimsPrincipal by)
     {
         try
         {
             return !video.IsInMixedFolder && video.IsFileProtocol && video.GetDeletePaths().FirstOrDefault() is { IsDirectory: true, FullName: var folder }
-                && folder != video.Path && Directory.Exists(folder) && HoldsOthers(folder, video);
+                && folder != video.Path && Directory.Exists(folder) && MayDelete(video, by) && HoldsOthers(folder, video);
         }
         catch (Exception ex)
         {
@@ -170,6 +184,10 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter, IDisposable
             return true;
         }
     }
+
+    // As Jellyfin's action asks (LibraryController.cs 369-389), which refuses the others. An API key has no user, and may.
+    private bool MayDelete(Video video, ClaimsPrincipal by)
+        => !Guid.TryParse(by.FindFirstValue(Claims.UserId), out var id) || id == Guid.Empty || _users.GetUserById(id) is not { } user || video.CanDelete(user);
 
     private bool HoldsOthers(string folder, Video video)
     {
