@@ -1105,12 +1105,12 @@
     // Players go on through a restart from what they have loaded, so the reload would be what stops them. Whether a
     // reload would stop something here: a player with an item loaded, playing or paused (jellyfin-web's own and DogEar's
     // take their element's source away at a stop: 12.4's src/components/htmlMediaHelper.js:188-192; in Safari hls.js
-    // gives it as a source inside), or its video page, whatever its player holds. One whose stream broke off counts too,
-    // as Play can bring a book of DogEar's back, unless only whole ones are asked for. Only looked at, never acted on.
+    // gives it as a source inside), or its video page, whatever its player holds. One whose stream broke off counts too
+    // unless `whole`: Play can bring a book of DogEar's back. Only looked at, never acted on.
     function playsHere(whole) {
         return /^#!?\/video\b/i.test(location.hash) ||
-            [].some.call(document.querySelectorAll('audio[src]:not([src=""]),video[src]:not([src=""]),audio source,video source'), function (e) {
-                return !(whole && (e.error || e.parentNode.error));
+            [].some.call(document.querySelectorAll('audio,video'), function (player) {
+                return (player.getAttribute('src') || player.querySelector('source')) && !(whole && player.error);
             });
     }
 

@@ -182,7 +182,7 @@ public static class SettingsPutBackRules
 
     // Whether the server has one of Jellyfin's own files under a name in another case alone: on Windows that is the one in use.
     private static bool OnlyRecased(string path, SettingsNow now)
-        => !now.Files.ContainsKey(path) && now.Files.Keys.Any(f => SettingsParts.IsRecased(f) && string.Equals(f, path, StringComparison.OrdinalIgnoreCase));
+        => !now.Files.ContainsKey(path) && now.Files.Keys.Any(f => string.Equals(f, path, StringComparison.OrdinalIgnoreCase) && SettingsParts.IsRecased(f));
 
     /// <summary>Whether the server has a file as it is in a copy, but for the folders that stay (<see cref="FoldersIn"/>).</summary>
     public static bool Same(string path, byte[] then, SettingsNow now)
