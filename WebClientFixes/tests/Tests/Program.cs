@@ -1755,13 +1755,12 @@ await libApp.StopAsync();
 // The plugin's registration, after Jellyfin's own (SessionInfoWebSocketListener below, as 12.4's), and connections that
 // keep what they are sent. A message goes out at SessionStarted.
 var rsSessions = new List<SessionInfo>();
-Action<object?, SessionEventArgs> rsHear = (_, _) => { };
+EventHandler<SessionEventArgs>? rsStarted = null;
 var rsManager = Fake<ISessionManager>.Of((m, a) =>
 {
     if (m.Name == "add_SessionStarted")
     {
-        var heard = (EventHandler<SessionEventArgs>)a![0]!;
-        rsHear = (o, e) => heard(o, e);
+        rsStarted += (EventHandler<SessionEventArgs>)a![0]!;
     }
 
     return m.Name switch
@@ -1788,7 +1787,7 @@ void RsSession(string id, Guid user, bool remote = true) => rsSessions.Add(new S
     Id = id,
     UserId = user,
     DeviceId = id + "-device",
-    Capabilities = new MediaBrowser.Model.Session.ClientCapabilities { SupportsMediaControl = remote },
+    Capabilities = new ClientCapabilities { SupportsMediaControl = remote },
     SessionControllers = [Fake<ISessionController>.Of((m, _) => m.ReturnType == typeof(bool) ? remote : null)],
     TranscodingInfo = id == "phone" ? new TranscodingInfo { HardwareAccelerationType = HwAccel.qsv, VideoCodec = "h264" } : null
 });
@@ -1806,8 +1805,36 @@ var rsServices = new ServiceCollection();
 rsServices.AddLogging();
 rsServices.AddSingleton(rsManager);
 rsServices.AddSingleton(rsLog);
-rsServices.AddSingleton(Fake<IUserManager>.Of((m, a) => m.Name == "GetUserById" ? rsUsers.FirstOrDefault(u => u.Id.Equals((Guid)a![0]!)) : null));
-rsServices.AddSingleton(Fake<MediaBrowser.Controller.Devices.IDeviceManager>.Of((m, a) => m.Name == "CanAccessDevice" ? !Equals(a![1], "barred-device") : null));
+// Jellyfin's users: read from the database (counted), a copy each time, and told of as a policy is saved.
+EventHandler<Jellyfin.Data.Events.GenericEventArgs<JfUser>>? rsUpdated = null;
+int rsReads = 0;
+var rsDatabaseLocked = false;
+rsServices.AddSingleton(Fake<IUserManager>.Of((m, a) =>
+{
+    if (m.Name == "add_OnUserUpdated")
+    {
+        rsUpdated += (EventHandler<Jellyfin.Data.Events.GenericEventArgs<JfUser>>)a![0]!;
+    }
+
+    if (m.Name != nameof(IUserManager.GetUserById))
+    {
+        return null;
+    }
+
+    rsReads++;
+    return rsDatabaseLocked ? throw new InvalidOperationException("database is locked") : rsUsers.FirstOrDefault(u => u.Id.Equals((Guid)a![0]!));
+}));
+// A policy saved: the user as it is from now on, a connection's own staying as it was made.
+void RsSave(JfUser was, bool admin = false, bool others = false, bool shared = false)
+{
+    var u = RsUser(was.Username, admin, others, shared);
+    u.Id = was.Id;
+    rsUsers[Array.FindIndex(rsUsers, x => x.Id.Equals(was.Id))] = u;
+    rsUpdated?.Invoke(null, new Jellyfin.Data.Events.GenericEventArgs<JfUser>(u));
+}
+
+
+rsServices.AddSingleton(Fake<MediaBrowser.Controller.Devices.IDeviceManager>.Of((m, a) => m.Name == nameof(MediaBrowser.Controller.Devices.IDeviceManager.CanAccessDevice) ? !Equals(a![1], "barred-device") : null));
 rsServices.AddSingleton<IWebSocketListener, OtherListener>();
 rsServices.AddSingleton<IWebSocketListener, SessionInfoWebSocketListener>(); // Jellyfin's
 RemoteSessions.Register(rsServices); // as PluginServiceRegistrator does
@@ -1836,7 +1863,7 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     async Task<string> Next(params TestSocket[] to)
     {
         var waits = to.Select(t => t.Next()).ToList();
-        rsHear(null, new SessionEventArgs());
+        rsStarted?.Invoke(null, new SessionEventArgs());
         var got = new List<string>();
         foreach (var wait in waits)
         {
@@ -1850,7 +1877,8 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     var rsRetire = Retirement("remote-sessions");
     rsRetire.OnStartup(new Version(12, 4, 0), cfg);
     cfg.FixRemoteSessions = true;
-    Check("remote-sessions: in the place of Jellyfin's listener alone, the others as they were", listeners.Count == 2 && listeners[1] is RemoteSessionsListener);
+    Check("remote-sessions: in the place of Jellyfin's listener alone, the others as they were", listeners.Count == 2 && (object)listeners[1] is RemoteSessionsListener);
+    Check("remote-sessions: no class written for Jellyfin's web socket interfaces (one more member would turn the plugin off)", !typeof(Plugin).Assembly.GetTypes().Any(t => typeof(IWebSocketListener).IsAssignableFrom(t) || typeof(IWebSocketConnection).IsAssignableFrom(t)));
     var may = await Subscribe(rsMay);
     var got = await Next(may);
     Check("remote-sessions: a user who may control others': their devices and the shared one added, not one that can't be controlled or is barred to them", got == "of-may,phone,tv,of-admin,of-shared,of-own", got);
@@ -1862,10 +1890,14 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     got = await Next(sharer, own, admin, key);
     const string Everything = "phone,tv,api,barred,of-admin,of-may,of-shared,of-own";
     Check("remote-sessions: shared devices alone for a user who may control those; nothing added for a user who may control neither, an administrator or an API key", got == $"of-shared,tv | of-own | {Everything} | {Everything}" && RsStepped() == 2, $"{got} {RsStepped()}");
-    rsMay.SetPermission(PermissionKind.EnableRemoteControlOfOtherUsers, false);
+    Check("remote-sessions: a user is read once, not at every message", rsReads == 3, $"{rsReads}");
+    RsSave(rsMay, shared: true);
     var taken = await Next(may);
-    rsMay.SetPermission(PermissionKind.EnableRemoteControlOfOtherUsers, true);
+    RsSave(rsMay, admin: true, others: true, shared: true);
+    var promoted = await Next(may);
+    RsSave(rsMay, others: true, shared: true);
     Check("remote-sessions: the permission taken away: no longer added, on the same connection", taken == "of-may,tv", taken);
+    Check("remote-sessions: made an administrator with the page open: still added (Jellyfin goes by the user the connection was made with)", promoted.Contains("phone", StringComparison.Ordinal), promoted);
     Check("remote-sessions: Jellyfin's other listeners hear of the connection itself", other.Heard.Count == 5 && other.Heard.All(c => c is TestSocket));
     await Tell(may, SessionMessageType.SessionsStop);
     var stopped = await Next(may);
@@ -1878,6 +1910,16 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     var rsOn = await Next(may);
     Check("remote-sessions: switched off, the bug; back on, no restart: added", rsOff == "of-may" && rsOn.Contains("phone", StringComparison.Ordinal), $"{rsOff} {rsOn}");
 
+    // The database out of reach as a user is first read: no message, rather than one that ends the remote control.
+    var late = await Subscribe(rsTarget);
+    RsSession("another", rsOwn.Id);
+    rsDatabaseLocked = true;
+    var lockedOut = await Next(late);
+    rsDatabaseLocked = false;
+    RsSave(rsTarget, others: true);
+    var after = await Next(late);
+    Check("remote-sessions: the sessions fail to be worked out: that message isn't sent, the next one is", lockedOut == "-" && after.Contains("another", StringComparison.Ordinal), $"{lockedOut} {after}");
+
     // The connections so far closed: each new one tells once.
     foreach (var socket in sockets)
     {
@@ -1888,12 +1930,15 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     rsRetire.OnStartup(new Version(12, 5, 0), cfg);
     SessionInfoWebSocketListener.Fixed = true;
     await Next(await Subscribe(rsMay), await Subscribe(rsOwn), await Subscribe(rsAdmin));
+    var demoted = await Subscribe(rsAdmin);
+    RsSave(rsAdmin, others: true);
+    await Next(demoted);
     var rsClean = S(rsRetire, "remote-sessions");
     SessionInfoWebSocketListener.Fixed = false;
     var bug = await Subscribe(rsMay);
     got = await Next(bug);
     var rsBug = S(rsRetire, "remote-sessions");
-    Check("remote-sessions: checking: a message with them all a clean pass (one, from the user it concerns), one without the bug, and added all the same", rsClean.Mode == FixMode.Checking && rsClean.Clean == 1 && rsBug.Mode == FixMode.Active && rsBug.Reason!.Contains("left sessions a user may control out", StringComparison.Ordinal) && got.Contains("phone", StringComparison.Ordinal), $"{rsClean.Mode} {rsClean.Clean} {rsBug.Mode} {rsBug.Reason} {got}");
+    Check("remote-sessions: checking: a message with them all a clean pass (one, from the user it concerns, none from a former administrator's connection), one without the bug, and added all the same", rsClean.Mode == FixMode.Checking && rsClean.Clean == 1 && rsBug.Mode == FixMode.Active && rsBug.Reason!.Contains("left sessions a user may control out", StringComparison.Ordinal) && got.Contains("phone", StringComparison.Ordinal), $"{rsClean.Mode} {rsClean.Clean} {rsBug.Mode} {rsBug.Reason} {got}");
     var rsRetired = RetiredByJellyfin("remote-sessions");
     got = await Next(bug);
     Check("remote-sessions: retired: left alone", S(rsRetired, "remote-sessions").Mode == FixMode.Retired && got == "of-may", got);
@@ -2818,7 +2863,6 @@ class Fake<T> : System.Reflection.DispatchProxy
     protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args) => _answer(targetMethod!, args);
 }
 
-// Jellyfin's sign-in as its claims come out (the user, administrator or not, the device), from the test's headers.
 // remote-sessions' test world. Jellyfin 12.4's listener by its name, which the fix goes by: its GetDataToSendForConnection
 // (SessionInfoWebSocketListener.cs 62-76). Fixed: a Jellyfin that sends such a user the sessions of others too.
 public sealed class SessionInfoWebSocketListener : BasePeriodicWebSocketListener<IEnumerable<MediaBrowser.Model.Dto.SessionInfoDto>, WebSocketListenerState>
@@ -2915,6 +2959,7 @@ public sealed class TestSocket : IWebSocketConnection
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 
+// Jellyfin's sign-in as its claims come out (the user, administrator or not, the device), from the test's headers.
 // sessions-hardware's test world: the sessions SessionManager holds, and the waits a test sets the listing to.
 public sealed class HwWorld
 {
