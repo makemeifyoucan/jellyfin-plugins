@@ -264,7 +264,7 @@ function withhold(player, stream, had, tell, current) {
 
 // Rules 5 to 7: a stream reaching a player, before any other fix's part (onPlay).
 function firstPlay(stream, play, player) {
-    var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = takeNumber(stream);
+    var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = playNumber(stream);
     var ours = !!foundPm && !foundPm.syncPlayEnabled;
     if (n && ours && olderPlay(n) && !liveStream(stream) && !channel(stream.item)) {
         return withhold(player, stream, had, tellOlder);
@@ -362,10 +362,10 @@ function hookSkippedLoads(pm) {
 
 FIXES['skipped-load'] = function () {
     withPlaybackManager(hookSkippedLoads);
+    onPlayAsked(playAsked);
     onEachPlayer(function (player) {
-        if (jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'))) {
+        if (songOrVideoPlayer(player)) {
             onPlay(player, '__wcfSkipPlay', skipPlay);
-            onPlayAsked(player, '__wcfSkipAsked', playAsked);
             if (onPlay(player, '__wcfFirstPlay', firstPlay, true)) {
                 noteStreams(player);
             }
