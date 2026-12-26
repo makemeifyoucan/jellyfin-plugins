@@ -83,7 +83,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     // MovedOnSince, PlayedElsewhereSince. By file too, and for each of the device's pages that names itself (PageOf), the
     // latest heard first: tabs of one browser are one session, and one can be left paused as another plays, the same
     // book too. Kept while the server runs, as a book can be left paused for days (known limit: a restart forgets it):
-    // about 90 bytes a file played in a page, for its last PagesKept pages. Under _lateStop.
+    // some 250 bytes a file played, and about 120 more for each further page of its last PagesKept. Under _lateStop.
     private readonly Dictionary<(Guid User, string Session, Guid Item), List<LastPlace>> _lastPlaces = new();
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
@@ -195,6 +195,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         BookService.Pick? pick = null; // the listener picked this very file
 
         // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
+        var page = PageOf(e.PlaySessionId);
         foreach (var u in e.Users)
         {
             lock (_lateStop)
@@ -209,7 +210,6 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
 
-                var page = PageOf(e.PlaySessionId);
                 FinishPrevious(book, u, e.Session, item.Id, page);
                 var played = _books.PlayedInJellyfin(u, item);
                 bool? elsewhere = _store.Get(u.Id, item.Id) is null ? PlaceElsewhere(book, u, item, startedAt, played) : null;

@@ -218,12 +218,14 @@ public sealed partial class PlaybackMonitor
             _lastPlaces[key] = places = new List<LastPlace>(1);
         }
 
-        places.RemoveAll(p => p.Page == place.Page);
-        places.Insert(0, place);
-        if (places.Count > PagesKept)
+        // Its page's place before, or, with every place taken, that of the page heard longest ago, makes room.
+        var old = places.FindIndex(p => p.Page == place.Page);
+        if (old >= 0 || places.Count == PagesKept)
         {
-            places.RemoveAt(PagesKept);
+            places.RemoveAt(old >= 0 ? old : PagesKept - 1);
         }
+
+        places.Insert(0, place);
     }
 
     /// <summary>
@@ -245,15 +247,15 @@ public sealed partial class PlaybackMonitor
 
     // Whether a Stop only repeats the place its play last gave, and the book was changed since: by another device's play, by
     // one in another page of this device, or by hand (Mark played or unplayed, a place set). It is no place then, nor its
-    // file's end. Jellyfin's idle check raises
-    // one 5-10 min after an app died (SessionManager.cs v12.4 lines 639-662), and an app that sat paused sends one as it
-    // closes. A play that went on unheard (no network, the file already loaded) stops at another place, and counts.
+    // file's end. Jellyfin's idle check raises one 5-10 min after an app died (SessionManager.cs v12.4 lines 639-662),
+    // and an app that sat paused sends one as it closes. A play that went on unheard (no network, the file already
+    // loaded) stops at another place, and counts.
     private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book) => RepeatsChanged(e, user, ref book, byHand: true);
 
     // Whether a report only repeats the place its play last gave, and another device, or another page of this one, played
-    // the book since: it was left paused here, where jellyfin-web goes on reporting every 10 s (playbackmanager.js v12.4 lines 3343-3351). Unlike a
-    // Stop, such a report still undoes a change made by hand: Mark played on a book open here is undone by its next reports
-    // (the user's decision, dogear-limit-mark-played-playing-undone).
+    // the book since: it was left paused here, where jellyfin-web goes on reporting every 10 s (playbackmanager.js v12.4
+    // lines 3343-3351). Unlike a Stop, such a report still undoes a change made by hand: Mark played on a book open here
+    // is undone by its next reports (the user's decision, dogear-limit-mark-played-playing-undone).
     private bool PlayedElsewhereSince(PlaybackProgressEventArgs e, User user, ref Book? book) => RepeatsChanged(e, user, ref book, byHand: false);
 
     // Whether a report or Stop is at the very place its device's play last gave, or gives none as it did, and the book was

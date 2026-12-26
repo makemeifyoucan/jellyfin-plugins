@@ -121,7 +121,7 @@ public sealed class ProgressStore : IDisposable
     /// <paramref name="page"/> (both pages known), or, with <paramref name="byHand"/>, by hand (Mark played or unplayed, a
     /// place set).
     /// </summary>
-    public bool ChangedSince(Guid userId, IEnumerable<Guid> itemIds, DateTime at, string? device, bool byHand, string? page = null)
+    public bool ChangedSince(Guid userId, IEnumerable<Guid> itemIds, DateTime at, string? device, bool byHand, string? page)
     {
         lock (_lock)
         {
@@ -135,7 +135,7 @@ public sealed class ProgressStore : IDisposable
     /// When a play on the device, in its <paramref name="page"/> when both that and the play's are known, last changed
     /// the user's place in any of these files, as far as is known.
     /// </summary>
-    public DateTime LastPlayedOn(Guid userId, IEnumerable<Guid> itemIds, string? device, string? page = null)
+    public DateTime LastPlayedOn(Guid userId, IEnumerable<Guid> itemIds, string? device, string? page)
     {
         lock (_lock)
         {
@@ -623,7 +623,7 @@ public sealed class ProgressStore : IDisposable
     // PlayedOn (a device's id: it outlives the device's session, which ends as its connection drops), PlayedAt: the last
     // play that changed the place; Page: that device's page, when the play named one (PlaybackMonitor.PageOf). Kept when
     // it is changed by hand after.
-    private readonly record struct Change(string? PlayedOn, DateTime PlayedAt, DateTime ByHandAt, string? Page = null)
+    private readonly record struct Change(string? PlayedOn, DateTime PlayedAt, DateTime ByHandAt, string? Page)
     {
         // Whether the play was the device's, in that page of it: another page's only when both name theirs.
         public bool PlayedBy(string? device, string? page) => PlayedOn == device && (page is null || Page is null || Page == page);

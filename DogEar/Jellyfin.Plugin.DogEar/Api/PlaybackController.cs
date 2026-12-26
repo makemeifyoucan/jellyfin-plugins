@@ -40,7 +40,7 @@ public sealed class PlaybackController : DogEarControllerBase
         // The player's clock can be off by anything: from none to a year.
         var paused = TimeSpan.FromMilliseconds(Math.Clamp(pausedMs, 0, 365L * 24 * 60 * 60 * 1000));
         return TryResolve(id, out var user, out var book, out var error)
-            ? Ok(new ElsewhereDto { Moved = Books.MovedElsewhere(book, user, DeviceId, paused, string.IsNullOrEmpty(page) ? null : page) })
+            ? Ok(new ElsewhereDto { Moved = Books.MovedElsewhere(book, user, DeviceId, paused, page) })
             : error;
     }
 

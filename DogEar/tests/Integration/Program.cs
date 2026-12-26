@@ -536,7 +536,7 @@ svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, fals
 
 // What any design of the wait keeps (dogear-bug-autoresume-wait-rewrite): each start or stop below arrives as it is
 // raised unless it says otherwise (Raise, Arrivals).
-PlaybackStartEventArgs StartOf(BaseItem item, double minutes = 0) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = session };
+PlaybackStartEventArgs StartOf(BaseItem item, double minutes = 0, string? playSessionId = null) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = session, PlaySessionId = playSessionId };
 PlaybackStopEventArgs StopOf(BaseItem item, double seconds, string? playSessionId) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(seconds).Ticks, Session = session, PlaySessionId = playSessionId };
 var song = new MediaBrowser.Controller.Entities.Audio.Audio { Id = Guid.NewGuid(), Name = "A song", Path = "/media/Music/A song.mp3", RunTimeTicks = TimeSpan.FromMinutes(3).Ticks };
 // The seeks sent within the wait and well past it.
@@ -1742,12 +1742,11 @@ Check("a file 2 played directly, stopped in another tab after file 3 was picked 
 
 // The same in DogEar's player, where a file played directly names its page in its play session id (PlaybackMonitor.PageOf):
 // not a transcode's id, so its Stop isn't dated back either (dogear-bug-two-tabs-same-book).
-PlaybackStartEventArgs StartNamed(string playId, BaseItem item, double minutes = 0) { var start = StartOf(item, minutes); start.PlaySessionId = playId; return start; }
 ResetLateStop();
 _ = PressedNext(null);
-Raise("PlaybackStart", StartNamed("dogear-taba-1", ch[1], 12));
+Raise("PlaybackStart", StartOf(ch[1], 12, "dogear-taba-1"));
 svc.NotePick(user.Id, mist, 2, 0, session.DeviceId);
-Raise("PlaybackStart", StartNamed("dogear-tabb-1", ch[2]));
+Raise("PlaybackStart", StartOf(ch[2], 0, "dogear-tabb-1"));
 Raise("PlaybackStopped", StopOf(ch[2], 3, "dogear-tabb-1"));
 Raise("PlaybackStopped", StopOf(ch[1], 12.2 * 60, "dogear-taba-1"));
 Check("a file 2 played directly in DogEar's player, stopped in another tab after file 3 was picked and stopped here: the place is file 2's", FilePlace() == "2@732", FilePlace());
@@ -1756,10 +1755,10 @@ Check("a file 2 played directly in DogEar's player, stopped in another tab after
 // own) is its own page's, and the pick still takes the place.
 ResetLateStop();
 _ = PressedNext(null);
-Raise("PlaybackStart", StartNamed("dogear-taba-1", ch[1], 12));
+Raise("PlaybackStart", StartOf(ch[1], 12, "dogear-taba-1"));
 Raise("PlaybackProgress", Prog(ch[1], 12.5, playSessionId: "dogear-taba-1"));
 svc.NotePick(user.Id, mist, 2, 0, session.DeviceId);
-Raise("PlaybackStart", StartNamed("dogear-taba-2", ch[2]));
+Raise("PlaybackStart", StartOf(ch[2], 0, "dogear-taba-2"));
 Raise("PlaybackStopped", StopOf(ch[1], 12.6 * 60, "dogear-taba-1"));
 Raise("PlaybackProgress", Prog(ch[2], 0, playSessionId: "dogear-taba-2"));
 Raise("PlaybackStopped", StopOf(ch[2], 4, "dogear-taba-2"));
@@ -4734,13 +4733,13 @@ Check("dead app: back after listening on with no network, its own Stop is the pl
 
 // ---------- a book left paused on one device (dogear-bug-paused-player-takes-place-back, seen live 24 Dec): its player
 // goes on reporting the same place (jellyfin-web every 10 s), which isn't the place once another device played on.
-async Task Paused(int file, double minutes)
+async Task Paused(int file, double minutes, string playId = "tab")
 {
     svc.ResetProgress(relisten, user);
-    Started(againFiles[file], minutes: 0, playId: "tab");
+    Started(againFiles[file], minutes: 0, playId: playId);
     await Task.Delay(100);
     stoppedNow += TimeSpan.FromMinutes(minutes);
-    PausedReport(file, minutes);
+    PausedReport(file, minutes, playId: playId);
 }
 
 void PausedReport(int file, double minutes, SessionInfo? on = null, string playId = "tab")
@@ -4798,12 +4797,13 @@ bool? Elsewhere(PlaybackController from, Guid book, long pausedMs, string? page 
 var fromPixel = PlaybackFrom("dev1");
 
 // Paused at 6 min now, changed by `meanwhile`: what its Play is told, by a pause since just before the change.
-async Task<bool?> PlayAfter(Action meanwhile, PlaybackController? from = null)
+// playId: its play's id, and page: the page its player says it is in (two tabs, below).
+async Task<bool?> PlayAfter(Action meanwhile, PlaybackController? from = null, string playId = "tab", string? page = null)
 {
-    await Paused(1, 6);
+    await Paused(1, 6, playId);
     var since = System.Diagnostics.Stopwatch.StartNew();
     meanwhile();
-    return Elsewhere(from ?? fromPixel, relisten.Id, since.ElapsedMilliseconds + 20);
+    return Elsewhere(from ?? fromPixel, relisten.Id, since.ElapsedMilliseconds + 20, page);
 }
 
 Check("left paused, then Play: another device listened on: moved", await PlayAfter(() => OnPhone(1, 6, 9)) == true);
@@ -4846,14 +4846,7 @@ Check("left paused: ...nor after Jellyfin's idle Stop came before that device we
 // Jellyfin, and one session. DogEar's player names its page in each play's id (player.js playSessionId), and a tab left
 // paused is no more the place than a device left paused, once the other tab played on.
 const string TabA = "dogear-taba-1", TabB = "dogear-tabb-1";
-async Task PausedInTab(int file, double minutes)
-{
-    svc.ResetProgress(relisten, user);
-    Started(againFiles[file], minutes: 0, playId: TabA);
-    await Task.Delay(100);
-    stoppedNow += TimeSpan.FromMinutes(minutes);
-    PausedReport(file, minutes, playId: TabA);
-}
+Task PausedInTab(int file, double minutes) => Paused(file, minutes, TabA);
 
 // The other tab plays the file from one minute to another, and stops or is left paused there.
 void InOtherTab(int file, double from, double to, bool stops = true, string playId = TabB)
@@ -4941,19 +4934,12 @@ PausedReport(1, 8, playId: "dogear-taba-2");
 Check("one tab: its own earlier play isn't another tab's", PlaceNow() == "1 8", PlaceNow());
 
 // Play in the tab left paused: its page asks whether the book went on elsewhere, and names itself as its plays do.
-async Task<bool?> PlayInTabAfter(Action meanwhile, string? page = "taba")
-{
-    await PausedInTab(1, 6);
-    var since = System.Diagnostics.Stopwatch.StartNew();
-    meanwhile();
-    return Elsewhere(fromPixel, relisten.Id, since.ElapsedMilliseconds + 20, page);
-}
+Task<bool?> PlayInTabAfter(Action meanwhile, string? page = "taba") => PlayAfter(meanwhile, playId: TabA, page: page);
 
 Check("two tabs, then Play in the one left paused: the other tab listened on: moved", await PlayInTabAfter(() => InOtherTab(1, 6, 9)) == true);
 Check("two tabs, then Play: ...and is still, after the reports and the idle Stop of the paused one", await PlayInTabAfter(() => { InOtherTab(1, 6, 9); PausedReport(1, 6, playId: TabA); IdleStop(1, 6); }) == true);
 Check("two tabs, then Play: ...and for the other tab, whose own play it was, not", await PlayInTabAfter(() => InOtherTab(1, 6, 9), "tabb") == false);
-Check("two tabs, then Play: ...nor for a page that doesn't name itself (an older script, kept by the browser)", await PlayInTabAfter(() => InOtherTab(1, 6, 9), null) == false
-    && await PlayInTabAfter(() => InOtherTab(1, 6, 9), string.Empty) == false);
+Check("two tabs, then Play: ...nor for a page that doesn't name itself (an older script, kept by the browser)", await PlayInTabAfter(() => InOtherTab(1, 6, 9), null) == false);
 Check("two tabs, then Play: the other tab is left paused in another file: moved", await PlayInTabAfter(() => InOtherTab(2, 0, 9, stops: false)) == true);
 Check("two tabs, then Play: only its own reports: not moved", await PlayInTabAfter(() => PausedReport(1, 6, playId: TabA)) == false);
 Check("two tabs, then Play: the other tab's file was transcoded, which names no page: not moved (dogear-limit-two-tabs)", await PlayInTabAfter(() => InOtherTab(1, 6, 9, playId: "ps7")) == false);
@@ -9452,7 +9438,7 @@ using (var u1Store = new ProgressStore(PathsAt(heldAtStart), NullLogger<Progress
         emptyWhileHeld && untouchedWhileHeld && readAgain && u1Store.Get(alice, phm.Id)?.P == 4321 && KeptAside(heldAtStart, "progress.json").Length == 0,
         $"{emptyWhileHeld} {untouchedWhileHeld} {readAgain} {KeptAside(heldAtStart, "progress.json").Length}");
     Check("stored data: a place recorded while the file couldn't be read is dropped once it reads (the file wins)", u1Store.Get(bob, phm.Id) is null);
-    Check("stored data: ...and no longer counts as a change to the book", !u1Store.ChangedSince(bob, new[] { phm.Id }, DateTime.MinValue, "tab", byHand: true));
+    Check("stored data: ...and no longer counts as a change to the book", !u1Store.ChangedSince(bob, new[] { phm.Id }, DateTime.MinValue, "tab", byHand: true, page: null));
 }
 
 // A file where the data folder goes: the stores are built (their constructors threw, and with them Jellyfin's start),

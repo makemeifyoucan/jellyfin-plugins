@@ -138,7 +138,7 @@ public sealed partial class BookService
     /// not by comparing places: a device that played on with no network is ahead of the place kept here. With the
     /// <paramref name="page"/> the player is in, a play in another page of the device (another tab) is elsewhere too.
     /// </summary>
-    public bool MovedElsewhere(Book book, User user, string? deviceId, TimeSpan paused, string? page = null)
+    public bool MovedElsewhere(Book book, User user, string? deviceId, TimeSpan paused, string? page)
     {
         // A change by hand that the paused player's own reports have undone since is no newer place.
         var files = book.Files.Select(f => f.Id).ToList();
