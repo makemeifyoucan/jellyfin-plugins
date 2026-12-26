@@ -11,6 +11,8 @@
 // A user who may download is left to Jellyfin: their books open anyway, and the server lists each in its activity.
 // Who may is read from the user as jellyfin-web's API client keeps it on the device (jellyfin-apiclient's
 // getCurrentUser: localStorage, 'user-<user id>-<server id>'); not known counts as not allowed.
+// A limit: a page that missed the server's word that downloads were just taken from its user (a phone asleep) still
+// has them down as allowed, and its books open empty, as without the fix, until the page is loaded again.
 // Not checked: a reader that asks for another address by itself changes nothing here.
 var DOWNLOAD_URL = /(\/Items\/[0-9a-f-]{32,36})\/Download(?=\?|$)/i;
 
