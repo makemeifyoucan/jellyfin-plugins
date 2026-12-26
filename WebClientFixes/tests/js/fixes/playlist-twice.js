@@ -58,6 +58,13 @@ test('playlist-twice', async check => {
     check('playlist-twice: started from the second copy, it plays from there', second.place() === 2 && second.apart(), second.detail());
     second.next(); await second.settle();
     check('playlist-twice: ...on to the song after it', second.place() === 3 && second.loads() === 'song1,song2,song3' && quiet(second), second.detail());
+    // Jellyfin keeps the order Shuffle goes back to over a new play (playqueuemanager.js v12.4 30-43 clears neither).
+    const again = await twice('f=playlist-twice'), before = again.ids().join();
+    again.pm.play({ items: rows(again), startIndex: 2 });
+    await again.settle();
+    check('playlist-twice: the same playlist played again gives each entry the id it had, so Shuffle turned off finds the place', again.apart() && again.ids().join() === before && again.place() === 2, before + ' / ' + again.detail());
+    again.pm._playQueueManager.queue(rows(again).slice(1, 2));
+    check('playlist-twice: ...a third copy gets an id no other has', again.apart() && again.ids().length === 5, again.detail());
     const once = await twice('f=playlist-twice', { items: x => rows(x).filter((r, i) => i !== 2) });
     check('playlist-twice: a playlist without a repeat keeps the server\'s ids', once.ids().join() === 'song1,song2,song3' && !appliedCount(once.w, 'playlist-twice'), once.detail());
 });

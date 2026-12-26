@@ -10,14 +10,15 @@
 // has; so does this.
 // Here, once the queue's setPlaylist, queue or queueNext has taken its items, each entry that carries the id of
 // another gets one of its own. The one held before, or else the first, keeps its id, so the entry playing stays the
-// one it was, and a play reads its start's id only after setPlaylist (playbackmanager.js 2370-2372).
+// one it was, and a play reads its start's id only after setPlaylist (playbackmanager.js 2370-2372). The new id is the shared one and a
+// number, so the same playlist played again gets the same ones: the order Shuffle goes back to can be an earlier
+// play's (setPlaylist, 30-43, leaves it), and Jellyfin looks for the place in it by id.
 // What it leaves: a copy queued while Shuffle is on isn't in the order Jellyfin puts back when Shuffle goes off, as
 // nothing queued then is (sortShuffledPlaylist, 70-77): turned off while that copy plays, the queue goes on from its
 // first entry (before, from the other copy's place).
 // The queue is playbackManager's, whichever player its entries play in: no player is called or changed.
 // Checking: items put in the queue that repeat an id tell: entries left sharing one are the bug, none a clean pass.
 // Watching (off): the bug is reported, and the fix, back on, gives the ids.
-var playlistTwiceIds = 0;
 
 // Of list, the entries that carry the PlaylistItemId of an entry before them. Not one object put in twice, which can
 // hold one id only (jellyfin-web asks the server for the items it queues, so each entry is an object of its own).
@@ -44,9 +45,13 @@ function setApart(queue, held, items) {
         }
     } else if (bug('playlist-twice', 'the queue held one id for an item put in twice')) {
         var added = list.filter(function (item) { return held.indexOf(item) < 0; });
-        var sharing = sharingEntries(held.concat(added));
+        var all = held.concat(added), sharing = sharingEntries(all), taken = Object.create(null);
+        all.forEach(function (item) { taken[item.PlaylistItemId] = true; });
         sharing.forEach(function (item) {
-            item.PlaylistItemId = 'wcfPlaylistItem' + playlistTwiceIds++;
+            var n = 1;
+            while (taken[item.PlaylistItemId + '-copy' + n]) { n++; }
+            item.PlaylistItemId += '-copy' + n;
+            taken[item.PlaylistItemId] = true;
         });
         applied('playlist-twice', 'gave ' + sharing.length + ' of the queue\'s entries an id of their own');
     }
