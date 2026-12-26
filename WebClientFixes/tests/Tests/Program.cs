@@ -1447,7 +1447,12 @@ var (ufApp, ufBase) = await TestHost(
         services.AddSingleton(Fake<IMediaSourceManager>.Of((m, a) =>
         {
             ufSeen++;
-            return ufFails ? throw new InvalidOperationException("no database") : m.Name == "GetStaticMediaSources" ? ufWorld.Sources(((BaseItem)a![0]!).Id) : null;
+            return ufFails ? throw new InvalidOperationException("no database") : m.Name switch
+            {
+                "GetStaticMediaSources" => ufWorld.Sources(((BaseItem)a![0]!).Id),
+                "GetPlaybackMediaSources" => Task.FromResult(ufWorld.Playable(((BaseItem)a![0]!).Id)),
+                _ => null,
+            };
         }));
         services.AddSingleton(Fake<IUserManager>.Of((m, a) => m.Name == "GetUserById" && ufUser.Id.Equals(a![0]) ? ufUser : null));
         services.AddSingleton<UnflaggedSoundFilter>(); // as PluginServiceRegistrator registers it
@@ -1472,7 +1477,9 @@ using (var ufHttp = new HttpClient())
         using var req = new HttpRequestMessage(HttpMethod.Post, $"{ufBase}/Items/{film.Id:N}/PlaybackInfo{query}");
         req.Headers.Add("X-Test-User", ufUser.Id.ToString("N"));
         req.Headers.Add("X-Test-Device", "carol-pc");
-        req.Content = System.Net.Http.Json.JsonContent.Create(body ?? new { });
+        var sent = System.Text.Json.JsonSerializer.SerializeToNode(body ?? new { })!.AsObject();
+        sent.TryAdd("deviceProfile", System.Text.Json.JsonSerializer.SerializeToNode(MediaInfoController.Browser())); // as jellyfin-web posts it
+        req.Content = System.Net.Http.Json.JsonContent.Create(sent);
         using var resp = await ufHttp.SendAsync(req);
         using var json = System.Text.Json.JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
         return string.Join(",", json.RootElement.GetProperty("mediaSources").EnumerateArray().Select(v => $"{v.GetProperty("id")}:{(v.GetProperty("supportsDirectPlay").GetBoolean() ? "direct" : "converted")}:"
@@ -1529,10 +1536,29 @@ using (var ufHttp = new HttpClient())
 
     var ufMayNot = await UfAsk(plain);
     ufUser.SetPermission(PermissionKind.EnableAudioPlaybackTranscoding, true);
+    var ufSoundOnly = await UfAsk(plain);
+    ufUser.SetPermission(PermissionKind.EnablePlaybackRemuxing, true);
+    var ufRemux = await UfAsk(plain);
+    ufUser.SetPermission(PermissionKind.EnableAudioPlaybackTranscoding, false);
+    var ufNoSound = await UfAsk(plain);
+    ufUser.SetPermission(PermissionKind.EnableAudioPlaybackTranscoding, true);
+    Check("unflagged-sound: a user whose sound can't be converted (nor the file repackaged) keeps the picture; one with both is mended", ufSoundOnly == "v1:direct:1" && ufNoSound == "v1:direct:1" && ufRemux == "v1:converted:1" && UfStepped() == 7, $"{ufSoundOnly} {ufNoSound} {ufRemux} stepped {UfStepped()}");
+    ufWorld.Added = "aac";
+    var ufAdded = await UfAsk(plain);
+    var ufAddedNamed = await UfAsk(plain, new { mediaSourceId = "v1" });
+    ufWorld.Added = null;
+    Check("unflagged-sound: a second source from a provider (a plugin's) stays in the answer", ufAdded == "v1:direct:1,added:direct:1" && ufAddedNamed == "v1:converted:1" && UfStepped() == 8, $"{ufAdded} {ufAddedNamed}");
+    var ufPlaysOnly = MediaInfoController.Browser();
+    ufPlaysOnly.TranscodingProfiles = [];
+    var ufNothingToConvertTo = await UfAsk(plain, new { deviceProfile = ufPlaysOnly });
+    var ufNoProfile = await UfAsk(plain, new { deviceProfile = (object?)null });
+    var ufNoConversion = await UfAsk(plain, new { enableTranscoding = false });
+    var ufNoConversionInQuery = await UfAsk(plain, null, "?enableTranscoding=false");
+    Check("unflagged-sound: an app that takes no converted video, or doesn't say, keeps the picture", ufNothingToConvertTo == "v1:direct:1" && ufNoProfile == "v1:direct:1" && ufNoConversion == "v1:direct:1" && ufNoConversionInQuery == "v1:direct:1" && UfStepped() == 8, $"{ufNothingToConvertTo} {ufNoProfile} {ufNoConversion} {ufNoConversionInQuery}");
     ufFails = true;
     var ufFailed = await UfAsk(plain);
     ufFails = false;
-    Check("unflagged-sound: still being recorded, a live stream, a user allowed no conversion, or looking failing: as Jellyfin answers", ufRecorded == "v1:direct:1" && ufLive == "v1:direct:1" && ufMayNot == "v1:direct:1" && ufFailed == "v1:direct:1" && UfStepped() == 6, $"{ufRecorded} {ufLive} {ufMayNot} {ufFailed}");
+    Check("unflagged-sound: still being recorded, a live stream, a user allowed no conversion, or looking failing: as Jellyfin answers", ufRecorded == "v1:direct:1" && ufLive == "v1:direct:1" && ufMayNot == "v1:direct:1" && ufFailed == "v1:direct:1" && UfStepped() == 8, $"{ufRecorded} {ufLive} {ufMayNot} {ufFailed}");
 }
 
 await ufApp.StopAsync();
@@ -3141,8 +3167,8 @@ public sealed class TestSocket : IWebSocketConnection
 }
 
 // unflagged-sound's test world: the films with their versions' tracks ("ac3*,aac": codecs, * flagged default; after a /, the
-// picture's codec), and how the server picks a track (Source, Track);
-// Type: a video still being recorded is a Placeholder.
+// picture's codec), and how the server picks a track (Source, Track).
+// Type: a video still being recorded is a Placeholder. Added: the tracks of a source a provider adds as the video is played.
 public sealed class UfWorld
 {
     public Dictionary<Guid, (BaseItem Film, string[] Versions)> Films { get; } = new();
@@ -3153,7 +3179,14 @@ public sealed class UfWorld
 
     public MediaBrowser.Model.Dto.MediaSourceType Type { get; set; }
 
-    public IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> Sources(Guid film) => Films[film].Versions.Select((version, i) =>
+    public string? Added { get; set; }
+
+    public IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> Sources(Guid film) => Films[film].Versions.Select((version, i) => Version("v" + (i + 1), version)).ToList();
+
+    // As GetPlaybackMediaSources (MediaSourceManager.cs 177-234): the providers' sources too.
+    public IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> Playable(Guid film) => Added is null ? Sources(film) : [.. Sources(film), Version("added", Added)];
+
+    private MediaBrowser.Model.Dto.MediaSourceInfo Version(string id, string version)
     {
         var parts = version.Split('/');
         var tracks = parts[0].Split(',', StringSplitOptions.RemoveEmptyEntries);
@@ -3161,10 +3194,10 @@ public sealed class UfWorld
         streams.AddRange(tracks.Select((track, n) => new MediaBrowser.Model.Entities.MediaStream { Type = MediaBrowser.Model.Entities.MediaStreamType.Audio, Index = n + 1, Codec = track.TrimEnd('*'), IsDefault = track.EndsWith('*'), Channels = 2 }));
         return new MediaBrowser.Model.Dto.MediaSourceInfo
         {
-            Id = "v" + (i + 1), Type = Type, Container = "mkv", Bitrate = 1_000_000, RunTimeTicks = 600_000_000, SupportsDirectPlay = true, SupportsTranscoding = true, MediaStreams = streams,
+            Id = id, Type = Type, Container = "mkv", Bitrate = 1_000_000, RunTimeTicks = 600_000_000, SupportsDirectPlay = true, SupportsTranscoding = true, MediaStreams = streams,
             DefaultAudioStreamIndex = tracks.Length == 0 ? null : Track ?? 1, DefaultAudioIndexSource = Source
         };
-    }).ToList();
+    }
 }
 
 // The body as Jellyfin.Api's PlaybackInfoDto has it, as far as the test asks.
@@ -3177,6 +3210,10 @@ public sealed class UfBody
     public string? MediaSourceId { get; set; }
 
     public string? LiveStreamId { get; set; }
+
+    public bool? EnableTranscoding { get; set; }
+
+    public MediaBrowser.Model.Dlna.DeviceProfile? DeviceProfile { get; set; }
 }
 
 // As Jellyfin 12.4's MediaInfoController.GetPostedPlaybackInfo (119-250) with MediaInfoHelper: the item's versions, or the
@@ -3184,27 +3221,28 @@ public sealed class UfBody
 // (MediaInfoHelper.cs 218-223). Named as Jellyfin's, which the filter's convention goes by.
 public sealed class MediaInfoController : ControllerBase
 {
-    private static readonly MediaBrowser.Model.Dlna.DeviceProfile Browser = new()
+    private readonly UfWorld _world;
+
+    public MediaInfoController(UfWorld world) => _world = world;
+
+    public static MediaBrowser.Model.Dlna.DeviceProfile Browser() => new()
     {
         MaxStreamingBitrate = 100_000_000,
         DirectPlayProfiles = [new() { Type = MediaBrowser.Model.Dlna.DlnaProfileType.Video, Container = "mkv", VideoCodec = "h264", AudioCodec = "aac" }],
         TranscodingProfiles = [new() { Type = MediaBrowser.Model.Dlna.DlnaProfileType.Video, Container = "ts", Protocol = Jellyfin.Data.Enums.MediaStreamProtocol.hls, VideoCodec = "h264", AudioCodec = "aac", Context = MediaBrowser.Model.Dlna.EncodingContext.Streaming }]
     };
 
-    private readonly UfWorld _world;
-
-    public MediaInfoController(UfWorld world) => _world = world;
-
     [HttpPost("Items/{itemId}/PlaybackInfo")]
-    public async Task<ActionResult<PlaybackInfoResponse>> GetPostedPlaybackInfo([FromRoute] Guid itemId, [FromQuery] Guid? userId, [FromQuery] int? audioStreamIndex, [FromQuery] string? mediaSourceId, [FromQuery] string? liveStreamId, [FromBody] UfBody? playbackInfoDto)
+    public async Task<ActionResult<PlaybackInfoResponse>> GetPostedPlaybackInfo([FromRoute] Guid itemId, [FromQuery] Guid? userId, [FromQuery] int? audioStreamIndex, [FromQuery] string? mediaSourceId, [FromQuery] string? liveStreamId, [FromQuery] bool? enableTranscoding, [FromBody] UfBody? playbackInfoDto)
     {
         await Task.Yield();
         audioStreamIndex ??= playbackInfoDto?.AudioStreamIndex;
         mediaSourceId ??= playbackInfoDto?.MediaSourceId;
-        var sources = _world.Sources(itemId).Where(s => string.IsNullOrEmpty(mediaSourceId) || s.Id == mediaSourceId).ToArray();
+        var sources = _world.Playable(itemId).Where(s => string.IsNullOrEmpty(mediaSourceId) || s.Id == mediaSourceId).ToArray();
         foreach (var source in sources)
         {
-            var options = new MediaBrowser.Model.Dlna.MediaOptions { MediaSources = [source], ItemId = itemId, DeviceId = "d", Profile = Browser, Context = MediaBrowser.Model.Dlna.EncodingContext.Streaming, EnableDirectStream = false };
+            var options = new MediaBrowser.Model.Dlna.MediaOptions { MediaSources = [source], ItemId = itemId, DeviceId = "d", Profile = playbackInfoDto?.DeviceProfile ?? Browser(), Context = MediaBrowser.Model.Dlna.EncodingContext.Streaming, EnableDirectStream = false };
+            source.SupportsTranscoding = enableTranscoding ?? playbackInfoDto?.EnableTranscoding ?? true;
             if (source.Id == mediaSourceId)
             {
                 options.MediaSourceId = mediaSourceId;

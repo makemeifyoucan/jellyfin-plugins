@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Entities;
@@ -10,6 +11,7 @@ using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.MediaInfo;
@@ -34,8 +36,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// <see cref="Register"/>): where it names no track and the video is of that kind, the request is given the track the
 /// server picks for this user, as the item page would have.
 /// Left as they are: a video with several versions where the request names none (naming one leaves the others out of the
-/// answer), one still being recorded (its other source is the recording's), and a user allowed no conversion (silent
-/// rather than not at all).
+/// answer), one still being recorded (its other source is the recording's), and a user whose sound can't be converted or
+/// an app that takes no converted video (silent rather than not at all).
 /// Not checked after an upgrade: the request looks the same on a Jellyfin that fixed it. Stepped in counts the videos
 /// converted for their sound alone.
 /// </summary>
@@ -69,7 +71,7 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
 
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        var named = Plugin.Config.FixUnflaggedSound && FixRetirement.ModeNow(FixId) is not null && NameTrack(context);
+        var named = Plugin.Config.FixUnflaggedSound && FixRetirement.ModeNow(FixId) is not null && await NameTrackAsync(context).ConfigureAwait(false);
         var done = await next().ConfigureAwait(false);
         if (named && done.Result is ObjectResult { Value: PlaybackInfoResponse { MediaSources: [var source, ..] } } && source.TranscodeReasons != 0 && (source.TranscodeReasons & ~Sound) == 0)
         {
@@ -79,14 +81,15 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
     }
 
     // Gives the request the server's own pick of a track, where that pick would go unchecked. Whether it did.
-    private bool NameTrack(ActionExecutingContext context)
+    private async Task<bool> NameTrackAsync(ActionExecutingContext context)
     {
         try
         {
             var arguments = context.ActionArguments;
             if (Asked(arguments, "audioStreamIndex") is >= 0 || Asked(arguments, "liveStreamId") is string { Length: > 0 }
                 || Argument(arguments, "itemId") is not Guid itemId || _library.GetItemById(itemId) is not Video video
-                || Asker(context.HttpContext, arguments) is not { PlayDefaultAudioTrack: true } user || !MayConvert(user))
+                || Asker(context.HttpContext, arguments) is not { PlayDefaultAudioTrack: true } user
+                || !MayConvertSound(user) || !TakesConverted(arguments))
             {
                 return false;
             }
@@ -97,6 +100,13 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
                 ? (sources.Count == 1 ? sources[0] : null)
                 : sources.FirstOrDefault(s => string.Equals(s.Id, version, StringComparison.OrdinalIgnoreCase));
             if (source?.DefaultAudioStreamIndex is not { } track || !Unchecked(source))
+            {
+                return false;
+            }
+
+            // Naming a version leaves every other out of the answer, one that a provider adds (a plugin's) included.
+            if (string.IsNullOrWhiteSpace(version)
+                && (await _sources.GetPlaybackMediaSources(video, user, false, true, CancellationToken.None).ConfigureAwait(false)).Count != 1)
             {
                 return false;
             }
@@ -140,7 +150,13 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
         return id == Guid.Empty ? null : _users.GetUserById(id);
     }
 
-    // As SetDeviceSpecificData has it (MediaInfoHelper.cs 297-304).
-    private static bool MayConvert(User user) => user.HasPermission(PermissionKind.EnableAudioPlaybackTranscoding)
-        || user.HasPermission(PermissionKind.EnableVideoPlaybackTranscoding) || user.HasPermission(PermissionKind.EnablePlaybackRemuxing);
+    // Whether the server would convert a video's sound for this user: without the first the sound is sent as it is
+    // (EncodingHelper.cs 7313-7319), without both others there is no converted video at all (StreamBuilder.cs 858, from the
+    // source's SupportsTranscoding and SupportsDirectStream). The picture alone is better than neither.
+    private static bool MayConvertSound(User user) => user.HasPermission(PermissionKind.EnableAudioPlaybackTranscoding)
+        && (user.HasPermission(PermissionKind.EnableVideoPlaybackTranscoding) || user.HasPermission(PermissionKind.EnablePlaybackRemuxing));
+
+    // Whether the app can be sent a converted video: its profile, as posted, names a kind, and it doesn't ask for none.
+    private static bool TakesConverted(IDictionary<string, object?> arguments) => Asked(arguments, "enableTranscoding") is not false
+        && Asked(arguments, "deviceProfile") is DeviceProfile { TranscodingProfiles: { } kinds } && kinds.Any(k => k.Type == DlnaProfileType.Video);
 }
