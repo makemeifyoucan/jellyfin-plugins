@@ -72,7 +72,7 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 }
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
-// Every fix is named and logged with the issue it works around (twenty-three were never reported to Jellyfin), and checked for
+// Every fix is named and logged with the issue it works around (twenty-four were never reported to Jellyfin), and checked for
 // evidence before it retires but for those with nothing to watch without letting the bug happen (app-links,
 // app-notification, video-landscape, dashboard-pages, sidebar-links, landing-tab, book-reader, list-pick, deleted-rows, server-wait, next-repeat, skipped-load, early-pause, stop-answered, still-watching, keep-sign-in); native-subtitles' check is settled by one look,
 // which its Waiting says it waits for.
