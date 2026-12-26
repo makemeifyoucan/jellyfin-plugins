@@ -1519,7 +1519,7 @@ run(async () => {
             hidden && !!stay && t.navigations.length === 0 && !!t.card(), hidden + ' ' + !!stay + ' ' + t.navigations.length);
         await shut(t);
     }
-    // A reload held while something plays in the page (a restart doesn't stop players: they go on from what they have
+    // A reload offered when something plays in the page (a restart doesn't stop players: they go on from what they have
     // loaded). A player as jellyfin-web leaves it: a source while an item is loaded, playing or paused, none after a stop.
     const playIn = (t, tag = 'audio') => {
         const el = t.doc.createElement(tag);
@@ -1551,7 +1551,6 @@ run(async () => {
         check('playing: the card says how the restart went, and offers the reload', offered(t) && !/Reloading the page/.test(t.card().textContent), said(t));
         await wait(500);
         check('playing: no reload, and the card goes', t.navigations.length === 0 && !t.card(), said(t));
-        t.doc.title = 'Home';
         goTo(t, '#/home');
         await wait(300);
         check('playing: another page while it plays: no card', t.navigations.length === 0 && !t.card(), said(t));
@@ -1561,7 +1560,7 @@ run(async () => {
         const again = await until(() => offered(t), 1000);
         await wait(500);
         check('playing: ended, and another page: offered again, then gone again, no reload by itself', again && !t.card() && t.navigations.length === 0, again + ' ' + said(t));
-        goTo(t, '#/home?query=star');
+        goTo(t, '#/home');
         await until(() => t.card(), 1000);
         check('playing: ...and at the page after', offered(t) && t.navigations.length === 0, said(t));
         t.click(t.card().querySelector('[data-sci="reload"]'));
@@ -1610,6 +1609,26 @@ run(async () => {
         await shut(t);
     }
     {
+        // Another card closed in between, "Connected again", isn't its answer.
+        const t = await open();
+        const el = playIn(t);
+        await restartedWith(t);
+        await until(() => !t.card(), 1000);
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.state = 'down';
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost the connection/.test(t.card().textContent), 1000);
+        t.server.state = 'up';
+        const again = await until(() => t.card() && /Connected again/.test(t.card().textContent), 1000);
+        if (again) { t.click(t.card().querySelector('[data-sci="hide"]')); }
+        const gone = !t.card();
+        el.removeAttribute('src');
+        goTo(t, '#/home');
+        await until(() => t.card(), 1000);
+        check('playing: another card closed meanwhile doesn\'t end the offer', again && gone && offered(t), again + ' ' + gone + ' ' + said(t));
+        await shut(t);
+    }
+    {
         // Not over a dialog, and one offer for two restarts.
         const t = await open();
         const el = playIn(t);
@@ -1646,7 +1665,7 @@ run(async () => {
         el.removeAttribute('src');
         goTo(t, '#/home');
         await wait(400);
-        check('playing: signed in as a viewer since: no card of a restart, no offer', !t.card() && t.navigations.length === 0, t.navigations.length + ' ' + (t.card() && t.card().textContent));
+        check('playing: signed in as a viewer since: no card of a restart, no offer', !t.card() && t.navigations.length === 0, said(t));
         await shut(t);
     }
     {

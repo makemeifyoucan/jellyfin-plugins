@@ -918,6 +918,14 @@
         render();
     }
 
+    // Closed by hand: the reload it offered is answered too (not one offered for an earlier restart).
+    function closeReport() {
+        if (owed === mon) {
+            owed = null;
+        }
+        dismiss();
+    }
+
     // -------------------------------- back
 
     function back(ping) {
@@ -940,8 +948,6 @@
             if (mon !== which) {
                 return;
             }
-            save();
-            render();
             // Not without this plugin: the page loaded again wouldn't have this script, and what the card says would go.
             if (OPT.reload && !which.without) {
                 reloadSoon(which);
@@ -1090,11 +1096,9 @@
             showReport(which); // goes by itself: it may be over a film
             return;
         }
-        which.phase = 'back';
         which.reloadAt = Date.now() + T.reloadIn;
         save();
         render();
-        clearTimeout(timer); // the report's end, which would take the countdown away
         timer = setTimeout(function () {
             if (mon === which) {
                 if (playsHere()) {
@@ -1110,6 +1114,9 @@
     // page goes. Never a reload by itself: no moment is known to be safe for one (something is being typed, or a play is
     // on its way), and a card too early or too late does no harm.
     function offerReload() {
+        if (!owed) {
+            return;
+        }
         setTimeout(function () {
             if (!owed || dialog || (mon && mon !== owed) || playsHere()) {
                 return;
@@ -1503,8 +1510,9 @@
             return '<li class="' + cls + '"' + (i === phaseAt ? ' aria-current="step"' : '') + '>' + s + '</li>';
         }).join('') + '</ol>';
         var actions = '';
-        if (owed === mon || (mon.phase === 'back' && mon.reloadAt)) {
-            actions = '<button type="button" class="sciButton" data-sci="' + (owed === mon ? 'done">Done' : 'stay">Stay on this page') + '</button>' +
+        if (owed === mon || mon.reloadAt) {
+            actions = (owed === mon ? '<button type="button" class="sciButton" data-sci="done">Done</button>'
+                : '<button type="button" class="sciButton" data-sci="stay">Stay on this page</button>') +
                 '<button type="button" class="sciButton sciPrimary" data-sci="reload">Reload now</button>';
         } else if ((mon.phase === 'back' && mon.failed !== undefined) || mon.without || mon.phase === 'report' || mon.phase === 'norestart') {
             actions = '<button type="button" class="sciButton sciPrimary" data-sci="done">Done</button>';
@@ -1524,7 +1532,7 @@
             left.textContent = ' in ' + Math.max(0, Math.ceil((mon.reloadAt - Date.now()) / 1000)) + ' s';
         }
         // The clock runs between the server's answers too.
-        if (ACTIVE[mon.phase] || (mon.phase === 'back' && mon.reloadAt)) {
+        if (ACTIVE[mon.phase] || mon.reloadAt) {
             render.timer = setTimeout(render, 1000);
         }
     }
@@ -1627,8 +1635,7 @@
         } else if (what === 'stay') {
             showReport(mon);
         } else if (what === 'done') {
-            owed = null;
-            dismiss();
+            closeReport();
         } else if (what === 'hide') {
             if (!mon) {
                 noticeHidden = true; // the sign-in page's notice: nothing else hides with it
@@ -1637,8 +1644,7 @@
                 cardHidden = true;
                 render();
             } else {
-                owed = null;
-                dismiss();
+                closeReport();
             }
         } else if (what === 'cancelPlan' || what === 'dropMissed') {
             b.disabled = true;
