@@ -20,10 +20,10 @@
 // 2. A load is over once playbackManager has stopped its player for another item (the playbackstop naming one), and
 //    passed once one of Jellyfin's players, the apps' included, is handed another song or video. Passed, and in another
 //    player than that one and the current one (which playbackManager has stopped itself), it is torn down. An older
-//    play's load is passed already as playbackManager chooses a player for a newer one (7), which may be another
-//    plugin's, whose play is out of sight: a song whose file came late played beside the DogEar book picked after it,
-//    out of reach of the book's Stop (seen live on 12.4). And a film ended only as it began to play would have asked
-//    for the video page (htmlVideoPlayer/plugin.js v12.4 1107-1127). Not when that newer play is itself lost (8).
+//    play's load is passed already as playbackManager chooses a player for a newer one (7), unless that newer one is
+//    itself lost (8). It may be for another plugin's player, whose play is out of sight: a song whose file came late
+//    played beside the DogEar book picked after it, out of reach of the book's Stop (seen live on 12.4). And a film
+//    ended only as it began to play would have asked for the video page (htmlVideoPlayer/plugin.js v12.4 1107-1127).
 // 3. The answer to an over load's HEAD request never comes, so its player never gets the source.
 // 4. An over load's play answers all the same: aborted, or playing (it waited for something else: hls.js, on its way
 //    the first time a page needs it, 179-196). dropLoad (withheld), when
@@ -244,9 +244,8 @@ function playChosen(n, item) {
     }
     var current = currentPlayer(foundPm);
     if (fetched && webPlayer(current) && !current.streamInfo) {
-        foundPm._currentPlayer = null;
+        foundPm._currentPlayer = current = null;
     }
-    current = currentPlayer(foundPm);
     if (!current || current.streamInfo) { // else this play is lost (3617)
         passLoads(openLoads.filter(function (load) { // rule 2; playbackManager stops the current player itself
             return load.player !== current && isOlder(playNumber(load.stream));

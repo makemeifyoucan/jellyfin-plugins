@@ -87,6 +87,7 @@ const reloads = async t => {
     t.pm.seek(600000000); await wait(500);
 };
 const [song1, song2, song3, film1, film2] = [songItem('song1'), songItem('song2'), songItem('song3'), filmItem('film1'), filmItem('film2')];
+const station = Object.assign({}, film1, { Type: 'TvChannel' }); // a Live TV channel
 const APP = { app: true, players: p => [p.exo, p.audio, p.video] };
 const EVERY = 'f=skipped-load,next-stop,next-twice,early-pause,early-tracks,loading-place,stream-stop,stream-early,stale-player,nowplaying-stop';
 const THEMES = [songItem('theme1'), Object.assign({}, THEME_PLAY, { items: [songItem('theme1'), songItem('theme2')] })];
@@ -621,7 +622,7 @@ test('skipped-load', async check => {
     const tuned = async (fixes, live, twice) => {
         const t = await skips(fixes, { live });
         await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed();
-        await t.pickHeld('info', Object.assign({}, film1, { Type: 'TvChannel' })); await wait(3000); t.pm.unhold('playbackInfo');
+        await t.pickHeld('info', station); await wait(3000); t.pm.unhold('playbackInfo');
         await t.ask(song2); if (twice) { await t.ask(songItem('song3')); }
         await t.info(); await wait(1500);
         t.playing = t.sounding() + ' ' + t.now();
@@ -633,7 +634,6 @@ test('skipped-load', async check => {
     check('skipped-load: a song picked as a channel picked over a playing song is opened: the channel plays alone, as without the fix, and a Stop ends it', tunedOn.playing === 'film1 film1' && tunedOff.playing === 'film1 film1' && plain.playing === 'film1 film1' && !plain.sounding() && !tunedOn.sounding() && !tunedOn.counted() && !tunedOn.failed(), tunedOn.playing + ' ' + tunedOn.detail() + ' | off ' + tunedOff.playing + ' ' + tunedOff.detail() + ' | not opened ' + plain.playing + ' ' + plain.detail());
     // A channel has a number as anything else: picked first and answered late, it is refused where the players are
     // asked, no stream of it opened yet; picked last, the song before it is.
-    const station = Object.assign({}, film1, { Type: 'TvChannel' });
     const late = async (first, second, live) => {
         const t = await skips('f=skipped-load', { live });
         t.pm.hold('precheck'); await t.ask(first); t.pm.unhold('precheck');
@@ -756,7 +756,7 @@ test('skipped-load', async check => {
     check('skipped-load: a film loading as a book is picked is ended before it begins to play', !left && !began && film.sounding() === 'songbook1' && film.startedItems() === 'songbook1' && film.counted() === 1 && !film.failed(), `${left} ${began} ${film.detail()}`);
     // A channel whose stream the server didn't open, picked before a song and fetched as that one loads: handed on, it plays.
     const tuned = await skips('f=skipped-load');
-    await tuned.pickHeld('info', Object.assign({}, film1, { Type: 'TvChannel' })); tuned.pm.unhold('playbackInfo');
+    await tuned.pickHeld('info', station); tuned.pm.unhold('playbackInfo');
     await tuned.pickHeld('file', song2); await until(() => tuned.loading().length, 9000);
     tuned.media.defaultDuration = 180; await tuned.info(); await until(() => tuned.now(), 9000).catch(() => {}); await followed();
     check('skipped-load: a channel picked before a song and handed on as the song loads plays, not nothing', tuned.sounding() === 'film1' && tuned.now() === 'film1' && !tuned.failed(), tuned.detail());
