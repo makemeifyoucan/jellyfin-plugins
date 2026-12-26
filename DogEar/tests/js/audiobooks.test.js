@@ -11632,7 +11632,8 @@ run(async () => {
         t.w.close();
     }
     {
-        // ... but a chapter picked while Play's own start is on its way plays, though Play's comes first (round 4)
+        // ... but a chapter picked while Play's own start is on its way plays, though Play's comes first (round 4): the
+        // older start, Play's isn't played
         const t = await setup('#/home', { __own: true, __play: atChapter(single) });
         t.pm.hold('playbackInfo');
         await wait(900);
@@ -11651,12 +11652,12 @@ run(async () => {
             at.push(playingItem(t) === A1 && !t.hub.element().paused ? Math.floor(t.hub.position() / TICKS) : null);
         }
         const chapter = Math.floor(single.Chapters[2].StartTicks / TICKS);
-        check('a chapter picked while Play\'s start is on its way, the answers in turn: the chapter plays', at[0] != null && at[0] < chapter && at[1] === chapter, { at, chapter });
+        check('a chapter picked while Play\'s start is on its way, the answers in turn: the chapter plays', at[0] === null && at[1] === chapter && startsOf(t.pm, A1) === 1, { at, chapter, starts: startsOf(t.pm, A1) });
         t.w.close();
     }
     {
-        // ... and with another book picked from Jellyfin's pages before the first of the two comes: the second doesn't start
-        // over it either, and is no longer under way once refused (hub.changing); the book picked then plays (round 3)
+        // ... and with another book picked from Jellyfin's pages before the first of the two comes: neither plays, the
+        // book picked since being the newest start, and neither is under way once refused (hub.changing); that book plays
         const t = await heldStart(true);
         t.pm.play({ items: [t.itemFor(A1)] }).catch(() => {});
         await waitFor(() => t.pm.held('playbackInfo') === 3);
@@ -11666,8 +11667,8 @@ run(async () => {
             await wait(1000);
             seen.push(playingItem(t) + ' ' + startsOf(t.pm, B1));
         }
-        check('a start sent again, another book picked from Jellyfin\'s pages, the answers in turn: each once, that book last',
-            seen.join() === [B1 + ' 1', B1 + ' 1', A1 + ' 1'].join() && !t.hub.changing(), { seen, changing: t.hub.changing() });
+        check('a start sent again, another book picked from Jellyfin\'s pages, the answers in turn: only that book plays',
+            seen.join() === ['null 0', 'null 0', A1 + ' 0'].join() && !t.hub.changing(), { seen, changing: t.hub.changing() });
         t.w.close();
     }
     {
@@ -11688,7 +11689,8 @@ run(async () => {
         t.w.close();
     }
     {
-        // ... and the listener's own play of the file, asked before the first of the two starts, isn't refused (round 2)
+        // ... and the listener's own play of the file, asked before the first of the two starts, isn't refused (round 2):
+        // the newest start, it alone plays
         const t = await heldStart(true);
         t.pm.play({ items: [t.itemFor(B1)], startPositionTicks: 0 }).catch(() => {});
         await waitFor(() => t.pm.held('playbackInfo') === 3);
@@ -11698,7 +11700,7 @@ run(async () => {
         answer(t, 'playbackInfo');
         await wait(2000);
         check('a start sent again, the file then played from Jellyfin\'s pages, the answers in turn: that play isn\'t refused',
-            asked === 3 && startsOf(t.pm, B1) >= 2 && playingItem(t) === B1 && !t.hub.element().paused, { asked, starts: startsOf(t.pm, B1), item: playingItem(t) });
+            asked === 3 && startsOf(t.pm, B1) === 1 && playingItem(t) === B1 && !t.hub.element().paused, { asked, starts: startsOf(t.pm, B1), item: playingItem(t) });
         t.w.close();
     }
     {
