@@ -209,6 +209,19 @@ test('server-wait', async check => {
     check('element: paused, a stream that is Jellyfin\'s to take up is handed on at the user\'s Play', paused && t.pm.errors.length === 1, paused + ' ' + t.pm.errors.length);
 });
 test('server-wait', async check => {
+    // The same, the server away again as the user plays it.
+    const t = await playing([503, 200, 503, 200], { film: true, src: 'http://srv/videos/f1/master.m3u8?api_key=k' });
+    t.media.fail(t.el, 2);
+    await wait(500);
+    t.pm.pause();
+    await wait(10000);
+    t.pm.unpause();
+    await wait(1000);
+    const waiting = !t.heard();
+    await wait(5000);
+    check('element: played again as the server is away once more: waited for, then handed on', waiting && t.pm.errors.length === 1 && t.asked.length === 4, waiting + ' ' + t.pm.errors.length + ' ' + t.asked.length);
+});
+test('server-wait', async check => {
     // Handed on to Jellyfin, once.
     for (const [name, answers, opts = {}] of [
         ['the server is there: another failure', [200]],

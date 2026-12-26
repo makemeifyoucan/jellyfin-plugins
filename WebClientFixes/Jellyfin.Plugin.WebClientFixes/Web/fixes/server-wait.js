@@ -143,18 +143,12 @@ function streamAnswered(wait, status) {
         setTimeout(askForStream, ASK_EVERY, wait);
     } else if (wait.wasAway && status < 400 && wait.placed) {
         loadAgain(wait);
-    } else if (wait.wasAway && wait.el.paused && wait.error.code === 2) { // no 'play' comes from an element with a 4
+    } else if (wait.wasAway && wait.el.paused && wait.error.code === 2) {
+        // Jellyfin's retry plays: asked for again once the user does (no 'play' comes from an element with a 4)
         wait.el.addEventListener('play', function () {
-            handOn(wait);
+            askForStream(wait);
         }, { once: true });
     } else {
-        handOn(wait);
-    }
-}
-
-// The error, to jellyfin-web, whose retry plays: with the element paused, only once the user plays it.
-function handOn(wait) {
-    if (stillWaits(wait)) {
         wait.stream.__wcfWait = null;
         passingOn = true;
         wait.el.dispatchEvent(new Event('error'));
