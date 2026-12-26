@@ -86,6 +86,10 @@ async function besideBooks(fixes, opts) {
     t.pm.getPlayers().find(p => p.id === 'dogearplayer')._mediaElement = t.w.document.body.appendChild(el);
     return t;
 }
+// A book picked there, loading its file; then started, its file come.
+const bookLoads = async t => { await t.pickHeld('file', book, MARK); await until(() => t.loading().length, 9000); };
+const bookStarts = async t => { await t.file('songbook1'); await until(() => t.now() === 'songbook1', 9000); await followed(); };
+const FILMS_CONVERTED = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', VideoCodec: 'h264', AudioCodec: 'aac', Context: 'Streaming' }] };
 // A new quality and a seek, as a remote control asks for them: each has the current player load what it has again.
 const newQuality = t => t.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 1000000 });
 const reloads = async t => {
@@ -779,8 +783,7 @@ test('skipped-load', async check => {
     }
     // A converted film waiting for hls.js, on its way the first time a page needs it, as a book is picked: hls.js comes
     // before the book does. The film, its element out of the page, isn't started.
-    const profile = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', VideoCodec: 'h264', AudioCodec: 'aac', Context: 'Streaming' }] };
-    const late = await besideBooks('f=skipped-load', { profile });
+    const late = await besideBooks('f=skipped-load', { profile: FILMS_CONVERTED });
     const waiting = holdHls(late);
     late.media.defaultDuration = 180;
     late.pm.play({ items: [Object.assign({}, film1)], fullscreen: true }).catch(() => {}); await until(() => waiting.length, 9000);
@@ -797,7 +800,7 @@ test('skipped-load', async check => {
         if (over) { await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed(); }
         await t.pickHeld('file', book, more); await until(() => t.loading().length, 9000);
         t.pm.hold('playbackInfo'); await t.ask(next); await wait(2500);
-        await t.file('songbook1'); await until(() => t.now() === 'songbook1', 9000); await followed();
+        await bookStarts(t);
         t.media.defaultDuration = 180; t.pm.unhold('playbackInfo'); if (t.pm.held('playbackInfo')) { await t.info(); }
         await wait(1500);
         t.heard = t.sounding(); t.shown = t.now(); t.said = t.detail();
@@ -827,9 +830,9 @@ test('skipped-load', async check => {
     const raced = async (what, next = song3, over) => {
         const t = await besideBooks('f=skipped-load');
         if (over) { await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed(); }
-        await t.pickHeld('file', book, MARK); await until(() => t.loading().length, 9000);
+        await bookLoads(t);
         await t.pickHeld(what, next); if (what === 'file') { await until(() => t.loading().length > 1, 9000); }
-        await t.file('songbook1'); await until(() => t.now() === 'songbook1', 9000); await followed();
+        await bookStarts(t);
         if (what === 'head') { t.media.defaultDuration = 180; await t.head(); } else { await t.file(next.Id); }
         await wait(1500);
         t.heard = t.sounding(); t.shown = t.now(); t.said = t.detail();
@@ -841,17 +844,16 @@ test('skipped-load', async check => {
     }
     // The book's stream being changed (a new quality) as the song reaches its player: it plays all the same.
     const changing = await besideBooks('f=skipped-load');
-    await changing.pickHeld('file', book, MARK); await until(() => changing.loading().length, 9000);
+    await bookLoads(changing);
     await changing.pickHeld('info', song3); changing.pm.unhold('playbackInfo');
-    await changing.file('songbook1'); await until(() => changing.now() === 'songbook1', 9000); await followed();
+    await bookStarts(changing);
     changing.media.defaultDuration = undefined; newQuality(changing); await until(() => changing.loading().length, 9000);
     const other = changing.pm.getCurrentPlayer(), change = other.streamInfo.started;
     changing.media.defaultDuration = 180; await changing.info(); await changing.file('songbook1'); await wait(1500);
     check('skipped-load: a song fetched as a book\'s stream is being changed isn\'t played beside it', !change && changing.sounding() === 'songbook1' && changing.now() === 'songbook1' && changing.startedItems() === 'songbook1' && changing.counted() === 1 && !changing.failed(), `${change} ${changing.detail()}`);
     // A converted film waiting for hls.js, then a book or a song that plays; hls.js comes, and its playlist fails.
-    const profile = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', VideoCodec: 'h264', AudioCodec: 'aac', Context: 'Streaming' }] };
     for (const next of [book, song2]) {
-        const t = await besideBooks('f=skipped-load', { profile }), waiting = holdHls(t);
+        const t = await besideBooks('f=skipped-load', { profile: FILMS_CONVERTED }), waiting = holdHls(t);
         t.media.defaultDuration = 180;
         t.pm.play({ items: [Object.assign({}, film1)], fullscreen: true }).catch(() => {}); await until(() => waiting.length, 9000);
         await t.pick(next, next === book ? MARK : {}); await until(() => t.now() === next.Id, 9000); await followed();
@@ -870,23 +872,23 @@ test('skipped-load', async check => {
     check('skipped-load: a film loading as a theme song starts in another plugin\'s player isn\'t dropped for it', /songbook2/.test(theme.startedItems()) && /film1/.test(theme.startedItems()) && !theme.failed(), theme.detail());
     // A book that a song was picked after, the song fetched once the book has started and been paused: silence stays.
     const paused = await besideBooks('f=skipped-load');
-    await paused.pickHeld('file', book, MARK); await until(() => paused.loading().length, 9000);
+    await bookLoads(paused);
     await paused.pickHeld('info', song3); paused.pm.unhold('playbackInfo');
-    await paused.file('songbook1'); await until(() => paused.now() === 'songbook1', 9000); await followed(); paused.pm.pause();
+    await bookStarts(paused); paused.pm.pause();
     paused.media.defaultDuration = 180; await paused.info(); await wait(1000);
     check('skipped-load: a song fetched once a book has started and been paused isn\'t played', !paused.sounding() && paused.now() === 'songbook1' && !paused.failed(), paused.detail());
-    // The book starts, and a Stop comes at once: nothing plays, not the song either.
+    // The book starts, and a Stop comes at once (waited for to the ms): nothing plays, not the song either.
     const stopped = await besideBooks('f=skipped-load');
-    await stopped.pickHeld('file', book, MARK); await until(() => stopped.loading().length, 9000);
+    await bookLoads(stopped);
     await stopped.pickHeld('file', song3); await until(() => stopped.loading().length > 1, 9000);
     stopped.file('songbook1'); for (let i = 0; i < 5000 && !stopped.startedItems(); i++) { await wait(1); } await stopped.pm.stop();
     stopped.media.defaultDuration = 180; await stopped.file('song3'); await wait(1500);
     check('skipped-load: a song loading as a book starts, stopped at once, doesn\'t play', stopped.startedItems() === 'songbook1' && !stopped.sounding() && !stopped.pm.getCurrentPlayer() && !stopped.failed(), stopped.detail());
     // A channel fetched once the book has started is handed on, as before (firstPlay), and not dropped as it plays.
     const tuned = await besideBooks('f=skipped-load');
-    await tuned.pickHeld('file', book, MARK); await until(() => tuned.loading().length, 9000);
+    await bookLoads(tuned);
     await tuned.pickHeld('info', station); tuned.pm.unhold('playbackInfo');
-    await tuned.file('songbook1'); await until(() => tuned.now() === 'songbook1', 9000); await followed();
+    await bookStarts(tuned);
     tuned.media.defaultDuration = 180; await tuned.info(); await until(() => tuned.now() === 'film1', 5000).catch(() => {});
     check('skipped-load: a channel fetched once a book has started plays, as before', tuned.now() === 'film1' && !tuned.failed(), tuned.detail());
 });
