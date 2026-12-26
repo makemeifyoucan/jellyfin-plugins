@@ -15,10 +15,14 @@
 //    a play is just before it stops the current player for it (2638-2646). Refused there, the play ends with nothing
 //    stopped or changed: the throw is caught where a play's failure is (2412), which only hides the spinner. An intro
 //    played first has no options of the play's (2357): the number is read from the item picked (2353, 2366), and
-//    given to the intro's. A play refused here is noted (refusedPlays): its number is no play's any more.
+//    given to the intro's. One item pressed twice has the newer press's options by then, so both presses' intros
+//    read the newer number: with an intro, two presses can't be told apart.
+//    A number refused here stays where it was read (the other press may still have it to read) and is noted
+//    (refusedPlays): it is no play's any more.
 // 3. As a player is handed the stream (playNumber), where the number is taken out of it and of its item's options: an
-//    item played again from the queue has none. (One exception: an item picked twice, whose newer play fails after
-//    step 2 with no stream made, while the older one plays: the newer number stays on the item, see playNumber.)
+//    item played again from the queue has none, and one that still has a refused number is answered as having none.
+//    (One number is left behind: an item picked twice, whose newer play fails after step 2 with no stream made,
+//    while the older one plays, keeps the newer number, see playNumber.)
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
 // a Stop pressed with nothing playing goes no further: playsNumbered at that Stop).
