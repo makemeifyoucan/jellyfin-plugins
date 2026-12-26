@@ -789,3 +789,35 @@ test('skipped-load', async check => {
     late.pm.unhold('playbackInfo'); await late.info(); await until(() => late.now() === 'songbook1', 9000); await followed();
     check('skipped-load: a converted film whose hls.js comes once a book was picked isn\'t started out of the page', waiting.length === 1 && !mid && late.sounding() === 'songbook1' && late.startedItems() === 'songbook1' && !late.video._hlsPlayer && !late.failed(), `${waiting.length} ${mid} ${late.detail()}`);
 });
+test('skipped-load', async check => {
+    // The final round. A book loading in another plugin's player as a song is picked, over a song that played (over) or
+    // nothing; the book starts while the song is fetched. The song isn't played beside it: nothing here may end the book.
+    const raced = async (over, more, next = song3) => {
+        const t = await besideBooks('f=skipped-load');
+        if (over) { await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed(); }
+        await t.pickHeld('file', book, more); await until(() => t.loading().length, 9000);
+        t.pm.hold('playbackInfo'); await t.ask(next); await wait(2500);
+        await t.file('songbook1'); await until(() => t.now() === 'songbook1', 9000); await followed();
+        t.media.defaultDuration = 180; t.pm.unhold('playbackInfo'); if (t.pm.held('playbackInfo')) { await t.info(); }
+        await wait(1500);
+        t.heard = t.sounding(); t.shown = t.now(); t.said = t.detail();
+        await t.pm.stop(); await wait(1500);
+        return t;
+    };
+    for (const t of await Promise.all([raced(true, MARK), raced(true, {}), raced(false, MARK), raced(false, {}), raced(true, MARK, film1)])) {
+        check('skipped-load: a song or film picked as another plugin\'s book loads, fetched once the book has started: the book alone plays, and a Stop ends it', t.heard === 'songbook1' && t.shown === 'songbook1' && !t.sounding() && !t.pm.getCurrentPlayer() && t.counted() === 1 && !t.failed(), t.said + ' | after a Stop ' + t.detail());
+    }
+    // A song picked as a book plays, which playbackManager stops for it, plays as ever.
+    const plain = await besideBooks('f=skipped-load');
+    await plain.pick(book, MARK); await until(() => plain.now() === 'songbook1', 9000); await followed();
+    await plain.pick(song3); await until(() => plain.now() === 'song3', 9000); await followed();
+    check('skipped-load: a song picked as another plugin\'s book plays takes its place', plain.sounding() === 'song3' && plain.startedItems() === 'songbook1,song3' && !plain.counted() && !plain.failed(), plain.detail());
+    // A converted film, then another film in the same player, the first one's hls.js coming last.
+    const profile = { DirectPlayProfiles: [{ Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', VideoCodec: 'h264', AudioCodec: 'aac', Context: 'Streaming' }] };
+    const two = await skips('f=skipped-load', { profile }), waiting = holdHls(two);
+    two.media.defaultDuration = 180;
+    two.pm.play({ items: [Object.assign({}, film1, { Container: 'mkv' })], fullscreen: true }).catch(() => {}); await until(() => waiting.length, 9000);
+    await two.pick(film2); await until(() => two.now() === 'film2', 9000); await followed();
+    waiting.forEach(fn => fn()); await wait(1500);
+    check('skipped-load: a converted film whose hls.js comes once a newer film plays in the same player isn\'t started beside it', waiting.length === 1 && two.sounding() === 'film2' && two.now() === 'film2' && two.startedItems() === 'film2' && !two.failed(), `${waiting.length} ${two.detail()}`);
+});

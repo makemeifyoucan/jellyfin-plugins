@@ -59,11 +59,15 @@
 //    Jellyfin's web players left so by a numbered play still being fetched, is let go of, without a word, as it is
 //    still the one jellyfin-web's pages show (67-77): the play goes on as over nothing, and the older one, bound for
 //    it or not, is refused as it comes (7). Not when left so by Next, whose song has no number and would then play
-//    beside the pick; nor by a play handed to its player, whose load can't always be ended (another plugin's player,
-//    whose hand-over isn't seen, is left to end its own: DogEar does, seen live); nor by a channel's, whose stream is
-//    handed on. Not given a stream to hold its place (5): playbackManager would report the item it had as stopped
-//    again, at 0:00.
+//    beside the pick; nor by a play handed to its player, whose load can't always be ended; nor by a channel's, whose
+//    stream is handed on. Not given a stream to hold its place (5): playbackManager would report the item it had as
+//    stopped again, at 0:00.
 //    A play with another plugin's mark, a book of DogEar's, makes older ones go no further the same way.
+// 9. A song or film picked while a book loads in another plugin's player, whose hand-over isn't seen (8), plays, and
+//    that plugin ends the book's load as the song starts (DogEar: giveWay). Where the book starts first, while the
+//    song is fetched, both would play, and a Stop would end the song alone (seen live on 12.4): playbackManager
+//    stopped nothing for the song, asked for with no player current. The book isn't this fix's to stop, so the song
+//    isn't started.
 // Left: one of the user's that has started, picked first or last, plays on beside the other, as Jellyfin has it:
 // stopping it could stop the later pick, and would empty a queue both are in. A play with no number (theme media,
 // Next) is told from the others by where it is, as before. A newer play that fails once the older one was refused or
@@ -151,10 +155,11 @@ function holdsElement(load) {
     return load.player.__wcfLastLoad === load && !!el && hasSource(el);
 }
 
-// Whether a load's hls.js, come late, has the element of the item its player was handed after it.
+// Whether a load's hls.js, come late, has the element of the item its player was handed after it: not when it feeds the
+// load's own, taken out of the page.
 function tookElement(load) {
     var player = load.player;
-    return player.__wcfLastLoad !== load && !!player._hlsPlayer && isStreamUrl(player.currentSrc(), load);
+    return !!player._hlsPlayer && !(load.el && !load.el.isConnected) && isStreamUrl(player.currentSrc(), load);
 }
 
 // Whether a load is over (rules 2 and 6).
@@ -276,7 +281,11 @@ function tellOlder() {
     applied('skipped-load', 'kept an item from playing: another was picked after it');
 }
 
-// Rules 6 and 7: a stream a player is handed and isn't to play: the player keeps the one it had (a player with a queue
+function tellBeside() {
+    applied('skipped-load', 'kept an item from playing beside a book that had started since it was picked');
+}
+
+// Rules 6, 7 and 9: a stream a player is handed and isn't to play: the player keeps the one it had (a player with a queue
 // of its own is handed a list, no stream of its), and the play is never answered. current: the current player, left
 // with no stream, is given this one's to hold its place (5). Not for an older play's (rule 8 sees to that player at the
 // next play): playbackManager would report that item as stopped, at 0:00.
@@ -291,12 +300,23 @@ function withhold(player, stream, had, tell, current) {
     return new Promise(noop);
 }
 
-// Rules 5 to 7: a stream reaching a player, before any other fix's part (onPlay).
+// Rule 9: whether another plugin's player is current with an item that has started. Not one playbackManager stopped for
+// the item now handed over: it has taken that player's stream away (3627).
+function startedElsewhere() {
+    var current = currentPlayer(foundPm);
+    return otherLocalPlayer(current) && !!current.streamInfo && current.streamInfo.started === true;
+}
+
+// Rules 5 to 7, and 9: a stream reaching a player, before any other fix's part (onPlay).
 function firstPlay(stream, play, player) {
     var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = playNumber(stream);
     var ours = !!foundPm && !foundPm.syncPlayEnabled;
     if (n && ours && olderPlay(n) && !liveStream(stream) && !channel(stream.item)) {
         return withhold(player, stream, had, tellOlder);
+    }
+    if (n && ours && startedElsewhere() && !liveStream(stream) && !channel(stream.item)) {
+        hideSpinner();
+        return withhold(player, stream, had, tellBeside);
     }
     playHanded(n);
     if (isReload(stream)) {
