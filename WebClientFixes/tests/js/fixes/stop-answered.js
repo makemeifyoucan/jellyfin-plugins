@@ -3,7 +3,7 @@
 const { appliedCount, filmItem, followed, jellyfinPlayback, songItem, test, wait } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and players, whose reports make no request here: send() makes jellyfin-apiclient's
-// for a Stop (or another), which the server holds until answer(status), 0 for none. told(): the items the fix had
+// for a Stop (or another), which the server holds until answer(status, nth): 0 for none; the nth of those held. told(): the items the fix had
 // reported. silent(): it did nothing.
 async function stops(fixes, opts = {}) {
     const waiting = [];
@@ -27,7 +27,7 @@ async function stops(fixes, opts = {}) {
         silent: () => !told() && !counted() && !failed(),
         now: () => { const p = t.pm.getCurrentPlayer(); return p && p.streamInfo && p.streamInfo.started ? p.streamInfo.item.Id : null; },
         send: (url = '/Sessions/Playing/Stopped', method = 'POST') => { t.w.fetch('http://jf' + url, { method }).catch(() => {}); },
-        answer: async status => { waiting.shift()(status); await wait(20); },
+        answer: async (status, nth = 0) => { waiting.splice(nth, 1)[0](status); await wait(20); },
         detail: () => `now ${t.now()} told ${told()} counted ${counted()} failed ${failed()} reports ${t.pm.reports.map(r => `${r.kind} ${r.ItemId}`)}`
     });
 }
@@ -59,6 +59,13 @@ test('stop-answered', async check => {
     const other = await stops('f=stop-answered');
     await other.plays(song1); other.send('/Sessions/Playing/Progress'); await other.answer(204); other.send('/Sessions/Playing/Stopped', 'GET'); await other.answer(204); other.send(); await other.answer(0);
     check('stop-answered: ...at a progress report\'s answer, another method\'s, or a Stop that got none', other.now() === 'song1' && other.silent(), other.detail());
+    // A progress report on its way as the Stop is answered: jellyfin-apiclient would drop another. Reported once, as it
+    // is answered; a later one's answer brings nothing.
+    const busy = await stops('f=stop-answered');
+    await busy.plays(song1); busy.send(); await busy.plays(song1); busy.send('/Sessions/Playing/Progress'); await busy.answer(204);
+    const early = busy.told(); await busy.answer(204); const then = busy.told();
+    busy.send('/Sessions/Playing/Progress'); await busy.answer(204);
+    check('stop-answered: a Stop answered while a progress report is on its way: reported once that one is answered', !early && then === 'song1' && busy.told() === 'song1' && busy.counted() === 1 && !busy.failed(), `${early} | ${then} | ${busy.detail()}`);
     // Another plugin's player (DogEar's reports its books itself).
     const book = await stops('f=stop-answered', { players: ({ another, video }) => [another('dogearplayer'), video] });
     await book.plays(song1); book.send(); await book.answer(204);

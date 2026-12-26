@@ -9,11 +9,13 @@
 // and leaves a few rare orders of requests to the next report too.
 // Here the Stop's answer says that the server has handled it: what plays by then is reported at once, and the server
 // handles that report after the Stop, whatever the Stop cleared. The report is playbackManager's own, sent as it hears
-// a player's 'repeatmodechange' (3679-3682): that one goes at once, where jellyfin-apiclient can hold a 'timeupdate' or
-// a 'volumechange' back (10 s, 3 s), and it changes nothing on the page, which only reads the repeat mode again.
+// a player's 'repeatmodechange' (3679-3682): that one needn't wait, where jellyfin-apiclient can hold a 'timeupdate' or
+// a 'volumechange' back (10 s, 3 s), and it changes nothing on the page, which only reads the repeat mode again. While
+// a progress report is on its way the client drops any other (jellyfin-apiclient 1.11.0, reportPlaybackProgress), and
+// that one may have reached the server before the Stop was handled: what plays is then reported as it is answered.
 // Only for Jellyfin's own players. Most Stops are answered before anything plays: nothing is sent.
 // Not checked after an upgrade: the page isn't told what the session shows. Retired by a plugin release (FixedIn).
-var STOP_URL = /\/Sessions\/Playing\/Stopped(?:[?#]|$)/i;
+var REPORT_URL = /\/Sessions\/Playing\/(Stopped|Progress)(?:[?#]|$)/i;
 
 function reportAfterStop(pm) {
     var player = currentPlayer(pm), stream = jellyfinPlayer(player) && player.streamInfo;
@@ -25,10 +27,27 @@ function reportAfterStop(pm) {
 
 FIXES['stop-answered'] = function () {
     withPlaybackManager(function (pm) {
+        var onItsWay = false, stopAnswered = false; // a progress report sent; a Stop answered meanwhile
         onResponse(function (method, url) {
-            return method === 'POST' && STOP_URL.test(url);
-        }, function () {
-            reportAfterStop(pm);
+            var report = method === 'POST' && REPORT_URL.exec(url);
+            if (!report) {
+                return null;
+            }
+            var kind = report[1].toLowerCase();
+            onItsWay = onItsWay || kind === 'progress';
+            return kind;
+        }, function (kind) {
+            if (kind === 'progress') {
+                onItsWay = false;
+                if (stopAnswered) {
+                    stopAnswered = false;
+                    setTimeout(reportAfterStop, 0, pm); // once the client has let go of the one answered
+                }
+            } else if (onItsWay) {
+                stopAnswered = true;
+            } else {
+                reportAfterStop(pm);
+            }
         });
     });
 };
