@@ -1849,6 +1849,18 @@ using (var dfHttp = new HttpClient())
     dfSound.AudioFiles = [DfPath("alike-sound", "Clip.mka")];
     await DfDelete($"/Items/{dfSound.Id:N}");
     Check("delete-folder: a home video alone with its own sound and notes: the folder goes, as before, not counted", DfLeft("alike-sound") == "gone" && DfStepped() == 42, $"{DfLeft("alike-sound")} {DfStepped()}");
+    Guid DfBook(string file)
+    {
+        var book = new Book { Id = DfVideo("alike-together", file, "Dune.txt").Id, Path = DfPath("alike-together", file), IsInMixedFolder = true };
+        dfWorld.Items[book.Id] = book;
+        return book.Id;
+    }
+
+    var (dfFirst, dfSecond) = (DfBook("Dune.epub"), DfBook("Dune.mobi"));
+    dfWorld.Together = new Barrier(2);
+    await Task.WhenAll(DfDelete($"/Items/{dfFirst:N}"), DfDelete($"/Items/{dfSecond:N}"));
+    dfWorld.Together = null;
+    Check("delete-folder: two books of one name deleted at the same time: they take turns, and what both use goes with the last", DfLeft("alike-together").Length == 0 && DfStepped() == 43, $"{DfLeft("alike-together")} {DfStepped()}");
     Check("delete-folder: outside a delete, Jellyfin's listing is whole", BaseItem.FileSystem.GetFiles(DfPath("alike"), [".jpg", ".bif"], false, false).Count() == 4, "listed");
     dfWorld.Library = null;
     dfWorld.Fails = true;
@@ -3476,6 +3488,9 @@ public sealed class DfWorld
 
     public bool Fails { get; set; }
 
+    // Two deletes at once: each has listed its files before either deletes any, where they aren't made to take turns.
+    public Barrier? Together { get; set; }
+
     // The library's type; null: mixed films and shows.
     public CollectionType? Library { get; set; } = CollectionType.homevideos;
 
@@ -3570,7 +3585,9 @@ public sealed class LibraryController : ControllerBase
     private void Delete(Guid id)
     {
         var item = _world.Get(id)!;
-        foreach (var path in item.GetDeletePaths().Concat(DfWorld.Extracted(item).Where(Directory.Exists).Select(d => new MediaBrowser.Model.IO.FileSystemMetadata { FullName = d, IsDirectory = true })))
+        var paths = item.GetDeletePaths();
+        _world.Together?.SignalAndWait(500);
+        foreach (var path in paths.Concat(DfWorld.Extracted(item).Where(Directory.Exists).Select(d => new MediaBrowser.Model.IO.FileSystemMetadata { FullName = d, IsDirectory = true })))
         {
             if (path.IsDirectory)
             {

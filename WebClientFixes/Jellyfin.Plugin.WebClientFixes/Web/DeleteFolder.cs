@@ -57,7 +57,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     private static readonly string[] _books = [".azw", ".azw3", ".cb7", ".cbr", ".cbt", ".cbz", ".epub", ".mobi", ".pdf"];
 
     // One delete at a time in a folder: the mark is on the item every request shares, and one refused takes its own off again.
-    // A small object stays for each folder a video was deleted from.
+    // A small object stays for each folder something was deleted from.
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _turns = new(StringComparer.Ordinal);
     private readonly Lazy<bool> _names = new(DeletingFileSystem.Install); // once: Jellyfin has set its own by the first delete
     private readonly ILibraryManager _library;
@@ -127,11 +127,32 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     private static IActionResult RunFor(Guid id, ActionExecutingContext context)
         => (IActionResult)((ControllerActionDescriptor)context.ActionDescriptor).MethodInfo.Invoke(context.Controller, BindingFlags.DoNotWrapExceptions, null, [new[] { id }], null)!; // not async
 
-    // Runs Jellyfin's delete of an item by its own files' names, a video marked for it where its folder holds others' files.
+    // Runs Jellyfin's delete of an item in its folder's turn: what two items share goes with the last, which sees the first gone.
     private async Task Delete(Guid id, ClaimsPrincipal by, Func<Task> delete)
     {
-        var item = _library.GetItemById(id);
-        if (item is null or { IsFolder: true } or { Path: null or "" })
+        if (_library.GetItemById(id) is not { IsFolder: false, ContainingFolderPath: { } folder })
+        {
+            await delete().ConfigureAwait(false);
+            return;
+        }
+
+        var turn = _turns.GetOrAdd(folder, _ => new SemaphoreSlim(1));
+        await turn.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await DeleteItem(id, by, delete).ConfigureAwait(false);
+        }
+        finally
+        {
+            turn.Release();
+        }
+    }
+
+    // By its own files' names, a video marked for it where its folder holds others' files.
+    private async Task DeleteItem(Guid id, ClaimsPrincipal by, Func<Task> delete)
+    {
+        var item = _library.GetItemById(id); // asked for again after the wait, as it is now
+        if (item is null or { Path: null or "" })
         {
             await delete().ConfigureAwait(false);
             return;
@@ -142,9 +163,9 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         var marked = false;
         try
         {
-            if (item is Video video)
+            if (item is Video)
             {
-                marked = await DeleteInTurn(video, names, Run).ConfigureAwait(false);
+                marked = await DeleteVideo(id, names, Run).ConfigureAwait(false);
             }
             else
             {
@@ -174,23 +195,8 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
         && (item is Book or AudioBook && _books.Contains(extension) || (extension != ".cue" && IsMedia(file)));
 
     // Whether it was marked.
-    private async Task<bool> DeleteInTurn(Video found, NamedAfter names, Func<Task> delete)
-    {
-        var turn = _turns.GetOrAdd(found.ContainingFolderPath ?? string.Empty, _ => new SemaphoreSlim(1));
-        await turn.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            return await DeleteVideo(found.Id, names, delete).ConfigureAwait(false);
-        }
-        finally
-        {
-            turn.Release();
-        }
-    }
-
     private async Task<bool> DeleteVideo(Guid id, NamedAfter names, Func<Task> delete)
     {
-        // Asked for again after the wait, as it is now.
         var others = _library.GetItemById(id) is Video looked && TakesOthers(looked, names);
         // And after the look, which can take long: the library may have forgotten the item meanwhile (LibraryManager.cs 181), and
         // the one in memory now is the one Jellyfin deletes. Marked by a scan, it needs nothing here.
