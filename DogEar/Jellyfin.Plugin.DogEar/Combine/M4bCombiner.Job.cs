@@ -43,7 +43,7 @@ public sealed partial class M4bCombiner
                 throw new InvalidOperationException(stuck);
             }
 
-            CheckUnchanged(book); // it may have waited its turn for hours
+            book = Unchanged(book); // it may have waited its turn for hours
             Directory.CreateDirectory(work);
             status.State = "running";
             status.Message = "Reading the files";
@@ -57,7 +57,7 @@ public sealed partial class M4bCombiner
             status.State = "verifying";
             status.Message = outputs.Count > 1 ? "Checking the new files" : "Checking the new file";
             await VerifyAsync(book, outputs, format, ct).ConfigureAwait(false);
-            CheckUnchanged(book); // files can be added to it while hours of it are encoded
+            book = Unchanged(book); // files can be added to it while hours of it are encoded, or the book edited
             outputs.ForEach(o => ToDisk(o.Partial));
             Commit(book, folder, oneFile, outputs, startOf, job, ref keepRecord);
             status.Message = outputs.Count > 1 ? "Adding the new files to the library" : "Adding the new file to the library";
@@ -89,14 +89,16 @@ public sealed partial class M4bCombiner
 
     // Everyone's places move to a book of exactly the files the job was given (ApplyPendingAsync): one with a file added,
     // removed or renamed since would never be found, and they would be lost. Looked up by its files first: a second file gives
-    // a one-file book another id (its folder's).
-    private void CheckUnchanged(Book book)
+    // a one-file book another id (its folder's). Returns the book as the index has it now, its edits and match since included.
+    private Book Unchanged(Book book)
     {
         var listed = book.Files.Select(f => _index.FindByAnyId(f.Id)).FirstOrDefault(b => b is not null) ?? _index.GetBook(book.Id);
         if (listed is not null && !listed.Files.Select(f => f.Path).SequenceEqual(book.Files.Select(f => f.Path)))
         {
             throw new InvalidOperationException("The book's files have changed since this was started. Nothing was changed: start it again.");
         }
+
+        return listed ?? book;
     }
 
     // Written through to the disk: after a power cut just after the change, its new files are whole.

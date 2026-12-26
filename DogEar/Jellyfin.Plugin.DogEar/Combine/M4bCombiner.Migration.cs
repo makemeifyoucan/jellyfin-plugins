@@ -466,8 +466,9 @@ public sealed partial class M4bCombiner
         ? "The book's files are being changed: edit its chapters once the new ones are here."
         : null;
 
-    // Whether these are the files a job has changed, the new ones not listed yet, or the new ones, not all measured yet:
-    // everyone's places move to them only then (ApplyPendingAsync), and undo what is heard until then.
+    // Whether Jellyfin is still to list all of the new files of a change of this book: a file it has for the book is gone, or
+    // a new one has no length yet. What is heard until everyone's places move (ApplyPendingAsync) is undone. A length is
+    // waited for in the new files only: Jellyfin may never measure one the job left as it was.
     private bool FilesHeld(Book book)
     {
         if (_pending.Count == 0)
@@ -475,20 +476,15 @@ public sealed partial class M4bCombiner
             return false; // nearly always
         }
 
+        bool changed, unmeasured;
         lock (_pendingLock)
         {
-            if (book.Files.Any(f => f.RunTimeTicks is null or 0) && _pending.Any(m => m.Paths.ToHashSet().SetEquals(book.Files.Select(f => f.Path))))
-            {
-                return true;
-            }
-
-            if (!_pending.Any(m => m.OldFileIds.ToHashSet().SetEquals(book.Files.Select(f => f.Id))))
-            {
-                return false;
-            }
+            bool New(MediaBrowser.Controller.Entities.BaseItem file) => _pending.Any(m => m.Paths.Contains(file.Path) && !m.OldFileIds.Contains(file.Id));
+            changed = book.Files.Any(f => New(f) || _pending.Any(m => m.OldFileIds.Contains(f.Id)));
+            unmeasured = changed && book.Files.Any(f => f.RunTimeTicks is null or 0 && New(f));
         }
 
-        return book.Files.Any(f => !File.Exists(f.Path)); // the disk, which can be slow, asked outside the lock
+        return unmeasured || (changed && book.Files.Any(f => !File.Exists(f.Path))); // the disk can be slow: asked outside the lock
     }
 
     // An admin's edits of the book, moved to its new files and put on them.

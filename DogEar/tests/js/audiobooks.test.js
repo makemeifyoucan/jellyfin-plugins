@@ -7812,6 +7812,27 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a chapter picked on a book page open since before a combine, refused as the book has other files now:
+    // told, and the page asks for the book again
+    {
+        const toasts = [];
+        let refuse;
+        const { w, doc, calls } = await setup('#/details?id=fedc0000000000000000000000000001&serverId=srv1', {
+            __deps: { toast: text => toasts.push(text) }, __play: () => new Promise((r, reject) => { refuse = reject; })
+        });
+        await waitFor(() => !!doc.querySelector('.abp-book [data-chapter]'));
+        const asked = () => calls.filter(c => c.path === 'Audiobooks/Books/book1' && c.type !== 'POST').length;
+        doc.querySelector('.abp-book [data-chapter]').click();
+        await waitFor(() => !!refuse);
+        await wait(300);
+        const before = asked();
+        refuse({ status: 404 });
+        await wait(300);
+        check('a chapter of files the book no longer has: told, and the page asks for the book again',
+            posted(calls, 'Audiobooks/Books/book1/Play').length === 1 && toasts.length === 1 && asked() > before, { toasts, before, asked: asked() });
+        w.close();
+    }
+
     // ---------------- ... a Stop while that start was on its way, or a newer start of DogEar's: not a skip that failed. The
     // book's next start in its credits skips them at once (it waited 10 s, held back as after a failure)
     const credPlay = slowFirst => {

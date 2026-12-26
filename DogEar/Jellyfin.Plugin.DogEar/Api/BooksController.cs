@@ -111,7 +111,7 @@ public sealed class BooksController : DogEarControllerBase
     [HttpGet("Books/{id}")]
     public ActionResult<BookDetailDto> GetBook([FromRoute] Guid id)
     {
-        return TryResolve(id, out var user, out var book, out var error, out var libraries, changed: true) ? Ok(Books.ToDetail(book, user, libraries)) : error;
+        return TryResolve(id, out var user, out var book, out var error, out var libraries) ? Ok(Books.ToDetail(book, user, libraries)) : error;
     }
 
     /// <summary>Maps any item id (chapter file, book folder, disc folder) to its book id. 404 when it isn't part of an audiobook.</summary>
@@ -357,7 +357,7 @@ public sealed class BooksController : DogEarControllerBase
     [HttpPost("Books/{id}/Bookmarks")]
     public ActionResult<BookmarkDto> AddBookmark([FromRoute] Guid id, [FromBody] BookmarkRequest request)
     {
-        if (!TryResolve(id, out var user, out var book, out var error))
+        if (!TryResolve(id, out var user, out var book, out var error, sameFiles: true))
         {
             return error;
         }

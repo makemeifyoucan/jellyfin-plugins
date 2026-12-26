@@ -42,14 +42,15 @@ public abstract class DogEarControllerBase : ControllerBase
 
     /// <summary>
     /// The calling user and the book with this id, when it is one they may open; false with the answer that refuses it otherwise.
-    /// <paramref name="changed"/>: an id it had before its files were changed will do (<see cref="BookIndex.FindListed"/>).
+    /// <paramref name="sameFiles"/>: for a request that names a file or a chapter by its number, not under an id the book had
+    /// before its files were changed (<see cref="BookIndex.FindListed"/>).
     /// </summary>
-    protected bool TryResolve(Guid id, [NotNullWhen(true)] out User? user, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error, bool changed = false) =>
-        TryResolve(id, out user, out book, out error, out _, changed);
+    protected bool TryResolve(Guid id, [NotNullWhen(true)] out User? user, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error, bool sameFiles = false) =>
+        TryResolve(id, out user, out book, out error, out _, sameFiles);
 
     /// <summary>As the other, for a request that changes something: refused too while DogEar holds its work (<see cref="WhileHeld"/>).</summary>
-    protected bool TryResolveToChange(Guid id, [NotNullWhen(true)] out User? user, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error, bool lookup = false, bool changed = false) =>
-        TryResolve(id, out user, out book, out error, changed) && (error = WhileHeld(lookup)) is null;
+    protected bool TryResolveToChange(Guid id, [NotNullWhen(true)] out User? user, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error, bool lookup = false, bool sameFiles = false) =>
+        TryResolve(id, out user, out book, out error, sameFiles) && (error = WhileHeld(lookup)) is null;
 
     /// <summary>
     /// A 503 for a request that would act outside DogEar's own files while it holds its work (Storage.DataHold), before
@@ -71,7 +72,7 @@ public abstract class DogEarControllerBase : ControllerBase
         [NotNullWhen(true)] out Book? book,
         [NotNullWhen(false)] out ActionResult? error,
         [NotNullWhen(true)] out HashSet<Guid>? libraries,
-        bool changed = false)
+        bool sameFiles = false)
     {
         (book, libraries) = (null, null);
         user = CurrentUser();
@@ -83,7 +84,7 @@ public abstract class DogEarControllerBase : ControllerBase
 
         try
         {
-            var found = Books.Index.FindListed(id, changed);
+            var found = Books.Index.FindListed(id, sameFiles);
             if (found is not null && Books.GetUserLibraryIds(user) is var ids && Books.CanAccess(found, user, ids))
             {
                 (book, libraries, error) = (found, ids, null);

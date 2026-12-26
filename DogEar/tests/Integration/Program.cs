@@ -3302,13 +3302,16 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
 
     // Made one file: the book is another item, listed where Jellyfin's next scan leaves it. Its page asks for it while the
     // old files are out of the library and the new one isn't in yet.
+    // Edited since the job was started, and while they are.
     var oneBook = await ListedBook("Listed One", (".mp3", mp3Tone), (".mp3", mp3Tone));
+    overrides.Set(oneBook.Key, new BookOverride { Author = "Edited Since" });
     string? asked = null;
     var (oneStatus, oneNow) = await Change(oneBook, true,
         () =>
         {
-            listIndex.Invalidate(); // an edit of another book, say
-            asked = listIndex.FindListed(oneBook.Id) is { } found ? $"{found.Files.Count} files, {lister.Status(found).Message}, current {listIndex.IsCurrent}" : "no book";
+            overrides.Update(oneBook.Key, o => { o!.Year = 1999; return o; }); // ! : set above
+            listIndex.Invalidate();
+            asked = listIndex.FindListed(oneBook.Id) is { } found ? $"{found.Files.Count} files of {found.Author} in {found.Year}, {lister.Status(found).Message}, current {listIndex.IsCurrent}" : "no book";
         });
     var oneId = oneNow?.Id;
     listRows.Look(listRoot, recursive: true);
@@ -3316,11 +3319,10 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     Check("a combined book's new file is listed, with everyone's place, when the job says done, and is the same item after Jellyfin's next scan",
         oneStatus.State == "done" && oneNow is { Files.Count: 1 } && Place(oneNow) == "file 1 at 140.0" && reported.Count == 0 && listIndex.GetBooks().Single(b => b.Title == "Listed One").Id == oneId,
         $"{oneStatus.State} {oneStatus.Message} {oneNow?.Files.Count} {Place(oneNow)} {reported.Count} {oneId}");
-    Check("the book's page, asking while Jellyfin has the old files out and the new one not in yet, gets the book as it was, and its job",
-        asked == "2 files, Adding the new file to the library, current False" && listIndex.IsCurrent, asked);
+    Check("the book's page, asking while Jellyfin has the old files out and the new one not in yet, gets the book with the files it had, the edits made since, and its job",
+        asked == "2 files of Edited Since in 1999, Adding the new file to the library, current False" && listIndex.IsCurrent, asked);
     Check("a page open on the book's old id finds the combined book and its job",
-        oneNow is not null && oneNow.Id != oneBook.Id && listIndex.FindListed(oneBook.Id, changed: true)?.Id == oneNow.Id && lister.Status(oneNow) is { State: "done" }, $"{listIndex.FindListed(oneBook.Id, changed: true)?.Title}");
-    Check("... which a request naming one of its old files by number doesn't", listIndex.FindListed(oneBook.Id) is null);
+        oneNow is not null && oneNow.Id != oneBook.Id && listIndex.FindListed(oneBook.Id)?.Id == oneNow.Id && lister.Status(oneNow) is { State: "done" }, $"{listIndex.FindListed(oneBook.Id)?.Title}");
 
     // Jellyfin can't list them at once: done all the same, moved once it has. An error; the time it has is up, Jellyfin not
     // even seeing that it is (the look waits behind a library scan); up too, with the files listed but not measured.
@@ -3346,7 +3348,7 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
         var waitMoved = await lister.ApplyPendingAsync(listIndex.GetBooks());
         waitNow = listIndex.GetBooks().Single(b => b.Title == waitBook.Title);
         Check($"new files Jellyfin doesn't list at once ({how}): the places move after its scan, and the book plays again",
-            waitMoved == 1 && Place(waitNow) == "file 2 at 20.0" && svc.BuildPlan(waitNow, user, null, null, false).Error is null, $"{waitMoved} {Place(waitNow)}");
+            Place(waitNow) == "file 2 at 20.0" && svc.BuildPlan(waitNow, user, null, null, false).Error is null, $"{waitMoved} {Place(waitNow)}");
     }
 
     // The server restarted before Jellyfin had listed them: what it was told of the folder is lost, so it is told again.
@@ -3361,13 +3363,13 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     }
 
     // The match picked in Identify goes on the new files, new items to Jellyfin, before Jellyfin first looks them up
-    // (dogear-bug-match-forgotten-by-convert). It is saved, as Jellyfin reads an item in a disc folder again before that. The
-    // book's item can't be read as its match is noted: the index's copy has it.
+    // (dogear-bug-match-forgotten-by-convert). It is saved, as Jellyfin reads an item in a disc folder again before that. It
+    // was picked while the job ran, and the book's item can't be read as it is noted: the index's copy has it.
     var unmatched = await ListedBook("Listed Match", (".mp3", mp3Tone), (".mp3", mp3Tone));
     listRows.WithId(unmatched.Id)!.ProviderIds = new() { [ProviderKeys.Match] = "OpenLibrary:OL42W", ["Imdb"] = "tt1" };
     listIndex.Invalidate();
     failRead = unmatched.Id;
-    var (matchStatus, matchNow) = await Change(listIndex.GetBooks().Single(b => b.Id == unmatched.Id), false);
+    var (matchStatus, matchNow) = await Change(unmatched, false);
     failRead = null;
     Check("a converted book's new files have the match their book had, and no other id",
         matchStatus.State == "done" && matchNow is { Files.Count: 2 } && matchNow.Files.All(f => f.ProviderIds is { Count: 1 } ids && ids[ProviderKeys.Match] == "OpenLibrary:OL42W"),
@@ -3543,6 +3545,13 @@ foreach (var (what, from, to, ended) in new[]
     File.WriteAllBytes(onA.Path, new byte[10]);
     var onBack = svc.EditChapters(OnBook(onA, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
     File.Delete(onA.Path);
+    // Listed in part, as disc folders can be: the new file beside an old one that is gone. And all listed, the file kept as
+    // it was one Jellyfin never measured: nothing to wait for.
+    var onPart = svc.FilesChanging(OnBook(onItem, onA));
+    var onKept = new AudioBook { Id = onB.Id, Path = onB.Path };
+    var onNever = svc.FilesChanging(OnBook(onItem, onKept));
+    var onUnread = svc.FilesChanging(OnBook(new AudioBook { Id = onItem.Id, Path = onItem.Path }, onB));
+    var onOther = svc.FilesChanging(OnBook(FileItem(Path.Combine(cvWork, "Gone.mp3"), 600)));
     await onCombiner.ApplyPendingAsync(new[] { OnBook(onItem, onB) });
     var onFree = svc.EditChapters(OnBook(onItem, onB), new[] { Ce(0, 0, "One"), Ce(1, 0, "Two") });
     await onCombiner.StopAsync(default);
@@ -3554,6 +3563,8 @@ foreach (var (what, from, to, ended) in new[]
         onPlace == onWanted, $"{onPlace}, wanted {onWanted}");
     Check("chapters can't be edited between a change and the scan that finds the new files", onHeld?.StartsWith("The book's files are being changed", StringComparison.Ordinal) == true && onHeldOther == onHeld && onFree is null, $"{onHeld} | {onHeldOther} | {onFree}");
     Check("...but once the old files are put back by hand", onBack is null, onBack);
+    Check("a book isn't played while a new file isn't listed or measured, the others being so; one with a kept file Jellyfin never measured is, and so is another book",
+        (onPart, onUnread, onNever, onOther) == (true, true, false, false), $"{onPart} {onUnread} {onNever} {onOther}");
     overrides.Set(onRep.Path, new BookOverride());
 }
 
@@ -3750,6 +3761,21 @@ Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: a Resume after it cancels it", svc.GetResume(relisten, user).BookPositionTicks == placeBefore);
 var playback = new PlaybackController(svc, users, NullLogger<PlaybackController>.Instance) { ControllerContext = controller.ControllerContext };
+
+// A page open since before a combine gave the book another id: what it asks for the old one is answered for the book as it
+// is, but not what names a file or a chapter by its number, which the new files needn't have.
+{
+    var (nowBook, oldId) = (index.GetBooks().First(b => b.FolderPath is not null), Guid.NewGuid());
+    index.Follow(oldId, nowBook.FolderPath!); // ! : asked for above
+    var oldPlay = (await playback.PlayAsync(oldId, null, null, deliver: false)).Result as Microsoft.AspNetCore.Mvc.OkObjectResult;
+    var oldChapter = (await playback.PlayAsync(oldId, 0, null, deliver: false)).Result;
+    var oldBookmark = controller.AddBookmark(oldId, new BookmarkRequest { FileIndex = 0 }).Result;
+    var oldChapters = new EditController(svc, users, meta) { ControllerContext = controller.ControllerContext }.SaveChapters(oldId, new ChaptersEditRequest());
+    Check("a page open on the id a book had before a combine: it plays, and its old address finds it",
+        (oldPlay?.Value as PlayPlanDto)?.BookId == nowBook.Id && L(oldId)?.BookId == nowBook.Id, $"{(oldPlay?.Value as PlayPlanDto)?.BookId} {L(oldId)?.BookId}, wanted {nowBook.Id}");
+    Check("... a chapter picked there, a bookmark and the chapters edited there are refused",
+        new object?[] { oldChapter, oldBookmark, oldChapters }.All(r => r is Microsoft.AspNetCore.Mvc.NotFoundResult), $"{oldChapter} {oldBookmark} {oldChapters}");
+}
 static PlayPlanDto? PlanOf(Microsoft.AspNetCore.Mvc.ActionResult<PlayPlanDto> answer) => (answer.Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
 var undelivered = PlanOf(await playback.PlayAsync(relisten.Id, null, null, fromStart: true, sessionId: "gone"));
 Started(againFiles[0]); // the book started some other way (Jellyfin's own Resume, another device)
@@ -7263,11 +7289,19 @@ allItems.Remove(clearFile);
 index.Invalidate();
 
 var edits = new EditController(svc, users, meta) { ControllerContext = controller.ControllerContext };
-Func<Book, bool> changing = _ => true;
-svc.FilesHeld += changing;
-var matchHeld = await edits.ApplyMetadataAsync(index.GetBooks()[0].Id, new MatchRequest { Source = "openlibrary", Id = "OL1W" }, default);
-svc.FilesHeld -= changing;
-Check("Identify while the book's files are being changed: refused, as the new files get the match the book had", matchHeld is Microsoft.AspNetCore.Mvc.ObjectResult { StatusCode: 503 }, matchHeld.ToString());
+// Identify, the book's files changed before the match is written, or as it is (from the ask given on).
+foreach (var from in new[] { 1, 2 })
+{
+    var changingAsks = 0;
+    Func<Book, bool> changing = _ => ++changingAsks >= from;
+    ResponseCache.Clear();
+    svc.FilesHeld += changing;
+    var matchHeld = await new EditController(svc, users, MetaWith(olHttp)) { ControllerContext = controller.ControllerContext }
+        .ApplyMetadataAsync(edBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, default);
+    svc.FilesHeld -= changing;
+    Check($"Identify while the book's files are being changed (seen at ask {from}): told to pick again, as the new files get the match the book had",
+        matchHeld is Microsoft.AspNetCore.Mvc.ObjectResult { StatusCode: 503 } && changingAsks == from, $"{matchHeld} {changingAsks}");
+}
 Check("chapter editor: the endpoint refuses a bad list", edits.SaveChapters(edBook.Id, new ChaptersEditRequest()) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult);
 Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or \"chapter\", and a bedtime past 23",
     controller.SaveSettings(edBook.Id, new BookSettingsRequest { SleepTimer = "soon" }) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult

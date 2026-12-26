@@ -126,16 +126,16 @@ public sealed partial class BookIndex
             });
 
             Dictionary<string, BaseItem>? folders = null; // loaded once, only if a multi-file book needs it
-            foreach (var group in GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, locations))
+            var groups = GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, locations);
+            if (_kept is { } kept)
+            {
+                groups = groups.Where(g => g.Key != kept.Key).Concat(GroupFiles(kept.Files.Where(_ => kept.LibraryId == libId), i => i.Path, locations));
+            }
+
+            foreach (var group in groups)
             {
                 books.Add(BookOf(libId, group, () => folders ??= LoadFolders(libId)));
             }
-        }
-
-        if (_kept is { FolderPath: { } folder } kept)
-        {
-            books.RemoveAll(b => b.Files.Any(f => f.Path.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.Ordinal)));
-            books.Add(kept);
         }
 
         books.Sort(ByAuthorSeriesAndTitle);

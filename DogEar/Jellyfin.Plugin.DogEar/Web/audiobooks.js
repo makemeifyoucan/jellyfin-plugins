@@ -2130,9 +2130,12 @@
         }
         return answer.then(function (plan) {
             return planAnswered(start, plan);
-        }, function () {
+        }, function (err) {
             if (!overtaken()) {
                 toast('Could not start playback'); // else the listener has gone on to something else
+            }
+            if (notFound(err)) {
+                bookChanged(bookId); // a chapter of files it no longer has: combined or converted since the page loaded it
             }
             planned.at = 0;
             tickSoon();
