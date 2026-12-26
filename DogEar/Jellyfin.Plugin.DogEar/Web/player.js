@@ -31,7 +31,7 @@
  *                       what jellyfin-web asks of a player, and its controls · the voice boost's sound path
  *   Jellyfin's bugs     the sound path's sleep (Android) · the Android app's audio output ·
  *                       a book started without a tap · a leftover player after a video · changes of item ·
- *                       a start elsewhere as a file loads · a start given up on · a stop between two items ·
+ *                       the newest start wins · a start given up on · a stop between two items ·
  *                       a stop during a stream change · a pause between two files · a pause as a file comes ·
  *                       a failing 'playbackstop' listener · the TV remote's Pause key · KDE Plasma's media controls ·
  *                       set up as the player is made
@@ -97,7 +97,7 @@
     hub.seek = hub.setRate = hub.setGain = hub.watch = hub.letGo = hub.giveUp = noop;
     hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
     hub.contextState = function () { return 'none'; };
-    hub.lastStop = hub.picks = hub.starts = function () { return 0; };
+    hub.lastStop = hub.picks = hub.starts = hub.leftAt = function () { return 0; };
     hub.picksSince = function () { return []; };
     hub.picked = noop;
     hub.stoppedFor = function () { return ''; };
@@ -687,7 +687,6 @@
         });
 
         function fileAsked(streamInfo) {
-            replaced(streamInfo);
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
             supersede(seeksMade, true);
             cutShort = brokenOff = null; // the file started again, wherever it broke off before
@@ -703,8 +702,9 @@
                 self.streamInfo = heldBefore; // jellyfin-web set it before play(): given back, so it reports nothing for it
                 return Promise.resolve();
             }
-            if (overtaken(streamInfo) || lateStart(streamInfo) || yields(streamInfo)) {
-                return unanswered(streamInfo); // a Stop overtook it, DogEar gave up on it, or another player plays by now
+            var m = streamChange(streamInfo) ? {} : startOf(streamInfo.item, streamInfo.playerStartPositionTicks || 0, true, streamInfo.aspectRatio);
+            if (overtaken(streamInfo) || lateStart(streamInfo, m) || loses(streamInfo, m)) {
+                return unanswered(streamInfo); // a Stop overtook it, DogEar gave up on it, or it lost to another start
             }
             var a = element();
             if (!streamChange(streamInfo)) {
@@ -1392,15 +1392,18 @@
         // The app's own player never becomes current, so this player stays current with nothing loaded, and the next play
         // throws inside jellyfin-web (onPlaybackChanging reads currentItem(...).ServerId), which swallows it: nothing
         // plays until the app restarts. So this player is let go right there, at a stop of its own that names an item it
-        // doesn't play (canPlayItem) and leaves it current with nothing loaded; never at a change to another book or file.
-        // Should it be left over some other way, it is let go before the next play, unless a change of item is under way.
+        // doesn't play (canPlayItem) and leaves it current with nothing loaded. At a change to another book or file only
+        // for a newer play: the file on its way here, the older, won't be played (see "the newest start wins"), so that
+        // play would throw too. It is let go at the stop if the newer play was asked by then (stoppedForPlay), and
+        // otherwise, or left over some other way, before the next play.
         // It goes with its target, which playbackManager keeps apart from _currentPlayer: a change to a player whose
         // target it still holds isn't announced (12.4 lines 953 and 67), and the now-playing bar would stay down at this
         // player's next start. setActivePlayer('localplayer') with no player current clears it, announcing nothing (805).
         //
         // Then no player is current until the new item starts. A Stop in that time still reaches this player (see "a
         // stop between two items"). Should playbackManager give up on the new item (cancelPlayback, 2419), it announces no
-        // player change, and the now-playing bar and Android's notification stay on the book: it is announced here.
+        // player change, and the now-playing bar and Android's notification stay on the book: it is announced here,
+        // also when this player was let go for a newer play (letGoPlay) and that one is given up on.
         function leftover(pm) {
             try {
                 return !opts && pm._currentPlayer === self && !pm.currentItem(self);
@@ -1434,9 +1437,17 @@
             return letGoChange && !pm._currentPlayer && changePastStop();
         }
 
+        // Whether this player was let go, at its stop for an item another player plays or for a play (letGoPlay),
+        // and no player is current yet. A cancelled play then announces that it is gone, and a Stop goes to it: once,
+        // so each clears letGoPlay, the Stop only when it ends something (else nothing is reported for it).
+        function letGoUntold(pm) {
+            return letGoUnderWay(pm) || (letGoPlay && !pm._currentPlayer);
+        }
+
         // playbackManager's 'playbackcancelled' (before the change is noted as over): see the top of this section.
         function cancelledAfterLetGo(pm) {
-            if (letGoUnderWay(pm)) {
+            if (letGoUntold(pm)) {
+                letGoPlay = false;
                 log('player change announced after a cancelled play');
                 tellPlayerGone(pm, self);
             }
@@ -1483,16 +1494,33 @@
             }
         }
 
-        // A play asked (o: its options), save a theme song Jellyfin starts for the page shown: nobody picked it
-        // (themeMediaPlayer.js 12.4 lines 41-46, the only play with enableRemotePlayers false).
+        // A theme song Jellyfin starts for the page shown: nobody picked it (themeMediaPlayer.js 12.4 lines 41-46, the
+        // only play with enableRemotePlayers false). playPicked: a play asked (o: its options), save that one.
+        function themeSong(o) {
+            return !!o && o.enableRemotePlayers === false;
+        }
+
         function playPicked(o) {
-            if (!o || o.enableRemotePlayers !== false) {
+            if (!themeSong(o)) {
                 picked((o && (o.ids || (o.items || []).map(function (i) { return i && i.Id; }))) || []);
             }
         }
 
-        // Hooked at DogEar's first start in the page (hub.watch), or as a start first asks for this player's profile; its
-        // play(), stop() and moves run and answer as they are. A fresh page's playbackManager has no _currentPlayer until
+        // playbackManager's 'playbackstop' naming a next item: a change of item begins.
+        function stopReported(pm, info) {
+            if (info && info.nextItem) {
+                changeAt = Date.now();
+                named = info.nextItem.item || info.nextItem;
+                var mark = (named.playOptions || {}).aspectRatio;
+                (marked[mark] || {}).givenUp = false; // see "a start given up on"
+                letGoChange = stoppedForAnother(pm, info);
+                stoppedForPlay(pm, info.player === self, startOf(named, null, false, mark).n);
+            }
+        }
+
+        // Hooked as the player is made, so that every play asked in the page has its number (see "the newest start
+        // wins"); or, with no playbackManager yet, at DogEar's first start (hub.watch) or as a start first asks for this
+        // player's profile. Its play(), stop() and moves run and answer as they are. A fresh page's playbackManager has no _currentPlayer until
         // a play has landed: leftover reads it whenever it is there.
         function watchPlaybackManager() {
             var pm = deps.playbackManager;
@@ -1506,17 +1534,16 @@
             watchSeeks(pm);
             var play = pm.play;
             pm.play = function () {
-                if (!changeUnderWay()) {
-                    letGo(pm, 'before play');
-                }
                 var at = Date.now(), m = noteStart(arguments[0], beginMove()), result;
+                letGoBefore(pm, m);
                 playsUnderWay.push(at);
                 playPicked(arguments[0]);
                 stopEnded.forEach(function (s) { s.old = true; }); // see endedFor
                 pauseNext = false;
-                var settled = m.settle = function () { // m.settle: see gaveWayFor
+                var settled = m.settle = function () { // m.settle: see lost
                     var i = playsUnderWay.indexOf(at);
                     m.settled = true;
+                    m.options = null; // read only while it is under way (see shown)
                     startsOver(m);
                     if (i >= 0) {
                         playsUnderWay.splice(i, 1);
@@ -1546,14 +1573,7 @@
                 }
                 return result;
             };
-            events.on(pm, 'playbackstop', function (e, info) {
-                if (info && info.nextItem) {
-                    changeAt = Date.now();
-                    named = info.nextItem.item || info.nextItem;
-                    (marked[(named.playOptions || {}).aspectRatio] || {}).givenUp = false; // see "a start given up on"
-                    letGoChange = stoppedForAnother(pm, info);
-                }
-            });
+            events.on(pm, 'playbackstop', function (e, info) { stopReported(pm, info); });
             ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
                 events.on(pm, type, function (e, player) {
                     (firstOn[type] || noop)(pm, player);
@@ -1575,23 +1595,41 @@
             });
         }
 
-        // ---- a start elsewhere as a file loads
+        // ---- the newest start wins
 
-        // A book started from idle (a player becomes current only as its start is reported, `playbackmanager.js` 12.4
-        // line 3366) is stopped by no play picked meanwhile (onPlaybackChanging, 3615-3650): both would play, the one
-        // reported first out of reach of Stop and Pause. So the book gives way, whichever was picked first, while
-        // another local player is current and holds an item: a file still loading as that player's start is reported
-        // ends its load (giveWay), and a file's play() that arrives then isn't played (yields; a song, which waits for
-        // no PlaybackInfo, has often started by then). Either way the play() is left unanswered (see "a stop between two
-        // items"), nothing is fired (a 'stopped' would reset the other item's queue), DogEar is told the start was
-        // interrupted, and the play that asked for the book is no longer under way. The other player isn't touched.
-        // Limits: a theme song counts as any other item; and a start is reported for a play() that failed too
-        // (2775-2778), so a book may give way to an item that then fails, and nothing plays.
-        // the stream that gave way, to another player's start or a newer start here (replaced): its play() isn't answered
+        // A play asked with no player current (a player becomes current only as its start is reported, `playbackmanager.js`
+        // 12.4 line 3366) is stopped by no play asked meanwhile (onPlaybackChanging, 3615-3650), and nothing cancels one:
+        // both would play, the one reported first out of reach of Stop and Pause; or the older one, slower, would replace
+        // the newer. So each play asked of playbackManager has a number, and the newest wins, whichever comes first:
+        // - a file's play() isn't played while a newer play is under way, or while one that reached a player plays
+        //   there (loses);
+        // - this player, stopped for a play with a newer one asked since, is let go: the newer one would throw on it
+        //   (3617), and the older one's file won't be played (stoppedForPlay, letGoBefore).
+        // What a play started isn't taken back: a file loading as another local player's start is reported ends its
+        // load, whichever is the newer (giveWay), and a file whose play() comes as such a player plays isn't played.
+        // A play() that isn't played is left unanswered (see "a stop between two items"), nothing is fired (a 'stopped'
+        // would reset the other item's queue), and DogEar is told the start was interrupted, unless it lost to a newer
+        // play: it isn't the start DogEar watches then. A theme song is no pick of the listener's: no play a file loses
+        // to (see noteStart). Limits: one that starts as a book loads ends the load, and one asked as a book loads may
+        // stop it once it plays (its play is Jellyfin's, and comes to its stop then); an older play of Jellyfin's player
+        // that starts once a newer book plays here plays beside it (that player isn't this script's to stop:
+        // wcf-bug-older-song-over-marked-play); an older play that comes to its stop only once the newer one plays (it
+        // fetches its items first, 2139-2141) replaces it; a start is reported for a play() that failed too (2775-2778), and a
+        // play under way may fail yet, so a book may lose to an item that then fails, and nothing plays; a pick as the
+        // queue's next file loads throws in jellyfin-web (3617: that file is no numbered play's, so the player isn't let
+        // go for the pick); and Jellyfin's own plays have no mark: which play a file is of is taken from its item and
+        // its place (startOf).
+        // the stream that lost, to another player's start or a newer start here (replaced): its play() isn't answered
         var gaveWay = null;
         var stoppedStream = null; // the stream on its way when a Stop ended its move (see emptied)
-        // the moves of the plays asked of playbackManager under way, by the id of the item each starts with
-        var starts = {};
+        // the plays asked of playbackManager under way (their moves)
+        var starts = [];
+        // the newest play's number, that of the newest playing in a player (0: none, or a play has taken over what
+        // played), and that of the play this player was last stopped for (see stoppedForPlay)
+        var startNo = 0, reachedNo = 0, stopNo;
+        var numbered = {}; // by DogEar's start, its plays' number
+        var playHere = {}; // the play whose file came here last (its move); {} for a file of no play known
+        var letGoPlay = false; // this player was let go for a play, and no start reported since (see letGoUntold)
 
         // Another local player, current, holding an item and playing it (as jellyfin-web's isPlaying reads it: with a
         // source, playbackmanager.js 12.4 lines 984-992). A player stopped as its item loaded may hold that item again
@@ -1609,45 +1647,78 @@
             return String(id || '').replace(/-/g, '').toLowerCase();
         }
 
-        // A play asked of playbackManager (its options: items or ids, from startIndex), noted for gaveWayFor.
+        function underWay(s) {
+            return !s.settled && Date.now() - s.at < PLAY_SETTLES;
+        }
+
+        // A play asked of playbackManager (its options: items or ids, from startIndex), numbered and noted with the
+        // item it starts with (first, id) and its place (ticks), and its options (see shown).
         function noteStart(options, m) {
-            var now = Date.now(), o = options || {}, first = (o.items || o.ids || [])[o.startIndex || 0];
-            Object.keys(starts).forEach(function (id) {
-                starts[id] = starts[id].filter(function (s) { return !s.settled && now - s.at < PLAY_SETTLES; });
-            });
-            if (first) {
-                var id = bareId(first.Id || first);
-                starts[id] = (starts[id] || []).concat(m);
-            }
+            var o = options || {};
+            starts = starts.filter(underWay).concat(m);
+            m.first = (o.items || o.ids || [])[o.startIndex || 0];
+            m.id = bareId(m.first && (m.first.Id || m.first));
+            m.ticks = o.startPositionTicks || 0;
+            m.options = o;
             m.start = +(/^dogear-(\d+)/.exec(o.aspectRatio) || [])[1]; // see "a start given up on"
             if (m.start) {
                 marked[o.aspectRatio] = m;
+                // DogEar's plays of one start (sent again when the first seemed lost) are one play: whichever comes
+                // first plays.
+                m.n = numbered[m.start] = numbered[m.start] || ++startNo;
+            } else {
+                m.n = themeSong(o) ? 0 : ++startNo; // no pick of the listener's: numbered 0, no file loses to it
             }
             return m;
         }
 
-        // The stream gave way: the play that asked for its item never settles, and is no longer under way (see "changes of
-        // item"), nor is its file if its move is the latest. Jellyfin's own plays have no mark: taken to be the newest of
-        // the item asked before the stream's play() came (asked), not settled (a limit, with two on their way at once).
-        function gaveWayFor(stream, asked) {
-            var m = (starts[bareId(stream.item && stream.item.Id)] || []).filter(function (s) {
-                return !s.settled && s.at <= asked && asked - s.at < PLAY_SETTLES;
-            }).pop();
-            if (m) {
-                m.settle();
+        // The play that asked for an item whose start comes (seen: it has come), or none known. DogEar's is told by its
+        // mark, however long ago it was asked; the queue may bring its item again, mark and all, which is no play's.
+        // Jellyfin's own have none: of those under way that haven't come, one that starts with the item: the one that
+        // named this very item (a play's items are handed on as they are, `playbackmanager.js` 12.4 lines 1835-1839),
+        // or else the oldest asked from the place it starts at (ticks, when known), or else the oldest. Or else, for a
+        // song another player starts, the oldest that named its album (handed what the server lists for it,
+        // translateItemsForPlayback, 1824; a song always names its album, jellyfin-server 12.4 DtoService.cs lines
+        // 1310-1315). Limit: a book's file handed to a play that named a folder or a playlist doesn't name it (it
+        // names no album, Audio.cs line 61, and its ParentId comes only when asked for, DtoService.cs line 1237), nor
+        // does a playlist's song: it is of no play known, and a book's file is then played, as with no numbers.
+        function startOf(item, ticks, seen, mark) {
+            var id = bareId(item && item.Id), album = bareId(item && item.AlbumId), own = /^dogear-/.test(mark);
+            var open = own ? [] : starts.filter(function (s) { return underWay(s) && !s.came && !s.start; });
+            var first = function (fits) { return open.filter(fits)[0]; };
+            var m = own ? marked[mark] : first(function (s) { return s.first === item; })
+                || first(function (s) { return s.id === id && s.ticks === ticks; })
+                || first(function (s) { return s.id === id; })
+                || first(function (s) { return !!album && s.id === album; });
+            if (m && seen) {
+                m.came = true;
+                delete marked[mark];
             }
+            return m || {};
+        }
+
+        // The stream lost: the play that asked for its item (m) never settles, and is no longer under way (see "changes
+        // of item"), nor is its file if its move is the latest.
+        function lost(stream, m) {
+            (m.settle || noop)();
             gaveWay = stream;
         }
 
-        // A file's start on its way, its play() not settled yet (failStart is set until it starts, fails or is emptied):
+        // Another local player's start is reported: its play is the one playing. A file's start still on its way here
+        // (its play() not settled yet: failStart is set until it starts, fails or is emptied) ends its load.
         // jellyfin-web has reported the start of a file whose play() failed too (`playbackmanager.js` 12.4 lines
         // 2775-2778, its retry a change of stream), and of one whose stream changes.
         function giveWay(pm, player) {
-            if (!opts || !failStart || streamChange(opts) || pm._currentPlayer !== player || !elsewhere(pm)) {
+            letGoPlay = false;
+            if (pm._currentPlayer !== player || !elsewhere(pm)) {
+                return;
+            }
+            reachedNo = Math.max(reachedNo, startOf(pm.currentItem(player), null, true).n || 0);
+            if (!opts || !failStart || streamChange(opts)) {
                 return;
             }
             log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });
-            gaveWayFor(opts, startAskedAt); // its play(), settling, tells DogEar
+            lost(opts, playHere); // its play(), settling, tells DogEar
             opts = null;
             heldOver = false;
             el.pause();
@@ -1655,7 +1726,7 @@
         }
 
         // A start of another item replacing a file's start still on its way (from idle, a wrong tap put right): that
-        // file's play(), aborted by the new source, is left unanswered as one that gave way. Answered, jellyfin-web
+        // file's play(), aborted by the new source, is left unanswered as one that lost. Answered, jellyfin-web
         // would report the first book's start and progress (lines 2770-2773) at the second book's place, and the server
         // would save it there (dogear-bug-second-start-reports-first). With a player current, jellyfin-web has stopped
         // that start first (onPlaybackChanging). Another start of the same item (a double tap) leaves it be:
@@ -1664,16 +1735,81 @@
             var was = opts && opts.item, item = streamInfo.item;
             if (failStart && !streamChange(opts) && was && item && was.Id !== item.Id) {
                 log('replaced by another start as the file loaded: not played', { item: was.Id });
-                gaveWayFor(opts, startAskedAt);
+                lost(opts, playHere);
             }
         }
 
-        function yields(streamInfo) {
-            if (streamChange(streamInfo) || !elsewhere(deps.playbackManager)) {
+        // An e-book or photos opened: handed to their own player with nothing stopped (playOther, `playbackmanager.js`
+        // 12.4 lines 2343 and 2290-2298, which sets the items on the play's options once it has them): no play a
+        // book's would lose to. Limit: until its items are there, one named by its id counts as any play.
+        function shown(o) {
+            var i = o && o.items && (o.items[o.startIndex || 0] || o.items[0]);
+            return !!i && (i.MediaType === 'Photo' || i.MediaType === 'Book');
+        }
+
+        // The number of the newest play under way or playing in a player.
+        function newest() {
+            var n = reachedNo;
+            starts.filter(underWay).forEach(function (s) { n = shown(s.options) ? n : Math.max(n, s.n); });
+            return n;
+        }
+
+        // Before a play (m): this player, left current with nothing loaded, is let go, or the play would throw on it
+        // (see "a leftover player after a video"). In a change of item, only for a pick, and when the player was
+        // stopped for a play (the older, whose file won't be played): the queue's own next file would play beside
+        // what was picked.
+        function letGoBefore(pm, m) {
+            if (!changeUnderWay() || (m.n && stopNo)) {
+                letGoFor(pm, 'before play');
+            }
+        }
+
+        // This player is let go for a play: see letGoPlay.
+        function letGoFor(pm, why) {
+            if (letGo(pm, why)) {
+                letGoPlay = true;
+            }
+        }
+
+        // playbackManager's 'playbackstop' naming a next item, for a play's (n: its number; none for the queue's own
+        // move or after a Stop, 0 for a theme song). A numbered play takes over what played, which no longer does: its
+        // file is played if no newer play is under way, or nothing would play. This player (own), stopped for a play
+        // that isn't the newest, is let go, or the newer one would throw on it (see "a leftover player after a video").
+        function stoppedForPlay(pm, own, n) {
+            if (n) {
+                reachedNo = 0;
+            }
+            if (own) {
+                stopNo = n;
+                if (n < newest()) {
+                    letGoFor(pm, 'stopped for an older start');
+                }
+            }
+        }
+
+        // A file's play() comes: whether it isn't played. One that is, is the play here from now on.
+        function loses(streamInfo, m) {
+            var item = { item: streamInfo.item && streamInfo.item.Id };
+            if (streamChange(streamInfo)) {
                 return false;
             }
-            log('another player plays as the file comes: not played', { item: streamInfo.item && streamInfo.item.Id });
-            gaveWayFor(streamInfo, Date.now());
+            if (m.n < newest()) {
+                // Not the start DogEar watches: untold. See leftEmpty.
+                log('a newer start since: not played', item);
+                lost(streamInfo, m);
+                cameUnplayed(streamInfo.item);
+                leftEmpty(streamInfo);
+                return true;
+            }
+            if (!elsewhere(deps.playbackManager)) {
+                replaced(streamInfo);
+                playHere = m;
+                reachedNo = Math.max(reachedNo, m.n || 0);
+                return false;
+            }
+            log('another player plays as the file comes: not played', item);
+            lost(streamInfo, m);
+            cameUnplayed(streamInfo.item);
             tellStart(streamInfo, 'interrupted', ++startsAsked); // untold, DogEar would send its own start again
             return true;
         }
@@ -1688,9 +1824,7 @@
         var marked = {}; // by mark, the moves (start, givenUp) of DogEar's plays yet to come
         var startNumber; // the start of the file here, kept through its changes of stream (a retry's has no mark); or none
 
-        function lateStart(streamInfo) {
-            var m = marked[streamInfo.aspectRatio] || {};
-            delete marked[streamInfo.aspectRatio]; // the queue may bring its item again, mark and all
+        function lateStart(streamInfo, m) {
             if (m.givenUp) {
                 log('a start given up on came: not played', { item: streamInfo.item && streamInfo.item.Id });
                 m.settle();
@@ -1755,7 +1889,8 @@
             return move;
         }
 
-        // The files asked for here, by their item's id: { coming, stopped, by }. A start asks for this player's profile
+        // The files asked for here, by their item's id: { coming, stopped, by, asks }, the starts that asked since
+        // the file was last not coming. A start asks for this player's profile
         // (12.4 line 2683) as the item before is stopped: its file is coming until its play() arrives, however slow the
         // server, or its start ends without: for a play as it settles (by: its move), for another start (Next, the page's
         // first) at a 'playbackcancelled'. A Stop, before or since, has the file not played, however often it was asked
@@ -1772,10 +1907,18 @@
         }
 
         function noteComing(item) {
-            var m = moveUnderWay(), stopped = endedFor(item) || (m && m.stopped);
+            var m = moveUnderWay(), stopped = endedFor(item) || (m && m.stopped), was = fileOf(item);
             pauseNext = kept(); // a Pause taken in the move is the coming file's
-            filesAsked[bareId(item.Id)] = { coming: true, stopped: stopped, by: m };
+            filesAsked[bareId(item.Id)] = { coming: true, stopped: stopped, by: m, asks: (was.coming ? was.asks : 0) + 1 };
             (m || {}).asked = true;
+        }
+
+        // One of the starts that asked for a file has come, and its play() isn't played (it lost): the file is
+        // still coming if another start asked for it since. Which start a play() is of needn't be known for that.
+        function cameUnplayed(item) {
+            var f = fileOf(item);
+            f.asks -= 1;
+            f.coming = f.coming && f.asks > 0;
         }
 
         function eachFile(fn) {
@@ -1847,39 +1990,48 @@
         }
 
         function unanswered(streamInfo) {
-            var way = gaveWay === streamInfo; // see "a start elsewhere as a file loads": no Stop, nothing left behind
+            var way = gaveWay === streamInfo; // see "the newest start wins": no Stop, nothing left behind
             if (way) {
                 gaveWay = null;
             } else {
                 log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
-                if (changeAt && streamInfo.item && streamInfo.item.Id === named.Id) {
-                    changeAt = 0; // the change of item that named it is over with it (a stop of Jellyfin's after the Stop)
-                }
             }
             var f = fileOf(streamInfo.item);
-            f.coming = f.coming && !way && !!f.by; // else this start's own (a play's ends as it settles)
+            // After a Stop, the file's note stays only when it is a play's (a play's ends as it settles). For a
+            // stream that lost, see cameUnplayed: one that had loaded here ended its own note as it came.
+            f.coming = f.coming && (way || !!f.by);
             self.streamInfo = opts;
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
                 deps.loading.hide();
             }
-            // No start will be reported to replace that player: it is let go, unless a newer change of item is past its
-            // stop (changeAt), whose start replaces it (even for a failed play(), 12.4 lines 2775-2778) or whose
-            // cancelPlayback removes it (2419-2425). A newer play not yet at its onPlaybackChanging doesn't hold it back:
-            // it would throw there on the empty player (3617), as would every later play. Limits: a newer change to the
-            // same book isn't told from the refused play's own; a change past its stop that goes on after a Stop (4066)
-            // makes the player dropped current again; one to a reader's item or a URL may fail unreported (2659-2672).
             if (!way) {
-                hub.letGo();
+                leftEmpty(streamInfo);
             }
             return new Promise(noop);
+        }
+
+        // A file's play() isn't played, a Stop having overtaken it or a newer play being under way: the change of item
+        // that named it is over with it (a stop of Jellyfin's after the Stop), and no start will be reported to replace
+        // a player left current with nothing loaded for it. That player is let go, unless a newer change of item is
+        // past its stop (changeAt), whose start replaces it (even for a failed play(), 12.4 lines 2775-2778) or whose
+        // cancelPlayback removes it (2419-2425). A newer play not yet at its onPlaybackChanging doesn't hold it back:
+        // it would throw there on the empty player (3617), as would every later play. Limits: a newer change to the
+        // same book isn't told from the refused play's own; a change past its stop that goes on after a Stop (4066)
+        // makes the player dropped current again; one to a reader's item or a URL may fail unreported (2659-2672).
+        function leftEmpty(streamInfo) {
+            if (changeAt && streamInfo.item && streamInfo.item.Id === named.Id) {
+                changeAt = 0;
+            }
+            hub.letGo();
         }
 
         // playbackManager.stop is shared (another plugin may hook it too): it goes on to the stop it found, once the
         // Stop is noted, and lets this player's stop() know whether it ended a change. A stop of a player that isn't
         // current (one left for a remote device, a play that failed) isn't a Stop of what plays.
         // But these go to this player, as jellyfin-web's stop would find nobody or nothing to stop (line 4066):
-        //  - while this player is let go at its stop for an item another player plays (see "a leftover player after a
-        //    video"): a Stop naming this player or none, or nothing would reset the queue or hide the bar;
+        //  - while this player is let go at its stop for an item another player plays, or for a newer play (see "a
+        //    leftover player after a video"): a Stop naming this player or none, or nothing would reset the queue or
+        //    hide the bar;
         //  - while this player's stream starts from idle (no player is current until its start is reported, line 3366): a
         //    Stop naming none. A theme's on a page change (themeMediaPlayer.js stopIfPlaying) counts too, here and below:
         //    a Stop lost would play the book after the listener stopped it;
@@ -1896,11 +2048,12 @@
                 return;
             }
             pm.stop = function (player) {
-                var first = coming(), cur = pm._currentPlayer, letGoStop = (!player || player === self) && letGoUnderWay(pm);
+                var first = coming(), cur = pm._currentPlayer, letGoStop = (!player || player === self) && letGoUntold(pm);
                 var none = !player || (player === self && !cur && pauseIsMine(pm)); // its file on its way, as for a Pause
                 var bound = changePastStop() && !self.canPlayItem(named); // a play past its stop, another player's
                 var ends = none || player === cur || letGoStop;
                 stopAsked = ends && endChange();
+                letGoPlay = letGoPlay && !(letGoStop && stopAsked);
                 var toSelf = letGoStop || (ends && (!cur || afterOther && leftBehind(pm)) && !!opts && !errorsLive && overtaken(opts));
                 try {
                     return stop.apply(this, toSelf ? [self] : none ? [] : arguments);
@@ -2321,8 +2474,9 @@
             return startsAsked;
         };
 
-        // DogEar's own start is about to ask playbackManager for its play: watched from now, to count the page's first too.
+        // DogEar's own start is about to ask playbackManager for its play: watched by now at the latest.
         hub.watch = watchPlaybackManager;
+        watchPlaybackManager();
 
         // When the play or move in Jellyfin's queue (Next, Previous, a queue entry picked) asked of playbackManager that
         // is under way was asked (Date.now's ms), a Stop since or not, 0 when none is: the player is on its way to another
