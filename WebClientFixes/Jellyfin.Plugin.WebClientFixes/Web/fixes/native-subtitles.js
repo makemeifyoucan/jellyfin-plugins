@@ -19,12 +19,6 @@ var SUBTITLE_KEY = 'localplayersubtitleappearance3';
 var USER_SUBTITLE_KEY = '-' + SUBTITLE_KEY; // the end of a user's own: '<user id>-' + SUBTITLE_KEY
 var probe = null, probes = 0, probed = false;
 
-function desktopChromium() {
-    var ua = navigator.userAgent || '';
-    return /Chrome\/\d+/.test(ua)
-        && !/Android|Mobile|; wv\)|Tizen|Web0S|webOS|SmartTV|SMART-TV|CrKey|PlayStation|Xbox/i.test(ua);
-}
-
 function browserName() {
     var ua = navigator.userAgent || '';
     var m = /Edg\/(\d+)/.exec(ua) || /OPR\/(\d+)/.exec(ua) || /Chrome\/(\d+)/.exec(ua);

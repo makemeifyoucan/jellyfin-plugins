@@ -79,25 +79,30 @@ function staleTimeIn(options, q) {
 }
 
 // fn(filters) each time queries are marked stale through the client (its invalidateQueries: Jellyfin's handlers and
-// buttons, other fixes' calls), before they are; a function it returns runs once they are. One wrapper for every
-// fix; a fix's own calls that no fix is to hear go round it (ownInvalidate).
-var invalidateFns = null, clientInvalidate = null;
+// buttons, other fixes' calls), before they are; a function it returns runs once they are, and NO_REFRESH ends the
+// call there: nothing is marked. first: asked before the fns there already. One wrapper for every fix; a fix's own
+// calls that no fix is to hear go round it (ownInvalidate).
+var invalidateFns = null, clientInvalidate = null, NO_REFRESH = {};
 
-function onInvalidate(client, fn) {
+function onInvalidate(client, fn, first) {
     if (!invalidateFns) {
         invalidateFns = [];
         clientInvalidate = client.invalidateQueries;
         client.invalidateQueries = keepMarks(function (filters) {
-            var what = 'the query cache refreshing';
-            var afters = invalidateFns.map(function (f) {
-                return attempt(what, f, [filters]); // failing, that fix hears nothing of this call
-            });
+            var what = 'the query cache refreshing', afters = [];
+            for (var i = 0; i < invalidateFns.length; i++) {
+                var after = attempt(what, invalidateFns[i], [filters]); // failing, that fix hears nothing of this call
+                if (after === NO_REFRESH) {
+                    return Promise.resolve();
+                }
+                afters.push(after);
+            }
             var result = clientInvalidate.apply(this, arguments);
             callEach(afters.filter(function (after) { return typeof after === 'function'; }), [], what);
             return result;
         }, clientInvalidate);
     }
-    invalidateFns.push(fn);
+    invalidateFns[first ? 'unshift' : 'push'](fn);
 }
 
 // A fix marking queries stale itself: through the client's own invalidateQueries, which no fix's onInvalidate hears.
@@ -110,7 +115,7 @@ function ownInvalidate(client, filters) {
 // subscription for every fix: list, the message's user data; byId, item id (idOf) -> the user data naming it. The
 // subscription is window.ApiClient's, made as it is set; switching server sets another (ServerConnections'
 // setLocalApiClient, whose messages jellyfin-web's own handlers follow as useApi changes): hearUserData(window.ApiClient)
-// moves it to the one set now, from each fix listening (as a home row or a Random view loads).
+// moves it to the one set now, from each fix listening (as a home row or a Random view loads, or a Genres row shows).
 var userDataFns = null, userDataClient = null, userDataStop = null;
 
 function onUserDataChanged(fn) {

@@ -308,6 +308,13 @@ function androidApp() {
     return !!window.NativeInterface;
 }
 
+// Chrome, Edge, Brave and other Chromium browsers on a computer.
+function desktopChromium() {
+    var ua = navigator.userAgent || '';
+    return /Chrome\/\d+/.test(ua)
+        && !/Android|Mobile|; wv\)|Tizen|Web0S|webOS|SmartTV|SMART-TV|CrKey|PlayStation|Xbox/i.test(ua);
+}
+
 // The layout jellyfin-web laid the page out in ('mobile', 'tv', ...), as the class it puts on <html>.
 function layoutIs(name) {
     return document.documentElement.classList.contains('layout-' + name);

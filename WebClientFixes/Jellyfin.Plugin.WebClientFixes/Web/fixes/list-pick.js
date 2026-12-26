@@ -18,8 +18,8 @@ var LIST_BEFORE = 50; // for a pick past them, how many before it are asked for:
 // A play of a list's ids from a place past the first, in one of this device's players: its options, copied, with the
 // ids to ask for and the picked one's place among them; null for any other play.
 function pickedInList(pm, options) {
-    var ids = options && options.ids, at = options && options.startIndex, player = currentPlayer(pm);
-    if (!Array.isArray(ids) || options.items || !(at > 0 && at < ids.length) || pm.syncPlayEnabled || (player && !player.isLocalPlayer)) {
+    var ids = options && options.ids, at = options && options.startIndex;
+    if (!Array.isArray(ids) || options.items || !(at > 0 && at < ids.length) || !playsHere(pm)) {
         return null;
     }
     // The first 300 for a pick among them, whichever it is: the same queue, which keeps Repeat (repeat-mode).

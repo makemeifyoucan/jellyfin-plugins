@@ -44,18 +44,37 @@
 //    (ending it at the Stop was tried: what still starts after one then played with the theme song). And theme media
 //    asked for first whose bitrate test ends once the pick loads or plays: Jellyfin stops that for it.
 //    playThePick and firstPlay run before every other fix's part, which so never hears of what isn't played (5, 6).
-// The item that reaches a player last wins, not the one picked last: nothing ties a stream to its pick. With nothing
-// playing, a film's request can answer after the song picked over it, which it then takes the place of. And one of the
-// user's that has started, picked first or last, plays on beside the other, as Jellyfin has it: stopping it could stop
-// the later pick, and would empty a queue both are in.
+// The item picked last wins, by the plays' numbers ("a number for each play"), whichever reaches a player last:
+// 7. A play older than the newest one playbackManager has chosen a player for goes no further (olderPlay): refused
+//    before the current player is stopped for it, or, past that, as its player is handed its stream, which is put
+//    back as for theme media (6). Seen live with no plugin: with nothing playing, a film whose items the server
+//    answers late takes the place of the song picked after it, or plays beside it, a Stop ending one.
+// 8. A play that finds the current player with no stream is lost (3617): a song playing, a film picked, and
+//    another song as the film is fetched. As the play is about to be handed on (playAsked), that player, one of
+//    Jellyfin's web players left so by a numbered play still being fetched, is let go of, without a word, as it is
+//    still the one jellyfin-web's pages show (67-77): the play goes on as over nothing, and the older one, bound for
+//    it or not, is refused as it comes (7). Not when left so by Next, whose song has no number and would then play
+//    beside the pick; nor by a play handed to its player, whose load can't always be ended; nor by a channel's, whose
+//    stream is handed on. Not given a stream to hold its place (5): playbackManager would report the item it had as
+//    stopped again, at 0:00.
+// Left: one of the user's that has started, picked first or last, plays on beside the other, as Jellyfin has it:
+// stopping it could stop the later pick, and would empty a queue both are in. A play with no number (theme media,
+// another plugin's, Next) is told from the others by where it is, as before. A newer play that fails once the older one
+// was refused leaves nothing playing. A play is numbered as playbackManager.play is called: what jellyfin-web asks the
+// server for first (an instant mix, a trailer, a programme of a channel) counts as picked when that answer comes. A
+// channel is refused only where the players are asked, before the server opens its stream, which only a stop report
+// closes: once fetched it is handed on, as is any other stream the server opened (liveStream), and something picked
+// meanwhile over a playing item is lost, as before; over nothing, the one whose stream comes last plays. Lost as
+// before, too: a pick made while the one before it, picked over a playing item, loads in its player.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
-// start; a Live TV channel, whose stream on the server only a stop report closes (liveStream); photos and books, which
+// start; a load of a stream the server opened, a channel's (liveStream); photos and books, which
 // play beside a song; another plugin's player. A Stop while an item loads is next-stop's.
 // Not checked after an upgrade: a load dropped here never gets to show whether Jellyfin would have dropped it.
 // Retired by a plugin release (FixedIn).
 var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (noteElement)
 var picksUnderWay = []; // when each play not of theme media was asked for, until it settles
+var channelPlays = {}; // the numbers of the channels' plays asked about (playAsked)
 var themeIds = null; // the items of the last theme media asked for, no song or video of the user's since
 var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
 
@@ -199,23 +218,66 @@ function noteStreams(player) {
     });
 }
 
-// Rules 5 and 6: a stream reaching a player, before any other fix's part (onPlay).
+// Rules 7 and 8, as playbackManager is about to choose a player for play n: whether it goes no further.
+function playAsked(n, item) {
+    if (!playsHere(foundPm)) {
+        return false;
+    }
+    var fetched = playPending() && !channelPlays[newestPlay]; // the play before this one: olderPlay makes this one the newest
+    if (olderPlay(n)) {
+        tellOlder();
+        return true;
+    }
+    if (channel(item)) {
+        channelPlays[n] = true;
+    }
+    var current = currentPlayer(foundPm);
+    if (fetched && webPlayer(current) && !current.streamInfo) {
+        foundPm._currentPlayer = null;
+    }
+    return false;
+}
+
+// A Live TV channel (2680): its stream, which the server may have opened (liveStream), isn't withheld.
+function channel(item) {
+    return !!item && (item.Type === 'TvChannel' || item.Type === 'LiveTvChannel');
+}
+
+function tellOlder() {
+    applied('skipped-load', 'kept an item from playing: another was picked after it');
+}
+
+// Rules 6 and 7: a stream a player is handed and isn't to play: the player keeps the one it had (a player with a queue
+// of its own is handed a list, no stream of its), and the play is never answered. current: the current player, left
+// with no stream, is given this one's to hold its place (5). Not for an older play's (rule 8 sees to that player at the
+// next play): playbackManager would report that item as stopped, at 0:00.
+function withhold(player, stream, had, tell, current) {
+    if (player.streamInfo === stream) {
+        player.streamInfo = had || null;
+    }
+    if (jellyfinPlayer(current) && !current.streamInfo && stream.item) {
+        holdPlace(current, stream);
+    }
+    tell();
+    return new Promise(noop);
+}
+
+// Rules 5 to 7: a stream reaching a player, before any other fix's part (onPlay).
 function firstPlay(stream, play, player) {
-    var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream);
+    var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = takeNumber(stream);
+    var ours = !!foundPm && !foundPm.syncPlayEnabled;
+    if (n && ours && olderPlay(n) && !liveStream(stream) && !channel(stream.item)) {
+        return withhold(player, stream, had, tellOlder);
+    }
+    playHanded(n);
     if (isReload(stream)) {
         if (place && place.item === stream.item && (had === place || !had || had.item !== stream.item)) {
             player.streamInfo = had || place;
             player.isChangingStream = false; // set until the reload's play answers (1809), which it won't
             return new Promise(noop);
         }
-    } else if (theme && foundPm && !foundPm.syncPlayEnabled && !themeDue(stream)) {
-        player.streamInfo = had || null;
-        var current = currentPlayer(foundPm);
-        if (jellyfinPlayer(current) && !current.streamInfo) {
-            holdPlace(current, stream);
-        }
-        tellRefused();
-        return new Promise(noop);
+    } else if (theme && ours && !themeDue(stream)) {
+        return withhold(player, stream, had, tellRefused, currentPlayer(foundPm));
     } else {
         player.__wcfPlace = null;
     }
@@ -283,6 +345,9 @@ function hookSkippedLoads(pm) {
         if (stream && !themeStream(stream)) {
             themeIds = null;
         }
+        // Rules 7 and 8: a start names no play, and counts as the newest one's, which so is no failed one (a player
+        // of another plugin's is handed its stream out of sight).
+        playHanded(newestPlay);
     });
     chainMethod(pm, 'play', function (play) {
         return function () {
@@ -300,6 +365,7 @@ FIXES['skipped-load'] = function () {
     onEachPlayer(function (player) {
         if (jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'))) {
             onPlay(player, '__wcfSkipPlay', skipPlay);
+            onPlayAsked(player, '__wcfSkipAsked', playAsked);
             if (onPlay(player, '__wcfFirstPlay', firstPlay, true)) {
                 noteStreams(player);
             }

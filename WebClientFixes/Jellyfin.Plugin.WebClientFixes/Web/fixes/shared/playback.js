@@ -141,6 +141,12 @@ function currentPlayer(pm) {
     }
 }
 
+// Whether a play goes to a player of this page: no SyncPlay group, nor another device's player, in charge.
+function playsHere(pm) {
+    var player = currentPlayer(pm);
+    return !pm.syncPlayEnabled && (!player || !!player.isLocalPlayer);
+}
+
 // Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
 // and still holds. currentSrc alone doesn't say: jellyfin-web empties an element by setting src to '' and removing the
 // attribute (htmlMediaHelper's resetSrc, at every stop), and Chromium keeps the old address in currentSrc (an empty src
@@ -231,6 +237,19 @@ function themePlay(options) {
 function themeStream(stream) {
     var asked = (stream.item && stream.item.playOptions) || stream;
     return asked.aspectRatio === 'cover' && asked.fullscreen === false;
+}
+
+// Whether a play's queryOptions (q) ask for a random order.
+function randomSort(q) {
+    var by = q && (q.SortBy || q.sortBy);
+    return (Array.isArray(by) ? by : [by]).some(function (x) { return String(x).toLowerCase() === 'random'; });
+}
+
+// Whether a play's options are those of a library's Shuffle button with a filter on: a random sort and no sort order,
+// which its Play All sends with the view's sort (ShuffleButton.tsx v12.4 lines 46-53, PlayAllButton.tsx 54-63).
+function shufflePressed(options) {
+    var q = options.queryOptions;
+    return randomSort(q) && q.SortOrder === undefined && q.sortOrder === undefined;
 }
 
 // Ticks (1/10,000,000 s) as m:ss.

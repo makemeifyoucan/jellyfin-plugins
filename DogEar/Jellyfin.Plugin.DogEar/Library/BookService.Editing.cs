@@ -572,7 +572,7 @@ public sealed partial class BookService
     /// they start none of the four images a cover can be: JPEG (FF D8 FF), PNG (its eight-byte signature), GIF ("GIF87a"
     /// or "GIF89a") and WebP ("RIFF", four bytes of length, "WEBP").
     /// </summary>
-    private static string? ImageExtensionOf(ReadOnlySpan<byte> head) =>
+    internal static string? ImageExtensionOf(ReadOnlySpan<byte> head) =>
         head.StartsWith<byte>([0xFF, 0xD8, 0xFF]) ? ".jpg"
         : head.StartsWith<byte>([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) ? ".png"
         : head.StartsWith("GIF87a"u8) || head.StartsWith("GIF89a"u8) ? ".gif"

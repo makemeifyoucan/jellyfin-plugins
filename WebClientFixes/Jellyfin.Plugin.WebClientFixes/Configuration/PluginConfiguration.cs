@@ -21,6 +21,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether subtitle styling "Auto" uses Jellyfin's subtitle element in desktop Chromium browsers, whose own subtitles vanish in fullscreen (jellyfin-web #6728, #8621).</summary>
     public bool FixNativeSubtitles { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the server converts the MP2 sound of an MKV video for Chromium browsers on a computer, which play such a file without any sound (jellyfin-web #8823).</summary>
+    public bool FixMkvSound { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether the remote's Pause key, which LG webOS TVs send without a key code jellyfin-web 12 knows, is passed on as Pause (jellyfin-web #8484).</summary>
     public bool FixPauseKey { get; set; } = true;
 
@@ -66,6 +69,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
     public bool FixShuffleOrder { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether Shuffle and Play All in a filtered view play from every show or album shown: jellyfin-web plays the first one alone, or nothing (jellyfin-web #8505, #8834, #6955).</summary>
+    public bool FixFilteredPlay { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether playing the items already queued again (Play on a track of the album playing) keeps the repeat mode, which jellyfin-web turns off at every play (jellyfin-web #6908, #8595).</summary>
     public bool FixRepeatMode { get; set; } = true;
 
@@ -77,6 +83,9 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets a value indicating whether a library sorted by Random keeps its order until the sort is changed, which jellyfin-web 12.x reshuffles at every track change and on coming back to it (jellyfin-web #8892).</summary>
     public bool FixRandomSort { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a library's Genres tab is fetched once when something plays or is marked, not once more for each of its rows (jellyfin-web #8993).</summary>
+    public bool FixGenresRefresh { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether, in the Android app, a link to another site opens in the phone's browser instead of inside the app with no way back (jellyfin-web #8394).</summary>
     public bool FixAppLinks { get; set; } = true;
@@ -105,6 +114,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether each copy of an item put in the play queue twice gets an id of its own, so that a playlist holding an item twice plays through (jellyfin-web #8957).</summary>
     public bool FixPlaylistTwice { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether an episode's intro and other segments are forgotten as it stops, so that the next episode isn't skipped by them (jellyfin-web #8588).</summary>
+    public bool FixOldSegments { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a song or video that something else was picked over while it still loaded is kept from playing once it arrives, instead of replacing the later pick or playing along with it (not reported).</summary>
     public bool FixSkippedLoad { get; set; } = true;
 
@@ -116,6 +128,9 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets a value indicating whether a stream change made while a new item's first stream loads (a seek in a transcode, a quality, audio or subtitle change) asks for that item's audio and subtitle tracks, instead of the previous item's (not reported).</summary>
     public bool FixEarlyTracks { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a video with no audio track flagged as the default has its sound checked before it plays, so that it isn't sent with sound the player can't play (not reported).</summary>
+    public bool FixUnflaggedSound { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether a Pause pressed after a song or video is picked, but before it starts, makes the item come paused, instead of being lost while the item plays (not reported).</summary>
     public bool FixEarlyPause { get; set; } = true;

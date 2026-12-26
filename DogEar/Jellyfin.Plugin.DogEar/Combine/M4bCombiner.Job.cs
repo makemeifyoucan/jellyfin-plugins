@@ -32,7 +32,7 @@ public sealed partial class M4bCombiner
         }
 
         var folder = book.FolderPath!; // ! : CannotConvert refuses a book without its own folder
-        var work = Path.Combine(Path.GetTempPath(), "abp-combine-" + book.Id.ToString("N"));
+        var work = string.Empty; // the job's work folder, once made
         var outputs = new List<Output>();
         var noted = false; // this job's record is written: the job deletes it when it ends
         var keepRecord = false; // an undo that couldn't put every original back: the next start tries again
@@ -44,10 +44,14 @@ public sealed partial class M4bCombiner
             }
 
             book = Unchanged(book); // it may have waited its turn for hours
-            Directory.CreateDirectory(work);
             status.State = "running";
             status.Message = "Reading the files";
             (outputs, var startOf) = await PlanJobAsync(book, oneFile, format, status, ct).ConfigureAwait(false);
+
+            // A name nobody can know, and closed to others: the temporary folder is every local user's. That
+            // one is made first when it is missing (a cache cleared at a restart): .NET doesn't, except on Windows.
+            Directory.CreateDirectory(Path.GetTempPath());
+            work = Directory.CreateTempSubdirectory("abp-combine-").FullName;
 
             // On record before the first file is written, so a start after the server was killed finds what to clean up.
             var job = new RunningJob { Folder = folder, Work = work, Partials = outputs.Select(o => o.Partial).ToList(), Finals = outputs.Select(o => o.Final).ToList() };
@@ -156,7 +160,7 @@ public sealed partial class M4bCombiner
     // Each new file in turn, the job's percent following the whole book's length.
     private async Task EncodeAllAsync(Book book, List<Output> outputs, AudioFormat format, string work, CombineStatusDto status, CancellationToken ct)
     {
-        var cover = CoverPath(book);
+        var cover = await CoverAsync(book, work, ct).ConfigureAwait(false);
         var total = outputs.Sum(o => o.Seconds);
         var before = 0.0;
         for (var n = 0; n < outputs.Count; n++)
@@ -445,22 +449,67 @@ public sealed partial class M4bCombiner
         return tags;
     }
 
-    private static string? CoverPath(Book book)
+    // The book's cover as ffmpeg's arguments to read it: a copy in the work folder of a JPEG or PNG, another kind made a JPEG.
+    // The library's own can be changed during the hours a job takes, and Windows wouldn't let it be while ffmpeg reads it.
+    // One that can't be read gives way to the next. Null: none can.
+    private async Task<string[]?> CoverAsync(Book book, string work, CancellationToken ct)
     {
-        foreach (var item in new[] { book.Representative }.Concat(book.Files))
+        var copy = Path.Combine(work, "cover");
+        var covers = new[] { book.Representative }.Concat(book.Files).Select(i => i.GetImageInfo(ImageType.Primary, 0)?.Path);
+        foreach (var path in covers.OfType<string>().Where(File.Exists).Distinct())
         {
-            var path = item.GetImageInfo(ImageType.Primary, 0)?.Path;
-            if (!string.IsNullOrEmpty(path) && File.Exists(path)
-                && (path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)))
+            byte[] image;
+            try
             {
-                return path;
+                image = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "DogEar: can't read the cover {Cover} of '{Title}'", path, book.Title);
+                continue;
+            }
+
+            if (ImageKind(image) is not { } kind)
+            {
+                _logger.LogWarning("DogEar: the cover {Cover} of '{Title}' is no JPEG, PNG, WebP, GIF or BMP", path, book.Title);
+                continue;
+            }
+
+            await File.WriteAllBytesAsync(copy, image, ct).ConfigureAwait(false); // a failure ends the job: the cover isn't at fault
+
+            // Every kind is tried, as good first bytes can start a damaged one; of a GIF with no picture ffmpeg makes nothing and
+            // says it went well. Written here, not by ffmpeg: a full disk would look the same as a cover it can't read.
+            using var jpeg = new MemoryStream();
+            var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, ["-hide_banner", "-nostdin", "-v", "error", "-f", kind, "-i", copy, "-frames:v", "1", "-q:v", "2", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"], null, ct, read: (from, token) => from.CopyToAsync(jpeg, token)).ConfigureAwait(false);
+            if (code == 0 && jpeg.Length > 0)
+            {
+                if (kind is "jpeg_pipe" or "png_pipe")
+                {
+                    return ["-f", kind, "-i", copy];
+                }
+
+                await File.WriteAllBytesAsync(copy, jpeg.ToArray(), ct).ConfigureAwait(false);
+                return ["-f", "jpeg_pipe", "-i", copy];
+            }
+
+            _logger.LogWarning("DogEar: ffmpeg can't read the cover {Cover} of '{Title}': {Error}", path, book.Title, LastLines(err));
         }
 
         return null;
     }
 
-    private async Task EncodeAsync(Book book, Output o, AudioFormat format, string? cover, string work, Action<double> progressSeconds, CancellationToken ct)
+    // An image's kind by its first bytes, as ffmpeg's -f names it, or null. ffmpeg is always told it: left to itself it
+    // takes some JPEGs with more bytes after their end for no image, and can go by the file's name.
+    private static string? ImageKind(ReadOnlySpan<byte> image) => BookService.ImageExtensionOf(image) switch
+    {
+        ".jpg" => "jpeg_pipe",
+        ".png" => "png_pipe",
+        ".webp" => "webp_pipe",
+        ".gif" => "gif",
+        _ => image.StartsWith("BM"u8) ? "bmp_pipe" : null,
+    };
+
+    private async Task EncodeAsync(Book book, Output o, AudioFormat format, string[]? cover, string work, Action<double> progressSeconds, CancellationToken ct)
     {
         var metaFile = Path.Combine(work, "metadata.txt");
         await File.WriteAllTextAsync(metaFile, FfTools.Metadata(o.Tags, o.Chapters), ct).ConfigureAwait(false);
@@ -487,7 +536,7 @@ public sealed partial class M4bCombiner
         args.AddRange(new[] { "-i", metaFile });
         if (cover is not null)
         {
-            args.AddRange(new[] { "-i", cover });
+            args.AddRange(cover);
         }
 
         args.AddRange(new[] { "-map", "0:a:0", "-map_metadata", "1", "-map_chapters", "1" });
