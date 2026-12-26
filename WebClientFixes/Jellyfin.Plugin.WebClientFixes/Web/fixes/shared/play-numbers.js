@@ -9,8 +9,10 @@
 // 1. At playbackManager.play (numberPlay, under every other step of the script's): the number is what the play's
 //    options answer for aspectRatio once that call has returned. playbackManager reads it later (it waits for the
 //    items first, 2139-2145, and copies it at 2353); another script's wrapper of play reads what was there, during the
-//    call. Not for a play with something there (theme media's 'cover', another plugin's mark), nor one for another
-//    device's player, which is handed the options themselves (2124). A fix that holds a play before this step
+//    call. Not for theme media ('cover'), nor a play for another device's player, which is handed the options
+//    themselves (2124). A play with another plugin's mark there (DogEar's plays of its books) has a number too, kept
+//    here by its mark (markedPlays): its options, its stream and that plugin's player never see it, and it is that
+//    plugin's to end. It only counts, in step 2, as something picked after the older plays. A fix that holds a play before this step
 //    (filtered-play, while it asks what to queue) keeps the play's number from its press (keepPlayNumber).
 // 2. Where playbackManager asks its players whether they can play the item (onPlayAsked: canPlayItem, 3060), which for
 //    a play is just before it stops the current player for it (2638-2646). Refused there, the play ends with nothing
@@ -41,6 +43,7 @@ var EARLIER_PLAYS_AT_MOST = 8;
 var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
 var playKept = 0; // the number kept for the play being made (withPlayNumber)
 var numbersUnderWay = {}; // the numbers of the plays whose playbackManager.play hasn't settled
+var markedPlays = Object.create(null); // the numbers of those with another plugin's mark, by their mark
 
 function numberIn(value) {
     var m = typeof value === 'string' && PLAY_NUMBER.exec(value);
@@ -116,8 +119,11 @@ function withPlayNumber(n, make) {
 function numberPlay(pm, play, self, args) {
     var options = args[0], n = playKept || playsNumbered + 1, mark = playMark(n), real, inside = true;
     playKept = 0;
-    if (!options || typeof options !== 'object' || !playsHere(pm) || (options.aspectRatio && !numberIn(options.aspectRatio))) {
+    if (!options || typeof options !== 'object' || !playsHere(pm) || options.aspectRatio === 'cover') {
         return play.apply(self, args);
+    }
+    if (options.aspectRatio && !numberIn(options.aspectRatio)) {
+        return countMarked(options.aspectRatio, n, function () { return play.apply(self, args); });
     }
     try {
         Object.defineProperty(options, 'aspectRatio', {
@@ -129,18 +135,31 @@ function numberPlay(pm, play, self, args) {
     } catch (e) {
         return play.apply(self, args); // options that can't be changed: a play with no number
     }
-    playsNumbered = Math.max(playsNumbered, n);
-    numbersUnderWay[n] = true;
     try {
-        return afterSettling(function () {
-            return play.apply(self, args);
-        }, function () {
-            delete numbersUnderWay[n];
-            playSettled(n);
-        });
+        return countPlay(n, function () { return play.apply(self, args); });
     } finally {
         inside = false;
     }
+}
+
+// run, a call of playbackManager.play, as play n.
+function countPlay(n, run) {
+    playsNumbered = Math.max(playsNumbered, n);
+    numbersUnderWay[n] = true;
+    return afterSettling(run, function () {
+        delete numbersUnderWay[n];
+        playSettled(n);
+    });
+}
+
+// The same for a play with another plugin's mark.
+function countMarked(mark, n, run) {
+    markedPlays[mark] = n;
+    return afterSettling(function () { return countPlay(n, run); }, function () {
+        if (markedPlays[mark] === n) {
+            delete markedPlays[mark];
+        }
+    });
 }
 
 // The options of the first of items that have a play's number, or null.
@@ -159,7 +178,7 @@ function numberedOptions(items) {
 function numberAsked(options) {
     var n = numberIn(options.aspectRatio);
     if (options.aspectRatio && !n) {
-        return 0; // theme media, another plugin's mark
+        return 0; // theme media, another plugin's mark (markedPlays)
     }
     var picked = n ? null : numberedOptions(options.items);
     if (picked) {
@@ -184,8 +203,8 @@ function firstAsked(options) {
     return true;
 }
 
-// Step 2: asked(n, item) for each numbered play playbackManager is about to choose a player for. It answers true for a
-// play that isn't to go on. The last added is asked first: next-stop's, after skipped-load's, so that a play a Stop
+// Step 2: asked(n, item, marked) for each numbered play playbackManager is about to choose a player for. It answers
+// true for a play that isn't to go on, never for one with another plugin's mark (marked). The last added is asked first: next-stop's, after skipped-load's, so that a play a Stop
 // ended is refused before skipped-load takes it for the newest.
 function onPlayAsked(asked) {
     playAskedFns.unshift(asked);
@@ -201,9 +220,10 @@ function numberAskedPlays(player) {
     player.__wcfPlayAsked = true;
     var make = function (before) {
         return function (item, options) {
-            var n = firstAsked(options) ? numberAsked(options) : 0;
+            var first = firstAsked(options), own = first ? numberAsked(options) : 0;
+            var n = own || (first && markedPlays[options.aspectRatio]);
             if (n && playAskedFns.some(function (asked) {
-                return attempt('a player asked for an item', asked, [n, item]) === true;
+                return attempt('a player asked for an item', asked, [n, item, !own]) === true;
             })) {
                 throw new Error('Web Client Fixes: a play that isn\'t to go on');
             }

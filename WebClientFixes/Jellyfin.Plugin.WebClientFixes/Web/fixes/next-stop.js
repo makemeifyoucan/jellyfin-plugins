@@ -418,9 +418,10 @@ function stoppedBefore(n) {
 }
 
 
-// Rule 1, where the players are asked (onPlayAsked): whether play n goes no further.
-function askedAfterStop(n) {
-    var s = stoppedBefore(n);
+// Rule 1, where the players are asked (onPlayAsked): whether play n goes no further. One with another plugin's mark
+// (marked) is that plugin's to stop.
+function askedAfterStop(n, item, marked) {
+    var s = marked ? null : stoppedBefore(n);
     if (!s || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, 'Stop pressed before an item started: it was about to play')) {
         return false;
     }

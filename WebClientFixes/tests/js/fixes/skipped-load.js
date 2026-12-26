@@ -71,6 +71,13 @@ async function skips(fixes, opts = {}) {
         detail: () => `sounding ${t.sounding()} now ${t.now()} current ${t.pm.getCurrentPlayer() && t.pm.getCurrentPlayer().id} starts ${t.startedItems()} stopped ${t.stoppedItems()} handed ${seen} counted ${t.counted()} failed ${t.failed()}`
     });
 }
+// skips, with another plugin's player for books, its audio element its own (as DogEar's).
+async function besideBooks(fixes) {
+    const t = await skips(fixes, { players: p => [Object.assign(p.another('dogearplayer'), { canPlayItem: item => /book/.test(item.Id) }), p.audio, p.video] });
+    const el = t.w.document.createElement('audio');
+    t.pm.getPlayers().find(p => p.id === 'dogearplayer')._mediaElement = t.w.document.body.appendChild(el);
+    return t;
+}
 // A new quality and a seek, as a remote control asks for them: each has the current player load what it has again.
 const newQuality = t => t.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 1000000 });
 const reloads = async t => {
@@ -276,7 +283,7 @@ test('skipped-load', async check => {
     on.media.finish(on.audio._mediaElement); await until(() => on.now() === 'theme2', 9000); await followed();
     check('skipped-load: ...and once the film is stopped, a page\'s theme songs play', plays === 'theme1,theme1' && on.sounding() === 'theme2', `${plays} | ${on.detail()} | ${late.detail()}`);
     // Another plugin's player, and a film in the Android app's own player, which never becomes current.
-    const [other, exo, exoLate] = await Promise.all([run('f=skipped-load', THEMES, [film1], { players: p => [p.audio, p.another('otherplayer', 'video')] }), run('f=skipped-load', THEMES, [film1], APP), run('f=skipped-load', [film1], THEMES, APP)]);
+    const [other, exo, exoLate] = await Promise.all([run('f=skipped-load', THEMES, [film1], { players: p => [p.another('otherplayer', 'video'), p.audio, p.video] }), run('f=skipped-load', THEMES, [film1], APP), run('f=skipped-load', [film1], THEMES, APP)]);
     check('skipped-load: a film in another plugin\'s player: the same', alone(other, 'film1'), other.said);
     check('skipped-load: Android app: a film in the app\'s player: the same, either way round', [exo, exoLate].every(t => t.exo.played.join() === 'film1' && !t.heard && t.shown === null && !t.startedItems() && stopped(t)), exo.said + ' || ' + exoLate.said);
 });
@@ -492,11 +499,11 @@ test('skipped-load', async check => {
     check('skipped-load: a group joined while a song loads: the group\'s song plays on as that one\'s HEAD request is answered', joined.sounding() === 'song3' && joined.now() === 'song3' && !joined.failed(), joined.detail());
     const other = await skips('f=skipped-load', { players: p => [p.another('otherplayer'), p.video] });
     await overSong(other, 'head'); await other.pick(song3); await other.head();
-    // Its play tells nothing either: a song still loading as it takes a film, nothing playing, plays all the same.
-    const beside = await skips('f=skipped-load', { players: p => [p.audio, p.another('otherplayer', 'video')] });
+    // Its play is out of sight, its start isn't: a song still loading as it takes a film, nothing playing, is dropped.
+    const beside = await skips('f=skipped-load', { players: p => [p.another('otherplayer', 'video'), p.audio, p.video] });
     await beside.pickHeld('file', song2);
-    await beside.pick(film1); await beside.file('song2');
-    check('skipped-load: ...and so is the song that loads as it takes a film', /song2/.test(beside.sounding()) && !beside.counted() && !beside.failed(), beside.detail());
+    await beside.pick(film1); await until(() => beside.now() === 'film1', 9000); await followed(); await beside.file('song2'); await wait(500);
+    check('skipped-load: ...a song that loads as it takes a film isn\'t played beside the film', beside.sounding() === 'film1' && beside.now() === 'film1' && beside.counted() === 1 && !beside.failed(), beside.detail());
     check('skipped-load: another plugin\'s player is left alone', !other.counted() && other.now() === 'song2' && !other.failed(), other.detail());
 });
 test('skipped-load', async check => {
@@ -678,4 +685,62 @@ test('skipped-load', async check => {
     const runs = await Promise.all([twins('f=skipped-load', false), twins('f=skipped-load', true), twins('f=next-stop,skipped-load', false)]);
     check('skipped-load: a film with an intro pressed twice, then a song picked, the first press\'s stream coming last: the song alone plays',
         runs.every(t => t.startedItems() === 'song9' && t.w.document.querySelectorAll('video').length === 0), runs.map(t => `videos ${t.w.document.querySelectorAll('video').length} ${t.detail()}`).join(' | '));
+});
+test('skipped-load', async check => {
+    // A song (or a film) picked, held at what (precheck: before playbackManager chooses its player), then a book of
+    // another plugin's player, its play marked (as DogEar marks its own: aspectRatio) or not. The book alone plays, and
+    // its player's stream keeps the mark. over: a song that played before both.
+    const book = songItem('songbook1'), MARK = { aspectRatio: 'dogear-1-1' };
+    const after = async (fixes, what, more, { first = song2, over, early } = {}) => {
+        const t = await besideBooks(fixes);
+        if (over) { await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed(); }
+        if (what === 'precheck') { t.pm.hold('precheck'); await t.ask(first); t.pm.unhold('precheck'); } else { await t.pickHeld(what, first); }
+        if (what === 'file') { await until(() => t.loading().length, 9000); }
+        await wait(over ? 3000 : 0);
+        if (early) { await t.pickHeld('info', book, more); await t.file(first.Id); await wait(500); t.mid = t.sounding() + t.startedItems(); }
+        t.media.defaultDuration = 180; t.pm.unhold('playbackInfo');
+        if (early) { await t.info(); } else { await t.pick(book, more); }
+        await until(() => t.now() === 'songbook1', 9000); await followed();
+        t.left = t.loading().length;
+        if (what === 'precheck') { t.pm.release('precheck'); } else if (what === 'info') { await t.info(); } else if (what === 'head') { await t.head(); } else { await t.file(first.Id); }
+        await followed(); await wait(1500);
+        t.heard = t.sounding(); t.shown = t.now(); t.said = t.detail() + ' handed ' + t.ratios();
+        await t.pm.stop(); await wait(1500);
+        t.said += ` | after a Stop ${t.detail()}`;
+        return t;
+    };
+    const alone = t => t.heard === 'songbook1' && t.shown === 'songbook1' && !/song2|film1/.test(t.startedItems()) && !t.stoppedItems().replace(/^song1,/, '').replace('songbook1', '') && !t.sounding() && t.counted() === 1 && !t.failed();
+    for (const [what, opts, name] of [['precheck', {}, 'a song held up before its player is chosen'], ['info', {}, 'a song being fetched'], ['info', { over: true }, 'a song being fetched, picked over another that played'],
+        ['head', {}, 'a song waiting for its HEAD request'], ['file', {}, 'a song loading its file'], ['file', { first: film1 }, 'a film loading its file']]) {
+        const [marked, plain, all, off] = await Promise.all([after('f=skipped-load', what, MARK, opts), after('f=skipped-load', what, {}, opts), after(EVERY, what, MARK, opts), after('f=', what, MARK, opts)]);
+        check(`skipped-load: ${name}, then another plugin's book whose play has its mark: the book alone plays, with its mark, and a Stop ends it`, alone(marked) && /dogear-1-1$/.test(marked.ratios()), marked.said);
+        check('skipped-load: ...the same for a book whose play has none', alone(plain), plain.said);
+        check('skipped-load: ...and beside the other fixes of a loading item', all.heard === 'songbook1' && all.shown === 'songbook1' && !all.sounding() && !all.failed(), all.said);
+        check('skipped-load: ...off: the other plays too, or in its place (the bug)', off.heard !== 'songbook1', off.said);
+        if (what === 'file') { check('skipped-load: ...its load ended as the book starts', !marked.left && !plain.left && off.left === 1, `${marked.left} ${plain.left} ${off.left}`); }
+    }
+    const early = await after('f=skipped-load', 'file', MARK, { early: true });
+    check('skipped-load: ...a song whose file comes as the book is fetched isn\'t played', !early.mid && alone(early), early.mid + ' ' + early.said);
+});
+test('skipped-load', async check => {
+    // A play with another plugin's mark is never refused, whatever was picked or stopped since: that plugin ends it.
+    const book = songItem('songbook1'), MARK = { aspectRatio: 'dogear-1-1' };
+    const older = await besideBooks(EVERY);
+    older.pm.hold('precheck'); await older.ask(book, MARK); older.pm.unhold('precheck');
+    await older.pick(song2); await until(() => older.now() === 'song2', 9000); await followed();
+    older.pm.release('precheck'); await until(() => older.now() === 'songbook1', 9000); await followed();
+    check('skipped-load: another plugin\'s marked play that comes after a newer song reaches its player all the same', older.now() === 'songbook1' && older.sounding() === 'songbook1' && !older.counted() && !older.failed(), older.detail());
+    // One that fails gives the newest place back: the older song, held up, plays.
+    const failed = await besideBooks('f=skipped-load');
+    await failed.pickHeld('file', song2);
+    await failed.pickHeld('info', book, MARK); failed.pm.unhold('playbackInfo');
+    failed.pm.release('playbackInfo', new Error('the server failed')); await followed(); await wait(300);
+    await failed.file('song2'); await until(() => failed.now() === 'song2', 3000).catch(() => {}); await followed();
+    check('skipped-load: another plugin\'s marked play that fails: the older song still loading plays', failed.sounding() === 'song2' && failed.now() === 'song2' && !failed.counted() && !failed.failed(), failed.detail());
+    // Theme media picked first is no play of the user's: the mark of its own keeps it uncounted.
+    const theme = await besideBooks('f=skipped-load');
+    await theme.pickHeld('info', ...THEMES); theme.pm.unhold('playbackInfo');
+    await theme.pick(book, MARK); await until(() => theme.now() === 'songbook1', 9000); await followed();
+    await theme.info(); await wait(1500);
+    check('skipped-load: a theme song being fetched, then another plugin\'s marked book: the book alone plays', theme.sounding() === 'songbook1' && theme.now() === 'songbook1' && theme.counted() === 1 && !theme.failed(), theme.detail());
 });
