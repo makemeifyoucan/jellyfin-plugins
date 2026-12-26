@@ -108,7 +108,7 @@ async function playing(answers, opts = {}) {
     await t.started(0);
     const el = t.lastElement();
     t.media.honorFragment = true; // as browsers do
-    if (opts.src) { el.src = opts.src; await wait(0); }
+    if (opts.src) { el.src = opts.src; el.play(); await wait(0); }
     t.media.advance(el, 60);
     const loads = t.media.loads.length;
     return Object.assign(t, { el, asked, reloads: () => t.media.loads.length - loads, heard: () => t.pm.errors.map(e => e.type).join() });
@@ -195,6 +195,18 @@ test('server-wait', async check => {
     await wait(5000);
     check('element: the speed stays', t.reloads() === 1 && t.el.playbackRate === 1.5, t.reloads() + ' ' + t.el.playbackRate);
     check('element: the audio track stays', chosen === 'false,true' && tracks.map(track => track.enabled).join() === 'false,true', chosen + ' ' + tracks.map(track => track.enabled).join());
+});
+test('server-wait', async check => {
+    // Jellyfin's retry plays: for a stream only it can take up, paused by the user, it waits for their Play.
+    const t = await playing([503, 200], { film: true, src: 'http://srv/videos/f1/master.m3u8?api_key=k' });
+    t.media.fail(t.el, 2);
+    await wait(500);
+    t.pm.pause();
+    await wait(10000);
+    const paused = !t.heard() && t.el.paused;
+    t.pm.unpause();
+    await wait(1000);
+    check('element: paused, a stream that is Jellyfin\'s to take up is handed on at the user\'s Play', paused && t.pm.errors.length === 1, paused + ' ' + t.pm.errors.length);
 });
 test('server-wait', async check => {
     // Handed on to Jellyfin, once.
