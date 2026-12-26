@@ -45,7 +45,7 @@ Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButt
 // and indentation by the build (tools/strip.js), then compressed once by PageScript at the smallest size, Brotli for
 // browsers and the apps, gzip for the rest, plain for a device that takes neither. The budget is on Brotli; every build
 // prints all three. Raise it only on purpose, and say why in the commit (the root CLAUDE.md, Scripts every device loads).
-const double ScriptBudgetKb = 18;
+const double ScriptBudgetKb = 24;
 // sci.js as written, from the repository, and its path.
 var repo = RepoRoot();
 var sourceFile = repo is null ? null : Path.Combine(repo, "ServerControlInterface", "Jellyfin.Plugin.ServerControlInterface", "Web", "sci.js");

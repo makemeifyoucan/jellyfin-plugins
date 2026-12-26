@@ -32,7 +32,9 @@ static class Sound
         ? t.EnumerateObject().Where(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)).Select(x => x.Value.GetString()).FirstOrDefault() ?? "" : "";
     public static string Audio(JsonElement p) => p.TryGetProperty("streams", out var s)
         ? string.Join(" ", s.EnumerateArray().Where(x => x.GetProperty("codec_type").GetString() == "audio").Select(x => $"{x.GetProperty("codec_name").GetString()} {x.GetProperty("sample_rate").GetString()} {x.GetProperty("channels").GetInt32()}")) : "";
-    public static bool Cover(JsonElement p) => p.TryGetProperty("streams", out var s) && s.EnumerateArray().Any(x => x.GetProperty("codec_type").GetString() == "video" && x.GetProperty("disposition").GetProperty("attached_pic").GetInt32() == 1);
+    public static bool Cover(JsonElement p) => CoverCodec(p).Length > 0;
+    public static string CoverCodec(JsonElement p) => p.TryGetProperty("streams", out var s)
+        ? string.Concat(s.EnumerateArray().Where(x => x.GetProperty("codec_type").GetString() == "video" && x.GetProperty("disposition").GetProperty("attached_pic").GetInt32() == 1).Select(x => x.GetProperty("codec_name").GetString())) : "";
     public static string Chapters(JsonElement p) => p.TryGetProperty("chapters", out var c) ? string.Join("|", c.EnumerateArray().Select(x => x.TryGetProperty("tags", out var t) && t.TryGetProperty("title", out var n) ? n.GetString() : "")) : "";
     public static List<double> ChapterStarts(JsonElement p) => p.TryGetProperty("chapters", out var c) ? c.EnumerateArray().Select(x => double.Parse(x.GetProperty("start_time").GetString()!, CultureInfo.InvariantCulture)).ToList() : new();
     public static double Seconds(JsonElement p) => p.TryGetProperty("format", out var f) && double.TryParse(f.GetProperty("duration").GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0;
