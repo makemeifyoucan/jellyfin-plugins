@@ -93,6 +93,7 @@
     // @include fixes/tv-header.js
     // @include fixes/tv-guide-scroll.js
     // @include fixes/native-subtitles.js
+    // @include fixes/mkv-sound.js
     // @include fixes/letter-bar.js
     // @include fixes/card-overlay.js
     // @include fixes/narrow-bar.js
