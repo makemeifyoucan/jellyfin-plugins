@@ -26,6 +26,9 @@ public sealed class ControllableSessions
     // changes only (OnUserUpdated: not of a deletion, nor of what UpdateUserAsync saves).
     private static readonly TimeSpan ReadAgain = TimeSpan.FromSeconds(5);
 
+    // How long the start of a remote control waits for its user to be read.
+    private static readonly TimeSpan FirstRead = TimeSpan.FromSeconds(1);
+
     private readonly ISessionManager _sessions;
     private readonly IUserManager _users;
     private readonly IDeviceManager _devices;
@@ -65,6 +68,22 @@ public sealed class ControllableSessions
                 && (string.IsNullOrWhiteSpace(s.DeviceId) || _devices.CanAccessDevice(user, s.DeviceId))).Select(Dto).ToList();
     }
 
+    /// <summary>Reads a user as they are now, before the first message of a remote control.</summary>
+    /// <param name="to">Whose connection it is.</param>
+    /// <returns>Done once read, or after a second: the read goes on, and the last one serves.</returns>
+    internal async Task ReadNow(AuthorizationInfo to)
+    {
+        var known = Of(to.UserId, to.User);
+        try
+        {
+            await Task.Run(() => Read(to.UserId, known)).WaitAsync(FirstRead).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // a locked database
+        }
+    }
+
     internal void Failed(Exception ex, string what) => _logger.LogError(ex, "Web Client Fixes: could not {What}", what);
 
     /// <summary>Tells of a message: a step-in and the bug, or a clean pass.</summary>
@@ -89,32 +108,40 @@ public sealed class ControllableSessions
     }
 
     // The user as last read, null for one deleted. Read again meanwhile, away from the message: GetUserById reads the
-    // database, up to a minute when it is locked, and Jellyfin sends everyone's Sessions messages from one loop. Until the
-    // first read is done, and while reads fail, the one there is serves, at first the connection's own.
+    // database, up to a minute when it is locked, and Jellyfin sends everyone's Sessions messages from one loop. While
+    // reads fail, however long, the last one serves.
     private User? Current(AuthorizationInfo to)
     {
-        var known = _known.GetOrAdd(to.UserId, _ => new Known(to.User));
-        if (Volatile.Read(ref known.Reading) == 0 && (known.At is not { } at || _time.GetElapsedTime(at) >= ReadAgain) && Interlocked.Exchange(ref known.Reading, 1) == 0)
+        var known = Of(to.UserId, to.User);
+        var last = known.Last;
+        if ((last.At is not { } at || _time.GetElapsedTime(at) >= ReadAgain) && Interlocked.Exchange(ref known.Reading, 1) == 0)
         {
-            _ = Task.Run(() => Read(to.UserId, known));
+            _ = Task.Run(() =>
+            {
+                Read(to.UserId, known);
+                Volatile.Write(ref known.Reading, 0);
+            });
         }
 
-        return known.User;
+        return last.User;
     }
+
+    private Known Of(Guid userId, User? user) => _known.GetOrAdd(userId, _ => new Known(new Seen(user, null)));
 
     private void Read(Guid userId, Known known)
     {
+        User? user;
         try
         {
-            known.User = _users.GetUserById(userId);
+            user = _users.GetUserById(userId);
         }
         catch (Exception ex)
         {
             Failed(ex, "read a user's permissions again");
+            user = known.Last.User;
         }
 
-        known.At = _time.GetTimestamp();
-        Volatile.Write(ref known.Reading, 0);
+        known.Last = new Seen(user, _time.GetTimestamp());
     }
 
     private SessionInfoDto Dto(SessionInfo session)
@@ -129,13 +156,13 @@ public sealed class ControllableSessions
         return dto;
     }
 
-    // A user as last read, and when (null: not yet). Reading: 1 while a read is under way, which alone writes the others.
-    private sealed class Known(User? user)
+    // A user as read, and when (null: a connection's own, not read here).
+    private sealed record Seen(User? User, long? At);
+
+    private sealed class Known(Seen last)
     {
-        public int Reading;
+        public volatile Seen Last = last;
 
-        public User? User { get; set; } = user;
-
-        public long? At { get; set; }
+        public int Reading; // 1 while Current's read is under way
     }
 }

@@ -1932,6 +1932,18 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     var rsOn = await Next(may);
     Check("remote-sessions: switched off, the bug; back on, no restart: added", rsOff == "of-may" && rsOn.Contains("phone", StringComparison.Ordinal), $"{rsOff} {rsOn}");
 
+    // A permission given with the page open: in the first message of the next remote control, which one without the
+    // device would end.
+    rsUsers[rsOwn.Id] = RsUser("own", others: true);
+    await Tell(own, SessionMessageType.SessionsStop);
+    await Tell(own, SessionMessageType.SessionsStart, "0,0");
+    var given = await Next(own);
+    rsUsers[rsOwn.Id] = rsOwn;
+    await Tell(own, SessionMessageType.SessionsStop);
+    await Tell(own, SessionMessageType.SessionsStart, "0,0");
+    var givenBack = await Next(own);
+    Check("remote-sessions: a permission given, or taken away, with the page open: counts from the first message of the next remote control", given.Contains("phone", StringComparison.Ordinal) && givenBack == "of-own", $"{given} {givenBack}");
+
     // The database locked as the user is read again: no message waits for the read, everyone's go out, with the sessions
     // the last read allows, while it waits and once it has failed; and a change counts once it can be read.
     rsClock.Now += TimeSpan.FromSeconds(6);
@@ -1939,6 +1951,10 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     rsReads = 0;
     var locked = new List<string> { await Next(may, own, admin), await Next(may, own, admin) };
     var readsLocked = rsReads;
+    await Tell(own, SessionMessageType.SessionsStop);
+    var begins = System.Diagnostics.Stopwatch.StartNew();
+    await Tell(own, SessionMessageType.SessionsStart, "0,0");
+    var begun = begins.Elapsed;
     rsDatabaseLocked = true;
     rsDatabaseSlow.Set();
     await Task.Delay(50);
@@ -1951,7 +1967,7 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     var unlocked = await Becomes(may, "of-may,tv");
     RsSave(rsMay, rsMay);
     await Becomes(may, WithAll);
-    Check("remote-sessions: the database locked: every message goes out at once, with the sessions the last read allows, one read a user under way; a change counts once it can be read", locked.All(x => x == $"{WithAll} | of-own | {Everything}") && readsLocked <= 3 && unlocked == "of-may,tv", $"{string.Join(" / ", locked)} / {readsLocked} / {unlocked}");
+    Check("remote-sessions: the database locked: every message goes out at once, with the sessions the last read allows, one read a user under way; a remote control still begins; a change counts once it can be read", locked.All(x => x == $"{WithAll} | of-own | {Everything}") && readsLocked <= 3 && begun < TimeSpan.FromSeconds(5) && unlocked == "of-may,tv", $"{string.Join(" / ", locked)} / {readsLocked} / {begun} / {unlocked}");
 
     // The connections so far closed: each new one tells once.
     foreach (var socket in sockets)

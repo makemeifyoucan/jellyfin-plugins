@@ -116,9 +116,21 @@ public class RemoteSessionsListener : DispatchProxy, IAsyncDisposable
                     Connection = _connections.GetValue(connection, c => RemoteSessionsConnection.Before(c, _sessions))
                 }
             ];
+            if (message.MessageType == SessionMessageType.SessionsStart && Plugin.Config.FixRemoteSessions)
+            {
+                return Start(message.Connection.AuthorizationInfo, (WebSocketMessageInfo)args[0]!);
+            }
         }
 
         return targetMethod!.Invoke(_own, BindingFlags.DoNotWrapExceptions, null, args, null); // an interface's call always names its method
+    }
+
+    // A remote control begins: one message without the device would end it, so the user is read before the first. Only
+    // this connection waits, and its next message (a Stop) comes after (WebSocketConnection.cs v12.4 244).
+    private async Task Start(AuthorizationInfo by, WebSocketMessageInfo message)
+    {
+        await _sessions.ReadNow(by).ConfigureAwait(false);
+        await _own.ProcessMessageAsync(message).ConfigureAwait(false);
     }
 }
 

@@ -675,9 +675,10 @@ reference; none for an administrator, whose messages hold every session), and th
 `Sessions` message is sent. Both stand-ins are `DispatchProxy`s: a class written for one of these interfaces, once a
 Jellyfin adds a member to it, would have Jellyfin turn the whole plugin off. It works the sessions out itself: asking
 `GetSessions` would set live transcodes' hardware acceleration to `none` for everyone (`sessions-hardware`). The user is
-read again every 5 seconds while messages go out, away from the message (Jellyfin sends everyone's from one loop, and a
-locked database would hold them all up), so a permission taken away counts within seconds, and a failed read leaves the
-last one. Should the stand-in fail to be made, Jellyfin's own listener stays, and the log says so.
+read as a remote control begins, before its first message, then again every 5 seconds while messages go out, away from
+the message (Jellyfin sends everyone's from one loop, and a locked database would hold them all up). So a permission
+taken away counts within seconds, or, after a spell without messages, from the second one. While reads fail, the last
+one serves. Should the stand-in fail to be made, Jellyfin's own listener stays, and the log says so.
 
 `late-stop` works there alone too (`Web/LateStop.cs`: one listener of Jellyfin's `PlaybackStartEventArgs`,
 `PlaybackProgressEventArgs` and `PlaybackStopEventArgs`, which Jellyfin awaits inside its handling of each start,
