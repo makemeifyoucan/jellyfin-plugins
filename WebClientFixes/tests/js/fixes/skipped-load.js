@@ -262,6 +262,11 @@ test('skipped-load', async check => {
     };
     const kept = await next('f=skipped-load');
     check('skipped-load: a film picked after another page\'s theme song was kept from playing plays, that song not heard at a new quality or a seek before it', kept.silent && kept.now() === 'film2' && kept.sounding() === 'film2' && !kept.failed(), `${kept.silent} ${kept.before} | ${kept.detail()}`);
+    // A film still loading over another, stopped by the next page's theme song: that song plays.
+    const page = await skips('f=skipped-load');
+    await page.pick(film2); await until(() => page.now() === 'film2', 9000); await followed();
+    await page.pickHeld('file', film1); await page.pick(...themes); await until(() => page.sounding(), 9000); await followed();
+    check('skipped-load: a theme song asked for as a film loads where another played stops it, and plays', page.sounding() === 'theme1' && page.now() === 'theme1' && !page.failed(), page.detail());
     // A theme song a Stop is fading out as the first of two films comes: Jellyfin hearing that stop once the film has
     // started would go on to the second. Then another theme song, over a third film: a cut fade-out leaves no trace.
     const fadingOut = async fixes => {

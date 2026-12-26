@@ -154,10 +154,12 @@ function stopTheme() {
 }
 
 // Rule 7: whether a song or video of the user's loads or plays in one of Jellyfin's players, but the one now handed
-// theme media (its stream is that already).
+// theme media (its stream is that already). A load that Jellyfin has just stopped for that theme media answers as
+// started, its element empty (htmlMediaHelper.js 204-211): it plays nothing.
 function userPlaysBeside() {
-    var current = currentPlayer(foundPm);
-    return (jellyfinPlayer(current) && streamPlays(current.streamInfo) && !themeStream(current.streamInfo)) ||
+    var current = currentPlayer(foundPm), el = webPlayer(current) && loadElement(current);
+    return (jellyfinPlayer(current) && streamPlays(current.streamInfo) && !themeStream(current.streamInfo) &&
+            (!webPlayer(current) || (!!el && hasSource(el)))) ||
         openLoads.some(function (load) {
             return load.player.streamInfo === load.stream && !themeStream(load.stream);
         });
