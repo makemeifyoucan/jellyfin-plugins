@@ -42,9 +42,6 @@ test('deleted-rows', async check => {
     const card = await album(['deleted-rows'], { html: `<div class="card" data-id="${ONE}"></div>` });
     await card.del(ONE);
     check('deleted-rows: a card goes too', card.rows() === '');
-    const film = await album(['deleted-rows'], { html: `<div class="card" data-type="Movie" data-id="${ONE}"><div class="mediaSourceIndicator">2</div></div>` });
-    await film.del(ONE);
-    check('deleted-rows: a film with more versions goes too: its folder was deleted', film.rows() === '');
     const collection = await album(['deleted-rows'], { list: l => { l.notifyRefreshNeeded = () => {}; } });
     await collection.del(ONE);
     check('deleted-rows: a collection\'s list too: after a multi-select delete nothing draws it again', collection.rows() === '2');
@@ -58,7 +55,9 @@ test('deleted-rows', async check => {
     await same('a delete the server refused', { status: 401 });
     await same('something of the item deleted, not it', {}, 'http://srv/Items/' + ONE + '/Images/Primary');
     await same('a list Jellyfin can refresh', { list: l => { l.fetchData = () => Promise.resolve([]); } });
-    await same('an episode with another version', { html: `<div class="listItem" data-type="Episode" data-id="${ONE}"><div class="mediaSourceIndicator">2</div></div>` });
+    for (const type of ['Episode', 'Movie']) {
+        await same(type + ' with another version', { html: `<div class="listItem" data-type="${type}" data-id="${ONE}"><div class="mediaSourceIndicator">2</div></div>` });
+    }
     await same('a list React draws', { list: l => { delete l.refreshItems; } });
     await same('the play queue\'s rows', { html: `<div class="listItem" data-id="${ONE}" data-playlistitemid="q1"></div>` });
     await same('the TV layout', { layout: 'layout-tv' });

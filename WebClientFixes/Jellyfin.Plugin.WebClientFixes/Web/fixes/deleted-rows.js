@@ -8,9 +8,9 @@
 // answers (multiSelect.js 309-312). Seen live on 12.4 with no plugin.
 // Here, once the server has deleted an item, its rows and cards leave every such list on the pages kept open. Left:
 // - a list that can fetch, and React's;
-// - an episode with more versions: only its own file goes (Episode.cs v12.4 GetDeletePaths), and the server makes
-//   another version the episode, under its own id (LibraryManager.cs 503-537), so the row still stands for something. A
-//   film's versions share its folder, which goes whole (Video.cs GetDeletePaths);
+// - an item whose row shows more versions: the server may make another one the item, under its own id
+//   (LibraryManager.cs v12.4 503-537), and the page can't tell whether their files went too (Video.cs and Episode.cs,
+//   GetDeletePaths). A row too many is better than one missing;
 // - the play queue's rows (a queue entry's own id: the entry is still queued);
 // - the TV layout, where taking out the row with the focus could leave the remote with nothing to move from.
 // Not checked: a row gone doesn't show who took it out, as a list's own next page, sort or filter redraws it too.
@@ -20,7 +20,7 @@ function strandedRows(id) {
     var found = document.querySelectorAll('.itemsContainer .listItem[data-id], .itemsContainer .card[data-id]');
     return Array.prototype.filter.call(found, function (row) {
         if (idOf(row.getAttribute('data-id')) !== id || row.getAttribute('data-playlistitemid') ||
-            row.getAttribute('data-type') === 'Episode' && row.querySelector('.mediaSourceIndicator')) {
+            row.querySelector('.mediaSourceIndicator')) {
             return false;
         }
         var list = row.closest('.itemsContainer');
