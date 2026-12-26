@@ -188,7 +188,7 @@ test('skipped-load', async check => {
 });
 test('skipped-load', async check => {
     // Two plays over nothing, both as far as the server's PlaybackInfo: the first has started as the second reaches its
-    // player. A film and its page's theme songs (two, as a series can have), either way round, or a song.
+    // player. A film and its page's theme songs (two, as a series can have), either way round.
     const themes = [songItem('theme1'), Object.assign({}, THEME_PLAY, { items: [songItem('theme1'), songItem('theme2')] })];
     const run = async (fixes, first, second, opts) => {
         const t = await skips(fixes, opts);
@@ -210,9 +210,8 @@ test('skipped-load', async check => {
     check('skipped-load: a theme song started as a film is about to load is stopped, and Jellyfin told: the film plays alone, its queue kept, and a Stop ends it', alone(on, 'theme1', 'film1'), on.said);
     check('skipped-load: ...the same beside the other fixes of a loading item, none of them stepping in', alone(all, 'theme1', 'film1') && ['next-stop', 'stale-player', 'loading-place'].every(f => !appliedCount(all.w, f)), all.said);
     check('skipped-load: off: both sound, and a Stop ends the film alone (the bug)', off.heard.split(',').sort().join() === 'film1,theme1' && off.sounding() === 'theme1', off.said);
-    const [song, songOff, video] = await Promise.all([run('f=skipped-load', [song1], [film1]), run('f=', [song1], [film1]), run('f=skipped-load', themes, [filmItem('themevideo'), THEME_PLAY])]);
-    check('skipped-load: a song started as a film is about to load: the same', alone(song, 'song1', 'film1'), song.said);
-    check('skipped-load: off: both sound (the bug)', songOff.heard.split(',').length === 2, songOff.said);
+    const [song, video] = await Promise.all([run('f=skipped-load', [film1], [song1]), run('f=skipped-load', themes, [filmItem('themevideo'), THEME_PLAY])]);
+    check('skipped-load: a film of the user\'s started as a song picked before it is about to load plays on, as Jellyfin has it', /film1/.test(song.heard) && song.order === 'start film1,start song1' && !song.counted(), song.said);
     check('skipped-load: a theme song started as a theme video is about to load: the same', alone(video, 'theme1', 'themevideo'), video.said);
     const [late, lateOff] = await Promise.all(['f=skipped-load', 'f='].map(f => run(f, [film1], themes)));
     check('skipped-load: a theme song reaching its player as a film plays never plays: a Stop is for the film', late.first === 'film1' && late.heard === 'film1' && late.shown === 'film1' && late.queue === 'film1' && late.startedItems() === 'film1' && stopped(late), late.said);
@@ -225,6 +224,19 @@ test('skipped-load', async check => {
     check('skipped-load: a film in another plugin\'s player: nothing is stopped', other.heard.split(',').length === 2 && !other.counted() && !other.failed(), other.said);
     const app = await run('f=skipped-load', themes, [film1], { app: true, players: p => [p.exo, p.audio, p.video] });
     check('skipped-load: Android app: a film handed to the app\'s player stops the theme song', app.first === 'theme1' && app.exo.played.join() === 'film1' && !app.heard && app.shown === null && app.order === 'start theme1,stopped theme1' && stopped(app), app.said);
+    // The film picked again (or another) once the theme song has started: the first press's stream reaches its player
+    // during the fade-out Jellyfin gives the song for the second.
+    const again = await skips('f=skipped-load');
+    await again.pickHeld('info', film1); await again.pick(...themes); await until(() => again.now() === 'theme1', 9000); await followed();
+    again.pm.play({ items: [Object.assign({}, film2)], fullscreen: true }).catch(() => {});
+    await wait(250); const fading = again.audio._isFadingOut === true; await again.info();
+    await until(() => again.now() === 'film2', 9000); await followed();
+    check('skipped-load: a film picked while the first press of one is still answered: the later pick plays, and Jellyfin hears the player\'s stops again', fading && again.now() === 'film2' && again.sounding() === 'film2' && again.audio._callbacks.stopped.length > 0 && !again.failed(), `${fading} ${again.detail()}`);
+    // A theme song changing its stream: left to Jellyfin, which ignores a stop then.
+    const changing = await skips('f=skipped-load');
+    await changing.pickHeld('info', ...themes); await changing.pickHeld('info', film1); await changing.info(); await until(() => changing.now() === 'theme1', 9000); await followed();
+    changing.audio.isChangingStream = true; await changing.info(); await until(() => changing.now() === 'film1', 9000); await followed();
+    check('skipped-load: a theme song changing its stream is left alone', !changing.counted() && !changing.failed() && /theme1/.test(changing.sounding()), changing.detail());
     // Stopped while it loads, a film can still start (here next-stop is off): no theme song plays beside it.
     const left = await skips('f=skipped-load');
     await left.pickHeld('file', film1); await left.pm.stop(); await wait(500);

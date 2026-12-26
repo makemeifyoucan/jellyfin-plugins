@@ -29,14 +29,18 @@
 //    Else on to Jellyfin: that late start moves the queue's place (next-stop, "a load a stop ended").
 // 5. A player still current with no stream as its load is dropped is given that load's, as its late start gave it:
 //    playbackManager can't stop a player with none for the next pick, and that pick is lost (3617).
-// 6. An item that has started, the current one, as another of Jellyfin's players is handed a song or video, is stopped
-//    in its player, and Jellyfin hears it as any stop: reported, the queue emptied, no player current. Without the
-//    fade-out, which would end, and empty the queue, once that song or video had started.
-// 7. jellyfin-web's theme media isn't the user's pick: it passes over nothing but theme media, and reaching its player
-//    as a song or video of the user's loads or plays in another, it never plays. Nor does it once that item is
-//    stopped as it loads, until its play answers: Jellyfin can still start it (next-stop's first part).
+// jellyfin-web's theme media isn't the user's pick: it passes over nothing but theme media. So:
+// 6. Theme media that has started, the current item as another of Jellyfin's players is handed a stream, is stopped in
+//    its player, and Jellyfin hears it as any stop: reported, its queue emptied, no player current. Without the
+//    fade-out, which would end, and empty the queue, once the new item had started. Not while Jellyfin is stopping it
+//    for something else (it then doesn't listen for its 'stopped': 3623), a fade-out cut short never ending; nor
+//    while it changes its stream, a stop Jellyfin ignores (3539).
+// 7. Theme media reaching its player as a song or video of the user's loads or plays in another never plays. Nor does
+//    it once that item is stopped as it loads, until its play answers: Jellyfin can still start it (next-stop's first
+//    part).
 // The item that reaches a player last wins, not the one picked last: nothing ties a stream to its pick. With nothing
-// playing, a film's request can answer after the song picked over it. Jellyfin then plays both; here the film alone.
+// playing, a film's request can answer after the song picked over it. Jellyfin then plays both; here the film takes
+// the place of a song still loading, and one that has started plays on with it.
 // In one player a later item, theme media too, takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
 // start; a Live TV channel, whose stream on the server only a stop report closes (liveStream); photos and books, which
@@ -129,12 +133,13 @@ function streamPlays(stream) {
 }
 
 // Rule 6: another player is handed a stream (the same one's is the new one already, not started).
-function stopStarted() {
+function stopTheme() {
     var player = currentPlayer(foundPm);
-    if (webPlayer(player) && streamPlays(player.streamInfo)) {
-        foundPm._playNextAfterEnded = false; // as before the stop of any pick (2645): not on to the next in its queue
+    if (webPlayer(player) && streamPlays(player.streamInfo) && themeStream(player.streamInfo) &&
+        !player.isChangingStream && listening(player, 'stopped')) {
+        foundPm._playNextAfterEnded = false; // as before the stop of any pick (2645): not on to the next theme song
         player.stop(false);
-        applied('skipped-load', 'stopped an item that had started, as another began to load in another player');
+        applied('skipped-load', 'stopped a theme song or video as another item began to load');
     }
 }
 
@@ -164,7 +169,7 @@ function skipPlay(stream, play, player) {
         return play();
     }
     passLoads(player, stream);
-    attempt('a player\'s play', stopStarted, []);
+    attempt('a player\'s play', stopTheme, []);
     if (!webPlayer(player) || liveStream(stream)) {
         return play();
     }
