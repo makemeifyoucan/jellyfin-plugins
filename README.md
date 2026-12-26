@@ -332,12 +332,12 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   button like the ones beside it, with an ellipsis because it opens the browser's file picker. The file input itself is
   hidden (`class="hide"`) and offers only the page's kind of file (`accept=".zip"`); the server still checks what it
   gets. The input is emptied before the picker opens, so the same file can be picked again. Picking a file sends it at
-  once, as base64 text (`ApiClient.ajax` can't send a file); in a form it goes with Save instead, as DogEar's *Upload
-  cover*. While the file is sent the button is disabled; after that it takes the focus back only if it had it and
-  nothing else has it now. The page's result line (`role="status"`) says how it goes: "Uploading *file name*…", then
-  what came of it and where it is ("Uploaded. The copy is at the top."), or, in error-light text, why it wasn't taken
-  and what to do ("That isn't a settings copy. Choose the zip that Download saved, as it was saved."). A file over the
-  server's limit is refused before it is sent. When a file could do harm, the page says which ones to trust ("Upload
+  once, as base64 text (`ApiClient.ajax` can't send a file); in a form it goes with Save instead (DogEar's *Upload
+  cover*, by `fetch`). While the file is sent the button is disabled; after that it takes the focus back only if it had
+  it and nothing else has it now. The page's result line (`role="status"`) says how it goes: "Uploading *file name*…",
+  then what came of it and where it is ("Uploaded. The copy is at the top."), or, in error-light text, why it wasn't
+  taken and what to do ("That isn't a settings copy. Choose the zip that Download saved, as it was saved."). A file over
+  the server's limit is refused before it is sent. When a file could do harm, the page says which ones to trust ("Upload
   only copies you downloaded yourself").
 - **Facts:** names and values (a version, a path, "Running for") are a two-column `detailTable` with no header row,
   the name in the first column; they stay two columns on phones.
