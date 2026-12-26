@@ -7962,7 +7962,7 @@
     // Jellyfin's own comes: one at a book's beginning is there until the server moves it to the listener's place
     // (auto-resume).
     var heardAt = null;
-    var jump = null; // {from: the place it began at, heard: the ticks heard since, shown: the seconds seen since}
+    var jump = null; // {from: the place it began at, heard: the ticks heard since, shown: the seconds seen since, tapped}
 
     onPlayer('timeupdate seeking', noteHeard);
 
@@ -7988,8 +7988,8 @@
         var still = within(moved, JUMP_S) || within(moved - was.skipped, JUMP_S);
         // Back where it began: by the button, the slider or listening. Within a minute when a jump leads there.
         var back = !!jump && within(now - bookAt(jump.from), still ? 5 : JUMP_S);
-        if (back && !listened) {
-            sleepBack();
+        if (back && jump.tapped && !listened && sleep && sleep.mode === 'chapter' && currentChapter()) {
+            sleep.chapter = sleepChapter(sleep.bedtime); // "End of chapter": as if set anew where the button led
         }
         if (back && (still || jump.heard < JUMP_S * TICKS)) {
             jump = null; // a jump back after more listening leaves a place of its own
@@ -8012,15 +8012,6 @@
     // skipped, a step back after a pause set to more than a minute.
     function noJump(bookId) {
         heardAt = { book: normId(bookId), known: true };
-    }
-
-    // Back where a jump began: "End of chapter" ends with the chapter gone back to, as after a Previous, and bedtime's as if
-    // set there anew (sleepChapter), whichever chapter the jump left it with.
-    function sleepBack() {
-        retargetSleep();
-        if (sleep && sleep.bedtime && currentChapter()) {
-            sleep.chapter = sleepChapter(true);
-        }
     }
 
     // Whether the book plays on this page's own player, outside a SyncPlay group.
@@ -8062,6 +8053,7 @@
                 if (wayBackOpen()) {
                     state.creditsAllowed = jump.from.credits || state.creditsAllowed; // picked then: not skipped now
                     jump.shown = 0;
+                    jump.tapped = true;
                     seekBook(bookAt(jump.from)); // the jump is over once the book is there (noteHeard)
                 }
             });

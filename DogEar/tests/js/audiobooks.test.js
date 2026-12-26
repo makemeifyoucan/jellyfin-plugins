@@ -15865,9 +15865,6 @@ run(async () => {
         t.doc.querySelector('.abp-player .btnPlayPause').click();
         await wait(1300);
         const plays = !a.paused && a.currentTime < 11 * 60;
-        // Played there in two steps: in one it is a jump back to the chapter's end, where bedtime's timer is set anew.
-        playTo(t.w, a, 19 * 60);
-        await wait(1300);
         playTo(t.w, a, 20 * 60 - 0.4);
         await wait(1300);
         check('bedtime, "End of chapter" paused the book, gone back to the start of that chapter: it pauses at its end again', slept && plays && a.paused, { slept, plays, paused: a.paused, at: a.currentTime });
@@ -16950,6 +16947,38 @@ run(async () => {
             await landed(t);
             const back = a.currentTime;
             check('way back: bedtime\'s "End of chapter" ends with the chapter it was set for (' + how + ')', label === 'End of ch.' && /^Back to 9:4/.test(shown) && Math.abs(back - 9 * 60 - 45) < 1 && !await pausesBy(t, 10 * 60 + 5), label + ' ' + shown + ' ' + back + ' ' + a.currentTime);
+            w.close();
+        }
+
+        {
+            // "End of chapter" set in the last second of a chapter ends with the next one, and does so after a way back there.
+            const t = await playingAt(A1, 19 * 60 + 54.2), { w, doc, hub, a } = t;
+            await endOfChapter(t);
+            hub.seek(25 * MIN);
+            await landed(t);
+            tapBack(doc);
+            await landed(t);
+            const back = a.currentTime;
+            check('way back: "End of chapter" set as a chapter ends doesn\'t pause the book there', Math.abs(back - 19 * 60 - 59.5) < 0.4 && !await pausesBy(t, 20 * 60 + 5), back + ' ' + a.currentTime);
+            w.close();
+        }
+        {
+            // Bedtime's timer, a Previous on the lock screen, and the chapter heard again: a skip that comes by the place left
+            // is no way back.
+            const book = Object.assign({}, single, { Settings: { SleepTimer: 'chapter', BedtimeHour: new Date().getHours() } });
+            const t = await playingAt(A1, 15 * 60, { 'Audiobooks/Books/book1': book, __cfg: { SmartRewind: true } }), { w, doc, pm, a } = t;
+            const listen = to => { for (let s = a.currentTime; s < to; s += 4) { playTo(w, a, s); } playTo(w, a, to); };
+            await openQueue(w);
+            setHidden(doc, true);
+            listen(19 * 60 + 57);
+            pm.previousTrack();
+            await landed(t);
+            const from = a.currentTime;
+            listen(19 * 60 + 26);
+            pm.seek((19 * 60 + 56) * TICKS);
+            await landed(t);
+            const skipped = a.currentTime;
+            check('way back: a skip by the place left, minutes later, leaves bedtime\'s "End of chapter"', Math.abs(from - 10 * 60) < 1 && Math.abs(skipped - 19 * 60 - 56) < 1 && await pausesBy(t, 20 * 60 + 5), from + ' ' + skipped + ' ' + a.currentTime);
             w.close();
         }
 
