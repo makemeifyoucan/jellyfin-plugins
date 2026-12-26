@@ -1667,22 +1667,21 @@
 
         // The play that asked for an item whose start comes (seen: it has come), or none known. DogEar's is told by its
         // mark, however long ago it was asked; the queue may bring its item again, mark and all, which is no play's.
-        // Jellyfin's own have none: of those under way that start with the item and haven't come, the one that named
-        // this very item (a play's items are handed on as they are, `playbackmanager.js` 12.4 lines 1835-1839), or else
-        // the oldest asked from the place it starts at (ticks, when known), or else the oldest. With none that starts
-        // with it, an item a play starts with (only that one is given playOptions, 2353) is taken to be of a play that
-        // named an album, a playlist or a folder, handed what the server lists for it (translateItemsForPlayback,
-        // 1824): the oldest that may be one (it named an id, or an item with no media of its own) and hasn't come.
-        // Limit: of two such plays whose files come out of order, the older one's plays.
+        // Jellyfin's own have none: of those under way that haven't come, one that starts with the item: the one that
+        // named this very item (a play's items are handed on as they are, `playbackmanager.js` 12.4 lines 1835-1839),
+        // or else the oldest asked from the place it starts at (ticks, when known), or else the oldest. Or else the
+        // oldest that named the item's album, and is handed what the server lists for it (translateItemsForPlayback,
+        // 1824; a song or a book's file always names its album, jellyfin-server 12.4 DtoService.cs lines 1310-1315).
+        // Limit: a file handed to a play that named a playlist or a plain folder doesn't name it (its ParentId comes
+        // only when asked for, 1237, and jellyfin-web doesn't ask): it is of no play known, and is played.
         function startOf(item, ticks, seen, mark) {
-            var id = bareId(item && item.Id), own = /^dogear-/.test(mark);
+            var ids = [item && item.Id, item && item.AlbumId].map(bareId), own = /^dogear-/.test(mark);
             var open = own ? [] : starts.filter(function (s) { return underWay(s) && !s.came && !s.start; });
-            var all = open.filter(function (s) { return s.id === id; });
-            var first = function (fits) { return all.filter(fits)[0]; };
-            var listed = function (s) { return !!s.first && !(s.first.MediaType && !s.first.IsFolder); };
-            var folderPlay = item && item.playOptions ? open.filter(listed)[0] : null;
+            var first = function (fits) { return open.filter(fits)[0]; };
             var m = own ? marked[mark] : first(function (s) { return s.first === item; })
-                || first(function (s) { return s.ticks === ticks; }) || all[0] || folderPlay;
+                || first(function (s) { return s.id === ids[0] && s.ticks === ticks; })
+                || first(function (s) { return s.id === ids[0]; })
+                || first(function (s) { return !!s.id && s.id === ids[1]; });
             if (m && seen) {
                 m.came = true;
                 delete marked[mark];
