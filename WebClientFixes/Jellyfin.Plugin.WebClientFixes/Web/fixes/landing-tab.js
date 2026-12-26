@@ -10,7 +10,7 @@
 // the default screens in them are copied to the device, where the modern layout reads them. Taken from the answer as it
 // comes, never from jellyfin-web's cache of it: that is kept a minute and across reloads, and would put back the screen
 // from before a change just made here. The server's choice always wins, as in the Home settings: one made here whose save
-// never reached the server goes, and is chosen again there.
+// never reached the server goes, and one it hadn't written yet as it answered comes back at a later load.
 // Not checked: a Jellyfin that reads the server's own changes nothing this could see.
 var USER_SETTINGS_URL = /\/DisplayPreferences\/usersettings\?(?:.*&)?userId=([0-9a-f-]+)/i;
 
