@@ -648,6 +648,13 @@
             return (mediaType || '').toLowerCase() === 'audio';
         };
 
+        // No remux (playbackmanager.js v12.4 lines 489-494): Jellyfin's is MPEG-TS (StreamBuilder.cs v12.4 lines 130-134,
+        // 485-500), which no audio element plays, so each start and seek of an MP3 book with "Always remux MP3" failed
+        // once before its conversion was asked for (dogear-bug-mka-fails-before-fallback).
+        self.supportsPlayMethod = function (method) {
+            return method !== 'DirectStream';
+        };
+
         self.canPlayItem = function (item) {
             return !!item && item.Type === 'AudioBook';
         };
@@ -2423,26 +2430,30 @@
 
     // ================================================================ the device profile
 
-    // The device's profile (appHost's) for the files this player plays, with three changes:
+    // The device's profile (appHost's) for the files this player plays, with these changes:
     // - Without HLS for audio: a progressive stream plays in a plain element, and a seek in a transcode asks for a new
     //   stream from there (seekable() is false for them).
     // - MP4 audio (m4b, m4a) in every codec the element plays there: jellyfin-web's own profile plays them only in AAC,
-    //   so an Opus m4b (what Combine or convert makes) or an MP3 or FLAC one would go to the server, which remuxes a
-    //   codec the profile names elsewhere into MPEG-TS, a stream an audio element can't play.
+    //   so an Opus m4b (what Combine or convert makes) or an MP3 or FLAC one would go to the server, which converts it.
+    // - Matroska audio (mka) where the element plays it, as Chromium does: jellyfin-web's own profile names none.
+    //   Neither where jellyfin-web overrules the element's yes: Matroska in Firefox, which loads the whole file first, and
+    //   Opus, in MP4 too, on an Xbox and older LG TVs (browserDeviceProfile.js v12.4 lines 177-184, 207-221).
     // - Where the profile lets every audio file play as it is (the desktop app's, made for its mpv player, which plays
     //   anything), what this element can play instead: Qt's official Windows and macOS builds have no AAC, for one.
     function deviceProfile(base) {
         var p = base ? Object.assign({}, base) : { MaxStreamingBitrate: 120000000, MaxStaticBitrate: 100000000, MusicStreamingTranscodingBitrate: 384000, DirectPlayProfiles: [], TranscodingProfiles: [], ContainerProfiles: [], CodecProfiles: [], SubtitleProfiles: [] };
         p.DirectPlayProfiles = p.DirectPlayProfiles || [];
         p.TranscodingProfiles = p.TranscodingProfiles || [];
-        var own = elementProfiles();
-        var anything = !base || p.DirectPlayProfiles.some(function (d) { return d.Type === 'Audio' && !d.Container; });
+        var some = function (type, test) { return p.DirectPlayProfiles.some(function (d) { return d.Type === type && test(d); }); };
+        var anything = !base || some('Audio', function (d) { return !d.Container; });
+        var mkv = some('Video', function (d) { return d.Container === 'mkv'; });
+        var own = elementProfiles(anything || some('Audio', function (d) { return d.Container === 'opus'; }));
         if (anything) {
             p.DirectPlayProfiles = p.DirectPlayProfiles.filter(function (d) { return d.Type !== 'Audio'; }).concat(own.direct);
             p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) { return t.Type !== 'Audio'; }).concat(own.transcode);
             return p;
         }
-        p.DirectPlayProfiles = p.DirectPlayProfiles.concat(own.direct.filter(function (d) { return d.Container === MP4; }));
+        p.DirectPlayProfiles = p.DirectPlayProfiles.concat(own.direct.filter(function (d) { return d.Container === MP4 || (d.Container === MKA && mkv); }));
         p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) {
             return !(t.Type === 'Audio' && t.Protocol === 'hls');
         });
@@ -2452,10 +2463,11 @@
         return p;
     }
 
-    var MP4 = 'mp4,m4a,m4b,mov';
+    var MP4 = 'mp4,m4a,m4b,mov', MKA = 'mka', CODEC_STRINGS = { aac: 'mp4a.40.2', mp3: 'mp4a.6B' };
 
-    // What an audio element here can play, asked of the element itself.
-    function elementProfiles() {
+    // What an audio element here can play, asked of the element itself. opus: whether jellyfin-web's profile names Opus. Where
+    // it doesn't though the element says yes to jellyfin-web's own question (line 186), it overruled that answer.
+    function elementProfiles(opus) {
         var a = document.createElement('audio');
         var can = function (type) {
             try {
@@ -2464,33 +2476,17 @@
                 return false;
             }
         };
-        var mp4 = [['aac', 'mp4a.40.2'], ['mp3', 'mp4a.6B'], ['flac', 'flac'], ['opus', 'opus'], ['alac', 'alac']]
-            .filter(function (c) { return can('audio/mp4; codecs="' + c[1] + '"'); })
-            .map(function (c) { return c[0]; });
-        var direct = [];
-        if (mp4.length) {
-            direct.push({ Container: MP4, AudioCodec: mp4.join(','), Type: 'Audio' });
-        }
-        if (can('audio/mpeg')) {
-            direct.push({ Container: 'mp3', AudioCodec: 'mp3', Type: 'Audio' });
-        }
-        if (can('audio/aac')) {
-            direct.push({ Container: 'aac', AudioCodec: 'aac', Type: 'Audio' });
-        }
-        if (can('audio/flac')) {
-            direct.push({ Container: 'flac', Type: 'Audio' });
-        }
-        var ogg = [['opus', 'opus'], ['vorbis', 'vorbis']].filter(function (c) { return can('audio/ogg; codecs="' + c[1] + '"'); })
-            .map(function (c) { return c[0]; });
-        if (ogg.length) {
-            direct.push({ Container: 'ogg,oga', AudioCodec: ogg.join(','), Type: 'Audio' });
-        }
-        if (can('audio/webm; codecs="opus"')) {
-            direct.push({ Container: 'webm', AudioCodec: 'opus', Type: 'Audio' });
-        }
-        if (can('audio/wav')) {
-            direct.push({ Container: 'wav', Type: 'Audio' });
-        }
+        opus = opus || !can('audio/ogg; codecs="opus"');
+        // A container's entry, with the codecs the element plays in it; none when it plays none of them.
+        var holding = function (container, type, codecs) {
+            var played = codecs.filter(function (c) { return (opus || c !== 'opus') && can(type + '; codecs="' + (CODEC_STRINGS[c] || c) + '"'); });
+            return played.length ? [{ Container: container, AudioCodec: played.join(','), Type: 'Audio' }] : [];
+        };
+        var whole = function (container, type, codec) { return can(type) ? [{ Container: container, AudioCodec: codec, Type: 'Audio' }] : []; };
+        var direct = [].concat(holding(MP4, 'audio/mp4', ['aac', 'mp3', 'flac', 'opus', 'alac']),
+            holding(MKA, 'audio/x-matroska', ['aac', 'mp3', 'flac', 'opus', 'vorbis']),
+            whole('mp3', 'audio/mpeg', 'mp3'), whole('aac', 'audio/aac', 'aac'), whole('flac', 'audio/flac'),
+            holding('ogg,oga', 'audio/ogg', ['opus', 'vorbis']), holding('webm', 'audio/webm', ['opus']), whole('wav', 'audio/wav'));
         var format = can('audio/aac') ? 'aac' : 'mp3';
         var transcode = ['Streaming', 'Static'].map(function (context) {
             return { Container: format, Type: 'Audio', AudioCodec: format, Context: context, Protocol: 'http', MaxAudioChannels: '2' };
