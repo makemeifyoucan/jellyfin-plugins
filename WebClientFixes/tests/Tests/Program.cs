@@ -1828,6 +1828,10 @@ using (var dfHttp = new HttpClient())
     // A version has the pictures of the film's first one as its own (Video.UpdateToRepositoryAsync), 12.4.
     var dfCuts = await DfShared("alike-cuts", ["Film.mkv", "Film 1080p.mkv", "Film 1080p-poster.jpg", "Film-2.mkv", "Film-2.jpg", "Film-poster.jpg"], "Film 1080p-poster.jpg", "Film-2.jpg", "Film-poster.jpg");
     Check("delete-folder: a film's version deleted: the poster of the one that stays, which Jellyfin has as both's, stays", dfCuts == "Film 1080p-poster.jpg,Film 1080p.mkv,Film-2.jpg,Film-2.mkv" && DfStepped() == 40, $"{dfCuts} {DfStepped()}");
+    string[] dfEditions = ["Dune.epub", "Dune.mobi", "Dune.jpg", "Dune.txt"];
+    var dfEdition = await DfOther(new Book(), "alike-editions", dfEditions, "Dune.jpg") + " then " + await DfOther(new Book(), "alike-editions", dfEditions[1..], "Dune.jpg");
+    var dfEncodes = await DfOther(new MediaBrowser.Controller.Entities.Audio.Audio(), "alike-encodes", ["Love.mp3", "Love.flac", "Love.lrc"]);
+    Check("delete-folder: two books or songs of one name: what both use stays until the last goes", dfEdition == "Dune.jpg,Dune.mobi,Dune.txt then " && dfEncodes == "Love.flac,Love.lrc" && DfStepped() == 42, $"{dfEdition} {dfEncodes} {DfStepped()}");
     Check("delete-folder: outside a delete, Jellyfin's listing is whole", BaseItem.FileSystem.GetFiles(DfPath("alike"), [".jpg", ".bif"], false, false).Count() == 4, "listed");
     dfWorld.Library = null;
     dfWorld.Fails = true;
