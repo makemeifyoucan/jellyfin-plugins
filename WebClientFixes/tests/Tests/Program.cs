@@ -17,8 +17,10 @@ using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Serialization;
+using MediaBrowser.Model.Session;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -52,7 +54,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,landing-tab,book-reader,list-pick,deleted-rows,shuffle-order,repeat-mode,library-flash,back-place,random-sort,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,skipped-load,next-stop,loading-place,early-tracks,early-pause,playing-favorite,late-stop,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,landing-tab,book-reader,list-pick,deleted-rows,shuffle-order,repeat-mode,library-flash,back-place,random-sort,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,skipped-load,next-stop,loading-place,early-tracks,early-pause,playing-favorite,late-stop,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -734,7 +736,7 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
-var serverOnly = new[] { "playing-favorite", "late-stop", "app-script-cache", "sessions-hardware", "library-add-scan" };
+var serverOnly = new[] { "playing-favorite", "late-stop", "remote-sessions", "app-script-cache", "sessions-hardware", "library-add-scan" };
 Check("catalogue: the fixes made on the server alone are those marked OnServer", string.Join(",", FixCatalog.All.Where(f => f.OnServer).Select(f => f.Id).Order(StringComparer.Ordinal)) == string.Join(",", serverOnly.Order(StringComparer.Ordinal)));
 // A fix checked by clean passes whose section in fixes.js sends none has them recorded by the server (CleanOnServer),
 // and only such a fix: a device's clean of it is refused, so one marked by mistake could never be switched off.
@@ -1749,6 +1751,154 @@ using (var libHttp = new HttpClient())
 
 await libApp.StopAsync();
 
+// ---------------- remote-sessions on the server: a Sessions message without the sessions its user may control
+// The plugin's registration, after Jellyfin's own (SessionInfoWebSocketListener below, as 12.4's), and connections that
+// keep what they are sent. A message goes out at SessionStarted.
+var rsSessions = new List<SessionInfo>();
+Action<object?, SessionEventArgs> rsHear = (_, _) => { };
+var rsManager = Fake<ISessionManager>.Of((m, a) =>
+{
+    if (m.Name == "add_SessionStarted")
+    {
+        var heard = (EventHandler<SessionEventArgs>)a![0]!;
+        rsHear = (o, e) => heard(o, e);
+    }
+
+    return m.Name switch
+    {
+        "get_Sessions" => rsSessions,
+        "ToSessionInfoDto" => a![0] is SessionInfo x ? new MediaBrowser.Model.Dto.SessionInfoDto { Id = x.Id, TranscodingInfo = x.TranscodingInfo } : null,
+        _ => null
+    };
+});
+JfUser RsUser(string name, bool admin = false, bool others = false, bool shared = false)
+{
+    var u = new JfUser(name, "a", "b");
+    u.AddDefaultPermissions();
+    u.SetPermission(PermissionKind.IsAdministrator, admin);
+    u.SetPermission(PermissionKind.EnableRemoteControlOfOtherUsers, others);
+    u.SetPermission(PermissionKind.EnableSharedDeviceControl, shared);
+    return u;
+}
+
+var (rsAdmin, rsMay, rsShared, rsOwn, rsTarget) = (RsUser("admin", admin: true, others: true, shared: true), RsUser("may", others: true, shared: true), RsUser("shared", shared: true), RsUser("own"), RsUser("target"));
+var rsUsers = new[] { rsAdmin, rsMay, rsShared, rsOwn, rsTarget };
+void RsSession(string id, Guid user, bool remote = true) => rsSessions.Add(new SessionInfo(rsManager, NullLogger.Instance)
+{
+    Id = id,
+    UserId = user,
+    DeviceId = id + "-device",
+    Capabilities = new MediaBrowser.Model.Session.ClientCapabilities { SupportsMediaControl = remote },
+    SessionControllers = [Fake<ISessionController>.Of((m, _) => m.ReturnType == typeof(bool) ? remote : null)],
+    TranscodingInfo = id == "phone" ? new TranscodingInfo { HardwareAccelerationType = HwAccel.qsv, VideoCodec = "h264" } : null
+});
+RsSession("phone", rsTarget.Id);
+RsSession("tv", Guid.Empty);
+RsSession("api", rsTarget.Id, remote: false);
+RsSession("barred", rsTarget.Id);
+foreach (var u in rsUsers.Take(4))
+{
+    RsSession("of-" + u.Username, u.Id);
+}
+
+var rsLog = new FixLog(new ListLogger());
+var rsServices = new ServiceCollection();
+rsServices.AddLogging();
+rsServices.AddSingleton(rsManager);
+rsServices.AddSingleton(rsLog);
+rsServices.AddSingleton(Fake<IUserManager>.Of((m, a) => m.Name == "GetUserById" ? rsUsers.FirstOrDefault(u => u.Id.Equals((Guid)a![0]!)) : null));
+rsServices.AddSingleton(Fake<MediaBrowser.Controller.Devices.IDeviceManager>.Of((m, a) => m.Name == "CanAccessDevice" ? !Equals(a![1], "barred-device") : null));
+rsServices.AddSingleton<IWebSocketListener, OtherListener>();
+rsServices.AddSingleton<IWebSocketListener, SessionInfoWebSocketListener>(); // Jellyfin's
+RemoteSessions.Register(rsServices); // as PluginServiceRegistrator does
+await using (var rsProvider = rsServices.BuildServiceProvider())
+{
+    var listeners = rsProvider.GetServices<IWebSocketListener>().ToList();
+    var other = (OtherListener)listeners[0];
+    var sockets = new List<TestSocket>();
+    async Task<TestSocket> Subscribe(JfUser? user, bool apiKey = false)
+    {
+        var socket = new TestSocket(new AuthorizationInfo { User = user, IsApiKey = apiKey, DeviceId = "on-" + user?.Username + sockets.Count, Device = user?.Username + "'s phone", Client = "Jellyfin Web" });
+        sockets.Add(socket);
+        await Tell(socket, SessionMessageType.SessionsStart, "0,0");
+        return socket;
+    }
+
+    async Task Tell(TestSocket socket, SessionMessageType type, string data = "")
+    {
+        foreach (var listener in listeners)
+        {
+            await listener.ProcessMessageAsync(new WebSocketMessageInfo { MessageType = type, Data = data, Connection = socket });
+        }
+    }
+
+    // What the next message holds, for each socket, as "id,id,..."; "-" for none within a moment.
+    async Task<string> Next(params TestSocket[] to)
+    {
+        var waits = to.Select(t => t.Next()).ToList();
+        rsHear(null, new SessionEventArgs());
+        var got = new List<string>();
+        foreach (var wait in waits)
+        {
+            got.Add(await Task.WhenAny(wait, Task.Delay(wait == waits[0] || got[0] != "-" ? 400 : 1)) == wait ? string.Join(",", (await wait).Select(x => x.Id)) : "-");
+        }
+
+        return string.Join(" | ", got);
+    }
+
+    int RsStepped() => rsLog.Status().Single(x => x.Id == "remote-sessions").Count;
+    var rsRetire = Retirement("remote-sessions");
+    rsRetire.OnStartup(new Version(12, 4, 0), cfg);
+    cfg.FixRemoteSessions = true;
+    Check("remote-sessions: in the place of Jellyfin's listener alone, the others as they were", listeners.Count == 2 && listeners[1] is RemoteSessionsListener);
+    var may = await Subscribe(rsMay);
+    var got = await Next(may);
+    Check("remote-sessions: a user who may control others': their devices and the shared one added, not one that can't be controlled or is barred to them", got == "of-may,phone,tv,of-admin,of-shared,of-own", got);
+    var hwSent = may.Last.Single(x => x.Id == "phone").TranscodingInfo!;
+    Check("remote-sessions: another user's transcode as the cast menu's list shows it (no hardware acceleration), the live one untouched", hwSent.HardwareAccelerationType == HwAccel.none && hwSent.VideoCodec == "h264" && rsSessions[0].TranscodingInfo!.HardwareAccelerationType == HwAccel.qsv);
+    await Next(may);
+    Check("remote-sessions: counted once a connection", RsStepped() == 1, $"{RsStepped()}");
+    var (sharer, own, admin, key) = (await Subscribe(rsShared), await Subscribe(rsOwn), await Subscribe(rsAdmin), await Subscribe(null, apiKey: true));
+    got = await Next(sharer, own, admin, key);
+    const string Everything = "phone,tv,api,barred,of-admin,of-may,of-shared,of-own";
+    Check("remote-sessions: shared devices alone for a user who may control those; nothing added for a user who may control neither, an administrator or an API key", got == $"of-shared,tv | of-own | {Everything} | {Everything}" && RsStepped() == 2, $"{got} {RsStepped()}");
+    rsMay.SetPermission(PermissionKind.EnableRemoteControlOfOtherUsers, false);
+    var taken = await Next(may);
+    rsMay.SetPermission(PermissionKind.EnableRemoteControlOfOtherUsers, true);
+    Check("remote-sessions: the permission taken away: no longer added, on the same connection", taken == "of-may,tv", taken);
+    Check("remote-sessions: Jellyfin's other listeners hear of the connection itself", other.Heard.Count == 5 && other.Heard.All(c => c is TestSocket));
+    await Tell(may, SessionMessageType.SessionsStop);
+    var stopped = await Next(may);
+    await Tell(may, SessionMessageType.SessionsStart, "0,0");
+    var resumed = await Next(may);
+    Check("remote-sessions: a Stop stops the messages, and a Start begins them again", stopped == "-" && resumed.Contains("phone", StringComparison.Ordinal), $"{stopped} {resumed}");
+    cfg.FixRemoteSessions = false;
+    var rsOff = await Next(may);
+    cfg.FixRemoteSessions = true;
+    var rsOn = await Next(may);
+    Check("remote-sessions: switched off, the bug; back on, no restart: added", rsOff == "of-may" && rsOn.Contains("phone", StringComparison.Ordinal), $"{rsOff} {rsOn}");
+
+    // The connections so far closed: each new one tells once.
+    foreach (var socket in sockets)
+    {
+        await Tell(socket, SessionMessageType.SessionsStop);
+    }
+
+    // Checking, after a Jellyfin upgrade: a Jellyfin that sends them all a clean pass; one that doesn't the bug.
+    rsRetire.OnStartup(new Version(12, 5, 0), cfg);
+    SessionInfoWebSocketListener.Fixed = true;
+    await Next(await Subscribe(rsMay), await Subscribe(rsOwn), await Subscribe(rsAdmin));
+    var rsClean = S(rsRetire, "remote-sessions");
+    SessionInfoWebSocketListener.Fixed = false;
+    var bug = await Subscribe(rsMay);
+    got = await Next(bug);
+    var rsBug = S(rsRetire, "remote-sessions");
+    Check("remote-sessions: checking: a message with them all a clean pass (one, from the user it concerns), one without the bug, and added all the same", rsClean.Mode == FixMode.Checking && rsClean.Clean == 1 && rsBug.Mode == FixMode.Active && rsBug.Reason!.Contains("left sessions a user may control out", StringComparison.Ordinal) && got.Contains("phone", StringComparison.Ordinal), $"{rsClean.Mode} {rsClean.Clean} {rsBug.Mode} {rsBug.Reason} {got}");
+    var rsRetired = RetiredByJellyfin("remote-sessions");
+    got = await Next(bug);
+    Check("remote-sessions: retired: left alone", S(rsRetired, "remote-sessions").Mode == FixMode.Retired && got == "of-may", got);
+}
+
 // ---------------- late-stop on the server: the next item, cleared by a transcoded item's late Stop, put back
 await LateStopTests.Run((name, ok, detail) => Check(name, ok, detail), name => Retirement(name), id => RetiredByJellyfin(id), () => now = now.AddDays(1));
 
@@ -2669,6 +2819,102 @@ class Fake<T> : System.Reflection.DispatchProxy
 }
 
 // Jellyfin's sign-in as its claims come out (the user, administrator or not, the device), from the test's headers.
+// remote-sessions' test world. Jellyfin 12.4's listener by its name, which the fix goes by: its GetDataToSendForConnection
+// (SessionInfoWebSocketListener.cs 62-76). Fixed: a Jellyfin that sends such a user the sessions of others too.
+public sealed class SessionInfoWebSocketListener : BasePeriodicWebSocketListener<IEnumerable<MediaBrowser.Model.Dto.SessionInfoDto>, WebSocketListenerState>
+{
+    private readonly ISessionManager _sessions;
+
+    public SessionInfoWebSocketListener(ILogger<SessionInfoWebSocketListener> logger, ISessionManager sessions)
+        : base(logger)
+    {
+        _sessions = sessions;
+        sessions.SessionStarted += (_, _) => SendData(true);
+    }
+
+    public static bool Fixed { get; set; }
+
+    protected override SessionMessageType Type => SessionMessageType.Sessions;
+
+    protected override SessionMessageType StartType => SessionMessageType.SessionsStart;
+
+    protected override SessionMessageType StopType => SessionMessageType.SessionsStop;
+
+    protected override Task<IEnumerable<MediaBrowser.Model.Dto.SessionInfoDto>> GetDataToSend() => Task.FromResult(_sessions.Sessions.Select(_sessions.ToSessionInfoDto));
+
+    protected override Task<IEnumerable<MediaBrowser.Model.Dto.SessionInfoDto>> GetDataToSendForConnection(IWebSocketConnection connection)
+    {
+        var sessions = _sessions.Sessions;
+        if (!Fixed && connection.AuthorizationInfo is { User: { } user, IsApiKey: false } && !user.HasPermission(PermissionKind.IsAdministrator))
+        {
+            sessions = sessions.Where(s => s.UserId.Equals(user.Id) || s.ContainsUser(user.Id));
+        }
+
+        return Task.FromResult(sessions.Select(_sessions.ToSessionInfoDto));
+    }
+}
+
+// Another of Jellyfin's listeners: the connections it hears of.
+public sealed class OtherListener : IWebSocketListener
+{
+    public List<IWebSocketConnection> Heard { get; } = new();
+
+    public Task ProcessMessageAsync(WebSocketMessageInfo message)
+    {
+        Heard.Add(message.Connection);
+        return Task.CompletedTask;
+    }
+
+    public Task ProcessWebSocketConnectedAsync(IWebSocketConnection connection, HttpContext httpContext) => Task.CompletedTask;
+}
+
+// A device's connection, which keeps the last Sessions message sent to it.
+public sealed class TestSocket : IWebSocketConnection
+{
+    private TaskCompletionSource<List<MediaBrowser.Model.Dto.SessionInfoDto>> _next = new();
+
+    public TestSocket(AuthorizationInfo by) => AuthorizationInfo = by;
+
+    public event EventHandler<EventArgs>? Closed { add { } remove { } }
+
+    public List<MediaBrowser.Model.Dto.SessionInfoDto> Last { get; private set; } = new();
+
+    public DateTime LastActivityDate => DateTime.UtcNow;
+
+    public DateTime LastKeepAliveDate { get; set; }
+
+    public Func<WebSocketMessageInfo, Task>? OnReceive { get; set; }
+
+    public System.Net.WebSockets.WebSocketState State => System.Net.WebSockets.WebSocketState.Open;
+
+    public AuthorizationInfo AuthorizationInfo { get; }
+
+    public IPAddress? RemoteEndPoint => null;
+
+    public Task<List<MediaBrowser.Model.Dto.SessionInfoDto>> Next() => (_next = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+    public Task SendAsync(MediaBrowser.Controller.Net.WebSocketMessages.OutboundWebSocketMessage message, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task SendAsync<T>(MediaBrowser.Controller.Net.WebSocketMessages.OutboundWebSocketMessage<T> message, CancellationToken cancellationToken)
+    {
+        Last = ((IEnumerable<MediaBrowser.Model.Dto.SessionInfoDto>)message.Data!).ToList();
+        _next.TrySetResult(Last);
+        return Task.CompletedTask;
+    }
+
+    public Task ReceiveAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    public void ApplyRequestCulture()
+    {
+    }
+
+    public void Dispose()
+    {
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
 // sessions-hardware's test world: the sessions SessionManager holds, and the waits a test sets the listing to.
 public sealed class HwWorld
 {

@@ -171,6 +171,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the server handles each sign-in's playback Starts and Stops in the order they arrive, and ends a Stop's transcode as it arrives, so that a transcoded item's Stop no longer clears the next item from the session (not reported to Jellyfin).</summary>
     public bool FixLateStop { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the server also sends a user who isn't an administrator the sessions of others they may control, so that their remote control stays connected (jellyfin #18286).</summary>
+    public bool FixRemoteSessions { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether jellyfin-web's audio player, when a stop cuts its fade-out short (something played within about 0.7 s of a stop), has its fade-out flag cleared and its volume put back, instead of no longer reporting its time or saving volume changes until the page is reloaded (not reported to Jellyfin).</summary>
     public bool FixAudioFade { get; set; } = true;
 

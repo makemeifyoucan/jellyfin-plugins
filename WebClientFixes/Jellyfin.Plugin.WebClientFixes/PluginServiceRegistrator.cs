@@ -33,6 +33,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         // library-add-scan: one instance (it notes the libraries added during a scan until it ends), on AddVirtualFolder alone.
         serviceCollection.AddSingleton<LibraryAddScanFilter>();
         serviceCollection.Configure<MvcOptions>(LibraryAddScanFilter.Register);
+        // remote-sessions: before Jellyfin's own listener of the Sessions messages.
+        RemoteSessions.Register(serviceCollection);
         // late-stop: one instance (it follows what each session plays), among Jellyfin's start, report and stop
         // listeners.
         serviceCollection.AddSingleton<LateStopRepair>();
