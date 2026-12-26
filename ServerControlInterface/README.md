@@ -268,9 +268,9 @@ with why. A task or a plugin that saves its settings even later writes over them
 - **Never:** the database engine's settings, which must match the database, General settings from before Jellyfin's
   first setup was finished, which would open the setup again to anyone, a file with a control character in it (pasted
   into a setting, say) or General settings Jellyfin can't read, which it would replace with its defaults, and a file of
-  Jellyfin's or a plugin's under a name in other capitals (`Encoding.xml` for `encoding.xml`), or one of Jellyfin's that this
-  server has only under such a name. On Windows, where Jellyfin reads that one too, rename it on the server: the copies
-  made from then on can be put back.
+  Jellyfin's or a plugin's under a name in other capitals (`Encoding.xml` for `encoding.xml`). On Windows, where Jellyfin
+  reads that one too, rename it on the server before you put General or Transcoding back, or the folders it names (next
+  point) are lost: the plugin looks for them under the exact name only. The copies made from then on can be put back.
 - **Not the folders you chose** for Jellyfin's cache and metadata (in General) and for transcoding, nor the ffmpeg set in
   `encoding.xml` (both in Transcoding): those in use now stay, since Jellyfin may not start with one that has gone. When
   the copy has others the form names them. The dashboard sets a folder, and tries it first. With the file itself lost,

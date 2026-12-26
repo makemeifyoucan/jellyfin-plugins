@@ -135,7 +135,7 @@ public static class SettingsPutBackRules
         // Exact names alone, on Windows too, where any other case is the same file: the rules below go by them, and elsewhere
         // nothing would read what was put back. A plugin that is turned off doesn't say its file's name, and isn't held to one.
         var plugin = IsPlugin(path) ? Installed(path, copy, now) : null;
-        if (SettingsParts.IsRecased(path) || OnlyRecased(path, now) || (plugin?.File is { } read && SettingsFiles.PluginsPrefix + read != path))
+        if (SettingsParts.IsRecased(path) || (plugin?.File is { } read && SettingsFiles.PluginsPrefix + read != path))
         {
             return SettingsBackupChoice.Recased;
         }
@@ -179,10 +179,6 @@ public static class SettingsPutBackRules
             true => null
         };
     }
-
-    // Whether the server has one of Jellyfin's own files under a name in another case alone: on Windows that is the one in use.
-    private static bool OnlyRecased(string path, SettingsNow now)
-        => !now.Files.ContainsKey(path) && now.Files.Keys.Any(f => string.Equals(f, path, StringComparison.OrdinalIgnoreCase) && SettingsParts.IsRecased(f));
 
     /// <summary>Whether the server has a file as it is in a copy, but for the folders that stay (<see cref="FoldersIn"/>).</summary>
     public static bool Same(string path, byte[] then, SettingsNow now)
