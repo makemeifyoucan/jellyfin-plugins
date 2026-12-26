@@ -48,7 +48,7 @@ public sealed partial class AudibleSource
             .Select(c =>
             {
                 titles.TryGetValue(c.Asin, out var t);
-                return new SeriesEntry(c.Asin, c.Sequence, Number(c.Sequence), string.IsNullOrWhiteSpace(t.Title) ? "Book " + c.Sequence : t.Title, t.Year, c.Placeholder || t.Future, t.Cover);
+                return new SeriesEntry(c.Asin, c.Sequence, Number(c.Sequence), string.IsNullOrWhiteSpace(t.Title) ? "Book " + c.Sequence : t.Title, t.Year, c.Placeholder || t.Future, t.Cover, seriesAsin);
             })
             .OrderBy(e => e.Number ?? decimal.MaxValue)
             .ToList();
@@ -57,7 +57,8 @@ public sealed partial class AudibleSource
     // The series these books are in: the one most of them are in with a number, which leaves out a book matched to a wrong
     // one, another edition or a box set. Audible gives a book every series it is in, in no order: a sub-series ("Discworld:
     // Ankh-Morpork City Watch") and the one around it hold the same books, bar an edition listed in one of them alone. So of
-    // that one and those it shares a book with, the one whose title is closest to the folder's name.
+    // that one and those holding half of its books or more (one of them, for a series of the folder's very name), the one
+    // whose title is closest to the folder's name.
     private async Task<string?> SeriesAsinAsync(string catalog, IEnumerable<string> bookAsins, string? seriesName, CancellationToken ct)
     {
         // Asked for none, or for something that is no ASIN (typed as one), Audible answers with its newest releases.
@@ -69,12 +70,13 @@ public sealed partial class AudibleSource
 
         using var doc = await GetJsonAsync($"{catalog}?asins={string.Join(',', asins.Select(Q))}&response_groups=series", ct).ConfigureAwait(false);
         var found = (doc?.RootElement.Arr("products") ?? [])
-            .SelectMany((p, book) => p.Arr("series").Select(s => (Asin: s.Str("asin"), Closeness: Closeness(seriesName, s.Str("title")), Numbered: !string.IsNullOrEmpty(s.Str("sequence")), Book: book)))
-            .Where(s => !string.IsNullOrEmpty(s.Asin) && (s.Numbered || s.Closeness == 1))
+            .SelectMany((p, book) => p.Arr("series").Select(s => (Asin: s.Str("asin"), Closeness: Closeness(seriesName, s.Str("title")), Number: s.Str("sequence"), Book: book)))
+            .Where(s => !string.IsNullOrEmpty(s.Asin) && !string.IsNullOrWhiteSpace(s.Number)) // no number: no place to compare (ChildrenAsync)
             .GroupBy(s => s.Asin, (asin, of) => { var all = of.ToList(); return (Asin: asin, all[0].Closeness, Books: all.Select(s => s.Book).ToHashSet()); })
             .OrderByDescending(s => s.Books.Count).ThenByDescending(s => s.Closeness)
             .ToList();
-        return found.Where(s => s.Books.Overlaps(found[0].Books)).OrderByDescending(s => s.Closeness).FirstOrDefault().Asin;
+        return found.Where(s => s.Books.Count(found[0].Books.Contains) is > 0 and var shared && (s.Closeness == 1 || shared * 2 >= found[0].Books.Count))
+            .OrderByDescending(s => s.Closeness).FirstOrDefault().Asin;
     }
 
     // How close a series' title is to the folder's name, or to what follows its dash ("Realm of the Elderlings - The Farseer

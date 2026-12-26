@@ -2285,6 +2285,8 @@ foreach (var (folder, wanted, held) in new (string, string, string[])[]
     ("The Saga", "The Saga Trilogy", ["The Saga#1", "The Saga Trilogy#1", "The Saga Trilogy#2"]), // a wrong book in a series of that very name
     ("The Saga", "Saga Chronicles", ["The Saga#1", "Saga Chronicles#1", "Saga Chronicles#2"]),
     (Realm + " - " + Farseer, Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2; " + Farseer + "#2", Farseer + "#3; " + Realm + "#3"]),
+    ("Saga", "Saga Chronicles", [.. Enumerable.Range(1, 7).Select(n => "Saga Chronicles#" + n), "Saga Chronicles#8; Saga: Side Stories#1"]), // one book in a side series too
+    ("Cosmere", "The Mistborn Saga", ["The Cosmere#; The Mistborn Saga#1", "The Mistborn Saga#2; The Cosmere#"]), // Audible numbers no book of the Cosmere: it has no places to compare
     ("Pratchett's Best", "Discworld", ["Discworld#15; " + Watch + "#2", "Discworld#1"]), // a name like neither's
     ("The Farseer", Farseer, [Farseer + "#1; " + Realm + "#1", Realm + "#2"]),
     ("Wax & Wayne", "Wax and Wayne", ["Wax and Wayne#1; The Cosmere#; The Mistborn Saga#4", "The Cosmere#; The Mistborn Saga#6; Wax and Wayne#3", "The Mistborn Saga#7; The Cosmere#; Wax and Wayne#4"]),
@@ -6657,10 +6659,11 @@ string Child(string asin, string seq, string sku, int sort) => $$"""{"asin":"{{a
 string Product(string asin, string title, string date) => $$$"""{"asin":"{{{asin}}}","title":"{{{title}}}","release_date":"{{{date}}}","product_images":{"500":"https://m.media-amazon.com/images/I/{{{asin}}}._SL500_.jpg"}}""";
 var tomorrow = DateTime.UtcNow.AddDays(1).ToString("yyyy-MM-dd");
 var lastYear = DateTime.UtcNow.AddYears(-1).ToString("yyyy-MM-dd");
+var listedSeries = "B0CTSERIES"; // the Audible series the list comes from
 void Listing(params (string Asin, string Seq, string Sku, string Title, string Date)[] books)
 {
-    newsRoutes["/1.0/catalog/products/B0CTIME001"] = """{"product":{"asin":"B0CTIME001","series":[{"asin":"B0CTSERIES","sequence":"1","title":"Children of Time"}]}}""";
-    newsRoutes["/1.0/catalog/products/B0CTSERIES"] = "{\"product\":{\"relationships\":[" + string.Join(",", books.Select((b, i) => Child(b.Asin, b.Seq, b.Sku, i + 1))) + "]}}";
+    newsRoutes["/1.0/catalog/products/B0CTIME001"] = $$$"""{"product":{"asin":"B0CTIME001","series":[{"asin":"{{{listedSeries}}}","sequence":"1","title":"Children of Time"}]}}""";
+    newsRoutes["/1.0/catalog/products/" + listedSeries] = "{\"product\":{\"relationships\":[" + string.Join(",", books.Select((b, i) => Child(b.Asin, b.Seq, b.Sku, i + 1))) + "]}}";
     newsRoutes["/1.0/catalog/products"] = "{\"products\":[" + string.Join(",", books.Select(b => Product(b.Asin, b.Title, b.Date))) + "]}";
     ResponseCache.Clear();
 }
@@ -6730,21 +6733,33 @@ Check("daily tasks: at a time of day, so a restart every day doesn't put them of
 var newsAgain = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: kept across restarts", newsAgain.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }) && await newsAgain.CheckAsync(default) == 0);
 Release(newsAgain);
-// The list comes from another series than before (a wrong match put right): its next book is news, whatever number the old
-// list had it under.
-Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"), ("B0COTHER09", "9", "BK_A", "Another Series", "2001-01-01"));
-var switchDir = DataDirWith();
-var switched = new NewInSeries(newsLookup, svc, everyone, PathsAt(switchDir), NullLogger<NewInSeries>.Instance);
-var switchNews = new List<int> { await switched.CheckAsync(default) };
-Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"));
-switchNews.Add(await switched.CheckAsync(default));
-Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"), ("B0CNEXT009", "9", "BK_A", "Children of Next", lastYear));
-switchNews.Add(await switched.CheckAsync(default));
-Check("new in series: the list from another series now: a number only the old one had is news once it's out", switchNews.SequenceEqual(new[] { 0, 0, 1 }), string.Join(",", switchNews));
+// The list comes from another Audible series than before (a wrong match put right): what it holds is that series' back
+// catalogue, its next book is news whatever number the old list had it under, and a book gone from the list for a day isn't
+// news again.
+(string, string, string, string, string)[] rightSeries = [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CLAST008", "8", "BK_A", "Children of Last", lastYear)];
+var switched = new NewInSeries(newsLookup, svc, everyone, PathsAt(DataDirWith()), NullLogger<NewInSeries>.Instance);
+var switchNews = new List<string>();
+foreach (var (fromSeries, itsBooks) in new (string, (string, string, string, string, string)[])[]
+{
+    ("B0CWRONGSE", [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0COTHER09", "9", "BK_A", "Another Series", "2001-01-01")]),
+    ("B0CWRONGSE", [("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0COTHER09", "9", "BK_A", "Another Series", "2001-01-01"), ("B0COTHER10", "10", "BK_A", "Another Next", lastYear)]),
+    ("B0CTSERIES", rightSeries),
+    ("B0CTSERIES", [.. rightSeries, ("B0CNEXT009", "9", "BK_A", "Children of Next", lastYear)]),
+    ("B0CTSERIES", rightSeries),
+    ("B0CTSERIES", [.. rightSeries, ("B0CNEXT009", "9", "BK_A", "Children of Next", lastYear)]),
+})
+{
+    listedSeries = fromSeries;
+    Listing(itsBooks);
+    switchNews.Add(await switched.CheckAsync(default) + ":" + string.Join("+", switched.For(user, 10).Select(n => n.Title)));
+}
+
+Check("new in series: the list from another series now: its back catalogue isn't news, its next book is, once",
+    switchNews.SequenceEqual(new[] { "0:", "1:Another Next", "0:", "1:Children of Next", "0:Children of Next", "0:Children of Next" }), string.Join(" | ", switchNews));
 Release(switched);
-// A box set ("1-3") listed before box sets had their own key was recorded under its first number: not news after the update.
+// Recorded before the list's Audible series was kept, and a box set ("1-3") under its first number: not news after the update.
 var newsFile = Path.Combine(tmp, "Audiobooks", "new-in-series.json");
-File.WriteAllText(newsFile, File.ReadAllText(newsFile).Replace("\"RangesKeyed\":true", "\"RangesKeyed\":false", StringComparison.Ordinal));
+File.WriteAllText(newsFile, File.ReadAllText(newsFile).Replace("\"AudibleSeries\":\"B0CTSERIES\",", string.Empty, StringComparison.Ordinal));
 Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
     ("B0CMEM0003", "3", "BK_A", "Children of Memory", lastYear), ("B0CREAL004", "4", "BK_A", "Children of Strife", lastYear),
     ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow), ("B0CBOXED13", "1-3", "BK_A", "The Children of Time Trilogy", lastYear));

@@ -20,10 +20,10 @@ public sealed class SeriesWatch
     public List<string> Released { get; set; } = new();
 
     /// <summary>
-    /// Gets or sets a value indicating whether <see cref="Released"/> keys a box set by its range ("1-3"). Recorded before
-    /// that, a box set was keyed by its first number, so on the next check its range key is the back catalogue, not news.
+    /// Gets or sets the ASIN of the Audible series <see cref="Released"/> was read from: another series' places say nothing
+    /// of this one's. Null: recorded before it was kept.
     /// </summary>
-    public bool RangesKeyed { get; set; }
+    public string? AudibleSeries { get; set; }
 
     /// <summary>Gets or sets the books found new, shown for <see cref="NewInSeries.Shown"/>.</summary>
     public List<NewBook> New { get; set; } = new();

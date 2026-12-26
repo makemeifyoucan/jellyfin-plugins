@@ -133,36 +133,34 @@ public sealed class NewInSeries : IDisposable
             lock (_lock)
             {
                 var now = DateTime.UtcNow;
-                if (!_data.Series.TryGetValue(key, out var watch))
+                if (!_data.Series.TryGetValue(key, out var watch) || watch.AudibleSeries != entries[0].AudibleSeries)
                 {
-                    // The first look: what is listed now is the back catalogue, not news.
-                    _data.Series[key] = new SeriesWatch { Series = series, Author = author, Released = released.Select(e => e.NumberKey).Distinct().ToList(), RangesKeyed = true };
-                }
-                else
-                {
-                    var known = watch.Released.ToHashSet(StringComparer.Ordinal);
-                    if (!watch.RangesKeyed)
+                    // The first look at this Audible series: what is listed now is the back catalogue, not news. Of the books
+                    // found new in the series compared with before, those this one lists too stay.
+                    var listed = entries.Select(e => e.Asin).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    _data.Series[key] = watch = new SeriesWatch
                     {
-                        known.UnionWith(released.Where(e => e.Number is null).Select(e => e.NumberKey));
-                        watch.RangesKeyed = true;
-                    }
-
-                    foreach (var e in released)
-                    {
-                        // Out for longer than last year, it is back catalogue however it came to the list: under a new number,
-                        // or with the list of another series (AudibleSource.SeriesAsinAsync).
-                        if (known.Add(e.NumberKey) && !owns(e) && !(e.Year < now.Year - 1))
-                        {
-                            watch.New.Add(new NewBook { Asin = e.Asin, Sequence = e.Sequence, Number = e.Number, Title = e.Title, Year = e.Year, CoverUrl = e.CoverUrl, FoundUtc = now });
-                            found++;
-                        }
-                    }
-
-                    // Only what is listed now: with the list of another series, the old one's numbers would hide its next books.
-                    watch.Released = released.Select(e => e.NumberKey).Distinct().ToList();
-                    watch.New.RemoveAll(n => !n.ShownAt(now) || owns(n.ToEntry()));
+                        Series = series,
+                        Author = author,
+                        AudibleSeries = entries[0].AudibleSeries,
+                        Released = released.Select(e => e.NumberKey).Distinct().ToList(),
+                        New = watch?.New.Where(n => listed.Contains(n.Asin)).ToList() ?? new()
+                    };
                 }
 
+                var known = watch.Released.ToHashSet(StringComparer.Ordinal);
+                foreach (var e in released)
+                {
+                    // Out for longer than last year, it is back catalogue that Audible lists only now.
+                    if (known.Add(e.NumberKey) && !owns(e) && !(e.Year < now.Year - 1))
+                    {
+                        watch.New.Add(new NewBook { Asin = e.Asin, Sequence = e.Sequence, Number = e.Number, Title = e.Title, Year = e.Year, CoverUrl = e.CoverUrl, FoundUtc = now });
+                        found++;
+                    }
+                }
+
+                watch.Released = known.ToList();
+                watch.New.RemoveAll(n => !n.ShownAt(now) || owns(n.ToEntry()));
                 _save.MarkDirty();
             }
         }
