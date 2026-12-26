@@ -524,17 +524,15 @@ test('next-stop', async check => {
     // film, of the same play, follows its intro.
     const desktop = (fixes, opts) => firstStop(fixes, Object.assign({ slow: true, registered: true, players: p => [p.another('mpvaudioplayer'), p.another('mpvvideoplayer', 'video')] }, opts));
     const [song, off, film] = await Promise.all([desktop('f=next-stop'), desktop('f='), desktop('f=next-stop', { film: true, pm: { intros: () => [filmItem('film0')] } })]);
-    for (const t of [song, off]) { await t.pick(); await t.fetched(); await until(() => t.loading().length > 0, 30000); await t.pm.stop(); await followed(); await t.arriveAll(); }
+    for (const t of [song, off, film]) { await t.pick(); await t.fetched(); await until(() => t.loading().length > 0, 30000); await t.pm.stop(); await followed(); await t.arriveAll(); }
     check('next-stop: a Stop while a first song loads in Jellyfin Desktop\'s audio player: not reported playing, torn down, counted once', allStopped(song), song.detail());
     check('next-stop: ...off: the song plays', off.plays() && off.startedItems() === 'song1', off.detail());
-    await film.pick(); await film.fetched(); await until(() => film.loading().length > 0, 30000);
-    await film.pm.stop(); await followed(); await film.arriveAll();
     const intro = film.startedItems() === 'film0' && film.plays();
     const asked = film.pm.held('playbackInfo');
     film.media.finish(film.element()); await until(() => film.pm.held('playbackInfo') > asked, 5000).catch(() => {});
     if (film.pm.held('playbackInfo')) { await film.fetched(); await film.arriveAll(); }
     check('next-stop: a Stop while a film\'s intro loads in Jellyfin Desktop\'s video player is left to Jellyfin: the intro plays, and the film after it; nothing counted or judged',
-        intro && film.startedItems() === 'film0,film1' && film.plays() && !appliedCount(film.w, 'next-stop') && !checksOf(film) && !film.w.__webClientFixes.failed.length, `intro ${intro} ${film.detail()}`);
+        intro && film.startedItems() === 'film0,film1' && film.leftAlone() && !film.w.__webClientFixes.failed.length, `intro ${intro} ${film.detail()}`);
 });
 test('next-stop', async check => {
     // Stop in a picked song's gap, then Stop again with nothing playing: the song's play, refused by its number, was

@@ -348,11 +348,11 @@ function stopInMove(m, p, run) {
 //   options to go by, which are the newer pick's for both.
 // - A video under way in a player of Jellyfin's that isn't jellyfin-web's (mpv's): it can't be kept from asking for
 //   the video page (above).
-// A play left under way goes on as Jellyfin has it, with what follows in it (a film after its intro): its number is
-// noted (left), and isn't refused later.
 // - A film's Resume pressed twice, both presses handed to the player before the page's first video element is made:
 //   the player makes two (1803-1806, 1866-1868) and loses track of the first, which plays on. Not with skipped-load
 //   on, which hands the player the newer press alone.
+// A play left under way goes on as Jellyfin has it, with what follows in it (a film after its intro): its number is
+// noted (left), and isn't refused later.
 // While the fix only watches, nothing is torn down at the Stop: the bug shows as the item is about to play.
 
 // Whether a play under way in a player has its answer withheld after a Stop before a first start (rule 3).
@@ -394,23 +394,6 @@ function stoppedBefore(n) {
     return s && n > 0 && n <= s.plays && s.left.indexOf(n) < 0 ? s : null;
 }
 
-// A play under way at such a Stop (answerHeld) answers: whether it is withheld.
-function answeredAfterStop(mine, player, streamInfo) {
-    var s = stoppedBefore(mine.n);
-    if (!s || !notedBug(s, 'Stop pressed while an item loaded: Jellyfin was about to have it playing')) {
-        return false;
-    }
-    try {
-        letGo(s, player, streamInfo);
-        if (stoppedPlay(player.__wcfLastPlay) && holdsSource(player)) {
-            tearDown(player);
-        }
-        stepped(s, 'kept an item, loading at a Stop, from playing');
-    } catch (e) {
-        hookFailed('a player\'s play', e); // withheld all the same
-    }
-    return true;
-}
 
 // Rule 1, where the players are asked (onPlayAsked): whether play n goes no further.
 function askedAfterStop(n) {
@@ -553,17 +536,15 @@ function heldPlay(g, play, player, streamInfo, bugDetail, done) {
 // (a Stop in it), or the held gap's item (held: whether this play is its item's; its one play). Its answer, in an
 // array (not started, unless the fix only watches), or null: the play goes on. But for the first, the move is over.
 function playAfterStop(held, play, player, streamInfo) {
-    var s = stoppedBefore(playNumber(streamInfo));
+    var s = stoppedBefore(playNumber(streamInfo)), h = held ? heldGap : null, m = move;
+    if (h) {
+        heldGap = null; // its one play, whichever Stop keeps it from starting
+    }
     if (s) {
-        if (held) {
-            heldGap = null; // its one play
-        }
         return [heldPlay(s, play, player, streamInfo, 'Stop pressed before an item started: it played after the Stop', KEPT_FIRST)];
     }
-    var h = held ? heldGap : null, m = move;
     move = null; // the move's play: a gap of no item, or the move over
     if (h) {
-        heldGap = null;
         return [heldPlay(h, play, player, streamInfo, 'Stop pressed as the next item was starting: its play came after the Stop', 'kept the next item from playing after a Stop pressed as it was starting')];
     }
     if (m && m.stopped) {
@@ -593,6 +574,27 @@ function stoppedPlay(begun) {
     return !!((begun.gap && begun.gap.stopped) || (begun.load && begun.load.stopped) || stoppedBefore(begun.n));
 }
 
+// A play under way at a Stop (g's) answers: withheld, the bug, and its media torn down if it plays (tearDown), unless
+// the player has begun a play since that no Stop held. One held doesn't count: this load, if it answers after that
+// one's, has the player. load: endedLoad's, of one of jellyfin-web's players.
+function withheldAnswer(g, player, streamInfo, load, bugDetail, done) {
+    if (!notedBug(g, bugDetail)) {
+        return false;
+    }
+    try {
+        letGo(g, player, streamInfo);
+        finishStop(g, player);
+        silenceOrphan(player, load);
+        if (stoppedPlay(player.__wcfLastPlay) && holdsSource(player)) {
+            tearDown(player);
+        }
+        stepped(g, done);
+    } catch (e) {
+        hookFailed('a player\'s play', e); // withheld all the same
+    }
+    return true;
+}
+
 // The play of one of Jellyfin's own players (onPlay), wrapped once a gap opens: the held gap's next item isn't
 // started; the open gap's, under way at a Stop, has its answer withheld. Each play begun is noted on its player, with
 // its gap: the last one begun (one not started is none) says whether what the player loads is still wanted.
@@ -612,9 +614,10 @@ function nextPlay(streamInfo, begin, player) {
     var g = gap;
     if (!g || item !== g.item) {
         mine.n = playNumber(streamInfo);
-        return !answerHeld(player, streamInfo) ? play() : answerUnless(play(), function () {
-            return answeredAfterStop(mine, player, streamInfo);
-        });
+        return answerHeld(player, streamInfo) ? answerUnless(play(), function () {
+            var s = stoppedBefore(mine.n); // a Stop before a first start, since this play began (rule 3)
+            return !!s && withheldAnswer(s, player, streamInfo, null, 'Stop pressed while an item loaded: Jellyfin was about to have it playing', 'kept an item, loading at a Stop, from playing');
+        }) : play();
     }
     var paged = streamInfo.mediaType === 'Video' && streamInfo.fullscreen !== false; // asks for the video page
     if ((paged && player !== g.from) || liveStream(streamInfo)) {
@@ -627,9 +630,7 @@ function nextPlay(streamInfo, begin, player) {
     g.underWay = true;
     mine.gap = g;
     var load = player.__wcfLoad; // endedLoad's
-    // Answered after a Stop in its gap (it came while this loaded): withheld, and its media torn down if it plays
-    // (tearDown), unless the player has begun a play since that no Stop held. One held doesn't count: this load, if
-    // it answers after that one's, has the player.
+    // Answered after a Stop in its gap (it came while this loaded): withheld.
     return answerUnless(play(), function () {
         if (!g.stopped) {
             return false;
@@ -637,21 +638,7 @@ function nextPlay(streamInfo, begin, player) {
         if (heldGap === g) {
             heldGap = null; // its one play
         }
-        if (!notedBug(g, 'Stop pressed while the next item loaded: Jellyfin was about to have it playing')) {
-            return false;
-        }
-        try {
-            letGo(g, player, streamInfo);
-            finishStop(g, player);
-            silenceOrphan(player, load);
-            if (stoppedPlay(player.__wcfLastPlay) && holdsSource(player)) {
-                tearDown(player);
-            }
-            stepped(g, 'kept the next item, loading at a Stop, from playing');
-        } catch (e) {
-            hookFailed('a player\'s play', e); // withheld all the same
-        }
-        return true;
+        return withheldAnswer(g, player, streamInfo, load, 'Stop pressed while the next item loaded: Jellyfin was about to have it playing', 'kept the next item, loading at a Stop, from playing');
     });
 }
 
