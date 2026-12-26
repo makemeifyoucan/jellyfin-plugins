@@ -119,7 +119,8 @@ public static class SettingsFiles
                 var listed = FilesIn(folder, place.Extensions).Select(f => Path.GetFileName(f)).ToArray();
                 foreach (var name in listed)
                 {
-                    var read = Array.Find(place.Reads, r => Alike(r, name) && listed.Count(n => Alike(n, r)) == 1 && exists(Path.Combine(folder, r)));
+                    var alone = listed.Count(n => Alike(n, name)) == 1;
+                    var read = alone ? Array.Find(place.Reads, r => Alike(r, name) && exists(Path.Combine(folder, r))) : null;
                     yield return (place.Prefix + inner + (read ?? name), Path.Combine(folder, name));
                 }
             }

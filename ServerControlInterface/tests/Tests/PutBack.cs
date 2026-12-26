@@ -247,18 +247,14 @@ static class PutBack
         files = await Read(IgnoringCase);
         check("backup: with the exact name there too (a disk that minds case, whatever it answers), each file keeps its own", files.ContainsKey(General) && files.ContainsKey("config/System.xml"), string.Join(" ", files.Keys));
         File.Delete(Path.Combine(root, General));
-        Backups.Put(root, "config/SYSTEM.xml", Backups.System12);
-        if (Directory.GetFiles(Path.Combine(root, "config")).Length == 4) // this disk minds case
-        {
-            var twice = (await SettingsFiles.ReadAsync(TwoCopies.PathsIn(root), default, IgnoringCase)).Files.Select(f => f.Path).ToArray();
-            check("backup: two in other capitals, on a share that ignores case and lists both: no two files by one name", twice.Contains("config/System.xml") && twice.Contains("config/SYSTEM.xml") && !twice.Contains(General), string.Join(" ", twice));
-        }
-
-        File.Delete(Path.Combine(root, "config/SYSTEM.xml"));
         if (!File.Exists(Path.Combine(root, General))) // this disk minds case
         {
             files = await Read(null);
             check("backup: on a disk that minds case, a file in other capitals is a stray one, by its own name", files.ContainsKey("config/System.xml") && !files.ContainsKey(General) && files.ContainsKey(Options), string.Join(" ", files.Keys));
+
+            Backups.Put(root, "config/SYSTEM.xml", Backups.System12);
+            var twice = (await SettingsFiles.ReadAsync(TwoCopies.PathsIn(root), default, IgnoringCase)).Files.Select(f => f.Path).ToArray();
+            check("backup: two in other capitals, on a share that ignores case and lists both: no two files by one name", twice.Contains("config/System.xml") && twice.Contains("config/SYSTEM.xml") && !twice.Contains(General), string.Join(" ", twice));
         }
     }
 
