@@ -648,6 +648,13 @@
             return (mediaType || '').toLowerCase() === 'audio';
         };
 
+        // No remux (playbackmanager.js v12.4 lines 489-494): Jellyfin's is MPEG-TS (StreamBuilder.cs v12.4 lines 130-134,
+        // 485-500), which no audio element plays, so each start and seek of an MP3 book with "Always remux MP3" failed
+        // once before its conversion was asked for (dogear-bug-mka-fails-before-fallback).
+        self.supportsPlayMethod = function (method) {
+            return method !== 'DirectStream';
+        };
+
         self.canPlayItem = function (item) {
             return !!item && item.Type === 'AudioBook';
         };
@@ -2429,7 +2436,6 @@
     // - MP4 audio (m4b, m4a) in every codec the element plays there: jellyfin-web's own profile plays them only in AAC,
     //   so an Opus m4b (what Combine or convert makes) or an MP3 or FLAC one would go to the server, which converts it.
     // - Matroska audio (mka) where the element plays it, as Chromium does: jellyfin-web's own profile names none.
-    // - No file remuxed (listed).
     // - Where the profile lets every audio file play as it is (the desktop app's, made for its mpv player, which plays
     //   anything), what this element can play instead: Qt's official Windows and macOS builds have no AAC, for one.
     function deviceProfile(base) {
@@ -2439,11 +2445,11 @@
         var own = elementProfiles();
         var anything = !base || p.DirectPlayProfiles.some(function (d) { return d.Type === 'Audio' && !d.Container; });
         if (anything) {
-            p.DirectPlayProfiles = p.DirectPlayProfiles.filter(function (d) { return d.Type !== 'Audio'; }).concat(own.direct).map(listed);
+            p.DirectPlayProfiles = p.DirectPlayProfiles.filter(function (d) { return d.Type !== 'Audio'; }).concat(own.direct);
             p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) { return t.Type !== 'Audio'; }).concat(own.transcode);
             return p;
         }
-        p.DirectPlayProfiles = p.DirectPlayProfiles.concat(own.direct.filter(function (d) { return d.Container === MP4 || d.Container === MKA; })).map(listed);
+        p.DirectPlayProfiles = p.DirectPlayProfiles.concat(own.direct.filter(function (d) { return d.Container === MP4 || d.Container === MKA; }));
         p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) {
             return !(t.Type === 'Audio' && t.Protocol === 'hls');
         });
@@ -2451,14 +2457,6 @@
             p.TranscodingProfiles = p.TranscodingProfiles.concat(own.transcode);
         }
         return p;
-    }
-
-    // An audio entry with its container and codecs written as lists ("mp3,"), which takes the same files directly. Jellyfin
-    // remuxes a file no entry takes into MPEG-TS, which no audio element plays, once an entry's container or codec is
-    // exactly the file's codec (StreamBuilder.cs v12.4 lines 130-134, 2333-2336), and a list never is: each start and seek
-    // of an MP3 book with "Always remux MP3" failed once before its conversion came (dogear-bug-mka-fails-before-fallback).
-    function listed(d) {
-        return d.Type !== 'Audio' ? d : Object.assign({}, d, { Container: d.Container + ',', AudioCodec: d.AudioCodec && d.AudioCodec + ',' });
     }
 
     var MP4 = 'mp4,m4a,m4b,mov', MKA = 'mka', CODEC_STRINGS = { aac: 'mp4a.40.2', mp3: 'mp4a.6B' };
