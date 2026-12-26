@@ -25,6 +25,7 @@ sealed class Covers : Shop
             yield return t => t.InTheNewFile(kind, name, encode, codec);
         }
 
+        yield return t => t.BytesAfterItsEnd();
         yield return t => t.NoImage();
         yield return t => t.GivesWay("a damaged one", locked: false);
         yield return t => t.GivesWay("one that can't be opened", locked: true);
@@ -40,6 +41,20 @@ sealed class Covers : Shop
         book.Representative.ImageInfos = Image(path);
         var (ok, said, cover) = await Combined(book);
         Check($"cover: {kind} is in the combined file", ok && cover == codec, $"{said} {cover}");
+    }
+
+    // ffmpeg, left to tell the kind by the bytes, takes a JPEG with no JFIF header and a second end marker for no image.
+    private async Task BytesAfterItsEnd()
+    {
+        var book = await TwoFiles("Covered");
+        var path = Path.Combine(work, "folder.jpg");
+        await Make(path, "color=c=red:s=64x64", "-frames:v", "1");
+        var jpeg = await File.ReadAllBytesAsync(path);
+        var header = 4 + ((jpeg[4] << 8) | jpeg[5]); // FF D8, FF E0, and the length of what follows, itself included
+        await File.WriteAllBytesAsync(path, [0xFF, 0xD8, .. jpeg[header..], 0xFF, 0xD9]);
+        book.Representative.ImageInfos = Image(path);
+        var (ok, said, cover) = await Combined(book);
+        Check("cover: a JPEG with bytes after its end is in the combined file", ok && cover == "mjpeg", $"{said} {cover}");
     }
 
     private async Task NoImage()

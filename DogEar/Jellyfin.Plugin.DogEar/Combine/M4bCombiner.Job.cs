@@ -449,28 +449,17 @@ public sealed partial class M4bCombiner
         return tags;
     }
 
-    // The kinds of image made a JPEG for a new file, as ffmpeg names them. It refuses any other file: one called a cover
-    // could be a playlist, which names more files to open.
-    private const string OtherImages = "gif,gif_pipe,webp_pipe,bmp_pipe,tiff_pipe";
-
-    // The book's cover as a new file can hold it: a JPEG or PNG as it is, another kind made a JPEG. It is a copy without an
-    // extension, in the work folder: ffmpeg goes by a path's name before the file's bytes when the path has a "?", "*" or
-    // "{" in it, and a name can be wrong. The copy also stays when the cover is changed while many files are made. One that
-    // can't be read gives way to the next. Null: none can.
-    private async Task<string?> CoverAsync(Book book, string work, CancellationToken ct)
+    // The book's cover as ffmpeg's arguments to read it: a JPEG or PNG as it is, another kind made a JPEG in the work folder.
+    // One that can't be read gives way to the next. Null: none can.
+    private async Task<string[]?> CoverAsync(Book book, string work, CancellationToken ct)
     {
-        var copy = Path.Combine(work, "cover");
         var covers = new[] { book.Representative }.Concat(book.Files).Select(i => i.GetImageInfo(ImageType.Primary, 0)?.Path);
         foreach (var path in covers.OfType<string>().Where(File.Exists).Distinct())
         {
+            string? kind;
             try
             {
-                var image = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
-                await File.WriteAllBytesAsync(copy, image, ct).ConfigureAwait(false); // not File.Copy: a read-only file's copy is read-only too, and Windows wouldn't delete it with the work folder
-                if (BookService.ImageExtensionOf(image) is ".jpg" or ".png")
-                {
-                    return copy;
-                }
+                kind = ImageKind(path);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -478,11 +467,23 @@ public sealed partial class M4bCombiner
                 continue;
             }
 
+            if (kind is null)
+            {
+                _logger.LogWarning("DogEar: the cover {Cover} of '{Title}' is no JPEG, PNG, WebP, GIF or BMP", path, book.Title);
+                continue;
+            }
+
+            string[] input = ["-f", kind, "-i", path];
+            if (kind is "jpeg_pipe" or "png_pipe")
+            {
+                return input;
+            }
+
             var made = Path.Combine(work, "cover.jpg");
-            var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, ["-hide_banner", "-nostdin", "-y", "-v", "error", "-format_whitelist", OtherImages, "-i", copy, "-frames:v", "1", "-q:v", "2", made], null, ct).ConfigureAwait(false);
+            var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, ["-hide_banner", "-nostdin", "-y", "-v", "error", .. input, "-frames:v", "1", "-q:v", "2", made], null, ct).ConfigureAwait(false);
             if (code == 0)
             {
-                return made;
+                return ["-f", "jpeg_pipe", "-i", made];
             }
 
             _logger.LogWarning("DogEar: ffmpeg can't read the cover {Cover} of '{Title}': {Error}", path, book.Title, LastLines(err));
@@ -491,7 +492,25 @@ public sealed partial class M4bCombiner
         return null;
     }
 
-    private async Task EncodeAsync(Book book, Output o, AudioFormat format, string? cover, string work, Action<double> progressSeconds, CancellationToken ct)
+    // An image's kind by its first bytes, as ffmpeg's -f names it, or null. ffmpeg is always told it: left to itself it goes
+    // by the file's name, which can be wrong, when the path has a "?", "*" or "{" in it, and it takes some JPEGs with more
+    // bytes after their end for no image.
+    private static string? ImageKind(string path)
+    {
+        using var file = File.OpenRead(path);
+        var head = new byte[12];
+        var read = head.AsSpan(0, file.ReadAtLeast(head, head.Length, throwOnEndOfStream: false));
+        return BookService.ImageExtensionOf(read) switch
+        {
+            ".jpg" => "jpeg_pipe",
+            ".png" => "png_pipe",
+            ".webp" => "webp_pipe",
+            ".gif" => "gif",
+            _ => read.StartsWith("BM"u8) ? "bmp_pipe" : null,
+        };
+    }
+
+    private async Task EncodeAsync(Book book, Output o, AudioFormat format, string[]? cover, string work, Action<double> progressSeconds, CancellationToken ct)
     {
         var metaFile = Path.Combine(work, "metadata.txt");
         await File.WriteAllTextAsync(metaFile, FfTools.Metadata(o.Tags, o.Chapters), ct).ConfigureAwait(false);
@@ -518,7 +537,7 @@ public sealed partial class M4bCombiner
         args.AddRange(new[] { "-i", metaFile });
         if (cover is not null)
         {
-            args.AddRange(new[] { "-i", cover });
+            args.AddRange(cover);
         }
 
         args.AddRange(new[] { "-map", "0:a:0", "-map_metadata", "1", "-map_chapters", "1" });
