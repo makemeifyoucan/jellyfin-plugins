@@ -1584,6 +1584,19 @@ run(async () => {
         check('playing: the video page counts, and leaving it keeps the offer', waits && offered(t) && t.navigations.length === 0, waits + ' ' + said(t));
         await shut(t);
     }
+    {
+        // The computer sleeps while the card shows: its clock jumps, and the card's time hasn't been seen.
+        const t = await open();
+        playIn(t);
+        await restartedWith(t);
+        const now = t.w.Date.now;
+        t.w.Date.now = () => now.call(t.w.Date) + 3600000;
+        await wait(100);
+        const stays = offered(t);
+        await until(() => !t.card(), 2500);
+        check('playing: the computer slept while the card shows: it stays its time, then goes', stays && !t.card(), stays + ' ' + said(t));
+        await shut(t);
+    }
     for (const id of ['bookPlayer', 'comicsPlayer', 'pdfPlayer']) {
         // One of jellyfin-web's readers open over the page: a dialog of its own, gone once it is closed.
         const t = await open();

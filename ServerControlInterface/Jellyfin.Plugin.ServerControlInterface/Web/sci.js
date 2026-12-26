@@ -1033,8 +1033,9 @@
 
     // Its time doesn't count in a hidden tab: it starts once the tab is shown. Nor behind one of jellyfin-web's readers,
     // which cover the page: it starts once the reader is closed, and so does the time the report is kept (resume).
+    // Counted in looks, not by the clock, which jumps as a computer wakes from sleep.
     function timeReport(which) {
-        var from = Date.now();
+        var left = T.reportFor;
         var covered = false;
         clearTimeout(timer);
         timed = which;
@@ -1047,9 +1048,10 @@
                     covered = true;
                 } else if (covered) {
                     covered = false;
-                    from = which.backAt = Date.now();
+                    left = T.reportFor;
+                    which.backAt = Date.now();
                     save();
-                } else if (Date.now() - from >= T.reportFor) {
+                } else if ((left -= T.poll) <= 0) {
                     dismissIf(which)();
                     return;
                 }
