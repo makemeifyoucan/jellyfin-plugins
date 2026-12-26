@@ -1130,6 +1130,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="unflagged-sound">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixUnflaggedSound"><span>Videos that start without sound</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">A video whose sound the browser can't play (such as Dolby, DTS or MP2) can start silent from a poster's Play button, a queue or the next episode, though it has sound from its own page.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>It happens when no audio track in the file is flagged as the default: Jellyfin's server then doesn't check whether the device can play the sound, unless the device names a track. The fix, on the server, names the track Jellyfin picks, so the sound is converted where it needs to be. A video with several versions, or one still being recorded, isn't covered. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="early-pause">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
