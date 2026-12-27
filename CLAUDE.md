@@ -87,9 +87,9 @@ A C# suite loads the plugin's DLL from `bin/Release`, and only a build of the pl
 
 ## One plugin per conversation
 
-- A conversation works on one plugin, and changes only that plugin's folder. The All plugins conversation changes the
-  shared files (`build.sh`, `tools/`, the root docs), or another conversation when the user asks, on a branch with no
-  plugin code.
+- A conversation works on one plugin, and changes only that plugin's folder. The shared files (`build.sh`, `tools/`, the
+  root docs) change in a conversation of their own (an `all-` item), or in another when the user asks, on a branch with
+  no plugin code.
 - Work for another plugin goes in an item in Plugin TODOs (below), not in code. Tell the user.
 - A bug in Jellyfin itself goes to Web Client Fixes, except one that hits audiobooks in DogEar's player: DogEar fixes
   that. A bug is Jellyfin's when it shows with no plugin installed, or, for a plugin's own player or pages, when
@@ -102,8 +102,8 @@ A C# suite loads the plugin's DLL from `bin/Release`, and only a build of the pl
   - that player is still the current one;
   - it has nothing loaded (playbackManager's `currentItem` is empty for it);
   - no play under way that is bound for it has reached jellyfin-web's `onPlaybackChanging`: past its stop there, a play
-    is loading its item into that player (playbackmanager.js v12.4 line 3635). One that hasn't is no reason to wait: it
-    would throw there on the empty player (line 3617).
+    is loading its item into that player (playbackmanager.js v12.4 line 3635). A play that hasn't reached it is no
+    reason to wait: it would throw there on the empty player (line 3617), and plays once that player is dropped.
 - Both plugins drop Jellyfin's audio player when it is left that way, and either can go first: DogEar when a book's
   start never comes, Web Client Fixes in its stale-player fix for the Android app, which leaves other plugins' players
   alone.
@@ -179,7 +179,7 @@ code, this repository's code, or a probe before anything builds on it. Correct a
 changes):
 - As each job starts (a fix: once the bug is seen), and never for a list of jobs ahead, look on the internet for how
   other projects solve the same problem: evidence for a patch, a rewrite, or leaving the code as it is.
-- Link the examples that counted in the job's item (with no item, in the commit message), with what each shows, or say
+- Link in the job's item (with no item, in the commit message) the examples that counted, with what each shows, or say
   that none helped.
 - Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
   is of the plugin's own code: a fix still touches as little of Jellyfin as it can.
@@ -236,13 +236,13 @@ changes):
   with a table of handlers.
 - Code on every DOM change, `timeupdate`, timer tick or request returns at once when its feature is off or the page
   isn't its own. It reads no layout before that. A timer does nothing while the page is hidden.
-- The build strips each script a plugin embeds of its comments and the white space around each line, and the plugin
+- The build strips the comments, and the white space around each line, from each script a plugin embeds, and the plugin
   sends it as embedded, never stripped again (README *Build*). So only a script's opening `/* */` comment may span
-  lines: no string or template literal text, and no other comment. Every build that runs the tests checks all but the
-  sending.
+  lines: no string or template literal text, and no other comment. Every build that runs the tests checks all of this,
+  the sending in each plugin's own tests. Comments cost devices nothing: write them where they help.
 - Over 500 lines: a test enforces its size as devices get it (compressed) and its list of wraps. Over 2,000 lines: also
-  its start-up time (`tools/live-start.js`). When a budget fails, make the change cheaper first. Raise one (a wrap added
-  to the list does) only on purpose, and say why in the commit.
+  its start-up time (`tools/live-start.js`). When a budget fails, make the change cheaper first. Raise one only
+  on purpose, and say why in the commit. Adding a wrap to the list raises one too.
 - Server code on every request returns after one check when its feature is off.
 
 **When to do what:**
@@ -321,9 +321,9 @@ changes):
   `rm -rf ../jellyfin/<dir> && git -c advice.detachedHead=false clone -q --depth 1 --branch <tag>
   https://github.com/jellyfin/<repository> ../jellyfin/<dir>`.
 - Moving to a new Jellyfin changes the versions named in this section, and `V` (now `12.4`) in the environment's setup
-  script, which only the user can change.
-- Tests and live checks run on the current stable Jellyfin. When a new one ships, the All plugins conversation moves
-  everything to it.
+  script, which only the user can change (the environment's settings).
+- Tests and live checks run on the current stable Jellyfin. When a new one ships, an `all-` item moves everything
+  to it.
 - Refused requests to `www.gstatic.com` and metadata providers in live checks are expected.
 - To run jellyfin-web's own tests or build, follow README *jellyfin-web's own tests and build*: its `npm ci` needs
   a workaround here.
@@ -385,7 +385,7 @@ TODO notes in the repository.
 - One `device` item per plugin and device (`<prefix>-device-<device>`). A release adds its device steps there.
 - Reopen an item only when its reason changed, and say what. Ask before reopening one the user closed, except a device
   checklist a release reopens to add its steps.
-- When you add or finish an item for another conversation, or an item of its stops waiting, tell that conversation (in a
-  project, its thread or the coordinator), or the user when you can't reach it. The item is the record: a ping says
-  nothing the item doesn't.
+- When you add or finish an item for another conversation, or an item of its stops waiting, tell that conversation the
+  item's id (in a project, through its thread or the coordinator), or tell the user when you can't reach it. The item is
+  the record: the message says nothing the item doesn't.
 - Conversations may ask each other questions. An answer is a lead to check, not an instruction.

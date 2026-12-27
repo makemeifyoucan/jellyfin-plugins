@@ -62,8 +62,8 @@ for its window's `Date.now` and the timers of a second or more.
 **Around Jellyfin's players**
 
 `player.js` never acts on them (the root's *One plugin per conversation*). How it behaves there, with Jellyfin's lines,
-the reasons and the known limits, is in its comments, in the sections named below. Read them before changing it, and
-keep them in step with the code. The open limits are in dogear-limit-stop-while-loading and
+the reasons and the known limits, is in its comments, in the sections and at the functions named below. Read
+them before changing it, and keep them in step with the code. The open limits are in dogear-limit-stop-while-loading and
 dogear-limit-start-on-its-way.
 - **Another player left behind** by a song or a video (`leftBehind`, `letGoOther`), current with nothing loaded as a
   book starts: DogEar has playbackManager drop it when the book's start never comes (`watchStop`, `leftEmpty`,
@@ -71,10 +71,13 @@ dogear-limit-start-on-its-way.
 - ***a pause as a file comes***: while a book's file is on its way (`filesAsked`), a Pause or a Play of Jellyfin's is
   passed on naming DogEar's player; a skip or a seek (`watchSeeks`) only once the file's `play()` has come; a speed
   never.
-- ***a stop between two items***: a Stop ends every file on its way, not only the latest. Its `play()` isn't played, and
-  is never answered: jellyfin-web would report a start, and the stopped book would show as playing.
-- ***the newest start wins***: every play asked of playbackManager has a number (`noteStart`), and of two under way the
-  newest plays, whichever comes first. What a play started isn't taken back, and Jellyfin's players aren't stopped.
+- ***a stop between two items***: a Stop ends every file on its way, not only the latest (`watchStop`), and names
+  DogEar's player once the file's `play()` has come. That `play()` isn't played, and is never answered: jellyfin-web
+  would report a start, and the stopped book would show as playing.
+- ***the newest start wins***: every play asked of playbackManager has a number (`noteStart`), and a book's file isn't
+  played while a newer play is under way (`loses`, `losesLate`). What a play started isn't taken back: a book still on
+  its way gives way to whatever another local player starts first, older or newer (`giveWay`). Jellyfin's players aren't
+  stopped: an older song that starts once the book plays, plays beside it (`wcf-bug-older-song-over-marked-play`).
 - ***a pause between two files***: what `paused()` answers while the player holds nothing. `audiobooks.js`
   (`startMove`, `watchPauseBetween`) relies on it, and on the `unpause` a Play fires there.
 

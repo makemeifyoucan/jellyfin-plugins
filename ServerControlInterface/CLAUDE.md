@@ -5,7 +5,7 @@ The repository's `CLAUDE.md` applies in full. This file adds Server Control Inte
 ## Checking it
 
 - Live checks, with the plugin alone: this plugin's README *Build* has the whole run as one command, under the lock, in
-  the right order. Both `tools/live-start.js` runs in it are due when sci.js changed.
+  the right order (when its two start-up runs are due: *Budgets*).
 - `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed, and
   takes the lock itself.
 
