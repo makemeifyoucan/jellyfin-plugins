@@ -3745,7 +3745,9 @@ run(async () => {
             }).observe(t.doc.body, { childList: true, subtree: true, characterData: true });
             return seen;
         };
-        return Object.assign(t, { answer, asked, toastLog, later: ms => { shift += ms; }, toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
+        // pausedMs(from): the time away each question carried, from the from-th on.
+        const pausedMs = (from = 0) => asked.slice(from).map(x => Number(new URL(x.url).searchParams.get('pausedMs')));
+        return Object.assign(t, { answer, asked, pausedMs, toastLog, later: ms => { shift += ms; }, toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
     };
     const YES = () => ({ Moved: true }), NO = () => ({ Moved: false });
 
@@ -3980,7 +3982,7 @@ run(async () => {
             await wait(10000);
             t.pm.playPause();
             await wait(40000);
-            const ms = t.asked.map(x => Number(new URL(x.url).searchParams.get('pausedMs')));
+            const ms = t.pausedMs();
             check('a paused book\'s stream broke off, then Play with the server away: every question covers the time since the Pause', ms.length >= 3
                 && ms.every(m => m >= 10 * 60000 && m < 11 * 60000) && t.player.paused() === false, { ms, paused: t.player.paused() });
             t.w.close();
@@ -3997,7 +3999,7 @@ run(async () => {
             const before = t.asked.length;
             t.pm.playPause();
             await wait(40000);
-            const ms = t.asked.slice(before).map(x => Number(new URL(x.url).searchParams.get('pausedMs')));
+            const ms = t.pausedMs(before);
             check('a stream broke off, a Pause, the clock set back, then Play with the server away: every question covers the time since the sound stopped', ms.length >= 3
                 && ms.every(m => m >= 56000 && m < 2 * 60000) && t.player.paused() === false, { ms, paused: t.player.paused() });
             t.w.close();
@@ -4406,7 +4408,7 @@ run(async () => {
             t.later(-10 * 60000);
             t.pm.unpause();
             await wait(2000);
-            const ms = t.asked.map(x => Number(new URL(x.url).searchParams.get('pausedMs')));
+            const ms = t.pausedMs();
             check('Play after a pause of a minute, the clock set back in it: the server is asked about the whole pause, and the book plays on', ms.length === 1
                 && ms[0] >= 60000 && ms[0] < 65000 && t.a.paused === false, { ms, paused: t.a.paused });
             t.w.close();

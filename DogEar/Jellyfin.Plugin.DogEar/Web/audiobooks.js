@@ -3049,9 +3049,9 @@
     }
 
     // The player's stream broke off (hub.streamLost), of a file that has played here, the sound stopped at left (by
-    // hub.clock: at the listener's Pause, for a book that stood paused). Answers whether the break is DogEar's: the
-    // player then keeps from jellyfin-web what it would stop the book for. Not in a SyncPlay group, whose devices go
-    // on together, nor of a file DogEar doesn't follow.
+    // hub.clock: see the player's broke). Answers whether the break is DogEar's: the player then keeps from
+    // jellyfin-web what it would stop the book for. Not in a SyncPlay group, whose devices go on together, nor of a
+    // file DogEar doesn't follow.
     // DogEar asks for it (a record stands), unless the book stands paused (the player says so: hub.brokeOff), by the
     // listener or given up on: that one waits for a Play, which asks.
     // A break of the stream that ended the last one, under a minute after its start and with nothing asked for

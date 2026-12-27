@@ -178,7 +178,7 @@
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // where the file's last stream cut short ended, in ms (see ended)
-        var brokenOff = null;     // {at, left, stream, taken, play, again}: the last stream cut short or failed, when (at: by hub.clock, moved on by each ask; left, taken: see broke), a Play since, asked for again (awaitOrRetryStream)
+        var brokenOff = null;     // {at, left, stream, taken, play, again}: the last stream cut short or failed, when (by hub.clock; at: moved on by each ask; left, taken: see broke), a Play since, asked for again (awaitOrRetryStream)
         var asksOn = false;       // DogEar asks for the stream that broke off (hub.lost): the player says it plays
         var hidPause = false;     // and jellyfin-web, told so, hasn't heard of the element's pause (hub.lost)
         var failing = false;      // while jellyfin-web is told of an error (fail)
@@ -648,7 +648,7 @@
             var s = seekOnItsWay();
             seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: hub.clock(), element: !!own, n: ++seeksMade };
             rewinds = false; // here too: a new stream fires no 'seeking'
-            leftAt = leftAt && hub.clock();
+            leftAt = leftAt && seekTo.at;
         }
 
         // Where the player is, in ms (null when nothing plays): where a seek on its way for a new stream goes, otherwise
