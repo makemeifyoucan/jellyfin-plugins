@@ -42,7 +42,9 @@ using JfUser = Jellyfin.Database.Implementations.Entities.User;
 using SaveReason = MediaBrowser.Model.Entities.UserDataSaveReason;
 using UpdateUserItemDataDto = MediaBrowser.Model.Dto.UpdateUserItemDataDto;
 using UserItemDataDto = MediaBrowser.Model.Dto.UserItemDataDto;
+using EncodingOptions = MediaBrowser.Model.Configuration.EncodingOptions;
 using HwAccel = MediaBrowser.Model.Entities.HardwareAccelerationType;
+using TaskExecutingArgs = Jellyfin.Data.Events.GenericEventArgs<MediaBrowser.Model.Tasks.IScheduledTaskWorker>;
 using TranscodingInfo = MediaBrowser.Model.Session.TranscodingInfo;
 
 int pass = 0, fail = 0;
@@ -1576,12 +1578,13 @@ await ufApp.StopAsync();
 // the server makes it, and DeleteTranscodeFileTask, at TaskManager's event before it runs.
 var tfRoot = Directory.CreateTempSubdirectory("wcf-transcodes-").FullName;
 var tfLog = new FixLog(new ListLogger());
-var tfOptions = new MediaBrowser.Model.Configuration.EncodingOptions();
+var tfOptions = new EncodingOptions();
 var tfSaved = 0;
+var tfPicked = string.Empty; // the folder under test
 var tfSaveFails = false;
 var tfTwice = false; // as where two copies of the plugin are loaded
 EventHandler<ConfigurationUpdateEventArgs>? tfUpdating = null;
-EventHandler<Jellyfin.Data.Events.GenericEventArgs<MediaBrowser.Model.Tasks.IScheduledTaskWorker>>? tfExecuting = null;
+EventHandler<TaskExecutingArgs>? tfExecuting = null;
 var tfConfig = Fake<MediaBrowser.Controller.Configuration.IServerConfigurationManager>.Of((m, a) =>
 {
     switch (m.Name)
@@ -1591,7 +1594,7 @@ var tfConfig = Fake<MediaBrowser.Controller.Configuration.IServerConfigurationMa
         case "remove_NamedConfigurationUpdating": tfUpdating -= (EventHandler<ConfigurationUpdateEventArgs>)a![0]!; break;
         case "SaveConfiguration":
             tfUpdating?.Invoke(null, new ConfigurationUpdateEventArgs((string)a![0]!, a[1]!)); // BaseConfigurationManager.cs 340-350
-            tfOptions = (MediaBrowser.Model.Configuration.EncodingOptions)a[1]!;
+            tfOptions = (EncodingOptions)a[1]!;
             _ = tfSaveFails ? throw new IOException("read-only") : tfSaved++;
             break;
     }
@@ -1604,8 +1607,8 @@ var tfTasks = Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of((m, a) =>
 {
     switch (m.Name)
     {
-        case "add_TaskExecuting": tfExecuting += (EventHandler<Jellyfin.Data.Events.GenericEventArgs<MediaBrowser.Model.Tasks.IScheduledTaskWorker>>)a![0]!; break;
-        case "remove_TaskExecuting": tfExecuting -= (EventHandler<Jellyfin.Data.Events.GenericEventArgs<MediaBrowser.Model.Tasks.IScheduledTaskWorker>>)a![0]!; break;
+        case "add_TaskExecuting": tfExecuting += (EventHandler<TaskExecutingArgs>)a![0]!; break;
+        case "remove_TaskExecuting": tfExecuting -= (EventHandler<TaskExecutingArgs>)a![0]!; break;
     }
 
     return null;
@@ -1613,6 +1616,7 @@ var tfTasks = Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of((m, a) =>
 ServiceProvider TfServer()
 {
     var services = new ServiceCollection();
+    services.AddKeyedSingleton<object, object>("another plugin's");
     services.AddSingleton(tfConfig).AddSingleton(tfFiles).AddSingleton(tfTasks).AddSingleton(tfLog).AddSingleton<ILogger<TranscodeFolder>>(NullLogger<TranscodeFolder>.Instance);
     ((ICollection<ServiceDescriptor>)services).Add(new ServiceDescriptor(typeof(MediaBrowser.Controller.MediaEncoding.ITranscodeManager), typeof(TfTranscodes), ServiceLifetime.Singleton)); // Jellyfin's own, there first
     TranscodeFolder.Register(services);
@@ -1655,6 +1659,7 @@ string TfFolder(string name, params string[] files)
 }
 
 string TfLeft(string folder) => string.Join(",", Directory.EnumerateFiles(folder, "*", tfEvery).Select(f => Path.GetRelativePath(folder, f)).Order(StringComparer.Ordinal));
+bool TfKept() => TfLeft(tfPicked).EndsWith("Film (2001)/Film (2001).mkv,letter.txt", StringComparison.Ordinal);
 int TfStepped() => tfLog.Status().Single(x => x.Id == "transcode-folder").Count;
 var tfRetire = Retirement("transcodes");
 tfRetire.OnStartup(new Version(12, 4, 0), cfg);
@@ -1668,15 +1673,15 @@ TfConvert();
 Check("transcode-folder: switched off, the bug: the first converted video empties the folder picked", TfLeft(tfOptions.TranscodingTempPath).Length == 0 && TfStepped() == 0, TfLeft(tfOptions.TranscodingTempPath));
 cfg.FixTranscodeFolder = true;
 
-var tfPicked = TfFolder("start", [.. tfMedia, .. tfOurs]);
+tfPicked = TfFolder("start", [.. tfMedia, .. tfOurs]);
 tfOptions = new() { TranscodingTempPath = tfPicked };
 TfConvert();
 Check("transcode-folder: a folder with media in it, set before: kept as a video is converted; Jellyfin's own in it is set and saved, counted",
-    TfLeft(tfPicked).Contains("Film (2001).mkv", StringComparison.Ordinal) && TfLeft(tfPicked).Contains("letter.txt", StringComparison.Ordinal)
+    TfKept()
     && tfOptions.TranscodingTempPath == Path.Combine(tfPicked, ".jellyfin", "transcodes") && File.Exists(Path.Combine(tfPicked, ".jellyfin", ".ignore")) && tfSaved == 1 && TfStepped() == 1, $"{TfLeft(tfPicked)} {tfOptions.TranscodingTempPath} {tfSaved}");
 TfFolder("start/.jellyfin/transcodes", [.. tfOurs, "odd.txt"]);
 TfConvert();
-Check("transcode-folder: its own folder is emptied as Jellyfin does, and not nested", TfLeft(tfOptions.TranscodingTempPath).Length == 0 && tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfLeft(tfPicked).Contains("letter.txt", StringComparison.Ordinal) && TfStepped() == 1, tfOptions.TranscodingTempPath);
+Check("transcode-folder: its own folder is emptied as Jellyfin does, and not nested", TfLeft(tfOptions.TranscodingTempPath).Length == 0 && tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfKept() && TfStepped() == 1, tfOptions.TranscodingTempPath);
 
 foreach (var (name, files) in new (string, string[])[] { ("ours", tfOurs), ("empty", []) })
 {
@@ -1713,10 +1718,10 @@ using (var tfServer = TfServer())
     Check("transcode-folder: Clean Transcode Directory leaves the media, and another task the setting", tfOtherTask == tfPicked && tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfLeft(tfPicked) == ".jellyfin/.ignore,Film (2001)/Film (2001).mkv,letter.txt", TfLeft(tfPicked));
 
     tfPicked = TfFolder("saved", tfMedia);
-    tfConfig.SaveConfiguration("encoding", new MediaBrowser.Model.Configuration.EncodingOptions { TranscodingTempPath = tfPicked + Path.DirectorySeparatorChar });
+    tfConfig.SaveConfiguration("encoding", new EncodingOptions { TranscodingTempPath = tfPicked + Path.DirectorySeparatorChar });
     Check("transcode-folder: picked in the dashboard: its own folder in it is what is saved", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked), tfOptions.TranscodingTempPath);
     cfg.FixTranscodeFolder = false;
-    tfConfig.SaveConfiguration("encoding", new MediaBrowser.Model.Configuration.EncodingOptions { TranscodingTempPath = tfPicked });
+    tfConfig.SaveConfiguration("encoding", new EncodingOptions { TranscodingTempPath = tfPicked });
     Check("transcode-folder: switched off, saved as picked", tfOptions.TranscodingTempPath == tfPicked, tfOptions.TranscodingTempPath);
     cfg.FixTranscodeFolder = true;
     await tfFix.StopAsync(default);
@@ -1727,13 +1732,13 @@ tfTwice = true;
 tfPicked = TfFolder("copies", tfMedia);
 tfOptions = new() { TranscodingTempPath = tfPicked };
 TfConvert();
-Check("transcode-folder: registered over a factory, another copy's: the media is kept", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfLeft(tfPicked).Contains("letter.txt", StringComparison.Ordinal), TfLeft(tfPicked));
+Check("transcode-folder: registered over a factory, another copy's: the media is kept", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfKept(), TfLeft(tfPicked));
 tfTwice = false;
 tfSaveFails = true;
 tfPicked = TfFolder("read-only settings", tfMedia);
 tfOptions = new() { TranscodingTempPath = tfPicked };
 TfConvert();
-Check("transcode-folder: a setting that can't be written still keeps the media", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfLeft(tfPicked).Contains("letter.txt", StringComparison.Ordinal), TfLeft(tfPicked));
+Check("transcode-folder: a setting that can't be written still keeps the media", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfKept(), TfLeft(tfPicked));
 tfSaveFails = false;
 tfPicked = TfFolder("no folder", ".jellyfin"); // a file where the folder would go
 tfOptions = new() { TranscodingTempPath = tfPicked };

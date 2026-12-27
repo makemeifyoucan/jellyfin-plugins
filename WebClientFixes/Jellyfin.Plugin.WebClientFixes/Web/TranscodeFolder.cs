@@ -63,7 +63,7 @@ public sealed partial class TranscodeFolder : IHostedService
         _logger = logger;
     }
 
-    private static bool IsOn => Plugin.Config.FixTranscodeFolder && FixRetirement.ModeNow(FixId) is not null;
+    private static bool IsOn => FixRetirement.ModeNow(FixId) is not null;
 
     /// <summary>Adds it, and has the folder looked at before Jellyfin's transcode manager is made, which empties it.</summary>
     /// <param name="services">The server's services, Jellyfin's own already there (made by a factory once another copy of the plugin has been here).</param>
@@ -73,9 +73,8 @@ public sealed partial class TranscodeFolder : IHostedService
         services.AddHostedService(sp => sp.GetRequiredService<TranscodeFolder>());
         for (var i = 0; i < services.Count; i++)
         {
-            var own = services[i];
-            Func<IServiceProvider, object>? make = own.ImplementationType is { } made ? sp => ActivatorUtilities.CreateInstance(sp, made) : own.ImplementationFactory;
-            if (own.ServiceType == typeof(ITranscodeManager) && own.Lifetime == ServiceLifetime.Singleton && make is not null)
+            if (services[i] is { IsKeyedService: false, Lifetime: ServiceLifetime.Singleton } own && own.ServiceType == typeof(ITranscodeManager)
+                && (own.ImplementationType is { } made ? sp => ActivatorUtilities.CreateInstance(sp, made) : own.ImplementationFactory) is { } make)
             {
                 services[i] = ServiceDescriptor.Singleton(typeof(ITranscodeManager), sp =>
                 {
@@ -161,16 +160,19 @@ public sealed partial class TranscodeFolder : IHostedService
         lock (_lock)
         {
             var folder = options.TranscodingTempPath;
-            if (string.IsNullOrWhiteSpace(folder) || Path.TrimEndingDirectorySeparator(folder).EndsWith(Path.DirectorySeparatorChar + _own, StringComparison.Ordinal) || !HoldsOthers(folder))
+            if (string.IsNullOrWhiteSpace(folder) || IsOwn(folder) || !HoldsOthers(folder))
             {
                 return false;
             }
 
-            options.TranscodingTempPath = Make(folder);
-            _log.Record(FixId, "the server", "Jellyfin", $"{folder} holds other files: {(options.TranscodingTempPath.Length > 0 ? options.TranscodingTempPath : "the default folder")} is used");
+            var own = Make(folder);
+            options.TranscodingTempPath = own;
+            _log.Record(FixId, "the server", "Jellyfin", $"{folder} holds other files: {(own.Length > 0 ? own : "the default folder")} is used");
             return true;
         }
     }
+
+    private static bool IsOwn(string folder) => Path.TrimEndingDirectorySeparator(folder).EndsWith(Path.DirectorySeparatorChar + _own, StringComparison.Ordinal);
 
     // Listed as Jellyfin lists what it deletes. A folder not there (a disk not mounted) holds nothing to lose; one that
     // can't be read may.
