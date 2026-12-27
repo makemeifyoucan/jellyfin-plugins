@@ -155,9 +155,6 @@ public class KnownLibrary
 
     public string[] Folders { get; set; } = Array.Empty<string>();
 
-    /// <summary>Gets or sets the ids Jellyfin had it under before: settings from a page read before a rename still name one.</summary>
-    public Guid[] EarlierIds { get; set; } = Array.Empty<Guid>();
-
     /// <summary>Gets or sets a value indicating whether Jellyfin no longer had it at the last look (kept while it is picked, or the plugin's exclusion of it is on record).</summary>
     public bool Gone { get; set; }
 }

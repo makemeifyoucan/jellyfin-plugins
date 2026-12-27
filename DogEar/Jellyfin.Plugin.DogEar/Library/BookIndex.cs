@@ -377,16 +377,7 @@ public sealed partial class BookIndex : IDisposable
         var list = new List<(Guid, string, string[])>();
         try
         {
-            foreach (var vf in _libraryManager.GetVirtualFolders())
-            {
-                if (vf.CollectionType != CollectionTypeOptions.books || !Guid.TryParse(vf.ItemId, out var id)
-                    || (wanted.Length > 0 && !wanted.Contains(id)))
-                {
-                    continue;
-                }
-
-                list.Add((id, vf.Name, vf.Locations ?? Array.Empty<string>()));
-            }
+            list.AddRange(AllBooksLibraries().Where(l => wanted.Length == 0 || wanted.Contains(l.Id)).Select(l => (l.Id, l.Name, l.Folders)));
         }
         catch (Exception ex)
         {

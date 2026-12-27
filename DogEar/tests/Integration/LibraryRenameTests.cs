@@ -82,7 +82,6 @@ static class LibraryRenameTests
 
             // ---- renamed: Jellyfin's own change of the user's list, then its events
             var alpha2 = New("Alpha two", alpha.Folder);
-            var stalePage = Page(plugin, c => c.SkipBackSeconds = 21); // read before the rename
             listed[0] = alpha2;
             home = new UserConfiguration { LatestItemsExcludes = new[] { alpha2.Id } };
             Changed(alpha);
@@ -93,11 +92,6 @@ static class LibraryRenameTests
             await pass.ApplyAsync();
             check("renamed library: Recently Added's record follows it, and the old id leaves it",
                 Only(Hidden(), alpha2) && Only(Recorded(), alpha2), $"{Names(Hidden())} | {Names(Recorded())}");
-
-            plugin.UpdateConfiguration(stalePage);
-            await pass.ApplyAsync();
-            check("renamed library: settings from a page read before the rename, saved after it, still pick it",
-                plugin.Configuration.SkipBackSeconds == 21 && Only(Picks(), alpha2) && Only(InDogEar(), alpha2), $"{Names(Picks())} | {Names(InDogEar())}");
 
             await Save(c => c.HideNativeRecentlyAdded = false);
             check("renamed library: \"hide Recently Added\" turned off takes its exclusion out again",
@@ -165,7 +159,7 @@ static class LibraryRenameTests
     }
 
     // The settings as the settings page sends them: what it read, with its changes.
-    private static PluginConfiguration Page(Plugin plugin, Action<PluginConfiguration> change)
+    public static PluginConfiguration Page(Plugin plugin, Action<PluginConfiguration> change)
     {
         var read = JsonSerializer.Deserialize<PluginConfiguration>(JsonSerializer.Serialize(plugin.Configuration))!; // ! : settings never serialize to null
         change(read);

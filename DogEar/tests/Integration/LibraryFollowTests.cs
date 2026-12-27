@@ -1,7 +1,6 @@
 // ---------------- The rule that tells a library with a new id by its folders (dogear-bug-library-renamed-settings)
 // LibraryFollow.Follow by itself, on settings and library lists made here. The plugin, its index and Recently Added's
 // pass around it are checked in LibraryRenameTests.cs.
-using System.Text.Json;
 using Jellyfin.Plugin.DogEar;
 using Jellyfin.Plugin.DogEar.Configuration;
 using Jellyfin.Plugin.DogEar.Library;
@@ -50,7 +49,7 @@ static class LibraryFollowTests
         var renamedChanged = LibraryFollow.Follow(renamed, new[] { a2, b });
         check("follow: a library gone and one not seen before with the same folders: the pick moves, the record gets the new id beside the old",
             renamedChanged && Picked(renamed, a2) && Recorded(renamed, a, a2) && Known(renamed, a) is null
-            && Known(renamed, a2) is { Name: "A two", Gone: false } ka && ka.EarlierIds.SequenceEqual(new[] { a.Id }), null);
+            && Known(renamed, a2) is { Name: "A two", Gone: false }, null);
         var b2 = Lib("B two", "/lib/b2", "/lib/b");
         var swapped = Seen(new[] { a, b }, new[] { b });
         LibraryFollow.Follow(swapped, new[] { a, b2 });
@@ -60,23 +59,6 @@ static class LibraryFollowTests
         LibraryFollow.Follow(renamedNamed, new[] { a2, b });
         check("follow: an unpicked library renamed leaves the picks as they are, and is recorded under its new id",
             Picked(renamedNamed, b) && Known(renamedNamed, a) is null && Known(renamedNamed, a2) is not null, null);
-
-        // ---- a pick by an earlier id
-        var stale = Seen(new[] { a, b }, new[] { a });
-        LibraryFollow.Follow(stale, new[] { a2, b });
-        stale.LibraryIds = new[] { a.Id, b.Id }; // a settings page read before the rename, saved after it
-        LibraryFollow.Follow(stale, new[] { a2, b });
-        check("follow: a pick by the id a library had before means the library", Picked(stale, a2, b), null);
-        var a3 = Lib("A three", "/lib/a");
-        LibraryFollow.Follow(stale, new[] { a3, b });
-        stale.LibraryIds = new[] { a.Id };
-        LibraryFollow.Follow(stale, new[] { a3, b });
-        check("follow: ... also after a second rename", Picked(stale, a3) && Known(stale, a3)!.EarlierIds.Length == 2, null);
-        var other = new KnownLibrary { Id = a.Id, Name = "A", Folders = new[] { "/lib/other" } }; // a new library under the first name: the first id
-        stale.LibraryIds = new[] { a.Id };
-        LibraryFollow.Follow(stale, new[] { a3, b, other });
-        check("follow: an id Jellyfin has now names that library, whatever had it before",
-            Picked(stale, other) && !Known(stale, a3)!.EarlierIds.Contains(a.Id), null);
 
         // ---- gone with nothing to tell it by
         var removed = Seen(new[] { a, b }, new[] { a });
@@ -132,9 +114,7 @@ static class LibraryFollowTests
 
         // ---- the record is the plugin's own
         var kept = plugin.Configuration.KnownLibraries;
-        var page = JsonSerializer.Deserialize<PluginConfiguration>(JsonSerializer.Serialize(plugin.Configuration))!; // ! : settings never serialize to null
-        page.KnownLibraries = new[] { Lib("From the page", "/lib/page") };
-        plugin.UpdateConfiguration(page);
+        plugin.UpdateConfiguration(LibraryRenameTests.Page(plugin, c => c.KnownLibraries = new[] { Lib("From the page", "/lib/page") }));
         check("follow: the settings page can't change the libraries on record", ReferenceEquals(plugin.Configuration.KnownLibraries, kept), null);
         var xml = new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration));
         using var written = new StringWriter();
@@ -142,6 +122,6 @@ static class LibraryFollowTests
         using var reader = new StringReader(written.ToString());
         var readBack = (PluginConfiguration)xml.Deserialize(reader)!; // ! : what was just written
         check("follow: the record is stored in the settings file and read back as written",
-            !LibraryFollow.Follow(readBack, new[] { a2, b }) && Known(readBack, a2)!.EarlierIds.SequenceEqual(new[] { a.Id }), written.ToString());
+            !LibraryFollow.Follow(readBack, new[] { a2, b }) && Known(readBack, a2) is { Name: "A two" } && Picked(readBack, a2), written.ToString());
     }
 }
