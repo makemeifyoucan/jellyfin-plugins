@@ -949,7 +949,10 @@ function hookNextStops(pm) {
             themeOwed = themeTaken = false; // something that isn't a theme's has started, late or not (themeMediaPlayer.js v12.4 135-141)
         }
         if (!lateStart(player)) {
-            gap = dropped = null;
+            gap = null;
+            if (dropped && listening(dropped.player, 'stopped')) {
+                dropped = null; // else Jellyfin still stops that player (3622, 3640): a song that starts in its own fade-out
+            }
             if (move) {
                 endMove(move);
             }

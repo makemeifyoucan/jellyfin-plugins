@@ -1752,6 +1752,33 @@ test('next-stop', async check => {
     check('next-stop: a book in another plugin\'s player, Stop before the players are asked for the next item, then a pick: it plays on', !wrong.length, wrong.join(' | '));
 });
 test('next-stop', async check => {
+    // Next's song still loading as a film is picked, and starting in the fade-out for it, after a Stop there and a pick:
+    // the Stop is carried out all the same as the fade-out ends, so that pick plays, and one after it.
+    const run = async fixes => {
+        const t = await firstStop(fixes, { slow: true, registered: true }), { pm } = t;
+        const pick = item => { pm.play({ items: [item] }).catch(() => {}); return followed(); };
+        pm.unhold('playbackInfo');
+        pm.play({ items: ['song0', 'song1'].map(songItem) }).catch(() => {});
+        await until(() => t.loading().length, 30000); await t.arriveAll(); await until(() => t.startedItems() === 'song0', 30000); await followed();
+        pm.nextTrack(); await until(() => t.loading().length, 30000); await followed();
+        pm.hold('playbackInfo');
+        await pick(filmItem('film2')); pm.stop(); await followed();
+        pm.hold('precheck'); await pick(songItem('song3')); // asked about after the fade-out
+        const asked = t.startedItems();
+        t.media.metadata(t.loading()[0], 180); await followed(); // song1's file
+        const inFade = asked === 'song0' && t.startedItems() === 'song0,song1' && pm.getCurrentPlayer() === t.audio && !!t.audio.streamInfo;
+        await wait(1500);
+        pm.unhold('precheck'); pm.release('precheck'); await followed();
+        pm.unhold('playbackInfo'); while (pm.held('playbackInfo')) { await t.fetched(); }
+        await t.arriveAll();
+        const first = t.startedItems();
+        await pick(songItem('song4')); await wait(1500); await t.arriveAll();
+        return inFade && first === 'song0,song1,song3' && t.startedItems() === first + ',song4' && t.plays() && quiet(t) ? '' : `${fixes}: in the fade-out ${inFade}, ${first} then ${t.detail()}`;
+    };
+    const wrong = (await Promise.all(['f=next-stop', 'f=next-stop,skipped-load'].map(run))).filter(Boolean);
+    check('next-stop: a song starting in its own fade-out, after a Stop there and a pick: that pick plays, and a later one', !wrong.length, wrong.join(' | '));
+});
+test('next-stop', async check => {
     // One item picked twice over a song (Resume, then Play from the beginning), both presses asked about within one
     // turn, the first one's own stop naming that item in it: the second press is asked about, and plays.
     const t = await firstStop('f=next-stop,skipped-load', { registered: true }), { pm } = t, item = songItem('song3');
