@@ -7561,6 +7561,8 @@ await Task.WhenAll(addingAgain, waiting);
 Check("recently added: a pass that waits for another works on the settings as they are when it starts (switched off meanwhile: taken out again)",
     !midConfig.LatestItemsExcludes.Contains(libId) && dogEarPlugin.Configuration.ExcludedForUsers.Length == 0, string.Join(",", midConfig.LatestItemsExcludes));
 dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 17; c.HideNativeRecentlyAdded = true; }));
+await LibraryRenameTests.Run(Check, dogEarPlugin, overrides);
+LibraryFollowTests.Run(Check, dogEarPlugin);
 
 // ---------- stored data: what stays as it is when a read fails (pins, before the read rule changes how files are read)
 // Each in a data folder of its own. A file held open with FileShare.None, as another process holding it or a stalled

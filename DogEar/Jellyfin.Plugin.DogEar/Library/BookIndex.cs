@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
@@ -54,6 +55,12 @@ public sealed partial class BookIndex : IDisposable
     /// </summary>
     public event EventHandler? Rebuilt;
 
+    /// <summary>
+    /// Raised (on Jellyfin's thread, inside its change) when a library is added, removed or changed. Jellyfin has no
+    /// event for its libraries: their folders' items come and go instead.
+    /// </summary>
+    public event EventHandler? LibrariesChanged;
+
     /// <summary>Gets or sets the shortest time between two rebuilds (a library scan raises thousands of changes).</summary>
     public static TimeSpan MinRebuildInterval { get; set; } = TimeSpan.FromSeconds(5);
 
@@ -76,6 +83,15 @@ public sealed partial class BookIndex : IDisposable
     /// and refreshed by <see cref="Invalidate"/>, which runs when the plugin settings change.
     /// </summary>
     public IReadOnlyList<(Guid Id, string Name, string[] Locations)> GetLibraries() => CurrentLibraries().List;
+
+    /// <summary>
+    /// Every Books library Jellyfin has now, picked in the settings or not, read anew (it touches every library's
+    /// options file). Throws when Jellyfin can't list them.
+    /// </summary>
+    public IReadOnlyList<KnownLibrary> AllBooksLibraries() => _libraryManager.GetVirtualFolders()
+        .Where(v => v.CollectionType == CollectionTypeOptions.books && Guid.TryParse(v.ItemId, out _))
+        .Select(v => new KnownLibrary { Id = Guid.Parse(v.ItemId), Name = v.Name ?? string.Empty, Folders = v.Locations ?? Array.Empty<string>() })
+        .ToList();
 
     /// <summary>
     /// As <see cref="GetLibraries"/>, saying when the list couldn't be read with none read before (R4): an empty list
@@ -323,6 +339,7 @@ public sealed partial class BookIndex : IDisposable
         {
             ForgetLibraries();
             Interlocked.Increment(ref _changes);
+            LibrariesChanged?.Invoke(this, EventArgs.Empty);
             return;
         }
 

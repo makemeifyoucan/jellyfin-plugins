@@ -89,6 +89,13 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public UserExclusions[] ExcludedForUsers { get; set; } = Array.Empty<UserExclusions>();
 
+    /// <summary>
+    /// Gets or sets the Books libraries the plugin last saw in Jellyfin, picked or not, with their folders: Jellyfin
+    /// gives a renamed library a new id, and its folders tell it is the same one (Library.LibraryFollow). The plugin's
+    /// own record, as <see cref="ExcludedForUsers"/> is: the settings page can't change it.
+    /// </summary>
+    public KnownLibrary[] KnownLibraries { get; set; } = Array.Empty<KnownLibrary>();
+
     // ---- Display: buttons, books per home row, card and text sizes ----
     /// <summary>Gets or sets a value indicating whether audiobook pages get DogEar's Listen and Chapters buttons.</summary>
     public bool ShowDetailButtons { get; set; } = true;
@@ -137,4 +144,20 @@ public class UserExclusions
     public Guid UserId { get; set; }
 
     public Guid[] LibraryIds { get; set; } = Array.Empty<Guid>();
+}
+
+/// <summary>A Books library as the plugin last saw it in Jellyfin.</summary>
+public class KnownLibrary
+{
+    public Guid Id { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    public string[] Folders { get; set; } = Array.Empty<string>();
+
+    /// <summary>Gets or sets the ids Jellyfin had it under before: settings from a page read before a rename still name one.</summary>
+    public Guid[] EarlierIds { get; set; } = Array.Empty<Guid>();
+
+    /// <summary>Gets or sets a value indicating whether Jellyfin no longer had it at the last look (kept while it is picked, or the plugin's exclusion of it is on record).</summary>
+    public bool Gone { get; set; }
 }

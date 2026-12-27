@@ -1,0 +1,180 @@
+// ---------------- A library Jellyfin gives a new id: the settings follow it (dogear-bug-library-renamed-settings)
+// The plugin's settings, its book index and Recently Added's pass over a stand-in for Jellyfin's library list, which
+// renames, removes and adds libraries as 12.4 does: a rename is a new id with the same folders
+// (LibraryStructureController.cs v12.4 lines 184-188), and it moves each user's own exclusion to the new id (lines
+// 206-211). The rule by itself is checked in LibraryFollowTests.cs.
+using System.Text.Json;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.DogEar;
+using Jellyfin.Plugin.DogEar.Configuration;
+using Jellyfin.Plugin.DogEar.Library;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Entities;
+using Microsoft.Extensions.Logging.Abstractions;
+
+static class LibraryRenameTests
+{
+    private sealed record Lib(Guid Id, string Name, string Folder);
+
+    private static Lib New(string name, string folder) => new(Guid.NewGuid(), name, folder);
+
+    public static async Task Run(Action<string, bool, string?> check, Plugin plugin, BookOverrides overrides)
+    {
+        var before = Page(plugin, _ => { });
+        var listed = new List<Lib>();
+        var handlers = new Dictionary<string, Delegate>();
+        ILibraryManager library = null!; // ! : set on the next line, before anything raises an event
+        library = Fake<ILibraryManager>.Create((m, a) =>
+        {
+            if (m.Name.StartsWith("add_", StringComparison.Ordinal))
+            {
+                handlers[m.Name[4..]] = (Delegate)a![0]!;
+                return null;
+            }
+
+            return m.Name switch
+            {
+                "GetVirtualFolders" => listed.Select(l => new VirtualFolderInfo { Name = l.Name, ItemId = l.Id.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { l.Folder } }).ToList(),
+                "GetItemList" => new List<BaseItem>(),
+                _ => Fakes.Nothing(m, a)
+            };
+        });
+        void Changed(Lib lib) => handlers["ItemRemoved"].DynamicInvoke(library, new ItemChangeEventArgs { Item = new CollectionFolder { Id = lib.Id, Name = lib.Name } });
+
+        var user = new User("renames", "Default", "Default");
+        var home = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+        var users = Fake<IUserManager>.Create((m, a) => m.Name switch
+        {
+            "GetUsers" => new[] { user },
+            "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = home },
+            "UpdateConfigurationAsync" => Set(() => home = (UserConfiguration)a![1]!),
+            _ => Fakes.Nothing(m, a)
+        });
+        using var index = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+        var pass = new LibraryIntegration(users, index, NullLogger<LibraryIntegration>.Instance);
+        await pass.StartAsync(default);
+
+        Guid[] Picks() => plugin.Configuration.LibraryIds;
+        Guid[] Hidden() => home.LatestItemsExcludes.OrderBy(id => id).ToArray();
+        Guid[] Recorded() => plugin.Configuration.ExcludedForUsers.Where(r => r.UserId == user.Id).SelectMany(r => r.LibraryIds).OrderBy(id => id).ToArray();
+        Guid[] InDogEar() => index.GetLibraries().Select(l => l.Id).ToArray();
+        string Names(IEnumerable<Guid> ids) => string.Join(",", ids.Select(id => listed.FirstOrDefault(l => l.Id == id)?.Name ?? "gone:" + id.ToString("N")[..6]));
+        bool Only(Guid[] ids, params Lib[] libs) => ids.OrderBy(id => id).SequenceEqual(libs.Select(l => l.Id).OrderBy(id => id));
+        bool Soon(Func<bool> cond) => SpinWait.SpinUntil(cond, 5000);
+
+        // The settings page's save, then the pass it starts, and one more behind it: that one ends after both.
+        async Task Save(Action<PluginConfiguration> change)
+        {
+            plugin.UpdateConfiguration(Page(plugin, change));
+            await pass.ApplyAsync();
+        }
+
+        try
+        {
+            var alpha = New("Alpha", "/lib/alpha");
+            var beta = New("Beta", "/lib/beta");
+            listed.AddRange(new[] { alpha, beta });
+            await Save(c => { c.LibraryIds = new[] { alpha.Id }; c.HideNativeRecentlyAdded = true; });
+            check("renamed library: before, the picked library is DogEar's and is left out of Recently Added",
+                Only(InDogEar(), alpha) && Only(Hidden(), alpha) && Only(Recorded(), alpha), $"{Names(InDogEar())} | {Names(Hidden())} | {Names(Recorded())}");
+
+            // ---- renamed: Jellyfin's own change of the user's list, then its events
+            var alpha2 = New("Alpha two", alpha.Folder);
+            var stalePage = Page(plugin, c => c.SkipBackSeconds = 21); // read before the rename
+            listed[0] = alpha2;
+            home = new UserConfiguration { LatestItemsExcludes = new[] { alpha2.Id } };
+            Changed(alpha);
+            Changed(alpha2);
+            var followed = Soon(() => Only(Picks(), alpha2) && Only(Recorded(), alpha2));
+            check("renamed library: its change alone has the pick follow it, and its books stay DogEar's",
+                followed && Only(InDogEar(), alpha2), $"{Names(Picks())} | {Names(InDogEar())}");
+            await pass.ApplyAsync();
+            check("renamed library: Recently Added's record follows it, and the old id leaves it",
+                Only(Hidden(), alpha2) && Only(Recorded(), alpha2), $"{Names(Hidden())} | {Names(Recorded())}");
+
+            plugin.UpdateConfiguration(stalePage);
+            await pass.ApplyAsync();
+            check("renamed library: settings from a page read before the rename, saved after it, still pick it",
+                plugin.Configuration.SkipBackSeconds == 21 && Only(Picks(), alpha2) && Only(InDogEar(), alpha2), $"{Names(Picks())} | {Names(InDogEar())}");
+
+            await Save(c => c.HideNativeRecentlyAdded = false);
+            check("renamed library: \"hide Recently Added\" turned off takes its exclusion out again",
+                Hidden().Length == 0 && Recorded().Length == 0, $"{Names(Hidden())} | {Names(Recorded())}");
+            await Save(c => c.HideNativeRecentlyAdded = true);
+
+            // ---- removed, then added under another name: Jellyfin leaves the user's list alone
+            listed.RemoveAt(0);
+            Changed(alpha2);
+            await pass.ApplyAsync();
+            check("removed library: its pick, its exclusion and the record stay while it is picked",
+                Only(Picks(), alpha2) && InDogEar().Length == 0 && Only(Hidden(), alpha2) && Only(Recorded(), alpha2), $"{Names(Picks())} | {Names(Hidden())} | {Names(Recorded())}");
+            await Save(c => c.SkipBackSeconds = 22);
+            check("removed library: a save of another setting keeps the pick (none picked would mean every Books library)",
+                Only(Picks(), alpha2) && InDogEar().Length == 0, $"{Names(Picks())} | {Names(InDogEar())}");
+
+            var known = New("Alpha again", alpha.Folder);
+            listed.Add(known);
+            Changed(known);
+            await pass.ApplyAsync();
+            check("removed library, added under another name: picked again, the gone id out of the user's list and the record",
+                Only(Picks(), known) && Only(InDogEar(), known) && Only(Hidden(), known) && Only(Recorded(), known), $"{Names(Picks())} | {Names(Hidden())} | {Names(Recorded())}");
+
+            // ---- a library seen beside the picked one, with the same folders, is another library
+            var twin = New("Twin", alpha.Folder);
+            listed.Add(twin);
+            await pass.ApplyAsync();
+            listed.Remove(known);
+            Changed(known);
+            await pass.ApplyAsync();
+            check("removed library: another one seen beside it with the same folders isn't taken for it",
+                Picks().SequenceEqual(new[] { known.Id }) && InDogEar().Length == 0, $"{Names(Picks())} | {Names(InDogEar())}");
+
+            // ---- its row unticked on the settings page
+            await Save(c => c.LibraryIds = new[] { beta.Id });
+            check("removed library, unpicked: its exclusion and the record go",
+                Only(Picks(), beta) && Only(Hidden(), beta) && Only(Recorded(), beta), $"{Names(Picks())} | {Names(Hidden())} | {Names(Recorded())}");
+
+            // ---- none picked (every Books library): one made while the server runs, one renamed
+            await Save(c => c.LibraryIds = Array.Empty<Guid>());
+            var made = New("Made", "/lib/made");
+            listed.Add(made);
+            Changed(made);
+            check("new library, none picked: left out of Recently Added without a restart or a save",
+                Soon(() => Only(Hidden(), beta, twin, made)) && Only(Recorded(), beta, twin, made), $"{Names(Hidden())} | {Names(Recorded())}");
+            var made2 = New("Made two", made.Folder);
+            listed[listed.IndexOf(made)] = made2;
+            home = new UserConfiguration { LatestItemsExcludes = home.LatestItemsExcludes.Select(id => id == made.Id ? made2.Id : id).ToArray() };
+            Changed(made);
+            await pass.ApplyAsync();
+            await Save(c => c.HideNativeRecentlyAdded = false);
+            check("renamed library, none picked: the record follows it, so \"hide Recently Added\" off takes every exclusion out",
+                Hidden().Length == 0 && Recorded().Length == 0 && Picks().Length == 0, $"{Names(Hidden())} | {Names(Recorded())}");
+        }
+        finally
+        {
+            await pass.StopAsync(default);
+            plugin.UpdateConfiguration(Page(plugin, c =>
+            {
+                c.LibraryIds = before.LibraryIds;
+                c.HideNativeRecentlyAdded = before.HideNativeRecentlyAdded;
+                c.SkipBackSeconds = before.SkipBackSeconds;
+            }));
+        }
+    }
+
+    // The settings as the settings page sends them: what it read, with its changes.
+    private static PluginConfiguration Page(Plugin plugin, Action<PluginConfiguration> change)
+    {
+        var read = JsonSerializer.Deserialize<PluginConfiguration>(JsonSerializer.Serialize(plugin.Configuration))!; // ! : settings never serialize to null
+        change(read);
+        return read;
+    }
+
+    private static Task Set(Action act)
+    {
+        act();
+        return Task.CompletedTask;
+    }
+}

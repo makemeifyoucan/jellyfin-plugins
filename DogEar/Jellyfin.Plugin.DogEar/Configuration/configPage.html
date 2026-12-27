@@ -298,6 +298,15 @@
                         ' <span class="secondaryText abLibState">' + (rt ? 'real-time monitoring on' : '<span class="abDot" aria-hidden="true"></span>real-time monitoring off') +
                         '</span></span></label>';
                 }).join('');
+                // A picked library Jellyfin no longer has (removed, or renamed where DogEar couldn't follow it) stays a
+                // ticked row: with no row, saving any setting would store no pick, which means every Books library.
+                var listed = folders.map(function (f) { return String(f.ItemId).replace(/-/g, '').toLowerCase(); });
+                html += selected.filter(function (id, i) { return listed.indexOf(id) < 0 && selected.indexOf(id) === i; }).map(function (id) {
+                    var known = (config.KnownLibraries || []).filter(function (k) { return String(k.Id).replace(/-/g, '').toLowerCase() === id; })[0];
+                    return '<label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" class="abLib" data-id="' + esc(id) + '" checked><span>' +
+                        esc(known && known.Name || 'A library') +
+                        ' <span class="abLibState abError">Library Not Found: did you rename/delete it?</span></span></label>';
+                }).join('');
                 q('abLibraries').innerHTML = html || '<div class="fieldDescription">No Books libraries yet. Create one in Dashboard › Libraries with content type "Books".</div>';
             }
 

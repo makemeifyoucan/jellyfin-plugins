@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Xml;
@@ -108,11 +109,33 @@ public partial class Plugin
     }
 
     /// <summary>
+    /// Has the settings the plugin has now follow the Books libraries Jellyfin has (<see cref="Library.LibraryFollow"/>),
+    /// and saves them when that changed them, in turn with the changes. Not while the settings are unread
+    /// (<see cref="SettingsUnread"/>): the defaults know no library, and save nothing.
+    /// </summary>
+    /// <param name="now">Every Books library Jellyfin has.</param>
+    /// <returns>Whether the settings changed.</returns>
+    public bool FollowLibraries(IReadOnlyList<KnownLibrary> now)
+    {
+        lock (_saveLock)
+        {
+            if (SettingsUnread || !Library.LibraryFollow.Follow(Configuration, now))
+            {
+                return false;
+            }
+
+            SaveConfiguration(Configuration);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Sets and saves new settings (Jellyfin's settings API), in turn with the saves:
     /// <see cref="SaveConfiguration(PluginConfiguration)"/>. Jellyfin sets them outside its own save lock
     /// (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:167-169`, 12.4, the lock at `:145`), so two changes at once could
-    /// leave the file with one and the plugin with the other. Recently Added's record stays the plugin's: the settings
-    /// page sends back the record it read, which a pass may have changed since (a page read during a pass). Refused
+    /// leave the file with one and the plugin with the other. Recently Added's record and the libraries last seen stay
+    /// the plugin's: the settings page sends back what it read, which a pass may have changed since (a page read during
+    /// a pass). Refused
     /// while the settings can't be read for now (<see cref="SettingsHeld"/>): the page shows the error. Settings of
     /// another type are refused before anything changes (Jellyfin's cast came after its settings were marked chosen).
     /// ConfigurationChanged is raised after the lock, as Jellyfin raises it after its save: a handler that saves from
@@ -135,6 +158,7 @@ public partial class Plugin
             }
 
             settings.ExcludedForUsers = Configuration.ExcludedForUsers;
+            settings.KnownLibraries = Configuration.KnownLibraries;
 
             // Settings someone chose: the file takes them, and they apply. From broken settings this ends what they held
             // (Storage.DataHold.LookupsHeld).
