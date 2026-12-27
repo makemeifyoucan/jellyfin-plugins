@@ -4,11 +4,13 @@
 // (LibraryStructureController.cs v12.4 lines 184-188), and it moves each user's own exclusion to the new id (lines
 // 206-211). The rule by itself is checked in LibraryFollowTests.cs.
 using System.Text.Json;
+using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar;
 using Jellyfin.Plugin.DogEar.Configuration;
 using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Entities;
@@ -26,7 +28,28 @@ static class LibraryRenameTests
         var listed = new List<Lib>();
         var itemLists = 0; // reads of Jellyfin's items: the index being built
         var failReads = 0; // how many of the next reads of the library list fail
+        var unready = new HashSet<Guid>(); // libraries Jellyfin has added and not yet given their folders' ids
+        var unlisted = new HashSet<Guid>(); // libraries Jellyfin lists by their folder on the disk alone, with no id
+        var unadded = new HashSet<Guid>(); // ... and has no item for yet
+        var shelf = new Folder { Id = Guid.NewGuid(), Path = "/lib/shelf" }; // the one folder that holds a book
+        var shelved = new AudioBook { Id = Guid.NewGuid(), Path = "/lib/shelf/Ann Author/A Book.m4b", Name = "A Book", RunTimeTicks = TimeSpan.FromMinutes(5).Ticks, IsInMixedFolder = true };
         var handlers = new Dictionary<string, Delegate>();
+
+        // A library's item: added without its folders' ids, which its first refresh sets, with no event
+        // (SpecialFolderResolver.cs v12.4 lines 55-59, CollectionFolder.cs line 285).
+        BaseItem? LibraryItem(Guid id) => !unadded.Contains(id) && listed.FirstOrDefault(l => l.Id == id) is { } lib
+            ? new CollectionFolder { Id = id, Name = lib.Name, PhysicalFolderIds = unready.Contains(id) || lib.Folder != shelf.Path ? Array.Empty<Guid>() : new[] { shelf.Id } }
+            : null;
+
+        // Items in a library are those under its folders' ids: none while it has none (LibraryManager.cs v12.4 lines
+        // 2045-2057 and 2179-2182).
+        List<BaseItem> Items(InternalItemsQuery q)
+        {
+            itemLists++;
+            var under = LibraryItem(q.ParentId) is CollectionFolder lib ? lib.PhysicalFolderIds : q.TopParentIds;
+            return under.Contains(shelf.Id) && q.IncludeItemTypes.Contains(BaseItemKind.AudioBook) ? new List<BaseItem> { shelved } : new List<BaseItem>();
+        }
+
         ILibraryManager library = null!; // ! : set on the next line, before anything raises an event
         library = Fake<ILibraryManager>.Create((m, a) =>
         {
@@ -39,8 +62,12 @@ static class LibraryRenameTests
             return m.Name switch
             {
                 "GetVirtualFolders" when failReads > 0 && failReads-- > 0 => throw new IOException("a library's folder went as it was listed"),
-                "GetVirtualFolders" => listed.Select(l => new VirtualFolderInfo { Name = l.Name, ItemId = l.Id.ToString("N"), CollectionType = l.Type, Locations = new[] { l.Folder } }).ToList(),
-                "GetItemList" when ++itemLists > 0 => new List<BaseItem>(),
+                "GetVirtualFolders" => listed.Select(l => new VirtualFolderInfo { Name = l.Name, ItemId = unlisted.Contains(l.Id) ? null : l.Id.ToString("N"), CollectionType = l.Type, Locations = new[] { l.Folder } }).ToList(),
+                "GetItemList" => Items((InternalItemsQuery)a![0]!), // ! : Jellyfin's method takes a query, never null
+                "GetUserRootFolder" => new UserRootFolder { Path = "/config/root/default" },
+                "GetNewItemId" when a is [string key, Type type] && type == typeof(CollectionFolder) => listed.FirstOrDefault(l => "/config/root/default/" + l.Name == key)?.Id ?? Guid.NewGuid(),
+                "GetItemById" when a is [Guid id] => LibraryItem(id),
+                "FindByPath" => (string)a![0]! == shelf.Path ? shelf : null, // ! : as above, a path
                 _ => Fakes.Nothing(m, a)
             };
         });
@@ -158,6 +185,53 @@ static class LibraryRenameTests
             await Save(c => c.HideNativeRecentlyAdded = false);
             check("renamed library, none picked: the record follows it, so \"hide Recently Added\" off takes every exclusion out",
                 Hidden().Length == 0 && Recorded().Length == 0 && Picks().Length == 0, $"{Names(Hidden())} | {Names(Recorded())}");
+
+            // ---- renamed, and the pass runs before Jellyfin has given the new library its folders' ids
+            var shelfLib = New("Shelf", shelf.Path);
+            listed.Add(shelfLib);
+            Changed(shelfLib);
+            await pass.ApplyAsync();
+            var shelfBefore = index.GetBooks().Select(b => b.LibraryId).ToArray();
+            async Task<Lib> ShelfRenamed(Lib from, string to, params HashSet<Guid>[] states)
+            {
+                var lib = New(to, shelf.Path);
+                foreach (var state in states)
+                {
+                    state.Add(lib.Id);
+                }
+
+                listed[listed.IndexOf(from)] = lib;
+                Changed(from);
+                if (!unadded.Contains(lib.Id))
+                {
+                    Changed(lib);
+                }
+
+                await pass.ApplyAsync();
+                return lib;
+            }
+
+            var shelfLib2 = await ShelfRenamed(shelfLib, "Shelf two", unready);
+            var shelfAfter = index.GetBooks().Select(b => b.LibraryId).ToArray();
+            check("renamed library, its folders' ids not there yet: its books are listed all the same",
+                Only(shelfBefore, shelfLib) && Only(shelfAfter, shelfLib2), $"{Names(shelfBefore)} | {Names(shelfAfter)}");
+
+            // ---- ... and before Jellyfin lists the new library with its id: as it raises its last event for it
+            await Save(c => c.LibraryIds = new[] { shelfLib2.Id });
+            var shelfLib3 = await ShelfRenamed(shelfLib2, "Shelf three", unready, unlisted);
+            shelfAfter = index.GetBooks().Select(b => b.LibraryId).ToArray();
+            check("renamed library, listed without its id at Jellyfin's last event: the pick follows it, and its books are listed",
+                Only(Picks(), shelfLib3) && Only(shelfAfter, shelfLib3), $"{Names(Picks())} | {Names(shelfAfter)}");
+
+            // ---- ... and renamed with no refresh: Jellyfin has no item for it before its next scan
+            var shelfLib4 = await ShelfRenamed(shelfLib3, "Shelf four", unready, unlisted, unadded);
+            shelfAfter = index.GetBooks().Select(b => b.LibraryId).ToArray();
+            check("renamed library, not refreshed: the pick follows it, and its books are listed",
+                Only(Picks(), shelfLib4) && Only(shelfAfter, shelfLib4), $"{Names(Picks())} | {Names(shelfAfter)}");
+            await Save(c => c.LibraryIds = Array.Empty<Guid>());
+            listed.Remove(shelfLib4);
+            Changed(shelfLib4);
+            await pass.ApplyAsync();
 
             // ---- removed, and another kind of library made under its name: Jellyfin gives it the same id
             await Save(c => c.HideNativeRecentlyAdded = true);

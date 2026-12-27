@@ -94,9 +94,18 @@ public sealed partial class BookIndex : IDisposable
         var others = new HashSet<Guid>();
         foreach (var v in _libraryManager.GetVirtualFolders())
         {
+            // Jellyfin lists a library made or renamed just now without its id: the root folder's list of its libraries
+            // (UserRootFolder.cs v12.4 lines 55-68) takes it in only after the last event for it (LibraryManager.cs lines
+            // 2499-2515). A library renamed with no refresh has none before the next scan. Its id will be the one of its
+            // folder's path, as Jellyfin's own rename works it out (LibraryStructureController.cs line 188).
             if (!Guid.TryParse(v.ItemId, out var id))
             {
-                continue;
+                if (string.IsNullOrEmpty(v.Name))
+                {
+                    continue;
+                }
+
+                id = _libraryManager.GetNewItemId(Path.Combine(_libraryManager.GetUserRootFolder().Path, v.Name), typeof(CollectionFolder));
             }
 
             if (v.CollectionType == CollectionTypeOptions.books)
