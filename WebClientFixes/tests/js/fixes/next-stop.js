@@ -1559,6 +1559,45 @@ test('next-stop', async check => {
     const wrong = (await Promise.all(runs)).filter(Boolean);
     check(`next-stop: ...(${kind}) another song picked, Next, or both, after a theme or not, then a second Stop: nothing plays`, !wrong.length, `${wrong.length} of ${runs.length}: ${wrong.slice(0, 6).join(' | ')}`);
 }));
+['pick', 'Next'].forEach(from => test('next-stop', async check => {
+    // The same, in each order of the answers: the film's stream comes before what is picked after the Stop is asked about
+    // (info), after it (asked), or that is asked about in the fade-out still, cutting it short (fading). With the film
+    // picked, or Next's (no number), for jellyfin-web's player or the Android app's. The Stop is carried out as the
+    // fade-out ends, so that what is picked plays, alone, with its queue; and a second Stop, by the now-playing bar
+    // (naming the player it shows), stops it, once the song is no longer playing (faded).
+    const run = async (fixes, app, later, order, faded) => {
+        const t = await firstStop(fixes, { registered: true, app }), { pm } = t;
+        const release = async gate => { if (pm.held(gate)) { pm.release(gate); await followed(); } };
+        const film = id => /^film/.test(id);
+        pm.unhold('playbackInfo');
+        pm.play({ items: [songItem('song1'), from === 'Next' ? filmItem('film9') : songItem('song2')] }).catch(() => {});
+        await until(() => t.startedItems() === 'song1', 30000); await followed();
+        let bar = pm.getCurrentPlayer();
+        t.w.Events.on(pm, 'playerchange', (e, player) => { bar = player; });
+        pm.hold('playbackInfo'); pm.hold('precheck');
+        if (from === 'Next') { pm.nextTrack(); } else { pm.play({ items: [filmItem('film9')] }).catch(() => {}); }
+        await followed(); await release('precheck');
+        const playing = t.plays();
+        pm.stop(); await followed();
+        pm.play({ items: [film(later) ? filmItem(later) : songItem(later)] }).catch(() => {}); await followed();
+        if (order === 'fading') { await release('precheck'); }
+        await t.faded();
+        if (faded) { pm.stop(bar || undefined); await followed(); }
+        if (order === 'info') { await release('playbackInfo'); }
+        for (let i = 0; i < 4; i++) { await release('precheck'); await release('playbackInfo'); }
+        await t.arriveAll();
+        const sounding = t.elements().filter(el => el.getAttribute('src') && !el.paused).length;
+        const lists = t.exo ? t.exo.played.length : 0, inApp = app && film(later);
+        const starts = faded || inApp ? 'song1' : 'song1,' + later;
+        const right = playing && t.startedItems() === starts && !t.w.__webClientFixes.failed.length && lists === (inApp && !faded ? 1 : 0) &&
+            sounding === (faded || inApp ? 0 : 1) && pm.playlist.map(i => i.Id).join() === (faded || inApp ? '' : later) && appliedCount(t.w, 'next-stop') === (faded ? 2 : 1);
+        return right ? '' : `${fixes}${app ? ' app' : ''}, ${later}, ${order}${faded ? ', a second Stop' : ''}: playing ${playing} lists ${lists} queue ${pm.playlist.map(i => i.Id)} ${t.detail()}`;
+    };
+    const runs = ['f=next-stop', 'f=next-stop,skipped-load,stale-player'].flatMap(fixes => [false, true].flatMap(app =>
+        ['song3', 'film3', 'film9'].flatMap(later => ['info', 'asked', 'fading'].flatMap(order => [false, true].map(faded => run(fixes, app, later, order, faded))))));
+    const wrong = (await Promise.all(runs)).filter(Boolean);
+    check(`next-stop: Stop as a song fades out for a film (${from}), then something picked, whichever answer comes first: that plays, the film doesn't, and a second Stop stops it`, !wrong.length, `${wrong.length} of ${runs.length}: ${wrong.slice(0, 6).join(' | ')}`);
+}));
 test('next-stop', async check => {
     // Stop as a song fades out for a film, Next, and Stop again in that fade-out: Next's song, asked about before it ends
     // and answered more than 2 s later (NEXT_WAIT, how long a Stop waits for a fade-out), doesn't play.
