@@ -71,10 +71,14 @@ stops it at once: it installs the npm packages again if `node_modules` isn't wha
 already), runs the tests of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files
 against the organization rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A
 plugin's `tests/organization.json` lists what it still carries (`{}` when nothing); a plugin without it fails. Each
-script must also stay the same code when sent without its comments (the opening `/* */` block, whole-line `//` comments,
-blank lines and the white space around each line: `tools/strip.js`): nothing else in it spans lines, no string or
-template literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and
-stripped). The build strips every script a plugin embeds (`tools/strip-scripts.targets`, from
+script must also stay the same code when sent without its comments (the opening `/* */` block, `//` comments, blank
+lines and the white space around each line: `tools/strip.js`): nothing else in it spans lines, no string or template
+literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and stripped).
+That check also fails on a name declared twice in one function by a `var`, a function or a parameter, in one file or in
+two parts of a script: the browser would take the later function for both without a word.
+The strip has no JavaScript parser, so it leaves a `//` comment after code where only one could tell that it is a
+comment, mostly after a division or a regular expression on the same line (`uncommented()` in `tools/strip.js` has the
+whole list; `check-served.js` counts those left). The build strips every script a plugin embeds (`tools/strip-scripts.targets`, from
 `Directory.Build.targets`), and stops on one outside the project's folder, or on two of one manifest name.
 `tools/strip.js` then strips only what `check-served.js` checks, and stops the build on anything else: a plugin's own
 scripts (its folder holds a `build.yaml`), files (not links) in its `Jellyfin.Plugin.*/` folder outside `bin/`, `obj/`
@@ -116,6 +120,7 @@ been written in one file.
 - Every `.js` file under `x/` has its one line in `x.js`. A part with no line, a line with no part, or one named twice
   stops the build. The project embeds `x.js` alone (not `Web\**\*.js`): the build refuses a part embedded by itself.
 - The organization rules hold for `x.js` and for each part by itself: a part over 500 lines opens with its own map.
+- The parts share the names of the function they are in, so a name two of them declare stops the build (*Build*).
 - What reads the script as devices get it, a test say, reads it whole: `whole(file).text` from `tools/strip.js` in
   Node.js, or `node tools/join.js <script.js> [<commit>]`, which prints it as it is or as it was at a commit.
   The checks name a finding by the part's own file and line, and `tools/check-moves.sh` compares the whole script, so

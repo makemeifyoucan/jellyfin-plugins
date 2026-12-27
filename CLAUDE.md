@@ -177,8 +177,12 @@ code, this repository's code, or a probe before anything builds on it. Correct a
 
 **Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's `/simplify` or review
 changes):
-- As each job starts (a fix: once the bug is seen), and never for a list of jobs ahead, look on the internet for how
-  other projects solve the same problem: evidence for a patch, a rewrite, or leaving the code as it is.
+- As each job starts (a fix: once the bug is seen), look on the internet for how other projects solve the same problem:
+  evidence for a patch, a rewrite, or leaving the code as it is.
+- Research one job at a time. While you wait on other work, you may go on to the next ones, by the same rules.
+- Don't stop at one example when several together would fix more bugs, leave fewer limits or add something handy:
+  combine them. Then refine with your own ideas where needed. What ends the bug or one of its limits is part of the fix,
+  even when another item holds it. Any other new functionality is planned and agreed as a feature is.
 - Link in the job's item (with no item, in the commit message) the examples that counted, with what each shows, or say
   that none helped.
 - Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
@@ -186,8 +190,8 @@ changes):
 - A rewrite rests on what the code or the player really reports, or on what was seen live, never on a guess.
 - A rewrite of more than the function or section with the problem is planned and agreed as a feature is. For a bug,
   the fix's steps still apply.
-- When the research needs more than the environment allows (a blocked site, a missing tool), tell the user what and why,
-  and go on with what you can reach.
+- When the research needs more than the environment allows (a blocked site, a missing tool), tell the user (in a
+  project, the coordinator) what and why, and go on with what you can reach.
 
 **A fix:**
 1. **Look it up** in the bug ledger (below). Skip a `rejected` bug unless something changed.
@@ -228,6 +232,8 @@ changes):
   `tests/organization.json` lists what it still carries, with ceilings; the list only shrinks. A plugin without the file
   fails.
 - A helper two sections use goes in the shared helpers.
+- A name is declared once in a function, the parts of a script together: `tools/check-served.js` stops the build on a
+  second one. Rename it.
 - Comments say why (often a Jellyfin bug, with its file and line). Names say what.
 
 **Scripts every device loads:**
@@ -236,11 +242,12 @@ changes):
   with a table of handlers.
 - Code on every DOM change, `timeupdate`, timer tick or request returns at once when its feature is off or the page
   isn't its own. It reads no layout before that. A timer does nothing while the page is hidden.
-- The build strips each script a plugin embeds: the opening `/* */` comment, lines that hold only a `//` comment, and
-  the white space around each line go. The plugin sends it as embedded, never stripped again (README *Build*). So only a
-  script's opening `/* */` comment may span lines: no string or template literal text, and no other comment. Every build
-  that runs the tests checks all of this, the sending in each plugin's own tests. A `//` comment on a line of its own
-  costs devices nothing: write it where it helps. Any other below the opening block is sent to every device.
+- The build strips each script a plugin embeds: the opening `/* */` comment, `//` comments (on a line of their own or
+  after code), and the white space around each line go. The plugin sends it as embedded, never stripped again (README
+  *Build*). So only a script's opening `/* */` comment may span lines: no string or template literal text, and no other
+  comment. Every build that runs the tests checks all of this, the sending in each plugin's own tests. A `//` comment
+  costs devices nothing: write it where it helps. A `/* */` one below the opening block is sent to every device, and so
+  is a `//` one after a division or a regular expression on its line (README *Build*).
 - Over 500 lines: a test enforces its size as devices get it (compressed) and its list of wraps. Over 2,000 lines: also
   its start-up time (`tools/live-start.js`). When a budget fails, make the change cheaper first. Raise one only
   on purpose, and say why in the commit. Adding a wrap to the list raises one too.

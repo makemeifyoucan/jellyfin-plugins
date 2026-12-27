@@ -10,22 +10,28 @@
 // Navigation API: Chromium 102, Firefox 147, Safari 26.2; without it the fix does nothing), with its address, the
 // window's width, the tab open on the page and whether a list is past its first page of results. Back or Forward to
 // an entry left more than PLACE_NEAR down, at another address, makes a restore due: it takes the first pageshow at
-// that address and scrolls there once, as soon as the page can: in the first frame after it if the page is whole by
-// then, else once the page has stopped changing for PLACE_STILL. It gives up, with no late jump, at a touch, a click,
-// the wheel or a key, at any navigation, as the page is hidden, once the page was scrolled some other way, or after
-// PLACE_GIVE_UP. While a restore is due nothing is kept, so a second Back before the page loads loses no place. The
-// same address as now is a dialog closing or another plugin's screen: nothing to put back. In the TV layout the focus
-// scrolls the page: left alone, also when it is picked after a place was kept. So is Lyrics: it shows whatever song
-// plays by then, and goes to the line being sung by itself (lyrics.js 211-229, 73-77).
+// that address and scrolls there once, as soon as the page can be scrolled that far: in the first frame after it, or
+// in the frame after a later change (seen live: Home and a show's page are tall enough 40 to 140 ms after Back, and
+// change no more). A page that never gets that tall is scrolled as far as it goes once it has stopped changing for
+// PLACE_STILL. From an early scroll until the page is still, the browser's scroll anchoring is off: a row that
+// arrives above the place would move the page down by its height, though the place was counted with it. It gives up,
+// with no late jump, at a touch, a click, the wheel or a key, at any navigation, as the page is hidden, once the page
+// was scrolled some other way, or after PLACE_GIVE_UP. A page that gets too short for its place after an early
+// scroll is put back again as soon as it can be. While a restore is due nothing is kept, so a second Back
+// before the page loads loses no place. The same address as now is a dialog closing or another plugin's screen:
+// nothing to put back. In the TV layout the focus scrolls the page: left alone, also when it is picked after a place
+// was kept. So is Lyrics: it shows whatever song plays by then, and goes to the line being sung by itself (lyrics.js
+// 211-229, 73-77).
 // Checking: a page built again that couldn't reach its place in its first frame, judged once it is still (not in the
-// first frame: a Jellyfin that puts the place back may do so a frame later): there by itself is a clean pass; above
-// its place, though it can be scrolled to it, is the bug. Watching (off): the page is left where it is until that bug
-// is seen.
+// first frame: a Jellyfin that puts the place back may do so a frame later), and so not scrolled before: there by
+// itself is a clean pass; above its place, though it can be scrolled to it, is the bug. Watching (off): the page is
+// left where it is until that bug is seen.
 var PLACE_NEAR = 20, PLACE_STILL = 1000, PLACE_GIVE_UP = 10000, PLACES_KEPT = 50;
 var PLACE_INPUTS = ['pointerdown', 'wheel', 'keydown'];
 var places = null; // the entries' places by key, the last scrolled last (a Map: every browser with the API has it)
 var placeShown = null; // the address the last page was shown for: until the next shows, the page up is that one's
 var placeDue = null; // the restore under way
+var placeTried = null; // where the last trial scroll (placeReach) left the page: its scroll event comes a frame later
 
 // ---- the page and its place
 //
@@ -77,17 +83,39 @@ function hashRoute(url) {
     return routeOf(url.slice(url.indexOf('#'))).replace(/^(\/dashboard\/users\/[^/]+)\/.*/, '$1');
 }
 
+function setPlace(key, place) {
+    places.delete(key); // to the end: the first is the one scrolled longest ago
+    places.set(key, place);
+}
+
 function keepPlace() {
     var page = placeDue || layoutIs('tv') ? null : shownPage();
     var entry = page && pageIsHere(page) && window.navigation.currentEntry;
     if (!entry) {
         return;
     }
-    places.delete(entry.key); // to the end: the first is the one scrolled longest ago
-    places.set(entry.key, { y: window.scrollY, url: entry.url, width: window.innerWidth, tab: openTab(page), past: pastFirstResults(page) });
+    setPlace(entry.key, { y: window.scrollY, url: entry.url, width: window.innerWidth, tab: openTab(page), past: pastFirstResults(page) });
     if (places.size > PLACES_KEPT) {
         places.delete(places.keys().next().value);
     }
+}
+
+// The page scrolled. A trial's own event is no scroll: a tap may have ended the restore since, and the top would be
+// kept as the place. After an early scroll, a page not where that or the browser left it (due.at) was scrolled some
+// other way, and the restore is over.
+function placeScrolled() {
+    var due = placeDue, now = window.scrollY;
+    if (now === placeTried) {
+        return;
+    }
+    placeTried = null;
+    if (due && due.anchor !== null) {
+        followCut(due);
+        if (!nearPlace(now, due.at)) {
+            endPlace();
+        }
+    }
+    keepPlace();
 }
 
 function scrollToPlace(y) {
@@ -101,7 +129,21 @@ function placeReach(y) {
     scrollToPlace(y);
     var to = window.scrollY;
     scrollToPlace(from);
+    placeTried = window.scrollY;
     return to;
+}
+
+// After an early scroll: a page got too short to stay where it was is where the browser left it, as far down as it
+// goes; too short for its place, it is to be put back again. Worked out, not tried: a trial would stop a smooth scroll
+// under way.
+function followCut(due) {
+    var lowest = document.documentElement.scrollHeight - window.innerHeight;
+    if (lowest < due.at - PLACE_NEAR) {
+        due.at = window.scrollY;
+    }
+    if (lowest < due.place.y - PLACE_NEAR) {
+        due.put = false;
+    }
 }
 
 function nearPlace(a, b) {
@@ -118,8 +160,9 @@ function placeNavigate(e) {
     var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
     if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href &&
         hashRoute(to.url) !== '/lyrics' && !layoutIs('tv')) {
+        setPlace(to.key, place); // last again: nothing is kept as it is put back
         placeDue = {
-            place: place, page: null, first: null, judged: false, still: null,
+            place: place, page: null, at: null, judged: false, still: null, frame: 0, put: false, anchor: null,
             sizes: new window.ResizeObserver(placeChanged), changes: new window.MutationObserver(placeMutated)
         };
         placeDue.giveUp = setTimeout(endPlace, PLACE_GIVE_UP);
@@ -142,6 +185,10 @@ function endPlace() {
         placeDue = null;
         clearTimeout(due.giveUp);
         clearTimeout(due.still);
+        window.cancelAnimationFrame(due.frame);
+        if (due.anchor !== null) {
+            document.documentElement.style.overflowAnchor = due.anchor;
+        }
         due.sizes.disconnect();
         due.changes.disconnect();
         hearPlace('removeEventListener');
@@ -168,12 +215,16 @@ function placePageShown(e) {
     due.changes.observe(page, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
     due.changes.observe(document.body, { childList: true }); // Jellyfin's spinner, added as it first shows
     hearParts(due);
-    placeChanged();
-    window.requestAnimationFrame(function () {
-        if (placeDue === due) {
-            attempt('a page\'s first frame', placeDrawn, [due, !!(e.detail && e.detail.isRestored)]);
-        }
+    due.frame = window.requestAnimationFrame(function () {
+        due.frame = 0;
+        attempt('a page\'s first frame', placeDrawn, [due, !!(e.detail && e.detail.isRestored)]);
     });
+    placeChanged();
+}
+
+// Jellyfin's spinner: one for all pages, none before it first shows.
+function pageSpinner() {
+    return document.getElementsByClassName('docspinner')[0];
 }
 
 // What comes later than the page: its parts, by their sizes (its own box doesn't grow with them, site.scss 88-90), and
@@ -182,7 +233,7 @@ function hearParts(due) {
     for (var part = due.page.firstElementChild; part; part = part.nextElementSibling) {
         due.sizes.observe(part);
     }
-    var spinner = document.getElementsByClassName('docspinner')[0];
+    var spinner = pageSpinner();
     if (spinner) {
         due.changes.observe(spinner, { attributes: true, attributeFilter: ['class'] });
     }
@@ -201,38 +252,57 @@ function placeMutated(records) {
     }
 }
 
-// Something changed: the page has to be still from now.
+// Something changed: the page has to be still from now. With the fix on, and the place not put back yet, the next
+// frame tries it: once a frame however many changes, the first frame having its own try. Looked at here, as the
+// change is made: a frame later the page may be tall enough again, with the browser's scroll left as the only trace.
 function placeChanged() {
     var due = placeDue;
     if (due && due.page) {
         clearTimeout(due.still);
         due.still = setTimeout(function () {
-            attempt('a page once still', tryPlace, [due, true]);
+            if (due.put) {
+                endPlace(); // at its place, and nothing more to come
+            } else {
+                attempt('a page once still', tryPlace, [due, true]);
+            }
         }, PLACE_STILL);
+        if (due.anchor !== null) {
+            followCut(due);
+        }
+        if (!due.frame && !due.put && fixing('back-place')) {
+            due.frame = window.requestAnimationFrame(function () {
+                due.frame = 0;
+                attempt('a page\'s later frame', tryPlace, [due, false]);
+            });
+        }
     }
 }
 
 // Shown, as wide as it was, on the tab and the page of results it was left on, and not loading (Jellyfin's spinner).
 function placeReady(due) {
-    var place = due.place;
-    return due.page.getClientRects().length > 0 && window.innerWidth === place.width &&
-        (place.tab === null || openTab(due.page) === place.tab) && pastFirstResults(due.page) === place.past &&
-        !document.querySelector('.docspinner.mdlSpinnerActive');
+    var place = due.place, spinner = pageSpinner();
+    return !(spinner && spinner.classList.contains('mdlSpinnerActive')) && due.page.getClientRects().length > 0 &&
+        window.innerWidth === place.width && (place.tab === null || openTab(due.page) === place.tab) && pastFirstResults(due.page) === place.past;
 }
 
 // The page's first frame: where it is by then, and whether its place could be reached already. Then it isn't judged,
 // whatever keeps it waiting: the browser alone may have put it back.
 function placeDrawn(due, restored) {
-    due.first = window.scrollY;
+    due.at = window.scrollY;
     due.judged = !restored && !nearPlace(placeReach(due.place.y), due.place.y);
     tryPlace(due, false);
 }
 
-// The page's first frame, or the page still: puts the place back if the page is ready for it, and ends the restore.
+// A frame of the page, or the page still: puts the place back if the page is ready for it. Still, that ends the
+// restore; in a frame, it goes on until the page is still: for the anchoring, and for a page drawn shorter again.
 // Still but not ready, or as far down as it goes already, it waits for the next change.
 function tryPlace(due, still) {
     if (!placeReady(due)) {
         return;
+    }
+    var again = due.anchor !== null;
+    if (again) {
+        followCut(due); // cut since, and no change heard yet: sizes are told after a frame's scripts
     }
     var y = due.place.y, from = window.scrollY, judged = still && due.judged;
     if (nearPlace(from, y)) {
@@ -242,7 +312,7 @@ function tryPlace(due, still) {
         }
         return;
     }
-    if (from > PLACE_NEAR && due.first !== null && !nearPlace(from, due.first)) {
+    if (from > PLACE_NEAR && due.at !== null && !nearPlace(from, due.at)) {
         endPlace(); // scrolled since, with nothing in PLACE_INPUTS: a screen reader, a fling
         return;
     }
@@ -250,14 +320,26 @@ function tryPlace(due, still) {
     if (!reached && !(still && Math.abs(to - y) < Math.abs(from - y))) {
         return;
     }
-    endPlace();
     var went = routeOf(window.location.hash) + ': ' + Math.round(from) + ' to ' + Math.round(to) + ' px';
+    if (still || !repairing('back-place')) {
+        endPlace();
+    } else {
+        due.put = true;
+        if (due.anchor === null) {
+            due.anchor = document.documentElement.style.overflowAnchor;
+            document.documentElement.style.overflowAnchor = 'none';
+        }
+    }
     if (judged && reached) { // from above it: from below, it could have been reached in the first frame
         bug('back-place', went);
     }
     if (repairing('back-place')) {
         scrollToPlace(y);
-        applied('back-place', went);
+        due.at = window.scrollY;
+        placeTried = null; // really moved: its events are the page's
+        if (!again) {
+            applied('back-place', went);
+        }
     }
 }
 
@@ -266,7 +348,7 @@ FIXES['back-place'] = function () {
         return;
     }
     places = new Map();
-    window.addEventListener('scroll', keepPlace, { passive: true });
+    window.addEventListener('scroll', placeScrolled, { passive: true });
     document.addEventListener('pageshow', placePageShown, true);
     window.navigation.addEventListener('navigate', placeNavigate);
 };

@@ -19,9 +19,9 @@ const texts = src => findAll(src).findings.map(f => `${f.line}: ${f.text}`);
 
 // ---- strip(): the rule, on the plugins' own examples ----
 
-const header = strip('/*\n * header\n */\nvar a = 1; // kept\n    // gone\n\n    var b = \'//not a comment\';\n');
-check('strip: the opening block, whole-line comments, blank lines and indentation go; a // inside a line stays',
-    header === 'var a = 1; // kept\nvar b = \'//not a comment\';', header);
+const header = strip('/*\n * header\n */\nvar a = 1; // gone\n    // gone\n\n    var b = \'//not a comment\';\n');
+check('strip: the opening block, // comments, blank lines and indentation go; a // in a string stays',
+    header === 'var a = 1;\nvar b = \'//not a comment\';', header);
 const breaks = strip('// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n');
 check('strip: every other line break stays', breaks === 'if (a) {\nb()\n(c)\n}', breaks);
 check('strip: an opening block with code after it on its last line stays, its lines trimmed',
@@ -74,9 +74,9 @@ check('strip: trims what .NET\'s Trim() does (a no-break space, U+0085), not U+F
 for (const [what, src, expected] of [
     ['a one-line opening block with code after it stays; a // line after it goes', '/* one line */ var a;\n// gone\nvar b;',
         '/* one line */ var a;\nvar b;'],
-    ['the opening block, // lines, blank lines and indentation go; code and its trailing comments stay',
-        '/*\n * map\n */\n\'use strict\';\n    // why\n\n    var a = 1; // kept\n\tif (a) {\n        b(\'// in a string\');\n    }\n',
-        '\'use strict\';\nvar a = 1; // kept\nif (a) {\nb(\'// in a string\');\n}'],
+    ['the opening block, // lines, blank lines, indentation and a // comment after code go',
+        '/*\n * map\n */\n\'use strict\';\n    // why\n\n    var a = 1; // gone\n\tif (a) {\n        b(\'// in a string\');\n    }\n',
+        '\'use strict\';\nvar a = 1;\nif (a) {\nb(\'// in a string\');\n}'],
     ['a line starting with // goes when only comments follow a mix of \\r, U+2028 and U+2029',
         'foo();\n// a\r // b\u2028/* c */\u2029\nbaz();', 'foo();\nbaz();'],
     ['the opening block goes when // comments a mix of \\r and U+2028 parts follow it', '/* a\n */ // x\r// y\u2028/* z */\nw;', 'w;'],
@@ -84,7 +84,7 @@ for (const [what, src, expected] of [
     const got = strip(src);
     check(`strip: ${what}`, got === expected, got);
 }
-// ...and those they only compared with strip() are pinned at what it gives on them today (an unclosed opening block
+// ...and those they only compared with strip() are pinned at what it gives on them (an unclosed opening block
 // twice: two plugins' suites each held one).
 const pinned = [
     ['', ''],
@@ -102,7 +102,7 @@ const pinned = [
     ['a;\n/* not the opening one\n */\nb;', 'a;\n/* not the opening one\n*/\nb;'],
     ['/* a */\n/* b */\nc;', '/* b */\nc;'],
     ['\r\n\r\n// c\r\n\r', ''],
-    ['x; // tail\n   //only\n\t/\n', 'x; // tail\n/'],
+    ['x; // tail\n   //only\n\t/\n', 'x;\n/'],
     ['\u00a0/* x */\u00a0\ny;', 'y;'],
     ['\u0085/* x */\u0085\ny;', 'y;'],
     ['\u1680/* x */\u1680\ny;', 'y;'],
@@ -113,6 +113,51 @@ const pinned = [
 ];
 const moved = pinned.filter(([src, expected]) => strip(src) !== expected).map(([src]) => src);
 check(`strip: the plugins' ${pinned.length} other cases give what they gave when moved here`, moved.length === 0, moved);
+
+// ---- strip(): a // comment after code ----
+
+// The line as strip() leaves it, after one that isn't the opening block's.
+const line = src => strip(`x;\n${src}`).slice(3);
+for (const src of [
+    'a();', '}', '});', 's = \'it\\\'s // here\';', 's = "a // b";', 's = "\\\\";', 't = `a // b $ {c \\` \\${`;', 'a /* b // c */;',
+]) {
+    for (const comment of ['// why', '//why', '  // it\'s "why"', '\t// a / b // c', '// $1 */ /* [', '// a\r// b\u2028']) {
+        const got = line(`  ${src}${comment}\r`);
+        check(`strip: a // comment after code goes: ${JSON.stringify(src + comment)}`, got === src, got);
+    }
+}
+for (const [what, src] of [
+    ['in a string', 'a = \'b // c\';'],
+    ['in a template literal', 'a = `b // c`;'],
+    ['in a regular expression\'s class', 'a = /[//]/;'],
+    ['in a /* */ comment', 'a /* b // c */;'],
+    ['in the text of a template literal begun above, after its ${ } part', '} b // c`;'],
+    ['...or before another ${ } part of it', '} b // c ${'],
+    ['...or with a quote before it', '} \'b\' // c`;'],
+    ['in a string after such a literal closed, a quote in its text', '}>it\'s</a>` + \'http://x\';'],
+    ['...or a /* in its text', '} /* ` + a(\'*/ //\');'],
+]) {
+    check(`strip: a // that isn't a comment stays: ${what}`, line(src) === src, line(src));
+}
+// Where only a parser could tell, the comment stays with its line.
+for (const [what, src] of [
+    ['a division', 'a = b / 2; // c'],
+    ['a regular expression', 'if (b) /\'/.test(c); // d'],
+    ['...one that holds a //', 'a = /[//]/; // b'],
+    ['a template literal with a ${ } part', 'a = `b ${c}`; // d'],
+    ['a string that doesn\'t end on its line', 'a\'; // b'],
+    ['a /* */ comment that doesn\'t end on its line', 'a; /* b // c'],
+    ['a } and then a `, which may be the end of a template literal begun above', '} // `b`'],
+    ['a } and then a ${', '} // ${b}'],
+    ...TERMINATORS.map(([end, name]) => [`a ${name} in the comment`, `a; // b${end}c();`]),
+]) {
+    check(`strip: a // comment after code stays with ${what}`, line(src) === src, line(src));
+}
+check('strip: a // comment after code goes with a ` and a ${ in it, when no } is before them', line('a; // `b` ${c}') === 'a;',
+    line('a; // `b` ${c}'));
+const kept = strip('/* a\n// b */ c(); // d\ne(); // f');
+check('strip: ...and on the line of an opening block that stays', kept === '/* a\n// b */ c(); // d\ne();', kept);
+check('strip: the line break after a comment that goes stays', strip('return // a\nb') === 'return\nb');
 
 // ---- check(): what spans lines ----
 
@@ -218,7 +263,10 @@ function run(scriptsByPath, { yaml = true } = {}) {
 const A = 'Jellyfin.Plugin.X/Web/a.js';
 let r = run({ [A]: MAP + 'var a = 1; // why\n', 'Jellyfin.Plugin.X/bin/b.js': 'var t = `x\ny`;\n' });
 check('command: passes, with each script\'s size whole and stripped; build output left out', r.status === 0
-    && r.out.includes('served: the same code stripped (a.js 37 B, 17 B stripped)'), r.out);
+    && r.out.includes('served: the same code stripped (a.js 37 B, 10 B stripped)'), r.out);
+r = run({ [A]: 'a = b / 2; // c\na = b / 3; // d\ne; // f\n', 'Jellyfin.Plugin.X/Web/b.js': 'a = b / 2; // c\n' });
+check('command: counts the // comments the strip leaves', r.status === 0 && r.out.includes('B stripped with 2 // comments left;')
+    && r.out.includes('B stripped with 1 // comment left)'), r.out);
 r = run({ [A]: 'var a = 1;\nvar t = `x\ny`;\n' });
 check('command: a finding: its file and line, exit 1', r.status === 1
     && r.out.includes(`${r.name}/${A}:2: a template literal over lines (lines 2-3)`)
@@ -226,6 +274,28 @@ check('command: a finding: its file and line, exit 1', r.status === 1
 r = run({ [A]: 'var a = \'open\n' });
 check('command: a script that doesn\'t parse: can\'t check, exit 2, naming it', r.status === 2
     && r.out.includes(`can't parse ${r.name}/${A}`), r.out);
+// Names declared twice in one function: each named with the line of its second declaration.
+for (const [what, src, twice] of [
+    ['functions at the top of a script', 'function f() {}\nfunction f() {}\n', ['2 f']],
+    ['three times: each after the first', 'var f;\nvar f;\nvar f;\n', ['2 f', '3 f']],
+    ['in a function in a function', '(function () {\n    a(() => {\n        var f;\n        function f() {}\n    });\n})();\n', ['4 f']],
+    ['a parameter and a var', 'function a(f) {\n    var f;\n}\n', ['2 f']],
+    ['in patterns', 'function a({ b, c: d = 1 }, [e, , ...g]) {\n    var b;\n    var c;\n    var { x: d } = b, [e] = b;\n    var g;\n}\n',
+        ['2 b', '4 d', '4 e', '5 g']],
+    ['two loops of one function', 'for (var i in a) b();\nfor (var i of a) b();\n', ['2 i']],
+    ['in a function a parameter\'s default holds', 'function a(b = function () {\n    var f;\n    var f;\n}) {}\n', ['3 f']],
+    ['a class\'s methods and static blocks', 'class A {\n    static { var f; }\n    static {\n        var f;\n        var f;\n    }\n    f() { var f; }\n    g() { var f; }\n}\n', ['5 f']],
+    ['a function and one in a block, which code that isn\'t strict puts in the function too', 'function f() {}\nif (a) {\n    function f() {}\n}\n', ['3 f']],
+    ['functions in two blocks', '\'use strict\';\nif (a) { function f() {} }\nelse { function f() {} }\n', ['3 f']],
+    ['a name like toString', 'var toString;\n', []],
+    ['none: let in two blocks, two catches, a named function\'s own name',
+        '\'use strict\';\nif (a) { let f; } else { let f; }\n'
+        + 'try { a(); } catch (e) { b(); }\ntry { a(); } catch (e) { b(); }\nvar h = function h() { var h; };\n', []],
+]) {
+    r = run({ [A]: src });
+    const got = r.out.split('\n').map(l => /:(\d+): "(\w+)" is declared a second time/.exec(l)).filter(Boolean).map(m => `${m[1]} ${m[2]}`);
+    check(`command: a name declared twice: ${what}`, got.join() === twice.join() && r.status === (twice.length ? 1 : 0), r.out);
+}
 r = run({});
 check('command: a plugin with no scripts passes', r.status === 0 && r.out.includes('(no scripts)'), r.out);
 r = run({ [A]: 'var a;\n' }, { yaml: false });

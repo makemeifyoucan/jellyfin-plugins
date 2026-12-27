@@ -1,7 +1,7 @@
 <Project>
   <!-- Every script a plugin's project embeds (<EmbeddedResource Include="Web\x.js" />) is embedded as tools/strip.js
-       leaves it: without the /* */ block it opens with, its whole-line // comments, its blank lines and the white space
-       around each line (tools/check-served.js holds every plugin's scripts to that rule). Any other resource is
+       leaves it: without the /* */ block it opens with, its // comments, its blank lines and the white space around each
+       line (tools/check-served.js holds every plugin's scripts to that rule). Any other resource is
        embedded as it is. The root Directory.Build.targets imports this for the plugins' own projects, so every build
        strips, build.sh's or a plain dotnet build; one that has to strip needs Node.js, and fails without it (MSB3073;
        on Linux, the node command's exit code 127) rather than embed a script with its comments.
