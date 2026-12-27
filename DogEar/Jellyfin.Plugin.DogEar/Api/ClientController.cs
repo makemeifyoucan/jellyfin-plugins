@@ -10,6 +10,7 @@ using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.DogEar.Api;
@@ -103,14 +104,11 @@ public sealed class ClientController : DogEarControllerBase
     public static bool AcceptsGzip(string acceptEncoding) => Quality(acceptEncoding, "gzip", true) > 0;
 
     /// <summary>
-    /// Reads and compresses every web file now, for the first device to open Jellyfin after a start (at start-up, in the
-    /// background: <see cref="Web.WebFilePreparation"/>). A file that fails doesn't stop the others: it is read again
-    /// when a device asks for it. The script first: it takes the longest, and a request for it waits for what is left.
+    /// Reads and compresses every web file now, before a device asks for it (<see cref="Web.WebFilePreparation"/>). One
+    /// that fails is logged and doesn't stop the others.
     /// </summary>
-    /// <returns>What failed: none, or the exceptions.</returns>
-    public static IReadOnlyList<Exception> PrepareFiles()
+    public static void PrepareFiles(ILogger logger)
     {
-        var failures = new List<Exception>();
         foreach (var name in FileNames)
         {
             try
@@ -119,11 +117,9 @@ public sealed class ClientController : DogEarControllerBase
             }
             catch (Exception ex)
             {
-                failures.Add(ex);
+                logger.LogWarning(ex, "DogEar: could not compress {File} at start-up; it is tried again when a device asks for it", name);
             }
         }
-
-        return failures;
     }
 
     // Compressed here, as the device asks. Jellyfin's own response compression (12.4 registers ASP.NET's with its
@@ -189,7 +185,7 @@ public sealed class ClientController : DogEarControllerBase
         }
     }
 
-    // The files the routes above send, in the order PrepareFiles takes them.
+    // The files the routes above send, in the order PrepareFiles takes them: audiobooks.js takes the longest, so first.
     private static readonly string[] FileNames = { "audiobooks.js", "player.js", "audiobooks.css", "jellyfin-fallback.css" };
 
     // Each file read and compressed once, at start-up (PrepareFiles) or when it is first asked for if that comes sooner

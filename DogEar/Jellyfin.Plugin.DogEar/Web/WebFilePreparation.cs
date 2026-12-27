@@ -7,12 +7,8 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.DogEar.Web;
 
 /// <summary>
-/// Compresses DogEar's scripts and styles as the server starts, so the first device to open Jellyfin after a restart
-/// doesn't wait for it (about 0.4 s for audiobooks.js on a cloud machine, longer on a small server). In the background,
-/// and only once every hosted service has started and Jellyfin listens: Jellyfin 12.4 then still checks ffmpeg
-/// (ApplicationHost.cs line 429) before it answers any request for these files (ServerStartupMessageMiddleware.cs line
-/// 40), which is time enough. With one core to share, the start still ends about 0.3 s later (measured; begun before
-/// Jellyfin listens, 0.7 s), less than the first page then gains; with four, no later.
+/// Compresses DogEar's scripts and styles in the background as the server starts, so the first device to open Jellyfin
+/// after a restart doesn't wait for it (about 0.4 s for audiobooks.js on a cloud machine, longer on a small server).
 /// </summary>
 public sealed class WebFilePreparation : IHostedService
 {
@@ -27,6 +23,10 @@ public sealed class WebFilePreparation : IHostedService
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        // Once every hosted service has started and Jellyfin listens. Jellyfin 12.4 then still checks ffmpeg
+        // (ApplicationHost.cs line 429) before it answers any request for these files (ServerStartupMessageMiddleware.cs
+        // line 40): time enough. Begun sooner, it held the start up more on a server with one core (about 0.7 s instead
+        // of 0.3 s; with four cores, neither does).
         _lifetime.ApplicationStarted.Register(() => _ = Task.Run(Prepare, CancellationToken.None));
         return Task.CompletedTask;
     }
@@ -42,9 +42,6 @@ public sealed class WebFilePreparation : IHostedService
             return;
         }
 
-        foreach (var failure in ClientController.PrepareFiles())
-        {
-            _logger.LogWarning(failure, "DogEar: could not compress one of its web files at start-up; it is tried again when a device asks for it");
-        }
+        ClientController.PrepareFiles(_logger);
     }
 }

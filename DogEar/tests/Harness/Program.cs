@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Linq.Expressions;
 using System.Net;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
@@ -723,7 +724,8 @@ byte[] AsSent(string name)
 
 // The checks below need the four web files ClientController serves: a plugin built without one (the build's strip step
 // lost or renamed it) fails here, and the suite stops with its count.
-var webMissing = new[] { "player.js", "audiobooks.js", "audiobooks.css", "jellyfin-fallback.css" }
+var webFiles = new[] { "player.js", "audiobooks.js", "audiobooks.css", "jellyfin-fallback.css" };
+var webMissing = webFiles
     .Where(n => typeof(ClientController).Assembly.GetManifestResourceInfo("Jellyfin.Plugin.DogEar.Web." + n) is null).ToArray();
 Check("the plugin holds the web files ClientController serves", webMissing.Length == 0, "missing " + string.Join(", ", webMissing));
 if (webMissing.Length > 0)
@@ -736,12 +738,11 @@ if (webMissing.Length > 0)
 // fail: the server's start doesn't wait for it, and the other files are still made.
 var clientFiles = (System.Collections.IDictionary)typeof(ClientController).GetField("Files", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
 var lazyFile = clientFiles.GetType().GetGenericArguments()[1];
-object FailingFile(Action first) // a file whose load does this, then fails
+object FileThat(Action load) // a file whose load does this (and throws: it gives no file)
 {
     var file = lazyFile.GetGenericArguments()[0];
-    return Activator.CreateInstance(lazyFile, System.Linq.Expressions.Expression.Lambda(typeof(Func<>).MakeGenericType(file), System.Linq.Expressions.Expression.Block(
-        System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(first)),
-        System.Linq.Expressions.Expression.Throw(System.Linq.Expressions.Expression.Constant(new IOException("once")), file))).Compile())!;
+    var body = Expression.Block(Expression.Invoke(Expression.Constant(load)), Expression.Default(file));
+    return Activator.CreateInstance(lazyFile, Expression.Lambda(typeof(Func<>).MakeGenericType(file), body).Compile())!;
 }
 
 bool Made(string name) => clientFiles[name] is { } file && (bool)lazyFile.GetProperty("IsValueCreated")!.GetValue(file)!;
@@ -752,10 +753,11 @@ Check("the web files' preparation is registered as a hosted service",
 using (var begun = new ManualResetEventSlim())
 using (var letGo = new ManualResetEventSlim())
 {
-    clientFiles["audiobooks.js"] = FailingFile(() =>
+    clientFiles["audiobooks.js"] = FileThat(() =>
     {
         begun.Set();
         letGo.Wait(TimeSpan.FromSeconds(60));
+        throw new IOException("once");
     });
     var lifetime = new Microsoft.Extensions.Hosting.Internal.ApplicationLifetime(NullLogger<Microsoft.Extensions.Hosting.Internal.ApplicationLifetime>.Instance);
     var preparation = new WebFilePreparation(lifetime, NullLogger<WebFilePreparation>.Instance);
@@ -765,13 +767,13 @@ using (var letGo = new ManualResetEventSlim())
     lifetime.NotifyStarted();
     Check("web files at start-up: the server's start doesn't wait for them", begun.Wait(TimeSpan.FromSeconds(30)) && !Made("player.js"));
     letGo.Set();
-    var others = new[] { "player.js", "audiobooks.css", "jellyfin-fallback.css" };
+    var others = webFiles.Where(n => n != "audiobooks.js").ToArray();
     SpinWait.SpinUntil(() => others.All(Made), TimeSpan.FromSeconds(30));
     Check("web files at start-up: one that can't be made doesn't stop the others, and is let go for the next request",
         others.All(Made) && !clientFiles.Contains("audiobooks.js"), string.Join(", ", others.Where(n => !Made(n))));
     await preparation.StartAsync(default); // the server has started by now: at once
-    SpinWait.SpinUntil(() => Made("audiobooks.js"), TimeSpan.FromSeconds(30));
-    Check("web files at start-up: each is made before a device asks for it", others.Append("audiobooks.js").All(Made));
+    SpinWait.SpinUntil(() => webFiles.All(Made), TimeSpan.FromSeconds(30));
+    Check("web files at start-up: each is made before a device asks for it", webFiles.All(Made));
 }
 
 var clientWeb = Directory.CreateTempSubdirectory().FullName;
@@ -894,7 +896,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
 
     // A file that couldn't be read once (out of memory while compressing it, say): the next request reads it anew. A
     // Lazy keeps its failure, so every request failed until the server restarted.
-    clientFiles["player.js"] = FailingFile(() => { });
+    clientFiles["player.js"] = FileThat(() => throw new IOException("once"));
     var failedLoad = await Served("/Audiobooks/Client/player.js", "br");
     var loadedAnew = await Served("/Audiobooks/Client/player.js", "br");
     Check("a file that couldn't be read once is read again by the next request", (int)failedLoad.Resp.StatusCode == 500 && Decoded(loadedAnew.Resp, loadedAnew.Raw).SequenceEqual(player), $"{(int)failedLoad.Resp.StatusCode} {(int)loadedAnew.Resp.StatusCode}");
