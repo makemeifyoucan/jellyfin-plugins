@@ -115,7 +115,11 @@ static class LibraryFollowTests
             Follow(retyped, new[] { b }, a.Id) && Known(retyped, a) is null && Recorded(retyped, a, b), null);
         var retypedPicked = Seen(new[] { a, b }, new[] { a });
         Follow(retypedPicked, new[] { b, a2 }, a.Id);
-        check("follow: ... nor followed to a Books library with its folders: Jellyfin has its id", Picked(retypedPicked, a) && Known(retypedPicked, a) is null, null);
+        check("follow: a library renamed, its old name then taken by a library of another kind: still followed by its folders",
+            Picked(retypedPicked, a2) && Recorded(retypedPicked, a, a2) && Known(retypedPicked, a) is null, null);
+        var retypedGone = Seen(new[] { a, b }, new[] { a });
+        Follow(retypedGone, new[] { b }, a.Id);
+        check("follow: a picked library removed, its name taken by a library of another kind: not kept as gone", Known(retypedGone, a) is null && Picked(retypedGone, a), null);
 
         // ---- names and folders the settings file can't hold
         var control = Lib("Control", "/lib/bo\u0001oks");
@@ -135,8 +139,17 @@ static class LibraryFollowTests
             readsBack = false;
         }
 
-        check("follow: a library whose folder or name XML can't hold is left out of the record, and the settings still read back",
-            readsBack && unstorable.KnownLibraries.Single().Id == a.Id && !Follow(unstorable, new[] { a, control, returned }), xmlText.ToString());
+        check("follow: a library whose folder or name XML can't hold is recorded by its id alone, and the settings still read back",
+            readsBack && unstorable.KnownLibraries.Count(k => k.Folders.Length > 0) == 1 && Known(unstorable, a) is { Folders.Length: 1 } && !Follow(unstorable, new[] { a, control, returned }), xmlText.ToString());
+
+        var odd = Lib("O\u0001dd", "/lib/a");
+        var besideOdd = new PluginConfiguration { LibraryIds = new[] { a.Id } };
+        Follow(besideOdd, new[] { a, b, odd });
+        Follow(besideOdd, new[] { b, odd });
+        check("follow: a library left out of the record for its name still counts as seen: not taken for one with its folders that goes", Picked(besideOdd, a), null);
+        Follow(besideOdd, new[] { a, b, odd });
+        Follow(besideOdd, new[] { a2, b, odd });
+        check("follow: ... and doesn't stand in the way of that one's rename", Picked(besideOdd, a2), null);
 
         // ---- settings from before the record, or changed by hand
         var old = new PluginConfiguration { LibraryIds = new[] { a.Id }, KnownLibraries = null!, ExcludedForUsers = null! }; // ! : as a file changed by hand leaves them

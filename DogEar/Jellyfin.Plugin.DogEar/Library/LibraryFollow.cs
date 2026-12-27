@@ -36,10 +36,7 @@ public static class LibraryFollow
         var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
             .Select(r => new UserExclusions { UserId = r.UserId, LibraryIds = r.LibraryIds ?? Array.Empty<Guid>() })
             .ToArray();
-
-        // A library removed, and one of another kind made under its name, have one id: that id isn't gone, and isn't
-        // the library on record, which is forgotten (what the plugin added for it is then taken out).
-        var there = now.Select(n => n.Id).Concat(others).ToHashSet();
+        var there = now.Select(n => n.Id).ToHashSet();
         var moved = Moved(known, now, there);
 
         var changed = false;
@@ -66,15 +63,18 @@ public static class LibraryFollow
         }
 
         // The record for the next time: every library there is, then the gone ones still meant. A library whose name or
-        // folder the settings file can't hold is left out (and so can't be followed). A gone library stays
+        // folder the settings file can't hold is recorded by its id alone: seen, so never taken for another one, and
+        // with no folders to follow it by. A gone library stays
         // while it is picked, or, with every Books library picked (none named), while the plugin's exclusion of it is
         // on record: a library removed and added again has a time between the two, and one forgotten then couldn't
-        // be followed. An unpicked one is dropped, and with it what Recently Added's pass keeps for it.
+        // be followed. An unpicked one is dropped, and with it what Recently Added's pass keeps for it. So is one whose
+        // id Jellyfin has under a library of another kind (made under its name: the id comes from the name): that
+        // library isn't the plugin's to leave out of Recently Added.
         var next = now
             .Select(n => new KnownLibrary { Id = n.Id, Name = n.Name ?? string.Empty, Folders = n.Folders ?? Array.Empty<string>() })
-            .Where(n => Storable(n.Name) && n.Folders.All(Storable))
+            .Select(n => Storable(n.Name) && n.Folders.All(Storable) ? n : new KnownLibrary { Id = n.Id })
             .Concat(known
-                .Where(k => !there.Contains(k.Id) && !moved.ContainsKey(k.Id)
+                .Where(k => !there.Contains(k.Id) && !moved.ContainsKey(k.Id) && !others.Contains(k.Id)
                     && (picked.Contains(k.Id) || (picked.Length == 0 && record.Any(r => r.LibraryIds.Contains(k.Id)))))
                 .Select(k => new KnownLibrary { Id = k.Id, Name = k.Name, Folders = k.Folders, Gone = true }))
             .OrderBy(k => k.Id)

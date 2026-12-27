@@ -90,7 +90,8 @@ public class PluginConfiguration : BasePluginConfiguration
     public UserExclusions[] ExcludedForUsers { get; set; } = Array.Empty<UserExclusions>();
 
     /// <summary>
-    /// Gets or sets the Books libraries the plugin last saw in Jellyfin, picked or not, with their folders: Jellyfin
+    /// Gets or sets the Books libraries the plugin last saw in Jellyfin, picked or not, with their folders (by its id
+    /// alone, one whose name or folder the file can't hold): Jellyfin
     /// gives a renamed library a new id, and its folders tell it is the same one (Library.LibraryFollow). The plugin's
     /// own record, as <see cref="ExcludedForUsers"/> is: the settings page can't change it.
     /// </summary>
