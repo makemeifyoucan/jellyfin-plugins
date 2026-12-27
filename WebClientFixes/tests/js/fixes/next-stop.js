@@ -2,7 +2,7 @@
 'use strict';
 const {
     appliedCount, appliedDetails, checks, checksOf, filmItem, firstStop, followed, introTwice, modeOf, nextStopDetail, nextStops,
-    songItem, test, THEME_PLAY, until, wait
+    quiet, songItem, test, THEME_PLAY, until, wait
 } = require('../shared');
 
 test('next-stop', async check => {
@@ -1501,15 +1501,16 @@ test('next-stop', async check => {
     // An item stopped as it is fetched with nothing playing, then a list picked, and Next: that item's play, coming once
     // the list's song has stopped for the next one, isn't what stopped that song. Refused, with the list's queue kept:
     // before the next one reaches its player, once a film has (it loads: no gap is open), or with the same item next.
-    const [album, mixed, same] = await Promise.all([['film9', 'song2'], ['film9', 'film2'], ['film2', 'film2']].map(async ([stopped, next]) => {
+    // loading: whether that item's play comes as the next one's file loads, else before the next one's stream has.
+    const run = async (stopped, next, loading) => {
         const t = await firstStop('f=next-stop', { registered: true }), item = id => (/^film/.test(id) ? filmItem(id) : songItem(id));
-        t.next = next;
         await t.pick(item(stopped));
         await t.pm.stop();
         t.pm.unhold('playbackInfo'); // the stopped item's answer stays held
         t.pm.play({ items: ['song1', next, 'song3'].map(item) }).catch(() => {});
         await until(() => t.startedItems() === 'song1', 30000);
-        if (next === 'film2' && stopped !== next) {
+        let refused = true;
+        if (loading) {
             t.media.defaultDuration = undefined; // the next one's file waits
             t.pm.nextTrack();
             await until(() => t.played().includes(next), 30000);
@@ -1519,17 +1520,17 @@ test('next-stop', async check => {
             t.pm.hold('playbackInfo'); t.pm.nextTrack();
             await until(() => t.pm.held('playbackInfo') > 1 && !t.element(), 30000);
             await t.fetched(); // the stopped item's, the oldest
-            t.refused = !t.element();
+            refused = !t.element();
             await t.fetched();
         }
         await until(() => t.startedItems() === 'song1,' + next, 30000);
-        return t;
-    }));
-    const kept = t => t.pm.playlist.map(i => i.Id).join() === 'song1,' + t.next + ',song3' && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length;
-    const said = t => `queue ${t.pm.playlist.map(i => i.Id)} ${t.detail()}`;
-    check('next-stop: an item stopped as it is fetched, its play coming as Next has stopped an album\'s song: the next song plays, the album\'s queue kept', album.refused && kept(album), said(album));
-    check('next-stop: ...as the film Next went on to loads: the same', kept(mixed), said(mixed));
-    check('next-stop: ...the item stopped being the one Next goes on to: the same', same.refused && kept(same), said(same));
+        const queue = t.pm.playlist.map(i => i.Id).join();
+        return refused && queue === `song1,${next},song3` && appliedCount(t.w, 'next-stop') === 1 && quiet(t) ? '' : `refused ${refused} queue ${queue} ${t.detail()}`;
+    };
+    const [album, mixed, same] = await Promise.all([run('film9', 'song2'), run('film9', 'film2', true), run('film2', 'film2')]);
+    check('next-stop: an item stopped as it is fetched, its play coming as Next has stopped an album\'s song: the next song plays, the album\'s queue kept', !album, album);
+    check('next-stop: ...as the film Next went on to loads: the same', !mixed, mixed);
+    check('next-stop: ...the item stopped being the one Next goes on to: the same', !same, same);
 });
 test('next-stop', async check => {
     // Stop pressed twice while the song playing fades out for a film picked: the second one waits as the first does
