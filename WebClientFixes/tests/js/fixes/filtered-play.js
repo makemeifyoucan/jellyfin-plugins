@@ -17,7 +17,7 @@ const playAll = items => ({ items, autoplay: true, queryOptions: { ParentId: 'li
 // folder's 300; a query (getItemsForPlayback, 134-159), its Limit.
 const filteredPage = async (contents, opts = {}) => {
     const ev = jellyfinEvents(), asked = [], spinner = [];
-    const s = await setup(opts.fixes || ['filtered-play'], { events: ev, react: !!opts.library });
+    const s = await setup(opts.fixes || ['filtered-play'], { events: ev, react: !!opts.byIds });
     s.w.Dashboard = Object.assign(s.w.Dashboard || {}, { showLoadingMsg: () => spinner.push(1), hideLoadingMsg: () => spinner.pop() });
     let open = 0;
     const answer = async (id, how, filters) => {
@@ -38,7 +38,7 @@ const filteredPage = async (contents, opts = {}) => {
             return unwatched(all, (options.queryOptions || {}).Filters).slice(0, 300);
         },
         async getItemsForPlayback(serverId, query) {
-            if (opts.library && query.Ids) { return opts.library(query); }
+            if (query.Ids) { return opts.byIds(query.Ids.split(',')); }
             const found = unwatched(await answer(query.ParentId, query, query.Filters), query.Filters);
             return { Items: (query.SortBy === 'Random' ? found.slice().reverse() : found).slice(0, query.Limit) };
         }
@@ -203,19 +203,16 @@ const detailed = i => Object.assign({}, i, { Chapters: [{}, {}] });
 const numbered = (n, make = film, name = 'f') => Array.from({ length: n }, (_, i) => make(name + (i + 1)));
 const libraryView = async (all, opts = {}) => {
     const asks = [];
-    const library = async query => {
+    const answer = (items, limit) => ({ Items: items.slice(0, limit).map(detailed) });
+    const s = await filteredPage(opts.contents || {}, Object.assign({}, opts, { byIds: list => answer(all.filter(i => list.includes(i.Id))) }));
+    s.w.ApiClient.getItems = async (user, asking) => {
+        const query = {};
+        Object.keys(asking).filter(k => ![null, undefined, ''].includes(asking[k])).forEach(k => { query[k] = String(asking[k]); });
+        asks.push(Object.assign({ at: user ? 'Users/' + user + '/Items' : 'Items' }, query));
         await wait(opts.wait || 1);
-        if (opts.answer && !query.Ids) { return opts.answer(query); }
-        const by = query.Ids ? all.filter(i => query.Ids.split(',').includes(i.Id)) :
-            query.SortBy === 'Random' ? all.filter(i => query.IncludeItemTypes.split(',').includes(i.Type)).reverse() : all.slice(query.StartIndex);
-        return { Items: by.slice(0, query.Limit || 300).map(detailed) };
-    };
-    const s = await filteredPage(opts.contents || {}, Object.assign({}, opts, { library }));
-    s.w.ApiClient.getItems = async (user, query) => {
-        const asked = {};
-        Object.keys(query).forEach(k => { if (query[k] !== null && query[k] !== undefined && query[k] !== '') { asked[k] = String(query[k]); } });
-        asks.push(Object.assign({ at: user ? 'Users/' + user + '/Items' : 'Items' }, asked));
-        return library(asked);
+        if (opts.answer) { return opts.answer(query); }
+        const kinds = query.IncludeItemTypes.split(',');
+        return answer(query.SortBy === 'Random' ? all.filter(i => kinds.includes(i.Type)).reverse() : all.slice(query.StartIndex), query.Limit);
     };
     const settings = Object.assign(viewDefaults(), { StartIndex: opts.start || 0 }, opts.settings);
     const { client, items } = await cachedView(s.w, viewKey('lib', opts.type || 'movies', settings, opts.itemType), all, opts.size);

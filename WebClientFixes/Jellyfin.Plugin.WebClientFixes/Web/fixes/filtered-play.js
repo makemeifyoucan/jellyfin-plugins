@@ -136,19 +136,16 @@ function viewHandedOver(pm, options) {
     return query && !(query.state.data.TotalRecordCount === items.length && items.every(opens)) ? libraryView(query.queryKey) : null;
 }
 
-// The view's items as the page asked for them, with what play asks for (playbackmanager.js 152): the page's own request
-// (useFetchItems.ts v12.4 296-353), the filters and the order as the button handed them over, from the page shown on;
-// by Random from all of it, each answer being mixed anew. Not through getItemsForPlayback: its address has no
-// language filters (GetItemsByUserIdLegacy, ItemsController.cs v12.4 725-897), it asks for no missing episodes, those
-// a filter may be for, and it never groups films into collections, where the page's request does (a server's
-// setting): it would answer with what the page doesn't show. ApiClient.getItems without a user asks at the page's
-// address, leaves out what is null or undefined, and puts commas in a list.
+// The view's items: the page's own request (useFetchItems.ts v12.4 296-353) with what play asks for (playbackmanager.js
+// 152), the filters and the order as the button handed them over, from the page shown on; by Random from all of it,
+// each answer being mixed anew.
 function askView(options, view, limit) {
-    var q = options.queryOptions, random = randomSort(q), letter = view.settings.Alphabet, query = copyOf(q, {
-        userId: window.ApiClient.getCurrentUserId(),
+    var q = options.queryOptions, random = randomSort(q), letter = view.settings.Alphabet;
+    var query = copyOf(q, {
+        userId: signedInUser(),
         ParentId: view.parent,
         Recursive: view.type !== 'folders',
-        // By Random photos would only take places from what is played.
+        // By Random photos would only take places from what is played. In order the page's start counts them.
         IncludeItemTypes: random ? view.kinds.filter(function (kind) { return !/^Photo/.test(kind); }) : view.kinds,
         NameLessThan: letter === '#' ? 'A' : undefined, // getAlphaPickerQuery, items.ts v12.4
         NameStartsWith: letter === '#' ? undefined : letter,
@@ -160,6 +157,11 @@ function askView(options, view, limit) {
     FILTERS_PIPED.forEach(function (name) {
         query[name] = q[name] && q[name].join('|');
     });
+    // Not through getItemsForPlayback, which would answer with items the page doesn't show: its address ignores the
+    // language filters (GetItemsByUserIdLegacy, ItemsController.cs v12.4 725-897), it leaves out missing episodes even
+    // when they are what is filtered for, and it never groups films into collections, a server's setting.
+    // ApiClient.getItems without a user asks at the page's address; it drops what is null or undefined and puts commas
+    // in a list.
     return window.ApiClient.getItems(null, query).then(function (result) {
         return result.Items.filter(function (i) { return !photo(i); });
     });
