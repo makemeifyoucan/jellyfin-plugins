@@ -1443,6 +1443,24 @@ test('next-stop', async check => {
     check('next-stop: Stop as a song fades out for a film, then another song picked before that ends: the film doesn\'t play, the song does, and Stop stops it', runs.every(t => t.played3 && !t.src(t.audio) && !t.pm._currentPlayer && !t.w.__webClientFixes.failed.length), runs.map(t => t.played3 + ' ' + nextStopDetail(t)).join(' | '));
 });
 test('next-stop', async check => {
+    // The same with an item that has no Id (a web trailer: playTrailers, playbackmanager.js v12.4 4040-4047), and with the
+    // film for the Android app's own player, handed a list (2493-2505): the song plays there too.
+    const run = async (opts, item) => {
+        const t = await nextStops('f=next-stop', 'audio', Object.assign({ precheck: true, registered: true }, opts));
+        await t.pick(item); await t.precheck(); await t.stop();
+        if (opts.noId) { delete item.Id; } // the fake begins no play of an item without one
+        await t.pick(songItem('song3')); await t.fade();
+        for (let i = 0; i < 3 && t.pm.held('playbackInfo'); i++) { await t.fetch(); }
+        const refused = t.video.plays === 0 && !t.src(t.audio);
+        await t.precheck();
+        if (t.pm.held('playbackInfo')) { await t.fetch(); await t.probe(); await t.load(); } // else the song is lost
+        return refused && t.startedItems() === 'song1,song3' && t.video.plays === 0 && quiet(t) ? '' : `refused ${refused} plays ${t.video.plays} ${nextStopDetail(t)}`;
+    };
+    const [noId, app] = await Promise.all([run({ noId: true }, filmItem('trailer1')), run({ appVideo: true }, filmItem('film9'))]);
+    check('next-stop: ...a web trailer (no Id) instead of the film: the song picked after the Stop plays', !noId, noId);
+    check('next-stop: ...the film for the Android app\'s own player: the song picked after the Stop plays', !app, app);
+});
+test('next-stop', async check => {
     // The same, as far as the film refused, and what follows before the song plays. Jellyfin has stopped by then, so all
     // of it goes as with nothing playing:
     // - a second Stop, by the now-playing bar (naming the player it shows: playerchange) or naming none, before the song
