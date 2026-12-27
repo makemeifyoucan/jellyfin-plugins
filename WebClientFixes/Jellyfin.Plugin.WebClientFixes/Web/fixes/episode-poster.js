@@ -11,10 +11,11 @@
 // to show together. The picture goes on the icon itself, laid over the card's picture area: it fills it with its
 // edges cut off, as every card's picture does, and goes with the icon when Jellyfin draws the card anew (React's
 // cards too, whose icon shows for a moment before their picture: those have gone by the server's answer).
-// Checking: an icon is the bug where Jellyfin had the show's poster as it drew it: the home rows' answers in its query
-// cache (Next Up, Continue Watching) name it. Anywhere else, or with no poster there, the picture is filled in and
-// nothing told: the show may have got it since, or the user's setting leaves its wide pictures out. A wide episode card
-// that shows another item's poster is a clean pass (Jellyfin falling back to it).
+// Checking: one rule: on the home screen, an icon is the bug where the newest answer for its episode in Jellyfin's query
+// cache (Next Up's or Continue Watching's, which the home rows are drawn from) names the show's or season's poster.
+// Anything else tells nothing, though the picture is filled in: the show may have got it since, or the user's setting
+// leaves its wide pictures out. A wide episode card that shows another item's poster is a clean pass (Jellyfin falling
+// back to it).
 // Watching (off): the icons stay until the bug is seen.
 var EPISODE_BARE = 'wcf-episode-bare', EPISODE_DRAWN = 'wcf-episode-drawn';
 var bareIcons = null; // the icons that came to show ({ icon, id: its episode }), until they are looked up together
@@ -88,7 +89,7 @@ function fillEpisodes(api, icons, items) {
     var wanted = icons.filter(function (bare) {
         return pictures[bare.id] && stillBare(bare);
     });
-    if (posterPassedOver(wanted)) {
+    if (wanted.some(posterPassedOver)) {
         bug('episode-poster', 'an episode without a picture drawn as an icon, though its show has a poster');
     }
     if (!wanted.length || !repairing('episode-poster')) {
@@ -100,19 +101,22 @@ function fillEpisodes(api, icons, items) {
     applied('episode-poster', 'showed the show\'s picture on ' + wanted.length + (wanted.length === 1 ? ' episode' : ' episodes') + ' without one');
 }
 
-// Whether a home row's answer in Jellyfin's query cache has the poster of the show of one of these episodes.
-function posterPassedOver(icons) {
-    if (!episodeQueries) {
+// The checks' rule: a home row's icon whose episode had a poster in the newest answer Jellyfin has cached for it.
+function posterPassedOver(bare) {
+    if (!episodeQueries || !bare.icon.closest('.homeSectionsContainer')) {
         return false;
     }
-    var ids = icons.map(function (bare) { return bare.id; });
-    return userQueries(episodeQueries, signedInUser(), function (key) {
+    var newest = { at: 0, item: {} };
+    userQueries(episodeQueries, signedInUser(), function (key) {
         return key[2] === 'NextUp' || key[2] === 'ResumeItems';
-    }).some(function (q) {
-        return ((q.state.data && q.state.data.Items) || []).some(function (item) {
-            return item.SeriesPrimaryImageTag && ids.indexOf(idOf(item.Id)) >= 0;
+    }).forEach(function (q) {
+        ((q.state.data && q.state.data.Items) || []).forEach(function (item) {
+            if (idOf(item.Id) === bare.id && q.state.dataUpdatedAt > newest.at) {
+                newest = { at: q.state.dataUpdatedAt, item: item };
+            }
         });
     });
+    return !!(newest.item.SeriesPrimaryImageTag || newest.item.ParentPrimaryImageTag);
 }
 
 // The picture on the icon once it has loaded. One that fails is asked for once more, a second later: Jellyfin 12.4

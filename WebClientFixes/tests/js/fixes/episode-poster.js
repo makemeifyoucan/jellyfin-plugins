@@ -21,7 +21,7 @@ const EPISODES = {
 // opts.fails: no image
 // loads ('image'), the first doesn't ('once'), or the request fails ('request').
 // opts.row: what Jellyfin's Next Up answer, which it drew the cards from, said of episodes (id -> the item's fields); the
-// server's answers now are EPISODES'.
+// server's answers now are EPISODES'. opts.older: yesterday's answer, still cached. opts.elsewhere: not the home page.
 const cardsPage = async (fixes, opts = {}) => {
     const asked = [], loads = [];
     let release = () => {};
@@ -49,9 +49,12 @@ const cardsPage = async (fixes, opts = {}) => {
         const client = jellyfinQueries(w);
         renderReact(w, client);
         await wait(20);
-        client.setQueryData(['User', 'user', 'NextUp', {}], { Items: Object.keys(opts.row).map(id => Object.assign({ Id: id }, opts.row[id])) });
+        const answer = row => ({ Items: Object.keys(row).map(id => Object.assign({ Id: id }, row[id])) });
+        client.setQueryData(['User', 'user', 'NextUp', { nextUpDateCutoff: 'today' }], answer(opts.row));
+        client.setQueryData(['User', 'user', 'NextUp', { nextUpDateCutoff: 'yesterday' }], answer(opts.older || {}), { updatedAt: Date.now() - 80000000 });
     }
     const grid = doc.body.appendChild(doc.createElement('main'));
+    grid.className = opts.elsewhere ? '' : 'homeSectionsContainer';
     const draw = async (...cards) => {
         grid.innerHTML = cards.map(([id, o = {}]) => {
             const icon = '<span class="cardImageIcon material-icons tv"></span>';
@@ -147,13 +150,17 @@ test('episode-poster', async check => {
     const cases = [
         ['the show got its poster after Jellyfin\'s row was fetched', 'e1', { e1: { SeriesId: 's1' } }],
         ['a show with a backdrop alone, which the user\'s setting leaves out', 'wide', { wide: EPISODES.wide }],
-        ['an episode in no row of Jellyfin\'s (Favorites)', 'e1', {}]
+        ['only yesterday\'s answer has the poster, gone since', 'wide', { wide: EPISODES.wide }, { older: { wide: POSTER } }],
+        ['a card on another page, drawn from another answer', 'e1', { e1: POSTER }, { elsewhere: true }]
     ];
-    for (const [name, id, row] of cases) {
-        const p = await cardsPage('f=&c=episode-poster', { row }), w = await cardsPage('f=&w=episode-poster', { row });
+    for (const [name, id, row, opts] of cases) {
+        const p = await cardsPage('f=&c=episode-poster', { row, ...opts }), w = await cardsPage('f=&w=episode-poster', { row, ...opts });
         await p.draw([id]);
         await w.draw([id]);
         check('episode-poster check: ' + name + ': filled, no word on the bug', p.shown() !== 'icon' && p.count() === 1 && !checks(p.posts).length, p.shown() + ' ' + checksOf(p));
         check('episode-poster watch: ' + name + ': Jellyfin\'s icon stays', w.shown() === 'icon' && w.count() === 0 && !checks(w.posts).length, w.shown() + ' ' + checksOf(w));
     }
+    const season = await cardsPage('f=&w=episode-poster', { row: EPISODES });
+    await season.draw(['e5']);
+    check('episode-poster watch: a season\'s poster passed over is the bug too', checksOf(season) === 'episode-poster:bug' && season.shown() === 'n1:Primary:tn', checksOf(season));
 });
