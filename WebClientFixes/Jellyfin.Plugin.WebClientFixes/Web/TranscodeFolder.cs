@@ -29,8 +29,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// Here, before each of the two, and as the setting is saved, the folder is looked at as they list it: where it holds a file
 /// that isn't named as Jellyfin names its transcodes, or a folder, the setting becomes a folder of Jellyfin's own in it
 /// (<see cref="Own"/>), on the disk that was picked. Both then empty only that one. Where it can't be made, or the
-/// folder can't be read, the setting stays and neither delete touches the folder: the manager is made with the setting
-/// empty (<see cref="Making"/>), and the task is cancelled.
+/// folder can't be read, that one is used all the same until the server restarts: Jellyfin makes it when it can, and fails
+/// before it deletes anything while it can't.
 /// The first is done where the server makes its one ITranscodeManager (<see cref="Register"/>), the second at
 /// ITaskManager.TaskExecuting, which TaskManager raises on the task's thread before it runs it (ScheduledTaskWorker.cs 314).
 /// Known limit: a folder that holds only videos or songs named like transcodes (32 hexadecimal digits) is taken for one.
@@ -77,7 +77,11 @@ public sealed partial class TranscodeFolder : IHostedService
             if (services[i] is { IsKeyedService: false, Lifetime: ServiceLifetime.Singleton } own && own.ServiceType == typeof(ITranscodeManager)
                 && (own.ImplementationType is { } made ? sp => ActivatorUtilities.CreateInstance(sp, made) : own.ImplementationFactory) is { } make)
             {
-                services[i] = ServiceDescriptor.Singleton(typeof(ITranscodeManager), sp => sp.GetRequiredService<TranscodeFolder>().Making(() => make(sp)));
+                services[i] = ServiceDescriptor.Singleton(typeof(ITranscodeManager), sp =>
+                {
+                    sp.GetRequiredService<TranscodeFolder>().Look();
+                    return make(sp);
+                });
             }
         }
     }
@@ -114,113 +118,103 @@ public sealed partial class TranscodeFolder : IHostedService
 
     private static bool IsOwn(string folder) => Path.TrimEndingDirectorySeparator(folder).EndsWith(Path.DirectorySeparatorChar + _own, StringComparison.Ordinal);
 
-    // Raised before the setting is kept and written, with the object that will be (BaseConfigurationManager.cs 340). One that
-    // can't be put right is kept as picked: it is looked at again before anything is deleted.
+    // Raised before the setting is kept and written, with the object that will be (BaseConfigurationManager.cs 340).
     private void OnSaving(object? sender, ConfigurationUpdateEventArgs e)
     {
         if (string.Equals(e.Key, Settings, StringComparison.OrdinalIgnoreCase) && e.NewConfiguration is EncodingOptions options && IsOn)
         {
             lock (_lock)
             {
-                Look(options);
+                if (Instead(options.TranscodingTempPath) is { Made: true, Path: var own })
+                {
+                    Set(options, own);
+                }
             }
         }
     }
 
-    // A task cancelled here deletes no file: it looks at its token before each (DeleteTranscodeFileTask.cs 112).
     private void OnTask(object? sender, GenericEventArgs<IScheduledTaskWorker> e)
     {
-        if (e.Argument.ScheduledTask.Key == CleanTask && !Look())
+        if (e.Argument.ScheduledTask.Key == CleanTask)
         {
-            _tasks.Cancel(e.Argument);
+            Look();
         }
     }
 
-    // Makes Jellyfin's transcode manager, which empties the folder set. One that can't be put right isn't set meanwhile:
-    // the manager empties Jellyfin's default instead.
-    private object Making(Func<object> make)
-    {
-        lock (_lock)
-        {
-            if (Look())
-            {
-                return make();
-            }
-
-            var options = _config.GetEncodingOptions();
-            var folder = options.TranscodingTempPath;
-            options.TranscodingTempPath = string.Empty;
-            try
-            {
-                return make();
-            }
-            finally
-            {
-                options.TranscodingTempPath = folder;
-            }
-        }
-    }
-
-    // The setting as it is now, put right and saved. Whether Jellyfin may empty its folder.
-    private bool Look()
+    // The setting as it is now, before Jellyfin empties its folder.
+    private void Look()
     {
         if (!IsOn)
         {
-            return true;
+            return;
         }
 
         lock (_lock)
         {
             EncodingOptions options;
-            string? before;
-            bool safe;
+            (string Path, bool Made)? instead;
             do
             {
                 options = _config.GetEncodingOptions();
-                before = options.TranscodingTempPath;
-                safe = Look(options);
+                instead = Instead(options.TranscodingTempPath);
             }
             while (!ReferenceEquals(options, _config.GetEncodingOptions())); // saved meanwhile: that one, or the save is undone
 
-            if (options.TranscodingTempPath != before)
+            // In memory first: that is what Jellyfin reads next, even where the file can't be written.
+            switch (instead)
             {
-                try
-                {
-                    _config.SaveConfiguration(Settings, options);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Web Client Fixes: could not save the transcode path {Path}, used until the server restarts", options.TranscodingTempPath);
-                }
-            }
+                case { Made: true, Path: var own }:
+                    Set(options, own);
+                    try
+                    {
+                        _config.SaveConfiguration(Settings, options);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Web Client Fixes: could not save the transcode path {Path}, used until the server restarts", own);
+                    }
 
-            return safe;
+                    break;
+                case { Path: var own }:
+                    // Both deletes begin by making the folder (GetTranscodePath): they fail, or have this one. Not saved: a
+                    // server whose folder can't be made doesn't start (Program.cs 199).
+                    options.TranscodingTempPath = own;
+                    break;
+            }
         }
     }
 
-    // Sets Jellyfin's own folder in the one these settings have, where that holds others' files or folders. False where it
-    // can't be read, or that one can't be made. A folder not there (a disk not mounted) holds nothing to lose.
-    private bool Look(EncodingOptions options)
+    private void Set(EncodingOptions options, string own)
     {
-        var folder = options.TranscodingTempPath;
+        _log.Record(FixId, "the server", "Jellyfin", $"{options.TranscodingTempPath} holds other files: {own} is used");
+        options.TranscodingTempPath = own;
+    }
+
+    // Jellyfin's own folder in one that holds others' files or folders, or can't be read, and whether it could be made; null
+    // to leave the one set. A folder not there (a disk not mounted) holds nothing to lose.
+    private (string Path, bool Made)? Instead(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder) || IsOwn(folder) || !Directory.Exists(folder))
+        {
+            return null;
+        }
+
+        var own = Own(folder);
         try
         {
-            if (string.IsNullOrWhiteSpace(folder) || IsOwn(folder) || !Directory.Exists(folder) || !HoldsOthers(folder))
+            if (!HoldsOthers(folder))
             {
-                return true;
+                return null;
             }
 
-            var own = Own(folder);
             Directory.CreateDirectory(own);
             File.Create(Path.Combine(Path.GetDirectoryName(own)!, ".ignore")).Dispose(); // Own is always two folders down
-            options.TranscodingTempPath = own;
-            _log.Record(FixId, "the server", "Jellyfin", $"{folder} holds other files: {own} is used");
-            return true;
+            return (own, true);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Web Client Fixes: could not look at the transcode path {Path}, or make a folder in it: nothing there is deleted", folder);
-            return false;
+            return (own, false);
         }
     }
 

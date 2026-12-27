@@ -1608,13 +1608,11 @@ var tfFiles = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) =>
     tfListing?.Invoke();
     return m.Name == "GetDirectoryPaths" ? Directory.EnumerateDirectories((string)a![0]!) : Directory.EnumerateFiles((string)a![0]!, "*", tfEvery);
 });
-var tfCancelled = false; // the task about to run: it deletes nothing (DeleteTranscodeFileTask.cs 112)
 var tfTasks = Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of((m, a) =>
 {
     switch (m.Name)
     {
         case "add_TaskExecuting": tfExecuting += (EventHandler<TaskExecutingArgs>)a![0]!; break;
-        case "Cancel": tfCancelled = true; break;
         case "remove_TaskExecuting": tfExecuting -= (EventHandler<TaskExecutingArgs>)a![0]!; break;
     }
 
@@ -1645,11 +1643,22 @@ void TfConvert()
 void TfTask(string key)
 {
     var task = Fake<MediaBrowser.Model.Tasks.IScheduledTask>.Of((m, _) => m.Name == "get_Key" ? key : null);
-    tfCancelled = false;
     tfExecuting?.Invoke(null, new(Fake<MediaBrowser.Model.Tasks.IScheduledTaskWorker>.Of((m, _) => m.Name == "get_ScheduledTask" ? task : null)));
-    if (key == "DeleteTranscodeFiles" && !tfCancelled)
+    if (key == "DeleteTranscodeFiles")
     {
         TfTranscodes.Empty(tfConfig); // all of it taken as over a day old
+    }
+}
+
+// Jellyfin's own errors: a request that fails, a task marked failed.
+void TfTry(Action deletes)
+{
+    try
+    {
+        deletes();
+    }
+    catch (IOException)
+    {
     }
 }
 
@@ -1755,15 +1764,15 @@ foreach (var (name, files, fails) in new (string, string[], bool)[] { ("no folde
     tfPicked = TfFolder(name, files);
     tfOptions = new() { TranscodingTempPath = tfPicked };
     tfListing = fails ? () => throw new IOException("Input/output error") : null;
-    TfConvert();
+    TfTry(TfConvert);
     using (var tfServer = TfServer())
     {
         await tfServer.GetRequiredService<TranscodeFolder>().StartAsync(default);
-        TfTask("DeleteTranscodeFiles");
+        TfTry(() => TfTask("DeleteTranscodeFiles"));
         await tfServer.GetRequiredService<TranscodeFolder>().StopAsync(default);
     }
 
-    Check($"transcode-folder: a folder that can't be read, or its own not made: neither delete touches it, and the setting stays ({name})", tfOptions.TranscodingTempPath == tfPicked && TfLeft(tfPicked) == string.Join(",", files) && tfSaved == 0 && TfStepped() == tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
+    Check($"transcode-folder: a folder that can't be read, or its own not made: neither delete touches it, and nothing is saved ({name})", TfLeft(tfPicked) == string.Join(",", files) && tfSaved == 0 && TfStepped() == tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
 }
 
 int tfAtOnce = 0, tfMost = 0;
@@ -3661,8 +3670,10 @@ sealed class TfTranscodes
     public static void Empty(MediaBrowser.Controller.Configuration.IServerConfigurationManager config)
     {
         var folder = config.GetEncodingOptions().TranscodingTempPath;
-        if (Directory.Exists(folder))
+        if (folder.Length > 0)
         {
+            Directory.CreateDirectory(folder); // GetTranscodePath, which both begin with: it throws where the folder can't be made or written
+            File.WriteAllText(Path.Combine(folder, ".jellyfin-transcode"), string.Empty);
             foreach (var file in Directory.EnumerateFiles(folder, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).ToList())
             {
                 File.Delete(file);
