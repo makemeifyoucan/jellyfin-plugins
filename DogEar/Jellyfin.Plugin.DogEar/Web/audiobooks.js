@@ -1243,7 +1243,7 @@
             }
         }
         var d = state.detail;
-        if (d && state.playing && !state.paused && !reconnecting()) { // a stream that broke off stands still
+        if (d && state.playing && !state.paused && !hub.brokeOff()) { // a stream that broke off stands still
             var pos = bookPos(), r = rate(), marks = [];
             var list = chapters();
             for (var i = 0; i < list.length; i++) {
@@ -2590,8 +2590,8 @@
     // replaces (jellyfin-web stops it as it changes items, which interrupts it if it was still starting), nor a stream
     // change of the file still playing while this start waits for the server.
     function onStarted(info) {
-        if (info && info.outcome === 'started') {
-            endLost(); // the stream that broke off is back
+        if (info && (info.outcome === 'started' || info.outcome === 'refused')) {
+            endLost(); // the stream that broke off is back, or a tap away
         }
         var w = state.planned.watch, id = info && normId(info.itemId);
         if (coming && id && id === coming.file && info.outcome === 'started') {
@@ -2996,10 +2996,7 @@
     // Meanwhile the player says it plays (hub.lost), and so does the button here: a press on any control is a Pause,
     // which ends this as a Stop or anything else picked does. Given up on, the book is paused, as by the listener.
     // dogear-bug-broken-stream-silent.
-    // LOST_APART_MS: no ask of the player sooner after the last (the browser's "online" can come in a burst, while
-    // jellyfin-web's request for the stream is still on its way). With the wait for the server's answer it is under
-    // the time between two looks, so that none is skipped.
-    var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000, LOST_APART_MS = 4 * 1000;
+    var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000;
     // The break, read through reconnecting: {book, file, sent, starts, timer, asking, told; at: when it was noted (the
     // five minutes' start), left: when the sound stopped, asked: the player's last ask, tries: asks answered in a row}.
     var lost = null;
@@ -3011,8 +3008,8 @@
     function reconnecting() {
         if (lost && askedSince(lost)) {
             endLost();
-        } else if (lost && elapsed(lost.at) > LOST_MS) {
-            endLost(true);
+        } else if (lost && hub.brokeOff() && elapsed(lost.at) > LOST_MS) {
+            endLost(true); // not while the stream asked for last is loading: its start, or its failure, settles it
         }
         return lost;
     }
@@ -3026,7 +3023,6 @@
         }
         lost = null;
         clearTimeout(r.timer);
-        gaveUp = hub.brokeOff() && gaveUp; // not while the stream asked for last is loading
         diag('reconnect over', { gaveUp: !!gaveUp });
         hub.lost(false);
         if (gaveUp) {
@@ -3064,8 +3060,8 @@
             return;
         }
         lostSoon(r);
-        if (!hub.brokeOff() || r.asking || elapsed(r.asked) < LOST_APART_MS) {
-            return; // a stream is on its way, or an answer is, or jellyfin-web's request for the stream may still be
+        if (!hub.brokeOff() || r.asking) {
+            return; // a stream is on its way, or an answer is
         }
         if (!r.told) {
             r.told = true; // not at the break: jellyfin-web's own ask often brings the stream back in a moment
@@ -3098,8 +3094,11 @@
         }, LOST_WAIT_MS);
     }
 
+    // Back online: a look at once, which puts the timer's next one 15 s off. Not when the player was asked within the
+    // last 15 s: the server was there by then, and jellyfin-web's request for the stream may still be on its way (a
+    // phone between two networks says "online" again and again).
     window.addEventListener('online', function () {
-        if (reconnecting()) {
+        if (reconnecting() && elapsed(lost.asked) > LOST_EVERY_MS) {
             lostAsk(lost);
         }
     });

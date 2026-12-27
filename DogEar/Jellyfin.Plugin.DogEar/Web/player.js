@@ -380,7 +380,7 @@
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
                 cutShort = at;
                 broke();
-                fail('NETWORK_ERROR');
+                failBreak();
                 return;
             }
             cutShort = null;
@@ -449,6 +449,20 @@
         function uncounted() {
             if (opts.url) {
                 opts.url = opts.url.replace(/([?&])Allow(Video|Audio)StreamCopy=false/gi, '$1');
+            }
+        }
+
+        // Whether jellyfin-web's two retries are used up: its answer to one more error is to stop the book.
+        function usedUp() {
+            return /AllowAudioStreamCopy=false/i.test(opts.url);
+        }
+
+        // A break told to jellyfin-web, which answers with a new stream from there. Not one it would answer by stopping
+        // the book, of a file that has played: DogEar, told of it (broke), asks instead, some seconds on and a few
+        // times at most, and its ask starts the retries over (awaitOrRetryStream).
+        function failBreak() {
+            if (!heard || !usedUp()) {
+                fail('NETWORK_ERROR');
             }
         }
 
@@ -526,7 +540,11 @@
             }
             log('error', { code: code, msg: el.error && el.error.message });
             broke();
-            fail(code === 2 ? 'NETWORK_ERROR' : code === 3 ? 'MEDIA_DECODE_ERROR' : 'MEDIA_NOT_SUPPORTED');
+            if (code === 2) {
+                failBreak();
+            } else {
+                fail(code === 3 ? 'MEDIA_DECODE_ERROR' : 'MEDIA_NOT_SUPPORTED');
+            }
         }
 
         // ---- how a start went
@@ -1018,8 +1036,8 @@
                 asked.at = cut.at = hub.clock();
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
                 cut.again = true; // see ended
-                if (/AllowAudioStreamCopy=false/i.test(opts.url)) {
-                    uncounted(); // both retries used: the next error would stop the book
+                if (usedUp()) {
+                    uncounted();
                 }
                 fail('NETWORK_ERROR');
                 if (!byDogEar) {

@@ -3890,6 +3890,52 @@ run(async () => {
             t.w.close();
         }
         {
+            // ...and when that stream then fails as it starts, the book is given up on at the next look: no second
+            // five minutes, and no second "Connection lost".
+            const t = await brokenOff(NONE);
+            await wait(4 * 60000 + 28000);
+            t.answer = NO;
+            t.slow = true;
+            t.back();
+            await wait(15000);
+            await wait(35000); // past the five minutes, the new stream still loading
+            const toasts = [];
+            new t.w.MutationObserver(() => { const now = t.toasts(); if (now && now !== toasts[toasts.length - 1]) { toasts.push(now); } }).observe(t.doc.body, { childList: true, subtree: true, characterData: true });
+            t.media.fail(t.a, 4);
+            await wait(31000);
+            check('a stream broke off, the five minutes over, and the stream that was loading fails: given up on at the next look, with its message alone', t.player.paused() === true
+                && t.hub.brokeOff() === false && toasts.length === 1 && toasts[0] === STILL, { paused: t.player.paused(), toasts });
+            t.w.close();
+        }
+        {
+            // The browser's "online" some seconds apart, each while jellyfin-web's request is still on its way: one ask.
+            const t = await brokenOff(NO);
+            await wait(15500);
+            for (let i = 0; i < 2; i++) {
+                await wait(4200);
+                t.w.dispatchEvent(new t.w.Event('online'));
+            }
+            await wait(1000);
+            check('a stream broke off, "online" twice in the seconds after an ask: no further ask until the next look', t.pm.errors.length === 2 && t.player.paused() === false,
+                { errors: t.pm.errors.length, paused: t.player.paused() });
+            t.w.close();
+        }
+        {
+            // The new stream comes, but the browser refuses to play it without a tap (the Android app): the break is
+            // over, and the book is shown as paused, a tap away.
+            const t = await brokenOff(NO, { screen: true, set: t => { t.media.playRejects = 'NotAllowedError'; } });
+            const button = () => t.doc.querySelector('.abp-player [data-act="play"] .material-icons').className;
+            await wait(16000);
+            t.back();
+            await wait(2000);
+            check('a stream broke off, its new stream refused until a tap: the break is over, and the book is shown as paused', /play_circle_filled/.test(button())
+                && t.player.paused() === true && t.hub.brokeOff() === false, { button: button(), paused: t.player.paused(), brokeOff: t.hub.brokeOff() });
+            const asked = t.asked.length;
+            await wait(40000);
+            check('a stream broke off, its new stream refused until a tap: nothing more is asked', t.asked.length === asked && t.pm.errors.length === 2, t.asked.length - asked);
+            t.w.close();
+        }
+        {
             // Given up on, then Play with the server still away: the next question is about all the time since the
             // sound stopped, not since that Play, so that another device's play in between is seen.
             const t = await brokenOff(NONE);

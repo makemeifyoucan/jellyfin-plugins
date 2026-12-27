@@ -1872,6 +1872,30 @@ run(async () => {
         done(t, 'a Pause on a stream that broke off');
     }
     {
+        // Three breaks in a row, each after under a minute of play: jellyfin-web's two retries are used up, and its
+        // answer to a third error is to stop the book. It isn't told: DogEar is, and its ask starts the retries over.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        let stops = 0;
+        t.deps.events.on(t.pm, 'playbackerror', () => { stops++; });
+        await t.pm.play({ items: [A] });
+        await turns();
+        for (let i = 0; i < 3; i++) {
+            t.media.advance(t.el(), 30);
+            t.media.fail(t.el(), 2);
+            await turns();
+        }
+        check('three breaks, each under a minute of play: the third isn\'t told to jellyfin-web, which would stop the book; DogEar is told', stops === 0
+            && t.pm.errors.length === 2 && t.hub.item() === A && t.hub.brokeOff() === true && t.rec.lost.length === 3,
+        { stops, errors: t.pm.errors.length, item: !!t.hub.item(), lost: t.rec.lost.length });
+        t.hub.askAgain();
+        await turns();
+        check('three breaks, each under a minute of play: DogEar\'s ask starts jellyfin-web\'s retries over, and the book plays', stops === 0
+            && t.pm.errors.length === 3 && t.hub.brokeOff() === false && t.player.paused() === false && !/allowaudiostreamcopy=false/i.test(t.el().src),
+        { stops, errors: t.pm.errors.length, src: t.el().src.slice(-80) });
+        done(t, 'three breaks under a minute each');
+    }
+    {
         // When the sound stopped (told to DogEar with each break): a new stream that fails before it starts leaves that
         // as it was, but not a break long healed. An hour after one, a seek's new stream fails as it starts.
         const { t, g } = await cutShortWithRetryHeld();
