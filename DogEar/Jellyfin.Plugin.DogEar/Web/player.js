@@ -504,6 +504,12 @@
             tellDogEar('started', { itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome, start: start });
         }
 
+        // A Stop or another start ended this one as it loaded: the answer play() gives jellyfin-web.
+        function interrupted(streamInfo, start) {
+            tellStart(streamInfo, 'interrupted', start);
+            return unanswered(streamInfo);
+        }
+
         // ---- speed and volume
 
         function setRate(r) {
@@ -814,10 +820,11 @@
                 landed(seek, startTicks / TICKS_PER_MS);
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
+                losesLate(streamInfo);
                 started();
-                return emptied(streamInfo) ? (tellStart(streamInfo, 'interrupted', start), unanswered(streamInfo)) : tellStart(streamInfo, 'started', start);
+                return emptied(streamInfo) ? interrupted(streamInfo, start) : tellStart(streamInfo, 'started', start);
             }, function (e) {
-                return startFailed(streamInfo, start, e, started);
+                return losesLate(streamInfo) ? interrupted(streamInfo, start) : startFailed(streamInfo, start, e, started);
             });
         };
 
@@ -1652,7 +1659,7 @@
         // both would play, the one reported first out of reach of Stop and Pause; or the older one, slower, would replace
         // the newer. So each play asked of playbackManager has a number, and the newest wins, whichever comes first:
         // - a file's play() isn't played while a newer play is under way, or while one that reached a player plays
-        //   there (loses);
+        //   there (loses); nor is its file, once loaded, with a newer play under way that it wasn't stopped for (losesLate);
         // - this player, stopped for a play with a newer one asked since, is let go: the newer one would throw on it
         //   (3617), and the older one's file won't be played (stoppedForPlay, letGoBefore).
         // What a play started isn't taken back: a file loading as another local player's start is reported ends its
@@ -1768,7 +1775,12 @@
                 return;
             }
             log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });
-            lost(opts, playHere); // its play(), settling, tells DogEar
+            endLoad();
+        }
+
+        // The file loading here lost: its play(), settling, tells DogEar.
+        function endLoad() {
+            lost(opts, playHere);
             opts = null;
             heldOver = false;
             el.pause();
@@ -1862,6 +1874,22 @@
             cameUnplayed(streamInfo.item);
             tellStart(streamInfo, 'interrupted', ++startsAsked); // untold, DogEar would send its own start again
             return true;
+        }
+
+        // A start's file is ready, or failed: whether it loses to a pick made as it loaded, still under way and going to
+        // another player. With no player current that pick stopped nothing, so it would play beside this file. With this
+        // player current its stop ends the file; and a play that comes here (a start of DogEar's, a book) replaces the
+        // file as it comes, which plays until then.
+        function losesLate(streamInfo) {
+            var late = opts === streamInfo && !streamChange(streamInfo) && watchedPm._currentPlayer !== self && starts.some(function (s) {
+                return underWay(s) && s.n > playHere.n && !s.start && !shown(s.options) && !self.canPlayItem(s.first);
+            });
+            if (late) {
+                log('a newer start since: not played', { item: streamInfo.item && streamInfo.item.Id });
+                endLoad();
+                leftEmpty(streamInfo);
+            }
+            return late;
         }
 
         // ---- a start given up on
