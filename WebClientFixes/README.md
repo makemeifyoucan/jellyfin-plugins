@@ -491,7 +491,7 @@ What counts, for each fix:
   a check often ends after 30 days with the fix on. Watching, the first square cards are reported, and drawn as posters
   from then on.
 - `episode-poster`: an episode without a picture on a wide card, noticed through a style animation of the script's. On the
-  home screen, an icon there is the bug where the newest answer for the episode in Jellyfin's query cache (Next Up's or
+  home screen, an icon that gets a picture is the bug where the newest answer for the episode in Jellyfin's query cache (Next Up's or
   Continue Watching's) names the show's or season's poster. Anything else tells nothing (the show may have got its
   picture since, or the user's setting leaves the show's wide pictures out), though the picture is filled in all the
   same. A wide episode card showing a poster that isn't the episode's own is a clean pass: Jellyfin fell back to it.
