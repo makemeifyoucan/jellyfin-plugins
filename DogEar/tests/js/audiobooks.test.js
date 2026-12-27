@@ -3753,9 +3753,10 @@ run(async () => {
 
     // ---------------- a stream that broke off: the book goes on by itself once the server answers (dogear-bug-broken-stream-silent)
     {
-        // The multi-file book's second file plays from 100 s (playing), and its stream breaks off (brokenOff: a network
-        // error; t.again() breaks the next one). jellyfin-web's own request for a new stream is never answered (held), as
-        // with the server away, until t.back(). t.at(): where the file is, in seconds; t.plays(): DogEar's starts. The page's requests are answered by answer(xhr), 200 ms on (never, when
+        // The multi-file book's second file plays from 100 s (playing), and its stream breaks off (brokenOff, or
+        // t.again(), which breaks the next one too: a network error). jellyfin-web's own request for a new stream is
+        // never answered (held), as with the server away, until t.back(). t.at(): where the file is, in seconds;
+        // t.plays(): DogEar's starts. The page's requests are answered by answer(xhr), 200 ms on (never, when
         // it gives nothing: the request's own timeout).
         // screen: DogEar's player page open (its Play button); at: where in the file the stream breaks; set(t) runs just
         // before; t.slow = true keeps a new stream loading (its length not known) until t.media.metadata and data.
@@ -3768,23 +3769,24 @@ run(async () => {
                 await openQueue(w);
             }
             playTo(w, a, at || a.currentTime + 2);
-            return Object.assign(t, { a, file, back: () => { t.pm.unhold('changeInfo'); while (t.pm.held('changeInfo')) { t.pm.release('changeInfo'); } },
-                at: () => (playingItem(t) === file ? Math.round(t.hub.position() / TICKS) : playingItem(t)),
-                plays: () => posted(t.calls, 'Audiobooks/Books/book2/Play').length });
-        };
-        const brokenOff = async (answer, { set, ...how } = {}) => {
-            const t = await playing(answer, how), { a, file } = t;
-            if (set) {
-                set(t);
-            }
             const again = () => {
                 t.pm.hold('changeInfo');
                 t.media.fail(a, 2);
                 a.pause(); // as Chromium does
             };
-            again();
+            return Object.assign(t, { a, file, again,
+                back: () => { t.pm.unhold('changeInfo'); while (t.pm.held('changeInfo')) { t.pm.release('changeInfo'); } },
+                at: () => (playingItem(t) === file ? Math.round(t.hub.position() / TICKS) : playingItem(t)),
+                plays: () => posted(t.calls, 'Audiobooks/Books/book2/Play').length });
+        };
+        const brokenOff = async (answer, { set, ...how } = {}) => {
+            const t = await playing(answer, how);
+            if (set) {
+                set(t);
+            }
+            t.again();
             await turns();
-            return Object.assign(t, { again });
+            return t;
         };
         // How often jellyfin-web stopped the book with its error (the fake's record: an error it didn't retry).
         const stopsOf = t => t.pm.errors.filter(e => !e.retried).length;
@@ -4004,19 +4006,18 @@ run(async () => {
                 && ms.every(m => m >= 56000 && m < 2 * 60000) && t.player.paused() === false, { ms, paused: t.player.paused() });
             t.w.close();
         }
-        for (const pausedFirst of [true, false]) {
+        for (const when of ['before', 'after']) {
             // A Play with the server away (its question gets no answer), on a book paused before its stream broke off
             // or after; the server, back, says the book went on elsewhere, and Play again within half a minute of that
             // first question: it goes there, as the server said, and isn't taken for the Play of a tap refused.
-            const t = await playing(NONE), name = `a book paused ${pausedFirst ? 'before' : 'after'} its stream broke off, Play with the server away, then the book went on elsewhere`;
-            const cut = () => { t.pm.hold('changeInfo'); t.media.fail(t.a, 2); t.a.pause(); };
-            if (pausedFirst) {
+            const t = await playing(NONE);
+            if (when === 'before') {
                 t.pm.playPause();
                 await wait(10 * 60000);
-                cut();
+                t.again();
                 await wait(10000);
             } else {
-                cut();
+                t.again();
                 await wait(20000);
                 t.pm.playPause();
                 await wait(15000);
@@ -4029,24 +4030,22 @@ run(async () => {
             t.back();
             t.pm.unpause();
             await wait(3000);
-            check(`${name}: Play soon after goes there, with nothing more to ask`, before.paused === true && before.plays === 0 && t.asked.length === before.asked
+            check(`a book paused ${when} its stream broke off, Play with the server away, then the book went on elsewhere: Play soon after goes there, with nothing more to ask`, before.paused === true && before.plays === 0 && t.asked.length === before.asked
                 && t.plays() === 1 && !t.player.paused() && t.at() >= 200 && t.at() < 205, { before, asked: t.asked.length, plays: t.plays(), paused: t.player.paused(), at: t.at() });
             t.w.close();
         }
-        for (const pausedFirst of [true, false]) {
+        for (const when of ['before', 'after']) {
             // A place picked while the book stands paused with its stream broken off (paused before the break, or
             // after), then Play with the server away: the place is the listener's own, so the reconnect's questions
             // reach back to the pick alone, as a Play's does with no break. The server here says "moved" for any that
             // reaches back over a minute: the book played elsewhere before the pick.
-            const t = await playing(xhr => (t.there ? { Moved: Number(new URL(xhr.url).searchParams.get('pausedMs')) > 60000 } : null));
-            const name = `a book paused ${pausedFirst ? 'before' : 'after'} its stream broke off, a place picked, then Play with the server away`;
-            const cut = () => { t.pm.hold('changeInfo'); t.media.fail(t.a, 2); t.a.pause(); };
-            if (pausedFirst) {
+            const t = await playing(NONE);
+            if (when === 'before') {
                 t.pm.playPause();
                 await wait(10 * 60000);
-                cut();
+                t.again();
             } else {
-                cut();
+                t.again();
                 await wait(20000);
                 t.pm.playPause();
                 await wait(10 * 60000);
@@ -4057,12 +4056,12 @@ run(async () => {
             const before = t.asked.length;
             t.pm.playPause();
             await wait(20000);
-            t.there = true;
+            t.answer = xhr => ({ Moved: Number(new URL(xhr.url).searchParams.get('pausedMs')) > 60000 });
             await wait(10000); // a look the server answers
             const ms = t.pausedMs(before);
             t.back();
             await wait(5000);
-            check(`${name}: the questions cover the time since the pick, and the book plays on from there`, ms.length >= 1 && ms.every(m => m >= 5000 && m < 60000)
+            check(`a book paused ${when} its stream broke off, a place picked, then Play with the server away: the questions cover the time since the pick, and the book plays on from there`, ms.length >= 1 && ms.every(m => m >= 5000 && m < 60000)
                 && t.plays() === 0 && !t.player.paused() && t.at() >= 150 && t.at() < 160, { ms, plays: t.plays(), paused: t.player.paused(), at: t.at() });
             t.w.close();
         }

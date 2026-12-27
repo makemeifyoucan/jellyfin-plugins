@@ -307,7 +307,7 @@
                 fire('unpause');
             });
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
-                if (!startSeek) { placePicked(hub.clock()); } // as in seeking
+                if (!startSeek) { placePicked(hub.clock()); }
                 startSeek = false;
             });
             el.addEventListener('seeked', function () {
@@ -325,8 +325,8 @@
 
         // The listener's Pause: a new stream of the file (a seek's, a retry's: changeStream) comes paused too. No smart
         // rewind before the start has played: nothing was heard, and the server has stepped its place back already.
-        // A stream that broke off was left as it did, not at the Pause that follows (the listener's, or DogEar's as it
-        // gives up asking for it): a Play soon after still asks where the book is.
+        // A stream that broke off was left when its sound stopped (brokenOff.left: broke), not at the Pause that follows
+        // (the listener's, or DogEar's as it gives up asking for it): a Play soon after still asks where the book is.
         function notePaused() {
             leftAt = (brokenOff && brokenOff.stream === opts && hub.brokeOff() && brokenOff.left) || hub.clock();
             rewinds = heard;
@@ -348,7 +348,7 @@
         // ---- smart rewind
 
         // Smart rewind: on resuming after a pause, back a little, more the longer the break (DogEar's settings). At the
-        // element's play, so every way of resuming gets it; none after a seek asked while paused (seeking).
+        // element's play, so every way of resuming gets it; none after a place picked while paused (placePicked).
         function rewindAfterPause() {
             var away = rewinds ? hub.clock() - leftAt : 0;
             rewinds = false;
@@ -643,7 +643,7 @@
         }
 
         // A seek asked, to ms in the file (own: the element's own), from where the player is (where the seek before it
-        // goes, if one is on its way). One asked while paused is the place the listener picked: no smart rewind from it.
+        // goes, if one is on its way).
         function seeking(ms, own) {
             var s = seekOnItsWay();
             seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: hub.clock(), element: !!own, n: ++seeksMade };
