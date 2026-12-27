@@ -791,6 +791,15 @@ run(async () => {
         const ids = [...new Set(t.pm.reports.map(r => r.PlaySessionId))], at = (lastProgress(t) || {}).PositionTicks;
         check('play session id: ...and its reports go on with the play\'s id, from the place sought', ids.length === 1 && /^dogear-/.test(ids[0])
             && near(at, 10 * MIN, 15 * S) && t.player.isChangingStream === false && t.pm.held('stopEncoding') === 0, { ids, at: at / S, changing: t.player.isChangingStream });
+        // The one look told there is no stream is jellyfin-web's at line 1790, which follows its write at 1788 at
+        // once. Were the stream written before any look (another order, in a later jellyfin-web), no later reader is
+        // told there is none.
+        const held = t.player.streamInfo;
+        t.player.isChangingStream = true;
+        t.player.streamInfo = held;
+        const read = t.player.streamInfo;
+        t.player.isChangingStream = false;
+        check('play session id: a stream written after the change began is read as it is', read === held && !!held, { held: !!held, read: !!read });
         done(t, 'play session id, a direct change of stream');
     }
     {

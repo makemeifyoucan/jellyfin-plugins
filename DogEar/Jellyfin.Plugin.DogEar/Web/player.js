@@ -695,7 +695,11 @@
                 }
                 return heldNow;
             },
-            set: function (v) { heldBefore = heldNow; heldNow = v; }
+            set: function (v) {
+                heldBefore = heldNow;
+                heldNow = v;
+                noStop = false; // see isChangingStream: only the look that follows its write is told there is none
+            }
         });
 
         // Whether jellyfin-web is changing this player's stream, which it writes here (lines 1788, 1809, 1815). A stream
@@ -706,6 +710,8 @@
         // whether there is one to stop a transcode for (line 1790), is told there is none when that stream is a direct
         // play's: the new stream is set at once, as it was. So too while a change asked of a direct play is still live
         // (changesAsked): another's stream, a transcode, can have come before it, and it brings the play's own id.
+        // This rests on line 1788 being jellyfin-web's only write of true, with the look at 1790 right after it: compare
+        // both on a new Jellyfin version. A write of the stream before that look ends it, so no other reader is told.
         var changing, noStop = false;
         Object.defineProperty(self, 'isChangingStream', {
             configurable: true,
