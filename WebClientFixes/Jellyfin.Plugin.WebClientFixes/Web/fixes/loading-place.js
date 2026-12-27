@@ -22,10 +22,9 @@
 // - Otherwise a start or progress report too: a play answered before the item plays (Jellyfin Desktop's players, a play
 //   the browser refused, a file that failed to load, whose play Jellyfin reports as started, 2774-2782), and the start
 //   reported after a Stop for the load it ended (from a player torn down, so read with no position at all; no
-//   progress follows it, its stream has ended, 3569 and 3784). It gets the saved place the item was opened at
-//   (openedPlace), since the server saves a progress report's position as the place (979-985). Where there is none to
-//   trust it says 0:00, as Jellyfin does: opened at its beginning, or picked again from the queue once it has played,
-//   when the place the page has is out of date, and may be of a film since finished.
+//   progress follows it, its stream has ended, 3569 and 3784). It gets the saved place the item was opened at, since
+//   the server saves a progress report's position as the place (979-985), or, with none to trust (openedPlace), 0:00
+//   as Jellyfin does.
 //   Never none: the server keeps a start or progress report's position as the session's last, and its own stop of a
 //   session it hasn't heard from in five minutes (655-661), not marked Failed, takes an item with none for played
 //   (1195-1197). Seen live on 12.4: a film marked played 10 minutes after a progress report with none.
@@ -43,8 +42,7 @@
 // anything loaded has its stream start at 0 wherever the item was opened), where a Jellyfin that handled this would
 // read that place: read at 0 is the bug, read at a place with the player itself still at 0 a clean pass (with the
 // player there too, it may be the browser's doing, as today). Counted at each stop, unless a progress report may
-// have taken the item to 0:00 before it. Watching, the bug is only told, and the
-// fix is on from then on.
+// have taken the item to 0:00 before it. Watching, the bug is only told, and the fix is on from then on.
 var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
 
 function loadingPlayer(player) {
@@ -66,15 +64,18 @@ function unplayedItem(player) {
     return item && (item.MediaType === 'Video' || item.Type === 'AudioBook') ? item : null;
 }
 
-// The saved place the item of a stream was opened at, or 0: the one fetched with it, for one opened at a place that
-// hasn't played since (its playOptions are one opening, kept for a pick from the queue, 3100). Not for one with several
-// versions: the server books a report on the version played, and that place may be another's.
+// The saved place the item of a stream was opened at: the one the page fetched with it. 0 where it can't be trusted:
+// - opened at its beginning;
+// - its opening (its playOptions, kept for a pick from the queue, 3100) has played since: the place is out of date, and
+//   may be of a film since finished;
+// - several versions: the server books a report on the version played, and the place may be another's.
 function openedPlace(stream) {
     var item = stream.item, opened = item.playOptions, data = item.UserData;
-    if (!opened || !opened.startPositionTicks || opened.__wcfPlayed) {
+    if (!opened || !opened.startPositionTicks || opened.__wcfPlayed || !data ||
+        (stream.mediaSource && stream.mediaSource.hasAlternateVersions)) {
         return 0;
     }
-    return (!(stream.mediaSource && stream.mediaSource.hasAlternateVersions) && data && data.PlaybackPositionTicks) || 0;
+    return data.PlaybackPositionTicks || 0;
 }
 
 // named: the read names its item (the start report's).

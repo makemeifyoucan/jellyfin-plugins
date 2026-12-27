@@ -12,7 +12,7 @@ const {
 // opts.parts(t): the players changed before anything plays. stopped(): the second item's stop reports, each as its
 // position ('none' for a report with no position), then ' failed' for one marked Failed: LEFT is the fix's, for a
 // stop before the play was answered. fails(): its file, and each of Jellyfin's retries, failing to load.
-// AT_PAGE: a report at the place the page has, where the play was answered or the start is reported.
+// AT_PAGE: a report at the saved place the item was opened at, where the play was answered or the start is reported.
 // meanwhile(t): the second item's start and progress reports, each as its kind and stopOf's.
 // opts.overSong: the first item is a song, so that the second, a film, is the video player's first.
 const FIVE_MINUTES = 3000000000, LEFT = 'none failed', AT_PAGE = `${FIVE_MINUTES} failed`;
@@ -47,8 +47,7 @@ async function loadingAt(fixes, opts = {}) {
     t.letOn = async () => { await t.goesOn(); await t.loads(); };
     t.stoppedAgain = async () => { await t.letOn(); await t.pm.stop(); await followed(); };
     t.fails = async () => {
-        const before = t.stopped();
-        for (let tries = 0; tries < 5 && t.stopped() === before; tries++) {
+        for (let tries = 0; tries < 5 && !t.stopped(); tries++) {
             const el = t.loading().pop();
             if (el) { t.media.fail(el, 4); }
             await followed();
@@ -229,7 +228,8 @@ test('loading-place', async check => {
     // The same two presses. retried: the second's file fails, and the Stop comes as Jellyfin's retry of it (a change's
     // stream) loads; with stream-stop, without which Jellyfin reports no such Stop, and which leaves the state marked
     // failed as it is. Both presses share one opening, which has played by then: so what Jellyfin reports of the failed
-    // play is at 0:00, as without the fix, and the stop isn't counted. back: the second's stream plays too, is gone back to its beginning and stopped there.
+    // play is at 0:00, as without the fix, and the stop isn't counted.
+    // back: the second's stream plays too, is gone back to its beginning and stopped there.
     const [retried, back] = await Promise.all(['f=loading-place,skipped-load,stream-stop', 'f=&c=loading-place,skipped-load'].map(f => loadingAt(f, { twice: true })));
     for (const t of [retried, back]) { await t.begin(); await t.letOn(); }
     retried.media.fail(retried.loading().pop(), 4); await followed();
