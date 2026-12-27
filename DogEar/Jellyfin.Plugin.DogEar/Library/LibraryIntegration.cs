@@ -45,8 +45,8 @@ public sealed class LibraryIntegration : IHostedService
     // several) are that pass's.
     private int _changePass;
 
-    // The picked libraries the books were last listed by (ListByPicks); null before the first pass.
-    private volatile Guid[]? _listedBy;
+    // What the books were last listed by (ListAgain); null before the first pass.
+    private volatile Listing? _listedBy;
 
     public LibraryIntegration(IUserManager users, BookIndex index, ILogger<LibraryIntegration> logger)
     {
@@ -132,7 +132,7 @@ public sealed class LibraryIntegration : IHostedService
             return null;
         }
 
-        _listedBy ??= plugin.Configuration.LibraryIds; // the first pass: no picks have changed yet
+        _listedBy ??= Listing.By(plugin.Configuration); // the first pass: nothing has changed yet
         try
         {
             if (plugin.FollowLibraries(now, others))
@@ -147,22 +147,31 @@ public sealed class LibraryIntegration : IHostedService
         }
         finally
         {
-            ListByPicks(plugin.Configuration.LibraryIds);
+            ListAgain(plugin.Configuration);
         }
 
         return plugin.Configuration;
     }
 
-    // Has the books listed again when the picks the plugin holds aren't those they were last listed by, however they
-    // changed: followed to a new id, or by a save, also one that failed (the plugin holds its settings all the same).
-    private void ListByPicks(Guid[]? picks)
+    // Has the books listed again when the picks the plugin holds, or the libraries it knows, aren't those they were last
+    // listed by, however they changed: followed to a new id, or by a save, also one that failed (the plugin holds its
+    // settings all the same). The library's own event has them listed again too, but only once
+    // BookIndex.MinRebuildInterval has passed.
+    private void ListAgain(PluginConfiguration config)
     {
-        picks ??= Array.Empty<Guid>();
-        if (!picks.SequenceEqual(_listedBy ?? Array.Empty<Guid>()))
+        var listing = Listing.By(config);
+        if (_listedBy is not { } last || !last.Picks.SequenceEqual(listing.Picks) || !ReferenceEquals(last.Known, listing.Known))
         {
-            _listedBy = picks;
+            _listedBy = listing;
             _index.Invalidate();
         }
+    }
+
+    // The picked libraries and the libraries on record. The record is compared by reference: LibraryFollow gives the
+    // settings a new one only when it changed, and a save keeps the one there is (Plugin.UpdateConfiguration).
+    private sealed record Listing(Guid[] Picks, KnownLibrary[] Known)
+    {
+        public static Listing By(PluginConfiguration config) => new(config.LibraryIds ?? Array.Empty<Guid>(), config.KnownLibraries ?? Array.Empty<KnownLibrary>());
     }
 
     /// <summary>
@@ -324,7 +333,7 @@ public sealed class LibraryIntegration : IHostedService
 
     private void OnConfigurationChanged(object? sender, BasePluginConfiguration e)
     {
-        _listedBy = (e as PluginConfiguration)?.LibraryIds;
+        _listedBy = e is PluginConfiguration config ? Listing.By(config) : null;
         _index.Invalidate(); // whatever changed: other settings shape the books too
         _ = ApplyLoggedAsync();
     }

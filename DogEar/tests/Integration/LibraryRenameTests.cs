@@ -140,9 +140,19 @@ static class LibraryRenameTests
             Changed(made);
             check("new library, none picked: left out of Recently Added without a restart or a save",
                 Soon(() => Only(Hidden(), beta, twin, made)) && Only(Recorded(), beta, twin, made), $"{Names(Hidden())} | {Names(Recorded())}");
+            await pass.ApplyAsync(); // after the one its event started
+            _ = index.GetBooks();
+            var listings = itemLists;
+            await pass.ApplyAsync();
+            _ = index.GetBooks();
+            var quiet = itemLists - listings;
             var made2 = New("Made two", made.Folder);
             listed[listed.IndexOf(made)] = made2;
             home = new UserConfiguration { LatestItemsExcludes = home.LatestItemsExcludes.Select(id => id == made.Id ? made2.Id : id).ToArray() };
+            await pass.ApplyAsync(); // no event yet: only the pass can have the books listed again
+            _ = index.GetBooks();
+            check("renamed library, none picked: the pass has the books listed again at once, and only when the libraries changed",
+                quiet == 0 && itemLists > listings, $"{quiet} {itemLists - listings}");
             Changed(made);
             await pass.ApplyAsync();
             await Save(c => c.HideNativeRecentlyAdded = false);
