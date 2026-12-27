@@ -37,21 +37,25 @@ function noteSegments(id, status, header, method, url, text) {
     };
 }
 
-// Whether the item playing has an outro still to come that will bring the box. Only where that outro is all that is
-// left of its segments: over another one, jellyfin-web stays on the one it is in (mediaSegments.ts v12.4 25-29), which
-// may hide the outro or bring the box already.
+// Whether the item playing has an outro still to come that will bring the box: the first that runs to the item's end,
+// with no other segment running where it starts. jellyfin-web stays on the segment it is in (mediaSegments.ts v12.4
+// 25-29), so another one there would hide the outro, or bring the box already. The server sends them by their start.
 function outroBringsBox(pm, player) {
     var source = segmentsKnown && queuedPlayer(player) ? pm.currentMediaSource(player) : null;
     if (!source || !source.HasSegments || idOf(source.Id) !== segmentsKnown.id ||
         (userSetting(OUTRO_ACTION_KEY) || 'AskToSkip') !== 'AskToSkip') {
         return false;
     }
-    var now = pm.currentTime(player) * 10000, end = pm.duration(player);
-    var left = segmentsKnown.segments.filter(function (segment) {
-        return segment.EndTicks > now;
-    }), outro = left[0];
-    return left.length === 1 && outro.Type === 'Outro' && outro.StartTicks > now && outro.EndTicks >= end &&
-        outro.EndTicks - outro.StartTicks >= SHORTEST_PROMPT_TICKS;
+    var end = pm.duration(player);
+    var bringsBox = function (segment) {
+        return segment.Type === 'Outro' && segment.EndTicks >= end &&
+            segment.EndTicks - segment.StartTicks >= SHORTEST_PROMPT_TICKS;
+    };
+    var outro = segmentsKnown.segments.filter(bringsBox)[0];
+    return !!outro && outro.StartTicks > pm.currentTime(player) * 10000 &&
+        !segmentsKnown.segments.some(function (segment) {
+            return !bringsBox(segment) && segment.StartTicks <= outro.StartTicks && segment.EndTicks > outro.StartTicks;
+        });
 }
 
 FIXES['next-episode-box'] = function () {
